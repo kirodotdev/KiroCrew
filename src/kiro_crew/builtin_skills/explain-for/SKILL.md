@@ -1,6 +1,6 @@
 ---
 name: explain-for
-description: Explain a topic, code, error or design decision for one named audience (a 5-year-old, a manager, a designer, a grad student, a parent). Resolves who it is for, pins the ground truth first, then tunes vocabulary, analogy, tone and depth to that audience. Use when an audience is named.
+description: "Use when an audience is named (5-year-old, manager, designer, grad student, parent): explain a topic, code, error or design decision, facts first, then fit vocabulary, analogy, tone and depth."
 triggers: explain like i am, explain like im, explain like a, explain to my, break down for, dumb it down, simplify this for, in plain english
 ---
 

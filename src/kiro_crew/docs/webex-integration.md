@@ -74,7 +74,15 @@ excludes. Four things have to line up.
 
 A space is its OWN conversation, shared by everyone in it — not a branch of your
 DM. `/new` there resets the space's conversation and leaves your DM untouched,
-and `/sessions` there lists the space's history rather than yours.
+and `/sessions` there lists the space's history rather than yours. The agent answers
+a space without your memory, lessons, chat folder, board tags or the output of the hooks
+on your Hooks page, also when you write in the space's tab on the dashboard. A project you
+pick for that tab still applies. The output of the agent's own hooks reaches it when
+someone writes in the space, not when you write in the tab. When a hook refuses a call,
+the agent is told the reason in the space, and in the tab only that a hook refused it.
+What the engine loads by itself applies there as in every chat: with Kiro the rules in
+`~/.kiro/steering`, with Claude Code your `~/.claude/CLAUDE.md` and your Claude Code
+hooks. Keep nothing private in those.
 
 ## Commands
 

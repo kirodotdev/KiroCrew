@@ -1017,7 +1017,8 @@ class TestSkillsLoaderExtraPaths:
         legacy = loader.get_context()
         assert legacy.count("**tool**") == 1
         lazy = loader.get_context(budget=10_000)
-        assert lazy.count("**tool**") == 1
+        # The budgeted row leads with the surviving copy's key, which may be nested.
+        assert lazy.count("tool**: One tool") == 1
 
     def test_same_name_different_content_not_deduped(self, tmp_path):
         """Same frontmatter name with different content is a legitimate

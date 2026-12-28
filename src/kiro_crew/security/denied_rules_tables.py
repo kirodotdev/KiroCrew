@@ -108,27 +108,41 @@ _GIT_PUBLISH_UNGATED_RULE_IDS: frozenset[str] = frozenset(
     {"git-publish-push-brace-expansion-refspec"}
 )
 
-# Catalog rules whose ENFORCEMENT is an always-on floor that no opt-out reaches.
-# This is the one explicit id in ``_GIT_PUBLISH_UNGATED_RULE_IDS``, NOT the whole
+# The catalog rules the always-on environment-credential check
+# (``denied_rules._check_env_credential_access``) runs by id, whatever the opt-out
+# state. Held here, beside the floor set, so the check and the Settings lock read
+# one tuple and cannot name different rules.
+_ENV_CRED_SHARED_RULE_IDS: tuple[str, ...] = (
+    "credential-exfil-env-grep-aws",
+    "credential-exfil-env-awk-sed-aws",
+    "credential-exfil-printenv-aws",
+)
+
+# Catalog rules whose ENFORCEMENT is an always-on floor that no opt-out reaches:
+# the one explicit id in ``_GIT_PUBLISH_UNGATED_RULE_IDS`` (NOT the whole
 # git-publish category: every other git-publish row is gated per row by the floor
-# and stays opt-out-able.
-_FLOOR_ENFORCED_RULE_IDS: frozenset[str] = _GIT_PUBLISH_UNGATED_RULE_IDS
+# and stays opt-out-able) and the rules the environment-credential check shares.
+_FLOOR_ENFORCED_RULE_IDS: frozenset[str] = _GIT_PUBLISH_UNGATED_RULE_IDS | frozenset(
+    _ENV_CRED_SHARED_RULE_IDS
+)
 
 
 def floor_enforced_builtin_command_ids() -> frozenset[str]:
     """Built-in rule ids enforced by an always-on floor (not opt-out-able).
 
     These rules exist in the catalog for display parity, but their enforcement
-    is the ungated anti-obfuscation branch of the verb-anchored git-publish floor
-    (``_is_git_publish`` / ``_is_push_to_protected_branch``), evaluated before the configurable
-    tiers, which consults no opt-out state (the floor's other git-publish rows are gated per
-    row).  Persisting one of these ids into ``disabled_ids`` changes nothing — the Settings
-    surface must render them locked/forced-on and the toggle API must reject a disable, or
-    the opt-out is a silent no-op (UI reports success, the floor still denies).
+    consults no opt-out state: the ungated anti-obfuscation branch of the
+    verb-anchored git-publish floor (``_is_git_publish`` /
+    ``_is_push_to_protected_branch``), and the environment-credential check
+    (``_check_env_credential_access``), which runs its shared rules by id.  Both
+    run before the configurable tiers.  Persisting one of these ids into
+    ``disabled_ids`` changes nothing — the Settings surface must render them
+    locked/forced-on and the toggle API must reject a disable, or the opt-out is a
+    silent no-op (UI reports success, the floor still denies).
 
     DISPLAY/API accessor only: nothing in the enforcement path reads it, so it
     cannot weaken the floor.  Pure and deterministic (a module-scope constant
-    naming the ungated rule id), safe to call from any thread.
+    naming the always-on rule ids), safe to call from any thread.
     """
     return _FLOOR_ENFORCED_RULE_IDS
 
@@ -280,7 +294,9 @@ _SELF_PROTECTION_FLOOR_NOTES: dict[str, str] = {
     "self-protection-grants-approve": (
         "Matched structurally on the command's argv: the product CLI is the argv's own "
         "program and its leading subcommands approve an app's grant request (which "
-        "creates a credential for that app) or resume a paused grant. Those are the "
+        "creates a credential for that app), resume a paused grant, or make or renew a "
+        "credential for the owner's program on another machine (create-remote, "
+        "renew-remote). Those are the "
         "machine owner's decisions, so an agent's shell may not run them or their help: "
         "tell the user the exact command to run in their own terminal. Reading, showing "
         "and denying requests stay allowed. This floor has no catalog row and no opt-out."
@@ -379,7 +395,7 @@ _GRANTS_NAME_HEAD_RE = re.compile(r"[\w.:/\\-]*")
 _GRANTS_NAME_CORE_RE = re.compile(r"kiro[-._]?crew", re.IGNORECASE)
 _GRANTS_NAME_TAIL_RE = re.compile(r"[\w.]")
 _GRANTS_WORD_RE = re.compile("grants", re.IGNORECASE)
-_GRANTS_VERB_RE = re.compile("approve|resume", re.IGNORECASE)
+_GRANTS_VERB_RE = re.compile("approve|resume|create-remote|renew-remote", re.IGNORECASE)
 _GRANTS_GAP_RE = re.compile(r"[\s,\[\]\(\)+*'\"=\w-]*", re.IGNORECASE)
 # A call that executes a string: the sink list of ``credential-exfil-kirocrew-token-argv``,
 # then ``\s*\(?\s*[a-z]{0,2}`` and the string's opening quote. Read backwards from each
@@ -409,7 +425,9 @@ _GRANTS_SYNC_RE = re.compile(r"sync\Z", re.IGNORECASE)
 _GRANTS_EXEC_OWNER_RE = re.compile(r"(?:os|child_process)\.\Z", re.IGNORECASE)
 _GRANTS_SINK_NAME_RE = re.compile(r"\b(?:kiro[-._]?crew|irocrew)\b", re.IGNORECASE)
 _GRANTS_SINK_WORD_RE = re.compile(r"\bgrants\b", re.IGNORECASE)
-_GRANTS_SINK_VERB_RE = re.compile(r"\b(?:approve|resume)\b", re.IGNORECASE)
+_GRANTS_SINK_VERB_RE = re.compile(
+    r"\b(?:approve|resume|create-remote|renew-remote)\b", re.IGNORECASE
+)
 
 
 def _is_quoted_name(inner: str) -> bool:
@@ -433,8 +451,8 @@ def _grants_argv_literal_hit(text: str) -> bool:
     r"""Whether *text* holds the name, ``grants`` and the verb as adjacent quoted words.
 
     It is the regex
-      Q [\w.:/\\-]*kiro[-._]?crew[\w.]* Q  GAP*  Q grants Q  GAP*  Q (approve|resume) Q
-    (Q a quote, GAP the separator class) read over the text between consecutive quote
+      Q [\w.:/\\-]*kiro[-._]?crew[\w.]* Q  GAP*  Q grants Q  GAP*  Q VERB Q
+    (Q a quote, GAP the separator class, VERB ``_GRANTS_VERB_RE``) read over the text between consecutive quote
     characters: each quoted word is such a span, and a gap is quotes plus spans made of
     GAP characters only. One pass over those spans, so the cost is linear in *text*
     with no length cutoff. The earliest name and the earliest ``grants`` after it are

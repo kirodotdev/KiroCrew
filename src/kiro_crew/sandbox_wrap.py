@@ -8,12 +8,15 @@ name here stays readable and patchable as ``kiro_crew.sandbox.<name>``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import json
 import logging
 import os
 import sys
 import threading
 import time
+from typing import TYPE_CHECKING
 
 from kiro_crew.constants import (
     KIROCREW_SANDBOX_TOOL_ENV,
@@ -422,6 +425,118 @@ def userns_available() -> bool:
 
 _backend: str | None = None  # "namespace", "sandbox-exec", "none"
 
+#: Whether a child started outside Kiro Crew's seal (``off``, delegation, no backend).
+_unsealed_spawn = False
+#: When this process's seal began, held only in its memory; ``None`` from the first
+#: unsealed writer it sees, as only a restart can start a new seal.
+_seal_began: "float | None" = time.time()
+
+
+def _seal_record():
+    """The sticky unsealed-spawn marker, in the tree sealed agents cannot change."""
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    return kiro_agents_dir() / ".sandbox-unsealed"
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from typing import Any
+
+#: Inside :func:`held_unsealed_note`: whether the argv being prepared starts unsealed.
+_UNSEALED_HELD: "contextvars.ContextVar[list[bool] | None]" = contextvars.ContextVar(
+    "unsealed_held", default=None
+)
+
+
+class UnsealedLaunch:
+    """One launch's held note (:func:`held_unsealed_note`): whether the argv it prepared
+    starts unsealed. ``sandbox_rlimit.popen_limited`` hands :meth:`marker` to its trusted
+    launcher, which writes it once it has started and before it runs the job; with no
+    launcher it calls :meth:`record` just before the spawn. :meth:`started` follows a
+    spawn that started."""
+
+    def __init__(self, held: "list[bool]") -> None:
+        self._held = held
+
+    def marker(self) -> "str | None":
+        """The marker the launcher writes, or ``None`` when it starts sealed or on Windows."""
+        return str(_seal_record()) if self._held and sys.platform != "win32" else None
+
+    def record(self) -> bool:
+        if self._held:
+            _record_unsealed_spawn()
+        return bool(self._held)
+
+    def started(self) -> None:
+        global _unsealed_spawn
+        if self._held:
+            _unsealed_spawn = True
+
+    def finished(self) -> None:
+        """After the launch's child is done: the launcher reports a marker it could not
+        write only on the job's stderr, so a marker still absent is logged here."""
+        marker = self.marker()
+        if marker is not None and not os.path.lexists(marker):
+            logger.warning("could not write %s; other processes may trust specs", marker)
+
+
+@contextlib.contextmanager
+def held_unsealed_note() -> "Iterator[UnsealedLaunch]":
+    """Around :func:`wrap_argv` for a launch that may still stop before its child runs:
+    an unsealed spawn it prepares is noted only through the :class:`UnsealedLaunch` this
+    yields, at the launch, so a launch stopped first leaves the seal as it was."""
+    held: list[bool] = []
+    token = _UNSEALED_HELD.set(held)
+    try:
+        yield UnsealedLaunch(held)
+    finally:
+        _UNSEALED_HELD.reset(token)
+
+
+def held_wrap(wrap: "Callable[..., Any]", *args: object) -> "tuple[Any, UnsealedLaunch]":
+    """``wrap(*args)``, an argv wrap, with its unsealed note held for the caller to
+    :meth:`~UnsealedLaunch.record` just before the spawn (:func:`held_unsealed_note`)."""
+    with held_unsealed_note() as launch:
+        return wrap(*args), launch
+
+
+def _note_unsealed_spawn() -> None:
+    """Unseal this process, and every other through the marker, now or, inside
+    :func:`held_unsealed_note`, at the launch."""
+    held = _UNSEALED_HELD.get()
+    if held is not None:
+        held.append(True)
+        return
+    _record_unsealed_spawn()
+
+
+def _record_unsealed_spawn() -> None:
+    """Unseal this process, and every other through the marker. Windows is never sealed."""
+    global _unsealed_spawn
+    _unsealed_spawn = True
+    if sys.platform == "win32":
+        return
+    record = _seal_record()
+    try:  # created, never opened through a link nor truncated
+        record.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        os.close(os.open(record, flags, 0o600))
+    except FileExistsError:
+        pass
+    except OSError:
+        logger.warning("could not write %s; other processes may trust specs", record)
+
+
+def sealed_since() -> "float | None":
+    """When the seal began, as the ``ctime`` a spec saved since must pass; ``None``
+    once a child started outside the seal, by this process or by any other (the
+    marker), may write. A spec saved before this process started is not trusted."""
+    global _seal_began
+    if _unsealed_spawn or os.path.lexists(_seal_record()):
+        _seal_began = None
+    return _seal_began
+
 
 def unavailable_kind() -> str:
     """Classify a backend-less host for callers that offer a PERSISTENT opt-in.
@@ -750,11 +865,13 @@ def wrap_argv(
             unset_args = _sandbox_env_unset_args(
                 "standard", strip_python_env, forward_ssh_auth_sock
             )
+            _note_unsealed_spawn()
             if unset_args:
                 return [_pinned_env_bin(), *unset_args, *argv], None
             return list(argv), None
         # Fix #3: Make the degradation loud — both layers are inactive.
         _warn_mode_off_unconfined(argv, kiro_spawn_off)
+        _note_unsealed_spawn()
         return argv, None
 
     # Already inside a Kiro Crew sandbox (script cron, sandboxed agent child, app
@@ -990,6 +1107,7 @@ def wrap_argv(
                 governance_floor=governance_floor,
             )
             if delegated is not None:
+                _note_unsealed_spawn()
                 return delegated
             if sys.platform == "darwin":
                 # Preserve macOS's audit-failure fallback: once delegation is
@@ -1158,6 +1276,7 @@ def wrap_argv(
                 and _classify_unavailable(transient) == "no_backend"
                 and not governance_floor
             ):
+                _note_unsealed_spawn()
                 return _first_party_no_backend_passthrough(argv, sandbox_level, strip_python_env)
             from kiro_crew.config.paths import data_home_display
 
@@ -1458,4 +1577,5 @@ def wrap_argv(
                 exc_info=True,
             )
         _warn_no_isolation(mode, granted_by)
+        _note_unsealed_spawn()
     return argv, None

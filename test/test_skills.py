@@ -1122,31 +1122,34 @@ class TestDisabledAppSkillsAreNotTriggered:
         assert loader.get_triggered_skills("please deploy this") == ["deploy_web/artifact-deploy"]
 
     @staticmethod
-    def _link_shipped_builtin_skill(skills: Path) -> str:
-        """Flat-link a REAL shipped builtin's skill into *skills*, as bridges does.
+    def _link_shipped_builtin_skill(skills: Path, monkeypatch) -> str:
+        """Flat-link a shipped builtin's skill into *skills*, as bridges does.
 
-        Uses ``auto-improvement``'s ``ai-discover``: the flat name sorts before
-        the app name, so the flat registration is the one ``_iter_skill_files``'s
-        ``seen_real`` dedup keeps -- and its realpath resolves into the PACKAGE
-        tree (``apps/builtins/auto_improvement/skills/ai-discover``), not the
-        data-home apps root. Returns the app's manifest name.
+        No built-in app ships a skill, so the package tree is a stand-in whose
+        ``apps/builtins/demo_pkg`` is named ``demo-pkg`` in its manifest. The flat
+        name sorts before the app name, so the flat registration is the one
+        ``_iter_skill_files``'s ``seen_real`` dedup keeps -- and its realpath
+        resolves into the PACKAGE tree, not the data-home apps root. Returns the
+        app's manifest name.
         """
         import kiro_crew.skills as skills_mod
 
-        target = (
-            Path(skills_mod.__file__).parent
-            / "apps"
-            / "builtins"
-            / "auto_improvement"
-            / "skills"
-            / "ai-discover"
+        package = skills.parent / "package"
+        app = package / "apps" / "builtins" / "demo_pkg"
+        target = app / "skills" / "ai-discover"
+        target.mkdir(parents=True)
+        (target / "SKILL.md").write_text(
+            "---\nname: ai-discover\ndescription: d\ntriggers: hotspots\n---\n\nb\n",
+            encoding="utf-8",
         )
+        (app / "app.json").write_text('{"name": "demo-pkg"}', encoding="utf-8")
+        monkeypatch.setattr(skills_mod, "_INSTALLED_PACKAGE_DIR", package)
         skills.mkdir(parents=True, exist_ok=True)
         try:
             (skills / "ai-discover").symlink_to(target, target_is_directory=True)
         except OSError:
             pytest.skip("symlinks unavailable on this platform")
-        return "auto-improvement"
+        return "demo-pkg"
 
     def test_a_disabled_builtins_package_tree_skill_is_gated(self, tmp_path, monkeypatch):
         """A shipped builtin registers its skills
@@ -1154,7 +1157,7 @@ class TestDisabledAppSkillsAreNotTriggered:
         nothing -- can be the registration the walk keeps. Ownership must resolve
         through the builtin's manifest, not only the data-home apps root."""
         skills = tmp_path / "skills"
-        app = self._link_shipped_builtin_skill(skills)
+        app = self._link_shipped_builtin_skill(skills, monkeypatch)
         self._apps(**{app: False})
         loader = _settled(
             SkillsLoader(
@@ -1169,7 +1172,7 @@ class TestDisabledAppSkillsAreNotTriggered:
     def test_an_enabled_builtins_package_tree_skill_still_triggers(self, tmp_path, monkeypatch):
         """The gate's other direction: enabling the builtin restores matching."""
         skills = tmp_path / "skills"
-        app = self._link_shipped_builtin_skill(skills)
+        app = self._link_shipped_builtin_skill(skills, monkeypatch)
         self._apps(**{app: True})
         loader = _settled(
             SkillsLoader(

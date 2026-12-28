@@ -9,8 +9,9 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_active_session_keys``, ``_finished_session_keys``,
-``_interrupt_alert``, ``_push_refresh``, ``_run_ending_alert``, ``_timeout_alert``.
+Instance fields written: ``_active_session_keys``, ``_app_starter``, ``_changed_script_alert``,
+``_finished_session_keys``, ``_interrupt_alert``, ``_push_refresh``, ``_run_ending_alert``,
+``_timeout_alert``.
 
 Instance fields read: ``_active_session_lock``, ``_history``, ``_runs``.
 """
@@ -158,6 +159,11 @@ def claimed_run_count(self: CronService) -> int:
     return len(self._claims)
 
 
+def claimed_job_ids(self: CronService) -> frozenset[str]:
+    """The jobs with a claimed run now, from the claim to its end, a jitter wait included."""
+    return frozenset(self._claims)
+
+
 def hold_claims(self: CronService, held: bool) -> None:
     """Hold back, or let through again, every new run claim. Loop-only.
 
@@ -258,6 +264,22 @@ def set_refresh_callback(self: CronService, cb: Any) -> None:
     self._push_refresh = cb
 
 
+def set_app_starter(self: CronService, cb: Any) -> None:
+    """Set ``cb(app)``, what a run of an app's job awaits first: None when there is nothing to.
+
+    The awaitable answers True once *app* is up, or was turned off, however long that takes,
+    and False when the gateway stops before that. The gateway starts an app when it is first
+    needed, and a job is one who needs it.
+    """
+    self._app_starter = cb
+
+
+def set_changed_script_alert(self: CronService, cb: Any) -> None:
+    """Set the coroutine function ``cb(job, reason)`` that tells the owner a page
+    refresh script changed, for a change found outside a run (``report_changed_script_async``)."""
+    self._changed_script_alert = cb
+
+
 def set_timeout_alert(self: CronService, cb: Any) -> None:
     """Set the coroutine function ``cb(job, detail)`` that tells the user a run timed out.
 
@@ -289,6 +311,12 @@ def set_interrupt_alert(self: CronService, cb: Any) -> None:
     self._interrupt_alert = cb
 
 
+#: ``trigger_run(refusal=)``: a run of the job holds its claim.
+RUN_REFUSED_RUNNING = "running"
+#: ``trigger_run(refusal=)``: a restart's committed hold refuses every new claim.
+RUN_REFUSED_HELD = "held"
+
+
 def trigger_run(
     self: CronService,
     job_id: str,
@@ -296,8 +324,14 @@ def trigger_run(
     expected_owner: str | None = None,
     on_done: Callable[[], None] | None = None,
     initiator: str = "",
+    refusal: list[str] | None = None,
 ) -> bool:
     """Start a manual run of ``job_id`` now; False when one is in flight or claims are held.
+
+    *refusal*, when given, gets the reason of a False: :data:`RUN_REFUSED_RUNNING` (a
+    claim is held, ``is_running``, a run being torn down included) or
+    :data:`RUN_REFUSED_HELD` (a restart holds every claim), so a caller that says why
+    reads it from the decision itself.
 
     Claims are held while a restart's committed hold stands (:meth:`hold_claims`).
 
@@ -314,6 +348,8 @@ def trigger_run(
     """
     self.discard_finished_run(job_id)
     if self.is_running(job_id) or self._claims_held is True:
+        if refusal is not None:
+            refusal.append(RUN_REFUSED_RUNNING if self.is_running(job_id) else RUN_REFUSED_HELD)
         return False
     task = asyncio.create_task(
         self.run_job(job_id, expected_owner=expected_owner, initiator=initiator)

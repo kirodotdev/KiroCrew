@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat, sdk_extras
-from kiro_crew.browser_harness import HARNESS_VERSION, build_deps, chromium
+from kiro_crew.browser_harness import HARNESS_VERSION, build_deps, chromium, venv_links
 from kiro_crew.platform_compat import IS_WINDOWS
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -113,7 +113,7 @@ _ISOLATED: tuple[str, ...] = ("-I",)
 #: Environment prefixes the children never inherit. ``-I`` already ignores the
 #: ``PYTHON*`` family inside the interpreter; pip reads ``PIP_*`` itself
 #: (``PIP_INDEX_URL``, ``PIP_FIND_LINKS``, a config file) and is given only the
-#: two values in :func:`_child_env`, plus, on the first attempt against the user's
+#: values :func:`_child_env` sets, plus, on the first attempt against the user's
 #: own index, the index keys they set (:func:`_pip_install`). The proxy variables
 #: ARE inherited: pip needs them to reach the index on a proxied network.
 _SCRUBBED_ENV_PREFIXES: tuple[str, ...] = ("PYTHON", "PIP_")
@@ -154,12 +154,18 @@ ProgressCallback = Callable[[str, str], None]
 
 
 class InstallError(RuntimeError):
-    """A step failed; ``detail`` is the bounded, operator-readable reason."""
+    """A step failed; ``detail`` is the bounded, operator-readable reason.
 
-    def __init__(self, stage: str, detail: str) -> None:
+    ``message`` is what the install job shows: ``<stage>: <detail>``, or, for a
+    *plain* detail that already leads with a sentence for the owner, the detail
+    alone, cut from its end so that sentence survives the cap.
+    """
+
+    def __init__(self, stage: str, detail: str, *, plain: bool = False) -> None:
         super().__init__(f"{stage}: {detail}")
         self.stage = stage
-        self.detail = detail[-ERROR_DETAIL_CAP:]
+        self.detail = detail[:ERROR_DETAIL_CAP] if plain else detail[-ERROR_DETAIL_CAP:]
+        self.message = self.detail if plain else f"{stage}: {self.detail}"
 
 
 @dataclass(frozen=True)
@@ -231,6 +237,9 @@ def install_state(home: Path) -> InstallState:
     # a file after the base Python it starts is removed; ask ``pyvenv.cfg`` instead.
     if have_python and IS_WINDOWS:
         have_python = _venv_base_python_present(prefix)
+    # So does a POSIX copy, made on a data home without symlinks.
+    elif have_python:
+        have_python = not venv_links.copied_base_missing(venv_dir(prefix))
     installed = have_python and version == HARNESS_VERSION
     return InstallState(
         prefix=prefix,
@@ -365,7 +374,8 @@ def install_sync(
                 should_stop=stop.is_set if stop is not None else None,
             )
         except chromium.ChromiumDownloadError as exc:
-            raise InstallError(chromium.STAGE_DOWNLOADING, str(exc)) from exc
+            plain = isinstance(exc, chromium.ChromiumCertificateError)
+            raise InstallError(chromium.STAGE_DOWNLOADING, str(exc), plain=plain) from exc
     notify(STAGE_FINISHING, str(prefix))
     return install_state(home)
 
@@ -441,10 +451,26 @@ def _install_harness(
         # dangling or not, so the links into the removed Python go first. It
         # rewrites ``pyvenv.cfg`` and the links and leaves site-packages as it is;
         # ``--without-pip`` keeps the pip the venv already has.
+        # A venv of copies is repaired by the linkless child, which refreshes its
+        # ``libpython``; asked before its copies are unlinked.
+        upgrade = venv_links.upgrade_venv_args(venv_dir(prefix))
+        copies = upgrade[0] == "-c"
+        if copies:
+            # A copy cut short (a full disk) is still a file beside a valid
+            # ``pyvenv.cfg``, so the marker goes until the copy has started once:
+            # a repair that fails part-way reads as "not installed".
+            (prefix / MARKER_FILE).unlink(missing_ok=True)
         _drop_dangling_interpreter_links(prefix)
-        repair_argv = [sys.executable, *_ISOLATED, "-m", "venv", "--upgrade", "--without-pip"]
+        repair_argv = [sys.executable, *_ISOLATED, *upgrade, "--without-pip"]
         repair_argv.append(str(venv_dir(prefix)))
         _step(run, repair_argv, _VENV_TIMEOUT_SECS, STAGE_CREATING_VENV)
+        if copies:
+            _step(
+                run,
+                [str(python), *_ISOLATED, "-c", "import sys"],
+                _VENV_TIMEOUT_SECS,
+                STAGE_CREATING_VENV,
+            )
     elif rebuild:
         if before_clear is not None:
             before_clear()
@@ -455,11 +481,7 @@ def _install_harness(
         notify(STAGE_CREATING_VENV, str(prefix))
         # ``--clear`` empties the venv directory, and only it: Chromium lives in
         # ``<prefix>/chromium``, beside ``<prefix>/venv``, and is not touched.
-        venv_argv = [sys.executable, *_ISOLATED, "-m", "venv", "--clear"]
-        if gateway_pip:
-            venv_argv.append("--without-pip")
-        venv_argv.append(str(venv_dir(prefix)))
-        _step(run, venv_argv, _VENV_TIMEOUT_SECS, STAGE_CREATING_VENV)
+        _create_venv(prefix, run, without_pip=gateway_pip)
     notify(STAGE_INSTALLING_HARNESS, HARNESS_VERSION)
     if gateway_pip:
         pip_argv = [sys.executable, *_ISOLATED, "-m", "pip", "--python", str(python)]
@@ -468,6 +490,16 @@ def _install_harness(
     _pip_install(run, [*pip_argv, *_PIP_ARGS, str(LOCK_FILE)])
     _check_stop(stop, STAGE_INSTALLING_HARNESS)
     _write_marker(prefix)
+
+
+def _create_venv(
+    prefix: Path, run: Callable[..., subprocess.CompletedProcess[str]], *, without_pip: bool
+) -> None:
+    """Make the prefix's venv anew, also on a filesystem without symlinks."""
+    argv = [sys.executable, *_ISOLATED, *venv_links.fresh_venv_args(venv_dir(prefix))]
+    if without_pip:
+        argv.append("--without-pip")
+    _step(run, [*argv, str(venv_dir(prefix))], _VENV_TIMEOUT_SECS, STAGE_CREATING_VENV)
 
 
 def _pip_install(run: Callable[..., subprocess.CompletedProcess[str]], argv: list[str]) -> None:
@@ -538,8 +570,7 @@ def _copy_runtime_harness(
     """Copy the runtime's recorded package files into a fresh, sealed venv."""
     (prefix / MARKER_FILE).unlink(missing_ok=True)
     notify(STAGE_CREATING_VENV, str(prefix))
-    venv_argv = [sys.executable, *_ISOLATED, "-m", "venv", "--clear", "--without-pip"]
-    _step(run, [*venv_argv, str(venv_dir(prefix))], _VENV_TIMEOUT_SECS, STAGE_CREATING_VENV)
+    _create_venv(prefix, run, without_pip=True)
     notify(STAGE_INSTALLING_HARNESS, HARNESS_VERSION)
     site = _venv_site_packages(prefix)
     # A replaced FIFO must not block the open before fstat can refuse it.
@@ -771,13 +802,22 @@ def venv_home_python_present(venv: Path) -> bool:
 
 
 def _drop_dangling_interpreter_links(prefix: Path) -> None:
-    """Unlink each ``python*`` entry of the venv's script directory whose target is gone."""
+    """Unlink each ``python*`` entry of the venv's script directory whose target is gone.
+
+    In a venv of copies (a data home without symlinks) every ``python*`` copy goes:
+    ``venv --upgrade`` keeps an entry that exists, and a copy outlives its base Python.
+    """
+    copied = not IS_WINDOWS and venv_links.copied_interpreter(venv_dir(prefix))
     try:
         entries = list(venv_python(prefix).parent.iterdir())
     except OSError:
         return
     for entry in entries:
-        if entry.name.startswith("python") and entry.is_symlink() and not entry.exists():
+        if not entry.name.startswith("python"):
+            continue
+        if entry.is_symlink() and not entry.exists():
+            entry.unlink(missing_ok=True)
+        elif copied and not entry.is_symlink() and entry.is_file():
             entry.unlink(missing_ok=True)
 
 
@@ -872,7 +912,7 @@ def _run(
 
 
 def _child_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
-    """The gateway's environment minus the ``PYTHON*`` and ``PIP_*`` families, plus our three.
+    """The gateway's environment minus the ``PYTHON*`` and ``PIP_*`` families, plus our own four.
 
     ``PIP_CONFIG_FILE`` is the null device because pip also reads config files it
     finds from ``HOME`` and the system (``~/.config/pip/pip.conf``,
@@ -884,10 +924,18 @@ def _child_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     settings: pip's default index, the lock's hashes pinning every file it serves.
     The variable also reaches the pip that builds an sdist's build environment,
     which a command-line flag would not.
+
+    ``PYTHONDONTWRITEBYTECODE`` keeps the gateway's own ``site-packages`` as it
+    shipped. ``pip --python <venv>`` restarts the gateway's pip under the venv's
+    interpreter, without ``-I`` and without the write ban the Mac app's own
+    interpreter loads from its ``site-packages``, so that pip would cache its
+    modules beside their sources, inside the signed app, and break its signature.
+    The packages pip installs are still compiled: pip asks for that explicitly.
     """
     source = os.environ if base is None else base
     env = {k: v for k, v in source.items() if not k.upper().startswith(_SCRUBBED_ENV_PREFIXES)}
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PIP_NO_INPUT"] = "1"
     env["PIP_CONFIG_FILE"] = os.devnull
     return env

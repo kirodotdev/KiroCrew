@@ -14,7 +14,7 @@
  * state is supplied BY the host as a registry entry instead.
  */
 import React, { lazy, memo, Suspense } from 'react'
-import { Clock, AppWindow, LoaderCircle, CircleSlash, CircleAlert, CircleDot, Lock, PanelRight, Copy, Check, ChevronDown, ChevronUp } from 'lucide-react'
+import { Clock, AppWindow, LoaderCircle, CircleSlash, CircleAlert, CircleDot, Lock, PanelRight, Copy, Check, ChevronDown, ChevronUp, Webhook } from 'lucide-react'
 import { i18nT } from '../i18n/t'
 import type { MessageQuote } from '../chat-core/composer/messageQuote'
 import { isNoteRow } from '../lib/noteContract'
@@ -65,7 +65,7 @@ import { grillRowId } from '../components/chat/GrillCard'
 import { grillKeysSentAfter } from './protocol/grillMarker'
 import { ToolDetails } from '../pages/chat/ToolDetails'
 import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
-import { REASONING_ROLES, stripAppEnvelope } from '../pages/chat/groupDisplayItems'
+import { REASONING_ROLES, stripAppEnvelope, stripWebhookFrame } from '../pages/chat/groupDisplayItems'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import MessageErrorBoundary from '../components/MessageErrorBoundary'
 import { renderUserContent } from '../pages/chat/ChatPageMessageContent'
@@ -887,20 +887,24 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     render: (m, ctx) => {
       const cronLabel = (m.meta?.cronLabel as string) || ''
       const appLabel = (m.meta?.appLabel as string) || ''
+      const webhookLabel = m.meta?.injectKind === 'webhook' ? String(m.meta.webhookLabel || i18nT('nav.webhooks')) : ''
       const stripped = cronLabel
         ? m.content.replace(/^\[Cron notification from ".*"\]\n/, '').replace(/\n\[End of cron notification\]$/, '')
         : appLabel
           ? stripAppEnvelope(m.content)
-          : m.content
+          : webhookLabel
+            ? stripWebhookFrame(m.content)
+            : m.content
       // A note's marker is consumed into the pill row, so rendering it too would show the
       // same choices twice. Non-note inject rows keep it: there it is prose, not syntax.
       const cleanContent = isNoteRow(m) ? parseOptions(stripped).text : stripped
       return ctx.wrapper(
         <>
           {cronLabel && <span className="text-muted text-[11px] leading-4 font-medium px-1 mb-1"><Clock size={11} className="inline mr-0.5" />{cronLabel}</span>}
+          {webhookLabel && <span className="text-muted text-[11px] leading-4 font-medium px-1 mb-1" data-testid="webhook-message-label"><Webhook size={11} className="inline mr-0.5" aria-hidden="true" />{webhookLabel}</span>}
           {!cronLabel && appLabel && <span className="text-muted text-[11px] leading-4 font-medium px-1 mb-1 cursor-help" title={i18nT('components.mcpApp.from_app_tooltip')}><AppWindow size={11} className="inline mr-0.5" />{i18nT('components.mcpApp.from_app', { app: appLabel.split('/')[0] })}</span>}
           <div className="mc-message-font-scope msg-content px-4 py-3 leading-relaxed rounded-lg bg-warn-subtle text-text ring-1 ring-inset forced-colors:border ring-warn/30 rounded-bl-[4px] overflow-hidden min-w-0" style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}>
-            <MessageErrorBoundary rawContent={cleanContent}><MarkdownRenderer content={cleanContent} onArtifactOpen={ctx.onArtifactOpen} softBreaks /></MessageErrorBoundary>
+            <MessageErrorBoundary rawContent={cleanContent}><MarkdownRenderer content={cleanContent} onArtifactOpen={ctx.onArtifactOpen} softBreaks claimChatLinks /></MessageErrorBoundary>
           </div>
         </>,
       )

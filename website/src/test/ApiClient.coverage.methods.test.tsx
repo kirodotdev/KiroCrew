@@ -626,7 +626,8 @@ describe('every api method issues one well-formed /api request', () => {
   // anchor navigates to and issues no fetch, so the one-request probe below
   // cannot apply. Covered by a direct URL assertion in `query-string builders`
   // (`ApiClient.coverage.construction.test.tsx`).
-  const HAND_TESTED = new Set(['sttTranscribe', 'uploadFiles', 'uploadCrewAvatar', 'uploadCanvasImage', 'installFromRegistryStream', 'exportPlanYaml', 'skills', 'slashCommands', 'appSessionStatus', 'wakatimeExportUrl'])
+  // `chatSlotMoved` asks nobody about a chat this page holds nothing of (`earlyChat.test.ts`).
+  const HAND_TESTED = new Set(['sttTranscribe', 'uploadFiles', 'uploadCrewAvatar', 'uploadCanvasImage', 'installFromRegistryStream', 'exportPlanYaml', 'skills', 'slashCommands', 'appSessionStatus', 'wakatimeExportUrl', 'chatSlotMoved'])
 
   type AnyFn = (...args: unknown[]) => unknown
   const methods = Object.entries(api as unknown as Record<string, AnyFn>)
@@ -824,5 +825,15 @@ describe('memory saves reject a refused write', () => {
   it.each(saves)('%s resolves the parsed body on a 2xx', async (_name, save) => {
     fetchMock.mockResolvedValue(okJson({ ok: true }))
     await expect(save()).resolves.toEqual({ ok: true })
+  })
+
+  // `base` lets the gateway refuse a Save started from an older text. Without one
+  // the key stays off the wire and the gateway compares against its own read.
+  it.each(['saveMemoryPreferences', 'saveMemoryProjects', 'saveMemoryHistory'] as const)('%s sends the loaded text as base', async name => {
+    fetchMock.mockResolvedValue(okJson({ ok: true }))
+    await api[name]('typed', undefined, 'loaded')
+    await api[name]('typed', undefined, '')
+    await api[name]('typed')
+    expect([0, 1, 2].map(n => call(n).body)).toEqual([{ content: 'typed', base: 'loaded' }, { content: 'typed', base: '' }, { content: 'typed' }])
   })
 })

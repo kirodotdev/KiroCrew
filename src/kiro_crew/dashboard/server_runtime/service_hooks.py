@@ -75,6 +75,9 @@ async def _sweep_remote_closes(state: DashboardState) -> None:
     back already read connected; the sweep reads the switch itself. Patrol ticks
     repeat it; nothing here runs on a timer. Never raises.
     """
+    from kiro_crew.dashboard import tab_restore
+
+    await tab_restore.until_jobs_may_start(state)
     from kiro_crew.dashboard.handlers import remote_puller
 
     await remote_puller.sweep_closes(state)

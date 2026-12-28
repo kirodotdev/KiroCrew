@@ -7,6 +7,9 @@ import { NEVER_STARTED_PREFIX } from '../pages/chat/subagentQueuedReason'
 /** The gate's terminal for a start the low-memory wait ended past its bound
  *  (`QUEUED_WAIT_EXPIRED_TEXT`, backend). */
 const LOW_MEMORY_EXPIRED = `${NEVER_STARTED_PREFIX} (not enough memory freed up in time); retry once memory frees up`
+/** The gate's terminal for a start the per-lane memory share held past the
+ *  bound (`LANE_SHARE_NEVER_STARTED`, backend). */
+const LANE_SHARE_EXPIRED = 'never started: waiting for its turn (subagents in another lane kept waiting to start and this lane already ran its share); retry once a running agent finishes'
 import type { RootState } from '../store'
 import type { ChatMessage, SubagentActivity } from '../types'
 
@@ -440,6 +443,27 @@ describe('SubagentRunCard rendering', () => {
     expect(notes).toHaveLength(2)
     expect(notes[0]).toContain('1 never started — macOS memory pressure did not ease in time')
     expect(notes[1]).toContain('2 never started — not enough memory freed up in time')
+  })
+
+  it('names the per-lane share, not memory, for members it held past the bound', () => {
+    const store = createTestStore({
+      chat: {
+        activeSlot: SLOT,
+        subagents: {
+          a1: { ...agent('a1', 'error'), error: LANE_SHARE_EXPIRED },
+          a2: { ...agent('a2', 'error'), error: LANE_SHARE_EXPIRED },
+          a3: { ...agent('a3', 'error'), error: LOW_MEMORY_EXPIRED },
+        },
+        subagentQueued: {},
+      } as unknown as ChatState,
+    })
+    renderWithProviders(<SubagentRunCard launch={launch} slot={SLOT} />, { store })
+    expect(screen.getByText('3 agents never started')).toBeTruthy()
+    const notes = screen.getAllByTestId('subagent-card-never-started-reason').map(n => n.textContent ?? '')
+    expect(notes).toEqual([
+      '2 never started — waiting for their turn: subagents in another lane kept waiting to start; once a running agent finishes, use “Retry failed” in the Subagents panel',
+      '1 never started — not enough memory freed up in time; free up memory, then use “Retry failed” in the Subagents panel',
+    ])
   })
 
   it('renders no never-started line for an ordinary settled wave', () => {

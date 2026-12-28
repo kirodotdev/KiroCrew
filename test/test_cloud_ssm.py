@@ -1504,6 +1504,40 @@ class TestSessionManagerPlugin:
 
 
 class TestRunCommand:
+    def test_the_time_each_read_takes_counts_toward_the_wait(self, monkeypatch):
+        clock = [0.0]
+        reads: list[float] = []
+
+        def sleep(secs):
+            clock[0] += secs
+
+        def slow_read(args, profile="", region="", *, timeout=aws.DEFAULT_TIMEOUT):
+            reads.append(clock[0])
+            clock[0] += 60.0  # a read that hangs for its whole timeout
+            return (0, json.dumps({"Status": "InProgress"}), "")
+
+        monkeypatch.setattr(ssm, "_sleep", sleep)
+        monkeypatch.setattr(ssm, "_monotonic", lambda: clock[0])
+        monkeypatch.setattr(aws, "checked_json", lambda *a, **k: {"Command": {"CommandId": "c"}})
+        monkeypatch.setattr(aws, "run_aws", slow_read)
+        res = ssm.run_command("i-0abc", "true", "dev", total_wait=100, poll_secs=5)
+        assert res.status == "TimedOut"
+        assert reads == [0.0, 65.0], "the second read already passed the 100 s bound"
+
+    def test_a_cancel_stops_the_wait_between_reads(self, monkeypatch):
+        reads: list[int] = []
+
+        def read(args, profile="", region="", *, timeout=aws.DEFAULT_TIMEOUT):
+            reads.append(1)
+            return (0, json.dumps({"Status": "InProgress"}), "")
+
+        monkeypatch.setattr(ssm, "_sleep", lambda *_a: None)
+        monkeypatch.setattr(aws, "checked_json", lambda *a, **k: {"Command": {"CommandId": "c"}})
+        monkeypatch.setattr(aws, "run_aws", read)
+        res = ssm.run_command("i-0abc", "true", "dev", total_wait=600, cancelled=lambda: True)
+        assert res.status == "Cancelled" and res.ok is False
+        assert reads == [1]
+
     def test_success(self, monkeypatch):
         monkeypatch.setattr(ssm, "_sleep", lambda *_a: None)
 

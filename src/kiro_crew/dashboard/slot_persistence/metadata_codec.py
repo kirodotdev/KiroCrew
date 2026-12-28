@@ -616,7 +616,7 @@ def _creator_line(slot: Any) -> str:
     creator = str(getattr(slot, "_created_by", "") or "")
     if creator:
         # circular import: session control imports the chat persistence facade.
-        from kiro_crew.dashboard.session_control_parts.session_revive import UNVERIFIED_CREATOR
+        from kiro_crew.dashboard.session_control_parts.caller_access import UNVERIFIED_CREATOR
 
         if creator == UNVERIFIED_CREATOR:
             return str(getattr(slot, "_saved_created_by", "") or "") or creator
@@ -1876,9 +1876,8 @@ def slot_args(meta: dict[str, Any], purpose: Purpose) -> dict[str, Any]:
             from kiro_crew.dashboard import chat_persistence as cp
 
             own = own_linked_session_key(meta, purpose.own_transcript_key())
-            flagged = bool(meta.get("channel_origin") or own)
             unattended = cp.is_cron_link(own) or cp.is_task_review_link(own)
-            args["channel_origin"] = flagged and not unattended
+            args["channel_origin"] = not unattended and cp.marks_channel(meta, purpose.name, own)
     args["origin"] = str(meta.get("origin") or "")
     return args
 

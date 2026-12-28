@@ -449,7 +449,7 @@ async def _judge(
         "goal": goal,
         "page_title": snap.title,
         "page": snap.outline,
-        "text": text[:PAGE_TEXT_CAP],
+        "text": await asyncio.to_thread(_decide.clip, text, PAGE_TEXT_CAP),
         "loop_stop": stop,
         # Step words are page text (element names): they ride the fenced state and
         # the questions name them by key only.

@@ -615,6 +615,40 @@ class TestFontRoleRejectedAtInstall:
         assert err is not None
 
 
+class TestSettingsTilesKey:
+    """theme.json `settingsTiles` opts a pack's Settings tiles into its palette.
+    Install accepts only "fixed" (the default) and "palette", at any level; a
+    re-read keeps an unknown value loading, the same install-only rule as a
+    font's `role`, and the detail route then treats it as fixed."""
+
+    def _pack(self, tmp_path: Path, **extra: object) -> Path:
+        d = tmp_path / "tiles-pack"
+        d.mkdir(parents=True, exist_ok=True)
+        manifest = {"slug": "tiles-pack", "name": "Tiles", "level": 0, "formatVersion": 1}
+        _write(d / "theme.json", {**manifest, **extra})
+        _write(d / "variables.json", _VALID_VARS)
+        return d
+
+    @pytest.mark.parametrize(
+        "extra", [{}, {"settingsTiles": "fixed"}, {"settingsTiles": "palette"}]
+    )
+    def test_absent_fixed_and_palette_install(self, tmp_path: Path, extra: dict) -> None:
+        summary, err = _validate_theme_dir(self._pack(tmp_path, **extra), installing=True)
+        assert err is None, err
+        assert summary is not None
+
+    @pytest.mark.parametrize("bad", ["Palette", "neon", "", None, True, 1, ["palette"], {}])
+    def test_any_other_value_is_refused_at_install(self, tmp_path: Path, bad: object) -> None:
+        summary, err = _validate_theme_dir(self._pack(tmp_path, settingsTiles=bad), installing=True)
+        assert summary is None
+        assert err is not None and "'settingsTiles' must be 'fixed' or 'palette'" in err
+
+    def test_an_unknown_value_still_loads_on_re_read(self, tmp_path: Path) -> None:
+        summary, err = _validate_theme_dir(self._pack(tmp_path, settingsTiles="neon"))
+        assert err is None, err
+        assert summary is not None
+
+
 class TestOverridesFontPin:
     """overrides.css must not pin the UI font: a pin lands below where the Font
     Family preference is applied, so Mono/System would stop working with nothing

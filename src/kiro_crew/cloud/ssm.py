@@ -28,11 +28,12 @@ import re
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from kiro_crew import github_runner, platform_compat, terminal_safe
 from kiro_crew.cloud import aws
@@ -46,6 +47,7 @@ from kiro_crew.cloud.ssm_task_exec import (  # noqa: F401 - re-exported
     TaskExecReadiness,
     task_exec_readiness,
 )
+from kiro_crew.dashboard.urls import SSM_PORT_FORWARD_DOC
 from kiro_crew.deploy.engine import (
     AwsToolLeftOff,
     aws_spawn_env,
@@ -77,8 +79,8 @@ _GROUP_EMPTY_POLL_SECS = 0.05
 
 # Indirection so tests can patch out the poll sleep.
 _sleep = time.sleep
+_monotonic = time.monotonic
 
-_PORT_FORWARD_DOC = "AWS-StartPortForwardingSession"
 _SESSION_MANAGER_PLUGIN = "session-manager-plugin"
 _SESSION_MANAGER_PLUGIN_DOC_URL = (
     "https://docs.aws.amazon.com/systems-manager/latest/userguide/"
@@ -141,12 +143,21 @@ def run_command(
     *,
     run_as: str = "ec2-user",
     total_wait: int = _CMD_TOTAL_WAIT,
+    poll_secs: float = _CMD_POLL_INTERVAL,
+    start_within: int = 0,
+    cancelled: Optional[Callable[[], bool]] = None,
 ) -> CommandResult:
     """Run a shell ``command`` on the instance via SSM and return its output.
 
     Uses ``AWS-RunShellScript``; wraps the command in ``sudo -u <run_as> -i`` so
     it runs as the KiroCrew user with a login shell (PATH, home). Blocks until
-    the invocation completes or ``total_wait`` elapses.
+    the invocation completes or ``total_wait`` elapses, reading the invocation every
+    *poll_secs* (at least one second). With *start_within* (at least 30), SSM drops a
+    command that has not started running that many seconds after it was sent
+    (``--timeout-seconds``), so a command the caller stopped waiting for never runs late. The time
+    each read takes counts toward ``total_wait`` too. A *cancelled* that answers true stops
+    the wait between reads with status ``Cancelled``; the command itself is left to the
+    caller's teardown.
 
     ``run_as`` is charset-validated (Unix username shape) even though every
     caller uses the default today — this is the SSM command chokepoint, so the
@@ -155,21 +166,7 @@ def run_command(
     if not _USERNAME_RE.match(run_as):
         raise aws.AWSError(f"invalid run_as user: {run_as!r}", action="ssm:SendCommand")
     wrapped = _wrap_remote_command(command, run_as)
-    send = aws.checked_json(
-        [
-            "ssm",
-            "send-command",
-            "--instance-ids",
-            instance_id,
-            "--document-name",
-            "AWS-RunShellScript",
-            "--parameters",
-            f"commands={_json_str_list([wrapped])}",
-        ],
-        profile,
-        region,
-        action="ssm:SendCommand",
-    )
+    send = _send_command(instance_id, wrapped, profile, region, start_within)
     command_id = ""
     if isinstance(send, dict):
         command_id = send.get("Command", {}).get("CommandId", "")
@@ -177,8 +174,9 @@ def run_command(
         raise aws.AWSError("ssm send-command returned no CommandId", action="ssm:SendCommand")
 
     deadline = total_wait
-    waited = 0
+    waited = 0.0
     while True:
+        read_started = _monotonic()
         rc, out, err = aws.run_aws(
             [
                 "ssm",
@@ -212,10 +210,14 @@ def run_command(
                     exit_code=exit_code,
                 )
         # "InvocationDoesNotExist" briefly after send — keep polling.
+        waited += max(0.0, _monotonic() - read_started)
         if waited >= deadline:
             return CommandResult(status="TimedOut", stdout="", stderr=err, exit_code=-1)
-        _sleep(_CMD_POLL_INTERVAL)
-        waited += _CMD_POLL_INTERVAL
+        if cancelled is not None and cancelled():
+            return CommandResult(status="Cancelled", stdout="", stderr="", exit_code=-1)
+        interval = max(1.0, float(poll_secs))
+        _sleep(interval)
+        waited += interval
 
 
 def build_port_forward_argv(
@@ -253,7 +255,7 @@ def build_port_forward_argv(
         "--target",
         target,
         "--document-name",
-        document or _PORT_FORWARD_DOC,
+        document or SSM_PORT_FORWARD_DOC,
         "--parameters",
         (
             f"localPortNumber={local_port}"
@@ -1409,6 +1411,13 @@ def resolve_ssm_target(kind: str, name: str, profile: str = "", region: str = ""
 # --- small helpers ---------------------------------------------------------
 
 
+#: A wrapped line longer than this carries the script gzipped. SSM refuses a
+#: ``send-command`` whose parameters and document together pass 97 KB
+#: (``MaxDocumentSizeExceeded``), and a pod verb's script, which carries the host job,
+#: is longer than that as plain Base64.
+PLAIN_WRAP_MAX = 64 * 1024
+
+
 def _wrap_remote_command(command: str, run_as: str) -> str:
     """Wrap a (possibly multi-line) script for reliable execution over SSM.
 
@@ -1416,12 +1425,20 @@ def _wrap_remote_command(command: str, run_as: str) -> str:
     the newlines, gluing statements together — ``set +eKIRO=...`` — which breaks
     any real script). To be newline- and quoting-proof we base64-encode the
     whole script and decode+run it on the box under ``sudo -u <run_as> -i bash``.
+    A line longer than :data:`PLAIN_WRAP_MAX` gzips the script first and the box
+    ``gunzip``\\ s it.
     """
     import base64
+    import gzip
 
-    b64 = base64.b64encode(command.encode("utf-8")).decode("ascii")
+    data = command.encode("utf-8")
+    b64 = base64.b64encode(data).decode("ascii")
+    unpack = "base64 -d"
+    if len(b64) > PLAIN_WRAP_MAX:
+        b64 = base64.b64encode(gzip.compress(data, mtime=0)).decode("ascii")
+        unpack = "base64 -d | gunzip"
     # Single-line, no embedded newlines: SSM can't mangle it.
-    return f"echo {b64} | base64 -d | sudo -u {run_as} -i bash"
+    return f"echo {b64} | {unpack} | sudo -u {run_as} -i bash"
 
 
 def _session_manager_plugin_install_plan(
@@ -1465,7 +1482,11 @@ def _session_manager_plugin_install_plan(
         url, sha256 = _plugin_artifact(
             "linux_arm64" if arch == "arm64" else "linux_64bit", package_path.name
         )
-        installer = shutil.which("dnf") or shutil.which("yum")
+        # sudo looks a bare name up through its own secure_path but runs an absolute
+        # path as given, so the path handed to it comes from the fixed system folders,
+        # never from PATH: a dnf in ~/.local/bin would otherwise run as root.
+        trusted_bin = platform_compat.trusted_system_bin
+        installer = trusted_bin("dnf") or trusted_bin("yum")
         if installer:
             commands = [["sudo", installer, "install", "-y", str(package_path)]]
         else:
@@ -1566,6 +1587,53 @@ def _install_error(argv: list[str], err: str) -> str:
     command = " ".join(argv)
     detail = err.strip().splitlines()[-1] if err.strip() else "installer returned non-zero"
     return f"`{command}` failed: {detail}"
+
+
+#: The longest ``--parameters`` value passed on a Windows command line. Windows refuses
+#: a command line over 32,767 characters, and a pod verb's script (the host job inside
+#: it) is longer; above this the parameters go in a file the CLI reads (``file://``).
+#: Linux and macOS take an argument this long, so they pass it inline as before.
+INLINE_PARAMETERS_MAX = 8000
+#: Whether this gateway's command line is the short Windows one.
+SHORT_COMMAND_LINE = os.name == "nt"
+
+
+def _send_command(
+    instance_id: str, wrapped: str, profile: str, region: str, start_within: int = 0
+) -> Any:
+    """``ssm send-command`` of *wrapped*, its parameters inline or, when too long for a
+    Windows command line, from a file; with *start_within*, its ``--timeout-seconds``.
+
+    The file is this user's alone (``mkstemp`` in a folder of its own), shown to the
+    sandboxed CLI and deleted once the call returns.
+    """
+    base = [
+        "ssm",
+        "send-command",
+        "--instance-ids",
+        instance_id,
+        "--document-name",
+        "AWS-RunShellScript",
+        *(["--timeout-seconds", str(max(30, int(start_within)))] if start_within else []),
+        "--parameters",
+    ]
+    inline = f"commands={_json_str_list([wrapped])}"
+    if not SHORT_COMMAND_LINE or len(inline) <= INLINE_PARAMETERS_MAX:
+        return aws.checked_json([*base, inline], profile, region, action="ssm:SendCommand")
+    folder = tempfile.mkdtemp(prefix="kchp-ssm-")
+    try:
+        fd, path = tempfile.mkstemp(suffix=".json", dir=folder)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"commands": [wrapped]}, handle)
+        return aws.checked_json(
+            [*base, "file://" + path],
+            profile,
+            region,
+            action="ssm:SendCommand",
+            visible_dirs=(folder,),
+        )
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _json_str_list(items: list[str]) -> str:

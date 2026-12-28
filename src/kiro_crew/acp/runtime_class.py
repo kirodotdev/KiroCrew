@@ -332,6 +332,7 @@ class AcpRuntime:
         forward_ssh_auth_sock: bool | None = None,
         agent_env: dict[str, str] | None = None,
         kas_telemetry: bool | None = None,
+        codex_external_sandbox: bool | None = None,
         background_qos: bool = False,
     ):
         if work_dir:
@@ -468,6 +469,9 @@ class AcpRuntime:
         # for want of a credential or lost its connection -- see
         # begin_mcp_reattempt.
         self._mcp_reattempts: set[tuple[str, str]] = set()
+        # Per session, the sign-in offer refused while one of those was unanswered,
+        # made again when the last one ends -- see session_handle_mcp_ask._offer_when_answered.
+        self._mcp_sign_in_offers: dict[str, Callable[[], None]] = {}
         # Per session, the hook told when one of its sign-ins ends unconnected,
         # so the chat withdraws the dead link -- see set_mcp_sign_in_ended_hook.
         self._mcp_sign_in_ended_hooks: dict[str, Callable[[str], None]] = {}
@@ -499,6 +503,9 @@ class AcpRuntime:
         # The FROZEN telemetry opt-out a chat-sharing placement keyed on, sent in the
         # KAS ``initialize``; None judges it at spawn, as every other caller does.
         self._kas_telemetry_override = kas_telemetry
+        # The FROZEN ``agent.codex_external_sandbox`` a chat-sharing placement keyed on;
+        # None reads it at spawn.
+        self._codex_external_sandbox_override = codex_external_sandbox
         self._member_context = member_context
         if memory_mode not in {"persistent", "incognito", "temporary"}:
             raise ValueError("Invalid session memory mode")
@@ -884,6 +891,8 @@ class AcpRuntime:
         # them satisfy the cap would let a burst of ordinary audits trip a
         # false mark_dead that kills every multiplexed session.
         self._answer_tasks: set[asyncio.Task] = set()
+        # Set while the engine's first answer about the account is late (``kas_hung_start``).
+        self._account_read_hung: asyncio.Event | None = None
         # Volume bound for in-flight auto-answer tasks. Each task can block
         # on stdin drain() against a backend that floods permission frames
         # while never reading its stdin — unbounded, that grows the task set

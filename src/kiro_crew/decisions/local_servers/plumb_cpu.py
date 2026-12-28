@@ -10,6 +10,7 @@ bfloat16, except as float32 on a CPU without native bf16 that has the memory.
 """
 
 import argparse
+import contextlib
 import io
 import os
 import socket
@@ -91,6 +92,47 @@ def _exit_when_gateway_lets_go() -> None:
 threading.Thread(target=_exit_when_gateway_lets_go, daemon=True).start()
 
 
+def _disk_waits() -> tuple[int, int | None]:
+    """This process's major page faults and bytes read from disk so far.
+
+    Windows reports neither (0 faults), and only Linux has the bytes (else None).
+    """
+    try:
+        import resource
+
+        faults = resource.getrusage(resource.RUSAGE_SELF).ru_majflt
+    except ImportError:
+        faults = 0
+    try:
+        with open("/proc/self/io", encoding="utf-8") as f:
+            return faults, next(int(line[12:]) for line in f if line.startswith("read_bytes: "))
+    except (OSError, StopIteration, ValueError):
+        return faults, None
+
+
+@contextlib.contextmanager
+def _log_disk_waits(name: str):  # type: ignore[no-untyped-def]
+    """Log one decision's time and disk reads when it waited for pages from disk.
+
+    Weights served from their mapped file are read back when memory cannot hold
+    them, which makes every decision slow while the machine still shows memory
+    free. A decision that found its pages in memory logs nothing. The first one
+    after a start may log a line for weights nothing has read yet.
+    """
+    faults, read = _disk_waits()
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        took = time.monotonic() - started
+        faults_after, read_after = _disk_waits()
+        if faults_after > faults:
+            line = f"{name}: decision took {took:.1f} s, {faults_after - faults} major page faults"
+            if read is not None and read_after is not None:
+                line += f", {(read_after - read) / (1 << 20):.0f} MiB read from disk"
+            print(line, file=sys.stderr, flush=True)
+
+
 def _one_at_a_time(handler: type, wait_secs: float) -> type:
     """Subclass *handler* so it runs one decision request at a time.
 
@@ -144,7 +186,8 @@ def _one_at_a_time(handler: type, wait_secs: float) -> type:
                 return
             running.append(self.connection)
             try:
-                super().do_POST()
+                with _log_disk_waits("plumb-4b"):
+                    super().do_POST()
             except ConnectionError:
                 # Nobody is left to read an answer, so none is sent.
                 pass

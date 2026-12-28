@@ -133,3 +133,39 @@ class TestDashboardProbe:
         (probe,) = installed
         assert probe(KEY, 45.0) is None
         assert probe(KEY, 600.0) == "monitor_loop"
+
+
+@pytest.mark.parametrize("method", ["native", "soft"])
+def test_the_idle_check_reads_a_task_review_tab_as_main_does(monkeypatch, method):
+    """An idle compaction never rotates, so the idle check finds a session's tab by
+    the routed slot key main uses (``dashboard_slot_key``) whatever
+    ``session.compaction_method`` says. That key names no slot for a ``taskrunner:``
+    chat key, so the published ``task-review-<token>`` tab is not an idle candidate."""
+    from kiro_crew import session_surface
+    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+
+    key = "taskrunner:task-7:chat:tok7"
+    # An idle tab in every other respect, so only the tab lookup can refuse it.
+    review = SimpleNamespace(
+        key="task-review-tok7",
+        linked_session_key=key,
+        running=False,
+        _wake_starting_task=None,
+        queue_depth=0,
+        _question_pending={},
+        _compacting=False,
+        _pending_synthesis=False,
+        _subagent_deliveries_inflight=0,
+    )
+    monkeypatch.setattr("kiro_crew.autonudge.get_instance", lambda: None)
+    monkeypatch.setattr(session_surface, "_dashboard_surfaced", frozenset({key}))
+    monkeypatch.setattr(session_surface, "_dashboard_tabs", frozenset({(key, review.key)}))
+    cfg = SimpleNamespace(session=SimpleNamespace(compaction_method=method))
+    state = SimpleNamespace(
+        get_slot=lambda name: review if name == review.key else None,
+        _pending_approvals={},
+        sessions=SimpleNamespace(_cfg=cfg),
+    )
+
+    assert dashboard_slot_key(key) != review.key
+    assert chat_utils_completion.idle_compaction_blocker(state, key) == "no_slot"

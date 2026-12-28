@@ -15,11 +15,13 @@ is sent as 0 and never holds up the renewal.
 Timing follows section 11.1. The next call is timed from when the answer arrived,
 on a monotonic clock, never by comparing a time in the answer with this machine's
 clock. A host token is used for its own lifetime, ``exp`` minus ``iat``, counted
-from when it arrived. A spent one is never handed over: the source asks for a new
-one instead, by leaving out the ``leaseVersion`` it would otherwise send back,
-as it does on the first call after a start. A call that cannot reach the
-service, or gets an answer it cannot use, is retried on the reconnect steps with
-full jitter (section 11.2). A refusal is read from its error type (``__type``)
+from when it arrived, on the monotonic clock and on one that keeps counting
+through a suspend (``platform_compat.deadline_now``). A spent one is never
+handed over: the source asks for a new one instead, by leaving out the
+``leaseVersion`` it would otherwise send back, as it does on the first call
+after a start. A call that cannot reach the service, or gets an answer it
+cannot use, is retried on the reconnect steps with full jitter (section 11.2).
+A refusal is read from its error type (``__type``)
 and ``reason``: an access refusal is tried again after 15 minutes; an unknown
 Crew, or a request the service calls invalid, stops the source until Remote
 Control restarts, once a stored endpoint has been dropped and tried without. An
@@ -78,6 +80,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
 
+from kiro_crew import platform_compat
 from kiro_crew.bounded_read import bounded_read_regular_file
 from kiro_crew.credential_patterns import AWS_KEY_ID
 from kiro_crew.platform.context import redact_via_context
@@ -896,6 +899,10 @@ class LeaseHostTokenSource:
         self._saving: Optional[asyncio.Future[None]] = None
         self._held: Optional[HostCredential] = None
         self._held_until = 0.0
+        #: The same hold on ``platform_compat.deadline_now``: ``time.monotonic``
+        #: stops while a Linux or macOS machine sleeps, so after a long one the
+        #: monotonic hold alone still offers a token whose ``exp`` has passed.
+        self._held_until_deadline = 0.0
         #: When the next renewal is due, after a good answer.
         self._next_at = 0.0
         #: No call before this: a backoff after a failure, or the service's own wait.
@@ -977,7 +984,8 @@ class LeaseHostTokenSource:
         # A later start reads the instance ID and its saved leaseVersion again.
         self._instance_id = self._lease_version = None
         self._send_version = False
-        self._held_until = self._next_at = self._hold_until = 0.0
+        self._held_until = self._held_until_deadline = 0.0
+        self._next_at = self._hold_until = 0.0
         self._hold_reason = self._stopped = self._cannot_host_said = ""
         self._access_denied_said = ""
         self._hold_cannot_host_yet = False
@@ -996,7 +1004,11 @@ class LeaseHostTokenSource:
     # ── calls ──
 
     def _usable(self) -> Optional[HostCredential]:
-        if self._held is not None and self._monotonic() < self._held_until:
+        if (
+            self._held is not None
+            and self._monotonic() < self._held_until
+            and platform_compat.deadline_now() < self._held_until_deadline
+        ):
             return self._held
         return None
 
@@ -1090,6 +1102,7 @@ class LeaseHostTokenSource:
             self._back_off(str(exc))
         status, payload = answered.status, answered.payload
         arrived = self._monotonic()
+        arrived_deadline = platform_compat.deadline_now()
         if status == 200:
             try:
                 answer = parse_answer(payload, local_test=self._local_test)
@@ -1099,7 +1112,7 @@ class LeaseHostTokenSource:
                 # The stale-version fallback worked: this service needs the version.
                 self._send_version = True
             saved = self._lease_version
-            self._apply(answer, arrived)
+            self._apply(answer, arrived, arrived_deadline)
             if answer.lease_version != saved:
                 # Shielded: a stop that cancels this call leaves the save to finish,
                 # and aclose() waits for it.
@@ -1410,7 +1423,7 @@ class LeaseHostTokenSource:
             payload = None
         return _Answered(status=status, payload=payload, date=date, error_type=header_type)
 
-    def _apply(self, answer: LeaseAnswer, arrived: float) -> None:
+    def _apply(self, answer: LeaseAnswer, arrived: float, arrived_deadline: float) -> None:
         self._hold_until = 0.0
         self._hold_reason = self._access_denied_said = ""
         self._hold_cannot_host_yet = False
@@ -1440,6 +1453,9 @@ class LeaseHostTokenSource:
                 else:
                     self._held = credential
                     self._held_until = arrived + lifetime - TOKEN_EXPIRY_MARGIN_SECONDS
+                    self._held_until_deadline = (
+                        arrived_deadline + lifetime - TOKEN_EXPIRY_MARGIN_SECONDS
+                    )
                     fresh = True
         if (
             not fresh

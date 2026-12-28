@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -7,6 +8,7 @@ import { useCollapseOnScroll, COLLAPSE_MS, CHROME_ATTR } from '../hooks/useColla
 import { DndContext, DragOverlay, MeasuringStrategy, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core'
 import SegmentedControl from '../components/SegmentedControl'
 import { api } from '../api/client'
+import { frontUntilRead } from '../api/readGate'
 import { PageHeader, Btn, SearchInput, EmptyState, Input } from '../components/ui'
 import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import SimpleSelect from '../components/SimpleSelect'
@@ -413,13 +415,13 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
     queryKey: listFiltered
       ? ['artifacts', { tag: tagFilter, kind: kindFilter, touchedBy: touchedByScope, chatFolder: chatFolderScope }]
       : ['artifacts', 'all-tags'],
-    queryFn: () =>
-      api.artifacts({
+    queryFn: ctx =>
+      frontUntilRead(ctx, () => api.artifacts({
         tag: tagFilter || undefined,
         kind: kindFilter || undefined,
         touchedBy: touchedByScope || undefined,
         chatFolder: chatFolderScope || undefined,
-      }),
+      })),
   })
 
   // Separate unfiltered query that drives the tag dropdown options so users
@@ -819,6 +821,8 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   })
 
   const { confirm, confirmDialog, confirmOpen } = useConfirm()
+  const deleteHeld = useOwnerOnlyAction('artifact.delete')
+  const folderContentsHeld = useOwnerOnlyAction('artifact_folder.delete_contents')
   const handleDelete = useCallback(async (a: Artifact) => {
     if (confirmOpen || (deleteMut.isPending && deleteMut.variables === a.slug)) return
     const slug = a.slug
@@ -1437,7 +1441,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
               <ArtifactCardGrid
                 artifacts={scopedVisible}
                 folders={folders}
-                onDelete={handleDelete}
+                onDelete={deleteHeld ? undefined : handleDelete}
                 deletingSlug={deleteMut.isPending ? (deleteMut.variables as string) : null}
                 h={{
                   onOpen: handleOpen,
@@ -1456,7 +1460,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 scrollerRef={chromeHostRef}
                 fillPage={galleryOwnsScroll}
                 onOpen={handleOpen}
-                onDelete={handleDelete}
+                onDelete={deleteHeld ? undefined : handleDelete}
                 deletingSlug={deleteMut.isPending ? (deleteMut.variables as string) : null}
                 onTogglePin={handleTogglePin}
                 pinningSlug={pinningSlug}
@@ -1470,7 +1474,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 sort={sort}
                 onSort={handleSort}
                 onOpen={handleOpen}
-                onDelete={handleDelete}
+                onDelete={deleteHeld ? undefined : handleDelete}
                 deletingSlug={deleteMut.isPending ? (deleteMut.variables as string) : null}
                 onTogglePin={handleTogglePin}
                 pinningSlug={pinningSlug}
@@ -1490,7 +1494,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 onToggleExpand={toggleExpanded}
                 folderActions={mainFolderActions}
                 onOpen={handleOpen}
-                onDelete={handleDelete}
+                onDelete={deleteHeld ? undefined : handleDelete}
                 deletingSlug={deleteMut.isPending ? (deleteMut.variables as string) : null}
                 onTogglePin={handleTogglePin}
                 pinningSlug={pinningSlug}
@@ -1526,6 +1530,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
           <ArtifactFolderDeleteDialog
             folder={deletingFolder}
             folders={folders}
+            keepContentsOnly={folderContentsHeld}
             onConfirm={confirmDeleteFolder}
             onClose={() => setDeletingFolder(null)}
           />

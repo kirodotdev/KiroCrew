@@ -1707,3 +1707,52 @@ def test_a_denied_command_still_refuses_for_a_bot_whose_shell_entry_was_folded(l
     assert refused and "deniedCommands" in refused
     assert spec_denies_refusal(dataclasses.replace(ls, spec_denied_grant=grant), names) is None
     assert merged["toolsSettings"]["execute_bash"]["deniedCommands"] == _DENIES
+
+
+def test_a_start_with_nothing_to_move_reads_each_spec_once(layout, persisted, monkeypatch):
+    """However many crewmates run on their own file, and the unused rows cost no lookup."""
+    from kiro_crew import agent as agent_mod
+
+    user, mates = layout
+    for n in range(4):
+        _write(user, f"tool-{n}", _template(f"tool-{n}"))
+    agents = {}
+    for n in range(3):
+        _write(mates, f"mate{n}", {"name": f"mate{n}"})
+        agents[f"mate{n}"] = KiroCrewAgentConfig(member_id=f"mate{n}", kiro_agent=f"mate{n}")
+    # Synced rows nobody ever chatted with.
+    for n in range(3):
+        agents[f"row{n}"] = KiroCrewAgentConfig(kiro_agent=f"tool-{n}", source="package")
+    cfg = _cfg(**agents)
+    saved = persisted(cfg)
+    reads: list[str] = []
+    real = agent_mod._read_spec_capped
+
+    def _read(path):
+        reads.append(path.name)
+        return real(path)
+
+    monkeypatch.setattr(agent_mod, "_read_spec_capped", _read)
+    looked_up: list[str] = []
+    monkeypatch.setattr(
+        "kiro_crew.mate_config_migration._on_unowned_user_spec",
+        lambda agent: bool(looked_up.append(agent)),
+    )
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert (report.migrated, saved, looked_up) == ([], {}, [])
+    assert sorted(reads) == [f"tool-{n}.json" for n in range(4)]
+
+
+def test_a_crewmate_a_user_level_spec_shadows_is_still_found(layout, persisted):
+    """The one read of the folder only rules names out; the lookup still decides."""
+    user, mates = layout
+    _write(mates, "scout", {"name": "scout"})
+    _write(user, "another-file", _template("scout"))
+    cfg = _cfg(scout=KiroCrewAgentConfig(member_id="scout", kiro_agent="scout"))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert "its id is also the name of a user-level agent" in report.dry_run_failed["scout"]

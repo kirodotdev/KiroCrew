@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from kiro_crew import chat_names
+
 if TYPE_CHECKING:
     from types import TracebackType
 
@@ -42,9 +44,7 @@ if TYPE_CHECKING:
         _previous_chat_carry,
         _previous_chat_source,
         _read_model_field,
-        _rebase_rehydrated_refresh_mark,
         _record_explicit_agent_selection,
-        _rehydrate_slot_title,
         _requested_nest_parent,
         _slot_switch_session_lock,
         _sync_dashboard_slots,
@@ -242,6 +242,20 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     nest_parent, nest_refusal = _requested_nest_parent(request, body)  # display-only parent
     if nest_refusal is not None:
         return nest_refusal
+    if name := "" if body.get("name") is None else str(body["name"]):  # a key is made of text
+        if "app_launch" in body and await asyncio.to_thread(chat_names.holds_credential, name):
+            from kiro_crew.dashboard.app_chat_launch import launch_name_refusal
+
+            return launch_name_refusal()  # one answer, open or not
+        name = await chat_names.usable(state, name, request.get("app", ""), own=True)
+        if not name:
+            return chat_names.refuse("chat_slot_create", request.get("app", ""))
+    # Both name an open chat this one is made from, which a start may still bring back.
+    from kiro_crew.dashboard.slot_ownership import hold_for_chats
+
+    loading = await hold_for_chats(request, nest_parent, body.get("project_from_slot"))
+    if loading is not None:
+        return loading
     # An app's page opening a person's chat it declares (`permissions.chatLaunch`):
     # held to that declaration before anything else is read.
     if "app_launch" in body:
@@ -269,11 +283,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         work_item, work_item_refusal = await work_item_for_create(request, body)
         if work_item_refusal is not None:
             return work_item_refusal
-    name = body.get("name")
-    if name is not None and not isinstance(name, str):
-        # `get_or_create_slot` normalizes the key with string operations, so a
-        # non-string name would surface there as an unhandled 500.
-        name = str(name)
     # A falsy agent (missing, null, "") keeps meaning "the default"; any other
     # non-string would be stored on the new slot and break every read of it.
     agent = body.get("agent") or ""
@@ -781,6 +790,8 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 return refused
         # Charge only a new allocation, with no await between the check and mint.
         if is_new_slot:
+            if name and chat_names.makes_no_chat(name):  # its chat closed meanwhile
+                return chat_names.refuse("chat_slot_create", request_app)
             _rate = _service.check_session_create(admission_gate.actor_budget(request))
             if _rate is not None:
                 return _rate.refusal_response()
@@ -849,19 +860,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # it from the committed resolution, and a non-owner create would
             # otherwise leave a template-stamped slot reading as a bare name.
             slot.agent_kind = agent_kind
-        if reopening_persisted_cron:
-            # The creator fence already loaded and authorized this metadata
-            # snapshot. Reuse it so a closed-session reopen restores the user's
-            # saved title provenance without a second store read.
-            persisted_title = persisted_cron_meta.get("title")
-            if isinstance(persisted_title, str) and persisted_title:
-                _rehydrate_slot_title(
-                    slot,
-                    persisted_title,
-                    titled=True,
-                    metadata=persisted_cron_meta,
-                )
-                _rebase_rehydrated_refresh_mark(slot)
         if cron_creator and is_new_slot:
             # Same attribution as the send auto-create: a cron-opened slot
             # carries its creator and never reads as a person's own tab.
@@ -963,14 +961,15 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         if isinstance(artifact_slug, str) and ARTIFACT_SLUG_RE.match(artifact_slug):
             slot._artifact = artifact_slug
         if reopening_persisted_cron:
-            # The closed session's own folder, tags, pin and colour, as a re-minted
-            # cron tab takes them; a folder the request names is applied below.
+            # The closed session's saved title, folder, tags, pin and colour, from the
+            # snapshot the creator fence already loaded and authorized, as the send
+            # route's reopen takes them; a folder the request names is applied below.
             # Seeded after the refile check, so a reopen that names a folder is
             # judged as a first open of the same name is, and the saved folder is
             # checked against the store this route gives the slot.
-            from kiro_crew.dashboard.cron_inject import seed_minted_cron_tab
+            from kiro_crew.dashboard.cron_inject import seed_reopened_cron_chat
 
-            seed_minted_cron_tab(state, slot, persisted_cron_meta)
+            seed_reopened_cron_chat(state, slot, persisted_cron_meta)
         # File the slot before the coalesced broadcast, so its first appearance
         # in every client is already inside the folder.
         folder_applied = False

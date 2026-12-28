@@ -126,8 +126,12 @@ class TestDescribeException:
         assert _describe_exception(RuntimeError()) == "RuntimeError"
 
     def test_output_is_bounded(self):
-        rendered = _describe_exception(ValueError("x" * (MAX_ERROR_DETAIL_LEN * 3)))
+        rendered = _describe_exception(ValueError("a word " * MAX_ERROR_DETAIL_LEN))
         assert len(rendered) == MAX_ERROR_DETAIL_LEN
+
+    def test_one_run_with_no_space_keeps_only_the_mark(self):
+        rendered = _describe_exception(ValueError("x" * (MAX_ERROR_DETAIL_LEN * 3)))
+        assert rendered == "ValueError: \u2026"
 
     def test_chain_is_capped(self):
         exc = ValueError("link0")

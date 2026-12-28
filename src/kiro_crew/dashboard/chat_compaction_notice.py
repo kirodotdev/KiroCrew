@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
@@ -196,18 +197,27 @@ async def deliver_channel_compaction_notice(
     await _deliver_via_transport(state, key, pct, success=success, outcome=outcome)
 
 
-async def deliver_channel_text(state: Any, key: str, text: str, *, tool_name: str) -> None:
+async def deliver_channel_text(
+    state: Any,
+    key: str,
+    text: str,
+    *,
+    tool_name: str,
+    ready: Callable[[str], Awaitable[bool]] | None = None,
+) -> None:
     """Post *text*, as is, into the conversation behind *key*, for a session with no tab.
 
     The same governed legs as the compaction notice; ``tool_name`` is the audit name
     of the Slack leg's governance record. A silent no-op for a key that is not
     channel-originated, and for a channel session whose reply target cannot be resolved.
+    *ready*: the Slack leg's last check, given the channel id as the post goes out
+    (:func:`_deliver_slack`); the other legs ignore it.
     """
     namespace = channel_namespace_of(key)
     if not namespace:
         return
     if namespace == SLACK_NAMESPACE:
-        await _deliver_slack(state, key, text, tool_name)
+        await _deliver_slack(state, key, text, tool_name, ready=ready)
         return
     await _deliver_via_transport(state, key, 0.0, success=True, text=text)
 
@@ -252,9 +262,18 @@ def _channel_egress_permitted(
 
 
 async def _deliver_slack(
-    state: Any, key: str, text: str, tool_name: str = _COMPACTION_TOOL_NAME
+    state: Any,
+    key: str,
+    text: str,
+    tool_name: str = _COMPACTION_TOOL_NAME,
+    *,
+    ready: Callable[[str], Awaitable[bool]] | None = None,
 ) -> None:
-    """Post into the Slack thread the session is bound to."""
+    """Post into the Slack thread the session is bound to.
+
+    *ready*, given the channel id, is the last await before the post: after the
+    reconnect wait and the egress check, so a False it reads then posts nothing.
+    """
     sessions = getattr(state, "sessions", None)
     if sessions is None:
         return
@@ -267,12 +286,17 @@ async def _deliver_slack(
         return
     # A reconnect may have taken the client: post through the one it publishes.
     await wait_for_slack_reconnect(state)
-    client = getattr(state, "slack_client", None)
-    if client is None:
+    if getattr(state, "slack_client", None) is None:
         return
     # Off-loop: the gate walks the profile directory (iterdir + stat, with a
     # possible reload), which is unbounded on slow or networked storage.
     if not await asyncio.to_thread(_channel_egress_permitted, key, SLACK_NAMESPACE, tool_name):
+        return
+    if ready is not None and not await ready(channel_id):
+        return
+    # Read after the last await, so a reconnect that ended meanwhile posts through its client.
+    client = getattr(state, "slack_client", None)
+    if client is None:
         return
     try:
         # thread_ts is optional: a session bound to a channel without a thread

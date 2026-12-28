@@ -395,7 +395,7 @@ async def _count(calls: limit_bail.OwnCalls, info: SimpleNamespace, *call_ids: s
 
 @pytest.mark.asyncio
 async def test_a_kept_call_id_is_forgotten_when_its_call_ends_or_a_prompt_begins():
-    calls, info = limit_bail.OwnCalls(), SimpleNamespace(id=AGENT_ID, turns=0)
+    calls, info = limit_bail.OwnCalls(), SimpleNamespace(id=AGENT_ID, turns=0, _late_approvals=None)
     assert await _count(calls, info, "a", "a", "b", "", "") == 4, "an id-less ask counts alone"
     calls.finished("a")
     assert await _count(calls, info, "a", "b") == 5, "a finished call's id counts again"
@@ -405,7 +405,7 @@ async def test_a_kept_call_id_is_forgotten_when_its_call_ends_or_a_prompt_begins
 
 @pytest.mark.asyncio
 async def test_only_the_second_ask_on_one_open_call_is_free():
-    calls, info = limit_bail.OwnCalls(), SimpleNamespace(id=AGENT_ID, turns=0)
+    calls, info = limit_bail.OwnCalls(), SimpleNamespace(id=AGENT_ID, turns=0, _late_approvals=None)
     assert await _count(calls, info, "a", "a") == 1, "ask 1 counts the call, ask 2 is free"
     assert await _count(calls, info, "a") == 2, "ask 3 on the same id counts"
     assert await _count(calls, info, "a") == 3, "and so does every ask after it"
@@ -415,7 +415,7 @@ async def test_only_the_second_ask_on_one_open_call_is_free():
 
 @pytest.mark.asyncio
 async def test_the_first_eviction_in_a_prompt_logs_one_warning_naming_the_run(caplog):
-    calls, info = limit_bail.OwnCalls(), SimpleNamespace(id=AGENT_ID, turns=0)
+    calls, info = limit_bail.OwnCalls(), SimpleNamespace(id=AGENT_ID, turns=0, _late_approvals=None)
 
     def evictions() -> list[str]:
         return [

@@ -31,6 +31,7 @@ import test_sandbox_refactor_facade as shared
 
 from kiro_crew import (
     platform_compat,
+    platform_compat_bundle,
     platform_compat_descendants,
     platform_compat_files,
     platform_compat_identity,
@@ -42,6 +43,7 @@ from kiro_crew import (
     platform_compat_ports,
     platform_compat_proctable,
     platform_compat_runtime,
+    platform_compat_swap,
     platform_compat_trust,
     platform_compat_winproc,
     platform_compat_wintree,
@@ -57,6 +59,7 @@ pytestmark = pytest.mark.xdist_group(name="tree_scan_sandbox_refactor_facade")
 _CARVED: dict[str, ModuleType] = {
     m.__name__: m
     for m in (
+        platform_compat_bundle,
         platform_compat_native,
         platform_compat_proctable,
         platform_compat_runtime,
@@ -70,6 +73,7 @@ _CARVED: dict[str, ModuleType] = {
         platform_compat_winproc,
         platform_compat_wintree,
         platform_compat_kill,
+        platform_compat_swap,
         platform_compat_metrics,
     )
 }
@@ -99,6 +103,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         "flock_exclusive",
         "open_lock_file",
         "open_create_or_existing",
+        "open_past_sharing_hold",
         "acquire_lock",
         "release_lock",
         "try_acquire_lock",
@@ -139,7 +144,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.platform_compat_proctable": tuple("""
         _DARWIN_PROC_PIDVNODEPATHINFO _DARWIN_VNODE_INFO_SIZE _DARWIN_MAXPATHLEN
         _DARWIN_VNODE_INFO_PATH_SIZE _DARWIN_PROC_VNODEPATHINFO_SIZE _DARWIN_PROC_PIDTBSDINFO
-        _DARWIN_PROC_BSDINFO_SIZE _DARWIN_PBI_PPID_OFFSET _DARWIN_PBI_START_TVSEC_OFFSET
+        _DARWIN_PROC_BSDINFO_SIZE _DARWIN_PBI_PPID_OFFSET _DARWIN_PBI_PGID_OFFSET
+        _DARWIN_PBI_START_TVSEC_OFFSET
         _DARWIN_PBI_START_TVUSEC_OFFSET ProcessStartIdentity _DARWIN_PROC_PIDTASKINFO
         _DARWIN_PROC_TASKINFO_SIZE _DARWIN_PTI_TOTAL_USER_OFFSET _DARWIN_PTI_TOTAL_SYSTEM_OFFSET
         _DARWIN_RUSAGE_INFO_V2 _DARWIN_RUSAGE_INFO_V2_SIZE _DARWIN_RI_PHYS_FOOTPRINT_OFFSET
@@ -181,6 +187,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         read_proc_status_int proc_child_map proc_cpu_jiffies_for_pids _proc_children
         _parse_cpu_jiffies _proc_cpu_jiffies
         """.split()),
+    "kiro_crew.platform_compat_bundle": tuple(
+        "BUNDLED_BACKEND_DIST_DIRNAME is_bundled_interpreter".split()
+    ),
     "kiro_crew.platform_compat_runtime": tuple("""
         _UTF8_PROCESS_ENV _ensure_utf8_process_environment _KEPT_FOR_REEXEC keep_for_reexec
         kept_for_reexec _WHEEL_APPLY_MODULE cancel_wheel_applies_in_flight hard_exit
@@ -188,9 +197,10 @@ _MOVED: dict[str, tuple[str, ...]] = {
         REEXEC_CHILDREN_ENV _publish_children_for_successor _withdraw_children_for_successor
         _drop_workspace_fallback_for_successor _restore_workspace_fallback
         reexec_launcher reexec_python_module
+        DESKTOP_RESTARTS_ENV DESKTOP_RESTART_EXIT_CODE _leave_restart_to_desktop
         execv_target_available _POST_DRAIN_EXEC_FAILURE_EXIT _EXIT_FLUSH_DEADLINE_SECS
         exit_after_failed_restart_exec _drain_event_log_for_exit _WINDOWS_ARM_MACHINES
-        is_windows_on_arm BUNDLED_BACKEND_DIST_DIRNAME is_bundled_interpreter
+        is_windows_on_arm
         _PYTHON_OPTIONS_WITH_VALUES isolated_python_argv _soften_non_unicode_posix_streams
         ensure_utf8_console _NO_CWD_LOOKUP _NO_CWD_LOOKUP_OURS startfile_with_user_lookup
         _ENABLE_PROCESSED_OUTPUT _ENABLE_VIRTUAL_TERMINAL_PROCESSING _VT_OUTPUT_MODE
@@ -206,6 +216,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         symlink_or_junction _ISJUNCTION _FILE_ATTRIBUTE_REPARSE_POINT
         _IO_REPARSE_TAG_MOUNT_POINT _is_junction_fallback _IO_REPARSE_TAG_NAME_SURROGATE
         lstat_is_name_surrogate _StrOrPath strip_extended_length_prefix is_link_or_junction
+        _one_lstat_link_or_junction
         first_linked_ancestor unlink_link_or_junction _windows_handle_identity
         _windows_file_identity opened_file_identity opened_path_identity_matches _WIN_DELETE
         _WIN_FILE_WRITE_ATTRIBUTES _WIN_GENERIC_READ _WIN_GENERIC_WRITE
@@ -270,6 +281,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.platform_compat_identity": tuple("""
         process_cwd get_ppid _ANCESTRY_MAX_DEPTH _PYTHON_INTERPRETER_NAME
         process_executable_path _is_python_interpreter_path is_exec_supervisor_of_this_process is_exec_supervisor_of _exec_supervisor_walk
+        _is_dynamic_loader_path _MUSL_LIBC_NAME
         _WINDOWS_IMAGE_PATH_CHARS _ERROR_INSUFFICIENT_BUFFER windows_process_image_path
         get_process_start_identity get_process_start_id process_namespaces_match
         process_mount_namespaces_match_without_user_namespaces _bracketed_namespace_identities
@@ -283,7 +295,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _walk_user_namespaces user_namespace_relation _UID_MAP_READ_LIMIT _EVERY_UID
         _read_uid_map _maps_every_uid _unopened_relation _own_user_namespace
         effective_uid MACHINE_ID_PATH machine_id _UCRED_FORMAT unix_socket_peer_credentials _SO_PEERPIDFD
-        _SO_PEERPIDFD_OTHER_NUMBERING unix_socket_peer_pidfd unix_socket_peer_uid
+        _SO_PEERPIDFD_OTHER_NUMBERING unix_socket_peer_pidfd pidfd_is_running
+        unix_socket_peer_uid
         _START_TIME_PS_TIMEOUT
         _process_lstart process_start_time
         process_start_id_for_source _OWN_START_TIME _linux_boot_id _own_identity_token
@@ -291,6 +304,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         """.split()),
     "kiro_crew.platform_compat_ports": tuple("""
         _normalized_tcp_endpoint _linux_tcp_peer_pid _macos_tcp_peer_pid _WindowsTcpOwnerRow
+        _linux_tcp_peer_pids _macos_tcp_peer_pids get_tcp_peer_pids
         _WINDOWS_TCP_TABLE_OWNER_PID_LISTENER _WINDOWS_TCP_TABLE_OWNER_PID_CONNECTIONS
         _WINDOWS_TCP_STATE_LISTEN _WINDOWS_TCP_STATE_ESTABLISHED _WINDOWS_TCP_TABLE_MAX_BYTES
         _WINDOWS_ERROR_INSUFFICIENT_BUFFER _windows_tcp_owner_rows get_tcp_peer_pid
@@ -341,13 +355,13 @@ _MOVED: dict[str, tuple[str, ...]] = {
         retry_pending_windows_process_trees terminate_windows_asyncio_tree
         windows_tree_cleanup_pending _create_windows_subprocess_owned
         _JOB_OBJECT_BASIC_PROCESS_ID_LIST _ERROR_MORE_DATA _JOB_MEMBER_READ_CAPACITY
-        _query_job_member_pids windows_tree_job_member_pids
+        _query_job_member_pids windows_tree_job_member_pids windows_tree_keeps_job
         """.split()),
     "kiro_crew.platform_compat_kill": tuple("""
         pgroup_exists _raise_taskkill_error kill_pid kill_process_group _killpg kill_process_tree
         kill_process_tree_pinned pin_windows_process_tree _pin_windows_tree_root kill_pid_pinned
         _pidfd_signal_pinned terminate_pids_pinned kill_pid_async
-        kill_process_tree_async _signal_pinned_pid terminate_popen_tree_pinned
+        kill_process_tree_async _signal_pinned_pid signal_pid_pinned terminate_popen_tree_pinned
         REAP_TIMEOUT_SECS _shares_own_process_group kill_popen_tree kill_and_reap
         _run_cleanup_shielded _isolated_group_of_live_child _discard_output_until_exit
         terminate_and_reap terminate_and_reap_sync _end_windows_tree_survivors
@@ -355,6 +369,10 @@ _MOVED: dict[str, tuple[str, ...]] = {
         stdlib_run_killing_tree_on_timeout run_stopping_own_tree_on_timeout
         _STOP_POLL_SECS _communicate_until_stopped _TREE_JOBS _TREE_JOBS_LOCK
         start_in_tree_job _close_tree_job _end_tree_job
+        """.split()),
+    "kiro_crew.platform_compat_swap": tuple("""
+        MACOS_SWAP_GROWTH_MARGIN_BYTES _SWAP_USAGE_SYSCTL _SWAPFILE_PREFIX_SYSCTL
+        _DEFAULT_SWAP_DIR _SWAPFILE_PREFIX_MAX _XswUsage _swap_dir macos_swap_headroom_bytes
         """.split()),
     "kiro_crew.platform_compat_metrics": tuple("""
         _MACH_TASK_BASIC_INFO _MachTimeValue _MachTaskBasicInfo _MACH_TASK_BASIC_INFO_COUNT
@@ -373,10 +391,10 @@ _MOVED: dict[str, tuple[str, ...]] = {
         proc_peak_rss_bytes _FD_DIRS count_open_fds _windows_handle_count proc_rss_bytes_for_pid
         _SUBTREE_MAX_PROCS
         proc_cpu_nanos_for_pid SubtreeSample _proc_pss_kb proc_subtree_sample
-        proc_handle_count_for_pid
+        proc_handle_count_for_pid _windows_memory_counters_of windows_held_bytes_for_pid
         proc_rss_tree_mb_for_pid proc_cpu_seconds _prev_win_sys_cpu _memory_status system_memory
         system_commit system_cpu_percent _MIB_BYTES _NATURAL_T _HOST_VM_INFO64 _VMStatistics64
-        _EXTERNAL_PAGE_COUNT_ELEMENTS macos_vm_statistics _macos_available_mib
+        _EXTERNAL_PAGE_COUNT_ELEMENTS macos_vm_statistics macos_available_pages _macos_available_mib
         _CORE_FOUNDATION_PATH _CF_NUMBER_SINT64 macos_volume_available_bytes
         _linux_available_mib host_total_mib _darwin_memsize_bytes host_available_mib MEMORY_PRESSURE_NORMAL
         _LINUX_MEMORY_PSI_PATH linux_memory_psi_full_avg10
@@ -405,7 +423,11 @@ _BOUND_HERE: frozenset[str] = frozenset("""
 _CARVED_IMPORTS: dict[str, frozenset[str]] = {
     "kiro_crew.platform_compat_proctable": frozenset({"kiro_crew.platform_compat_native"}),
     "kiro_crew.platform_compat_runtime": frozenset(
-        {"kiro_crew.platform_compat_native", "kiro_crew.platform_compat_proctable"}
+        {
+            "kiro_crew.platform_compat_bundle",
+            "kiro_crew.platform_compat_native",
+            "kiro_crew.platform_compat_proctable",
+        }
     ),
     "kiro_crew.platform_compat_links": frozenset(
         {
@@ -481,12 +503,17 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
             "kiro_crew.platform_compat_wintree",
         }
     ),
+    "kiro_crew.platform_compat_swap": frozenset(
+        {"kiro_crew.platform_compat_native", "kiro_crew.platform_compat_proctable"}
+    ),
     "kiro_crew.platform_compat_metrics": frozenset(
         {
             "kiro_crew.platform_compat_identity",
             "kiro_crew.platform_compat_liveness",
             "kiro_crew.platform_compat_native",
             "kiro_crew.platform_compat_proctable",
+            # _macos_available_mib counts the anonymous pages swap can still take.
+            "kiro_crew.platform_compat_swap",
             "kiro_crew.platform_compat_winproc",
         }
     ),
@@ -505,6 +532,7 @@ _SEAM_IMPORTS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     (_LOCK, "_win_acquire_blocking._try_once"): (_PC, ("msvcrt",)),
     (_LOCK, "acquire_lock"): (_PC, ("IS_POSIX", "fcntl", "time")),
     (_LOCK, "file_lock"): (_PC, ("IS_POSIX", "fcntl", "msvcrt", "time")),
+    (_LOCK, "open_past_sharing_hold"): (_PC, ("IS_WINDOWS",)),
     (_LOCK, "release_lock"): (_PC, ("IS_POSIX", "fcntl", "msvcrt")),
     (_LOCK, "try_acquire_lock_or_raise"): (_PC, ("IS_POSIX", "fcntl", "msvcrt")),
     (_OWNER, "_process_token_sid"): (_PC, ("IS_POSIX",)),

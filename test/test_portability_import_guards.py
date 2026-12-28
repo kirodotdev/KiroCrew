@@ -25,7 +25,7 @@ from unittest.mock import patch
 import pytest
 from denied_builtins_on import keystone_with_builtins_on
 
-from kiro_crew import platform_compat, portability, snapshot
+from kiro_crew import pinned_fs, platform_compat, portability, snapshot
 from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.portability import apply_import_zip
 
@@ -785,10 +785,20 @@ async def test_import_handler_outcome_reflects_a_refused_merge(
             "import_source_unsound",
             id="a-torn-archive-needs-a-different-archive",
         ),
+        pytest.param(
+            snapshot.LeftOutFilesHere("goes without 1 path(s) that this home still has: a.png"),
+            "import_source_unsound",
+            id="a-replace-that-would-lose-a-file-says-which",
+        ),
+        pytest.param(
+            pinned_fs.PinnedPathRefusal("config.json is not a file. Move it away and re-run."),
+            "import_path_refused",
+            id="a-file-that-cannot-be-replaced-says-what-to-do",
+        ),
     ],
 )
 async def test_a_refused_import_names_a_machine_readable_code(tmp_path, error, expected_code):
-    # The two refusals share a status and differ in what the caller should do next, so the
+    # The refusals share a status and differ in what the caller should do next, so the
     # code is what a client branches on rather than the sentence.
     from aiohttp import web
     from aiohttp.test_utils import make_mocked_request

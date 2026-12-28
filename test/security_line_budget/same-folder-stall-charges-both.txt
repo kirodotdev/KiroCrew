@@ -1,0 +1,2 @@
++37
+A folder comparison asks the resolver child about two spellings, and the child is killed at the deadline before it can say which one it was on. _run_resolution_bounded takes the second spelling (also=) and admits, charges and clears its stall prefix like the first: a cooldown on either refuses, a re-probe of either on the pool's last child is deferred, a filesystem stall charges both in one _mark_stalled update, and an answer clears both histories unless another request charged one meanwhile.

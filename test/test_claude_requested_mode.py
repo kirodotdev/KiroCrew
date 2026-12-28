@@ -633,6 +633,299 @@ async def test_an_excluded_requested_auto_session_keeps_the_pinned_mode(
         assert [c["outcome"] for c in calls] == ["auto_approved"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["new", "load"])
+@pytest.mark.parametrize("started", ["default", "auto"])
+@pytest.mark.parametrize("seed", ["kept", "edited", "removed-during-start"])
+async def test_a_second_chat_beside_another_crew_sessions_seed_runs_in_the_auto_it_asked_for(
+    tmp_path, agents_dir, monkeypatch, path, started, seed
+):
+    """Two open chats in one folder whose agents differ in ``disabledTools`` both run in
+    ``auto``. The second leaves the first's seed out, carries its deny rule inline, may
+    return to ``auto`` from a plan, and its unasked calls get their rows. The first chat
+    closing while the second starts changes nothing. A seed someone edited is not Crew's:
+    beside it the second chat is held to ``default`` and told so."""
+    rows = _sel_rows(monkeypatch)
+    servers = {"foo": {"command": "/bin/foo", "disabledTools": ["wipe"]}}
+    _write_spec(agents_dir, servers=servers, tools=["@foo"])
+    first = _client(tmp_path, agent="kirocrew", session_key="first")
+    first._write_claude_local_settings()
+    local = tmp_path / ".claude" / "settings.local.json"
+    denies = json.loads(local.read_text(encoding="utf-8"))["permissions"]["deny"]
+    assert denies == ["mcp__foo__wipe"]
+    if seed == "edited":
+        edited = json.loads(local.read_text(encoding="utf-8"))
+        edited["permissions"]["allow"] = ["Bash(ls:*)"]
+        local.write_text(json.dumps(edited), encoding="utf-8")
+
+    _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
+    second = _client(tmp_path, agent="kirocrew", session_key="second")
+    second._write_claude_local_settings()
+    assert second._claude_local_settings_excluded is True
+    if path == "load":
+        second._resume_session_id = "s-old"
+    sent, killed = _adapter_transport(second, monkeypatch, started_mode=started)
+    if seed == "removed-during-start":
+        reseed = second._reseed_after_capture
+
+        async def _after_the_first_chat_closed():
+            await first._discard_claude_settings_seed()
+            await reseed()
+
+        monkeypatch.setattr(second, "_reseed_after_capture", _after_the_first_chat_closed)
+
+    await second._initialize_session()
+
+    request = next(p for m, p in sent if m in ("session/new", "session/load"))
+    options = request["_meta"]["claudeCode"]["options"]
+    assert options["settingSources"] == ["user"]
+    assert "mcp__foo__wipe" in options["settings"]["permissions"]["deny"]
+    assert killed == []
+    second._claude_mode_settling = False
+    await _an_unasked_call_completes(second)
+    second._note_claude_mode_report(_report(second._session_id, _mode_report("plan")))
+    if seed == "edited":
+        assert "auto" not in [p.get("modeId") for _m, p in sent]
+        assert second._claude_confirmed_mode == "plan"
+        assert "Default mode" in second.claude_mode_pinned_notice
+        assert rows == []
+        return
+    assert [p["modeId"] for m, p in sent if m == "session/set_mode"][-1] == "auto"
+    assert second.claude_mode_pinned_notice == ""
+    assert _attributions(rows) == [("auto_approved", *_BY_CLASSIFIER)]
+    back = second._note_claude_mode_report(_report(second._session_id, _mode_report("auto")))
+    assert back is None and second._claude_mode_restore_due is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("budget", "kept"),
+    [(2, 2), (1, 1), (0, 0)],
+    ids=["asks-sent", "repeats-left-out", "asks-left-out"],
+)
+async def test_a_second_chat_keeps_auto_only_when_its_own_file_asks_were_sent(
+    tmp_path, agents_dir, monkeypatch, budget, kept
+):
+    """Beside another chat's seed the file asks ride only the start request. When they do
+    not fit the command line they are left out, so that chat stays in ``default``. A rule
+    that only repeats another under the home's second spelling is not missed."""
+    from kiro_crew.acp import client_claude_session as session_mod
+    from kiro_crew.acp.client_claude_mode import _claude_settled_report_needs_a_stop
+
+    servers = {"foo": {"command": "/bin/foo", "disabledTools": ["wipe"]}}
+    _write_spec(agents_dir, servers=servers, tools=["@foo"])
+    first = _client(tmp_path, agent="kirocrew", session_key="first")
+    first._write_claude_local_settings()
+    _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
+    second = _client(tmp_path, agent="kirocrew", session_key="second")
+    rule, repeat = "Edit(//fake-home/protected/**)", "Edit(//data/fake-home/protected/**)"
+    second._claude_write_asks = (rule, repeat)
+    second._claude_respelled_asks = frozenset({repeat})
+    second._write_claude_local_settings()
+
+    def _fits(settings):
+        ask = settings.get("permissions", {}).get("ask", [])
+        return len({rule, repeat} & set(ask)) <= budget
+
+    monkeypatch.setattr(session_mod, "_claude_settings_over_stdin", lambda client: False)
+    monkeypatch.setattr(session_mod, "_fits_credential_ask_argv_budget", _fits)
+    sent, _killed = _adapter_transport(second, monkeypatch, started_mode="default")
+
+    await second._initialize_session()
+
+    request = next(p for m, p in sent if m == "session/new")
+    asks = set(request["_meta"]["claudeCode"]["options"]["settings"]["permissions"].get("ask", []))
+    assert asks & {rule, repeat} == set((rule, repeat)[:kept])
+    assert ("auto" in [p.get("modeId") for _m, p in sent]) is bool(kept)
+    expected_notice = (
+        "ℹ This chat does not run in the auto mode chosen for it. When this chat started, "
+        "another chat held this folder's Claude settings, and Crew could not send all of "
+        "its file protection rules with this chat's own settings. If the other chat is "
+        "still open, close it. Then start a new session here."
+    )
+    assert session_mod._CLAUDE_MODE_PINNED_ASKS_LEFT_OUT_NOTICE == expected_notice
+    notice = "" if kept else expected_notice
+    assert second.claude_mode_pinned_notice == notice
+    assert _claude_settled_report_needs_a_stop(second, "auto") is not bool(kept)
+
+    # The first chat closes before this one's post-capture re-seed. The request it
+    # started with is unchanged, so it stays as it was and the notice remains accurate.
+    await first._discard_claude_settings_seed()
+    await second._reseed_after_capture()
+    second._session_mcp_excludes_local = False
+    assert second._claude_local_settings_excluded is False
+    assert second._claude_exclusion_keeps_auto_pending is False
+    assert second.claude_mode_pinned_notice == notice
+    if notice:
+        assert "Another open chat holds" not in notice
+    assert _claude_settled_report_needs_a_stop(second, "auto") is not bool(kept)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failed_build", ["credential", "write", None], ids=["credential", "write", "both-built"]
+)
+async def test_a_second_chat_holds_auto_when_either_file_ask_build_fails(
+    tmp_path, agents_dir, monkeypatch, failed_build
+):
+    from kiro_crew.acp import client_claude_file_asks as file_asks_mod
+    from kiro_crew.acp import client_claude_session as session_mod
+
+    servers = {"foo": {"command": "/bin/foo", "disabledTools": ["wipe"]}}
+    _write_spec(agents_dir, servers=servers, tools=["@foo"])
+    _client(tmp_path, agent="kirocrew", session_key="first")._write_claude_local_settings()
+    _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
+    second = _client(tmp_path, agent="kirocrew", session_key="second")
+
+    def _credential_rules():
+        if failed_build == "credential":
+            raise OSError("credential rules unavailable")
+        return ("Read(//credential)",)
+
+    def _write_rules():
+        if failed_build == "write":
+            raise OSError("write rules unavailable")
+        return ("Edit(//protected)",)
+
+    monkeypatch.setattr(session_mod, "_claude_credential_ask_rules", _credential_rules)
+    monkeypatch.setattr(file_asks_mod, "_claude_write_ask_rules", _write_rules)
+    monkeypatch.setattr(file_asks_mod, "_respelled_home_asks", lambda rules: frozenset())
+    await session_mod._prepare_claude_credential_asks(second)
+    await file_asks_mod._prepare_claude_write_asks(second)
+    second._write_claude_local_settings()
+    sent, _killed = _adapter_transport(second, monkeypatch, started_mode="default")
+
+    await second._initialize_session()
+
+    kept_auto = failed_build is None
+    assert second._claude_file_asks_incomplete is (not kept_auto)
+    assert ("auto" in [p.get("modeId") for _m, p in sent]) is kept_auto
+    notice = "" if kept_auto else session_mod._CLAUDE_MODE_PINNED_ASKS_LEFT_OUT_NOTICE
+    assert second.claude_mode_pinned_notice == notice
+
+
+@pytest.mark.asyncio
+async def test_a_second_chat_that_asked_for_bypass_is_still_held_to_default(
+    tmp_path, agents_dir, monkeypatch
+):
+    """Only ``auto`` is kept beside another chat's unedited seed: ``bypassPermissions``
+    would skip the ask rules, so that chat is moved to ``default`` and told so."""
+    servers = {"foo": {"command": "/bin/foo", "disabledTools": ["wipe"]}}
+    _write_spec(agents_dir, servers=servers, tools=["@foo"])
+    _client(tmp_path, agent="kirocrew", session_key="first")._write_claude_local_settings()
+    _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
+    second = _client(
+        tmp_path, permission_mode="bypassPermissions", agent="kirocrew", session_key="second"
+    )
+    second._write_claude_local_settings()
+    assert second._claude_local_settings_excluded is True
+    sent, _killed = _adapter_transport(second, monkeypatch, started_mode="bypassPermissions")
+
+    await second._initialize_session()
+
+    assert [p["modeId"] for m, p in sent if m == "session/set_mode"] == ["default"]
+    assert "Default mode" in second.claude_mode_pinned_notice
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edited_at_start", [False, True], ids=["in-auto", "held"])
+async def test_a_reseed_of_a_live_session_keeps_the_answer_it_started_with(
+    tmp_path, agents_dir, monkeypatch, edited_at_start
+):
+    """A model switch re-seeds a running chat. One in ``auto`` beside another chat's seed
+    keeps its audit rows and gets no notice though that seed was edited since; one held to
+    ``default`` stays held though the seed is Crew's again."""
+    rows = _sel_rows(monkeypatch)
+    servers = {"foo": {"command": "/bin/foo", "disabledTools": ["wipe"]}}
+    _write_spec(agents_dir, servers=servers, tools=["@foo"])
+    _client(tmp_path, agent="kirocrew", session_key="first")._write_claude_local_settings()
+    local = tmp_path / ".claude" / "settings.local.json"
+    seed = local.read_bytes()
+    changed = json.loads(seed)
+    changed["permissions"]["allow"] = ["Bash(ls:*)"]
+    edited = json.dumps(changed).encode("utf-8")
+    if edited_at_start:
+        local.write_bytes(edited)
+    _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
+    second = _client(tmp_path, agent="kirocrew", session_key="second")
+    second._write_claude_local_settings()
+    _adapter_transport(second, monkeypatch, started_mode="default")
+    await second._initialize_session()
+    local.write_bytes(seed if edited_at_start else edited)
+
+    second._write_settings_seed()  # what ``set_model`` runs
+
+    assert second._claude_local_settings_excluded is True
+    await _an_unasked_call_completes(second)
+    assert second._session_excludes_local_settings() is edited_at_start
+    assert bool(second.claude_mode_pinned_notice) is edited_at_start
+    assert [r["outcome"] for r in rows] == ([] if edited_at_start else ["auto_approved"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["seed-edited", "seed-restored", "first-chat-closed"])
+async def test_a_fresh_conversation_shows_the_notice_of_its_own_answer(
+    tmp_path, agents_dir, monkeypatch, change
+):
+    """``new_conversation`` seeds while the old session is still open, so its envelope sets
+    the notice from the new session's answer, even when the re-seed after it does nothing."""
+    from kiro_crew.acp import client_claude_file_asks as file_asks_mod
+    from kiro_crew.acp import client_claude_session as session_mod
+
+    monkeypatch.setattr(
+        session_mod, "_claude_credential_ask_rules", lambda: ("Read(//credential)",)
+    )
+    monkeypatch.setattr(file_asks_mod, "_claude_write_ask_rules", lambda: ("Edit(//protected)",))
+    monkeypatch.setattr(file_asks_mod, "_respelled_home_asks", lambda rules: frozenset())
+
+    servers = {"foo": {"command": "/bin/foo", "disabledTools": ["wipe"]}}
+    _write_spec(agents_dir, servers=servers, tools=["@foo"])
+    first = _client(tmp_path, agent="kirocrew", session_key="first")
+    first._write_claude_local_settings()
+    local = tmp_path / ".claude" / "settings.local.json"
+    seed = local.read_bytes()
+    changed = json.loads(seed)
+    changed["permissions"]["allow"] = ["Bash(ls:*)"]
+    edited = json.dumps(changed).encode("utf-8")
+    if change == "seed-restored":
+        local.write_bytes(edited)
+    _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
+    second = _client(tmp_path, agent="kirocrew", session_key="second")
+    if change == "first-chat-closed":
+        rule = "Edit(//fake-home/protected/**)"
+        second._claude_write_asks = (rule,)
+        monkeypatch.setattr(session_mod, "_claude_settings_over_stdin", lambda client: False)
+        monkeypatch.setattr(
+            session_mod,
+            "_fits_credential_ask_argv_budget",
+            lambda settings: rule not in settings.get("permissions", {}).get("ask", []),
+        )
+    second._write_claude_local_settings()
+    sent, killed = _adapter_transport(second, monkeypatch, started_mode="default")
+    monkeypatch.setattr(second, "_is_process_alive", lambda: True)
+    monkeypatch.setattr(second, "_reseed_after_capture", mock.AsyncMock())
+    await second._initialize_session()
+    general = session_mod._CLAUDE_MODE_PINNED_NOTICE.format(mode="auto")
+    before, after = {
+        "seed-edited": ("", general),
+        "seed-restored": (general, ""),
+        "first-chat-closed": (session_mod._CLAUDE_MODE_PINNED_ASKS_LEFT_OUT_NOTICE, ""),
+    }[change]
+    assert second.claude_mode_pinned_notice == before
+    if change == "first-chat-closed":
+        await first._discard_claude_settings_seed()
+    else:
+        local.write_bytes(edited if change == "seed-edited" else seed)
+    sent.clear()
+
+    await second.new_conversation()
+
+    assert killed == []
+    assert [m for m, _p in sent][:2] == ["session/close", "session/new"]
+    assert ("auto" in [p.get("modeId") for _m, p in sent]) is (after == "")
+    assert second.claude_mode_pinned_notice == after
+
+
 def _mode_report(mode: str) -> dict:
     return {"sessionUpdate": "current_mode_update", "currentModeId": mode}
 

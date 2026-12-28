@@ -202,7 +202,9 @@ def test_the_runtime_session_path_issues_the_pickup():
     from kiro_crew.acp import runtime_session_create, runtime_session_load, runtime_session_setup
 
     for fn in (runtime_session_create.create_session, runtime_session_load.load_session):
-        assert "_with_runtime_ipc_pickups(self, mcp_servers, stub_token)" in inspect.getsource(fn)
+        assert "_as_sent(self, mcp_servers, mirrored)" in inspect.getsource(fn)
+    finish = inspect.getsource(runtime_session_setup._as_sent)
+    assert "_with_runtime_ipc_pickups(runtime, servers, mirrored.stub_token)" in finish
     source = inspect.getsource(runtime_session_setup._with_runtime_ipc_pickups)
     assert "with_ipc_pickups(" in source and "session_token=stub_token" in source
 

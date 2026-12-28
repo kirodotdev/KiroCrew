@@ -3,17 +3,55 @@
  * only the panel's own surface shows on the transparent window (index.html
  * marks the document before its first paint), and sized, so the window holds
  * the surface through every change of face. The window clamps the size and
- * keeps its top edge and its horizontal center
+ * keeps its top-left corner, the orb's spot
  * (`runtime/desktop-agent/panel-window.js`, `fitSize`); it never animates
  * itself, since the surface does.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import './desktopAgentIsland.css'
 
 /** The attribute on `<html>` that clears the document's background. index.html
  *  sets it, and holds the rule it selects, before the first paint. */
 export const ISLAND_DOCUMENT_ATTR = 'data-desktop-agent-island'
+
+/** The panel's window is a rectangle and its faces are round, so its corners are
+ *  clear, and macOS gives a click on them to this window all the same. While the
+ *  pointer is over one the app lets clicks through (`desktopAgentAPI.passClicks`),
+ *  and the moves still come here. Where the pointer is, the browser says: every
+ *  box from *frame* in has the face's round corners. It is asked again as the
+ *  face changes size under a pointer that rests. */
+export function useClearCorners(frame: RefObject<HTMLElement | null>, inView: boolean, passClicks: ((on: boolean) => void) | undefined): void {
+  useEffect(() => {
+    const el = frame.current
+    if (!el || !inView || !passClicks) return
+    let passing = false
+    let at: { x: number; y: number; held: boolean } | null = null
+    const tell = (on: boolean) => {
+      if (on === passing) return
+      passing = on
+      passClicks(on)
+    }
+    const move = (e: PointerEvent) => {
+      // What a button went down on has it until it comes up.
+      at = { x: e.clientX, y: e.clientY, held: e.buttons !== 0 }
+      if (!at.held) tell(!el.contains(e.target as Node))
+    }
+    const gone = () => { at = null; tell(false) }
+    const again = () => { if (at && !at.held) tell(!el.contains(document.elementFromPoint(at.x, at.y))) }
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(again)
+    sizes?.observe(el)
+    const heard = ['pointermove', 'pointerdown', 'pointerup', 'pointercancel'] as const
+    for (const type of heard) window.addEventListener(type, move, true)
+    document.documentElement.addEventListener('pointerleave', gone)
+    return () => {
+      sizes?.disconnect()
+      for (const type of heard) window.removeEventListener(type, move, true)
+      document.documentElement.removeEventListener('pointerleave', gone)
+      tell(false)
+    }
+  }, [frame, inView, passClicks])
+}
 
 /** Marks the document as the island's while the page is mounted, which
  *  index.html already did for the panel's own path. */
@@ -41,8 +79,9 @@ export const ROOM_WIDTH_VAR = '--da-room-w'
 export const ROOM_HEIGHT_VAR = '--da-room-h'
 
 /** Tells the window a size. Resolves once the window has taken it, when the
- *  bridge says so: `false` is a no (refused, or replaced by a newer size), and
- *  anything else counts as taken. */
+ *  bridge says so: `false` is a no (refused, or replaced by a newer size), a
+ *  size is the room it has when the display holds less, and anything else
+ *  counts as taken. */
 export type IslandReport = (size: IslandSize) => unknown
 
 /** What the face may show now. */
@@ -70,6 +109,11 @@ function union(...sizes: (IslandSize | null)[]): IslandSize {
     height = Math.max(height, size.height)
   }
   return { width, height }
+}
+/** The room *value* names, or null when it names none. */
+function roomIn(value: unknown): IslandSize | null {
+  const { width, height } = (value ?? {}) as Partial<IslandSize>
+  return typeof width === 'number' && typeof height === 'number' ? { width, height } : null
 }
 /** *size*, no larger than *room* in either dimension. */
 const within = (size: IslandSize, room: IslandSize): IslandSize =>
@@ -145,6 +189,11 @@ export interface IslandFit extends Omit<IslandHold, 'box'> {
  * - A no, or no answer within WINDOW_GROW_WAIT_MS, shows the content anyway,
  *   kept to the room (`clamp`): the surface takes the new size no larger than
  *   the room. A yes that comes later still grows it.
+ * - A yes that names a smaller room, on a display that does not hold the size
+ *   at the page's zoom, keeps the content to that room the same way.
+ * - A new zoom (the dashboard's, which this page has too) changes how large the
+ *   window is in CSS pixels, and a display that changed can take room from the
+ *   window or give it more: the window is told its size again.
  * - A newer content wins over one still waiting on the window.
  * - Nothing shows (`placed`) until the window took a size it was told, or
  *   gave no answer within WINDOW_GROW_WAIT_MS of the mount.
@@ -158,6 +207,8 @@ export function useIslandFit(report: IslandReport | undefined): IslandFit {
   /** The size the window was last told, and how many sizes it was told. */
   const told = useRef<IslandSize | null>(null)
   const tells = useRef(0)
+  /** The window has not answered the size it was told last. */
+  const waits = useRef(false)
   /** The size the window answered for, narrowed by every smaller size told since; null before any answer. */
   const room = useRef<IslandSize | null>(null)
   /** The newest size the content asked for. */
@@ -186,10 +237,11 @@ export function useIslandFit(report: IslandReport | undefined): IslandFit {
     setHoldState(next)
   }, [])
 
-  /** Tells the window *size*; resolves whether the window said yes. */
-  const tell = useCallback((size: IslandSize): Promise<boolean> => {
+  /** Tells the window *size*; resolves the room it has now, or null for a no. */
+  const tell = useCallback((size: IslandSize): Promise<IslandSize | null> => {
     told.current = size
     tells.current += 1
+    waits.current = true
     const mine = tells.current
     if (room.current) {
       room.current = { width: Math.min(room.current.width, size.width), height: Math.min(room.current.height, size.height) }
@@ -201,11 +253,14 @@ export function useIslandFit(report: IslandReport | undefined): IslandFit {
       answer = Promise.resolve()
     }
     return answer.catch(() => undefined).then(value => {
-      const taken = value !== false
-      if (taken && alive.current) setPlaced(true)
+      const given = value === false ? null : within(size, roomIn(value) ?? size)
+      if (given && alive.current) setPlaced(true)
       // An answer for a size told before the newest says nothing of the room now.
-      if (taken && tells.current === mine) room.current = size
-      return taken
+      if (tells.current === mine) {
+        waits.current = false
+        if (given) room.current = given
+      }
+      return given
     })
   }, [report])
 
@@ -220,6 +275,36 @@ export function useIslandFit(report: IslandReport | undefined): IslandFit {
       void tell(next)
     }
   }, [tell])
+
+  /** Shows the newest content in the room the window *given*, kept to it when
+   *  that is less than it needs. */
+  const land = useCallback((given: IslandSize) => {
+    const next = wanted.current
+    if (!next) return
+    const fits = fitsIn(next, given)
+    setHold(fits ? NOT_HELD : { held: false, clamp: given })
+    take(within(next, given), !fits)
+  }, [take, setHold])
+  /** Tells the window *size*, and lands the content it was told for. */
+  const refit = useCallback((size: IslandSize) => {
+    const mine = turn.current
+    void tell(size).then(given => { if (given && alive.current && turn.current === mine) land(given) })
+  }, [tell, land])
+  useEffect(() => {
+    let zoom = window.devicePixelRatio
+    const onResize = () => {
+      if (!told.current) return
+      // The room the window has now, of the size it was told, is the one it
+      // answered, or its answer is still to come and says it. Read against that
+      // size, so a refit that changes nothing leaves nothing to tell.
+      const now = within(told.current, { width: window.innerWidth, height: window.innerHeight })
+      if (window.devicePixelRatio === zoom && (waits.current || sameSize(room.current, now))) return
+      zoom = window.devicePixelRatio
+      refit(told.current)
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [refit])
 
   const ask = useCallback((next: IslandSize) => {
     if (sameSize(wanted.current, next)) return
@@ -244,17 +329,13 @@ export function useIslandFit(report: IslandReport | undefined): IslandFit {
       late = true
       if (alive.current && turn.current === mine) keep()
     }, WINDOW_GROW_WAIT_MS)
-    void tell(union(next, shown.current, reached.current)).then(taken => {
+    void tell(union(next, shown.current, reached.current)).then(given => {
       clearTimeout(timer)
       if (!alive.current || turn.current !== mine) return
-      if (taken) {
-        setHold(NOT_HELD)
-        take(next)
-      } else if (!late) {
-        keep()
-      }
+      if (given) land(given)
+      else if (!late) keep()
     })
-  }, [tell, take, setHold])
+  }, [tell, take, land, setHold])
 
   const read = useCallback(() => {
     const el = contentEl.current
@@ -287,8 +368,8 @@ export function useIslandFit(report: IslandReport | undefined): IslandFit {
   // window this size would take that room away.
   const settled = useCallback((size: IslandSize) => {
     reached.current = size
-    if (sameSize(wanted.current, size)) void tell(size)
-  }, [tell])
+    if (sameSize(wanted.current, size)) refit(size)
+  }, [refit])
 
   return { box, held: hold.held, clamp: hold.clamp, placed, contentRef, settled, check }
 }

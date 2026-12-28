@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import abc
 import logging
-import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -40,16 +39,17 @@ from kiro_crew.computer_use import index
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
     ANCHOR_UNSET,
-    DRIVER_AUTO,
-    DRIVER_UPSTREAM,
     ERR_LAUNCH_ALREADY_RUNNING,
     ERR_LAUNCH_AMBIGUOUS,
     ERR_LAUNCH_FAILED,
     ERR_LAUNCH_NOT_INSTALLED,
     ERR_LAUNCH_NOT_INSTALLED_NEAR,
+    ERR_LAUNCH_RUNNING_OFF_SCREEN,
+    ERR_LAUNCH_RUNNING_OTHER_SPACE,
     LAUNCH_POLL_INTERVAL_SECS,
     LAUNCH_RESULT,
     LAUNCH_RESULT_NO_WINDOW,
+    LAUNCH_RESULT_OTHER_SPACE,
     LAUNCH_WINDOW_TIMEOUT_SECS,
     PERMISSION_UNSUPPORTED,
     PLATFORM_LINUX,
@@ -88,11 +88,6 @@ logger = logging.getLogger(__name__)
 #: client will not build, so this is the fallback for a failed driver IMPORT —
 #: a partial install, not a missing implementation.
 WINDOWS_REASON = "the Windows UI Automation driver could not be loaded on this host"
-MACOS_UPSTREAM_REASON = (
-    "the open-source driver is not offered on macOS and will be removed in a coming "
-    "release; set the computer-use driver to auto or native to use the built-in macOS "
-    "driver"
-)
 UNKNOWN_PLATFORM_REASON = "this operating system has no computer-use driver"
 DRIVER_IMPORT_REASON = "the native computer-use driver could not be loaded ({detail})"
 
@@ -337,7 +332,7 @@ class ComputerUseBackend(abc.ABC):
         raise and never move the pointer.
 
         The default refuses with ``unsupported``, so a backend that does not stream
-        (the upstream driver, a remote executor) refuses by inheritance and the stream
+        (a remote executor) refuses by inheritance and the stream
         ends for it.
         """
         # Imported here: the MCP servers load this module before their tool list, under a
@@ -374,10 +369,9 @@ class ComputerUseBackend(abc.ABC):
         is the whole refusal, returned to the model as final prose, so it names no
         desktop content. The default is no refusal. The native Windows and macOS
         drivers answer it, and so does the native Linux driver while the keystone asks
-        for the private desktop. Otherwise the native Linux driver and the upstream
-        driver refuse a session they cannot drive inside each of their own calls, before
-        they list a window; ``service.session_refusal`` adds the private desktop's offer
-        before either.
+        for the private desktop. Otherwise the native Linux driver refuses a session it
+        cannot drive inside each of its own calls, before it lists a window;
+        ``service.session_refusal`` adds the private desktop's offer before that.
         """
         return None
 
@@ -456,13 +450,12 @@ class ComputerUseBackend(abc.ABC):
         point: "tuple[float, float]",
         *,
         origin: "tuple[float, float, float, float]",
-        text_limit: int,
     ) -> "PointHit | str":
         """The control a click at the screen *point* reaches in *app*, read LIVE, or a refusal.
 
         Asked by ``point_click`` for a backend with :attr:`point_click_roles`, so it
         answers in the snapshot's terms: the control of one of those roles the OS's own
-        hit test finds on top at the point, its title clipped at *text_limit* and its
+        hit test finds on top at the point, its
         frame window-local against *origin*. A string is the whole refusal, as final
         model prose. Must never raise. The default refuses every point as having no
         control under it, so a backend that names roles without answering this fails
@@ -532,25 +525,20 @@ class ComputerUseBackend(abc.ABC):
         The default names the platforms that keep the plain name match, rather than
         letting every platform it does not recognise keep it. A ref the driver did not
         anchor, or a launch target, keeps the name match on macOS and Linux until their
-        drivers read a program's identity. On Windows the same ref comes from a driver
-        that reports names only, which cannot tell two programs of one file name apart,
-        so it is refused with the built-in driver named as the remedy. Any other
-        platform, and any anchor kind this default does not know, is refused: a driver
-        that anchors a ref says how by overriding this method.
+        drivers read a program's identity. Any other platform, Windows included (its
+        built-in driver anchors every ref and overrides this method), and any anchor kind
+        this default does not know, is refused: a driver that anchors a ref says how by
+        overriding this method.
         """
         # Imported here: the MCP servers load this module before their tool list, under a
-        # fixed module budget (test_mcp_listing_import_budget), and only a check needs these.
-        from kiro_crew.computer_use.app_identity import (
-            REASON_DOWNLOADED_DRIVER,
-            REASON_DRIVER_CANNOT_CHECK,
-        )
+        # fixed module budget (test_mcp_listing_import_budget), and only a check needs this.
+        from kiro_crew.computer_use.app_identity import REASON_DRIVER_CANNOT_CHECK
 
-        if app.anchor in (ANCHOR_UNSET, ANCHOR_LAUNCH_TARGET):
-            platform = self.platform_id
-            if platform in (PLATFORM_MACOS, PLATFORM_LINUX):
-                return None
-            if platform == PLATFORM_WINDOWS:
-                return REASON_DOWNLOADED_DRIVER
+        if app.anchor in (ANCHOR_UNSET, ANCHOR_LAUNCH_TARGET) and self.platform_id in (
+            PLATFORM_MACOS,
+            PLATFORM_LINUX,
+        ):
+            return None
         return REASON_DRIVER_CANNOT_CHECK
 
 
@@ -596,9 +584,9 @@ class UnsupportedBackend(ComputerUseBackend):
 
         The launch probe asks this before the launch verb refuses, so it is the one
         answer an operator with a non-empty ``allowed_apps`` sees. On Windows this backend
-        is what a built-in driver that failed to load leaves behind, and the default's
-        downloaded-driver reason would name that same driver as the remedy. Where the
-        default keeps the name match, the verb that follows refuses with this text anyway.
+        is what a built-in driver that failed to load leaves behind, and its reason, not
+        the default's, says why. Where the default keeps the name match, the verb that
+        follows refuses with this text anyway.
         """
         if super().verify_anchor(app) is None:
             return None
@@ -747,9 +735,21 @@ class RunningResult(DriverResult):
     fact: str = ""
 
 
+def _shown_title(app: AppRef) -> str:
+    """The window title of *app* as a reply shows it, with no credential in it."""
+    # Imported here: the MCP servers load this module before their tool list.
+    from kiro_crew.computer_use import credential_fields
+
+    return credential_fields.clean(app.window_title)
+
+
 def running_refusal(name: str, running: AppRef) -> RunningResult:
-    """The refusal for a launch of *name* while *running* is already on screen."""
-    fact = ERR_LAUNCH_ALREADY_RUNNING.format(app=name, title=running.window_title)
+    """The refusal for a launch of *name* while it has the window *running*."""
+    fact = (
+        ERR_LAUNCH_RUNNING_OFF_SCREEN
+        if running.off_screen
+        else ERR_LAUNCH_RUNNING_OTHER_SPACE if running.other_space else ERR_LAUNCH_ALREADY_RUNNING
+    ).format(app=name, title=_shown_title(running), state=running.off_screen)
     return RunningResult(
         ok=False,
         text=f"{fact} {READ_RUNNING.format(tool=TOOL_GET_STATE)}",
@@ -784,6 +784,7 @@ def run_launch(
     refuse_launched: "Callable[[AppRef], str | None] | None" = None,
     find_launched: "Callable[[LaunchIdentity], AppRef | None] | None" = None,
     running_unread: "Callable[[LaunchIdentity], str | None] | None" = None,
+    launched_unread: "Callable[[LaunchIdentity], str | None] | None" = None,
     window_timeout: float = LAUNCH_WINDOW_TIMEOUT_SECS,
     window_poll_interval: float = LAUNCH_POLL_INTERVAL_SECS,
 ) -> DriverResult:
@@ -820,12 +821,19 @@ def run_launch(
 
     *running_unread* is asked, when no window of the resolved identity was found
     before the spawn, whether that identity runs in an app the window list could not
-    read in full. Its answer is the refusal: such an app may hold the window, so a
-    spawn would make the second copy the already-running check exists to prevent.
+    read in full, or in a window the list leaves out (on Windows, a minimized window or
+    one on another virtual desktop). Its answer is the refusal: such an app may hold the
+    window, so a spawn would make the second copy the already-running check exists to
+    prevent.
+
+    *launched_unread* asks the same once the wait for a window is over, so that a window that
+    may not be driven is not reported as none.
 
     *window_timeout* and *window_poll_interval* bound the post-spawn window wait; they
     default to the production values and exist so tests can shrink the no-window wait.
     """
+    from kiro_crew.computer_use import structured
+
     try:
         target, name = resolve(query)
     except AmbiguousLaunchTarget as exc:
@@ -891,6 +899,7 @@ def run_launch(
         if refusal:
             return DriverResult(ok=False, text=refusal)
 
+    structured.gate()
     try:
         spawn(target)
     except OSError as exc:
@@ -902,6 +911,9 @@ def run_launch(
         lookup, timeout=window_timeout, interval=window_poll_interval
     )
     if appeared is None:
+        unusable = launched_unread(who) if launched_unread is not None else None
+        if unusable:
+            return DriverResult(ok=False, text=unusable)
         # A SUCCESS with a caveat, not a failure. The process did start; reporting
         # failure is what makes a model launch again, and the second attempt is what
         # produces two copies of the application.
@@ -937,7 +949,9 @@ def run_launch(
     return DriverResult(
         ok=True,
         app=appeared,
-        text=LAUNCH_RESULT.format(app=name, title=appeared.window_title, secs=waited),
+        text=(LAUNCH_RESULT_OTHER_SPACE if appeared.other_space else LAUNCH_RESULT).format(
+            app=name, title=_shown_title(appeared), secs=waited
+        ),
     )
 
 
@@ -986,9 +1000,6 @@ def unsupported_snapshot(app: AppRef) -> Snapshot:
 # ── Registry: one process-wide backend, swappable at runtime ──
 
 _shared_backend: ComputerUseBackend | None = None
-#: The ``driver`` choice ``_shared_backend`` was selected for; ``None`` when a registered
-#: factory built it.
-_shared_backend_choice: str | None = None  # process-cache-ok: set and cleared with the backend
 _shared_backend_lock = threading.Lock()
 _backend_factory: "Callable[[], ComputerUseBackend] | None" = None
 
@@ -1014,34 +1025,21 @@ def get_shared_backend() -> ComputerUseBackend:
     """Process-wide backend singleton.
 
     One instance per process: a driver holds cached framework handles and an
-    event source, and building a second would double both for no benefit.
-
-    A backend selected for this platform follows the keystone's ``driver``: one
-    built for an earlier choice is dropped as :func:`reset_shared_backend` drops it
-    and the current choice's is built, so a hand edit applies without a restart.
+    event source, and building a second would double both for no benefit. Each OS
+    has one driver, so nothing in the keystone chooses it.
     """
-    global _shared_backend, _shared_backend_choice
-    # ``None`` while a factory is registered or the keystone cannot be read: either
-    # way the backend already built is kept.
-    choice = _driver_choice() if _backend_factory is None else None
-    with _shared_backend_lock:
-        stale = choice is not None and _shared_backend_choice not in (None, choice)
-        dropped = _drop_locked() if stale else None
-    if stale:
-        _release(dropped)
+    global _shared_backend
     with _shared_backend_lock:
         if _shared_backend is None:
             if _backend_factory is not None:
                 _shared_backend = _backend_factory()
             else:
-                built_for = choice or DRIVER_AUTO
-                _shared_backend = select_default_backend(built_for)
-                _shared_backend_choice = built_for
+                _shared_backend = select_default_backend()
         return _shared_backend
 
 
 def reset_shared_backend() -> None:
-    """Drop the singleton AND the snapshot cache, and stop the driver child it ran.
+    """Drop the singleton AND the snapshot cache.
 
     Dropping the cache is not housekeeping — it is required for correctness.
     Element indices are only meaningful against the walk that produced them, so
@@ -1049,14 +1047,14 @@ def reset_shared_backend() -> None:
     to a completely different element.
     """
     with _shared_backend_lock:
-        dropped = _drop_locked()
-    _release(dropped)
+        _drop_locked()
+    index.reset_shared_index()
 
 
-def _drop_locked() -> "ComputerUseBackend | None":
+def _drop_locked() -> None:
     """Close and forget the singleton; the caller holds ``_shared_backend_lock``."""
-    global _shared_backend, _shared_backend_choice
-    dropped, _shared_backend, _shared_backend_choice = _shared_backend, None, None
+    global _shared_backend
+    dropped, _shared_backend = _shared_backend, None
     if dropped is not None:
         try:
             dropped.close()
@@ -1065,17 +1063,6 @@ def _drop_locked() -> "ComputerUseBackend | None":
             # swap: leaving the old instance installed would be worse than
             # leaking whatever it held.
             logger.debug("computer-use backend close() failed", exc_info=True)
-    return dropped
-
-
-def _release(dropped: "ComputerUseBackend | None") -> None:
-    """Forget the snapshots and, for the open-source driver, stop its shared child."""
-    index.reset_shared_index()
-    upstream = sys.modules.get("kiro_crew.computer_use.driver_runtime.backend")
-    if upstream is not None and isinstance(dropped, upstream.CuaBackend):
-        from kiro_crew.computer_use.driver_runtime import supervisor
-
-        supervisor.stop_shared()
 
 
 #: Platform ids with a real driver. Kept beside :func:`select_default_backend`, whose
@@ -1086,34 +1073,11 @@ _SUPPORTED_PLATFORM_IDS: frozenset[str] = frozenset(
 )
 
 
-def _driver_choice() -> "str | None":
-    """The owner's ``driver`` choice from the keystone; ``None`` when it is unusable."""
-    try:
-        from kiro_crew.computer_use import enable_state
-
-        state, problem = enable_state.load_state_for_report()
-        return None if problem else enable_state.driver_choice(state)
-    except Exception:
-        logger.debug("computer-use driver choice unreadable", exc_info=True)
-        return None
-
-
-def _upstream_backend(platform_id: str) -> ComputerUseBackend:
-    try:
-        # Deferred + circular: the upstream backend subclasses ComputerUseBackend.
-        from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
-
-        return CuaBackend()
-    except Exception as exc:
-        logger.warning("upstream computer-use driver unavailable: %s", exc)
-        return UnsupportedBackend(platform_id, DRIVER_IMPORT_REASON.format(detail=exc))
-
-
-def select_default_backend(choice: "str | None" = None) -> ComputerUseBackend:
+def select_default_backend() -> ComputerUseBackend:
     """Build the backend for THIS platform. The only platform branch in the package.
 
-    *choice* is the keystone's ``driver``, read here when omitted; an unusable
-    keystone reads as ``auto``.
+    Each OS has one driver, Kiro Crew's own. A ``driver`` key an older release wrote
+    into the keystone is never read, whatever it holds.
 
     Branches on ``platform_compat.IS_MACOS`` / ``IS_WINDOWS`` / ``IS_LINUX``
     (never a raw ``sys.platform`` read), which is also what lets a test flip a
@@ -1131,10 +1095,7 @@ def select_default_backend(choice: "str | None" = None) -> ComputerUseBackend:
     propagating: a partial install or a framework that will not load should
     disable one capability, not crash the process that asked about it.
     """
-    choice = choice or _driver_choice() or DRIVER_AUTO
     if platform_compat.IS_MACOS:
-        if choice == DRIVER_UPSTREAM:
-            return UnsupportedBackend(PLATFORM_MACOS, MACOS_UPSTREAM_REASON)
         try:
             # Deferred + circular: macos_driver subclasses ComputerUseBackend.
             from kiro_crew.computer_use.macos_driver import MacOSBackend
@@ -1144,8 +1105,6 @@ def select_default_backend(choice: "str | None" = None) -> ComputerUseBackend:
             logger.warning("macOS computer-use driver unavailable: %s", exc)
             return UnsupportedBackend(PLATFORM_MACOS, DRIVER_IMPORT_REASON.format(detail=exc))
     if platform_compat.IS_WINDOWS:
-        if choice == DRIVER_UPSTREAM:
-            return _upstream_backend(PLATFORM_WINDOWS)
         try:
             # Deferred + circular: windows_driver subclasses ComputerUseBackend.
             from kiro_crew.computer_use.windows_driver import WindowsBackend
@@ -1158,8 +1117,6 @@ def select_default_backend(choice: "str | None" = None) -> ComputerUseBackend:
             logger.warning("Windows computer-use driver unavailable: %s", exc)
             return UnsupportedBackend(PLATFORM_WINDOWS, WINDOWS_REASON)
     if platform_compat.IS_LINUX:
-        if choice == DRIVER_UPSTREAM:
-            return _upstream_backend(PLATFORM_LINUX)
         try:
             # Deferred + circular: linux_driver subclasses ComputerUseBackend.
             from kiro_crew.computer_use.linux_driver import LinuxBackend

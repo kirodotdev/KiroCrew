@@ -6,8 +6,22 @@ from typing import Any
 
 from e2e.crew_api_contract_spec import APP, OWNER, Case
 
-#: The features this gateway serves: POST /v1/files and background responses.
+#: The features this gateway serves an app: POST /v1/files and background responses.
 SERVED = {"file_uploads", "background"}
+#: The owner's chat routes also carry what the engine said of each tool call, and the owner
+#: can create a chat (POST /v1/crew/chats), change one (PATCH /v1/crew/chats/{chat_id}),
+#: stop its running turn (POST /v1/crew/chats/{chat_id}/cancel), close one, reopen one,
+#: and answer a question a turn waits on. Only the owner reads a Bot's health.
+OWNER_SERVED = SERVED | {
+    "tool_call_details",
+    "bot_health",
+    "chat_create",
+    "chat_edit",
+    "chat_cancel",
+    "chat_close",
+    "inbound_webhooks",
+    "mid_turn_question",
+}
 
 
 def _served(features: Any) -> set[str]:
@@ -16,7 +30,7 @@ def _served(features: Any) -> set[str]:
 
 
 def _reports_no_feature_it_does_not_serve(body: Any) -> None:
-    assert _served(body["features"]) == SERVED, body
+    assert _served(body["features"]) == OWNER_SERVED, body
     assert body["agents"], body
 
 

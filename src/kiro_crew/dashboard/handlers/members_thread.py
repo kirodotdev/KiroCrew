@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -129,9 +130,10 @@ async def retire_stale_member_slot(state: DashboardState | None, cfg, store: str
     for the new Bot.
 
     Only an ownerless kept store's slot is touched; for any other store the adopt
-    refuses on its own. Returns ``False`` when the grants could not be cleared or
-    the slot could not be closed, so the create is refused rather than handing
-    the new Bot those grants.
+    refuses on its own. Returns ``False`` when the grants could not be cleared, the
+    slot could not be closed or its reports could not be dropped
+    (``hand_over_thread``), so the create is refused rather than handing the new
+    Bot those grants or that work.
     """
     from kiro_crew.member_memory_adopt import ownerless_defect
 
@@ -144,6 +146,14 @@ async def retire_stale_member_slot(state: DashboardState | None, cfg, store: str
         return True
     from kiro_crew.dashboard.chat_handlers import _end_trust_scopes, close_slot
     from kiro_crew.dashboard.chat_utils_slots import session_key_for
+
+    if getattr(state, "slot_list_rebuilding", False) is True or _thread_busy(state, key):
+        logger.warning(
+            "the thread on kept store %r is still being restored or changed; "
+            "the adopt is refused",
+            store,
+        )
+        return False
 
     session_key = session_key_for(key)
     try:
@@ -164,19 +174,57 @@ async def retire_stale_member_slot(state: DashboardState | None, cfg, store: str
         )
         return False
     slot = state.get_slot(key)
-    if slot is None or slot.mode != members_mod.DM_SLOT_MODE:
-        return True
-    try:
-        await close_slot(state, slot, key)
-    except Exception:
+    if slot is not None and slot.mode == members_mod.DM_SLOT_MODE:
+        try:
+            await close_slot(state, slot, key)
+        except Exception:
+            logger.warning(
+                "could not close the live thread %r on kept store %r; the adopt is refused",
+                slot.agent,
+                store,
+                exc_info=True,
+            )
+            return False
+    if _thread_open(state, key):
+        # A resume opened the thread while the adopt cleared grants or closed its old slot.
         logger.warning(
-            "could not close the live thread %r on kept store %r; the adopt is refused",
-            slot.agent,
+            "the live thread on kept store %r opened again while it closed; "
+            "the adopt is refused",
             store,
-            exc_info=True,
+        )
+        return False
+    # The deleted Bot's held reports, and later ones from its workers a CLI delete left
+    # running, would otherwise wake the new Bot with its work. Handed over once its
+    # thread is closed, so no worker it starts escapes the fence, and a thread that
+    # stays open keeps its reports.
+    from kiro_crew.dashboard.mate_thread_wakes import hand_over_thread
+
+    state._slots_under_construction.add(key)
+    try:
+        handed_over = await hand_over_thread(state, key)
+    finally:
+        state._slots_under_construction.discard(key)
+    if not handed_over:
+        logger.warning(
+            "could not drop the deleted Bot's kept reports on store %r; the adopt is refused",
+            store,
         )
         return False
     return True
+
+
+def _thread_busy(state: DashboardState, key: str) -> bool:
+    """Whether *key* is being built or closed outside the live slot table."""
+    from kiro_crew.dashboard.snapshot_commit import slots_with_a_close_in_flight
+
+    return key in state._slots_under_construction or any(
+        closing_key == key for closing_key, _slot in slots_with_a_close_in_flight(state)
+    )
+
+
+def _thread_open(state: DashboardState, key: str) -> bool:
+    """Whether a slot is live, being built or closing under thread *key*."""
+    return key in state._slots or _thread_busy(state, key)
 
 
 async def _guard_and_pin_private_store(
@@ -293,14 +341,20 @@ async def api_member_thread(request: web.Request) -> web.Response:
 
 
 async def open_member_thread(
-    state: DashboardState, slug: str, *, caller: str, origin: Any
+    state: DashboardState,
+    slug: str,
+    *,
+    caller: str,
+    origin: Any,
+    refuse_new: Callable[[], web.Response | None] | None = None,
 ) -> web.Response:
     """Get or create the pinned DM thread of the Bot whose slug is *slug*.
 
     The half of ``POST /api/members/{slug}/thread`` after its caller checks, for
     a caller the gateway already trusts (the bot messaging host opening the chat a
     channel session is made from). *caller* names it in the audit rows, *origin*
-    is the new slot's origin. *slug* must already be validated.
+    is the new slot's origin. *slug* must already be validated. *refuse_new* is asked when
+    the thread has no slot yet, before anything is written; its answer, if any, is returned.
     """
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     binding = await asyncio.to_thread(members_mod.read_dm_binding, slug)
@@ -405,6 +459,8 @@ async def open_member_thread(
         )
 
     slot = state._slots.get(slot_key)
+    if slot is None and refuse_new is not None and (refused := refuse_new()) is not None:
+        return refused
     if slot is None:
         # A dormant thread (gateway restart outside the restore window, or a
         # thread the user closed) still has its canonical transcript on disk.

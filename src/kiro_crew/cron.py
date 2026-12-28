@@ -269,8 +269,8 @@ def cron_owner_matches(job_owner: str, target: str) -> bool:
 
     Non-cron owners compare exactly: they have one spelling each, and loosening
     them would let one session's key reach another's jobs. The MCP ownership gate
-    (``_owned_by``) stays exact equality; this only decides what a RETIRED
-    principal's cleanup may release.
+    (``_owned_by``) stays exact equality but for a run beside its job's chat;
+    this only decides what a RETIRED principal's cleanup may release.
     """
     if job_owner == target:
         return True
@@ -480,6 +480,11 @@ class CronPauseNotSaved(RuntimeError):
 
 class CronOwnershipError(PermissionError):
     """Raised when a job a caller must own is missing or not its own under the store lock."""
+
+
+class CronTurnOnRefused(ValueError):
+    """Raised, before anything changes, when a resume would turn on a Dashboard refresh
+    job that today's policy would not let run (``page_refresh.turn_on_refusal``)."""
 
 
 # Reasons ``_merge_terminal_state_locked`` gives for saving no park.
@@ -695,10 +700,16 @@ class CronService:
         # job in the folder its manifest names on install. None during gateway
         # startup and in processes that do not own ``cron_folders.json``.
         self.folder_creator: Callable[[str], Awaitable[tuple[str, str | None]]] | None = None
+        # What starts the app that owns a job, before its run begins (set_app_starter).
+        self._app_starter: Callable[[str], Awaitable[bool] | None] | None = None
         # The gateway's failure alert for a run its deadline ended (set_timeout_alert),
         # and the alerts in flight: the loop keeps only weak references to tasks.
         self._timeout_alert: Callable[[CronJob, str], Coroutine[Any, Any, None]] | None = None
         self._timeout_alerts: set[asyncio.Task[None]] = set()
+        # The gateway's changed-script alert for a change a sync or Heartbeat found
+        # (set_changed_script_alert, ``report_changed_script_async``).
+        self._changed_script_alert: Callable[[CronJob, str], Coroutine[Any, Any, Any]] | None = None
+        self._changed_script_pending: set[str] = set()
         # The gateway's tab row for a run its deadline ended (set_run_ending_alert),
         # handed a copy of the run's job taken when the deadline ended it.
         self._run_ending_alert: Callable[[CronJob, str], None] | None = None
@@ -781,6 +792,9 @@ class CronService:
     record_continued_run_async = _job_writes.record_continued_run_async
     _record_continued_run_locked = _job_writes._record_continued_run_locked
     record_crew_api_stop_async = _job_writes.record_crew_api_stop_async
+    report_changed_script_async = _job_writes.report_changed_script_async
+    _deny_changed_script_locked = _job_writes._deny_changed_script_locked
+    _keep_failure_dedup_locked = _job_writes._keep_failure_dedup_locked
     _record_crew_api_stop_locked = _job_writes._record_crew_api_stop_locked
     # Removing jobs: ``kiro_crew.cron_service.service.job_removal``.
     remove_job = _job_removal.remove_job
@@ -819,6 +833,7 @@ class CronService:
     get_history = _run_registry.get_history
     is_running = _run_registry.is_running
     claimed_run_count = _run_registry.claimed_run_count
+    claimed_job_ids = _run_registry.claimed_job_ids
     hold_claims = _run_registry.hold_claims
     claims_held = _run_registry.claims_held
     _claim_run = _run_registry._claim_run
@@ -829,7 +844,9 @@ class CronService:
     run_trigger = _run_registry.run_trigger
     run_teardown = _run_registry.run_teardown
     set_refresh_callback = _run_registry.set_refresh_callback
+    set_app_starter = _run_registry.set_app_starter
     set_timeout_alert = _run_registry.set_timeout_alert
+    set_changed_script_alert = _run_registry.set_changed_script_alert
     set_run_ending_alert = _run_registry.set_run_ending_alert
     set_interrupt_alert = _run_registry.set_interrupt_alert
     trigger_run = _run_registry.trigger_run
@@ -842,6 +859,7 @@ class CronService:
     _tick_scan_locked = _wake_timer._tick_scan_locked
     _on_timer = _wake_timer._on_timer
     # Running one job: ``kiro_crew.cron_service.service.run_execution``.
+    _once_its_app_is_up = _run_execution._once_its_app_is_up
     _run_job_isolated = _run_execution._run_job_isolated
     _execute_with_timeout = _run_execution._execute_with_timeout
     _alert_timeout = _run_execution._alert_timeout
@@ -1155,6 +1173,15 @@ class CronService:
                 if job.id == job_id:
                     if expected_owner is not None and job.created_by != expected_owner:
                         raise CronOwnershipError("Cron job ownership violation")
+                    if enabled:
+                        # Every turn-on path ends here, under the store's lock and on
+                        # the record it reloaded: a refresh job whose key, type or
+                        # script bytes today's policy refuses is never turned on.
+                        from kiro_crew.dashboard import page_refresh
+
+                        refused = page_refresh.turn_on_refusal(job)
+                        if refused:
+                            raise CronTurnOnRefused(refused)
                     # A run waiting out its jitter keeps ``job``: with edits, the
                     # edits and the pause state go on the copy the save writes.
                     record = job

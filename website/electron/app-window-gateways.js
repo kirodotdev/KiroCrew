@@ -1,6 +1,6 @@
 "use strict";
 
-const { desktopDeclarations } = require("./app-window-host-rules");
+const { APP_LIST_PATH, desktopDeclarations } = require("./app-window-host-rules");
 
 /**
  * app-window-gateways.js: which of the operator's gateways an app's desktop windows show.
@@ -155,7 +155,7 @@ function createGatewayResolver(deps) {
     if (typeof fetchImpl !== "function") return unknown;
     let body;
     try {
-      const res = await fetchImpl(`http://localhost:${localPort}/api/apps?token=${encodeURIComponent(token)}`, {
+      const res = await fetchImpl(`http://localhost:${localPort}${APP_LIST_PATH}&token=${encodeURIComponent(token)}`, {
         redirect: "manual",
         signal: AbortSignal.timeout(REMOTE_PROBE_TIMEOUT_MS),
       });

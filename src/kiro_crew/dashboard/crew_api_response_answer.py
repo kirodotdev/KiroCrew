@@ -24,6 +24,7 @@ from aiohttp import web
 from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
 from kiro_crew.dashboard import crew_api_structured_output as structured
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_handlers import stop_slot_turn, write_sse_or_abort
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
@@ -32,7 +33,7 @@ from kiro_crew.dashboard.crew_api_errors import (
     request_id_for,
 )
 from kiro_crew.dashboard.crew_api_response_feed import Feed, Part, feed_events
-from kiro_crew.dashboard.crew_api_response_stream import ASK, CALL, RESULT, Events, encode
+from kiro_crew.dashboard.crew_api_response_stream import ASK, CALL, RESULT, Events, encode, writes
 from kiro_crew.dashboard.openai_compat import _redact, _TurnOutcome
 from kiro_crew.dashboard.state import DashboardState, is_stop_event_row, parse_cls_meta
 from kiro_crew.dashboard.turn_dispatch import TurnTimeoutError, native_cancel_ack_timeout_secs
@@ -40,6 +41,7 @@ from kiro_crew.llm_helpers import crew_api_usage
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.crew_api_responses import ParsedRequest, _TurnStream
+    from kiro_crew.dashboard.crew_api_turn_withdrawal import TurnHold
 
 # The route's own logger: a turn's warnings read as the route's, wherever they are made.
 logger = logging.getLogger("kiro_crew.dashboard.crew_api_responses")
@@ -231,7 +233,7 @@ async def _answer(
     slot: Any,
     task: "asyncio.Task[Any]",
     answering: _Answering,
-    said: "Callable[[Part | None], Awaitable[None]] | None" = None,
+    said: "Callable[[list[Part]], Awaitable[None]] | None" = None,
     turn_stream: "_TurnStream | None" = None,
 ) -> dict[str, Any]:
     """Read the turn until it ends, and build the ``Response`` it is answered with.
@@ -239,9 +241,10 @@ async def _answer(
     The reply text is the rows', as it always was (:attr:`_Answering.collected`), and
     the record keeps it alone (:attr:`_Answering.kept`). A :class:`Feed` places the
     turn's tool calls and approvals among it, from the turn's live record, for the
-    live answer only. *said* is how a stream follows the turn: it is awaited with each
-    part (a piece of reply text, a tool call, its result, an approval) as it is read,
-    and with ``None`` when a wait ended with nothing new. *turn_stream* is the turn's
+    live answer only. *said* is how a stream follows the turn: it is awaited with every
+    part (a piece of reply text, a tool call, its result, an approval) one look at the
+    turn found ready, together, and with none when a wait ended with nothing new. A look
+    never waits for more parts. *turn_stream* is the turn's
     conversation stream, which is told of each tool prompt as its row is read.
     *request* is ``None`` for a turn no caller waits on (a schedule's run,
     ``crew_api_schedule_runs``): there is no reader to lose.
@@ -250,9 +253,8 @@ async def _answer(
     outcome = _TurnOutcome()
 
     async def _tell(parts: list[Part]) -> None:
-        if said is not None:
-            for part in parts:
-                await said(part)
+        if said is not None and parts:
+            await said(parts)
 
     ended = False
     while not ended:
@@ -264,16 +266,18 @@ async def _answer(
         # Taken before the record is read: a part added after the read sets it.
         changed = feed.changed()
         asked = False
+        ready: list[Part] = []
         for row in slot.drain():
-            outcome.observe(row)
+            if not turn_credit_cap.is_no_failure(slot, row):
+                outcome.observe(row)
             if row.get("cls") == "done":
                 ended = True
                 break
             # The prompt's future is registered in the step that wrote its row.
             asked = asked or row.get("role") == "permission"
-            await _tell(feed.from_row(row))
+            ready += feed.from_row(row)
         # Never final here: an approval whose id is still read waits for the read below.
-        await _tell(feed.from_record(final=False))
+        await _tell(ready + feed.from_record(final=False))
         if ended or finished:
             break
         if asked and turn_stream is not None:
@@ -295,7 +299,7 @@ async def _answer(
             for waiting in waits - {task}:
                 waiting.cancel()
         if not woke and said is not None:
-            await said(None)
+            await said([])
     failure = await _settled(task)
     # An approval whose id is still being read gets it: bounded by the reader's own wake.
     reads = feed.pending()
@@ -330,15 +334,27 @@ async def _answer(
     # cancel and still ends its cycle.
     if cancelled or _stop_took_effect(slot):
         return respond("cancelled", output("cancelled"))
+    # A capped turn is not retried after an error, so a result it handed in is given,
+    # whatever the turn then ended on.
+    data = structured.turn_of(slot) if slot._max_credits is not None else None
+    given = data is not None and data.result is not None
+    if slot._credit_stopped and not given:
+        return respond(
+            "incomplete", output("incomplete"), incomplete=turn_credit_cap.BUDGET_EXCEEDED
+        )
     if not ended:
         # It ended without the row that closes a turn's cycle.
         logger.warning("Crew API turn %s failed: no end", answering.response_id)
         raise Refusal(500, "internal_error", "the turn could not be run")
-    if outcome.reason is not None:
+    # The kept error was read inside the chat turn, where the owner's setting can leave a
+    # text unredacted, so it is redacted here, before the answer and its record are built.
+    kept = slot._request_error
+    error = outcome.reason if kept is None else (_redact(kept) or None)
+    if error is not None and not given:
         # Its calls and approvals, as its stream gives them; its reply text stays out,
         # as a failed JSON answer has always given it.
         ran = [item for item in output("failed") if item["type"] != "message"]
-        return respond("failed", ran, error=outcome.reason)
+        return respond("failed", ran, error=error)
     live = respond("completed", output("completed"))
     bounded = feed.bounded
     if bounded is not None:
@@ -385,7 +401,7 @@ async def _answer_turn(
     slot: Any,
     task: "asyncio.Task[Any]",
     answering: _Answering,
-    said: "Callable[[Part | None], Awaitable[None]] | None",
+    said: "Callable[[list[Part]], Awaitable[None]] | None",
     turn_stream: "_TurnStream | None",
     result: _ResultRun | None,
 ) -> dict[str, Any]:
@@ -426,6 +442,7 @@ async def _stream(
     keep: "Callable[[dict[str, Any], dict[str, Any] | None], Awaitable[None]]",
     turn_stream: "_TurnStream | None",
     result: _ResultRun | None = None,
+    hold: "TurnHold | None" = None,
 ) -> web.StreamResponse:
     """Answer the turn as Responses stream events, and *keep* how it ended.
 
@@ -433,6 +450,11 @@ async def _stream(
     before the turn ends, so a turn that cannot be answered is an ``error`` event.
     A turn that wants its answer as data streams its tool calls and approvals and none
     of its reply text: its result is one text delta, sent once the turn has ended.
+    A grant's turn passes its *hold*, asked before each write: a caller the owner took the
+    turn from is sent one ``error`` event and nothing more, and the turn is stopped, then
+    read to its end and kept. Its events that are ready together leave in one write
+    (``crew_api_response_stream.writes``), so they are judged once; the owner's leave one
+    by one.
     """
     resp = web.StreamResponse()
     resp.content_type = "text/event-stream"
@@ -446,28 +468,51 @@ async def _stream(
     #: text the reader was sent, which a stream cut short keeps.
     written: list[str] = []
 
+    refused = False
+
+    async def _send(frame: bytes, number: int | None = None) -> bool:
+        nonlocal refused
+        if refused:
+            return False
+        error = await hold.error_now() if hold is not None else None
+        if hold is None or error is None:
+            await write_sse_or_abort(request, resp, frame)
+            return True
+        refused = True
+        hold.stop(running=not (slot.task or task).done())
+        await write_sse_or_abort(request, resp, encode(events.refused(**error, number=number)))
+        return False
+
     async def _write(batch: list[dict[str, Any]]) -> None:
-        for event in batch:
-            await write_sse_or_abort(request, resp, encode(event))
-            if event["type"] == "response.output_text.delta":
-                written.append(event["delta"])
+        most = None if hold is not None else 0
+        for first, end, data in writes([encode(event) for event in batch], most):
+            if not await _send(data, batch[first]["sequence_number"]):
+                return
+            for event in batch[first:end]:
+                if event["type"] == "response.output_text.delta":
+                    written.append(event["delta"])
 
     #: When the stream last sent a keepalive for reply text it did not send.
     kept_alive = [time.monotonic()]
     #: The approvals sent: a second attempt's feed gives the first one's again.
     asked: set[str] = set()
 
-    async def _said(part: Part | None) -> None:
-        if part is not None and (result is None or part[0] in (CALL, RESULT)):
-            await _write(feed_events(events, part))
-        elif part is not None and part[0] == ASK:
-            if part[1]["id"] not in asked:
+    async def _said(parts: list[Part]) -> None:
+        batch: list[dict[str, Any]] = []
+        unsent = False
+        for part in parts:
+            if result is None or part[0] in (CALL, RESULT):
+                batch += feed_events(events, part)
+            elif part[0] != ASK:
+                unsent = True
+            elif part[1]["id"] not in asked:
                 asked.add(part[1]["id"])
-                await _write(feed_events(events, part))
-        elif part is None or time.monotonic() - kept_alive[0] >= WAKE_SECS:
+                batch += feed_events(events, part)
+        await _write(batch)
+        if not parts or (unsent and time.monotonic() - kept_alive[0] >= WAKE_SECS):
             # A turn whose reply text is not streamed still shows it is alive.
             kept_alive[0] = time.monotonic()
-            await write_sse_or_abort(request, resp, b": keepalive\n\n")
+            await _send(b": keepalive\n\n")
 
     def _reply_sent(ended: bool = False) -> Events:
         # The record keeps the stream of the reply alone: each row's text through a
@@ -500,6 +545,8 @@ async def _stream(
             record = answering.reply("failed", error=refusal.message)
             closed_on_error = True
         else:
+            if hold is not None:
+                hold.mark(answering.kept, final)
             batch = []
             if result is not None:
                 for item in final["output"]:
@@ -532,5 +579,9 @@ async def _stream(
             # record keeps nothing of it and a later stream is made from this Response.
             # Its text is the text the reader was sent: what the redactor still held, and
             # text read but not written, stay out.
-            await keep(answering.reply("cancelled", "".join(written)), None)
+            record = answering.reply("cancelled", "".join(written))
+            if hold is not None:
+                # A reader may leave on the ``error`` event of a turn taken from it.
+                hold.mark(record)
+            await keep(record, None)
     return resp

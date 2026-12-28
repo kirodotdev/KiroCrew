@@ -234,13 +234,22 @@ async def api_file_read(request: web.Request) -> web.Response:
             # redacted output exposes. A read that stops short of its bound holds
             # the whole file. A full one is first cut back to an end no token
             # crosses (``_read_safe_end``), so the whole-read pass is one batch
-            # call that never sees a severed token.
-            content = redact_fn(as_written)
-            if truncated:
-                whole = outcome.content
+            # call that never sees a severed token. It runs off the loop, as
+            # ``api_file_diff`` masks the ``original`` and ``current`` the panel
+            # compares this body with, so a body past the decoded reading's loop
+            # bound (``security.redaction.reads_as_written_here``) reads alike there.
+            redact, read = redact_fn, outcome.content
+
+            def masked() -> str:
+                shown = redact(as_written)
+                if not truncated:
+                    return shown
+                whole = read
                 if len(whole) >= read_cap + _STREAM_HOLDBACK_JWT_MAX:
                     whole = whole[: _read_safe_end(whole, read_cap)]
-                content = os.path.commonprefix([content, redact_fn(whole)])
+                return os.path.commonprefix([shown, redact(whole)])
+
+            content = await asyncio.to_thread(masked)
         _sel().log_tool_invocation(
             session_key="dashboard", tool_name="file_read", outcome="success", resources=path
         )
@@ -418,10 +427,13 @@ async def api_file_write(request: web.Request) -> web.Response:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
 
+    # Optional: the text the editor read or last saved. Without it, the save overwrites.
+    expected = body.get("expected")
+    args = {"path": body.get("path", ""), "content": body.get("content", "")}
+    if expected is not None:
+        args["expected"] = expected
     try:
-        validate_tool_args(
-            {"path": body.get("path", ""), "content": body.get("content", "")}, FILE_WRITE_SCHEMA
-        )
+        validate_tool_args(args, FILE_WRITE_SCHEMA)
     except ValidationError:
         _sel().log_tool_invocation(
             session_key="dashboard",
@@ -454,7 +466,21 @@ async def api_file_write(request: web.Request) -> web.Response:
     try:
         # Off the event loop: see _file_write_blocking's own note on why the
         # whole transaction is offloaded rather than each call individually.
-        outcome = await asyncio.to_thread(_file_write_blocking, path, body.get("content", ""))
+        outcome = await asyncio.to_thread(
+            _file_write_blocking, path, body.get("content", ""), expected
+        )
+        if outcome == "changed":
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="file_write",
+                outcome="failure",
+                resources=path,
+                error="file_changed",
+            )
+            return web.json_response(
+                {"error": "the file changed on disk since it was opened", "code": "file_changed"},
+                status=409,
+            )
         if outcome == "notfound":
             _sel().log_tool_invocation(
                 session_key="dashboard",

@@ -379,6 +379,9 @@ def test_an_agent_whose_ambient_switch_off_cannot_be_named_is_not_written(
 
     # A write that fails records no change it did not make.
     state.update(locked=False, disk_full=True)
+    global_file.write_bytes(
+        b'{"mcpServers": {"amb-srv": {"command": "amb"}, "new-srv": {"command": "new"}}}'
+    )
     assert _register() == (["deny-app--my-agent.json"], [])
     assert written.read_bytes() == last
 

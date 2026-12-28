@@ -17,12 +17,14 @@ import hashlib
 import json
 import logging
 import os
+import stat
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
 
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
+from kiro_crew.platform_compat import is_symlink_loop_error
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -61,6 +63,8 @@ _ENCODED_STEM_PREFIX = ".enc-"
 #: :meth:`AppStorage.list_keys` still reports it. Same leading ``.``, so the
 #: namespace is closed the same way.
 _DIGEST_STEM_PREFIX = ".encd-"
+
+_NO_ENTRY_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG})
 
 #: Bytes a single filename may occupy. NTFS, ext4 and APFS all stop at 255.
 _MAX_FILENAME_BYTES = 255
@@ -324,6 +328,13 @@ class AppStorage:
         for path in self._kv_dir.iterdir():
             if path.suffix != ".json":
                 continue
+            try:
+                if not stat.S_ISREG(path.stat().st_mode):
+                    continue  # no value here: ``get`` reads only a regular file
+            except OSError as exc:
+                if exc.errno in _NO_ENTRY_ERRNOS or is_symlink_loop_error(exc):
+                    continue  # nothing there for a read to open
+                # any other error: the entry's kind cannot be read, so its name is kept
             if _is_digest_stem(path.stem):
                 recovered = self._read_digest_key(path)
                 if recovered is not None:

@@ -1,8 +1,6 @@
-"""The security event log and posture routes, and the SEL accessor the core routes share.
+"""The security event log and posture routes.
 
-``_sel`` resolves the security event log through the handlers package at call time, so
-a test that patches ``kiro_crew.dashboard.handlers.sel`` is seen by every route that
-audits through it. The routes read the log (``/api/sel/events``), verify its chain
+The routes read the log (``/api/sel/events``), verify its chain
 (``/api/sel/verify``) and summarise the security counters and posture.
 
 Served through :mod:`kiro_crew.dashboard.handlers.core`, which callers and tests
@@ -19,17 +17,12 @@ from kiro_crew.dashboard.handlers._shared import (
     require_owner_dashboard_request,
     require_owner_for_dashboard_caller,
 )
+from kiro_crew.dashboard.local_secret_routes import _sel
 from kiro_crew.executors import discovery_executor
 from kiro_crew.security_posture import build_posture_snapshot_async, posture_counts_async
+from kiro_crew.sel import _UnavailableSecurityEventLog, sel_key_problem
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.core")
-
-
-def _sel():
-    """Late-binding _sel() for test monkeypatch compatibility."""
-    import kiro_crew.dashboard.handlers as _pkg  # noqa: F811 — circular import
-
-    return _pkg.sel()
 
 
 # ── Security Event Log API ──
@@ -196,8 +189,43 @@ async def api_security_posture(request: web.Request) -> web.Response:
     credential material, governance rule contents, or user data. See
     ``security_posture`` for the disclosure contract. Still the owner's (or a
     teammate's) view: which controls are off is a map for an attacker.
+
+    While the security log drops ordinary events (a signing key too short to sign with,
+    a log this process cannot open, or one whose latest events were lost), the
+    ``audit_surfaces`` control also carries ``recording_problem``, the reason.
     """
     denied = await require_owner_for_dashboard_caller(request, "security.posture")
     if denied is not None:
         return denied
-    return web.json_response(await build_posture_snapshot_async())
+
+    # Offloaded for the reason api_sel_events gives: _sel() may construct the log.
+    def _recording_problem() -> str:
+        log = _sel()
+        problem = sel_key_problem(log)
+        if problem:
+            return problem
+        if isinstance(log, _UnavailableSecurityEventLog):
+            return f"The security log cannot be opened ({log._reason()})."
+        # The current streak, not the lifetime count: the next event that lands ends it.
+        if log._drop_streak:
+            return (
+                f"The latest events could not be written to the security log {log._path}. "
+                "The gateway log gives the cause, such as a full disk."
+            )
+        return ""
+
+    # Read before the snapshot, whose audit summary reads the key too: a log that has
+    # opened stays open, so no problem here means no repair line there.
+    try:
+        problem = await asyncio.get_running_loop().run_in_executor(
+            discovery_executor(), _recording_problem
+        )
+    except Exception:  # the snapshot meets the same error and marks the control unavailable
+        logger.warning("Failed to read the security log's state", exc_info=True)
+        problem = ""
+    snapshot = await build_posture_snapshot_async()
+    for control in snapshot["controls"]:
+        # An unavailable control already says its state could not be read.
+        if problem and control["key"] == "audit_surfaces" and not control["unavailable"]:
+            control["recording_problem"] = problem
+    return web.json_response(snapshot)

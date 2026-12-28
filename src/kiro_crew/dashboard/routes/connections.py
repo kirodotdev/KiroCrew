@@ -47,6 +47,7 @@ from kiro_crew.dashboard.handlers.relay_viewer import (
     api_relay_viewer_browser_open,
     api_relay_viewer_crews,
     api_relay_viewer_crews_seen,
+    api_relay_viewer_redact,
     api_relay_viewer_token,
 )
 from kiro_crew.platform import current_context, safe_context_call
@@ -281,6 +282,11 @@ def register(app: web.Application) -> None:
     # liveness source for that lane (the EC2 lane's is the Instances registry).
     app.router.add_get("/api/cloud/launch/{id}/task", handlers_cloud.api_cloud_launch_task)
     app.router.add_post("/api/cloud/launch/{id}/cancel", handlers_cloud.api_cloud_launch_cancel)
+    # Forgets an app's host whose removal kept failing: its own path, so an app page
+    # can declare it without the launch, cancel and delete routes.
+    app.router.add_post(
+        "/api/cloud/launch/{id}/forget", handlers_cloud_launch_close.api_cloud_launch_forget
+    )
     app.router.add_post("/api/cloud/launch/{id}/signin", handlers_cloud.api_cloud_launch_signin)
     # Re-runs ONLY the sign-in step on a crew that ended up unsigned; never
     # re-provisions (see api_cloud_launch_signin_restart).
@@ -301,6 +307,7 @@ def register(app: web.Application) -> None:
     # the handler, which token auth lets through for POST only).
     app.router.add_get("/api/relay-viewer/crews", api_relay_viewer_crews)
     app.router.add_post("/api/relay-viewer/crews/seen", api_relay_viewer_crews_seen)
+    app.router.add_post("/api/relay-viewer/redact", api_relay_viewer_redact)
     app.router.add_post("/api/relay-viewer/token", api_relay_viewer_token)
     # A browser tab's open: the gateway keeps the grant and relays the Crew.
     app.router.add_post("/api/relay-viewer/browser-open", api_relay_viewer_browser_open)

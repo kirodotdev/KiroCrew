@@ -31,7 +31,7 @@ name: CI Runner Watchdog
 # `GET /repos/{repo}/actions/runs?status=…` per status returns runs of every
 # workflow at once — and keeps only those whose `path` names a workflow that
 # routes jobs to the CodeBuild fleet — `ci.yml`, `fast-gate.yml`,
-# `main-ratchet-audit.yml`, `build.yml` and eleven others, the set pinned in the
+# `main-ratchet-audit.yml`, `build.yml` and others, the set pinned in the
 # script as `WATCHED_WORKFLOWS` and tested against the workflows whose `runs-on`
 # actually carries the fleet label. One listing per status covers the whole
 # watched set as a client-side filter and reaches more than a per-workflow loop

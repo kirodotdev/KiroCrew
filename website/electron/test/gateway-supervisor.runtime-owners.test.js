@@ -1230,12 +1230,32 @@ test("a client-only launch whose crew opted in opens the managed tunnel before a
       manageTunnel: true,
     }, { runLocalGateway: false }),
     port: 5477,
+    processRef: {
+      platform: "test",
+      arch: "x64",
+      env: {
+        KIROCREW_HOME: "/virtual/kirocrew-home",
+        KIROCREW_PORT: "5477",
+        APPIMAGE: "/virtual/KiroCrew.AppImage",
+        APPDIR: "/virtual/mount",
+        PATH: "/virtual/mount:/usr/bin",
+        LD_LIBRARY_PATH: "/virtual/mount/usr/lib",
+      },
+      resourcesPath: "/virtual/resources",
+      kill() { throw new Error("process kill must not run in this harness"); },
+    },
   });
 
   const started = supervisor.start();
   await flush();
   assert.strictEqual(tunnelCalls.length, 1, "the keeper is spawned first");
-  const [, args] = tunnelCalls[0];
+  const [, args, { env }] = tunnelCalls[0];
+  assert.deepStrictEqual(env, {
+    KIROCREW_HOME: "/virtual/kirocrew-home",
+    APPIMAGE: "/virtual/KiroCrew.AppImage",
+    APPDIR: "/virtual/mount",
+    PATH: "/usr/bin",
+  }, "ssh runs the user's programs without the AppImage's search paths");
   assert.deepStrictEqual(args.slice(0, 2), ["desktop", "tunnel"]);
   assert.deepStrictEqual(
     args.slice(2),
@@ -1375,7 +1395,7 @@ test("the connect poll and the post-handoff liveness probe ask the unauthenticat
     isDestroyed: () => false,
     loadFile() {},
     loadURL() {},
-    // No splash fade in this harness: the boot-ready send fails, so the fade ends at once.
+    // A splash whose renderer is gone cannot be told to fade; the page loads all the same.
     send(channel) { if (channel === "boot-ready") throw new Error("no renderer"); },
     session: { fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }) },
   };
@@ -1397,6 +1417,8 @@ test("the connect poll and the post-handoff liveness probe ask the unauthenticat
   });
 
   await supervisor.connect(mainWindow);
+  // The page is up: the connect asks once more, whether the start has finished.
+  assert.strictEqual(http.requests.pop(), "http://localhost:5476/api/ready");
   const connectRequests = [...http.requests];
   const liveness = timers.intervals.find((timer) => timer.ms === 10_000);
   assert.ok(liveness, "the handoff started the liveness monitor");

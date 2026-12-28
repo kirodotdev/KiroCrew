@@ -26,7 +26,9 @@ abandoned: the lock is released, the worker thread runs on and its answer is
 discarded, and the app is told it was not admitted. Waiting for a disable that holds
 the lock counts against the same deadline, which is also what bounds a call made from
 the app's own ``on_shutdown`` hook (the disable holds the lock around that hook, and
-the lock is not re-entrant): the call answers ``timed_out`` instead of deadlocking.
+the lock is not re-entrant): the call answers ``timed_out`` instead of deadlocking. The
+start the gateway makes of the app holds it around ``on_startup`` too, and lends it to
+the call (``boot_start.own_lock``).
 
 **No permission gates it.** It reads only the app's own record and serializes only
 against the app's own lifecycle, so it grants no reach an app lacks; it is populated
@@ -204,7 +206,7 @@ class AppLifecycleSDK:
         exception *check* raises propagates to the caller, after the lock is
         released.
         """
-        from kiro_crew.apps import manager
+        from kiro_crew.apps.boot_start import own_lock
 
         def _decide() -> Admission:
             if not self.is_enabled():
@@ -212,7 +214,7 @@ class AppLifecycleSDK:
             return Admission(admitted=True, value=check() if check is not None else None)
 
         async def _under_lock() -> Admission:
-            async with manager.app_lifecycle_lock(self._app_name):
+            async with own_lock(self._app_name):
                 return await asyncio.to_thread(_decide)
 
         try:

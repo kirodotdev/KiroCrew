@@ -36,7 +36,7 @@ settings; see [Where the layers stop](#where-the-layers-stop).
 
 | Layer | What it does | What it protects against |
 |---|---|---|
-| Interactive approval | Asks you before a tool call runs (opt-in; the default `auto` approves automatically) | A surprising or destructive action you did not intend |
+| Interactive approval | Asks you before a tool call runs (on in a dashboard chat and a Slack Code channel, opt-in on other messaging channels) | A surprising or destructive action you did not intend |
 | Denied-command rules | Refuses known-dangerous command shapes at Kiro Crew's own gate; the built-in rules ship off and you turn on the ones you want | Credential exfiltration, destructive and self-protection commands |
 | Filesystem gate | Refuses file-tool reads and writes of credential and settings paths | A tool reading `~/.aws` or rewriting your config |
 | Input validation | Checks every Kiro Crew tool call against a schema | Malformed or oversized tool input, hidden-character tricks |
@@ -64,12 +64,23 @@ around every capability the chosen harness has.
 
 ### Interactive approval
 
-Kiro Crew can pause before a tool call and ask you to approve it. Be clear about
-the **default**, because it is the opposite of what a security-minded reader
-expects: `agent.approval_mode` ships as `auto`, which **auto-approves** tool
-calls rather than prompting. Set `agent.approval_mode="interactive"` to make a
-tool call that is not already trusted pause and ask you first. The setting is
+Kiro Crew can pause before a tool call and ask you to approve it. The default
+depends on where the turn runs. A dashboard chat starts in **Normal**: file reads,
+searches, shell commands the gate recognizes as safe look-ups and the tools its agent
+pre-approves run without asking, and any other call shows an approval card and waits.
+A Git command asks even when it only reads, such as `git log`. The picker in the
+message box changes that chat, and **Settings › Chat › Sessions › Default Approval
+Mode** the mode new chats start in.
+
+A messaging channel does **not** ask by default: it follows `agent.approval_mode`,
+which ships as `auto` and **auto-approves** tool calls. With
+`agent.approval_mode="interactive"`, a tool call that is not already trusted asks you
+first on a channel that can show the question. Feishu, iMessage, WeCom and Weixin
+cannot, so there the call is denied. A Slack Code channel is the exception: it
+follows its own chat's mode, which starts at
+`slack.code_channel_defaults.approval_mode` (default `ask`). `agent.approval_mode` is
 read once when Kiro Crew starts, so a change takes effect at the next restart.
+
 A Bot's chat and its workers follow the Bot's own **Permissions** mode instead,
 and a Bot with none set opens in Trust, which approves every call but the few in
 [What Trust and YOLO ask](#what-trust-and-yolo-ask).
@@ -238,8 +249,8 @@ such a card waits answers it with **Allow once**, unless the rule asks even in Y
 Turning Trust on leaves it for your click.
 
 A chat started by an app, a cron job or a messaging channel gets no card. Neither
-does a turn that an app, a card on a Bot's Dashboard tab, a messaging channel or a
-Shared Crew teammate started, or a call whose exact command text the harness does not
+does a turn that an app, a [webhook connection](inbound-webhooks.md) an app made, a
+card on a Bot's Dashboard tab, a messaging channel or a Shared Crew teammate started, or a call whose exact command text the harness does not
 hand to Kiro Crew. A cron run's refusal still tells you: you get a notice naming the job,
 the rule and the command, and for a rule with a card you can allow it for that
 job on the Schedule page
@@ -466,7 +477,10 @@ not even with "disable all" — which rules are pinned
 is set by the policy's `commands` scope, and composes with your settings on a
 tightest-wins basis (the categories an enterprise typically pins are listed in
 [Blocked commands](blocked-commands.md)). `kirocrew policy show` and
-`kirocrew policy explain` print the ceiling in force.
+`kirocrew policy explain` print the ceiling as it is read when you run them. A gateway
+already running keeps the one it started with until it is restarted or refreshes from
+a central source. Some controls, such as `agent_backend`, change only at a restart,
+even after a refresh.
 
 **Governance reaches computer use through two on/off keys only.** Driving native
 desktop applications is an opt-in you grant on a protected file, enforced on its
@@ -502,6 +516,36 @@ that should drive the host-versus-container decision at the end.
   `commands` patterns, which do not bound where the traffic goes. There is no
   default-on network boundary: a network namespace or host firewall allowlist
   would close it.
+
+- **On Windows, a share path built from a variable, or a read given only a
+  server name, raises no card.** Opening a network share (`\\server\share`)
+  makes Windows sign in to the machine that serves it. Where someone can answer
+  the card, a read that writes the share path out asks first in Normal and Reads
+  mode, outside the places the
+  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#per-feature-status-on-windows)
+  lists. A turn with nobody to answer a card, such as a channel turn with no
+  approval buttons, runs the read with no card. Two kinds of read raise no card
+  even where someone can answer: a command that builds the share path from a
+  variable (such as `%NAME%`, `$env:NAME` or `$name`), and a read given only a
+  server name (`\\server`). Windows may then send your sign-in to that
+  machine. An approved card still opens the share. Windows settings outside
+  Kiro Crew narrow this. As an administrator, you can do one or both of these:
+  - Restrict outgoing NTLM. This limits which servers Windows sends your NTLM
+    sign-in to; it does not stop a share from opening. In Local Security
+    Policy (`secpol.msc`, on Windows Pro, Enterprise and Education), open
+    **Local Policies** → **Security Options**, set *Network security:
+    Restrict NTLM: Outgoing NTLM traffic to remote servers* to **Deny all**, and
+    list the servers you trust in *Network security: Restrict NTLM: Add remote
+    server exceptions for NTLM authentication*. On a managed machine, your
+    administrator sets this through Group Policy.
+  - Block SMB over TCP and WebDAV. In an administrator PowerShell, block
+    outbound TCP ports 445 and 139 and stop the WebClient service, which opens
+    a share over WebDAV:
+    `New-NetFirewallRule -DisplayName "Block outbound SMB" -Direction Outbound -Protocol TCP -RemotePort 445,139 -Action Block`,
+    then `Stop-Service WebClient` and `Set-Service WebClient -StartupType Disabled`.
+    This does not cover SMB over QUIC (UDP 443). It also blocks the shares you
+    reach over those ports, a home folder or Group Policy kept on a server
+    included, so use it only if you do not need them.
 
 - **The agent shares the host.** The OS sandbox hides specific directories and
   scrubs specific environment variables; it is not a container or a virtual
@@ -604,9 +648,10 @@ that should drive the host-versus-container decision at the end.
   readable, because Codex needs it, and every command Codex runs inherits that
   access. So a command you approve, or one Trust mode approves for you, can
   read every file Codex reads, including that file. Avoid Trust mode in Codex
-  chats. `agent.codex_external_sandbox` stays off by default because turning it
-  on lets commands Codex counts as safe, such as plain reads, run without
-  reaching Kiro Crew's gate at all.
+  chats. While `agent.codex_external_sandbox` is on, on macOS and Linux with
+  codex-acp 2.17.0 or later, an approved command runs in Kiro Crew's sandbox
+  alone, with network access. Codex adds no sandbox of its own there, because it
+  cannot start inside Kiro Crew's.
 
 - **On Windows, Codex, OpenCode, Copilot CLI and Strands run behind a credential mask,
   not a sandbox.** They run at Low integrity: they cannot read the credential
@@ -652,7 +697,7 @@ Putting the layers and their limits together:
   reasonable fit. The host holds little worth stealing, so the default sandbox
   leaving `~/.aws` and the other credential stores shell-readable costs little,
   and the absence of an egress
-  boundary matters less. The `auto` approval default (which approves tool calls
+  boundary matters less. The channels' `auto` approval default (which approves tool calls
   without asking) is more comfortable here than anywhere else.
 
 - **A corporate or shared machine with live credentials.** Treat the defaults as
@@ -666,8 +711,10 @@ Putting the layers and their limits together:
   KAS chat included, are refused, or running Kiro Crew in a VM (see the
   [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)).
   Everywhere, set
-  `agent.approval_mode="interactive"` so tool calls prompt you instead of
-  auto-approving (restart Kiro Crew for it to take effect), and set each Bot's
+  `agent.approval_mode="interactive"` so messaging channels ask before a tool call, or
+  deny it where they cannot ask, instead of auto-approving (restart Kiro Crew for it
+  to take effect), keep dashboard chats on Normal and Slack Code channels on `ask`,
+  and set each Bot's
   **Permissions** to Normal, since a Bot with none set opens in Trust; and if
   outbound data is a concern, put the agent behind a network namespace or host
   firewall, because Kiro Crew ships no egress boundary for shell or subprocess
@@ -680,11 +727,21 @@ Putting the layers and their limits together:
   `KIROCREW_NO_BROWSER=1` for `kirocrew cloud launch` and
   `kirocrew cloud connect` (which also takes `--no-browser`), and sign in with
   the link `kirocrew token` prints; or ask your administrator to mount `/proc`
-  with `hidepid=2`. A gateway that `kirocrew service install` set up already
-  starts with `--no-open`. The desktop app's sign-in screen still opens the
+  with `hidepid=2` (see the note below). A gateway that `kirocrew service install`
+  set up already starts with `--no-open`. The desktop app's sign-in screen still opens the
   browser when the app window cannot sign in by itself.
   On a managed host, the governance ceiling is what makes these
   non-optional for the agent — see your administrator.
+  With `hidepid`, Kiro Crew can answer a command you run with 403
+  `session_required` while an app's backend is running: it cannot tell your
+  command from the app's. This happens when the login that started your terminal
+  is itself hidden, as the user service manager is on systemd 254 and later. Ask
+  your administrator to add `gid=` to the mount options
+  (`hidepid=2,gid=<group id>`), with a group that only your account is in:
+  members of that group see every process again. After you join the group, sign
+  out and in again and restart the gateway: a running program keeps its old
+  groups. If your user services keep running while you are signed out, restart
+  the computer instead.
 
 - **Either way, the agent is not sandboxed from the whole machine.** If a task
   genuinely must not be able to touch the host, run Kiro Crew in a container or a

@@ -55,6 +55,44 @@ def _forget_hook_load_backoff():
 
 
 @per_test_guard
+def _forget_app_start():
+    """Give every test a process that is starting no apps and has paused no boot group.
+
+    ``boot_start._current`` keeps the apps the last gateway start in this process armed,
+    and ``cautious_boot._window_ends`` when its last group's pause ends. Left set, a
+    later test on the same worker that asks for an app of the same name would wait for a
+    start whose event loop is gone, or a paused group would wait out another test's
+    window. ``starting_servers`` holds session starts for that same start, so it is
+    released too. ``tracking._launches`` names the spawns with a child no record names
+    yet: a spawn a test left behind on a thread would make a later shutdown sweep wait
+    for it. ``teardown._UNTOLD_CLOSES`` names the tabs an app is told of once it starts, each
+    with an event loop that is gone, and ``teardown._telling`` the tasks that tell it.
+    Cleared before and after, so a test that never imported these modules pays four dict
+    lookups.
+    """
+
+    def clear() -> None:
+        start = sys.modules.get("kiro_crew.apps.boot_start")
+        if start is not None:
+            start._current = None
+            start.starting_servers.release()
+        cautious = sys.modules.get("kiro_crew.dashboard.cautious_boot")
+        if cautious is not None:
+            cautious._window_ends = 0.0
+        tracking = sys.modules.get("kiro_crew.apps.backend_runtime.tracking")
+        if tracking is not None:
+            tracking._launches.clear()
+        teardown = sys.modules.get("kiro_crew.apps.teardown")
+        if teardown is not None:
+            teardown._UNTOLD_CLOSES.clear()
+            teardown._telling.clear()
+
+    clear()
+    yield
+    clear()
+
+
+@per_test_guard
 def _forget_host_exec_grant_cards():
     """Give every test no open host-exec grant card and no owner's no remembered.
 
@@ -71,6 +109,26 @@ def _forget_host_exec_grant_cards():
     card = sys.modules.get("kiro_crew.apps.host_exec_grant_card")
     if card is not None:
         card.reset()
+
+
+@per_test_guard
+def _forget_agent_copy_notifier(_floor_monkeypatch):
+    """Give every test an ``apps.agent_copies`` with no owner notifier and no notice waiting.
+
+    The notifier a dashboard start sets holds that test's event loop, so a later test on
+    the worker that puts a copy aside would notify through a closed one. ``_untold`` keeps
+    the notices from before a notifier is set, so a later test that sets one would be told
+    an earlier test's. The notices are cleared before and after; a test that never imported
+    the module pays two dict lookups.
+    """
+    copies = sys.modules.get("kiro_crew.apps.agent_copies")
+    if copies is not None:
+        _floor_monkeypatch.setattr(copies, "_tell_owner", None)
+        copies._untold.clear()
+    yield
+    copies = sys.modules.get("kiro_crew.apps.agent_copies")
+    if copies is not None:
+        copies._untold.clear()
 
 
 @per_test_guard
@@ -103,19 +161,25 @@ def _forget_parsed_app_declarations(_floor_monkeypatch):
 def _forget_crew_api_stops_in_memory():
     """Give every test no installed-grant stop or App record write held in memory.
 
-    ``local_authorization._STOPPED`` (the grants each record's last write held
-    stopped, and those a write in progress stops) and ``crew_api_grant._RECORD_WRITES``
-    and ``_RECORD_WRITERS`` (each App's record writes,
-    and the writers holding its lock now) live at
-    module level and are read by an unattended call's last check
-    (``crew_api_unattended``). Left set, a later test on the same worker would see
-    another test's stops. Cleared before and after; a test that never imported either
-    module pays two dict lookups.
+    ``local_authorization._WORKING`` (the grants that work in each record's last read or
+    write, and those a write in progress stops), its ``_RENEWED``, the owner's revokes that
+    are not stored yet (``local_authorization_revoke_asked``) with what still runs for one
+    (``_marking``, ``_STILL_STOPPING``), and ``crew_api_grant._RECORD_WRITES`` and
+    ``_RECORD_WRITERS`` (each App's record writes, and the writers holding its lock now)
+    live at module level and are read by an
+    unattended call's last check (``crew_api_unattended``). Left set, a later test on the
+    same worker would see another test's stops. Cleared before and after; a test that never
+    imported these modules pays a few dict lookups.
     """
 
     def clear() -> None:
         for name, attr in (
-            ("kiro_crew.dashboard.local_authorization", "_STOPPED"),
+            ("kiro_crew.dashboard.local_authorization", "_WORKING"),
+            ("kiro_crew.dashboard.local_authorization", "_RENEWED"),
+            ("kiro_crew.dashboard.local_authorization_revoke_asked", "_ASKED"),
+            ("kiro_crew.dashboard.local_authorization_revoke_asked", "_UNSETTLED"),
+            ("kiro_crew.dashboard.local_authorization_streams", "_marking"),
+            ("kiro_crew.dashboard.crew_api_grant_requests", "_STILL_STOPPING"),
             ("kiro_crew.apps.crew_api_grant", "_RECORD_WRITES"),
             ("kiro_crew.apps.crew_api_grant", "_RECORD_WRITERS"),
         ):
@@ -126,3 +190,39 @@ def _forget_crew_api_stops_in_memory():
     clear()
     yield
     clear()
+
+
+@per_test_guard
+def _forget_hook_reconciler_stop():
+    """Give every test an app hook reconciler that no gateway stop has ended.
+
+    ``hook_reconcile._stopping`` stays set after a gateway stop until the next start, so
+    that no app's hooks load once the stop has begun. Left set, a later test on the same
+    worker that reconciles an app without starting a gateway would never see its hooks
+    load. Cleared before and after, so a test that never imported the module pays one dict
+    lookup.
+    """
+    reconciler = sys.modules.get("kiro_crew.apps.hook_reconcile")
+    if reconciler is not None:
+        reconciler._stopping = False
+    yield
+    reconciler = sys.modules.get("kiro_crew.apps.hook_reconcile")
+    if reconciler is not None:
+        reconciler._stopping = False
+
+
+@per_test_guard
+def _forget_open_tree_swap_trees():
+    """Give every test no staging tree an open update swap made.
+
+    ``manager_records._tree_swap_trees`` holds the trees of each open swap, and the app
+    seal trusts their ``app.json``. A test that left a swap open would hand its tmp paths
+    to a later test on the same worker. Cleared before and after.
+    """
+    records = sys.modules.get("kiro_crew.apps.manager_records")
+    if records is not None:
+        records._tree_swap_trees.clear()
+    yield
+    records = sys.modules.get("kiro_crew.apps.manager_records")
+    if records is not None:
+        records._tree_swap_trees.clear()

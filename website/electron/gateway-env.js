@@ -50,6 +50,44 @@ function hasProxyConfiguration(env) {
   return PROXY_ENV_KEYS.some((key) => upper.has(key));
 }
 
+// The search-path variables an AppImage's AppRun prepends its own mount to.
+const APPRUN_PATH_KEYS = Object.freeze([
+  "PATH",
+  "LD_LIBRARY_PATH",
+  "XDG_DATA_DIRS",
+  "GSETTINGS_SCHEMA_DIR",
+]);
+
+/**
+ * A copy of `env` without the entries AppRun added for the app itself.
+ *
+ * AppRun puts `$APPDIR` directories first so Electron finds its bundled
+ * libraries. A system program that inherits them loads those copies instead of
+ * its own and can fail before `main` (`notify-send` with the bundled
+ * libnotify), so a process that runs the user's programs gets this copy. The
+ * user's own entries keep their order; a variable AppRun alone filled is
+ * removed. `APPIMAGE` and `APPDIR` stay: the backend reads both. Outside an
+ * AppImage nothing changes.
+ *
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {NodeJS.ProcessEnv}
+ */
+function withoutAppImageMount(env) {
+  const cleaned = { ...env };
+  const mount = (env.APPDIR || "").replace(/\/+$/, "");
+  if (!env.APPIMAGE || !mount) return cleaned;
+  for (const key of APPRUN_PATH_KEYS) {
+    if (!cleaned[key]) continue;
+    const kept = cleaned[key]
+      .split(":")
+      .filter((entry) => entry !== mount && !entry.startsWith(`${mount}/`))
+      .join(":");
+    if (kept) cleaned[key] = kept;
+    else delete cleaned[key];
+  }
+  return cleaned;
+}
+
 // Where packaging/build-desktop.sh (BUNDLE_KAS) stages the pinned KAS engine
 // bundle: `backend-dist/kas/` on every build. A universal macOS build stages it
 // once, with a Node binary holding both architectures (`lipo -create`), so the
@@ -83,8 +121,10 @@ const BUNDLED_KAS_RECORD = "install.json";
  * inherited environment names NONE of `PROXY_ENV_KEYS` — an operator's
  * explicit setting, in any spelling, always wins — and its answer is merged
  * as-is (null or a protocol the system does not enable change nothing).
- * Omitted, or returning null, this function is byte-for-byte the passthrough
- * it has always been.
+ * Omitted, or returning null, it adds nothing.
+ *
+ * An AppImage's own mount entries are dropped (`withoutAppImageMount`), because
+ * every agent shell, cron command and MCP server inherits this environment.
  *
  * @param {NodeJS.ProcessEnv} baseEnv
  * @param {{bundled?: boolean, platform?: string, discoverProxyEnv?: () => NodeJS.ProcessEnv | null}} options
@@ -95,7 +135,7 @@ function buildGatewayEnvironment(
   { bundled = false, platform = process.platform, discoverProxyEnv } = {},
 ) {
   const env = {
-    ...baseEnv,
+    ...withoutAppImageMount(baseEnv),
     ...GATEWAY_UTF8_ENV,
   };
   if (discoverProxyEnv && !hasProxyConfiguration(env)) {
@@ -258,6 +298,7 @@ function bundledKasEnvironment(fs, path, resourcesPath, opts) {
 
 module.exports = {
   buildGatewayEnvironment,
+  withoutAppImageMount,
   bundledKasEnvironment,
   staysWithinStagedTree,
   gatewayBytecodeEnvironment,

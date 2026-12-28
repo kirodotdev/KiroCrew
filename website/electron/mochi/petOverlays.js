@@ -775,6 +775,10 @@ function createOverlayForDisplay(display) {
     transparent: true,
     alwaysOnTop: true,
     resizable: false,
+    // Not fullscreenable: a fullscreenable window created while the app is in native
+    // full screen gets a full-screen Space of its own on macOS, and the display
+    // switches to it, hiding the main window. snipWindow.js does the same.
+    fullscreenable: false,
     skipTaskbar: true,
     hasShadow: false,
     enableLargerThanScreen: true,

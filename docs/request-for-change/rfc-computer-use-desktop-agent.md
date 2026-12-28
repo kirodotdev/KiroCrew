@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Computer Use desktop agent
 
-**Status:** Accepted 2026-12-15 by maintainer bolichen97 in [the sign-off on #53400](https://github.com/kirodotdev/KiroCrew/pull/53400#issuecomment-7732583864). Phase 1 (the panel, Plan mode, voice and the safety controls) is on main from [#53569](https://github.com/kirodotdev/KiroCrew/pull/53569); Phases 2 to 4 (Realtime and Auto, starting while speaking, the keyboard tap) are not built. The current-state claims below were read at `origin/main` 334954e14c.
+**Status:** Accepted 2026-12-15 by maintainer bolichen97 in [the sign-off on #53400](https://github.com/kirodotdev/KiroCrew/pull/53400#issuecomment-7732583864). Phase 1 (the panel, Plan mode, voice and the safety controls) is on main from [#53569](https://github.com/kirodotdev/KiroCrew/pull/53569); Of Phase 2, a first cut is built: a fast run inside the chat turn the ask starts, with no planner ("As built" in section 8). The mode chip, the planner, named keys and scrolling, and Phases 3 and 4 (starting while speaking, the keyboard tap) are not built. The current-state claims below were read at `origin/main` 334954e14c.
 
 ## Summary
 
@@ -30,7 +30,7 @@ The agent has two speeds:
 The person stays in control:
 
 - The panel shows every action as it happens.
-- Stop is always visible.
+- Stop shows as the person points at the icon or presses it (settled point 8, as built, says each way to it).
 - Pressing the shortcut again stops a run.
 - The person's own input to the driven app pauses the run.
 - Screenshots never leave the Mac unless the person turns on one switch.
@@ -103,13 +103,20 @@ The repository owner decided the following points. This RFC designs within them.
    - pressing the desktop-agent shortcut again stops a run, and no bare Escape is registered (`docs/decisions/2026-12-08-a-person-may-bind-a-stop-key-in-settings-shortcuts.md`);
    - the person's input to the driven app is detected;
    - a listen-only tap comes later, only behind a permission step the person clicks, and it never records key contents.
+8. **The resting panel is no bigger than one icon.** The repository owner decided this ([comment on #56567](https://github.com/kirodotdev/KiroCrew/pull/56567#issuecomment-7921453215)); #56207 records the proposal. This RFC meets it with a pinned orb:
+   - At rest the panel is a 36 pt orb with the ghost, under the top center of the display.
+   - During a run it is the orb with a ring that shows the run's state, and Stop beside it for the whole run. The newest step shows to the right of Stop as it lands, and on a hover or a Tab into the face. A press on the face opens the run, whose head row holds Pause; a paused run's face holds Resume.
+   - The panel window is pinned at its left edge, so every face grows right and down from the orb, and the orb and Stop never move.
+   - The menu bar item shows a badge for an ending the person has not seen. A live run, or a card waiting on the person, has no badge there: the panel stays on screen with its ring or its card.
+
+   As built since, on the owner's direction that the panel shows no text box while the mouse is not on it and is a good-looking, animated small icon: the panel is the 36 pt icon alone, in every state, until the person points at it, presses it, moves the keyboard to it or asks for it with the shortcut. The icon's ring, pose and a small mark say what goes on. Stop, the newest step, the cards and the reply show on that attention, a card no longer opens by itself, and Stop is one step away in every live state: point at the icon and it is there first, or press the icon and it is in the opened run's head row, always; press the shortcut again or choose Stop from the menu bar, while those are turned on. The menu bar item shows a card that waits and a microphone that is on as well as an unread ending. This reverses "Stop beside it for the whole run" above, and "always-visible Stop" in point 1 and in goal 4.
 
 ## Goals
 
 1. Summon from any app with one shortcut, then speak or type.
 2. Plan: the operator's normal agent with the 11 tools, in one desktop chat that shows in History.
 3. Realtime: short tasks that fit finish in a few seconds, with no new tool and no bypass of `_dispatch`.
-4. The person always sees what is happening and can stop it: each action as it happens, an always-visible Stop, the shortcut pressed again, and a pause when they take over.
+4. The person always sees what is happening and can stop it: each action as it happens, an always-visible Stop, the shortcut pressed again, and a pause when they take over. As built since: the icon always shows that a run works, and Stop is drawn only while the person attends to the panel (settled point 8 says each way to it).
 5. Screenshots stay on the Mac unless the person turns on the switch.
 6. No permission prompt except from the person's click on a step. Setup never operates System Settings for the person.
 7. The design fits the existing seams:
@@ -193,7 +200,7 @@ The panel loads a compact single-chat route from the dashboard SPA, next to the 
 
 - one input row: the field, a mic state indicator, and a mode chip (Auto, Plan or Realtime);
 - a step feed underneath;
-- Stop, which is always visible while a run or turn is live;
+- Stop, while a run or turn is live (settled point 8 says when it is drawn);
 - New.
 
 Command+D switches between voice and typing, matching the letter that the layout types. Enter sends. An Esc pressed inside the panel while nothing is running hides the panel.
@@ -246,8 +253,10 @@ The check is lock-free, never raises, and answers "desktop" whenever it cannot t
 ### 7. Plan mode
 
 1. The ask route places a pending-context entry on the desktop slot through `append_pending_context`. The entry is headed `[Desktop agent request]` and holds:
-   - the name of the front app at summon;
+   - the name of the target app: the app in front at the newest summon while the person stayed in the panel and no turn ran since, else the app in front as the request is asked;
    - its front window title;
+   - as built, also the text selected there and the document or page open there, each only when the panel showed it as a chip and the person left it in;
+   - as built, the order of routes to take: a connector, files or a command, the browser, then the app;
    - what is shared ("on-screen text only" or "screenshots on").
 2. The panel sends the person's words through the chat send route that the composer already uses.
 3. The agent acts with the 11 tools exactly as today. The built-in `computer-use` skill gains a short section for desktop requests.
@@ -255,6 +264,17 @@ The check is lock-free, never raises, and answers "desktop" whenever it cannot t
 5. The panel never changes the session's trust or approval mode. It never infers approval from stored state, matching the stance of `api_computer_use_invoke`, which records `approval_recorded=False`.
 
 ### 8. Realtime mode
+
+**As built (first cut).** [`computer-use.md`, "Fast runs"](../system-specs/modules/computer-use.md#fast-runs) owns the behaviour. It differs from the design below in these points:
+
+- **No planner (8.2).** One decision request says whether the request fits, and code cuts the text to type out of it; the request itself is the goal. A model turn before the loop would cost more than the loop: on a recorded real Mac the model took about 17 s of a 29 s run, and the calls took 2 s.
+- **Inside the chat turn (8.1, 9).** The loop runs in the turn the person's words start, before an agent session is claimed. So a hand-over is the same turn going on, and the panel needs no new frame. There is no mode setting and no chip: the consent switch turns fast runs on, and they always behave as Auto.
+- **A smaller move set (8.3).** Press, type and wait, and starting the app. No named keys, no set-value and no scroll yet.
+- **Hard to undo (8.5).** Stricter: anything but a clear "it can be undone" stops the run before the move, a missing answer hands it to the agent, and code refuses closed lists of acts and apps first. A request that names such an act does not start a run: it goes to the agent as before, where every gate and permission card applies. "Needs you" is for a move that a run meets on its way.
+- **No resume (9).** A pause, or the person taking the app back, ends the run and hands it to the agent, which the same pause holds. The design let the loop wait and read again.
+- **Scope (8.4, 13).** `desktop_app_text`, not `desktop_text`. That name was taken in the meantime for what is heard near the Mac, and a yes to one category never covers another.
+- **`dispatch_structured`** wraps `dispatch_tool` rather than splitting `_dispatch`. The rows are collected where the tree becomes text.
+- **The shortcut (8.1 item 5)** is not checked: the gateway cannot see the registration, and the panel that is the only way to ask shows Stop.
 
 #### 8.1 Where it starts
 
@@ -281,7 +301,7 @@ The planner is one tool-less background turn through `run_bg_oneliner` with `sta
 The planner's input:
 
 - the request;
-- the name of the front app;
+- the name of the target app (section 7);
 - a bounded text outline of the target's front window, read through `dispatch_structured`, so every refusal applies;
 - the closed vocabulary below.
 
@@ -296,7 +316,7 @@ It returns one JSON object:
 Code then validates the object:
 
 - **Shape.** Exactly one object. Any unknown field rejects the plan.
-- **`app`** is either the front app at summon, or an app named verbatim in the request that is running or can be launched.
+- **`app`** is either the target app (section 7), or an app named verbatim in the request that is running or can be launched.
 - **`ops`** is a subset of the move set in 8.3.
 - **Each `text` item** is a verbatim substring of the request. Never window text, so text on screen can never decide what gets typed.
 - **`keys`** is a subset of a closed list of named keys: Return, Tab, Space, Delete, Forward Delete, the arrow keys, Home, End, Page Up and Page Down. There are no modifier chords, and Escape is not on the list.
@@ -404,11 +424,13 @@ Pointer-moving verbs get one more rule. Any input from the person less than 1 s 
 **How stops reach the agent**
 
 - **Plan mode.** Stop calls the existing slot stop route and sets the latch, so a tool call already queued by the agent is refused in band.
+- **As built:** a run lasts as long as its work, not as long as its turn. Sub-agents the turn started keep the desktop until they have reported, an ask meanwhile joins the run, and the one Stop ends the turn, the sub-agents and their cards. A run whose sub-agents cannot be read ends and says so. The run starts with the turn of the person's words, and the ask only prepares it. [`computer-use.md`, "The run and its helpers"](../system-specs/modules/computer-use.md#the-desktop-agent-macos) owns the behaviour.
 - **Realtime.** The loop checks the latch between steps.
 
 **Takeover detection**
 
 - While a desktop run or Plan turn is live, a gateway thread polls `CGEventSourceSecondsSinceLastEventType` every 50 to 100 ms. It reads the HID system state once per event type, for key down, the three mouse-button downs and scroll wheel; mouse moves are ignored for pausing. It never reads the any-event value: measured on a real Mac on 2026-12-15, an AXPress left every per-type idle time unchanged, and a key posted to the app's pid moved the any-event idle time but not the key-down one. The function is newly bound through ctypes in `macos_ffi_bind.py` and needs no Input Monitoring.
+- **As built:** every app the run has driven is watched, not only the target of the last call, and input in any of them pauses the whole run, sub-agents included. One target was enough while a run was one worker.
 - The time of the person's last input is compared with the run's start and with the last Resume. Input newer than both, while the target app is frontmost (`apps_macos.is_frontmost`; a `None` answer counts as frontmost), sets a sticky pause.
 - The person's own Enter, Stop or Resume click happens before the route call it triggers, so it never pauses the run it starts or resumes.
 - A probe read that fails counts as "the person is active".
@@ -543,7 +565,7 @@ Exit criteria, on a real Mac, with a data home of its own and every grant clicke
 7. The pointer position is unchanged unless the model named a pointer-moving method.
 8. A shortcut press without a mic grant shows the step and raises no prompt.
 
-**Phase 2: Realtime and Auto.** Contents: `dispatch_structured` (executor RFC section 3.5), the point `computer.task`, the scope `desktop_text`, the planner, the loop, the records and the Decisions card row.
+**Phase 2: Realtime and Auto.** Partly built (section 8, "As built"). Contents: `dispatch_structured` (executor RFC section 3.5), the point `computer.task`, the scope `desktop_text`, the planner, the loop, the records and the Decisions card row.
 
 Exit criteria:
 1. "In Calculator, 12 plus 30" shows 42, with the front app unchanged and the pointer unmoved.

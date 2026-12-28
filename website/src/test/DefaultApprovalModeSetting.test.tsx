@@ -106,6 +106,59 @@ describe('DefaultApprovalModeSetting', () => {
     expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
   })
 
+  it('says the new default is in effect but unconfirmed when the disk did not confirm the save', async () => {
+    mocks.updateDashboardConfig.mockImplementationOnce((patch: { default_approval_mode: string }) => {
+      server.mode = patch.default_approval_mode
+      return Promise.resolve({ ok: true, saved: false })
+    })
+    renderSetting()
+    fireEvent.change(await select(), { target: { value: 'trust' } })
+    const notice = 'The default changed, but a power loss may undo it.'
+    expect(await screen.findByText(notice)).toBeInTheDocument()
+    await waitFor(() => expect((screen.getByRole('combobox', { name: 'Default Approval Mode' }) as HTMLSelectElement).value).toBe('trust'))
+    // A refused save leaves Trust stored, so the notice stays.
+    mocks.updateDashboardConfig.mockRejectedValueOnce(new ApiError(500, 'down', '{}'))
+    fireEvent.change(await select(), { target: { value: 'normal' } })
+    await waitFor(() => expect(mocks.updateDashboardConfig).toHaveBeenCalledTimes(2))
+    expect(await screen.findByText(notice)).toBeInTheDocument()
+    // The next save the disk confirms clears it.
+    fireEvent.change(await select(), { target: { value: 'trust_reads' } })
+    await waitFor(() => expect(screen.queryByText(notice)).toBeNull())
+  })
+
+  it('drops the unconfirmed notice once another window stores a different default', async () => {
+    mocks.updateDashboardConfig.mockImplementationOnce((patch: { default_approval_mode: string }) => {
+      server.mode = patch.default_approval_mode
+      return Promise.resolve({ ok: true, saved: false })
+    })
+    renderSetting()
+    fireEvent.change(await select(), { target: { value: 'trust' } })
+    const notice = 'The default changed, but a power loss may undo it.'
+    expect(await screen.findByText(notice)).toBeInTheDocument()
+    server.mode = 'off'
+    act(() => { fireEvent.focus(window) })
+    await waitFor(() => expect(screen.queryByText(notice)).toBeNull())
+    // Trust stored again later is not the unconfirmed save: no notice comes back.
+    server.mode = 'trust'
+    act(() => { fireEvent.focus(window) })
+    await waitFor(() => expect((screen.getByRole('combobox', { name: 'Default Approval Mode' }) as HTMLSelectElement).value).toBe('trust'))
+    expect(screen.queryByText(notice)).toBeNull()
+  })
+
+  it('drops the unconfirmed notice once "Apply to open chats" saves the default again', async () => {
+    mocks.updateDashboardConfig.mockImplementationOnce((patch: { default_approval_mode: string }) => {
+      server.mode = patch.default_approval_mode
+      return Promise.resolve({ ok: true, saved: false })
+    })
+    mocks.chatAllChatsMode.mockResolvedValueOnce({ ok: true, mode: 'trust', applied: 2, saved: true })
+    renderSetting()
+    fireEvent.change(await select(), { target: { value: 'trust' } })
+    const notice = 'The default changed, but a power loss may undo it.'
+    expect(await screen.findByText(notice)).toBeInTheDocument()
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await waitFor(() => expect(screen.queryByText(notice)).toBeNull())
+  })
+
   it('stores Normal as All chats off', async () => {
     server.mode = 'trust'
     renderSetting()
@@ -225,6 +278,16 @@ describe('DefaultApprovalModeSetting', () => {
     focusManager.setFocused(undefined)
   })
 
+  it('reads the default again when a visible window takes focus, so a side-by-side save shows', async () => {
+    renderSetting()
+    const el = await select()
+    expect(el.value).toBe('normal')
+    server.mode = 'trust'
+    // Both windows stay visible: no visibilitychange, only the window's focus event.
+    act(() => { fireEvent.focus(window) })
+    await waitFor(() => expect(el.value).toBe('trust'))
+  })
+
   it('reads the default again when the row opens, so a save made while it was closed shows', async () => {
     const view = renderSetting()
     expect((await select()).value).toBe('normal')
@@ -294,6 +357,15 @@ describe('DefaultApprovalModeSetting', () => {
     // A report only: no retry that could rerun the bulk apply or write a stale default.
     expect(screen.queryByRole('button', { name: /save/i })).toBeNull()
     expect(mocks.updateDashboardConfig).not.toHaveBeenCalled()
+  })
+
+  it('counts the chats the start still brings back, which take the mode when they are', async () => {
+    mocks.chatAllChatsMode.mockResolvedValueOnce({ ok: true, mode: 'trust', applied: 1, later: 4, saved: false })
+    server.mode = 'trust'
+    renderSetting()
+    await waitFor(async () => expect((await select()).value).toBe('trust'))
+    await act(async () => { fireEvent.click(applySwitch()) })
+    expect(await screen.findByText('Applied to 5 open chats, but Kiro Crew could not save the default.')).toBeInTheDocument()
   })
 
   it('says so when another window changed the default since this page read it', async () => {
@@ -375,6 +447,6 @@ describe('DefaultApprovalModeSetting', () => {
     await select()
     const mark = screen.getByRole('button', { name: /more info|info/i })
     act(() => { mark.focus() })
-    expect(await screen.findByRole('tooltip')).toHaveTextContent("New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.")
+    expect(await screen.findByRole('tooltip')).toHaveTextContent("New chats start on this mode. Apply to open chats changes them all, even ones you or other people set by hand. Bots' own, app, scheduled and Slack chats don't change. Chats that can't use Approve for me get Normal.")
   })
 })

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import getpass
 import json
@@ -15,7 +16,8 @@ import subprocess
 import sys
 import sysconfig
 import threading
-from collections.abc import Iterable, MutableMapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping, Sequence
+from contextvars import ContextVar
 from pathlib import Path
 
 from kiro_crew import env_node_pins, env_node_windows, env_own_kirocrew, env_wsl, platform_compat
@@ -325,7 +327,9 @@ _NODE_MANAGER_GLOBS = (
     "{mise_data}/installs/node/*/bin",
     "{home}/.asdf/installs/nodejs/*/bin",
     *_NVM_VERSION_GLOBS,
-    # fnm: XDG default, legacy ``~/.fnm``, and the Apple data dir it uses on macOS.
+    # fnm: the XDG data dir (:func:`_xdg_data_dir`), then its default, which an fnm set
+    # up without ``XDG_DATA_HOME`` keeps; legacy ``~/.fnm``; the Apple data dir on macOS.
+    "{xdg_data}/fnm/node-versions/*/installation/bin",
     "{home}/.local/share/fnm/node-versions/*/installation/bin",
     "{home}/.fnm/node-versions/*/installation/bin",
     "{home}/Library/Application Support/fnm/node-versions/*/installation/bin",
@@ -366,8 +370,11 @@ _NODE_BIN_DIR_ENV = "KIROCREW_NODE_BIN_DIR"
 def mise_data_dirs(home: str, pinned_home: str | None = None) -> tuple[str, ...]:
     """mise's data dirs, in search order, honouring ``MISE_DATA_DIR`` then ``XDG_DATA_HOME``.
 
-    Either one names the only dir. Without both it is ``~/.local/share/mise``; on
-    Windows ``%LOCALAPPDATA%\\mise``, then ``~/.local/share/mise``, which mise used
+    Either one names the only dir, except that a relative or PATH-splitting
+    ``XDG_DATA_HOME`` is ignored (:func:`_validated_bin_dir`), as the XDG spec
+    requires: taken as given it would put a cwd-relative dir on the Node PATH.
+    Without either it is ``~/.local/share/mise``; on Windows
+    ``%LOCALAPPDATA%\\mise``, then ``~/.local/share/mise``, which mise used
     there until 2024. ``%LOCALAPPDATA%`` comes from :func:`env_node_windows.roots`:
     any *pinned_home* uses that home's ``AppData\\Local``, as does a value holding
     ``os.pathsep`` or NUL, which would split a PATH entry.
@@ -375,7 +382,7 @@ def mise_data_dirs(home: str, pinned_home: str | None = None) -> tuple[str, ...]
     explicit = os.environ.get("MISE_DATA_DIR")
     if explicit:
         return (explicit,)
-    xdg = os.environ.get("XDG_DATA_HOME")
+    xdg = _validated_bin_dir(os.environ.get("XDG_DATA_HOME", ""))
     base = xdg if xdg else os.path.join(home, ".local", "share")
     if xdg or not platform_compat.IS_WINDOWS:
         return (os.path.join(base, "mise"),)
@@ -427,6 +434,15 @@ def _xdg_config_dir(home: str) -> str:
     return xdg if os.path.isabs(xdg) else os.path.join(home, ".config")
 
 
+def _xdg_data_dir(home: str) -> str:
+    """The XDG data dir: ``XDG_DATA_HOME`` when one absolute dir, else ``~/.local/share``.
+
+    A relative or PATH-splitting value is ignored (:func:`_validated_bin_dir`).
+    """
+    xdg = _validated_bin_dir(os.environ.get("XDG_DATA_HOME", ""))
+    return xdg or os.path.join(home, ".local", "share")
+
+
 def nvm_dirs() -> tuple[str, ...]:
     """nvm's candidate root dirs (:data:`_NVM_ROOTS`), ``~/.nvm`` first.
 
@@ -454,6 +470,7 @@ def nvm_version_bin_dirs() -> tuple[str, ...]:
             home,
             (),  # nvm's globs never reference {mise_data}
             _xdg_config_dir(home),
+            "",  # nor {xdg_data}
             all_versions=True,
             patterns=_NVM_VERSION_GLOBS,
         )
@@ -491,6 +508,7 @@ def _manager_version_bin_dirs(
     home: str,
     mise_data: tuple[str, ...],
     xdg_config: str,
+    xdg_data: str,
     *,
     all_versions: bool,
     patterns: tuple[str, ...] = _NODE_MANAGER_GLOBS,
@@ -514,7 +532,7 @@ def _manager_version_bin_dirs(
         if pattern in _MISE_WINDOWS_GLOBS and _validated_bin_dir(mise_root) is None:
             continue
         root, _, leaf = pattern.format(
-            home=home, mise_data=mise_root, xdg_config=xdg_config
+            home=home, mise_data=mise_root, xdg_config=xdg_config, xdg_data=xdg_data
         ).partition("/*")
         keep = Path.is_dir if all_versions else _has_node
         try:
@@ -572,7 +590,8 @@ def node_bin_dirs() -> tuple[str, ...]:
        because it names the version that script decided on.
     3. The highest version found under each per-version manager root
        (mise / asdf / nvm / fnm; mise in each :func:`mise_data_dirs` dir; nvm
-       under both ``~/.nvm`` and the XDG config dir; on Windows also mise's
+       under both ``~/.nvm`` and the XDG config dir; fnm under the XDG data dir
+       first, :data:`_NODE_MANAGER_GLOBS`; on Windows also mise's
        version folders, which hold ``node.exe`` themselves, and fnm and
        nvm-windows under ``%APPDATA%``).
     4. Shim and single-dir roots (mise shims, volta, n; on Windows also Volta's
@@ -610,7 +629,12 @@ def node_bin_dirs() -> tuple[str, ...]:
     globs = (*_NODE_MANAGER_GLOBS, *_windows_globs(home))
     ordered.extend(
         _manager_version_bin_dirs(
-            home, mise_data, _xdg_config_dir(home), all_versions=False, patterns=globs
+            home,
+            mise_data,
+            _xdg_config_dir(home),
+            _xdg_data_dir(home),
+            all_versions=False,
+            patterns=globs,
         )
     )
 
@@ -673,12 +697,16 @@ def _homebrew_keg_node_bin_dirs() -> list[str]:
 
 @functools.lru_cache(maxsize=1)
 def _node_all_bin_dirs(
-    home: str, mise_data: tuple[str, ...], xdg_config: str, windows_globs: tuple[str, ...] = ()
+    home: str,
+    mise_data: tuple[str, ...],
+    xdg_config: str,
+    xdg_data: str,
+    windows_globs: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
     """Cached body of :func:`node_all_bin_dirs`, keyed on its inputs.
 
-    Keyed on every root the globs format, so a caller under a different HOME or
-    config dir gets a fresh scan while the steady-state gateway globs once.
+    Keyed on every root the globs format, so a caller under a different HOME,
+    config or data dir gets a fresh scan while the steady-state gateway globs once.
     """
     out: list[str] = []
     seen: set[str] = set()
@@ -687,6 +715,7 @@ def _node_all_bin_dirs(
             home,
             mise_data,
             xdg_config,
+            xdg_data,
             all_versions=True,
             patterns=(*_NODE_MANAGER_GLOBS, *windows_globs),
         ),
@@ -718,7 +747,54 @@ def node_all_bin_dirs() -> tuple[str, ...]:
     """
     home = os.path.expanduser("~")
     windows_globs = _windows_globs(home)
-    return _node_all_bin_dirs(home, mise_data_dirs(home), _xdg_config_dir(home), windows_globs)
+    return _node_all_bin_dirs(
+        home, mise_data_dirs(home), _xdg_config_dir(home), _xdg_data_dir(home), windows_globs
+    )
+
+
+#: What the last :func:`rescan_node_all_bin_dirs` found, in a restart's order; empty when
+#: the remembered list names all of it. Only the install check searches it.
+_RESCANNED_NODE_DIRS: tuple[str, ...] = ()
+_rescan_lock = threading.Lock()
+_install_check_dirs: ContextVar[tuple[str, ...]] = ContextVar("_install_check_dirs", default=())
+
+
+def rescan_node_all_bin_dirs() -> None:
+    """Note the Node versions installed since :func:`node_all_bin_dirs` first scanned.
+
+    For one explicit user action ("Check again"), never a poll. Blocking filesystem
+    work: run it in a worker thread. Does nothing on Windows.
+    """
+    global _RESCANNED_NODE_DIRS
+    if platform_compat.IS_WINDOWS:
+        return
+    home = os.path.expanduser("~")
+    roots = (home, mise_data_dirs(home), _xdg_config_dir(home), _xdg_data_dir(home))
+    with _rescan_lock:  # an older scan must not publish over a newer one
+        known = _node_all_bin_dirs(*roots, _windows_globs(home))
+        # A dir holding ``os.pathsep`` would split into two PATH entries, the second relative.
+        found = tuple(d for d in _node_all_bin_dirs.__wrapped__(*roots) if os.pathsep not in d)
+        _RESCANNED_NODE_DIRS = () if set(found) <= set(known) else found
+
+
+@contextlib.contextmanager
+def searching_rescanned_node_dirs() -> Iterator[bool]:
+    """For the install check: :func:`augmented_path` reads the rescan, as after a restart.
+
+    In this context only, so no launch searches a new dir before a restart. Yields
+    whether there is one.
+    """
+    dirs = _RESCANNED_NODE_DIRS
+    token = _install_check_dirs.set(dirs)
+    try:
+        yield bool(dirs)
+    finally:
+        _install_check_dirs.reset(token)
+
+
+def checking_rescanned_node_dirs() -> bool:
+    """Whether the caller runs inside :func:`searching_rescanned_node_dirs` with new dirs."""
+    return bool(_install_check_dirs.get())
 
 
 def node_augmented_path(base_path: str = "") -> str:
@@ -877,26 +953,22 @@ def git_build_info() -> tuple[str, str]:
     proj = os.environ.get("KIROCREW_PROJECT_DIR", "")
     if not proj or not (Path(proj) / ".git").exists():
         return ("", "")
-
-    def _run(*args: str) -> str:
-        try:
-            result = subprocess.run(
-                ["git", *args],
-                cwd=proj,
-                capture_output=True,
-                timeout=5,
-                **UTF8_TEXT,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return ""
-        if result.returncode != 0:
-            return ""
-        return result.stdout.strip()
-
-    return (
-        _run("rev-parse", "--abbrev-ref", "HEAD"),
-        _run("rev-parse", "--short", "HEAD"),
-    )
+    try:
+        # One child for both: ``--short`` takes one revision, so the hash comes whole.
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD", "--abbrev-ref", "HEAD"],
+            cwd=proj,
+            capture_output=True,
+            timeout=5,
+            **UTF8_TEXT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ("", "")
+    lines = result.stdout.split()
+    if result.returncode != 0 or len(lines) != 2:
+        return ("", "")
+    commit, branch = lines
+    return (branch, commit[:12])
 
 
 def _own_kirocrew_dirs() -> list[str]:
@@ -985,6 +1057,11 @@ def _extra_path_templates() -> tuple[str, ...]:
 _SYSTEM_BIN_DIRS = frozenset(
     os.path.normcase(os.path.normpath(d)) for d in ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 )
+# Used when a PATH has none of those: adds NixOS's system profile. Not used
+# otherwise, because nix-darwin lists that profile ahead of /usr/local/bin.
+_NIXOS_SYSTEM_BIN_DIRS = frozenset(
+    os.path.normcase(os.path.normpath(d)) for d in platform_compat._TRUSTED_SYSTEM_BIN_DIRS
+)
 
 
 def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
@@ -1021,8 +1098,9 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     :func:`mcp_search_path` and the section comment near ``_registered_path_dirs``.
 
     POSIX only: a well-known dir that ``base_path`` already lists ahead of its
-    system dirs (``/usr/bin``, ``/bin``, ``/usr/sbin``, ``/sbin``) is an ANCHOR
-    and keeps the user's position (a Nix devshell's tool dirs stay first). Other
+    system dirs (``/usr/bin``, ``/bin``, ``/usr/sbin``, ``/sbin``; on a PATH with
+    none of them, NixOS's ``/run/current-system/sw/bin``) is an ANCHOR and
+    keeps the user's position (a Nix devshell's tool dirs stay first). Other
     extras keep their rank: those before the first anchor are prepended, later
     ones go right after the right-most higher-ranked anchor. A dir behind a
     system dir is not an anchor, so a
@@ -1058,17 +1136,25 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
             _NODE_TREE_DATA_HOME_DIRS, _validated_bin_dir, _has_node
         )
     windows_globs = _windows_globs(resolved_home, home)
-    extra += _node_all_bin_dirs(
-        resolved_home, mise_data, _xdg_config_dir(resolved_home), windows_globs
+    # The first is empty outside the install check.
+    extra += (own and _install_check_dirs.get()) or _node_all_bin_dirs(
+        resolved_home,
+        mise_data,
+        _xdg_config_dir(resolved_home),
+        _xdg_data_dir(resolved_home),
+        windows_globs,
     )
     extra += env_node_windows.manager_dirs(resolved_home, home, env_node_windows.INSTALLER_DIRS)
     # No anchors on Windows: System32 comes first there and _SYSTEM_BIN_DIRS never
     # matches, so anchoring would push every extra behind System32.
     entries = env_node_pins.without_dirs(base_path.split(os.pathsep) if base_path else [], lead)
+    normed = [os.path.normcase(os.path.normpath(p)) if p else "" for p in entries]
+    system_dirs = (
+        _NIXOS_SYSTEM_BIN_DIRS if _SYSTEM_BIN_DIRS.isdisjoint(normed) else _SYSTEM_BIN_DIRS
+    )
     anchors: dict[str, int] = {}
-    for i, p in enumerate(entries if not platform_compat.IS_WINDOWS else ()):
-        n = os.path.normcase(os.path.normpath(p)) if p else ""
-        if n in _SYSTEM_BIN_DIRS:
+    for i, n in enumerate(normed if not platform_compat.IS_WINDOWS else ()):
+        if n in system_dirs:
             break
         if n:
             anchors.setdefault(n, i)
@@ -1442,43 +1528,84 @@ def _appended_dirs(path: str, dirs: Sequence[str]) -> str:
     return os.pathsep.join([p for p in (path, *added) if p]) if added else path
 
 
+#: The longest PATH a Windows child can be given: one environment variable holds
+#: 32,767 UTF-16 units with its terminating NUL inside a 65,535-byte string. A child
+#: given a longer PATH dies at start with ``0xC0000017`` and no output.
+_WINDOWS_ENV_VALUE_MAX = 32_766
+
+
+def fit_child_path(path: str, inherited: str) -> str:
+    """*path* for a child's ``PATH``, or the *inherited* one it was built from when, on
+    Windows, *path* is longer than an environment variable may be: the added folders
+    are left out, logged, so the child starts. Only for a value given to a child, not
+    for a binary lookup, which may search the longer one."""
+    if not platform_compat.IS_WINDOWS:
+        return path
+    # surrogatepass: a Windows PATH may hold a lone surrogate, which CreateProcessW takes.
+    units = len(path.encode("utf-16-le", "surrogatepass")) // 2
+    kept = len(inherited.encode("utf-16-le", "surrogatepass")) // 2
+    if units <= _WINDOWS_ENV_VALUE_MAX or kept >= units:
+        return path
+    if kept > _WINDOWS_ENV_VALUE_MAX:
+        logger.warning(
+            "The inherited PATH is %d characters, over Windows's %d; a child given it "
+            "may not start",
+            kept,
+            _WINDOWS_ENV_VALUE_MAX,
+        )
+    else:
+        logger.warning(
+            "A child PATH would be %d characters, over Windows's %d; starting it with "
+            "the inherited PATH, without the folders Kiro Crew adds",
+            units,
+            _WINDOWS_ENV_VALUE_MAX,
+        )
+    return inherited
+
+
 def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
-    """Merge mise's resolved environment into *env* (defaults to ``os.environ``).
+    """Set :func:`mise_env_changes` in *env* (``os.environ`` by default); return the names set."""
+    target = os.environ if env is None else env
+    changes = mise_env_changes(target)
+    target.update(changes)
+    return sorted(changes)
 
-    Run once at gateway start so every spawned subprocess (MCP servers, script
-    crons, kiro-cli) inherits the user's mise toolchain as a shell would. Without
-    it a Node MCP server runs on system ``/usr/bin/node`` (v18 on AL2), fails
-    "version 20 or higher is required" on stderr, and shows only as "MCP server
-    disconnected during 'initialize' call".
 
-    Best-effort: returns ``[]`` when mise is absent, ``KIROCREW_NO_MISE`` is set,
-    or invoking/parsing fails; the gateway always starts. Returns the sorted
-    names of vars added or changed, for logging. ``mise env --json`` emits only
-    mise-managed vars, so the merge is bounded; it runs from ``$HOME`` so the
+def mise_env_changes(env: Mapping[str, str]) -> dict[str, str]:
+    """What mise's resolved environment adds to or changes in *env*, which is not touched.
+
+    The gateway sets it once at start (``cli_server._gateway``) so every spawned
+    subprocess (MCP servers, script crons, kiro-cli) inherits the user's mise
+    toolchain as a shell would. Without it a Node MCP server runs on system
+    ``/usr/bin/node`` (v18 on AL2), fails "version 20 or higher is required" on
+    stderr, and shows only as "MCP server disconnected during 'initialize' call".
+    Best-effort: ``{}`` when mise is absent, ``KIROCREW_NO_MISE`` is set, or
+    invoking/parsing fails; the gateway always starts. ``mise env --json`` emits only
+    mise-managed vars, so the answer is bounded; it runs from ``$HOME`` so the
     user's GLOBAL config applies, not a ``.mise.toml`` in the daemon's cwd.
     First :func:`_pin_mise_dirs` sets mise's own dirs, so a child that changes
     ``HOME`` keeps a working shim instead of one that execs itself forever.
     """
-    target = os.environ if env is None else env
-    if target.get("KIROCREW_NO_MISE"):
+    if env.get("KIROCREW_NO_MISE"):
         logger.debug("mise activation skipped: KIROCREW_NO_MISE set")
-        return []
+        return {}
     mise = _mise_bin()
     if not mise:
-        return []
-    pinned = _pin_mise_dirs(target, str(Path.home()))
+        return {}
+    asked = dict(env)
+    changes = {name: asked[name] for name in _pin_mise_dirs(asked, str(Path.home()))}
     try:
         proc = subprocess.run(
             [mise, "env", "--json"],
             capture_output=True,
             **UTF8_TEXT,
             timeout=10,
-            env=dict(target),
+            env=asked,
             cwd=str(Path.home()),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("mise activation skipped: %s", type(exc).__name__)
-        return pinned
+        return changes
     if proc.returncode != 0:
         # Imported here rather than at module scope: the platform package is
         # heavy and ``env`` is imported during interpreter bootstrap. Redact
@@ -1490,22 +1617,19 @@ def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
             proc.returncode,
             redact_log_via_context(proc.stderr.strip())[-200:],
         )
-        return pinned
+        return changes
     try:
         resolved = json.loads(proc.stdout)
     except ValueError as exc:
         logger.debug("mise env --json unparsable: %s", type(exc).__name__)
-        return pinned
-    if not isinstance(resolved, dict):
-        return pinned
-    changed = list(pinned)
-    for key, value in resolved.items():
-        if not isinstance(key, str) or not isinstance(value, str):
-            continue
-        if target.get(key) != value:
-            target[key] = value
-            changed.append(key)
-    return sorted(changed)
+        return changes
+    if isinstance(resolved, dict):
+        changes.update(
+            (key, value)
+            for key, value in resolved.items()
+            if isinstance(key, str) and isinstance(value, str) and asked.get(key) != value
+        )
+    return changes
 
 
 def resolve_krb5_ccname(env: dict[str, str]) -> None:
