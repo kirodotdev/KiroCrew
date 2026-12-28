@@ -47,7 +47,7 @@ from kiro_crew.dashboard.subagent_replay_scope import (
     UNIT_INDEX,
     SubagentReplayQueue,
     live_subagent_ids,
-    replay_executor,
+    replay_pool,
     requested_slots,
     startup_restore_wait,
 )
@@ -1589,7 +1589,7 @@ async def _serve_ws(
                                         )
 
                                     _folded, _overflow = await _loop.run_in_executor(
-                                        replay_executor(), copy_context().run, _fold_durable
+                                        await replay_pool(), copy_context().run, _fold_durable
                                     )
                                     # The fold reads every row of every unit it was
                                     # given, so its overflow is the exact count past
@@ -1603,7 +1603,7 @@ async def _serve_ws(
                                     # through the same gates. Reading them here is what
                                     # keeps the opt-out costing the panel nothing.
                                     _records = await _loop.run_in_executor(
-                                        replay_executor(),
+                                        await replay_pool(),
                                         copy_context().run,
                                         functools.partial(
                                             read_panel_records,
