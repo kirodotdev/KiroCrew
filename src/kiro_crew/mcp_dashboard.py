@@ -324,6 +324,7 @@ from kiro_crew.mcp_dashboard_references import (  # noqa: E402, F401
     _walk_chat_folder_segments,
 )
 from kiro_crew.mcp_dashboard_session_runs import (  # noqa: E402, F401
+    _FENCE_LIFT_UNCONFIRMED,
     _PROFILE_COPY_NOTE,
     _UNCONFIRMED_STEER_GLOSS,
     _WORK_RECORD_ROUTE,
