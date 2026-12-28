@@ -237,3 +237,44 @@ def test_a_review_with_no_diff_knows_the_step_and_that_it_may_leave_no_file() ->
 
     assert "push the tag v1" in prompt
     assert "can leave no file here" in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["question", "failed test"])
+async def test_a_rejected_step_keeps_the_hint_until_it_passes(tmp_path: Path, ends: str) -> None:
+    """Its second turn ends in a question or a failed test: the next one knows it too."""
+    sessions = _make_mock_sessions()
+    provider = MagicMock(context_usage_pct=MagicMock(return_value=0.0))
+    turns: list[str] = []
+
+    async def _stream(message: str):
+        turns.append(message)
+        asks = ends == "question" and len(turns) == 2
+        yield LLMEvent(kind="text_chunk", text="Which one?\n\n[OPTIONS: a | b]" if asks else "ok")
+        yield LLMEvent(kind="complete")
+
+    provider.stream = _stream
+    sessions.get_or_create = AsyncMock(return_value=(provider, True, False))
+    runner = TaskRunner(
+        sessions=sessions, auto_test=ends != "question", test_cmd=["true"], work_dir=tmp_path
+    )
+    runner._notify = AsyncMock()
+    run = TaskRun(spec_path=str(tmp_path / "t.md"), spec_content="s", status="running")
+    step = Step(index=1, title="Deploy", description="run the deploy once")
+    run.tasks = [step]
+    tests = AsyncMock(side_effect=[(True, ""), (False, "1 failed"), (True, ""), (True, "")])
+
+    with (
+        patch("kiro_crew.task_executor.self_review", side_effect=_review_rejects) as review,
+        patch("kiro_crew.task_executor.run_tests", tests),
+    ):
+        done = await runner._execute_single_task(run, step, "key")
+        if ends == "question":
+            assert done is False and step.status == StepStatus.PENDING
+            review.side_effect = None
+            review.return_value = True
+            done = await runner._execute_single_task(run, step, "key")
+
+    assert done is True
+    assert ["already ran once" in turn for turn in turns] == [False, True, True]
+    assert step.resume_hint == ""

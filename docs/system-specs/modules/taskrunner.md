@@ -1381,7 +1381,8 @@ commit was there to revert, with the review's issue in it
 (`task_review_verdict.rejected_step_hint`): what the step did, inside or outside the work
 folder, is still there and must not be done twice. A verbatim retry would run its tools again, and the death keeps the attempt
 number, so the hint cannot ride on the attempt > 1 guard. It is cleared ONLY
-when an attempt completes normally. It survives every give-up, a Resume or
+when the step passes, and a death does not replace a review's hint. It survives an
+`[OPTIONS:]` question, a failed test, every give-up, a Resume or
 retry of the failed run (which restarts the step at attempt 1 in the same work
 dir), and the automatic replan, whose prompt is told the failed step may
 already have run. Keeping it costs one inspection; dropping it risks repeated

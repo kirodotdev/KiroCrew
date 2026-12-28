@@ -1070,9 +1070,6 @@ async def execute_task(
             # retry ladder, and the finally re-arms.
             _turn_landed = True
             note_turn_landed(sessions, session_key)
-            # The ONE place the resume hint is cleared: an attempt completed
-            # normally, so nothing it steered is left undone. See Task.resume_hint.
-            task.resume_hint = ""
             # A landed turn proves recovery worked, so the next shared death
             # starts its own count instead of inheriting one -- the same reason
             # the chat runner clears it on a landed turn.
@@ -1165,7 +1162,7 @@ async def execute_task(
                 # task.error renders only at attempt > 1. Set before the reset's
                 # await, so a cancel landing there cannot drop it. See
                 # Task.resume_hint.
-                task.resume_hint = RESUME_HINT
+                task.resume_hint = task.resume_hint or RESUME_HINT
             await sessions.reset(session_key)
 
             if _death_attempts > MAX_RECOVERIES:
@@ -1202,7 +1199,7 @@ async def execute_task(
                 # The compaction can end in a session reset, after which the step
                 # prompt is restated on a fresh session: the same hazard as a
                 # death after output or a tool call.
-                task.resume_hint = RESUME_HINT
+                task.resume_hint = task.resume_hint or RESUME_HINT
             compactions += 1
             pct = cof.args[0] if cof.args else 0
             logger.warning("Task %d: context at %.0f%%, compacting mid-stream", task.index, pct)
@@ -1574,6 +1571,9 @@ async def execute_task(
 
         task.status = TaskStatus.PASSED
         task.error = ""
+        # The ONE place the resume hint is cleared: a question to the person or a failed
+        # test ends an attempt, not the step. See Task.resume_hint.
+        task.resume_hint = ""
         await _consume_applied_answers()
         return True
 
