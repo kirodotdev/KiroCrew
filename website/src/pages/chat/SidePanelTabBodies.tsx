@@ -215,6 +215,10 @@ function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContent
   }, [onPanelHandle, tabId])
   return (
     <MarkdownPanel
+      // Keyed by chat: tab bodies are keyed by tab id only, so two chats'
+      // `file:/x` tabs would share one panel, and a save finishing in one chat
+      // would move the baseline the other chat's next save expects.
+      key={slot}
       ref={setPanelRef}
       embedded
       active={active}

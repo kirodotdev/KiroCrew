@@ -1,6 +1,6 @@
 // A save refused as file_changed keeps the buffer and offers Overwrite.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, act } from '@testing-library/react'
+import { render, screen, fireEvent, act, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -11,7 +11,7 @@ import { FileChangedOnDiskError } from '../hooks/usePanelDocumentActions'
 
 vi.mock('../pierre', () => ({ PierreCode: () => null, PierreEditor: () => null, PierreFilePair: () => null }))
 vi.mock('../components/CodeEditor', () => ({
-  CodeEditor: ({ content }: { content: string }) => <textarea data-testid="code-editor" value={content} readOnly />,
+  CodeEditor: ({ content }: { content: string }) => <textarea aria-label="Code" data-testid="code-editor" value={content} readOnly />,
 }))
 
 const PATH = '/home/user/app/main.py'
@@ -81,5 +81,35 @@ describe('MarkdownPanel: a save refused as file_changed', () => {
     expect(onSave).toHaveBeenCalledTimes(2)
     expect(onSave).toHaveBeenLastCalledWith(PATH, 'mine2', 'mine')
     await act(async () => { finishers[1]() })
+  })
+
+  it('saves the text asked for last, even when it matches the write in flight', async () => {
+    const finishers: (() => void)[] = []
+    const onSave = vi.fn<OnSave>(() => new Promise<void>(r => { finishers.push(r) }))
+    const setContent = await renderDirty(onSave)
+    fireEvent.keyDown(document, { key: 's', metaKey: true })
+    await act(async () => { setContent('mine2') })
+    fireEvent.keyDown(document, { key: 's', metaKey: true })
+    // Undo back to the text being written, and save again.
+    await act(async () => { setContent('mine') })
+    fireEvent.keyDown(document, { key: 's', metaKey: true })
+    await act(async () => { finishers[0]() })
+    await act(async () => { finishers[1]() })
+    await act(async () => { finishers[2]() })
+    expect(onSave.mock.calls.map(c => c[1])).toEqual(['mine', 'mine2', 'mine'])
+  })
+
+  it('drops a queued save once its edits are discarded', async () => {
+    const finishers: (() => void)[] = []
+    const onSave = vi.fn<OnSave>(() => new Promise<void>(r => { finishers.push(r) }))
+    const setContent = await renderDirty(onSave)
+    fireEvent.keyDown(document, { key: 's', metaKey: true })
+    await act(async () => { setContent('mine2') })
+    fireEvent.keyDown(document, { key: 's', metaKey: true })
+    fireEvent.click(screen.getAllByText('Cancel')[0])
+    const dialog = await screen.findByRole('dialog')
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Discard changes' })) })
+    await act(async () => { finishers[0]() })
+    expect(onSave).toHaveBeenCalledTimes(1)
   })
 })

@@ -561,7 +561,12 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
    *  close, a discard, another file or no panel at all) and stops, leaving the
    *  decision to whatever replaced it. */
   const closeGenRef = useRef(0)
-  useEffect(() => () => { closeGenRef.current++ }, [filePath])
+  /** Which saves still stand. A confirmed discard, a close, a path change or an
+   *  unmount moves it on, and a save queued behind a write still in flight that
+   *  sees another number does not start: the user let that text go, or the
+   *  panel that queued it (and the chat it saves for) is gone. */
+  const saveGenRef = useRef(0)
+  useEffect(() => () => { closeGenRef.current++; saveGenRef.current++ }, [filePath])
 
   // Discard pending edits (matches the artifact detail page's Cancel button).
   // Re-reads the file from disk into the buffer, clearing dirty. Confirms first
@@ -577,11 +582,14 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     if (!(await confirm({
       title: i18nT('components.markdownPanel.discard_unsaved_changes'),
       confirmLabel: i18nT('components.markdownPanel.discard_changes_button'),
+      // The stale-save notice's Reload reaches this from the full-screen shell (z-[9999]).
+      layer: 'top',
     }))) return
     // The discard is the newer decision. A close still waiting on the disk
     // stops here: asking again, it would overtake this re-read, keep the edits
-    // just let go and ask about them once more.
+    // just let go and ask about them once more. A queued save is let go too.
     closeGenRef.current++
+    saveGenRef.current++
     setRefreshing(true)
     try {
       if (onRefresh) { await onRefresh(filePath) }
@@ -1138,17 +1146,22 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // The text the next save must find on disk; a save moves it before the host re-renders.
   const baselineRef = useRef(savedBaseline)
   useEffect(() => { baselineRef.current = savedBaseline }, [savedBaseline])
-  const inFlightRef = useRef<{ p: Promise<boolean>; content: string } | null>(null)
+  /** The last save asked for: the write in flight, or the one queued behind it. */
+  const tailRef = useRef<{ p: Promise<boolean>; content: string; overwrite: boolean } | null>(null)
   // True when the disk now holds the buffer. `overwrite` sends no baseline.
   const saveBuffer = useCallback((overwrite: boolean): Promise<boolean> => {
     // Every path to a save (button, Cmd+S, Snapshot) lands here.
     if (partial) { setSaveError(i18nT('components.markdownPanel.partial_copy_cannot_save', { reason: partialReason(partial) })); return Promise.resolve(false) }
     // Read at the request: a keystroke typed while this save waits is not in `content`.
     const editGen = editGenRef.current
-    // One at a time: a second write would read the first one's write as a change.
-    // A call during a save (Cmd+S, Snapshot) joins it, or saves newer text after it.
-    type Entry = { p: Promise<boolean>; content: string }
-    const run = async (entry: Entry): Promise<boolean> => {
+    const saveGen = saveGenRef.current
+    // One at a time, in the order asked: a second write would read the first
+    // one's write as a change. A request for the same text as the last one
+    // asked for joins it; any other waits for the one before it to succeed.
+    const prior = tailRef.current
+    if (prior && prior.content === content && prior.overwrite === overwrite) return prior.p
+    const run = async (): Promise<boolean> => {
+      if (saveGenRef.current !== saveGen) return false
       setSaving(true); setSaveError(null); setStaleSave(false)
       const expected = overwrite ? undefined : baselineRef.current
       try {
@@ -1169,21 +1182,18 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         else setSaveError(err instanceof Error ? err.message : i18nT('components.markdownPanel.save_failed'))
         return false
       }
-      finally { if (inFlightRef.current === entry) inFlightRef.current = null; setSaving(false) }
+      finally { setSaving(false) }
     }
-    const begin = (): Promise<boolean> => {
-      const prior = inFlightRef.current
-      if (prior) return prior.content === content ? prior.p : prior.p.then(ok => ok && begin())
-      // Set before the write starts: a host onSave that throws at once settles it in this call.
-      const entry: Entry = { p: Promise.resolve(false), content }
-      inFlightRef.current = entry
-      entry.p = run(entry)
-      return entry.p
-    }
-    return begin()
+    const entry = { p: Promise.resolve(false), content, overwrite }
+    tailRef.current = entry
+    entry.p = (prior ? prior.p.then(ok => ok && run()) : run())
+      .finally(() => { if (tailRef.current === entry) tailRef.current = null })
+    return entry.p
   }, [filePath, content, partial, onSave, qc, evictFileRead])
   const handleSave = useCallback(() => saveBuffer(false), [saveBuffer])
   const handleOverwrite = useCallback(() => saveBuffer(true), [saveBuffer])
+  // The editor's own Cmd+S, like the document's: a clean buffer has nothing to write.
+  const handleEditorSave = useCallback(() => { if (dirtyRef.current) void handleSave() }, [handleSave])
   useEffect(() => { if (!dirty) setStaleSave(false) }, [dirty])
   // No hand-off: the buffer holds the unsaved edits this save refused to write.
   const staleNotice = staleSave && dirty ? (
@@ -1299,6 +1309,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     // Every branch above that asked was answered "discard": what a refused
     // save left in this panel goes with it.
     if (!readOnly) forgetCommentsSaveFailure(commentsKey)
+    saveGenRef.current++
     onClose()
   }, [lastCopy, liveWatch, filePath, adoptDisk, bufferIsLastCopy, downloadLastCopy, onClose, confirm, clearActiveDraftSlot, partialCopyRef, hasCommentDraft, readOnly, commentsKey])
   // Mirrors `lastCopy` for the navigate predicate below, which the host asks
@@ -1614,7 +1625,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             {viewBuilt && !showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && (
               <DiffViewBlock flush sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} pagedPath={pagedDiffPath} pagedView={pagedDiffView} gatewayPath={gatewayPairPath} />
             )}
-            {viewBuilt && previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer flush isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
+            {viewBuilt && previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer flush isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleEditorSave}
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={previewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} markdownClassName="msg-content text-sm leading-relaxed" editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
@@ -1714,7 +1725,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             {!showBinaryCard && liveDiffTooLargeText && (liveDiffRefused ? <div className="px-3 pt-2"><ErrorNotice message={liveDiffTooLargeText} askAgent={false} testId="markdown-panel-live-diff-refused-fullscreen" /></div> : <p className="px-3 pt-2 text-[12px] text-muted" role="note" data-testid="markdown-panel-live-diff-too-large-fullscreen">{liveDiffTooLargeText}</p>)}
             {!showBinaryCard && diffNoBaselineText && !editing && <ZeroDiffNotice message={diffNoBaselineText} onExitDiff={readOnly ? undefined : toggleDiffMode} />}
             {!showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && <DiffViewBlock sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} pagedPath={pagedDiffPath} pagedView={pagedDiffView} gatewayPath={gatewayPairPath} />}
-            {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
+            {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleEditorSave}
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={fullscreenPreviewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={fullscreenFileOpen} onFolderOpen={fullscreenFolderOpen} previewStyle={mdPreviewStyle} editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
