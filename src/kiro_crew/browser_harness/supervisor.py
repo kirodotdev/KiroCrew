@@ -756,9 +756,10 @@ class HarnessSupervisor:
     def forget_failed_try(self) -> None:
         """Drop the last try's failure: an install that just finished answers it.
 
-        A live connection, a start in progress and a stop in progress keep their state.
+        The same for the text that a Redownload left on the browser it stopped. A live
+        connection, a start in progress and a stop in progress keep their state.
         """
-        if self._connection == ERROR:
+        if self._connection == ERROR or self._detail == CHROMIUM_REPLACING_DETAIL:
             self._set(DISCONNECTED, "")
 
     def _set(self, connection: str, detail: str) -> None:

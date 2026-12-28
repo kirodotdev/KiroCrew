@@ -21,6 +21,7 @@ from conftest import requires_symlinks
 from kiro_crew.browser_harness import discover
 from kiro_crew.browser_harness import install as harness_install
 from kiro_crew.browser_harness.supervisor import (
+    CHROMIUM_REPLACING_DETAIL,
     CONNECTED,
     DISCONNECTED,
     ERROR,
@@ -196,6 +197,16 @@ async def test_an_install_that_succeeds_drops_only_the_last_tries_failure(
     assert state._browser_harness_install_job.status == routes.STATUS_SUCCEEDED
     expected = (DISCONNECTED, "") if before == ERROR else (before, sup._detail)
     assert (sup._connection, sup._detail) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_redownload_that_succeeds_drops_its_own_wait_text(tmp_path, installs) -> None:
+    sup = HarnessSupervisor(tmp_path, config_reader=lambda: {})
+    sup._set(DISCONNECTED, CHROMIUM_REPLACING_DETAIL)
+    state = _State()
+    routes._start_install_job(state, ("chromium",), supervisor=sup)
+    await state._browser_harness_install_task
+    assert (sup._connection, sup._detail) == (DISCONNECTED, "")
 
 
 @pytest.mark.asyncio

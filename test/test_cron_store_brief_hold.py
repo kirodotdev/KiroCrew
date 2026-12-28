@@ -161,13 +161,13 @@ def test_a_bounded_reader_shares_one_wait_between_the_lock_and_the_hold(tmp_path
         @contextlib.contextmanager
         def slow_lock(*, timeout: float) -> Iterator[None]:
             assert timeout == 2.0
-            cron.time.sleep(1.5)
+            clock.advance(1.5)
             with real_lock():
                 yield
 
         service._file_lock = slow_lock  # type: ignore[method-assign]
         asyncio.run(service.list_jobs_async(include_disabled=True, wait_secs=2.0))
-    assert sum(clock.sleeps) == pytest.approx(2.0, abs=_FILE_LOCK_POLL_SECS)
+    assert sum(clock.sleeps) == pytest.approx(0.5, abs=_FILE_LOCK_POLL_SECS)
 
 
 def test_readers_refuse_the_cache_while_a_held_read_is_still_waiting(tmp_path: Path) -> None:

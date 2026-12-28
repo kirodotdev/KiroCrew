@@ -127,7 +127,8 @@ def wait_out_hold(path: Path, exc: OSError) -> None:
     A backup or sync program that opens a transcript without sharing it refuses every
     read until it lets go, which can outlast :data:`METADATA_READ_ATTEMPTS` short pauses.
     Windows only, off the event loop only, at most :data:`METADATA_HELD_WAIT_SECS`, and
-    only while ``platform_compat.file_held_open_elsewhere`` sees the hold.
+    only while the file cannot be opened and ``platform_compat.file_held_open_elsewhere``
+    sees the hold.
     """
     if not isinstance(exc, PermissionError):
         return
@@ -137,5 +138,14 @@ def wait_out_hold(path: Path, exc: OSError) -> None:
     if not platform_compat.IS_WINDOWS or on_event_loop():
         return
     deadline = time.monotonic() + METADATA_HELD_WAIT_SECS
-    while platform_compat.file_held_open_elsewhere(path) and time.monotonic() < deadline:
+    while time.monotonic() < deadline:
+        try:
+            # The open the caller will make, so a program that shares reads is no hold.
+            open(path, "rb").close()
+            return
+        except PermissionError:
+            if not platform_compat.file_held_open_elsewhere(path):
+                return
+        except OSError:
+            return
         time.sleep(METADATA_READ_RETRY_SECS)

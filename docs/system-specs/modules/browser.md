@@ -155,7 +155,9 @@ hard exit of a graceful shutdown that ran out of time: the same cleanup hook and
 **A successful install clears the last failure.** The connection keeps the detail of
 its last failed try, which often says to click Install. When an install job
 succeeds, `HarnessSupervisor.forget_failed_try` sets a connection in `error` back to
-`disconnected`, so Settings shows Test and not that old text. A failed job, and a
+`disconnected`, so Settings shows Connect and not that old text; the "being redownloaded"
+text that a Redownload left goes too, and Settings drops the failed Connect it showed when
+the install starts. A failed job, and a
 connection that is live, starting or stopping, change nothing.
 
 **Startup auto-install.** The owner never has to press Install: at every gateway

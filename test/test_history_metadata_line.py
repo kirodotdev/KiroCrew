@@ -88,6 +88,7 @@ def test_a_file_that_never_opens_is_transient_after_the_bounded_tries(
     monkeypatch.setattr(
         history_metadata_line, "_pause_between_attempts", lambda: pauses.append(None)
     )
+    monkeypatch.setattr(history_metadata_line, "wait_out_hold", lambda _path, _exc: None)
     assert read_metadata_state(tmp_path, transcript_stems(_KEY)) == ({}, METADATA_LINE_TRANSIENT)
     assert len(opens) == history_metadata_line.METADATA_READ_ATTEMPTS
     assert len(pauses) == history_metadata_line.METADATA_READ_ATTEMPTS - 1
@@ -114,14 +115,27 @@ def test_a_read_that_succeeds_on_a_retry_returns_the_record(
 
 
 def _windows_hold(monkeypatch: pytest.MonkeyPatch, lasts: float) -> ManualClock:
-    """A Windows program holds every file for *lasts* seconds of a manual clock."""
+    """A Windows program refuses every open for *lasts* seconds of a manual clock."""
     clock = ManualClock()
     clock.install(monkeypatch, history_metadata_line)
+
+    def _open(*args: object, **kwargs: object) -> object:
+        if sum(clock.sleeps) < lasts:
+            raise PermissionError("held by another process")
+        return open(*args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(history_metadata_line, "open", _open, raising=False)
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
-    monkeypatch.setattr(
-        platform_compat, "file_held_open_elsewhere", lambda _path: sum(clock.sleeps) < lasts
-    )
+    # Another reader keeps the file open the whole time and shares it, which this probe,
+    # unlike the read, counts as a hold.
+    monkeypatch.setattr(platform_compat, "file_held_open_elsewhere", lambda _path: True)
     return clock
+
+
+def _transcript(tmp_path: Path) -> Path:
+    path = ConversationLog(tmp_path)._path(_KEY)
+    path.write_bytes(json.dumps(_RECORD).encode() + b"\n")
+    return path
 
 
 @pytest.mark.parametrize(
@@ -130,8 +144,9 @@ def _windows_hold(monkeypatch: pytest.MonkeyPatch, lasts: float) -> ManualClock:
 def test_a_held_file_is_waited_for_while_the_hold_lasts_and_no_longer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lasts: float, waited: float
 ) -> None:
+    path = _transcript(tmp_path)
     clock = _windows_hold(monkeypatch, lasts)
-    history_metadata_line.wait_out_hold(tmp_path / "t.jsonl", PermissionError("held"))
+    history_metadata_line.wait_out_hold(path, PermissionError("held"))
     poll = history_metadata_line.METADATA_READ_RETRY_SECS
     assert sum(clock.sleeps) == pytest.approx(waited, abs=poll)
 
@@ -139,29 +154,23 @@ def test_a_held_file_is_waited_for_while_the_hold_lasts_and_no_longer(
 def test_a_transcript_held_past_the_short_retries_is_still_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    path = ConversationLog(tmp_path)._path(_KEY)
-    path.write_bytes(json.dumps(_RECORD).encode() + b"\n")
-    clock = _windows_hold(monkeypatch, 0.15)
-
-    def _open(*args: object, **kwargs: object) -> object:
-        if sum(clock.sleeps) < 0.15:
-            raise PermissionError("held by another process")
-        return open(*args, **kwargs)  # type: ignore[call-overload]
-
-    monkeypatch.setattr(history_metadata_line, "open", _open, raising=False)
+    _transcript(tmp_path)
+    _windows_hold(monkeypatch, 0.15)
     assert read_metadata_state(tmp_path, transcript_stems(_KEY)) == (
         _RECORD,
         METADATA_LINE_READABLE,
     )
 
 
-@pytest.mark.parametrize("case", ["posix", "another_error", "event_loop"])
+@pytest.mark.parametrize("case", ["posix", "another_error", "no_hold", "event_loop"])
 def test_no_other_failed_read_waits_for_a_hold(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     clock = _windows_hold(monkeypatch, 60.0)
     if case == "posix":
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    if case == "no_hold":
+        monkeypatch.setattr(platform_compat, "file_held_open_elsewhere", lambda _path: False)
     error = OSError("disk") if case == "another_error" else PermissionError("held")
 
     async def _on_the_loop() -> None:
