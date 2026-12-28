@@ -16,7 +16,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_git_repo_touch_overflow``, ``_git_repo_touch_pending``, ``_git_repo_touch_terminal``,
 ``_git_repo_walk_pending``, ``_git_repo_walk_task``, ``_git_repos``, ``_git_repos_evicted``,
 ``_git_repos_evicted_overflow``, ``_git_repos_incomplete``, ``_git_repos_seeded``,
-``_handoff_generation``, ``_handoff_mark``, ``_has_reader_flag``,
+``_handed_over_ids``, ``_handoff_generation``, ``_handoff_mark``, ``_has_reader_flag``,
 ``_hook_continuation_depth``, ``_last_enqueue_ts``, ``_last_turn_auth_required``,
 ``_last_turn_awaiting_permission``, ``_last_turn_children_announced``,
 ``_linked_session_busy``, ``_lock``,
@@ -235,6 +235,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._closing = 0
     # See ``note_close_recorded`` and ``metadata_line.keeps_own_close``.
     self._close_recorded = False
+    # The queued messages a hand-over of this slot counted, so it tells the person about
+    # those it lost (``handover_drain._owed_prompts_lost_on_line``); None without one.
+    self._handed_over_ids = None
     # This turn's tool results, reduced to sources and credential
     # fingerprints, so a credential in the reply can name where it came
     # from. Memory only and cleared at every turn start; see

@@ -351,6 +351,7 @@ from kiro_crew.dashboard.chat_turn.stop_recovery import (
     _turn_stop_recovery,
 )
 from kiro_crew.dashboard.chat_turn.stream_chunks import (
+    _answer_job_notice,
     _on_text_chunk,
     _on_thinking_chunk,
     _release_held_text,
@@ -525,6 +526,7 @@ from kiro_crew.dashboard.turn_dispatch import (
     spawn_guarded_turn,
     tool_approval_timeout_secs,
 )
+from kiro_crew.dashboard.turn_end_event import note_engine_end
 from kiro_crew.deny_guidance import (  # noqa: F401
     DENY_CLASS_AWS_CREDENTIAL,
     DENY_CLASS_SSO_CREDENTIAL,
@@ -1486,6 +1488,9 @@ async def _run_chat(
         # cannot delay it from here on: this is the mark they wait for.
         prompt_handed_off(slot)
         async for event in event_stream:
+            if event.kind == EVENT_COMPLETE:
+                # Before any await: a cancel in one of them must not lose what it says.
+                note_engine_end(turn, event)
             if _recorded:
                 turn_timing.mark("first_event")
                 turn_timing.note_first_event()
@@ -1643,6 +1648,8 @@ async def _run_chat(
                 await _on_elicitation_request(turn, event)
                 continue
             elif event.kind == EVENT_STEER_CONSUMED:
+                # Text held since an earlier job notice came before this steer.
+                await _answer_job_notice(turn, settle=True)
                 await _on_steer_consumed(turn, event)
                 await _release_held_text(turn)
             elif event.kind == EVENT_STEER_DROPPED:

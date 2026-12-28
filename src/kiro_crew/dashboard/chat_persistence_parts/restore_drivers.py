@@ -362,11 +362,13 @@ def _open_slot_restore_plan(
     if looped is not None:
         # A chat a restart record names is built like a looped one: the resume
         # acts only on built tabs, so one left in History would never resume. So is
-        # one the last stop left an interrupted job's turn to.
+        # one the last stop left a turn to: an interrupted job's, or one about an approval
+        # card it closed.
+        from kiro_crew.dashboard.approval_news import owed_worker_names
         from kiro_crew.dashboard.interrupted_job_turns import pending_wake_names
         from kiro_crew.dashboard.restart_resume import recorded_slot_names
 
-        looped = looped | recorded_slot_names() | pending_wake_names()
+        looped = looped | recorded_slot_names() | pending_wake_names() | owed_worker_names()
     return sorted(keys, key=_order), looped
 
 

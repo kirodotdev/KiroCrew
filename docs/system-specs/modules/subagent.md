@@ -2859,12 +2859,15 @@ another value the run waits each card out. With no answer by then:
   an open call until its result. A run that is full waits a new card out.
 - A turn that ended well is followed by the open cards (`turn_support.late_answer`, after the
   Stop hooks and the run's background jobs): the run waits there with `_awaiting_approval` set,
-  and each answer, a no and an expiry included, is its next prompt. A yes told in the turn and
+  and each answer, a no and an expiry included, is its next prompt. What the run says to it
+  goes below the earlier text under `LateApprovals.heading` ("Update after the approval card
+  closed (the text above is from before):"): the first part says that the call has not run, and the result holds both. A yes told in the turn and
   not used is told once more. A run over its credit budget waits for none. The agent that
   started the run gets its result after that wait, so it still waits for the last card, for up
   to that card's window. The ended prompt's usage row is written before the wait,
   and before the wait for background jobs while a card is open. A gateway restart
-  drops the open cards: a run that is resumed asks again (`subagent_restart_resume.py`), and
+  drops the open cards: a run that is resumed is told so and asks again
+  (`subagent_restart_resume.RESUME_TASK`), and
   one that is not reports to its parent as any run a restart cut.
 - A Stop, a reap, a deadline or any other end of the execution closes the run's open cards and
   forgets its yeses (`_run_impl`); a Slack card then reads "Closed", without buttons, and

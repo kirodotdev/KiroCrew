@@ -788,10 +788,13 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             turn._drained_subagent_notices = failures
             # A requeued message carries a notice as the sender-tag scrub left it.
             from kiro_crew.context_assembly.markers import neutralize_sender_tag
+            from kiro_crew.dashboard import approval_news, approval_opener
 
             fresh = [
                 notice
-                for notice in failures
+                for notice in approval_news.for_turn(
+                    failures, chats_own=approval_opener.is_chats_own(slot, turn)
+                )
                 if notice not in message and neutralize_sender_tag(notice) not in message
             ]
             if fresh:

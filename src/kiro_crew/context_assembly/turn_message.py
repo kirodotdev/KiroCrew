@@ -547,6 +547,7 @@ def build_message(
             own_worker=_own_worker,
             user_memory_loaded=user_memory_loaded,
             recalls=agent not in TOOL_LESS_AGENT_NAMES,
+            session_key=session_key or "",
         )
     if _essentials and not is_new_session:
         parts.append(_essentials)
@@ -845,6 +846,7 @@ def build_message(
                         dispatch_mounted=member_dispatch_mounted,
                         own_library=_own_library,
                         own_worker=_own_worker,
+                        session_key=session_key or "",
                     )
                     if _member_section:
                         _resume_member = (
@@ -1261,6 +1263,7 @@ def build_message(
                 dispatch_mounted=member_dispatch_mounted,
                 own_library=_own_library,
                 own_worker=_own_worker,
+                session_key=session_key or "",
             )
             if _member_section:
                 parts.append(ctx._neutralize_structural_markers(_member_section))

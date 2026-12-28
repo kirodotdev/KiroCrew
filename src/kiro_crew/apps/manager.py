@@ -122,6 +122,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _LIFECYCLE_LOCKS,
         _REGISTRY_SOURCE_REPOSITORY,
         AdoptionProvenance,
+        UpdateWaits,
         _effective_source_repository,
         app_lifecycle_lock,
         install_app,

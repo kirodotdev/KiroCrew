@@ -43,9 +43,26 @@ _ALERT_AFTER_DESCRIPTION = (
 )
 
 
+#: Sends "come back to this chat" to the tool that does it. Only for a dashboard chat:
+#: a channel conversation's job already posts there.
+_WAKE_THIS_CHAT_HINT = (
+    "In a dashboard chat, to wake yourself, or remind or message the user here later ('wake "
+    "yourself', 'remind me here', 'check back in this chat in 10 minutes'), use the `schedule` "
+    "tool of kirocrew-core if you have it, not this one: it starts your next turn in this chat. "
+    "An agent job's results go to the bell or its own tab, not to this chat. "
+)
+
+
+def _wake_this_chat_hint() -> str:
+    """The hint while this host lists the ``schedule`` tool, else nothing. Reads the config."""
+    from kiro_crew.mcp_tools.catalog import automation
+
+    return _WAKE_THIS_CHAT_HINT if automation.advertised() else ""
+
+
 def _list_tools() -> list[dict[str, Any]]:
     """Return MCP tool definitions."""
-    tools = _tool_catalog()
+    tools = _tool_catalog(_wake_this_chat_hint())
     _offer_host_sign_in_wait(tools)
     return with_titles("kirocrew-cron", tools)
 
@@ -55,13 +72,17 @@ def _list_tool_names() -> list[str]:
 
     For callers on the gateway's event loop (``api_cron_tools`` validating a name,
     ``mcp_discovery_managed._managed_tools_in_process``): it skips the host sign-in
-    probe ``_offer_host_sign_in_wait`` runs, which only adds a property.
+    probe ``_offer_host_sign_in_wait`` runs and the config read of
+    ``_wake_this_chat_hint``, which add only a property and a sentence.
     """
     return [tool["name"] for tool in _tool_catalog()]
 
 
-def _tool_catalog() -> list[dict[str, Any]]:
-    """The tool definitions before the host sign-in property and titles are added."""
+def _tool_catalog(wake_hint: str = "") -> list[dict[str, Any]]:
+    """The tool definitions before the host sign-in property and titles are added.
+
+    *wake_hint* is a sentence for ``cron_add``'s description.
+    """
     from kiro_crew.cron_service.approval_modes import SCHEMA_VALUES as _APPROVAL_MODE_VALUES
 
     tools: list[dict[str, Any]] = [
@@ -123,7 +144,8 @@ def _tool_catalog() -> list[dict[str, Any]]:
             "description": (
                 "Add a scheduled cron job. Use when the user says 'every', "
                 "'daily', 'weekly', 'remind me', 'check regularly', or "
-                "'schedule'. Requires name + message, plus one of: every "
+                f"'schedule'. {wake_hint}"
+                "Requires name + message, plus one of: every "
                 "(seconds), cron_expr, at (unix timestamp), delay (seconds "
                 "from now), or at_time (human string like '5pm', "
                 "'tomorrow 9am', 'in 2 hours'). For 'remind me to X', set "

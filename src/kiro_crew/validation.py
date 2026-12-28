@@ -28,7 +28,7 @@ from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, Any, Iterable
 
 from kiro_crew import _facade_mirror
-from kiro_crew import member_goals as _goals
+from kiro_crew import member_goals_bounds as _goals
 
 # The artifact tag rule lives with the store's other field grammar and is read
 # here so the tool gate and the store cannot disagree about a tag. Import-safe:

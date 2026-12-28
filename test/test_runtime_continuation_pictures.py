@@ -865,6 +865,9 @@ SITES = {
     "dashboard/chat_turn/approval_defer.py": [
         "_pass_on_answer -> steer_notice_into_refused_turn",
     ],
+    # The turn, started or queued as injected text, and the notes, which join the next
+    # prompt's own injected lines.
+    "dashboard/approval_news.py": ["<module> -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX"],
     # The text of both: the turn above, and a sub-agent run's next prompt.
     "dashboard/deferred_approvals.py": [
         "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",

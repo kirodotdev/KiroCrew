@@ -17,7 +17,9 @@ ends them. This module is the store both kinds share:
   nothing: it says in which chats nobody else wrote. Nor does
   :data:`INTERRUPTED_WAKES_RECORD`: it names the chats a stop left a turn to, with the
   jobs that turn names (``dashboard.interrupted_job_turns``). A user stop leaves it,
-  since the next start of another build wakes them as after any other stop.
+  since the next start of another build wakes them as after any other stop. A user stop
+  leaves :data:`CLOSED_CARDS_RECORD` too, which grants nothing either: it holds what agents
+  are to hear about the approval cards a stop closed (``dashboard.approval_news``).
 
 Everything lives in :data:`KEPT_GRANTS_LEAF` under the data home, a directory the
 agent sandbox masks in every mode (``sandbox_leaves._CREW_HIDDEN_LEAVES``) and the
@@ -77,6 +79,9 @@ WAKE_MARKS_RECORD = "wake_marks.json"
 #: The idle chats a stop cut background jobs in, to wake at the next start
 #: (``dashboard.interrupted_job_turns``).
 INTERRUPTED_WAKES_RECORD = "interrupted_wakes.json"
+#: What agents are still to hear about the approval cards a stop closed
+#: (``dashboard.approval_news``).
+CLOSED_CARDS_RECORD = "closed_cards.json"
 
 #: Boot verdicts.
 VERDICT_USER_STOP = "user_stop"

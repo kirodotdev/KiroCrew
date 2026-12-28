@@ -1105,6 +1105,16 @@ processes without refusing the send.
   approved, `_persist_and_finish` moves the sign-in marker, saves the new token and
   deletes every other slot, all under the sign-out flock (above). A switch that
   fails or is abandoned keeps the previous account.
+- **Sign in again over a dead slot.** A sign-in that names no `replaces` (the
+  card at the sign-in banner) still lands under any slot that outranks it. After
+  the save, under the same flock, each such slot is deleted when it reads signed
+  out to every reader (`whoami.is_signed_in`: nothing to renew it, or a recorded
+  refusal), or when it is expired and cannot even attempt a refresh
+  (`KasToken.refresh_blocker`, or a client registration past its expiry). Each is judged and deleted under its refresh lock
+  (`TokenStore.delete_if`). Any outranking slot that stays (a live one, or one
+  whose state cannot be read) makes the poll answer `previous_identity_not_removed`.
+  A 400 whose OAuth `error` is `slow_down` or `temporarily_unavailable` is a
+  transient refresh failure, not a refusal, so it records no marker.
 - **Change Kiro profile** stores only a new profile ARN, and moves the sign-in
   marker the same way (§ Changing the profile after sign-in).
 - **Sign out** (`POST /api/kas-login/logout`, or `kirocrew kas logout`) deletes

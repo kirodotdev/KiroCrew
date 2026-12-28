@@ -292,8 +292,10 @@ def read_tab_notices(
     them off the front and writes their delivery debts, so a turn that never landed,
     or never settled, leaves them for the next one. ``None`` when nothing is queued.
     The tab is the open one showing the session (``_displaying_slot``), so a Task
-    Runner result chat and a workflow result tab drain their notices too.
+    Runner result chat and a workflow result tab drain their notices too. A note about an
+    approval card says nothing of the call: the reader is the channel's sender.
     """
+    from kiro_crew.dashboard.approval_news import for_turn
     from kiro_crew.messaging.link import channel_driver
     from kiro_crew.owner_actions import notes
 
@@ -302,7 +304,8 @@ def read_tab_notices(
     slot = _displaying_slot(state, session_key)
     pending = getattr(slot, "_pending_subagent_failures", None)
     if not isinstance(pending, list):
-        return notes.take_held(state, keys)
+        held = notes.take_held(state, keys)
+        return held and (for_turn(held[0], chats_own=False), held[1])
     for key in keys:
         notes.adopt(state, slot, key)
     if not pending:
@@ -315,7 +318,7 @@ def read_tab_notices(
             del pending[: len(notices)]
             settle_drained_subagent_notices(state, slot, notices)
 
-    return notices, _settle
+    return for_turn(notices, chats_own=False), _settle
 
 
 #: Where a requeue stamps the actor of the turn it is retrying. Re-exported from
@@ -705,7 +708,9 @@ async def _start_next_queued_turn(
     # is what the next start reads in place of the ending turn's: the restart would
     # show the recovery's row, not the cut reply. The queue stays as it is, so the
     # history save keeps it for the next start, as the parked drain already does.
-    if _gateway_shutdown_requested(state):
+    # A closing chat is the same: its session is about to go, so a turn started here
+    # is cut off, and the close's own save keeps the queue for when it is opened again.
+    if _gateway_shutdown_requested(state) or slot.is_closing:
         return False
 
     # After a person's Stop no sub-agent report starts a turn: each waits aside for
@@ -905,8 +910,9 @@ async def _start_next_queued_turn(
         return False
 
     # Asked again after the parked-work probes above: a Pause all published
-    # during them holds this drain too, with the queue left as it is.
-    if slot._queue and crew_pause.holds_slot(slot):
+    # during them holds this drain too, with the queue left as it is. So does a close
+    # that began during them.
+    if slot.is_closing or (slot._queue and crew_pause.holds_slot(slot)):
         return False
 
     try:

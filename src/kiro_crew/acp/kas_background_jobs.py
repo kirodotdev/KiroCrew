@@ -484,6 +484,12 @@ def _queued_stop_note(update: dict[str, Any]) -> str | None:
     return note_id if note_id is not None and note_id.startswith(bt.NOTE_ID_PREFIX) else None
 
 
+def is_job_notice(message_id: Any) -> bool:
+    """Whether *message_id* of a KAS steering frame is a job's notice: its end, a check-in
+    on it, or Kiro Crew's note that it stops it. Any other id is a steer's."""
+    return isinstance(message_id, str) and message_id.startswith((_NOTE_PREFIX, bt.NOTE_ID_PREFIX))
+
+
 def _read_notice(update: dict[str, Any]) -> str | None:
     """The id a ``steering_injected`` frame says the running turn read, else None."""
     from kiro_crew.acp import kas_wire

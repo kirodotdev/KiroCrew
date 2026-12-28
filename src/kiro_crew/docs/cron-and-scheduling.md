@@ -77,13 +77,13 @@ The tools work only from the running turn of an open chat, and the chat is saved
 
 Wake-ups wait in a local file, `<data home>/channel-host/schedule-wakes.db`, made at the first schedule, and their timing runs on a store of its own, so they do not appear in `crons.json`, `kirocrew cron list` or the Schedule page. `channel_servers.wakes` points them to another inbox ([Configuration](configuration.md#channel-servers)). `KIROCREW_SCHEDULES=0` turns the tools off; a gateway started with `--no-crons` holds back the local default, and an LTS build lists no schedule tools, even with an inbox named in `channel_servers.wakes`.
 
-With `mcp_gateway.event_subscriptions.enabled` on and an inbox named in `channel_servers.wakes`, the same chat can also wake on a local MCP server's events: `list(kind=sources)` finds the servers that offer events, `list(kind=event, server, event)` reads an event's arguments, `subscribe(server, event, arguments, text)` sets it, `list(kind=subscriptions)` shows each subscription's health, and `cancel` removes it. Each event wakes the chat once, at most 48 times a day per subscription, as an untrusted turn that repeats your `text`. While Trust or YOLO is on in that chat and a workflow can run there, an event's wake waits until one of the two is off.
+With `mcp_gateway.event_subscriptions.enabled` on and an inbox named in `channel_servers.wakes`, the same chat can also wake on a local MCP server's events: `list(kind=sources)` finds the servers that offer events, `list(kind=event, server, event)` reads an event's arguments, `subscribe(server, event, arguments, text)` sets it, `list(kind=subscriptions)` shows each subscription's health, and `cancel` removes it. Each event wakes the chat once, at most 48 times a day per subscription, as an untrusted turn that repeats your `text`. While Trust or YOLO is on in that chat and a workflow can run there, an event's wake waits until one of the two is off. In a Bot's own thread, `subscribe(…, to="bot")` sends the events to the Bot instead: they wake the Bot's own thread whatever chat it is in, and `list(kind=subscriptions, to="bot")` shows them.
 
 ## Schedule Types
 
 | Type | Syntax | Example |
 |------|--------|---------|
-| Interval | MCP `every=<seconds>` or CLI `--every <seconds>` (or with a unit: `90s`, `30m`, `1h`, `1d`) | `every=300` or `--every 5m` (5 min, minimum 60s) |
+| Interval | MCP `every=<seconds>` or CLI `--every <seconds>` (or with a unit: `90s`, `30m`, `1h`, `1d`) | `every=300` or `--every 5m` (5 min, minimum 60s, maximum 2592000s = 30 days) |
 | One-shot | MCP or `POST /api/crons` `at=<Unix timestamp>`, `delay=<seconds>`, or `at_time=<human time>`; CLI `--at <timestamp or time string>` | `at_time="tomorrow 9am"` |
 | Cron expression | MCP `cron_expr=<5-field expression>` or CLI `--cron <expression>` | `cron_expr="0 9 * * 1-5"` (weekdays 9am) |
 

@@ -172,6 +172,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A summon starts the panel's chat ahead only while no send has
                 # reserved it: that send starts the session itself.
                 ("handlers/computer_use_desktop_agent.py", "_start_ahead"),
+                # The Crew API's stop asks what the dashboard's Stop asks: a turn holds
+                # the slot. Which turn it is, its open stream record says.
+                ("crew_api_chat_cancel.py", "_stopped"),
                 ("chat_folders.py", "_switch_slot_mode"),
                 ("chat_api/slot_guards.py", "_switch_target_busy"),
                 ("chat_turn/session_reset.py", "_arm_pending_reset_retry"),
