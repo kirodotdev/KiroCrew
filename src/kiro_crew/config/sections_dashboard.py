@@ -1591,34 +1591,31 @@ class DashboardConfig:
         default=False,
         metadata=_meta(
             "Privacy Acknowledged",
-            "Whether the user has seen the mandatory first-run Privacy chapter, which "
-            "discloses the anonymous heartbeat and offers the opt-out. Server-backed "
-            "rather than browser-local because the gateway gates the very FIRST "
-            "heartbeat on it: until this is true the user has not yet been shown the "
-            "opt-out, and a ping sent before the offer makes the offer meaningless.",
+            "Legacy marker from builds that showed a first-run privacy screen. It "
+            "still loads but decides nothing: the heartbeat and metrics wait for no "
+            "acknowledgement. To stop them, use telemetry.enabled, "
+            "telemetry.beacon_enabled or DO_NOT_TRACK=1.",
         ),
     )
     privacy_ack_version: int = field(
         default=0,
         metadata=_meta(
             "Privacy Notice Version Acknowledged",
-            "The version of the Privacy chapter text, the one saying local metric "
-            "recording is on, that the user last acknowledged (0 = none). When the "
-            "dashboard's notice version is higher, the chapter is shown once more "
-            "at the next dashboard load, but only while local recording is on. "
-            "Written by the Privacy chapter and by kirocrew telemetry enable.",
+            "Legacy marker: the privacy notice version an older build's privacy "
+            "screen recorded (0 = none). It gates nothing that is sent. Its one use: "
+            "at or above the current notice version, the one-line start-up notice "
+            "about local metric recording is not printed.",
         ),
     )
     kiro_telemetry_ack_version: int = field(
         default=0,
         metadata=_meta(
             "Kiro Telemetry Notice Version Acknowledged",
-            "The privacy notice version the user acknowledged while its text named "
-            "the built-in Kiro telemetry destination (0 = none). Product usage "
-            "metrics go to that destination only once this is at least the version "
-            "that names it, or a start with no dashboard printed the line naming it "
-            "on a terminal. Written by the Privacy chapter and by kirocrew telemetry "
-            "enable.",
+            "Legacy marker: the privacy notice version an older build recorded "
+            "while its text named the built-in Kiro telemetry destination "
+            "(0 = none). It still loads but decides nothing: product usage metrics "
+            "go to that destination while local recording is on, with no "
+            "acknowledgement.",
         ),
     )
     crewmates_onboarded: bool = field(
