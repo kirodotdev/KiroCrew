@@ -91,6 +91,7 @@ def _fit_folder_steering_into_envelope(
     identity: str,
     owner: str,
     allowance: int = 0,
+    quiet: bool = False,
 ) -> list[tuple[str, str]]:
     """The prefix of *folder_docs* that fits the essentials envelope beside *documents*.
 
@@ -106,6 +107,7 @@ def _fit_folder_steering_into_envelope(
     documents are given back from the tail until it fits, so the notice is the
     last thing to go. If even a minimal notice does not fit, the turn gets no
     folder steering, logged at warning. *allowance* is ``render_essentials``'s.
+    *quiet* logs at debug and records no omission, as the guide fit's does.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -147,13 +149,14 @@ def _fit_folder_steering_into_envelope(
         # carries, so a later record replaces this one.
         from kiro_crew import context_omissions
 
-        context_omissions.record(
-            context_omissions.FOLDER_STEERING,
-            "cap",
-            omitted=dropped,
-            total=len(candidates),
-            budget_chars=cap,
-        )
+        if not quiet:
+            context_omissions.record(
+                context_omissions.FOLDER_STEERING,
+                "cap",
+                omitted=dropped,
+                total=len(candidates),
+                budget_chars=cap,
+            )
         lines = [ctx.render_omission_notice(omission) for omission in ceilings]
         if dropped:
             lines.append(
@@ -184,12 +187,14 @@ def _fit_folder_steering_into_envelope(
                 "beside this member's own essentials; none of it is loaded.]",
             )
             if used + _essential_part_cost(*minimal) <= cap:
-                logger.warning(
+                logger.log(
+                    logging.DEBUG if quiet else logging.WARNING,
                     "folder steering omitted entirely for member %s: only the minimal notice fits",
                     owner,
                 )
                 return [minimal]
-            logger.warning(
+            logger.log(
+                logging.DEBUG if quiet else logging.WARNING,
                 "folder steering omitted entirely for member %s: the essentials envelope "
                 "has no room even for the omission notice",
                 owner,
@@ -1080,7 +1085,12 @@ def build_v2_essentials(
         documents = list(documents)
         if folder_docs:
             fitted = _fit_folder_steering_into_envelope(
-                documents, folder_docs, identity=identity, owner=owner, allowance=allowance
+                documents,
+                folder_docs,
+                identity=identity,
+                owner=owner,
+                allowance=allowance,
+                quiet=quiet,
             )
             at = folder_insert_at - left_out
             documents[at:at] = fitted
@@ -1093,30 +1103,39 @@ def build_v2_essentials(
         ]
 
     # The complete form is fitted on full bodies whatever the engine holds: it
-    # is what a session that does not hold them receives, and what the receipt
-    # digests. When the engine holds some guides, the native form is fitted
-    # apart on header-only bodies, and is the one whose drops are reported.
+    # is what a session that does not hold them receives. When the engine holds
+    # some guides, the native form is fitted apart on header-only bodies, and
+    # is the one whose drops are reported. The delivery receipt digests both.
     native_fit = bool(held) and native_envelope_out is not None
     complete = _fit(documents, allowance, held=frozenset(), quiet=native_fit)
-    envelope = render_essentials(complete, identity=identity, allowance=allowance)
+    native_envelope = ""
+    if native_fit:
+        native_form = _header_only(documents)
+        native_allowance = allowance - sum(
+            _essential_part_cost(source, body) - _essential_part_cost(source, header)
+            for (source, body), (_, header) in zip(documents, native_form)
+            if source in generated_sources
+        )
+        native_form = _fit(native_form, native_allowance, held=held, quiet=False)
+        native_envelope = render_essentials(
+            _header_only(native_form), identity=identity, allowance=native_allowance
+        )
+    try:
+        envelope = render_essentials(complete, identity=identity, allowance=allowance)
+    except MemberEssentialContextError:
+        if not native_fit:
+            raise
+        # The core fits only beside header-only guides. A session that does not
+        # hold them gets the native form too: its engine loads the same
+        # declared resources when it starts.
+        envelope = native_envelope
     if briefing_out is not None and briefing:
         # Neutralized as render_essentials neutralizes the identity around it.
         briefing_out.append(ctx._neutralize_structural_markers(briefing[0]))
     if native_envelope_out is not None:
-        native_form = complete
-        native_allowance = allowance
-        if native_fit:
-            native_form = _header_only(documents)
-            native_allowance = allowance - sum(
-                _essential_part_cost(source, body) - _essential_part_cost(source, header)
-                for (source, body), (_, header) in zip(documents, native_form)
-                if source in generated_sources
-            )
-            native_form = _fit(native_form, native_allowance, held=held, quiet=False)
         native_envelope_out.append(
-            render_essentials(
-                _header_only(native_form), identity=identity, allowance=native_allowance
-            )
+            native_envelope
+            or render_essentials(_header_only(complete), identity=identity, allowance=allowance)
         )
     return envelope
 

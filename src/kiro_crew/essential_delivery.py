@@ -348,6 +348,10 @@ class EssentialDelivery:
         if not volatile or envelope.count(volatile) != 1 or native.count(volatile) != 1:
             volatile = ""
         stable = envelope.replace(volatile, "\0", 1) if volatile else envelope
+        if native != envelope:
+            # The native form can carry text the complete form left out, so an
+            # edit to it alone must still change the digest.
+            stable += "\0" + (native.replace(volatile, "\0", 1) if volatile else native)
         receipt = EssentialReceipt(
             envelope,
             _digest(scope, stands_for if stands_for is not None else stable),

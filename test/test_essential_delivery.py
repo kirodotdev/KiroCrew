@@ -1444,3 +1444,25 @@ async def test_stands_for_records_the_named_texts_digest():
 
     _start_bind()
     assert await _deliver(delivery, start) == start, "forced, so never taken out"
+
+
+@pytest.mark.asyncio
+async def test_an_edit_only_the_native_form_carries_is_sent_again():
+    """The native form can hold text the complete form left out; its edit is not held."""
+    delivery = EssentialDelivery()
+    complete = "[ESSENTIALS] guides left out\n"
+    message = complete + "request"
+    delivery.bind(
+        complete,
+        scope=("essentials",),
+        incarnation="conversation",
+        native_envelope="[ESSENTIALS] folder rule v1\n",
+    )
+    assert await _deliver(delivery, message) == "[ESSENTIALS] folder rule v1\nrequest"
+    delivery.bind(
+        complete,
+        scope=("essentials",),
+        incarnation="conversation",
+        native_envelope="[ESSENTIALS] folder rule v2\n",
+    )
+    assert await _deliver(delivery, message) == "[ESSENTIALS] folder rule v2\nrequest"
