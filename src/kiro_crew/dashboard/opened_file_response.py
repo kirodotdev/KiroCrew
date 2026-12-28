@@ -95,7 +95,7 @@ class OpenedFileResponse(web.StreamResponse):
         if conditional is not None:
             self.set_status(conditional)
             return await super().prepare(request)
-        selected = _selected_range(request, st.st_size, st.st_mtime)
+        selected = _selected_range(request, st.st_size, etag, st.st_mtime)
         if selected is None:
             self.headers[hdrs.CONTENT_RANGE] = f"bytes */{st.st_size}"
             self.set_status(416)

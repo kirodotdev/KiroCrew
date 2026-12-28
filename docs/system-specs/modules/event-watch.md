@@ -36,11 +36,14 @@ Routes are `dashboard/handlers/event_watches.py`. The page is
    items it covers are one write, so a source is never told to go on past an item nobody
    was told about. News a target that is full or gone did not take is kept in the state
    (`pending`) and sent at the next poll, also when that poll fails, because a later one may
-   no longer find it. A busy chat's queue is not on disk, so news in it stays in the state too
-   (`queued`) until a poll finds the queue has let it go. After a restart it is sent again,
-   which repeats a message whose turn began after the last poll. Both keep 1000 rows,
-   redacted and then cut to what a message shows, and count the rest. Both carry the time
-   they were found, and turning webhooks off after that drops them.
+   no longer find it. It keeps 1000 rows, redacted and then cut to what a message shows,
+   and counts the rest. A busy chat's queue is not on disk, so each message in it stays in
+   the state too (`waiting`, by the id of its queue entry). One task looks at the queues every
+   5 s while there are such messages and strikes those that ran or were removed; it stops
+   when the gateway does, whose queues empty without a turn. After a restart what is left is
+   sent again, each message as it was: at the first check, or at the start for a watch that
+   paused itself. Only a gateway killed within those 5 s repeats one. Both `pending` and
+   `waiting` go once webhooks were turned off (`off_at`).
 4. **A source's text is data.** The message says so, and each item is one JSON line, so a
    title cannot start a line of its own. Comment bodies, file contents and answers are
    never copied in; an item is an id, a title, a status and a link. The turn's memory rule
@@ -61,7 +64,8 @@ Routes are `dashboard/handlers/event_watches.py`. The page is
 9. **Turning it off during a poll ends that poll.** The switch and the row are read again
    after it. A watch that is gone or off, or that was turned off since the poll began
    (`cut_at`, also webhooks as a whole), sends and saves nothing. The store compares `cut_at`
-   again under its lock, so a save that comes late cannot undo a pause and resume.
+   again under its lock, so a save that comes late cannot undo a pause and resume. Every
+   comparison is for equality, so a clock that steps back changes none of it.
 10. **Four polls at once,** the owner's **Test** included. The row and the switch are read
     again once a slot is free, so a command the owner stopped does not start. The longest
     due goes first, so slow watches cannot keep another out.
@@ -79,6 +83,10 @@ the one dropped, so the bound must stay above the 1000 items one poll may bring.
 list is checked up to there, and one item, the first, says so. A state file that cannot be
 read shows as an error on its own row and does not hide the other watches.
 
+Because a quiet poll writes nothing, the time of the last check is in memory only. After a
+restart the row gives none until the next check, except for a watch that paused itself: the
+failure that stopped it was saved (`checked_at`).
+
 ## Failures
 
 `WatchError.code` decides what follows. A failure is counted per code in a row.
@@ -89,6 +97,9 @@ read shows as an error on its own row and does not hide the other watches.
 | `target_unavailable` | The chat, Bot or agent is gone | 3 |
 | `not_found`, `invalid` | The settings do not fit what is there | 6 |
 | `rate_limited`, `unavailable` | It passes by itself | never |
+
+`webhooks_off` answers only a check the owner asks for. The page names each code in the
+reader's language (`watchText.failureText`) above the gateway's own words.
 
 The interval doubles per failure, up to an hour. A pause stores its code in
 `paused_reason`, shows on the row, is audited and rings the bell once. Resuming after a
@@ -111,7 +122,8 @@ starts again from what is there.
   place, so two pages of runs are read each time: one older than the 200 latest failed runs
   is not seen to fail again. For one GitHub request, failed checks are its check runs and its
   commit statuses. The first poll reads one page of each
-  list and up to 400 open requests, the most recently updated ones.
+  list and up to 400 open requests, the most recently updated ones. With more open it says
+  so (`PollResult.partial`), and the row and **Test** show it.
 - **`command`** runs through `hooks.run_script_hook` under the event name `EventWatch`:
   the `capabilities.script_hooks` scope, the denied-command rules, the sandbox, the clean
   environment, the time limit and redaction are that function's. A nonzero exit is a

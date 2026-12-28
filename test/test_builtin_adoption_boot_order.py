@@ -1,20 +1,17 @@
-"""APPLY runs before any route is registered (matrix row 2), and STAGE after the listener."""
+"""APPLY runs before any route is registered (matrix row 2), and STAGE after the start's passes."""
 
 from __future__ import annotations
 
 import ast
 import asyncio
 import inspect
-import threading
 from types import SimpleNamespace
 
 import pytest
-from aiohttp import web
 
 from kiro_crew.apps import builtin_adoption as adoption
 from kiro_crew.apps import builtin_adoption_pins as pins_mod
 from kiro_crew.dashboard import server
-from kiro_crew.dashboard.routes import system
 from kiro_crew.dashboard.server_runtime import app_platform
 from kiro_crew.testing.wait import await_until
 
@@ -25,9 +22,8 @@ _AFTER_APPLY = (
     "register_builtin_apps",
     "_warm_builtin_app_names",
     "_warm_materialized_agents",
-    "_start_app_backends",
-    "_kick_default_app_installs",
-    "_kick_builtin_adoption_staging",
+    "_settle_apps",
+    "_run_start_passes",
 )
 
 
@@ -64,9 +60,10 @@ def test_apply_is_awaited_not_kicked():
     assert len(awaited) == 1
 
 
-def test_staging_is_kicked_after_the_listener_serves():
-    lines = _call_lines(server.start_dashboard)
-    assert min(lines["_kick_builtin_adoption_staging"]) > min(lines["_kick_default_app_installs"])
+def test_staging_is_kicked_after_the_passes_of_the_start():
+    assert "_start_beside_tabs" in _call_lines(server._run_start_passes)
+    lines = _call_lines(server._start_beside_tabs)
+    assert min(lines["_kick_app_start"]) < min(lines["_kick_builtin_adoption_staging"])
 
 
 @pytest.mark.asyncio
@@ -77,48 +74,10 @@ async def test_the_boot_steps_run_in_order_with_stubs(monkeypatch):
         order.append("apply")
         return {}
 
-    def fake_released(packages):
-        order.append("released")
-        return frozenset({"pkg"})
-
     monkeypatch.setattr(adoption, "apply_builtin_adoptions", fake_apply)
-    monkeypatch.setattr(adoption, "released_builtin_packages", fake_released)
-    app = web.Application()
-    await app_platform._apply_builtin_adoptions(app)
+    await app_platform._apply_builtin_adoptions()
     order.append("routes")
-    assert order == ["apply", "released", "routes"]
-    assert app[system.RELEASED_BUILTIN_PACKAGES] == {"pkg"}
-
-
-@pytest.mark.asyncio
-async def test_the_released_set_is_read_off_the_event_loop(monkeypatch):
-    """The shipped-manifest walk behind the route loop's skip set never runs on the loop."""
-    loop_thread = threading.get_ident()
-    seen: list[int] = []
-
-    async def fake_apply():
-        return {}
-
-    def fake_released(packages):
-        seen.append(threading.get_ident())
-        return frozenset()
-
-    monkeypatch.setattr(adoption, "apply_builtin_adoptions", fake_apply)
-    monkeypatch.setattr(adoption, "released_builtin_packages", fake_released)
-    await app_platform._apply_builtin_adoptions(web.Application())
-    assert len(seen) == 1 and seen[0] != loop_thread
-
-
-def test_the_route_loop_reads_the_released_set_and_walks_nothing(monkeypatch):
-    """``system.register`` takes the set from the app; it never computes it itself."""
-
-    def boom(*_args, **_kwargs):
-        raise AssertionError("the release walk ran inside route registration")
-
-    monkeypatch.setattr(adoption, "released_builtin_packages", boom)
-    monkeypatch.setattr(adoption, "builtin_package_released", boom)
-    monkeypatch.setattr(system, "BUILTIN_NAMES", [])
-    system.register(web.Application())
+    assert order == ["apply", "routes"]
 
 
 @pytest.mark.asyncio

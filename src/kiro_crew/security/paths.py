@@ -673,7 +673,7 @@ def as_written_refusal(
     if handed is not None and (roots := _held_roots()):
         # A store whose folder resolves is left to the realpath check, for a path in or above it.
         held = profile_folder_refusal(
-            handed, canonical=pre_resolved, contains=contains, contains_under=roots
+            handed, canonical=pre_resolved, contains=contains, contains_under=tuple(roots.values())
         )
         if held is not None:
             return held
@@ -687,18 +687,6 @@ def as_written_refusal(
     return profile_folder_refusal(
         path_str, base_dir=base_dir, resolve=not marked, contains=contains
     )
-
-
-def _held_roots() -> tuple[str, ...]:
-    """The roots only profile-folder rows name that are off the logical home's drive.
-
-    :func:`paths_targets._resolve_root_anchors` never resolves such a root, so its rows are held
-    in their written spelling alone, fully qualified (``paths_resolver._qualified_env_root``).
-    Lexical: it reads the environment and asks no volume anything.
-    """
-    home = str(Path.home())
-    roots = (_qualified_env_root(e) for e in _PROFILE_FOLDER_ONLY_ENVS)
-    return tuple(r for r in roots if r is not None and _held_off_drive(r, home))
 
 
 def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> str | None:
@@ -745,7 +733,9 @@ def _sensitive_write_path_refusal_as_named(path_str: str, base_dir: str | None) 
             # A spelling that differs only in case or Unicode form is asked of the
             # volume, not folded: on one that keeps the difference it is another folder.
             matched = any(
-                at_or_under(cand, target) for cand in candidates for target in hooks_targets
+                at_or_under(cand, target, candidate=True)
+                for cand in candidates
+                for target in hooks_targets
             )
         matched = matched or _native_store_write(path_str, base_dir)
         matched = matched or _install_root_write(path_str, base_dir)
@@ -1073,6 +1063,7 @@ def _configured_kiro_hooks_targets() -> list[str]:
         return []
     # Aliased, as in _loggable_stall_prefix: the bare names are facade-mirror exports.
     from .paths_resolver import StallCause as _StallCause
+    from .paths_resolver import StallStage as _StallStage
     from .paths_resolver import _non_folders as _non_folders_of
     from .paths_resolver import _realpaths_or_none as _resolve_all
     from .paths_resolver import _run_resolution_bounded as _bounded
@@ -1086,10 +1077,15 @@ def _configured_kiro_hooks_targets() -> list[str]:
 
     # In the resolver child within the gate's budget, as the root anchors are: a
     # folder that does not answer raises PathResolutionStalled, which the gate refuses.
-    found = _bounded(written, _resolve)
+    # The folders are configured, not the agent's, so a stall is the targets'.
+    targets = _StallStage.TARGETS
+    try:
+        found = _bounded(written, _resolve)
+    except PathResolutionStalled as exc:
+        raise PathResolutionStalled(exc.path, exc.prefix, cause=exc.cause, stage=targets) from None
     if found is None:
         raise PathResolutionStalled(
-            written, _prefix_of(written), cause=_StallCause.RESOLUTION_FAILED
+            written, _prefix_of(written), cause=_StallCause.RESOLUTION_FAILED, stage=targets
         )
     (resolved, real_home, real_scratch, *real_roots), not_a_folder = found
     if not resolved or not real_home or not _strictly_under(resolved, real_home):
@@ -1100,12 +1096,15 @@ def _configured_kiro_hooks_targets() -> list[str]:
         del real_roots[2]  # ``kiro_home`` ignores it too; ``~/.kiro`` is already listed
     from kiro_crew.config.paths import at_or_under
 
-    if any(r and at_or_under(r, resolved) for r in real_roots):
+    if any(r and at_or_under(r, resolved, candidate=False) for r in real_roots):
         return []  # holds Kiro state: the readers reject it too
     if (
         scratch_known
         and real_scratch
-        and (at_or_under(resolved, real_scratch) or at_or_under(real_scratch, resolved))
+        and (
+            at_or_under(resolved, real_scratch, candidate=False)
+            or at_or_under(real_scratch, resolved, candidate=False)
+        )
     ):
         return []  # in or holding the scratch folder: the readers reject it (unknown: fence)
     return list(dict.fromkeys(os.path.normpath(t) for t in (resolved, written)))
@@ -1387,7 +1386,6 @@ from .paths_lists import (  # noqa: E402
     _MCP_REGISTRY_ROWS,
     _POLICY_FILE_ENVS,
     _PROFILE_FOLDER_LEAVES,
-    _PROFILE_FOLDER_ONLY_ENVS,
     _SENSITIVE_HOME_DIRS,
     _WRITE_PROTECTED_HOME_PATHS,
     MCP_REGISTRY_REMEDY,
@@ -1399,13 +1397,11 @@ from .paths_resolver import (  # noqa: E402
     _fold_same_file_alias,
     _fold_unc_namespace,
     _fold_windows_alias,
-    _held_off_drive,
     _is_device_namespace,
     _on_drive_of,
     _path_resolve_clock,
     _path_resolve_degraded,
     _path_resolve_lock,
-    _qualified_env_root,
     gate_expands_spelling,
 )
 from .paths_targets import (  # noqa: E402
@@ -1416,6 +1412,7 @@ from .paths_targets import (  # noqa: E402
     _candidate_forms,
     _decision_roots,
     _has_target_ancestor,
+    _held_roots,
     _home_dir_targets,
     _machine_token_targets,
     _resolve_expanded_inline,
@@ -1463,6 +1460,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _KIRO_SETTINGS_MCP_JSON,
         _LEAF_SEPARATOR,
         _NATIVE_ALLOW_STORE_LEAVES,
+        _PROFILE_FOLDER_ONLY_ENVS,
     )
     from kiro_crew.security.paths_resolver import (  # noqa: F401
         _ADMIN_SHARE_RE,
@@ -1508,6 +1506,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _extend_cooldown,
         _fold_loopback_admin_share,
         _fold_windows_namespace,
+        _held_off_drive,
         _inline_bounded,
         _is_unc_path,
         _judgment_budget,
@@ -1522,6 +1521,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _path_resolve_load_probes,
         _path_resolve_thread_waits,
         _pool_down_to_last_child,
+        _qualified_env_root,
         _realpath_inline,
         _realpath_or_none,
         _realpaths_of_files_in_folders,
@@ -1534,6 +1534,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ResolvedT,
         _run_resolution_bounded,
         _running_event_loop,
+        _same_folder_on_disk,
         _share_host_key,
         _short_names_open,
         _spelling_joins,
@@ -1546,6 +1547,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.security.paths_targets import (  # noqa: F401
         _ADAPTER_ROOT_ENVS,
         _ADAPTER_SPELLING_ENVS,
+        _ANCHOR_ENVS,
         _APP_CREDENTIAL_MASK_ROWS,
         _APP_READONLY_ROWS,
         _APP_ROWS_ABANDON_SECS,
@@ -1554,6 +1556,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _HOME_TARGETS_TTL_COST_RATIO,
         _HOME_TARGETS_TTL_MAX_SECS,
         _HOME_TARGETS_TTL_SECS,
+        _NAMES_OPEN_IN_EITHER_UNICODE_FORM,
         _OVERRIDE_ROOT_ENVS,
         _PROFILE_FOLDER_ENVS,
         _TTL_COST_RATIO_DEFAULT,
@@ -1585,6 +1588,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _rebuild_targets_bounded,
         _report_expiry_pin,
         _resolved_root_key,
+        _with_both_unicode_forms,
         caller_canonicalised,
     )
     from kiro_crew.security.paths_wsl_profiles import (  # noqa: F401
@@ -1646,6 +1650,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         OP_REALPATH_FILE_IN_FOLDER,
         OP_REALPATH_MANY,
         OP_REALPATH_SPELLINGS,
+        OP_SAME_FOLDER,
         SubprocessPoolTimeout,
         SubprocessPoolUnavailable,
         pack_strings,

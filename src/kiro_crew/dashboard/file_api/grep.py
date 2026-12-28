@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         _GREP_MIN_QUERY_CHARS,
         _GREP_PPTX_SLIDE_RE,
         _GREP_PREVIEW_CHARS,
+        _GREP_REFUSALS_LOGGED,
         _GREP_RG_MAX_RECORD_BYTES,
         _GREP_RG_OVERSIZE,
         _GREP_RG_POLL_SECS,
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
         _WALK_SKIP_DIRS,
         FileTooLargeError,
         PdfExtraction,
+        SandboxUnavailableError,
         ZipInventoryRejected,
         _DocSegments,
         _is_live_memory_store_file,
@@ -460,10 +462,15 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
         code = proc.wait(timeout=max(0.1, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         return out, True
+    except SandboxUnavailableError as exc:
+        # The fail-closed refusal: a host with no backend takes the python engine rather
+        # than a 500 per keystroke. The host is the reason, so every search meets it, and
+        # each kind is logged once for the life of the process.
+        if exc.kind not in _GREP_REFUSALS_LOGGED:
+            _GREP_REFUSALS_LOGGED.add(exc.kind)
+            logger.warning("file_grep: the sandbox refused rg; searching in python: %s", exc)
+        return None
     except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
-        # RuntimeError is the fail-closed sandbox refusal: a host with no backend
-        # takes the python engine rather than a 500 per keystroke. Same catch as
-        # `_run_git_bounded`.
         logger.warning("file_grep: rg did not answer; falling back to python", exc_info=True)
         return None
     finally:
@@ -532,10 +539,14 @@ def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bo
         dirs_visited += 1
         if dirs_visited > _GREP_MAX_DIRS_VISITED:
             return out, True
+        # `os.walk` does not enter a symlinked folder but does enter a Windows
+        # junction, which can lead out of the root the caller named.
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in _WALK_SKIP_DIRS and not _grep_fenced(os.path.join(dirpath, d))
+            if d not in _WALK_SKIP_DIRS
+            and not _grep_fenced(os.path.join(dirpath, d))
+            and not platform_compat.is_link_or_junction(os.path.join(dirpath, d))
         ]
         for name in sorted(filenames):
             if len(out) >= _GREP_MAX_RESULTS:
@@ -691,10 +702,14 @@ def _grep_docs(root: str, query: str, deadline: float, taken: int) -> tuple[list
         dirs_visited += 1
         if dirs_visited > _GREP_MAX_DIRS_VISITED:
             return out, skipped, True
+        # `os.walk` does not enter a symlinked folder but does enter a Windows
+        # junction, which can lead out of the root the caller named.
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in _WALK_SKIP_DIRS and not _grep_fenced(os.path.join(dirpath, d))
+            if d not in _WALK_SKIP_DIRS
+            and not _grep_fenced(os.path.join(dirpath, d))
+            and not platform_compat.is_link_or_junction(os.path.join(dirpath, d))
         ]
         for name in sorted(filenames):
             ext = os.path.splitext(name)[1].lower()

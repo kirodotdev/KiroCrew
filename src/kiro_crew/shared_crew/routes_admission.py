@@ -42,6 +42,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.config.sections_shared_crew import NO_CREW_LIMIT
 from kiro_crew.shared_crew import admission_gate, admission_start_now
 from kiro_crew.shared_crew.admission import (
     InvalidTransition,
@@ -63,12 +64,7 @@ WORK_PATH = "/api/shared-crew/work"
 CANCEL_PATH = "/api/shared-crew/work/{work_id}/cancel"
 START_NOW_PATH = "/api/chat/slots/{slot}/start-now"
 _OWNER_ONLY_CANCEL = frozenset({OperationKind.TASK, OperationKind.CRON})
-_START_NOW_ERRORS = {
-    ReasonCode.START_NOW_LIMIT: ("two turns already started early", 429),
-    ReasonCode.MEMORY_FLOOR: ("the host is low on memory", 503),
-    ReasonCode.RUNTIME_ERROR: ("the turn could not be started", 500),
-    ReasonCode.NOT_QUEUED: ("The requested turn is not queued on this tab.", 409),
-}
+_START_NOW_ERRORS = admission_start_now.START_NOW_ERRORS
 
 FAIRNESS_DESCRIPTION: dict[str, Any] = {
     "algorithm": "deficit_round_robin",
@@ -90,6 +86,8 @@ async def api_capacity(request: web.Request) -> web.Response:
     budget = admission_gate.actor_budget(request)
     body = service.capacity(budget).to_dict()
     body["start_now"] = admission_start_now.forced_in_use(service)  # read with the counts
+    # Only a set Crew limit is shared, so only then can a forced turn delay someone else's.
+    body["crew_concurrency_set"] = service.limits.crew_active < NO_CREW_LIMIT
     body["effective"] = service.limits.to_dict()
     report = await service.containment_report() if service.enabled else None
     body["containment"] = None if report is None else report.to_dict()
@@ -265,7 +263,9 @@ async def api_slot_start_now(request: web.Request) -> web.Response:
         return denied
     slot = _slot_of(request)
     if slot is None:
-        outcome = admission_start_now.StartNowOutcome(False, reason=ReasonCode.NOT_QUEUED)
+        outcome = admission_start_now.StartNowOutcome(
+            False, reason=ReasonCode.NOT_QUEUED, detail=dict(admission_start_now.SLOT_NOT_FOUND)
+        )
         _record_start_now(request, outcome=outcome)
         return slot_not_found()
     try:  # the client names the turn it showed, so a stale retry cannot force its successor
@@ -274,26 +274,23 @@ async def api_slot_start_now(request: web.Request) -> web.Response:
         named = None
     target = named if isinstance(named, str) and _WORK_ID.fullmatch(named) else ""
     work_id = startable_work_id(slot, target)
+
+    def record(outcome: admission_start_now.StartNowOutcome) -> None:
+        session_key = outcome.work.session_key if outcome.work else effective_session_key(slot)
+        _record_start_now(request, session_key=session_key, target=target, outcome=outcome)
+
     try:
         service = await admission_gate.current_service()
     except Exception:  # noqa: BLE001 -- a service that cannot load is a failed attempt
         logger.warning("shared crew: start now could not load admission", exc_info=True)
         outcome = admission_start_now.StartNowOutcome(False, reason=ReasonCode.RUNTIME_ERROR)
     else:
-        outcome = await admission_start_now.start_now(service, work_id)
-    session_key = outcome.work.session_key if outcome.work else effective_session_key(slot)
-    _record_start_now(request, session_key=session_key, target=target, outcome=outcome)
+        outcome = await admission_start_now.start_now(service, work_id, record=record)
+    if not outcome.recorded:
+        record(outcome)
     usage = outcome.start_now_usage()
     if outcome.started:
-        body: dict[str, Any] = {
-            "started": True,
-            "forced": outcome.forced,
-            "start_now": usage,
-            "work": outcome.work.to_public_dict() if outcome.work is not None else None,
-        }
-        if outcome.forced:
-            body["over"] = list(outcome.over)
-        return web.json_response(body)
+        return web.json_response(admission_start_now.outcome_body(outcome)[0])
     reason = outcome.reason if outcome.reason in _START_NOW_ERRORS else ReasonCode.NOT_QUEUED
     error, status = _START_NOW_ERRORS[reason]
     if reason is ReasonCode.MEMORY_FLOOR and outcome.detail.get("memory") == "unreadable":

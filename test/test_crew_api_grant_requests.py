@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -25,6 +25,7 @@ from kiro_crew.dashboard import crew_api_grant_requests as grant_requests
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.routes import crew_api
 from kiro_crew.dashboard.routes import local_authorization as oauth_routes
+from kiro_crew.members import MEMBER_NAME_MAX_CHARS
 
 CONTRACT = json.loads(
     (Path(__file__).parent / "fixtures" / "crew_api_owner_openapi.json").read_text(encoding="utf-8")
@@ -138,14 +139,16 @@ async def test_the_decision_row_names_the_host_owner_who_answered(client, decisi
         _decision(request_id), json={"decision": decision}, headers=AS_OWNER
     )
     assert answered.status == 200
-    client.audit.log_api_access.assert_called_once_with(
+    row = dict(
         caller=OWNER,
         operation="local_auth.decide",
-        outcome="approved" if decision == "approve" else "denied",
         source="local-authorization",
         resources=f"request={request_id}",
-        critical=True,
     )
+    assert client.audit.log_api_access.call_args_list == [
+        call(**row, outcome="requested", critical=True),
+        call(**row, outcome="approved" if decision == "approve" else "denied", critical=False),
+    ]
 
 
 @pytest.mark.asyncio
@@ -475,14 +478,16 @@ async def test_the_owner_revokes_a_grant_and_its_tokens_stop_working(client, clo
     _valid("Deleted", body)
     assert body == {"id": tokens["grant_id"], "object": "grant", "deleted": True}
     assert revoked.headers["X-Request-Id"].startswith("req_")
-    client.audit.log_api_access.assert_called_once_with(
+    row = dict(
         caller=OWNER,
         operation="local_auth.revoke",
-        outcome="revoked",
         source="local-authorization",
         resources=f"grant={tokens['grant_id']}",
-        critical=True,
     )
+    assert client.audit.log_api_access.call_args_list == [
+        call(**row, outcome="requested", critical=True),
+        call(**row, outcome="revoked", critical=False),
+    ]
     assert client.store.verify(tokens["access_token"]) is None
     with pytest.raises(la.AuthError):
         client.store.refresh(ASK["client_id"], tokens["refresh_token"], "", ISSUER)
@@ -541,7 +546,7 @@ async def test_only_the_host_owner_reads_a_request_or_revokes_a_grant(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fails", ["record", "audit"])
-async def test_a_revoke_that_cannot_be_recorded_is_503_and_revokes_nothing(
+async def test_a_revoke_that_cannot_be_recorded_is_503_and_the_grant_stays_refused(
     client, clock, monkeypatch, fails
 ):
     request_id, tokens = await _approved_tokens(client, clock)
@@ -557,7 +562,8 @@ async def test_a_revoke_that_cannot_be_recorded_is_503_and_revokes_nothing(
         "server_error",
         "instance_unavailable",
     )
-    assert client.store.verify(tokens["access_token"]) is not None
+    assert client.store._load()["grants"][tokens["grant_id"]]["status"] == la.ACTIVE
+    assert client.store.verify(tokens["access_token"]) is None
 
     monkeypatch.setattr(client.store, "_load", Mock(side_effect=OSError("disk")))
     unreadable = await client.get(_one(request_id), headers=AS_OWNER)
@@ -926,7 +932,7 @@ async def test_a_denial_reads_no_roster_and_gives_no_bot(client, monkeypatch):
     "given",
     [
         ["sco\x1bt"],
-        ["x" * (la.MEMBER_NAME_MAX_CHARS + 1)],
+        ["x" * (MEMBER_NAME_MAX_CHARS + 1)],
         [str(i) for i in range(TEAM_MEMBERS_MAX + 1)],
     ],
 )

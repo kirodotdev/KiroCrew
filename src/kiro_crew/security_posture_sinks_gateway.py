@@ -166,6 +166,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "error surfaces as a 500 rather than an un-redacted board.",
     ),
     (
+        "Questions for you on a chat's row",
+        "dashboard/crew_work.py",
+        "The open questions a conductor or a Bot recorded for the person "
+        "(`person_asks`), on their way to the notification bell and the inbox route: "
+        "the question, the reason, and each option with its outcome. An AGENT writes "
+        "all of it. It passes the Board's recursive pass above before it is put on the "
+        "row, and a pass that cannot run leaves the questions out.",
+    ),
+    (
         "Chat titles and kept models in the Settings follow-default confirm",
         "dashboard/chat_follow_default.py",
         "The titles of the first five chats the Settings follow-default count names, "
@@ -636,6 +645,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "conversation content read straight off a transcript, so either can carry a "
         "key someone pasted into a chat — the same output-boundary reason as the "
         "session-memory titles below.",
+    ),
+    (
+        "Short session list",
+        "dashboard/short_list.py",
+        "Each open session's title and last line, served by `GET /api/chat/short-list` "
+        "before the live list and kept on disk for the next start "
+        "(`sessions/.index/open_rows.json`). Conversation content, so both are redacted "
+        "in full whatever the owner's setting: the file outlives that setting, and one "
+        "answer serves the owner and a Shared Crew teammate alike.",
     ),
     (
         "Workflow management responses",

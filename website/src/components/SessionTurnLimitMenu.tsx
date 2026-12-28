@@ -91,7 +91,7 @@ function TurnLimitChoices({ slotKey, RadioGroup, RadioItem, Item, offline = fals
   const [saveError, setSaveError] = useState('')
   const query = useQuery({
     queryKey: turnLimitQueryKey(slotKey),
-    queryFn: () => api.chatSlotTurnTimeout(slotKey),
+    queryFn: ({ signal }) => api.chatSlotTurnTimeout(slotKey, signal),
     staleTime: 30_000,
   })
   const mutation = useMutation({

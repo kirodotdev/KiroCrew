@@ -10,6 +10,7 @@ the agent process is scripted (:class:`Agent`). ``test_webhook_send_route.py``,
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -27,7 +28,12 @@ from kiro_crew import webhooks
 from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
 from kiro_crew.config.loader import _invalidate_config_cache
 from kiro_crew.dashboard import handlers
-from kiro_crew.dashboard.chat import api_chat, api_chat_slot_regenerate
+from kiro_crew.dashboard.chat import (
+    api_chat,
+    api_chat_slot_queue_cancel,
+    api_chat_slot_queue_edit,
+    api_chat_slot_regenerate,
+)
 from kiro_crew.dashboard.chat_handlers import api_chat_slot_continue, api_chat_slot_detail
 from kiro_crew.dashboard.handlers import (
     cron,
@@ -135,6 +141,8 @@ class Desk:
         router.add_get("/api/chat/slots/{slot}", api_chat_slot_detail)
         router.add_post("/api/chat/slots/{slot}/continue", api_chat_slot_continue)
         router.add_post("/api/chat/slots/{slot}/regenerate", api_chat_slot_regenerate)
+        router.add_delete("/api/chat/slots/{slot}/queue/{queue_id}", api_chat_slot_queue_cancel)
+        router.add_patch("/api/chat/slots/{slot}/queue/{queue_id}", api_chat_slot_queue_edit)
         router.add_post("/api/lessons", handlers.api_lessons_create)
         router.add_delete("/api/lessons", handlers.api_lessons_delete)
         router.add_patch("/api/lessons", handlers.api_lessons_update)
@@ -238,3 +246,13 @@ def stored(token_id: str) -> dict[str, Any]:
     entry = webhooks.token_store().entry_for(token_id)
     assert entry is not None
     return entry
+
+
+def retry_at_once(monkeypatch) -> None:
+    """A chat whose webhook messages cannot be read is tried again with no pause, and
+    for as long as the test waits."""
+    from kiro_crew.dashboard import webhook_queue
+
+    monkeypatch.setattr(
+        webhook_queue, "RETRY_SECONDS", itertools.repeat(0)
+    )  # flake-ok: no pause and no end, so it bounds nothing

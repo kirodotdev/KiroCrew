@@ -68,7 +68,8 @@ def _bump_mtime(path: Path) -> None:
     accepts — the explicit bump makes the invalidation deterministic to test.
     """
     st = path.stat()
-    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
 
 
 class _ReadCounter:

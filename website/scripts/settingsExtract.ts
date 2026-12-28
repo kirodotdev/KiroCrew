@@ -147,6 +147,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The Bots page's keep-the-roster-open switch, mounted by DisplayPanel's Sidebar page.
   'BrowserPanel.tsx': 'browser',
+  // The two pages of Connections & MCP: it draws their names, where a search for
+  // either page lands (`connections.connections`, `connections.mcp-servers`).
+  'ConnectionsMcpPanel.tsx': 'connections',
   // The Browser tab's sections (RFC browser-live-harness section 8), each mounted
   // by BrowserPanel: the live-view and Advanced controls, and the Preview tab's
   // origin list. Mapped with it so a control any of them gains stays indexed.
@@ -181,9 +184,11 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // SecurityPanel.tsx mounts as its banner. No extractable primitive; mapped so
   // the hand-written `security.config-pending` entry stays anchored to its source.
   'SecurityPanelConfigPending.tsx': 'security',
+  // Same for the card for missing Bots, in the same banner.
+  'SecurityPanelBotsMissing.tsx': 'security',
   'OAuthAppPanel.tsx': 'connections',
-  // The MCP sign-ins switch SettingsPage mounts under the Connections page.
-  'McpSignInsSection.tsx': 'connections',
+  // The MCP sign-ins switch ConnectionsMcpPanel mounts under the Connections page.
+  'McpSignInsSection.tsx': { tab: 'connections', params: { sub: 'connections' } },
   'SecretsPanel.tsx': 'secrets',
   'NotificationsPanel.tsx': 'notifications',
   'ShortcutsPanel.tsx': 'shortcuts',
@@ -310,6 +315,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // Mounted below RemoteCrewPanel (SettingsPage.tsx); its on/off state is the
   // manual instances.remote-control entry.
   'RemoteControlCard.tsx': 'instances',
+  // The phone card, which PhoneAccessSection mounts from components. Raw markup; mapped
+  // so its hand-written search entry (`instances.phone-access`) stays anchored to its source.
+  'TailnetMobileCard.tsx': 'instances',
   // Mounted from outside pages/settings, so each is also a root in panelRoots:
   // ImportPanel mounts PortabilityTab, FeaturePreviewsSection the gateway-wide
   // automatic-cards switch.
@@ -663,6 +671,7 @@ export interface ExtractRoot { dir: string; file?: string }
 export function panelRoots(srcDir: string): ExtractRoot[] {
   return [
     { dir: path.join(srcDir, 'pages', 'settings') },
+    { dir: path.join(srcDir, 'components'), file: 'TailnetMobileCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'PortabilityTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'MemoryTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'RepeatedFailuresNoticeToggle.tsx' },

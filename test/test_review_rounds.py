@@ -392,18 +392,16 @@ class TestRebasesAndReruns:
         _blocked_first_round(lane)
         assert lane.plan(V1)["mode"] == "delta"
 
-    def test_a_new_goal_is_read_in_full_and_a_new_approach_text_is_not(self, lane: Lane) -> None:
-        lane.plan(V1, OLD_HEAD, intent="title\n\n## Problem\n\nA row is lost.\n")
+    def test_an_edited_description_does_not_start_the_review_over(self, lane: Lane) -> None:
+        """A stacked pull request names its parent's commit there and edits it on each push."""
+        lane.plan(V1, OLD_HEAD, intent="title\n\nBase: the parent at `d375e3419b`.\n")
         lane.finish(_review())
-        told = "title\n\n## Problem\n\nA row is lost.\n\n## What changed\n\nOne more fix.\n"
+        told = "another title\n\nBase: the parent at `ad771b195b`.\n"
         assert lane.plan(V1, intent=told)["mode"] == "carry"
-        assert lane.plan(V1, intent=told.replace("A row", "Every row"))["mode"] == "first"
-
-    def test_a_new_goal_waits_until_the_list_is_empty(self, lane: Lane) -> None:
-        _blocked_first_round(lane)
-        assert lane.plan(V2, intent="another goal")["mode"] == "delta"
-        lane.finish(_review())
-        assert lane.plan(V2, intent="another goal")["mode"] == "first"
+        assert lane.plan(V2, intent=told)["mode"] == "delta"
+        far = _item("src/a.py:200", "far line keeps a stale label")
+        assert "[BLOCK-MERGE]" not in lane.finish(_review(far)), "the author left that code alone"
+        assert lane.state["round"] == 2
 
     def test_a_block_with_no_list_item_is_not_remembered_as_clean(self, lane: Lane) -> None:
         lane.plan(V1, OLD_HEAD)
@@ -561,6 +559,32 @@ class TestTheRoundLimit:
         late.plan(V2)
         text = late.finish(_review(_item("src/a.py:11", "a key leaks", "residual/security")))
         assert "[BLOCK-MERGE]" in text
+
+
+class TestWhenABlockingRuleIsWeighed:
+    def _line(self, lane: Lane) -> str:
+        return run_rounds("weigh", "--out", str(lane.out))
+
+    def test_the_flag_decides_until_the_third_review(self, lane: Lane) -> None:
+        lines = []
+        for number in range(1, rr.WEIGH_RULES_FROM + 1):
+            lane.plan(V1.replace("+one", f"+one {number}"), f"{number}" * 40)
+            lines.append(self._line(lane))
+            lane.finish(_review(_item("src/a.py:11", "the second save is dropped")))
+        assert not any(lines[:-1])
+        assert f"RULE FLAGS: WEIGH (review {rr.WEIGH_RULES_FROM} " in lines[-1]
+
+    def test_a_rebase_uses_up_no_review(self, lane: Lane) -> None:
+        for number in range(1, rr.WEIGH_RULES_FROM + 3):
+            lane.plan(V1, f"{number}" * 40)
+            lane.finish(f"No findings.\n[GPT-REVIEWED] {lane.head}\n")
+        lane.plan(V2)
+        assert self._line(lane) == "", "this is the second review that reads code"
+
+    def test_the_contract_waits_for_the_line_the_script_writes(self) -> None:
+        contract = (PROMPTS / "gpt-block-adjudication.md").read_text(encoding="utf-8")
+        assert "`RULE FLAGS: WEIGH`" in contract
+        assert "reason=security-class" in contract.partition("RULE FLAGS: WEIGH")[2]
 
 
 class TestThePlacesInAPatch:

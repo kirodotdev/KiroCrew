@@ -128,7 +128,7 @@ def test_the_backend_s_session_rows_and_handshake_dialect(tmp_path) -> None:
 
 #: Client ``_mimocode_*`` fields: per-spawn records. The config read-back is the
 #: adapter's own (``HarnessReadBack``), not a client field.
-_MIMOCODE_CLIENT_FIELDS = ("_mimocode_governed_stop",)
+_MIMOCODE_CLIENT_FIELDS = ("_mimocode_governed_stop", "_mimocode_repeats")
 
 
 def test_the_client_carries_exactly_the_mimocode_fields_reset_is_held_to(tmp_path) -> None:

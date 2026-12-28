@@ -618,6 +618,25 @@ such as a dead process's "Connection lost — retrying…") is read as recovery
 still running, so the scan continues past it. Provider answers keep the
 fixed count: a provider that answers with errors is not helped by a longer wait.
 
+The red rows that report a cut turn and ask the person to resume it settle too,
+once the turn has resumed: "Connection lost — please retry.", the transient
+give-ups, and "This turn was interrupted when the app restarted / its chat was
+closed … then resume to continue." The busy, stalled and tools-not-ready
+give-ups draw the same Resume button but stay red until they have past-tense
+copy of their own (#60458). When the next turn below such a row is a
+Continue (`[Continue — requested by the user]`, which both Resume and the
+resume after a restart send) and the model has started answering it, the
+dashboard draws the row as a muted past-tense line with no ask ("Connection
+interrupted", "Throttling cleared", "This turn was interrupted when the app
+restarted."), because
+there is nothing left to do (`resumedAfter` in `gatewayNotice.ts`). A run of
+the same give-up that `errorRuns.ts` folds into one card is judged by what
+followed its newest attempt. Any other turn first keeps the red row: a message
+the person typed instead, or an answer with no Continue above it (a job's end,
+a check-in), is not that turn resuming. If the Continue is cut too, its own row
+below asks again. The row itself is unchanged on disk, so a channel mirror and
+the model still read its text.
+
 A dead process is read by `llm_helpers.acp_error_is_pipe_death`: the client's
 own "process exited" / "not running" wording on an `AcpError` that carries no
 JSON-RPC `code`. An error frame is never a death, because the process that sent

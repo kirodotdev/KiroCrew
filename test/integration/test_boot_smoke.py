@@ -23,6 +23,7 @@ from integration import conftest as harness
 
 from kiro_crew import identity_stores, onboarding_sources, safety_override
 from kiro_crew.agent_sdk import host_auth
+from kiro_crew.config import bots_missing
 from kiro_crew.dashboard.handlers import kiro_usage_api
 from kiro_crew.platform import governance
 from kiro_crew.slack.gateway import GatewayOrchestrator
@@ -99,6 +100,19 @@ def test_the_reset_forgets_the_confirm_tools_memo(monkeypatch: pytest.MonkeyPatc
     harness._reset_home_bound_globals()
     assert governance._CONFIRM_PATTERNS_MEMO is None
     assert harness.home_bound_globals_are_clear()
+
+
+def test_the_reset_forgets_the_bots_of_the_last_home() -> None:
+    """A boot's config watcher remembers the home's Bots. Kept, they would read as lost
+    Bots in the next home, and the watcher would not begin with that home's own."""
+    bots_missing.started(b'{"agents": {"a": {}, "b": {}}}')
+    harness._reset_home_bound_globals()
+    next_home = b'{"agents": {"c": {}}}'
+    bots_missing.started(next_home)
+    bots_missing.loaded(next_home, bots_missing.seen())
+    assert (bots_missing.loss(), bots_missing._seen) == (None, {"c": ""})
+    harness._reset_home_bound_globals()
+    assert (bots_missing._known, bots_missing._seen) == (None, None)
 
 
 def test_the_reset_forgets_the_memory_graphs(tmp_path: Path) -> None:
@@ -599,6 +613,9 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     # in use), replaced whole by each boot that starts a host.
     ("kiro_crew.channel_host.boot", "host_held"): "rebuilt by each boot",
     ("kiro_crew.channel_host.boot", "host_held_by"): "rebuilt by each boot",
+    # The apps this start vets and spawns: each boot arms a new start from its own
+    # installed apps before it accepts, so no earlier boot's apps carry over.
+    ("kiro_crew.apps.boot_start", "_current"): "rebuilt by each boot",
     # Which apps have a public id, mapped to their version: each boot's
     # refresh_public_app_ids swaps in a new dict read from that boot's install
     # records, so no earlier boot's map carries over.
@@ -693,6 +710,10 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     # session writes the workspace ``.kiro/cli.json`` overlay from a task that
     # races shutdown, so either boot may be the one that fills it.
     ("kiro_crew.atomic_write", "_default_mode"): "lazy umask cache",
+    # The libc handle macOS reads a process's arguments and the memory pressure through:
+    # built at the first such read, which can fall in either boot. It holds no home state.
+    ("kiro_crew.platform_compat_proctable", "_darwin_libc_sysctl"): "lazy libc handle",
+    ("kiro_crew.platform_compat_proctable", "_darwin_libc_sysctl_loaded"): "lazy libc handle",
     # Each calling thread's path-resolver wait allowance. The harness clears it
     # before every boot, but a boot records an entry only when one resolve's wait
     # clears ``_PATH_RESOLVE_WAIT_FLOOR_SECS``, so whether the second boot leaves

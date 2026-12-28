@@ -318,9 +318,9 @@ from kiro_crew.pinned_fs import fd_real_path as _fd_real_path  # noqa: F401
 from kiro_crew.platform import current_context, redact_via_context  # noqa: F401
 from kiro_crew.platform.governance import (  # noqa: F401  (read by hook_runtime owners)
     CU_CLASS_OBSERVE,
+    CU_MCP_SERVER,
     _every_operation_names_a_path,
     computer_use_action_classes,
-    computer_use_action_from_title,
     mcp_title_to_ref,
 )
 
@@ -1313,7 +1313,7 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # so only a boolean leaves the function. The name is a sha256 the caller
     # derives from the url it already holds, so it cannot ask about another
     # server's entry by any other route. Audited on every answer, like the probe's
-    # kiro-cli lookup, because "missing" is what renders "Sign-in required";
+    # kiro-cli lookup, because "missing" is what renders "Sign in needed";
     # best-effort for the same reason (no bytes returned). The url is never
     # logged, only the hash.
     "mcp_discovery.kas_grant_presence": "<data_home>/kas/mcp-grants/.vault/secrets.enc",
@@ -1474,9 +1474,18 @@ class ScriptHook:
     #: the gateway writes itself instead of starting a process. In memory only,
     #: like ``spec_origin``, so no hook file can claim it.
     bundled_audit: bool = False
+    #: The kiro agents tree's revision pinned before its spec was read. In memory only.
+    spec_revision: object = field(default=None, compare=False, repr=False)
+    #: Copies folded into this hook to run once, each judged as its own. In memory only.
+    joined: tuple = field(default=(), compare=False, repr=False)
+    #: Copied into the spec from the host's hooks folder or config: no agent owns it.
+    host_import: bool = False
 
     def to_dict(self) -> dict:
         data = asdict(self)
+        data.pop("host_import", None)
+        data.pop("spec_revision", None)
+        data.pop("joined", None)
         data.pop("spec_origin", None)
         data.pop("max_output_size", None)
         data.pop("spec_name", None)

@@ -204,6 +204,54 @@ owner login. Loopback is unchanged. Off keeps the loopback-only listener; a chan
 applies at the next gateway start. The bind is fixed at start; a Tailscale that starts later, or
 an address change, needs a gateway restart.
 
+With `dashboard.shared_crew.tailnet_direct_https_port` set (`0` is off; 1024 to 65535)
+the same addresses also listen at that port over TLS
+(`dashboard/tailnet_direct_tls.py`, imported only once a port is set). The certificate is the one `tailscale cert`
+issues for the MagicDNS name (`tailnet_serve.issue_cert`, governed like a publish); the
+files sit in the data home's top-level `tailnet-tls/` leaf, which the sandbox masks
+(`sandbox_leaves._CREW_HIDDEN_LEAVES`, with the tool gate's `security.paths_lists`). The
+issue and the `load_cert_chain` both run in the executor, into a new
+`_ssl_compat.server_context()` that no site holds yet (`tailnet_direct_tls.load`); a context
+a running site holds is never loaded again. The sites start in a background task
+(`tailnet_direct_listener._serve_https`) after the plain ones are published, so a slow first
+certificate never holds the boot or the plain link. That task asks again every day, and each
+round reads `tailnet_serve.serve_state(...).port_free` first: `False` while the sites serve
+(Serve now answers that port) withdraws them, their link and the origin the task added; `None`
+(the status could not be read) keeps the running sites and asks again next round; sites that
+do not serve are bound only when it is `True`. With the port free, a round with no
+certificate keeps the sites in service, the same certificate changes nothing, and a new one
+replaces the sites (released, then bound on the new context). The bind is
+all-or-nothing (`tailnet_direct.start_sites(..., require_all=True)`): an address that will not
+bind, a cancellation or an error mid-bind releases what was bound, and the HTTPS link is
+published only once every tailnet address serves; otherwise it is withdrawn and the next
+round tries again. The task owns its sites and releases them when it ends; `on_cleanup`
+cancels and awaits it (`stop_https_renewal`). A withdrawal, by a failed rebind or the task
+ending, also takes the `https://` origin back out of `allowed_origins`, unless it was in the
+set before the task added it. Once HTTPS has served in this process, a withdrawal publishes
+the numeric IP links without the plain `http://<magicdns-name>` one, which a browser that saw
+the HSTS header would upgrade to a handshake the plain listener cannot answer. The HTTPS sites
+are not recovered by `ListenerGuard`: a site Windows closes after a failed accept stays down
+until the gateway restarts, while the gateway's loopback listener keeps its own guard. The published capability
+carries the bound listeners' origins (`DirectTailnet.origins`) apart from the shown links, and
+`origin.withdraw_refused_origins` exempts those, so the plain MagicDNS listener keeps its
+origin while its link is not shown. `dashboard.tailscale.https_port` is reserved only while
+`dashboard.tailscale.enabled` is on; the live `serve_state` check applies either way. A
+change card ranks the port as widening when it turns on or moves and tightening at `0`
+(`change_card_catalog_plans._listener_port_risk`): a tailnet ACL may let a person reach
+this port and not the plain one. The sites share the plain listener's gate, so admission is unchanged
+and reads no forwarded header; the `https://<magicdns-name>:<port>` origin joins the
+allowlists and leads the published links, which then omit the plain `http://<magicdns-name>` one (the
+dashboard's HSTS header makes a browser rewrite it to `https`). Nothing about it depends on the platform: it
+needs no proof about a proxy, so it works on Linux and Windows where the
+`tailscale serve` owner sign-in does not. The port is skipped, with a warning, when it is
+the dashboard's own or the Tailscale Serve integration's while that is on, when `tailscale serve status` shows it in use or cannot be read
+(`tailnet_serve.serve_state(...).port_free` is not `True`), below 1024 or above 65535 (the loader reads it as
+off), the machine has no MagicDNS name or HTTPS is not enabled for the tailnet; the plain
+listener runs either way. On Linux `tailscale cert` needs root or
+`tailscale set --operator=$USER`. The context is built from the
+interpreter's own `ssl.SSLContext` (`_ssl_compat.server_context`) because the gateway
+injects truststore's client-side class on macOS and Windows.
+
 A request is on the direct listener when the local end of its TCP connection is one
 of those addresses (`DirectGate.owns`). `token_auth_middleware` decides it before
 any token is read:
@@ -690,8 +738,10 @@ is not the owner) has a dashboard socket open, or work charged to an invited per
 or anyone `whois` named on the direct listener is queued or running. The existing
 `power.SleepInhibitor` holds the host awake (`caffeinate -i -w <gateway pid>`,
 `systemd-inhibit --what=idle:sleep`, `SetThreadExecutionState`), each helper
-resolved from a fixed system path, and releases it when that stops. Nothing is
-installed.
+resolved from a fixed system path, and releases it when that stops. On Linux the
+paths of `systemd-inhibit` and `sleep` are built from the shared trusted folders
+(`platform_compat._TRUSTED_SYSTEM_BIN_DIRS`), which include NixOS's
+`/run/current-system/sw/bin`; `PATH` is never searched. Nothing is installed.
 
 **Storage.** `<data_home>/.vault/shared-crew-tailscale/access.json` (0600), beside
 the invite records, masked from every sandbox mode. A file that cannot be parsed
@@ -711,9 +761,12 @@ boundary admitted (`collaborators.is_collaborator_actor` with provenance
 `tailscale_listener` on the direct listener, or `tailscale_serve`). Every admitted
 person has the owner's rights while roles are off
 ([2026-11-01](../../decisions/2026-11-01-shared-crews-give-each-person-one-role.md)),
-except the owner's own rights on a turn: a teammate's turn is not the owner's
-([2026-12-12](../../decisions/2026-12-12-a-shared-crew-teammates-own-turn-is-not-the-owners-turn.md),
-the turn's owner mark below). So the owner gate (`source_providers.is_owner_dashboard_request`)
+except the owner's own rights on a turn outside a session: in a Bot's chat a
+teammate's turn is not the owner's
+([2026-12-12](../../decisions/2026-12-12-a-shared-crew-teammates-own-turn-is-not-the-owners-turn.md)),
+while in a session it holds the owner's turn rights
+([2026-12-22](../../decisions/2026-12-22-shared-crew-teammates-get-the-owners-permission-settings.md),
+the turn's marks below). So the owner gate (`source_providers.is_owner_dashboard_request`)
 admits a teammate everywhere but the rules below: Bots and their Dashboards, approval
 modes including Trust and YOLO, apps, updates, settings, schedules, memory and the rest
 of the owner's dashboard. A teammate's dashboard socket is an owner socket, so it gets
@@ -746,7 +799,7 @@ two reasons:
 
 | Reason | Actions |
 |---|---|
-| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `api_access.manage`, `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write` |
+| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `bots_missing.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `api_access.manage`, `chat_questions.answer` (reading, too, a question a chat waits on, through the Crew API), `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write` |
 | It destroys something of the owner's that nothing here can restore | `session.delete`, `sessions.clear`, `session_trash.empty`, `bot.delete`, `artifact.delete`, `artifact_folder.delete_contents`, `library.delete` (skills, prompts, steering files, agent templates, knowledge), `app_data.delete` (an uninstall with `purge_data`), `remote_crew.delete` |
 
 An action with no row is a teammate's too. The second reason covers work and history: a
@@ -830,12 +883,13 @@ others); `data_sharing.consent` is the `telemetry` subtree. A new allow-list or 
 `dashboard.entry_port` has no rule on that route, so the route refuses the owner too,
 400 `field not editable`. A `config.json` edit made outside the dashboard can carry any of
 these keys, so a teammate reads the held edits and neither applies nor discards one
-(`config_pending.resolve`).
+(`config_pending.resolve`). Nor does a teammate put lost Bots back
+(`bots_missing.resolve`): the earlier settings hold old keys and tokens.
 
 Why some rows are there. The Terminal is a UI boundary, not a sandbox, since YOLO, cron
 scripts and app installs, all open to a teammate, reach the host too. The cutover (`POST
-/api/gateway/live-target/cutover`) chooses the code every person on the Crew runs next; a
-teammate keeps `POST /api/restart`, which restarts the same code. The Computer Use live
+/api/gateway/live-target/cutover`) and its way back (`/restore`) choose the code every
+person on the Crew runs next; a teammate keeps `POST /api/restart`, which restarts the same code. The Computer Use live
 stream and the desktop agent show and drive the host's desktop, which no role can scope
 yet. Turning Computer Use on lets every agent drive that desktop, so its settings and
 setup are the owner's too (`computer_use.write`); a teammate reads them and keeps the
@@ -849,7 +903,9 @@ the channel's token; the multi-agent channels under `/api/channels` hold none, a
 reading a channel and sending through it stay open. Deleting one deletes its transcript
 (`session.delete`). `saved_credentials.write` picks which stored secret or AWS profile the
 agents and sign-ins use: a project's AWS profile, an MCP server's client secret, an OAuth
-client, a deploy profile and the default one (`PUT /api/deploy/config`). A cron job's secret grant hands a
+client, an access token a connection signs in with, an MCP store source and its key, a
+deploy profile and the default one (`PUT /api/deploy/config`). A teammate still connects
+with what is saved, searches every source and adds servers from them. A cron job's secret grant hands a
 vault value to a job. Start now (`POST /api/chat/slots/{slot}/start-now`, §4 Start now)
 trades another person's wait for the caller's. A backup holds the raw config and an import replaces it. Turning
 Remote Control off shuts every person out until someone is at the host (the handler
@@ -990,12 +1046,186 @@ browser sends (a teammate's card always names its request), and the YOLO
 confirmation acknowledgement kept on the gateway (`GET`/`PUT /api/chat/yolo-ack`),
 which is the machine owner's; a teammate keeps the per-browser copy. The same check
 writes a dashboard turn's owner mark (`_directive_owner_origin`, read back as the
-slot's `_turn_owner_sent`): a teammate's message into the owner's chat opens a turn
-that is not the owner's and does not follow the chat's mode
-(`deny_override.turn_follows_chat_mode`), so it gets no deny-rule override card, no
-YOLO or Trust answer to a denied command or a confirm-only ask, not the chat's own
-YOLO, no "Always allow" on a confirm card, no
-Approve-for-me, no crew-scoped session read and no `crew=` dispatch. A messaging allowlist
+slot's `_turn_owner_sent`), which only the crew-scoped session read and `crew=`
+dispatch accept, so those stay the owner's everywhere. Beside it rides the teammate
+mark (`_directive_teammate_origin`, from `teammate_passes_owner_gate`, read back as
+`_turn_teammate_sent`), through every seam the owner mark crosses: the send, queue
+and steer paths, the queue edit, regenerate, rewind, the steer take-back and
+requeue, the drain (every consumed entry the owner's or a teammate's) and the
+recovery requeue; never persisted. The turn's entry adopts it only for a user-sent
+turn in a session, never in a Bot's chat (`background_tasks.is_bot_slot`) nor a
+session a Bot opened on any template (`bot_worker_cap.runs_as_bot_or_unresolved`), and
+`deny_override.turn_is_owners` reads either mark (and `opener_is_outside` reads a
+teammate's text in a session as the owner's), so in a session a teammate's turn
+gets the deny-rule override card, the YOLO and Trust answers, "Always allow" on a
+confirm card and Approve-for-me as the owner's does; a teammate's steer into such a
+turn keeps them (`deny_override.teammate_steer_keeps_rights`) and still marks the
+job wake, while any other steer that is not the owner's (a cron's `ctx.notify(steer=True)`
+included) ends them for the rest of the turn, as it ends the owner's. A teammate's Trust or YOLO pick in a session is owner-set
+(`slot_approval._teammate_outside_session`). The All chats press and the new-chat
+default's save are the owner's and an admitted teammate's, from anywhere the owner gate
+admits them, since the owner-only table names no row for either
+(`dashboard/teammate_writes.teammate_admission`): each write asks the admission again
+under the config lock, the audit names the teammate (`dashboard:all_chats:<subject>`,
+`dashboard:default_approval_mode:<subject>`, recorded by the worker that wrote the file),
+and a drop of the old-YOLO move whose default never landed is put back under the All
+chats lock unless something changed it since, with a boot mark it turned away
+meanwhile (`yolo_migration.restore`), and run this boot if it is owed. A press runs whole
+once begun (a cancel waits for it), keeps the first no its admission check gives
+(`_Press.check`), and each scoped or gateway grant clear it reaches asks that check in
+its worker right before the grant ends; a clear it stops refuses the change before any
+chat's flag moves, so no live grant is left with no chat naming it.
+A session a Bot opened loses that mark once a person picks its mode by hand (Trust,
+Trust reads or Normal from its own pane, or a card's Trust: `slot_approval`,
+`slot_approve`, `permission_prompt` among others), and from then on both presses reach it as they
+reach any chat the owner drives; a Bot's own chat never is. A Kiro Workflows run a
+teammate's turn starts takes the chat's mode only while they are admitted
+([kas-workflows](kas-workflows.md), step 8; `router_base.HeldOrigin`). A sub-agent run a
+turn that runs a teammate's words spawns names them (`SubagentInfo._spawn_senders`, from
+`deny_override.spawned_child_senders`, carried for a queued member, a follow-up and a
+retry): it follows the chat's mode, and keeps its inherited "auto", only while each is
+admitted (`answering_mode.run_follows`, which every reader of the run's flag asks), and a
+revoke ends its flag and re-derives each session's stored approval policy
+(`routes_invites.drop_revoked_grants`). A retry of any turn names every teammate whose
+words it ran (`turn_ledgers`), the owner's turn included, but a person-sent turn that
+lost the teammate mark retries with none.
+
+Where a teammate's rights are kept, and what ends them. The rights are the owner's turn
+rights: YOLO, the deny-rule override card, "Always allow", Approve for me, the calls only
+a person may answer, and a run's or sub-agent's following of the chat's mode. An
+in-Crew revoke or an SSM removal ends each at its holder's next read
+(`test_teammate_rights_end_table` pins each row's reader). The chat's own Trust and a
+channel's Trust answer ordinary calls of any turn in the chat, whoever sent it, as on
+main; a revoke does not change that, and nor does a restart, after which a workflow run
+with no record counts as a channel's.
+
+One rule, kept in `shared_crew.turn_sender`: a turn or run rests on everyone whose
+words reached it, the list travels whole through every handoff, a refused or undelivered
+text adds nobody, and a stored mark never stands in for the live check
+(`turn_sender.rights_hold` at each call). `test_teammate_rights_sequence` plays random
+short orders of sends, steers, queues, Continues, retries, revokes and re-admits against a
+plain model of the rule, and replays the orders that found each gap.
+
+Through a restart nothing new is kept:
+
+1. After a restart, restored work (a sub-agent run's continuation, a queued sub-agent row,
+   queued chat text) asks only when the chat's saved participants list names someone
+   besides the owner. An empty list, no list and no chat answer as on main, with the
+   preview on or off. Nothing changes before a restart.
+2. A teammate's words that could be noted nowhere (a closed chat, a run with no chat) are
+   refused before they go, so a list that names nobody else holds no teammate's words.
+
+The chat is the one that started the run's spawn tree, and its conversation's first run's,
+read up the run records (`deny_override.continuation_senders_known`); the list is read by
+`turn_sender.may_hold_teammates`: someone there besides the owner, an entry or an id,
+or a list that cannot be read, and it asks. The owner is every id
+`owner.owner_principal_ids` names, and with the preview off also a Tailscale login
+`dashboard.tailscale.allowed_logins` names, which is how main lets the owner in then,
+read from the config watcher's in-memory snapshot (no snapshot asks). A run record that
+cannot be read or is gone, or a closed chat's saved list that cannot be read, is unknown: it asks, is not kept, and is
+read again on the next continuation. A queued member a restart brings back for a chat
+this process does not hold rests on `turn_sender.UNNAMED`, and its conversation is not
+marked as started here.
+Every path that brings a teammate's words to a run with no row of theirs in its chat adds
+them to that list, and saves it, before delivery (`deny_override.note_asking`: a run's
+steer, follow-up, retry and continuation, a spawn by API (from a workflow step, in the
+chat its run started from), a workflow's launch (a rerun's in the prior run's chat), each
+Kiro Workflows route that sends a run a teammate's words or orders; a failed save, a
+closed chat, no chat or a sender who cannot be named delivers nothing,
+`teammate_note_unsaved`, except a Kiro Workflows pause, cancel or delete, which goes with
+its reason dropped). Every route notes through `deny_override.note_or_refusal`, which also
+answers 403 `teammate_access_ended` for a teammate whose access ended while the note
+saved, ahead of a failed save; a target the route refuses anyway (a missing or finished
+run, a run nobody here knows, a Kiro Workflows run the router does not hold at all
+(`holds_run`), an answered question, a rerun of a run that is gone) is refused
+as the route refuses it, noting nobody, and a route rechecks what its own wait could
+change before the effect (a Kiro Workflows start: the chat still open, no Pause all). Every write a teammate causes after a lock or an await (a chat's own pick and Approve
+for me, the one tool-grant writer a card's "Always allow this tool" and the Settings list
+share, a card's answer, a new chat's seed, the Kiro Workflows router's answer to an
+approval or a question) asks `deny_override.teammate_still_acting` at the write: the
+config file's lock for a grant (whose success the writing worker audits), the runtime's
+write lock right before a Kiro Workflows answer's frame is written. What a written answer
+changes happens once the pipe took the frame, before the drain (`on_written`): its notice
+ends, an outside answer changes whose the run is, and the answer's step grants are kept
+unless an outside answer came while it waited; a refused answer leaves its prompt and
+notice to the owner, and its logged decision uncorrected (#60001). Their access
+is live and the session they act from is still open and one. A pick asks it before it
+takes its place in the pick order and again at the grant write (`apply_approval_mode`'s
+`admitted`, the YOLO arm included). A saved participants entry, dropped id or dropped
+count that cannot be read counts as one more dropped person, which the next save keeps.
+A retry saves its note before it admits the child it starts. A steer into a run is noted
+on, and delivered to, the run the route reads once the note is saved (409 `run_changed`
+if another holds the id by then), and a steer that does not keep authority ends every
+earlier yes to a call the run asked for right before its text is handed to the provider
+(`steer_run`'s `before_delivery`). An ancestor whose run record cannot be read refuses a
+teammate's words as `teammate_note_unsaved`. A sender with no entry in the list is added by the principal id
+`turn_sender.sender_of`'s `provider:subject` keys (`turn_sender.note_senders`), which the
+byline counts in its "+N"; past the list's 32 entries and 256 kept ids
+(`participants.MAX_PARTICIPANTS`, `MAX_DROPPED_IDS`) a sender adds to its plain count,
+which asks after a restart too, and the words go. A Kiro Workflows run's end that reaches a chat adds its
+senders so; one whose senders cannot be named starts no observe turn there. Differences
+from main for a teammate: a Kiro Workflows resume of a run whose chat is closed is
+refused, and a pause, cancel or delete there drops its reason text. Limits: a teammate who
+wrote or steered in the chat, a refused steer included, makes its continuations ask after
+a restart; a workflow run's end is saved at the chat's next flush, not before the text;
+a saved list that cannot be read asks until the chat is saved again, which rewrites it.
+As on main, a chat from before the list shipped, where a teammate once wrote, keeps the
+mode after a restart.
+
+| Kept in | Reader | Owner lowers the mode | Restart |
+|---|---|---|---|
+| turn, queue entry, retry | `turn_is_owners`, `turn_follows_chat_mode` | next call | queue read back takes no mode; where a teammate wrote it rests on `turn_sender.UNNAMED`, never admitted |
+| steer | `contributors_admitted` | next call | ends with the turn |
+| refused steer, into a turn or a run | takes back only its own senders and mode change (`turn_sender.steer_refused`, `run_steer_refused`); one the client may still run counts as reached; a steer past refusal folds into the turn's or run's state (`steer_settled`, `run_steer_settled`), so only open deliveries are held | nothing to end | nothing kept |
+| Continue, Regenerate of a row | the row's senders (`turn_sender.of_rows`, `of_row`) on the new turn | next call | the row's `teammateWords` mark with nobody named: rests on `UNNAMED`, no mode |
+| sub-agent, its follow-ups, steers, retries | `answering_mode.run_follows` | stored policy re-derived | flag not kept: no mode |
+| sub-agent continuation, a follow-up after a steer | the asker's, the run's senders at dispatch and its conversation's, a dismissed run's included (`of_follow_ups`, `of_conversation`); kept whether or not the run follows | stored policy re-derived | the chat's participants list: someone besides the owner, or unreadable, no mode; no list or no chat as on main |
+| workflow run, channel run | `router_gate._run_origin` (`HeldOrigin`) | next step | no record: a channel's, as for every run |
+| dynamic workflow run | `RunLaunch.follows_now` | next call | follows nothing |
+| job wake | `wake_withholds_grants` | never had rights | never had rights |
+
+Each kind of work keeps its own Stop. A removal outside Crew is not in the table: nothing
+in memory sees it (#57644, below).
+
+`/api/auth/me`'s `teammate_admitted` (the owner gate's own test,
+`teammate_access.is_shared_crew_teammate`) tells the chat menu to offer a teammate in a
+session the chat's own YOLO row (`useChatYoloGate`), and an admitted teammate anywhere
+the "Change default mode" link and Settings' Default Approval Mode row with its "Apply to
+open chats" switch (`useCanSetApprovalModes`). The trust-default tip stays the owner's.
+A teammate's turn names who sent it (`_turn_teammate_who`, `turn_sender.Senders`),
+carried through the queue, steers, retries, the drain, a Continue and a Regenerate beside
+the mark (a row's senders are kept in memory by its `mid`, `_ChatSlot._row_senders`; the
+row itself carries only `teammateWords`, since rows reach every collaborator), and
+`turn_is_owners` and `turn_follows_chat_mode` ask `turn_sender.still_admitted` at each
+call, from memory: the SSM invite store's copy and the live Tailscale overlay's
+revoked logins. A revoke during the turn ends its rights from the next call (the deny
+rule refuses it, as before); a mark with nobody named, or a check that cannot answer,
+gives none, and the owner's own turns are never asked. A teammate's words that enter
+a turn someone else opened (a steer into a conductor's turn, a drained batch, a retry
+of such a turn) name the teammate too (`_turn_contributors`), and
+`deny_override.contributors_admitted` ends the turn's mode once one of them lost
+access. A sub-agent's call reads its parent turn's answer; a spawned child of a
+teammate's turn is never vouched for by it (the turn marks the job wake). Nothing in memory records a
+person removed outside Crew (the Tailscale console) or a relay grant withdrawn, so
+those keep the rights until the turn ends, and a workflow run or sub-agent their turn
+started keeps the chat's mode for its life (#57644). Outside a session a teammate's message opens a turn that
+does not follow the chat's mode (`deny_override.turn_follows_chat_mode`). A
+teammate's new chat in a session starts on the saved default as the owner's does
+(`chat_default_mode._teammate_seeder`: live access checked, the seed audited as
+`chat_default_mode:<subject>`), so the trust-default tip reaches them through the same
+session gate (`TrustDefaultTip`, `useApprovalModeGate`), hidden outside a session.
+This is the recorded decision
+`docs/decisions/2026-12-23-a-teammates-new-chat-in-a-session-opens-on-the-saved-default.md`,
+which supersedes the 2026-12-22 entry's sentence keeping the default to the owner's own
+chats. Kept the owner's, with
+the reason: the owner mark (`_directive_owner_origin`), which only a crew-scoped
+session read and `crew=` dispatch read (other crews' sessions); the gateway-wide YOLO
+scope and its migration, the narrower "Always allow" tiers and the YOLO
+acknowledgement, which reach Bot, app, cron and channel chats outside any session;
+and a dashboard steer of a sub-agent run (`deny_override.asked_work_follows`), which
+names no session the run belongs to, so a teammate's steer still ends the run's
+following of its chat's mode. `test_teammate_session_turn_rights` walks the source so a seam that
+carries the owner mark without the teammate mark fails. A messaging allowlist
 link, an app token, an internal caller, a widened-bind tailnet peer (attribution
 only) and an Unknown actor are not teammates. The SSM and Tailscale paths exist only
 while the Shared Crew preview is on; a relay teammate is the team Crew's own access
@@ -1706,6 +1936,28 @@ Leaving the queue frees its place at once, so repeated cancels cannot fill
 `principal_queue`. A card cancelled through the work API, or whose sender was removed,
 does not run.
 
+The startup drain (`drain_restored_parked_sends`) starts the parked cards that the saved
+queue holds, and the periodic save of a chat runs every 5 seconds, so a crash before it can
+bring back a removed card. The card's Cancel, a hard stop, a rewind that discards it and the
+drain's dropped-authorization sweep therefore save the chat at once
+(`dashboard/queue_removal.save_removal`, which moves `flush_slot_now` forward in a thread).
+
+- Only a removed card that names parked work asks for this save. No restart starts any
+  other card by itself, so it is left to the periodic save.
+- Removals made before a save reads the queue share it, and two of these saves of one chat
+  start at least 1 second apart. Each starts after the save that accepting a message began
+  (`start_queue_persist`), which can still hold the removed card. A refused save is tried again for up to 3 seconds; after
+  that it is owed to the periodic save.
+- The first three wait up to 3 seconds for the save before they answer; it goes on after
+  that. The sweep takes the card off at once and announces the drop (`queue_pop`, the
+  notices, the audit row) when the save is known or those 3 seconds pass; with no save to
+  wait for it announces the drop at once.
+- A removal never fails because the chat cannot be saved. Cancel, hard stop and rewind
+  answer `ok` with a `warning` and the code `queue_cancel_not_durable` (a hard stop that
+  also could not clear webhook messages keeps `webhook_messages_not_cleared`, and its
+  `warning` says both), and all four add a notice row to the chat. Until the save lands a
+  crash can still start the message.
+
 Capacity lives in memory (the scheduler and the live table); the store is the
 durable record. When any admission write fails (promotion, the pre-start
 `running` write, settle, cancel, expiry, attach; the task store is locked past its
@@ -1844,12 +2096,16 @@ Owner: `shared_crew.admission_start_now` ([RFC, #55507](https://github.com/kirod
 `POST /api/chat/slots/{slot}/start-now` takes the body's `work_id` when it has the `new_work_id` shape and is the tab's waiting turn (which `admitted_chat_turn` sets with the pending mark) or its admitted turn until it settles, each matched on its own (`admission_entry.startable_work_id`), so a retry finds a running turn past a parked follow-up. Any other id (a parked follow-up, a finished turn) answers `not_queued` and forces nothing, and only an id of that shape reaches the audit target; otherwise it calls `start_now`:
 
 1. A work id that already holds a slot answers `started` with `forced: false` once its `admitted` write has landed (an in-flight one is awaited); a parked message (waiting behind its own session's running turn), a child and an unknown id answer `not_queued`, and a turn whose end is still being written waits up to 5 s for it (`END_SETTLE_SECS`), so a failed write answers `runtime_error` and one still unwritten answers `not_queued` with `queue: end_unsettled` in the audit.
-2. While `START_NOW_EXTRA_MAX` (2, a constant in `shared_crew/scheduler.py` that `force_admit` reads) forced turns hold a slot, it answers `start_now_limit`.
+2. While `START_NOW_EXTRA_MAX` (2, a constant in `shared_crew/scheduler.py` that `force_admit` reads) forced turns hold a slot, it answers `start_now_limit`. A start whose caller is `app` also answers it while `START_NOW_APP_EXTRA_MAX` (1) app-forced turns hold a slot, all apps together, so apps never take both and leave the owner none.
 3. The memory floor is read off the loop (`spawn_min_memory_gb` against `_host_memory_reading_off_loop`). On a turn still queued after the read, one past its queue expiry whose sender no longer waits ends `expired` (`queue_expired`) and answers `not_queued` (`runtime_error` if that write fails); then a reading below the floor, or none (unreadable cgroup usage included), answers `memory_floor`. A turn admitted during the read is step 1.
 4. `FairScheduler.force_admit` takes the ticket out of its person's FIFO as `cancel_queued` does, marks it `forced` and activates it with no limit check. The answer names the scopes it went past (`principal`, `crew`).
-5. The record moves `queued -> admitted` with the root run deadline and `extra.forced` / `extra.forced_over`, and the turn's own waiter runs it as for any admission: the session start gate and the MCP spawn gate still apply. When that write fails the work ends (`_fail_closed`) and the answer is `runtime_error`, never `started`; an expiry or cancellation that ends it first answers `not_queued`.
+5. The record moves `queued -> admitted` with the root run deadline and `extra.forced` / `extra.forced_over` / `extra.forced_by` (the caller type), written by a promotion task the service owns, so a caller cancelled mid-write cannot leave the ticket active and the turn queued. The same task waits for the final outcome and hands it to the caller's recorder (`start_now(record=...)`), so a forced start writes one audit row and one count even when its caller stops waiting; the caller records only an outcome not already recorded. The turn's own waiter runs it as for any admission: the session start gate and the MCP spawn gate still apply. When that write fails the work ends (`_fail_closed`) and the answer is `runtime_error`, never `started`; an expiry or cancellation that ends it first answers `not_queued`.
 
-A forced turn counts in `root_active` and the Crew total like any other, so the scope it pushed over admits nothing new until it is back under its limit (the charge-back). A forced turn that ends frees its share. On restart `_reconcile_one` copies `extra.forced` onto the held ticket, so a forced turn still running keeps counting. Every attempt is audited (`start_now`, §3 Audit), logged at `info` and counted on `kirocrew.shared_crew.start_now` once, with the authenticated caller type (`dashboard`, `app`, `internal`). A request refused before the handler is recorded by `routes_admission.record_checkpoint_refusal`, which the slot-ownership checkpoint, the app-scope check (which then answers `app_token_not_allowed`) and each internal-auth refusal call (an app backend there gets `app_token_not_allowed` too). Each row names the matched tab's session when no work record names one, and an actor not yet published is the verified app, else the `internal` caller. The handler records the rest, an unknown slot included. With admission off nothing is queued, so the route answers `not_queued`, also when a refresh turns it off during the memory read.
+A forced turn counts in `root_active` and the Crew total like any other, so the scope it pushed over admits nothing new until it is back under its limit (the charge-back). A forced turn that ends frees its share. On restart `_reconcile_one` copies `extra.forced`, and whether `extra.forced_by` is `app`, onto the held ticket (`Ticket.restore_forced`), so a forced turn still running keeps counting toward both caps. Every attempt is audited (`start_now`, §3 Audit), logged at `info` and counted on `kirocrew.shared_crew.start_now` once, with the authenticated caller type (`dashboard`, `app`, `internal`). A request refused before the handler is recorded by `routes_admission.record_checkpoint_refusal`, which the slot-ownership checkpoint, the app-scope check (which then answers `app_token_not_allowed`) and each internal-auth refusal call (an app backend there gets `app_token_not_allowed` too). Each row names the matched tab's session when no work record names one, and an actor not yet published is the verified app, else the `internal` caller. The handler records the rest, an unknown slot included. With admission off nothing is queued, so the route answers `not_queued`, also when a refresh turns it off during the memory read.
+
+Apps reach Start now only through `ChatSlotSDK.start_now(state, slot)` (App SDK level 116, `apps/chat_slot_start_now.py`); the route keeps refusing an app token. The SDK applies `stop_turn`'s check (`_require_live`): a slot that is not the app's own live slot, the owner's chats and another app's included, answers the route's uniform `slot_not_found` body and forces nothing; its audit row's `code` is `slot_not_found`, as the route's unknown slot's is, while the metric keeps `not_queued`. On its own slot it takes the slot's waiting turn (`admission_entry.slot_work_id`), never a parked follow-up or the turn it waits behind, so those answer `not_queued`; it calls `start_now` with the caller `app`, records the attempt as the route does with the app's principal, and answers the route's JSON body (`admission_start_now.outcome_body`, which the route's 200 body also comes from). An app's slots run as the automation person, so the charge-back lands there. No Crew API scope reaches the owner's chats for this (RFC decision 6).
+
+**Dashboard.** The slot row carries `admission_work_id`, the waiting turn's id (`admission_entry.pending_work_id`, `""` when none waits). `StartNowButton` (`website/src/pages/chat/shared-crew/`) sits on the sidebar row's queued line and on the waiting user message's line (`QueuedSendLabel`), and posts that slot id. `QueuedSendLabel` also selects Cancel, its revision and its reason by that id; without a matching queued chat-turn item it offers no Cancel. A parked follow-up is broadcast as a later `user` row carrying `meta.queuedEntryId` and its parked work id in `meta.sharedCrewWork` (`admission_entry.QUEUED_WORK_META_KEY`, copied from the queue entry by `responsive_chat.write_row_at_send`). `queuedAdmissionRow` puts the action on the `user` row whose `sharedCrewWork` equals `admission_work_id`, which is that follow-up once the drain's `start_parked` queues it for admission unchanged; with no such row it takes the newest `user` row without `queuedEntryId`, so a follow-up still parked behind the waiting turn does not take the action from it. When no row matches the work id and a turn end (`isTurnEnd`) follows that row, its turn is over and the waiting turn is drained follow-ups that `merge_queued_messages` merged and `admit_turn` re-admitted under a new work id, so the action moves to the newest `queuedEntryId` row between it and the first turn end after it, the row `responsive_chat.reusable_row` anchors a merged turn on; a send parked after that turn end is not part of the merge. A gateway without `admission_work_id` gets no button. It renders only while `useOwnerOnlyAction('start_now.use')` lets the viewer through, so a teammate never sees it. An `InfoTip` beside it, also named by the button's `aria-describedby`, says what it costs: the turn runs past the Crew limit, other queued turns keep their place, and up to two can start early at once. A 200 leaves the next row push and the work read to clear the queued state; `start_now_limit` and `memory_floor` keep the button and show an `ErrorNotice` with the agent hand-off. The memory text says the host cannot confirm enough memory, which covers both a below-floor reading and an unavailable reading. Sidebar feedback is a popover (`components/ui/popover`) anchored at the button's left edge, outside the status line's clipping and fixed-height layout; Escape, a press outside it, its Dismiss control and any scroll close it, and Escape and Dismiss give focus back to the button. Its wrapper stops mouse-down and click propagation before the row's selection handler, including while the button is busy. On the message line the notice renders below the Queued / Cancel / Start now row (`feedbackSlot`), so the button keeps its place. `not_queued` only refreshes the work read. `GET /api/shared-crew/capacity` also says `crew_concurrency_set` (the Crew limit is below `NO_CREW_LIMIT`); a teammate's queued line adds "The Crew owner started a turn ahead of the queue." while that is true and `start_now.in_use > 0`, naming no chat or person.
 
 ### Accepted work, revalidation and recovery
 
@@ -2460,7 +2716,7 @@ that never learned a revision sends none and is not compared.
 | `GET /api/shared-crew/people` | observed collaborators with usage (`is_owner` per row, `tailscale_share` rows), and the directory state. With the preview off it reads no session catalogue and no Tailscale daemon, so it lists no session creators and no sharees, only people this process saw; the dashboard does not request it then |
 | `GET /api/shared-crew/mode` | the mode body (§2 People and setup modes), with `viewer_via` and `owner_label`. With the preview off it reads no session catalogue, so no session creator makes the mode `network`; it is `network` then only through a set-up sharing path, a relay team Crew or another person seen on a request, which is what `sharedCrewInUse` reads from the cache the chat strip fills (the strip reads the mode with the preview off, once per chat). The chat page's fallback to the first chat issues the same read before it picks (`useSharedCrewLanding`) |
 | `GET` / `PUT /api/shared-crew/preview` `{enabled}` | owner only, registered with the preview off: `{enabled, active, env_override, restart_required}` (Release gate) |
-| `GET /api/shared-crew/capacity` | `CapacityResponse` for the viewer, plus `start_now` `{in_use, max}` (§4 Start now) |
+| `GET /api/shared-crew/capacity` | `CapacityResponse` for the viewer, plus `start_now` `{in_use, max}` and `crew_concurrency_set` (§4 Start now) |
 | `GET /api/shared-crew/work?session_key=` | public `AcceptedWork` list |
 | `POST /api/shared-crew/work/{work_id}/cancel` `{expected_revision}` | the next `AcceptedWork`, or 409 with `current`; a planned task or schedule run is owner only (403 `owner_only`), as on its own cancel route |
 | `POST /api/chat/slots/{slot}/start-now` `{work_id}` | machine owner only: 200 `{started: true, forced, start_now, work}` (`over` when `forced`), also when the turn was already admitted; 409 `not_queued`; 429 `start_now_limit` with `start_now`; 503 `memory_floor`; 500 `runtime_error` when the admission write failed or the admission service could not load; 403 `owner_only` (a teammate, an internal caller, any other non-owner) or `app_token_not_allowed`; 404 `slot_not_found` (§4 Start now) |
@@ -2561,11 +2817,13 @@ submissions keep the draft for retry.
 No list of accepted work renders above the composer, in any state or Crew mode. A
 running turn shows as the chat's own running turn (its stop button), and a finished
 or ended one as its transcript. The one Shared Crew work state with its own line is a
-chat turn the host holds for capacity: while the session has no queue-stack rows,
-its newest user message carries a small "Queued" line with its own Cancel (`QueuedSendLabel`), whose
+chat turn the host holds for capacity: while the slot row says `admission_queued`,
+the user message `queuedAdmissionRow` picks carries a small "Queued" line with its own Cancel (`QueuedSendLabel`), whose
 tooltip names the personal or Crew-wide limit. Cancel sends `POST
 /api/shared-crew/work/{id}/cancel` at the shown revision once; a stale click adopts
-the current record. A busy session's queued sends stay the queue stack's rows.
+the current record. After the slot leaves admission, `queuedLabelRow` keeps the label
+mounted on that row, with no Queued line, until a newer send, so a 409 can still show
+"Not cancelled". A busy session's queued sends stay the queue stack's rows.
 
 A chat the Crew's host cannot start because it has no OS sandbox
 (`meta.code: host_sandbox_unavailable`) renders for the machine owner as any other
@@ -2588,7 +2846,7 @@ The sidebar's interrupted-session count is unchanged.
 | State | Shown as | Draft |
 |---|---|---|
 | `submitted` | the sent bubble | sent |
-| `queued` (chat turn, no queue-stack rows) | "Queued" and Cancel on the newest user bubble | sent |
+| `queued` (chat turn, slot `admission_queued`) | "Queued" and Cancel on the waiting turn's user bubble | sent |
 | `admitted`, `running`, `cancelling`, `reconciling` | the chat's running turn | sent |
 | `completed`, `failed`, `expired`, `cancelled`, `unknown_outcome` | the transcript; no extra label | sent |
 | `rejected` | refusal notice by the composer, with whose limit and the next step | restored |

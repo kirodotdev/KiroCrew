@@ -61,7 +61,7 @@ ALLOWED_ROUTES: dict[str, frozenset[str]] = {
     # Tells the SPA to show the sign-in screen (``lts_sign_in_only``).
     "/api/kiro-prerequisite": _GET,
     # The desktop window's token mint: loopback, the listener credential and a
-    # host-process check (``core_local_token``). Answers 503 off the desktop app,
+    # host-process check (``local_secret_routes``). Answers 503 off the desktop app,
     # where no credential is published.
     "/api/token/local": _GET,
     # Crew's own organisation sign-in (Identity Center device code). Sign-out and

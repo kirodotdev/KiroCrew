@@ -20,16 +20,18 @@
  *    unsaved edit is not dropped just because no editor is mounted.
  * 6. An artifact tab's × and middle-click ask its panel's comment-draft guard
  *    the same way.
+ * 7. The tab menu's Close asks the same guard as the ×.
  *
  * `MarkdownPanel` and `ArtifactPanel` are stubs exposing the real handle shape;
  * each case sets what the stubs' guard does (`guard.mode`) and reads which tabs
  * it was asked for.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, act, within } from '@testing-library/react'
+import { render, screen, fireEvent, act, within, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
+import { i18nT } from '../i18n/t'
 
 const guard = vi.hoisted(() => ({
   /** allow: closes without asking. prompt-allow / prompt-decline: asks, then
@@ -184,6 +186,19 @@ describe('SidePanel chip close runs the file tab guard', () => {
     act(() => { fireEvent.click(closeButton('one\\.md')) })
     expect(hasTab('file:/srv/one.md')).toBe(false)
     expect(hasTab('file:/srv/two.md')).toBe(true)
+  })
+
+  it('asks the guard from the tab menu\'s Close, and keeps the tab when it declines', async () => {
+    renderPanel()
+    openTwo()
+    guard.mode = 'prompt-decline'
+
+    fireEvent.contextMenu(fileTab('two\\.md'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: i18nT('components.bottomTerminalPanel.close_tab') }))
+    expect(guard.asked).toEqual(['/srv/two.md'])
+    expect(hasTab('file:/srv/two.md')).toBe(true)
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    await act(async () => { await new Promise(r => requestAnimationFrame(() => r(null))) })
   })
 
   it('closes a tab with no guard (a terminal) directly', () => {

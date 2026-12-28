@@ -53,6 +53,11 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("GET", "/api/security/config-pending"),
         ("POST", "/api/security/config-pending/{leaf}/apply"),
         ("POST", "/api/security/config-pending/{leaf}/discard"),
+        # Putting the earlier settings back is the machine owner's own step too.
+        ("GET", "/api/security/bots-missing"),
+        ("POST", "/api/security/bots-missing/put-back"),
+        ("POST", "/api/security/bots-missing/undo"),
+        ("POST", "/api/security/bots-missing/keep"),
         # A narrower soft-confirm allow is the machine owner's own write.
         ("PATCH", "/api/security/soft-confirm-allows"),
         # The Computer Use live view's two routes, described above.
@@ -89,6 +94,9 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # The one-time Kiro CLI removal notice is the host owner's own read; a
         # relayed pane never shows it, so it never dismisses it.
         ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"),
+        # The saved session list a page draws before its gateway is up. Only a top-level
+        # page asks for it (``website/index.html``), and a relayed pane is a frame.
+        ("GET", "/api/chat/short-list"),
         # A Bot's definition is the host owner's write ("The Bot's definition and
         # every other members write stay denied", instance_pane_route_class): its
         # removal, avatar, capabilities and worker kit, and their previews, in both
@@ -119,6 +127,9 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # The note a terminal run leaves in the chat: a relayed pane has no terminal.
         ("POST", "/api/chat/slots/{slot}/terminal-run"),
         # Question answer is baseline deny-other, so a relayed pane gets 404 until decided.
+        # Start now is owner-only and moves a turn ahead of fair admission; a relayed
+        # pane stays deny-other until relaying it is decided.
+        ("POST", "/api/chat/slots/{slot}/start-now"),
         ("POST", "/api/chat/slots/{slot}/question/answer"),
         # Question dismissal is baseline deny-other, so a relayed pane gets 404 until decided.
         ("POST", "/api/chat/slots/{slot}/question/dismiss"),
@@ -163,8 +174,6 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"),
         ("DELETE", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"),
         ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen"),
-        # A Bot's home channel open, the stream on its Bot page.
-        ("PUT", "/v1/crew/bot-messaging/bots/{bot}/home"),
         (
             "PUT",
             "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}"

@@ -180,6 +180,8 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_oauth",
     "crew_reply_status",
     "explore",
+    # Has server behavior: kiro_crew.suggestions answers GET /api/suggestions with an
+    # empty list, and asks no model, while it is on and no message was sent yet.
     "first_run_cards",
     "folder_conductor",
     # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an
@@ -774,8 +776,8 @@ class DashboardConfig:
             "Cautious Boot After Crash",
             "When the gateway starts and finds a recent loop-stall crash dump "
             "(under 30 minutes old) from the previous instance, stagger the "
-            "startup burst — MCP servers, cron scheduler, app backends, "
-            "session restores — with short pauses instead of launching "
+            "startup burst (MCP servers, cron scheduler, app backends) "
+            "with short pauses instead of launching "
             "everything at once, so a host still under memory pressure is "
             "not pushed straight back into the same collapse.",
             restart=True,
@@ -1380,6 +1382,15 @@ class DashboardConfig:
             "shown, make no sound, banner or push and are not forwarded to a chat app; "
             "the bell lists what waits on you and you answer it there. They are still stored, so "
             "turning it off shows them again. Read at each delivery; no restart.",
+        ),
+    )
+    smart_notification_remote_crews: bool = field(
+        default=True,
+        metadata=_meta(
+            "Smart notification: remote crews",
+            "While Smart notification is on, the bell also lists what waits on you on "
+            "every connected remote crew, and you answer it there. Each crew "
+            "needs its own Smart notification on. No restart.",
         ),
     )
     show_unread_dot: bool = field(

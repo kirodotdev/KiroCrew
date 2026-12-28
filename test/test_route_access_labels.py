@@ -13,10 +13,8 @@ The routes named in the unit tests below are invented.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Mapping
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import pytest
@@ -96,8 +94,7 @@ async def test_every_registered_route_is_labelled_or_baselined(
         }
     live = _without_implied_head(registered)
 
-    # A built-in labels its own in-gateway routes, so the core table names no app.
-    labels = {**route_access.ROUTES, **route_access.builtin_labels()}
+    labels = route_access.ROUTES
     missing = _unlabelled(live, set(_read_baseline()), labels)
     assert missing == [], (
         "routes with no entry in kiro_crew.dashboard.route_access.ROUTES "
@@ -157,8 +154,7 @@ def test_baseline_rows_are_well_formed_sorted_and_unique() -> None:
 
 def test_a_labelled_route_has_no_baseline_row() -> None:
     """A route that gains a label leaves the baseline in the same change."""
-    labelled = {**route_access.ROUTES, **route_access.builtin_labels()}
-    stale = [r for r in _read_baseline() if r in labelled]
+    stale = [r for r in _read_baseline() if r in route_access.ROUTES]
     assert stale == [], "delete these baseline rows, the routes are labelled:\n" + "\n".join(
         f"{method} {path}" for method, path in stale
     )
@@ -166,34 +162,6 @@ def test_a_labelled_route_has_no_baseline_row() -> None:
 
 def test_every_label_is_a_well_formed_action_name_and_a_known_tier() -> None:
     assert _malformed(route_access.ROUTES) == []
-    assert _malformed(route_access.builtin_labels()) == []
-
-
-def test_a_builtin_label_is_not_also_in_the_core_table() -> None:
-    """One owner per label: a built-in's own route stays out of the core table."""
-    assert not set(route_access.builtin_labels()) & set(route_access.ROUTES)
-
-
-@pytest.mark.parametrize("broken", [False, True])
-def test_a_builtins_own_labels_are_read_and_a_broken_module_is_not_passed_over(
-    monkeypatch: pytest.MonkeyPatch, broken: bool
-) -> None:
-    """No app that ships has gateway routes, so two made-up ones stand in."""
-    package = "kiro_crew.apps.builtins"
-    label = {("GET", "/api/widgets"): RouteAccess("widgets.read", UNSTABLE)}
-    routes = ModuleType(f"{package}.with_routes.gateway_routes")
-    routes.ROUTE_ACCESS = label  # type: ignore[attr-defined]
-    with_routes = ModuleType(f"{package}.with_routes")
-    with_routes.gateway_routes = routes  # type: ignore[attr-defined]
-    for module in (routes, with_routes, ModuleType(f"{package}.without_routes")):
-        monkeypatch.setitem(sys.modules, module.__name__, module)
-    names = ["with_routes", "without_routes", *(["not_there"] if broken else [])]
-    monkeypatch.setattr(f"{package}.BUILTIN_NAMES", names)
-    if broken:
-        with pytest.raises(ModuleNotFoundError, match="not_there"):
-            route_access.builtin_labels()
-    else:
-        assert route_access.builtin_labels() == label
 
 
 def test_a_malformed_action_name_or_an_unknown_tier_is_reported() -> None:

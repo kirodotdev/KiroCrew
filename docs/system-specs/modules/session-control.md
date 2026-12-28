@@ -368,7 +368,7 @@ title is exposed. A session created by another caller is absent. For an
 ownership-fenced caller the persisted field is only a claim (a sandboxed shell can
 write the line), so the candidate is kept on the creation-record terms
 `session_revive` applies: only when the crew log's creation record
-(`_creation_parent`) names the caller. A record naming another creator drops it;
+(`caller_access._creation_parent`) names the caller. A record naming another creator drops it;
 no record to check it against (the crew log off or unseeded, or a session it does
 not cover) drops it and makes `history` `incomplete`, because the caller may have
 created it. The person's own tab is not fenced and lists the claim as
@@ -1376,7 +1376,9 @@ not the `cron:<job id>` stamp a script cron's chat carries, which no verb wrote)
 non-default memory store, that is in neither registry and not read yet; a record
 carrying a member id enters the count, a record read is never read again, and an
 unreadable or absent one leaves only that slot uncounted and is read again at the
-next pass. Each pass first prunes both tables to the live keys. `fork_slot` hands its post-bind `recheck` the minted child, and
+next pass. Each pass first prunes both tables to the live keys, and a pass that makes
+a slot a teammate's session sends the slot rows once, as their `teammate_session` flag
+changed. `fork_slot` hands its post-bind `recheck` the minted child, and
 `session_tree`'s recheck leaves that key out of the count (`exclude`), so a fork one
 below the limit is not refused by its own child. Runs a session starts with
 `spawn_run` / `spawn_sub_agents` are not counted; `agent.max_subagents` (a spawn past
@@ -2271,8 +2273,9 @@ widening is approval-free. The resume half matters on its own: `session/load`
 re-initializes the session's servers and would otherwise re-mount what `session/new`
 withheld. Switching off one TOOL of that server is narrower and is weighed against the
 backend: where withholding the server is the whole of its per-tool deny channel
-(`mirrors.registry.PerToolDeny.WHOLE_SERVER`, goose today) the mount is withheld
-too, while codex refuses the call at permission time and claude's and opencode's
+(`mirrors.registry.PerToolDeny.WHOLE_SERVER`, no shipped harness) the mount is withheld
+too, while Crew's relay hides the tool on goose and the other `RELAY` harnesses, codex
+refuses the call at permission time and claude's and opencode's
 deny rules refuse it inside the harness, so they keep their mounts. A
 server the projection could not keep narrowed on THIS session
 (`SessionProjection.unhonoured_servers`) is withheld from the mount on every backend. Because the mount is

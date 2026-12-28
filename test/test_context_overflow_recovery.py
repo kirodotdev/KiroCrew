@@ -292,3 +292,13 @@ class TestTheRequestSizeCapReadsOnlyItsOwnSentence:
         err = _raised(frame)
         assert getattr(err, "context_overflow", False) is False
         assert getattr(err, "structural_terminal", False) is False
+
+
+def test_the_service_size_limit_wording_is_a_context_overflow():
+    from kiro_crew.acp.oversized_request_errors import _is_request_size_exceeded
+
+    assert _is_request_size_exceeded(
+        "",
+        "Internal error: API Error: 400 The request exceeds the size limit for processing. "
+        "Reduce the input or conversation history.",
+    )

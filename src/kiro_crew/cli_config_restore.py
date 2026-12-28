@@ -27,7 +27,7 @@ import sys
 from typing import NoReturn
 
 from kiro_crew import sandbox_launch_mark
-from kiro_crew.config import config_history, config_history_writes, loosening_provenance
+from kiro_crew.config import config_history, config_put_back
 from kiro_crew.config.bot_loss import holdings
 from kiro_crew.config.config_history import Copy
 from kiro_crew.sel import sel
@@ -86,25 +86,10 @@ def _intact(kept: list[Copy]) -> dict[Copy, dict]:
     return {copy: held for copy in kept if (held := config_history.read(copy)) is not None}
 
 
-def _current() -> dict | None:
-    """The settings in effect, ``None`` when there is no readable ``config.json``."""
-    from kiro_crew.config.loader import ConfigReadError, config_path, read_config_for_update
-
-    try:
-        return _saved(read_config_for_update(config_path()))
-    except ConfigReadError:
-        return None
-
-
-def _saved(current: dict) -> dict | None:
-    """*current*, or ``None`` when no file says it: none and a broken one also read as ``{}``."""
-    return current if current or config_history_writes.an_empty_version_exists() else None
-
-
 def _ask(documents: dict[Copy, dict], *, every: bool) -> Copy | None:
     """List the versions and return the one picked, ``None`` for none."""
     listed = list(documents)[: None if every else _LISTED]
-    current = _current()
+    current = config_put_back.in_effect()
     now_id = None if current is None else config_history.digest(current)
     in_effect = next((copy for copy in listed if copy.digest == now_id), None)
     print(f"{'#':>3}  {'In effect from':<19}  {'Bots':>4}  {'Memory stores':>13}  ID")
@@ -139,55 +124,16 @@ def _when(copy: Copy) -> str:
 
 
 def _restore(copy: Copy, document: dict) -> None:
-    from kiro_crew.cli_config import (
-        _MISSING,
-        _ack_edited_values,
-        _print_restart_hint,
-        _sandboxed_config_write_hint,
-    )
-    from kiro_crew.config.loader import (
-        ConfigReadError,
-        ConfigWriteRefused,
-        config_path,
-        update_config_locked,
-    )
-
-    replaced: dict | None = None
-    held = False
-    held_edit: dict | None = None
-    unchanged = False
-
-    def _mutate(current: dict) -> dict | None:
-        nonlocal replaced, held, held_edit, unchanged
-        replaced = _saved(dict(current))
-        on_disk = _on_disk()
-        same = config_history.digest(current) == copy.digest
-        if loosening_provenance.leaf_pending(loosening_provenance.LEAF_CONFIG):
-            held, held_edit = config_path().exists(), on_disk
-        elif same and on_disk is not None:
-            unchanged = True
-            return None
-        # The owner chose these values, as an edit does, so a retired default among them stays.
-        _ack_edited_values("", {**current, "meta": None}, {**document, "meta": None})
-        return dict(document)
+    from kiro_crew.cli_config import _MISSING, _print_restart_hint, _sandboxed_config_write_hint
+    from kiro_crew.config.loader import ConfigReadError, ConfigWriteRefused
 
     try:
-        with config_history_writes.replacing_config():
-            # The copy keeps its own ``meta``: the stamp says which release wrote it, and
-            # the upgrades an older copy still needs read it.
-            update_config_locked(
-                config_path(),
-                mutate=_mutate,
-                stamp_meta=False,
-                on_corrupt="reset",
-                resolving_pending=True,
-                lock_held=True,
-            )
+        result = config_put_back.put_back(copy, document)
     except (ConfigReadError, ConfigWriteRefused) as exc:
         _refuse(str(exc), copy.digest)
     except OSError as exc:
         _refuse(_not_written(exc, document, _sandboxed_config_write_hint(exc)), copy.digest)
-    if unchanged:
+    if result.unchanged:
         print("That version is already in effect, so nothing was changed.")
         return
     _audit("allowed", copy.digest)
@@ -196,19 +142,18 @@ def _restore(copy: Copy, document: dict) -> None:
         f"✅ config.json is back as it was from {_when(copy)}: {bots} Bots, {stores} memory stores."
     )
     kept = _kept_digests()
-    if replaced is not None:
-        undo = config_history.digest(replaced)
-        if undo in kept and undo != copy.digest:
-            print(f"To undo this: kirocrew config restore {undo}")
+    if result.replaced is not None and config_history.digest(result.replaced) != copy.digest:
+        _offer("To undo this", result.replaced, kept)
     print(
         "Any key or token in config.json is the old one again too. If you changed one since, "
         "set it again."
     )
-    if held and (held_edit is None or config_history.digest(held_edit) != copy.digest):
+    held_edit = result.held_edit
+    if result.held and (held_edit is None or config_history.digest(held_edit) != copy.digest):
         print("A change made outside Kiro Crew was waiting for your review. It was not applied.")
-        if held_edit is not None and (edit := config_history.digest(held_edit)) in kept:
-            print(f"To use it instead: kirocrew config restore {edit}")
-    before = replaced or {}
+        if held_edit is not None:
+            _offer("To use it instead", held_edit, kept)
+    before = result.replaced or {}
     _print_restart_hint(
         [
             (key, before.get(key, _MISSING), document.get(key, _MISSING))
@@ -219,21 +164,37 @@ def _restore(copy: Copy, document: dict) -> None:
     )
 
 
-def _on_disk() -> dict | None:
-    """The file itself as settings, ``None`` when it is missing or does not parse."""
-    from kiro_crew.config.loader import config_path
-
-    try:
-        return config_history.parse(loosening_provenance.read_regular_with_retry(config_path()))
-    except OSError:
-        return None
-
-
 def _kept_digests() -> set[str]:
     try:
         return {copy.digest for copy in _intact(config_history.copies())}
     except OSError:
         return set()
+
+
+def _offer(what: str, document: dict, kept: set[str]) -> None:
+    """Say how to put *document* back, when it is kept: by command only if the writer takes it.
+
+    It names the folder and the id, not a file: retention can delete a copy and a later save
+    renames the newest one, but the name of the one that is kept ends with its id.
+    """
+    from kiro_crew.config.loader import config_path
+    from kiro_crew.config.loader_document import content_refusal
+
+    version = config_history.digest(document)
+    if version not in kept:
+        return
+    refusal = content_refusal(document, config_path())
+    if refusal is None:
+        print(f"{what}: kirocrew config restore {version}")
+        return
+    print(
+        f"{what}: that version is kept as {version}, but Kiro Crew would refuse to put it back "
+        f"as it is:\n  {refusal}\n"
+        f"It is in {config_history.history_dir()}, in the file whose name ends with "
+        f"{version}.json. Run `kirocrew config edit` and set the settings you want back by "
+        "hand. Do not copy a key or another value that is refused: set it the way the "
+        "message above says."
+    )
 
 
 def _not_written(error: OSError, document: dict, sandbox_hint: str | None) -> str:

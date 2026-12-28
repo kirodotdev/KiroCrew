@@ -29,6 +29,7 @@ from registry_store_art_prewarm_helpers import (
     _Loader,
     _pin_registry,
     _settled,
+    _spend_budget_at,
 )
 
 from kiro_crew.apps import registry as reg_mod
@@ -1072,14 +1073,15 @@ class TestOuterCancellationSettlesTheBatch:
         cleanup_entered = asyncio.Event()
         release = asyncio.Event()
         held: list[Any] = []
+        parked = asyncio.Event()
+        _spend_budget_at(monkeypatch, parked)
 
         async def _fetch(entry, registry_name):
-            # The row's fetch, parked on its first step: a worker reaches it in the
-            # same loop turn the batch starts, so the short budget always lands
-            # here, never in the thread hops a real fetch makes first. Its cleanup
-            # blocks, holding the prewarm in the cleanup wait for the outer cancel
-            # below to land there.
+            # The row's fetch, parked on its first step, where the budget runs out. Its
+            # cleanup blocks, holding the prewarm in the cleanup wait for the outer
+            # cancel below to land there.
             held.append(asyncio.current_task())
+            parked.set()
             try:
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
@@ -1089,9 +1091,7 @@ class TestOuterCancellationSettlesTheBatch:
             return True
 
         monkeypatch.setattr(reg_mod, "_fetch_owner_tier_store_assets", _fetch)
-        # Short batch budget -> the run reaches the cleanup wait quickly; a long
-        # cleanup budget -> the cleanup wait is where the outer cancel lands.
-        monkeypatch.setattr(reg_mod, "_PREWARM_BATCH_BUDGET", 0.1)
+        # A long cleanup budget: the cleanup wait is where the outer cancel lands.
         monkeypatch.setattr(reg_mod, "_PREWARM_CLEANUP_BUDGET", 3600.0)
 
         task = asyncio.ensure_future(_prewarm_owner_tier_store_assets(reg, [_entry()]))

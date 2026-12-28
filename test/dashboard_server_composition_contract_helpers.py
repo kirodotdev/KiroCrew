@@ -38,6 +38,7 @@ _SRC = _FACADE_PATH.parents[2]
 _BASE_OWNERS: dict[str, tuple[str, ...]] = {
     "api_entrypoint": (),
     "app_platform": (),
+    "boot_files": (),
     "browser_lifecycle": ("_register_browser_harness_lifecycle",),
     "config_watch": ("_kick_config_watch", "_register_config_watch"),
     "crewmate_prune": tuple("""
@@ -93,6 +94,7 @@ _BASE_OWNERS: dict[str, tuple[str, ...]] = {
     "service_hooks": ("_wire_status_delta_sink",),
     "session_restore": (),
     "skill_learning": ("_pending_skill_notification",),
+    "start_around_tabs": (),
     "static_assets": tuple("""
         _dist_file_handler _is_anchored _register_dist_static_routes _resolve_dist_file
         _serve_dist_file _window_entry_handler discover_app_window_entries
@@ -113,12 +115,20 @@ _BASE_OWNERS: dict[str, tuple[str, ...]] = {
 #: inline in their bodies, and the owner each lives in.
 _PHASE_OWNERS: dict[str, tuple[str, ...]] = {
     "app_platform": (
-        "_start_app_backends",
+        "_app_hook_services",
+        "_kick_app_start",
+        "_retire_migrated_builtins",
+        "_settle_apps",
         "_warm_builtin_app_names",
         "_warm_materialized_agents",
     ),
+    "boot_files": ("_install_deploy_skills", "_load_dashboard_records"),
     "crewmate_prune": ("_converge_channel_transcripts",),
-    "diagnostics": ("_register_diag_recorder_shutdown", "_start_diag_recorder"),
+    "diagnostics": (
+        "_kick_ready_records",
+        "_register_diag_recorder_shutdown",
+        "_start_diag_recorder",
+    ),
     "heartbeat": (
         "_open_loop_watchdog",
         "_register_watchdog_shutdown",
@@ -126,6 +136,7 @@ _PHASE_OWNERS: dict[str, tuple[str, ...]] = {
         "_start_loop_heartbeat",
     ),
     "listener": ("_export_reserved_bind_evidence",),
+    "static_assets": ("_register_build_folders",),
     "middleware_chain": (
         "_dashboard_canonical_redirect",
         "_install_api_middlewares",
@@ -136,6 +147,7 @@ _PHASE_OWNERS: dict[str, tuple[str, ...]] = {
     "service_hooks": ("_register_kiro_service_shutdown",),
     "session_restore": ("_restore_dashboard_sessions",),
     "skill_learning": ("_auto_create_consolidator", "_register_pending_skill_hooks"),
+    "start_around_tabs": ("_run_start_passes",),
     "tunnel": ("_start_aea_tunnel",),
 }
 

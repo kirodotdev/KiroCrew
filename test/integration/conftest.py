@@ -120,6 +120,10 @@ cross-home flake three tests later.
      drained first so none lands after the home is gone.
    * ``config.live`` snapshot and subscriptions -- the process-global config
      watcher every point-of-use reader prefers over its own config.
+   * ``config.bots_missing`` state -- the Bots the config watcher last saw in the
+     home, and an open loss of them. With the old ones kept, the next boot does not
+     begin with its own home's, and whether it replaces ``_seen`` depends on
+     whether a config load runs before the boot ends.
    * ``autonudge._INSTANCE`` -- the process-global service reference the
      gateway publishes; stopped and cleared if ``_shutdown()`` left it.
    * ``platform.context`` active :class:`PlatformContext` and
@@ -358,6 +362,7 @@ from kiro_crew import (
     recall_pool,
     safety_override,
     sandbox,
+    sandbox_wrap,
     shutdown_event,
     update_next_start,
     vector_memory_member,
@@ -373,6 +378,7 @@ from kiro_crew.apps import (
     routes_proxy,
 )
 from kiro_crew.apps.builtin_adoption_pins import HARNESS_PINS_ENV, load_adoption_pins
+from kiro_crew.config import bots_missing
 from kiro_crew.config import live as config_live
 from kiro_crew.config import loader as config_loader
 from kiro_crew.config.loader import CREDENTIAL_KEYS
@@ -406,6 +412,9 @@ try:  # POSIX only; the layer is Linux-only in CI, but keep the import honest.
     import resource as _resource
 except ImportError:  # pragma: no cover - Windows
     _resource = None  # type: ignore[assignment]
+
+#: When a fresh process's seal began, so each boot starts sealed as a new process does.
+_FRESH_SEAL_BEGAN = getattr(sandbox_wrap, "_seal_began", None)
 
 #: Opt-in switch for the whole directory (see module docstring, "Opt-in").
 INTEGRATION_ENV = "KIROCREW_INTEGRATION"
@@ -889,6 +898,13 @@ def _reset_home_bound_globals() -> None:
     # The machine token fence's config.json read, keyed on the home's file.
     kas_machine._fence_config = None
     config_live.reset_for_tests()
+    with bots_missing._lock:
+        bots_missing._known = bots_missing._seen = None
+        bots_missing._kept = bots_missing._early = None
+        bots_missing._loss = bots_missing._unwritten = None
+        bots_missing._accepted = bots_missing._undo = None
+        bots_missing._over = False
+        bots_missing._saves = 0
     # The once-per-process boot ``.env`` record: a fresh boot in a different
     # home must not keep the prior home's credential map as its diff baseline,
     # so the harness forgets it between boots. ``config_live.reset_for_tests``
@@ -907,6 +923,9 @@ def _reset_home_bound_globals() -> None:
     sandbox._SLICE_MEMHIGH_EVENTS_SEEN = None
     sandbox._SLICE_OOM_SEEN = None
     sandbox._SHIM_ARGV_CACHE.clear()
+    sandbox_wrap._unsealed_spawn = False
+    if hasattr(sandbox_wrap, "_seal_began"):
+        sandbox_wrap._seal_began = _FRESH_SEAL_BEGAN
     credential_masks.clear_cache()
     manager_records._recorded_names_cache.clear()
     with app_agent_tools._cache_lock:

@@ -666,7 +666,9 @@ export function ArtifactDetailPageBody({
             icon-toggled, never overlays. The comment stack is durable,
             threaded, and works for ALL kinds (doc-level add for HTML/widget;
             anchored add for markdown/text via the selection composer above). */}
-        {panel === 'comments' && (
+        {/* Always mounted, hidden while closed: its boxes and its submit bar hold the typed
+            text themselves, so closing the panel must not unmount them. */}
+        <div hidden={panel !== 'comments'} className={panel === 'comments' ? 'contents' : 'hidden'}>
           <CommentsSidebar
             // Per artifact: a box left open on the last one must not post here.
             key={slug}
@@ -682,28 +684,31 @@ export function ArtifactDetailPageBody({
             onReopen={reopenComment}
             onDelete={removeComment}
             onRefresh={invalidateComments}
+            selectable={usesIframe || artifact.kind === 'markdown'}
             onAskAgent={commentCount > 0 ? () => { void openCompanionChat({ address: true }) } : undefined}
-            submitBar={pendingComments.length > 0 && boundSlot ? (
+            submitBar={
               <SubmitBar
                 // A new artifact gets a fresh bar: a refusal notice and a
                 // handed-back instruction belong to the artifact they were for.
                 key={slug}
-                count={pendingComments.length}
+                // Nothing to send, or no chat to send to: the bar draws nothing and keeps its text.
+                count={boundSlot ? pendingComments.length : 0}
                 submitting={submittingComments}
                 onSubmit={submitCommentsToChat}
                 connected={connected}
                 connecting={gatewayConnecting}
                 stacked
-                shortcut
+                shortcut={panel === 'comments'}
               />
-            ) : undefined}
+            }
             pendingSubmitIds={boundSlot ? pendingCommentIds : undefined}
             onClose={toggleSidebar}
             onCommentClick={activateFromSidebar}
             onEditComment={editComment}
-            activeCommentId={activeCommentId}
+            // Set as the panel opens, so the list scrolls to it as a fresh one does.
+            activeCommentId={panel === 'comments' ? activeCommentId : null}
           />
-        )}
+        </div>
         {/* EVERY breakpoint, not just desktop: mobile HIDES the body while a panel is open, so a
             !isMobile gate here left a mobile chat with neither body nor panel -- a blank page. */}
         {panel === 'chat' && (
@@ -734,8 +739,15 @@ export function ArtifactDetailPageBody({
           ? i18nT('pages.artifactDetailPage.showing_live_v', { version: detailQuery.data?.version ?? '?' })
           : i18nT('pages.artifactDetailPage.showing_v_historical', { version: effectiveVersion })}
         {dirty && <span className="ml-2 text-warn">{i18nT('pages.artifactDetailPage.unsaved_changes')}</span>}
-        {commentable && displayCommentCount === 0 && (
+        {commentable && artifact.kind === 'markdown' && displayCommentCount === 0 && (
           <span className="ml-2 text-muted/80"><Trans i18nKey="pages.artifactDetailPage.tip_select_text_or_comments_panel" components={{ strong: <strong /> }} /></span>
+        )}
+        {/* A text artifact is drawn in a shadow root, which a selection does not reach
+            (see useArtifactCodeComments), so the panel's own button stands in for the tip. */}
+        {commentable && artifact.kind === 'text' && (
+          <Btn className="ml-2" onClick={toggleSidebar}>
+            {panel === 'comments' ? i18nT('pages.artifactDetailPage.hide_comments') : i18nT('pages.artifactDetailPage.show_comments')}
+          </Btn>
         )}
         {!commentable && !editing && isCurrent && (
           <span className="ml-2 text-muted/80">
