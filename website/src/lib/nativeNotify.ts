@@ -51,6 +51,13 @@ export interface NativeNotifyOptions {
    * the push banner's destination. Not relayed.
    */
   data?: { url?: string }
+  /**
+   * Names the banner for `closeNativeNotifications`, so it can be taken down
+   * once what it announces is settled (a decided approval). Only a banner made
+   * with the constructor (the desktop app, a browser without a service worker)
+   * can be. Not relayed.
+   */
+  closeKey?: string
 }
 
 /** Wire shape a pane posts to its parent. */
@@ -135,7 +142,48 @@ export function postNativeNotification(title: string, options: NativeNotifyOptio
     return
   }
   if (typeof Notification === 'undefined') return
-  deliverNativeNotification(title, { ...options, silent })
+  const { closeKey, ...shown } = options
+  deliverNativeNotification(title, { ...shown, silent }, closeKey)
+}
+
+// Constructor-made banners by `closeKey`. A banner leaves when it closes, by
+// `closeNativeNotifications`, a click or the OS.
+const openBanners = new Map<string, Set<Notification>>()
+
+/** Stop tracking banners a new one with the same *tag* replaced: the OS already
+ *  took them down without a `close` event, and closing one could take down
+ *  the banner that replaced it. */
+function forgetReplacedBanners(tag: string): void {
+  for (const [closeKey, banners] of openBanners) {
+    for (const banner of banners) if (banner.tag === tag) banners.delete(banner)
+    if (banners.size === 0) openBanners.delete(closeKey)
+  }
+}
+
+function keepBanner(banner: Notification, closeKey: string): void {
+  const banners = openBanners.get(closeKey) ?? new Set<Notification>()
+  openBanners.set(closeKey, banners.add(banner))
+  banner.addEventListener('close', () => {
+    banners.delete(banner)
+    if (banners.size === 0 && openBanners.get(closeKey) === banners) openBanners.delete(closeKey)
+  })
+}
+
+/**
+ * Close the banners posted under *closeKey*, so a settled subject (a decided
+ * approval) does not stay in the OS notification list. Never throws.
+ */
+export function closeNativeNotifications(closeKey: string): void {
+  const banners = openBanners.get(closeKey)
+  if (!banners) return
+  openBanners.delete(closeKey)
+  for (const banner of banners) {
+    try {
+      banner.close()
+    } catch {
+      /* already gone */
+    }
+  }
 }
 
 /**
@@ -153,10 +201,12 @@ export function postNativeNotification(title: string, options: NativeNotifyOptio
  * errors: an uncaught throw on the WebSocket message path kills the rest of the
  * handler, and an unsupported platform is not the caller's problem.
  */
-function deliverNativeNotification(title: string, options: NotificationOptions): void {
+function deliverNativeNotification(title: string, options: NotificationOptions, closeKey?: string): void {
   const withConstructor = () => {
     try {
-      new Notification(title, options)
+      const banner = new Notification(title, options)
+      if (options.tag) forgetReplacedBanners(options.tag)
+      if (closeKey) keepBanner(banner, closeKey)
     } catch {
       /* unsupported platform */
     }

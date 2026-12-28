@@ -14,6 +14,7 @@ import { noteUnsavedRowTs } from '../../lib/slotReadRelay'
 import { emitThemeSound } from '../themeSound'
 import { isWindowAway } from '../windowAway'
 import { nativeNotificationPermitted, postNativeNotification } from '../../lib/nativeNotify'
+import { approvalBannerKey } from '../../types/approvalTarget'
 import { i18nT } from '../../i18n/t'
 import { isReconcileNote } from '../../lib/noteContract'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
@@ -96,6 +97,7 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
             body: i18nT('hooks.useWebSocket.approval_waiting', { name: data.content || i18nT('hooks.useWebSocket.unknown') }),
             silent: true,
             tag: `kirocrew-approval:${data.slot}:${requestId}`,
+            closeKey: approvalBannerKey({ origin: 'native', slot: data.slot, id: requestId }),
           })
         }
       }
