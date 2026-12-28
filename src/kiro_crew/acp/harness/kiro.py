@@ -67,12 +67,8 @@ class KiroHarness(MembershipHarness):
     async def note_mcp_servers(
         self, handle: Any, agent: str, spec: Any, wire_servers: Any, custom_agents: Any
     ) -> None:
-        """kiro-cli takes an edited agent file by itself, so the file says what runs. It
-        registers no agent batch, so no tool record is kept (``session_tool_record``)."""
+        """kiro-cli takes an edited agent file by itself, so the file says what runs."""
         bind_session_servers(handle._session_key or "", None)
-        from kiro_crew.agent_sdk.session_tool_record import record_session_tools
-
-        handle.session_tools = record_session_tools(handle._session_key or "", agent, None, ())
 
     # ── Seam 1: spawn ──
 

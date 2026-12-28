@@ -1108,11 +1108,6 @@ async def _serve_control_frame(
             snapshot["stub_fallbacks"] = await asyncio.to_thread(facade.stub_fallback_counts)
         if admission is not None:
             snapshot["admission"] = admission.snapshot()
-        # The recent deaths of servers the gateway owns, for its one failure note
-        # (``dashboard.mcp_owned_health``). Absent when none died.
-        owned_deaths = owned_targets.recent_deaths()
-        if owned_deaths:
-            snapshot["owned_deaths"] = owned_deaths
         await _write_json_line(writer, {"type": "stats", **snapshot})
         return True
 

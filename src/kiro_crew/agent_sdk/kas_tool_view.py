@@ -79,17 +79,12 @@ def kas_tool_view(provider: object) -> dict[str, Any] | None:
     ``crew_answered``. The entry is chosen by ``active_registered_entry``: by wire
     id after a KAS mode switch, else the batch's own agent id exactly.
     """
-    from kiro_crew.acp.kas_agents import active_registered_entry
     from kiro_crew.acp.kas_permissions import CREW_ANSWERED_BUILTINS_KEY
 
-    entries = getattr(provider, "kas_registered_agents", None)
-    if not isinstance(entries, list):
+    found = _active_entry(provider)
+    if found is None:
         return None
-    agent_id = getattr(provider, "kas_projected_agent", "")
-    mode_id = getattr(provider, "kas_active_mode_id", "")
-    agent_id = agent_id if isinstance(agent_id, str) else ""
-    mode_id = mode_id if isinstance(mode_id, str) else ""
-    entry = active_registered_entry(entries, agent_id, mode_id)
+    entry, mode_id = found
     if entry is None:
         return {"entry": None, "mode_id": mode_id}
     tools = entry.get("tools")
@@ -105,6 +100,67 @@ def kas_tool_view(provider: object) -> dict[str, Any] | None:
         },
         "mode_id": mode_id,
     }
+
+
+def _active_entry(provider: object) -> tuple[dict[str, Any] | None, str] | None:
+    """The registered entry *provider*'s session runs now and the mode id KAS reported,
+    or None when the provider holds no KAS batch (:func:`kas_tool_view`)."""
+    from kiro_crew.acp.kas_agents import active_registered_entry
+
+    entries = getattr(provider, "kas_registered_agents", None)
+    if not isinstance(entries, list):
+        return None
+    agent_id = getattr(provider, "kas_projected_agent", "")
+    mode_id = getattr(provider, "kas_active_mode_id", "")
+    agent_id = agent_id if isinstance(agent_id, str) else ""
+    mode_id = mode_id if isinstance(mode_id, str) else ""
+    return active_registered_entry(entries, agent_id, mode_id), mode_id
+
+
+def kas_session_has_mcp_tool(provider: object, server: str, tool: str) -> bool | None:
+    """Whether the entry *provider*'s session runs now has MCP tool *tool* of *server*.
+
+    Read from the batch KAS holds, as it goes on the wire
+    (``kas_settings_mcp.finish_settings_mcp`` adds the ``mcp.json`` exclusions): its
+    ``tools`` must grant ``@server/tool`` (``mcp_refs.entry_grants``, the strict
+    reading), and no ``excludedTools`` entry (``mcp_refs.entry_reaches``, or ``@mcp``,
+    which KAS reads as every MCP tool) nor ``deny`` rule (``batch_guard._rule_matches``,
+    its ``exclude`` honoured) may take it away. A server the spec mutes reaches the entry
+    as an ``@server`` exclusion. A mode Kiro Crew did not register (a KAS built-in) has
+    none. None when the provider holds no KAS batch: another harness, or none yet.
+    """
+    from kiro_crew.acp.batch_guard import _rule_matches
+    from kiro_crew.acp.kas_permissions import META_CAPABILITY_EXPANSION
+    from kiro_crew.acp.kas_settings_mcp import finish_settings_mcp
+    from kiro_crew.agent_sdk.mcp_refs import entry_grants, entry_reaches
+
+    found = _active_entry(provider)
+    if found is None or not getattr(provider, "kas_registered_agents", None):
+        return None
+    entry = found[0]
+    if entry is None:
+        return False
+    entry = finish_settings_mcp(entry)
+    ref = f"@{server}/{tool}"
+    tools = entry.get("tools")
+    if tools != "*" and not any(entry_grants(e, ref) for e in clean_names(tools)):
+        return False
+    excluded = clean_names(entry.get("excludedTools"))
+    if "@mcp" in excluded or any(entry_reaches(e, ref) for e in excluded):
+        return False
+    permissions = entry.get("permissions")
+    rules = permissions.get("rules") if isinstance(permissions, dict) else None
+    for rule in rules if isinstance(rules, list) else ():
+        if not isinstance(rule, dict) or rule.get("effect") != "deny":
+            continue
+        capability = rule.get("capability")
+        if not isinstance(capability, str):
+            continue
+        if "mcp" not in META_CAPABILITY_EXPANSION.get(capability, (capability,)):
+            continue
+        if _rule_matches(rule, f"{server}/{tool}", restrictive=True):
+            return False
+    return True
 
 
 def permissions_block_readable(raw: Any) -> bool:

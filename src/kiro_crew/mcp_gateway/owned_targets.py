@@ -33,8 +33,6 @@ question, asked before each request a holder sends
 from __future__ import annotations
 
 import os
-import time
-from collections import deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -193,40 +191,6 @@ def owned_env(name: str, env: dict[str, str]) -> dict[str, str]:
         out.pop(key, None)
     if OWNED_TARGETS[name].gh:
         out.update(prevalidated_monitor_gh_env())
-    return out
-
-
-#: How far back the daemon keeps an owned backend's deaths, for the gateway to read.
-DEATH_WINDOW_SECS = 600.0
-#: The daemon's record of owned backends' deaths: wall times, newest last. Daemon only.
-_DEATHS: dict[str, deque[float]] = {}
-#: The last pid recorded per server, so one death named twice counts once.
-_LAST_PID: dict[str, object] = {}
-
-
-def note_death(server: str, now: float | None = None, *, pid: object = None) -> None:
-    """Record that the backend of owned *server* died (any other name is ignored).
-
-    Called where the daemon names a death it did not cause
-    (``backend_liveness._report_backend_exit``)."""
-    if server not in OWNED_TARGETS or server not in offered_names():
-        return  # Not an owned server this daemon serves (the user's own, or the switch off).
-    if pid is not None and _LAST_PID.get(server) == pid:
-        return
-    _LAST_PID[server] = pid
-    _DEATHS.setdefault(server, deque(maxlen=64)).append(time.time() if now is None else now)
-
-
-def recent_deaths(now: float | None = None) -> dict[str, list[float]]:
-    """Each owned server's deaths within :data:`DEATH_WINDOW_SECS`, for the ``stats``
-    reply (``owned_deaths``). Empty when none died."""
-    now = time.time() if now is None else now
-    out: dict[str, list[float]] = {}
-    for server, deaths in _DEATHS.items():
-        while deaths and now - deaths[0] > DEATH_WINDOW_SECS:
-            deaths.popleft()
-        if deaths:
-            out[server] = list(deaths)
     return out
 
 

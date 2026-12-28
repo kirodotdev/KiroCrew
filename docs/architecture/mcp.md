@@ -3907,28 +3907,24 @@ is in no agent spec:
   (`autonudge_authz.loop_hosting_refusal`), the session has
   `@kirocrew-core/monitor_watch` or `monitor_start`, and the governance ceiling permits
   that tool, asked live every time as the PreToolUse gate asks it. The tools are judged
-  on what the session's live start was handed (`agent_sdk.session_tool_record`, written
-  by `HarnessAdapter.note_mcp_servers` from the agent batch and the `mcpServers` array:
-  the agent that runs, following a mode switch; its `tools`, `excludedTools` and `deny`
-  rules; the servers it mounts, a muted one never sent), with one matcher on the tool's
-  id and its tags `@<server>/<tool>`, `@<server>` and `@mcp`. A new subscription needs
-  that live record to say yes; the row then stores the tools it had
+  on the agent batch the session's live start registered, the one KAS holds
+  (`agent_sdk.kas_tool_view.kas_session_has_mcp_tool` on the session's provider, while
+  it is alive): the entry it runs now, chosen by mode id
+  (`kas_agents.active_registered_entry`), finished as it goes on the wire
+  (`kas_settings_mcp.finish_settings_mcp`); its `tools` must grant the tool
+  (`mcp_refs.entry_grants`), and no `excludedTools` entry (`mcp_refs.entry_reaches`,
+  or `@mcp`) or `deny` rule (`batch_guard._rule_matches`, `exclude` honoured) may take
+  it away. A muted server reaches the entry as an `@server` exclusion. A new
+  subscription needs that live start to say yes; the row then stores the tools it had
   (`source.stamp` in `events.db`, written by the gateway, hidden from every sandbox). A
-  row that exists keeps that stamp while no live record exists (a gateway restart, the
+  row that exists keeps that stamp while no live start exists (a gateway restart, the
   chat idle since), so an idle chat still gets its wakes; once the chat starts again it
-  is judged on that start, and a no ends the row. Only a harness that sends an agent
-  batch with a `tools` list is recorded (`session_tool_record.hands_agent_batch`, KAS
-  today); a chat on kiro-cli, Claude or Codex has no record and is refused. A name this
-  gateway does not offer keeps the server's own answer. No credential is passed or
-  stored: `gh` reads its own sign-in.
+  is judged on that start, and a no ends the row. A live start with no agent batch
+  (kiro-cli, Claude, Codex: only KAS registers one) has no such tool, so its chats are
+  refused. A name this gateway does not offer keeps the server's own answer. No
+  credential is passed or stored: `gh` reads its own sign-in.
 - **Life.** The daemon restarts a dead backend like any pooled one (often by a
   transparent respawn no holder sees) and each row goes on from its stored cursor. The
-  daemon counts each death of an owned backend it did not cause
-  (`backend_liveness._report_backend_exit` calls `owned_targets.note_death`, one per
-  pid) and lists the last 10 minutes of them as `owned_deaths` in its `stats` reply.
-  While a holder of an owned server is up, the gateway reads that every 60 s
-  (`mcp_owned_health.watch_owned_servers`); at 3 deaths in 10 minutes the owner gets
-  one `system.monitor` note, not repeated until 10 minutes pass with no death. The
   backend idles out with the pool (`mcp_gateway.idle_timeout_secs`) once the last
   holder closes.
 - With the switch off nothing is offered, and every path is as before.

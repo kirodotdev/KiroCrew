@@ -432,28 +432,3 @@ def _no_call_meta_provider_kept(_floor_monkeypatch):
 
     _floor_monkeypatch.setattr(backend_wire, "_CALL_META_PROVIDER", None)
     _floor_monkeypatch.setattr(backend_wire, "_CALL_META_FAILED_SAID", False)
-
-
-@per_test_guard
-def _reset_owned_target_deaths():
-    """No owned MCP server death an earlier test recorded (``owned_targets._DEATHS`` and
-    ``_LAST_PID``) and no session tool record (``session_tool_record._records``), before
-    and after each test."""
-
-    def clear():
-        owned = sys.modules.get("kiro_crew.mcp_gateway.owned_targets")
-        for name in ("_DEATHS", "_LAST_PID"):
-            table = getattr(owned, name, None)
-            if table is not None:
-                table.clear()
-        records = getattr(
-            sys.modules.get("kiro_crew.agent_sdk.session_tool_record"), "_records", None
-        )
-        if records is not None:
-            records.clear()
-
-    clear()
-    try:
-        yield
-    finally:
-        clear()

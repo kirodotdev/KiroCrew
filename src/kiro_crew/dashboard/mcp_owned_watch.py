@@ -13,15 +13,17 @@ and only for a name this gateway offers; any other name keeps the server's own a
    reads with no ``gh`` of ours: the server's own answer stands.
 2. ``autonudge_authz.loop_hosting_refusal`` says nothing for the chat's slot (a chat with
    memory that is not persistent, or a remote credential's turn, hosts no watch).
-3. The session has ``@kirocrew-core/monitor_watch`` or ``monitor_start``, judged on what
-   its live start was handed (``agent_sdk.session_tool_record``: its agent, ``tools``,
-   ``excludedTools``, ``deny`` rules and mounted servers, one matcher on tool id and
-   tags). A new subscription needs that live record. A row that exists keeps the tools
+3. The session has ``@kirocrew-core/monitor_watch`` or ``monitor_start``, judged on the
+   agent batch its live start registered, the one KAS holds
+   (``agent_sdk.kas_tool_view.kas_session_has_mcp_tool``: the entry it runs now, by
+   mode id; its ``tools``, ``excludedTools`` and ``deny`` rules, matched with
+   ``mcp_refs``). The live start is the session's provider, when it is alive. A new
+   subscription needs that live start to say yes. A row that exists keeps the tools
    stamped on it at subscribe time (:func:`stamp_for`, ``source.stamp`` in the Event
-   service's store) while no live record exists, as after a gateway restart before the
-   chat's next start; once one exists it is judged on it, and a no ends the row. A
-   harness that sends no agent batch has no record, so its chats are refused (only KAS
-   sends one today).
+   service's store) while no live start exists, as after a gateway restart before the
+   chat's next start; once one exists it is judged on it, and a no ends the row. A live
+   start with no agent batch (kiro-cli, Claude, Codex: only KAS registers one) has no
+   such tool, so its chats are refused.
 4. The governance ceiling (policy and profile) permits that tool for the chat's agent and
    app, asked live every time, as the PreToolUse gate asks it.
 
@@ -45,19 +47,22 @@ MONITOR_TOOLS = ("monitor_watch", "monitor_start")
 STAMP_KEY = "owned_watch_tools"
 
 
-def live_watch_tools(session_key: str) -> Optional[tuple[str, ...]]:
-    """The monitor tools *session_key*'s live start has, or None with no live record."""
-    from kiro_crew.agent_sdk.session_tool_record import grants, live_session_tools
+async def live_watch_tools(state: Any, session_key: str) -> Optional[tuple[str, ...]]:
+    """The monitor tools *session_key*'s live start has, or None with no live start."""
+    from kiro_crew.agent_sdk.kas_tool_view import kas_session_has_mcp_tool
 
-    record = live_session_tools(session_key)
-    if record is None:
+    sessions = getattr(state, "sessions", None)
+    if sessions is None:
         return None
-    return tuple(t for t in MONITOR_TOOLS if grants(record, MONITOR_SERVER, t))
+    provider = sessions.get_provider(session_key)
+    if provider is None or await sessions.is_provider_alive(session_key) is not True:
+        return None
+    return tuple(t for t in MONITOR_TOOLS if kas_session_has_mcp_tool(provider, MONITOR_SERVER, t))
 
 
-async def stamp_for(session_key: str) -> Optional[dict[str, Any]]:
+async def stamp_for(state: Any, session_key: str) -> Optional[dict[str, Any]]:
     """What a new row on the owned server stores: the monitor tools the live start has."""
-    tools = live_watch_tools(session_key)
+    tools = await live_watch_tools(state, session_key)
     return {STAMP_KEY: list(tools)} if tools else None
 
 
@@ -103,7 +108,7 @@ async def owned_watch_permitted(
         return None
     if loop_hosting_refusal(slot):
         return False
-    tools = live_watch_tools(session_key)
+    tools = await live_watch_tools(state, session_key)
     if tools is None:
         # No live start (a gateway restart, the chat idle since): a row keeps its stamp.
         tools = _stamped_tools(row) if row is not None else ()

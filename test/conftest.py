@@ -577,7 +577,6 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_mcp_sources_read_snapshot,
     _reset_noted_session_servers,
     _reset_operator_deny_unlisted_servers,
-    _reset_owned_target_deaths,
 )
 from conftest_resets_member_records import _isolate_member_records_seal  # noqa: E402,F401
 from conftest_resets_memory_edit import _isolate_memory_edit_caches  # noqa: E402,F401

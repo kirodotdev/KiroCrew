@@ -117,14 +117,14 @@ def _permitted_for(
     return permitted
 
 
-def _stamp_for(owned: frozenset[str]) -> Callable[[str, str], Any]:
+def _stamp_for(state: Callable[[], Any], owned: frozenset[str]) -> Callable[[str, str], Any]:
     async def stamp(session_key: str, server: str) -> Optional[dict[str, Any]]:
         """The answer a new row on a server the gateway owns keeps (``mcp_owned_watch``)."""
         if server not in owned:
             return None
         from kiro_crew.dashboard.mcp_owned_watch import stamp_for
 
-        return await stamp_for(session_key)
+        return await stamp_for(state(), session_key)
 
     return stamp
 
@@ -169,13 +169,8 @@ class McpEvents:
         self.source = source
         self.holders = holders
         self.servers = servers
-        #: Background tasks that live as long as the service (an owned server's health).
-        self.tasks: list[asyncio.Task[None]] = []
 
     async def close(self) -> None:
-        for task in self.tasks:
-            task.cancel()
-        await asyncio.gather(*self.tasks, return_exceptions=True)
         await self.source.close()
         await self.holders.close()
 
@@ -191,8 +186,7 @@ async def start_mcp_events(
     """Start the MCP source on *orch*'s chat wakes; None when they are off.
 
     *owned* are the servers the gateway owns and offers (``mcp_gateway.owned_targets``):
-    only a chat that may start a pull request watch may use them, and the owner is told
-    once when one keeps failing."""
+    only a chat that may start a pull request watch may use them."""
     from kiro_crew.mcp_gateway.event_holder import EventHolders, HolderSpecStore
     from kiro_crew.scheduling.default_store import events_inbox
 
@@ -212,7 +206,7 @@ async def start_mcp_events(
         events,
         build_event=signed_event,
         permitted=_permitted_for(lambda: orch.dashboard_state, owned),
-        stamp=_stamp_for(owned),
+        stamp=_stamp_for(lambda: orch.dashboard_state, owned),
         gone=_gone_for(lambda: orch.dashboard_state),
         async_send=inbox,
     )
@@ -225,16 +219,6 @@ async def start_mcp_events(
     )
     source.bind(holders)
     found = McpEvents(source, holders, servers)
-    if owned:
-        from kiro_crew.dashboard.mcp_owned_health import OwnedServerHealth, watch_owned_servers
-
-        health = OwnedServerHealth(lambda: orch.dashboard_state)
-        found.tasks.append(
-            asyncio.create_task(
-                watch_owned_servers(health, socket_path, holders, owned),
-                name="mcp-owned-server-health",
-            )
-        )
     try:
         await source.start()
     except BaseException:

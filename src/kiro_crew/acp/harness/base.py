@@ -925,15 +925,6 @@ class HarnessAdapter(LaunchAdapter):
             )
         except Exception:
             logger.warning("session %s: its MCP servers were not recorded", key, exc_info=True)
-        # What this start was handed, for a tool judged outside the ACP layer
-        # (``agent_sdk.session_tool_record``); none for a host that sends no agent batch.
-        from kiro_crew.agent_sdk.session_tool_record import record_session_tools
-
-        try:
-            handle.session_tools = record_session_tools(key, agent, custom_agents, wire_servers)
-        except Exception:
-            handle.session_tools = None
-            logger.warning("session %s: its tools were not recorded", key, exc_info=True)
 
     @abc.abstractmethod
     def session_mcp_servers(

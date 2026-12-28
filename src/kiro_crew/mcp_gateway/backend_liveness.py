@@ -213,15 +213,6 @@ async def _report_backend_exit(self: Backend, reason: str) -> None:
                 "process_exit" if self.process.returncode is not None else "transport_closed",
             ),
         )
-        # A server the gateway owns: counted for the gateway's one failure note
-        # (``owned_targets.note_death``); every other name is ignored there. A count
-        # that fails never stops the death being reported.
-        try:
-            from kiro_crew.mcp_gateway import owned_targets
-
-            owned_targets.note_death(self.pool_key.server_name, pid=self.pid)
-        except Exception:  # noqa: BLE001 - a missed count costs one note, nothing else
-            logger.debug("owned server death not counted", exc_info=True)
 
 
 async def _broadcast_backend_gone(self: Backend, reason: str) -> None:
