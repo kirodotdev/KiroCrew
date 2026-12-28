@@ -40,7 +40,7 @@ from kiro_crew.agent_budget import AGENT_BUDGET
 from kiro_crew.config.loader import _invalidate_config_cache
 from kiro_crew.dashboard import create_rate_limit as rl
 from kiro_crew.dashboard import session_control as sc
-from kiro_crew.dashboard import setup_failure_report, worker_recovery
+from kiro_crew.dashboard import setup_failure_report, worker_orphans, worker_recovery
 from kiro_crew.dashboard.chat_turn import recovery
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import default_timeout
@@ -196,7 +196,7 @@ def test_off_a_gateway_start_resumes_reports_and_restarts_nothing(monkeypatch):
 
     monkeypatch.setattr(chat_resume_all, "_memory_preparation_settled", _note("prepare"))
     monkeypatch.setattr(chat_resume_all, "collect_interrupted_idle", lambda *_a, **_k: [])
-    monkeypatch.setattr(worker_recovery, "report_orphans", _note("orphans"))
+    monkeypatch.setattr(worker_orphans, "report_orphans", _note("orphans"))
     monkeypatch.setattr(work_dispatch_batch, "restart_unstarted", _note("unstarted"))
     state = SimpleNamespace(_slots={}, _background_tasks=set())
     asyncio.run(_start_settled(state))

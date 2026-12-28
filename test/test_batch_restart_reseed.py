@@ -3,7 +3,7 @@
 ``_start_one`` commits the bind before it sends the seed, and the worker's session is
 made restorable only by the periodic flush, so a ``kill -9`` in between leaves the
 item bound to a worker that does not come back (or comes back with no turn). A bound
-item is never bound again, so the orphan sweep (``worker_recovery.report_orphans``)
+item is never bound again, so the orphan sweep (``worker_orphans.report_orphans``)
 hands a batch item to ``work_dispatch_batch.carry_on``, which restores the worker and
 sends its stored seed again (or resumes it, when its seed row did land), counted in
 ``starts.log``; every other orphan gets the ``blocked`` report.
@@ -34,6 +34,7 @@ from kiro_crew import work_ledger as wl
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import chat_persistence
 from kiro_crew.dashboard import work_dispatch_batch as batch
+from kiro_crew.dashboard import worker_orphans
 from kiro_crew.dashboard import worker_recovery as wr
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.testing.wait import finished, until_parked
@@ -65,7 +66,7 @@ class _Boot:
                 (outcome, resources, error)
             ),
         )
-        monkeypatch.setattr(wr, "ORPHAN_GRACE_SECS", 0.0)
+        monkeypatch.setattr(worker_orphans, "ORPHAN_GRACE_SECS", 0.0)
         monkeypatch.setattr(wr, "_session_key", lambda slot: slot.key)
         boot = self
 
@@ -119,7 +120,7 @@ def _boot(gateway: _Gateway) -> int:
     """``resume_after_start``'s last two steps: the orphan sweep, then the start pass."""
 
     async def run() -> int:
-        told = await wr.report_orphans(gateway.state)
+        told = await worker_orphans.report_orphans(gateway.state)
         await batch.restart_unstarted(gateway.state)
         await asyncio.gather(*list(batch._TASKS))
         return told
@@ -184,7 +185,7 @@ def test_a_crash_loop_is_bounded_by_max_tries(monkeypatch) -> None:
     boot = _Boot(monkeypatch, gateway)
     assert _boot(gateway) == 1
     item = wl.read_work_item(CONDUCTOR, item_id)
-    assert item.status == "blocked" and item.summary.startswith(wr.UNSEEDED_SUMMARY)
+    assert item.status == "blocked" and item.summary.startswith(worker_orphans.UNSEEDED_SUMMARY)
     assert "Not started again: it was started 3 times." in item.summary
     assert boot.sends == [] and _starts(item_id) == 3
 
@@ -200,7 +201,7 @@ def test_a_reseeds_start_record_waits_for_the_boards_record_lane(monkeypatch) ->
     async def run() -> int:
         record = batch.STARTS.record_lane()
         async with record:  # another start appending its record
-            sweep = asyncio.ensure_future(wr.report_orphans(gateway.state))
+            sweep = asyncio.ensure_future(worker_orphans.report_orphans(gateway.state))
             await until_parked(record, describe=lambda: boot.sends)
             assert boot.sends == [] and _starts(item_id) == 1
         return await finished(sweep, "the orphan sweep")
@@ -222,7 +223,7 @@ def test_auto_resume_off_files_todays_exact_report(monkeypatch) -> None:
     monkeypatch.setattr(wr, "auto_resume_on", lambda: False)
     assert _boot(gateway) == 1
     item = wl.read_work_item(CONDUCTOR, item_id)
-    assert (item.status, item.summary) == ("blocked", wr.ORPHAN_SUMMARY)
+    assert (item.status, item.summary) == ("blocked", worker_orphans.ORPHAN_SUMMARY)
     assert boot.sends == [] and boot.restored == [] and _starts(item_id) == 1
 
 
@@ -253,7 +254,7 @@ def test_a_one_item_dispatch_orphan_keeps_todays_exact_report(monkeypatch) -> No
     boot = _Boot(monkeypatch, gateway)
     assert _boot(gateway) == 1
     item = wl.read_work_item(CONDUCTOR, item_id)
-    assert (item.status, item.summary) == ("blocked", wr.UNSEEDED_SUMMARY)
+    assert (item.status, item.summary) == ("blocked", worker_orphans.UNSEEDED_SUMMARY)
     assert boot.sends == [] and _starts(item_id) == 1
 
 
@@ -287,7 +288,7 @@ def test_a_reseed_the_conductor_session_refuses_files_the_report_with_why(monkey
     monkeypatch.setattr(batch, "_session_refusal", restricted)
     assert _boot(gateway) == 1
     item = wl.read_work_item(CONDUCTOR, item_id)
-    assert item.summary == f"{wr.UNSEEDED_SUMMARY} Not started again: restricted."
+    assert item.summary == f"{worker_orphans.UNSEEDED_SUMMARY} Not started again: restricted."
     assert boot.sends == [] and _starts(item_id) == 1
 
 
@@ -305,7 +306,8 @@ def test_a_worker_whose_session_cannot_be_restored_keeps_the_report_with_why(mon
     assert _boot(gateway) == 1
     item = wl.read_work_item(CONDUCTOR, item_id)
     assert (
-        item.summary == f"{wr.ORPHAN_SUMMARY} Not started again: its session could not be restored."
+        item.summary
+        == f"{worker_orphans.ORPHAN_SUMMARY} Not started again: its session could not be restored."
     )
     assert boot.sends == []
 
@@ -315,8 +317,8 @@ def test_one_unreadable_orphan_does_not_stop_the_sweep(monkeypatch) -> None:
     import kiro_crew.dashboard.memory_guard_report as mgr
 
     orphans = [("chat-1-w", CONDUCTOR, "it_00000001"), ("chat-2-w", CONDUCTOR, "it_00000002")]
-    monkeypatch.setattr(wr, "orphaned_items", lambda live: list(orphans))
-    monkeypatch.setattr(wr, "ORPHAN_GRACE_SECS", 0.0)
+    monkeypatch.setattr(worker_orphans, "orphaned_items", lambda live: list(orphans))
+    monkeypatch.setattr(worker_orphans, "ORPHAN_GRACE_SECS", 0.0)
     told: list[str] = []
 
     async def record(
@@ -328,7 +330,7 @@ def test_one_unreadable_orphan_does_not_stop_the_sweep(monkeypatch) -> None:
         return item_id
 
     monkeypatch.setattr(mgr, "record_gateway_report", record)
-    assert asyncio.run(wr.report_orphans(SimpleNamespace(_slots={}))) == 1
+    assert asyncio.run(worker_orphans.report_orphans(SimpleNamespace(_slots={}))) == 1
     assert told == ["it_00000002"]
 
 
@@ -356,7 +358,7 @@ def test_a_sweep_that_raises_still_lets_the_start_pass_run(monkeypatch) -> None:
     monkeypatch.setattr(cra, "collect_interrupted_idle", lambda *a, **k: [])
     monkeypatch.setattr(transient_resume, "reschedule_after_start", nothing)
     monkeypatch.setattr(wr, "_track", lambda *_a: None)
-    monkeypatch.setattr(wr, "report_orphans", sweep)
+    monkeypatch.setattr(worker_orphans, "report_orphans", sweep)
     monkeypatch.setattr(batch, "restart_unstarted", start_pass)
     asyncio.run(wr.resume_after_start(SimpleNamespace(_slots={})))
     assert ran == ["sweep", "start pass"]

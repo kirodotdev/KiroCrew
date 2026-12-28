@@ -4,7 +4,7 @@
 pins what that double stands for against the real code: ``sc.create_session``
 writes the worker's birth metadata, so a next boot (a fresh state over the same
 conversation log, with nothing in its slot table) restores the worker through
-``rehydrate_slot_from_history_async``, and ``worker_recovery._never_seeded``
+``rehydrate_slot_from_history_async``, and ``worker_orphans._never_seeded``
 reads it as never seeded, which is the branch ``carry_on`` sends the seed on.
 """
 
@@ -23,7 +23,7 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
 
 from kiro_crew import session_ledger
 from kiro_crew.dashboard import session_control as sc
-from kiro_crew.dashboard import worker_recovery as wr
+from kiro_crew.dashboard import worker_orphans
 from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async
 from kiro_crew.dashboard.state import load_window_off_loop
 
@@ -49,7 +49,9 @@ def test_a_worker_born_before_the_kill_is_restored_unseeded_at_the_next_boot(tmp
 
     slot = asyncio.run(restore())
     assert slot is not None, "the birth metadata must be enough to restore the worker"
-    assert wr._never_seeded(slot), "a worker whose seed never landed must read as unseeded"
+    assert worker_orphans._never_seeded(
+        slot
+    ), "a worker whose seed never landed must read as unseeded"
 
 
 def test_a_worker_with_no_record_on_disk_is_not_restored(tmp_path):

@@ -5,7 +5,7 @@ the restore and the send. Here none of the three is one: the batch start's own
 ``sc.create_session`` writes the worker's birth metadata into the conversation log
 on a temp data home, the seed dies where it would enter the worker (``kill -9``: a
 ``BaseException``), and the next boot is a fresh ``DashboardState`` over the same
-log, with no slot flushed and the start queue empty. ``worker_recovery.report_orphans``
+log, with no slot flushed and the start queue empty. ``worker_orphans.report_orphans``
 hands the item to ``work_dispatch_batch.carry_on``, which restores the worker through
 ``rehydrate_slot_from_history_async`` and sends its stored seed again through
 ``sc.send_to_target`` as the conductor. Only what would start a model turn is
@@ -45,6 +45,7 @@ from kiro_crew.crew_log import CrewLog
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import session_deliver
 from kiro_crew.dashboard import work_dispatch_batch as batch
+from kiro_crew.dashboard import worker_orphans
 from kiro_crew.dashboard import worker_recovery as wr
 from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async
 from kiro_crew.dashboard.chat_utils import slot_transcript_key
@@ -138,7 +139,7 @@ class _Boot:
         self.scheduled: list[tuple[str, str]] = []
         monkeypatch.setattr(batch, "STARTS", batch._Starts())
         batch._TASKS.clear()
-        monkeypatch.setattr(wr, "ORPHAN_GRACE_SECS", 0.0)
+        monkeypatch.setattr(worker_orphans, "ORPHAN_GRACE_SECS", 0.0)
         monkeypatch.setattr(session_deliver, "deliver", self.deliver)
         boot = self
 
@@ -156,7 +157,7 @@ class _Boot:
         """``resume_after_start``'s last two steps: the orphan sweep, then the start pass."""
 
         async def run() -> int:
-            told = await wr.report_orphans(self.state)
+            told = await worker_orphans.report_orphans(self.state)
             await batch.restart_unstarted(self.state)
             await asyncio.gather(*list(batch._TASKS))
             return told

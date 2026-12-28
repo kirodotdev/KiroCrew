@@ -14,6 +14,7 @@ from test_transient_resume import saves  # noqa: F401 - an autouse fixture
 from test_transient_resume import PERSON, _die, _died_slot, _rows, _start_settled, _state
 
 from kiro_crew.dashboard import transient_resume as tr
+from kiro_crew.dashboard import worker_orphans
 from kiro_crew.dashboard import worker_recovery as wr
 from kiro_crew.dashboard.chat_utils import (
     TRANSIENT_NOTICE_META_KEY,
@@ -82,7 +83,7 @@ def test_a_lazily_restored_chat_is_rescheduled_through_the_real_restore(tmp_path
     asyncio.run(cp.restore_open_slots_async(state))
     assert state._slots[keys[1]].window_pending  # restored lazily
     monkeypatch.setattr(chat_resume_all, "_memory_preparation_settled", AsyncMock())
-    monkeypatch.setattr(wr, "report_orphans", AsyncMock(return_value=0))
+    monkeypatch.setattr(worker_orphans, "report_orphans", AsyncMock(return_value=0))
     monkeypatch.setattr(work_dispatch_batch, "restart_unstarted", AsyncMock())
 
     async def main() -> wr._Recovery:
@@ -295,7 +296,7 @@ def test_an_unreadable_window_skips_one_chat_and_the_start_goes_on(monkeypatch) 
     monkeypatch.setattr(wr, "_session_key", lambda _s: PERSON)
     orphans = AsyncMock(return_value=0)
     batch = AsyncMock()
-    monkeypatch.setattr(wr, "report_orphans", orphans)
+    monkeypatch.setattr(worker_orphans, "report_orphans", orphans)
     monkeypatch.setattr(work_dispatch_batch, "restart_unstarted", batch)
 
     async def main() -> wr._Recovery:
@@ -320,7 +321,7 @@ def test_a_raising_scan_never_leaves_the_start(monkeypatch) -> None:
     monkeypatch.setattr(chat_resume_all, "_memory_preparation_settled", AsyncMock())
     monkeypatch.setattr(chat_resume_all, "collect_interrupted_idle", lambda *_a, **_k: [])
     orphans, batch = AsyncMock(return_value=0), AsyncMock()
-    monkeypatch.setattr(wr, "report_orphans", orphans)
+    monkeypatch.setattr(worker_orphans, "report_orphans", orphans)
     monkeypatch.setattr(work_dispatch_batch, "restart_unstarted", batch)
     asyncio.run(wr.resume_after_start(_state()))
     assert orphans.await_count == 1 and batch.await_count == 1

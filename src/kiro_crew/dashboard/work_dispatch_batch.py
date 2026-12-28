@@ -902,11 +902,11 @@ async def _wait_for_a_seat(state: Any, key: str) -> bool:
 
 def _unseeded_slot(state: Any, worker: str) -> bool:
     """Whether *worker* is open here and holds no turn: a start may still bind it."""
-    from kiro_crew.dashboard import worker_recovery as wr
+    from kiro_crew.dashboard import worker_orphans
 
     slots = getattr(state, "_slots", None)
     slot = slots.get(worker) if worker and isinstance(slots, dict) else None
-    return slot is not None and wr._never_seeded(slot)
+    return slot is not None and worker_orphans._never_seeded(slot)
 
 
 async def _start_one(
@@ -1326,7 +1326,7 @@ def _conductor_slot(state: Any, key: str) -> Any:
 async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) -> str:
     """Carry on a batch start that a gateway stop cut between its bind and its seed.
 
-    For the orphan sweep after a start (``worker_recovery.report_orphans``): *item_id*
+    For the orphan sweep after a start (``worker_orphans.report_orphans``): *item_id*
     on *conductor_key*'s board is bound to *worker*, whose session did not come back,
     or came back holding no turn. The worker's session is restored from its history
     (the create recorded it before the bind). One that holds a turn is resumed as a
@@ -1343,6 +1343,7 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
     turned off meanwhile, nothing is sent.
     """
     from kiro_crew import session_ledger
+    from kiro_crew.dashboard import worker_orphans
     from kiro_crew.dashboard import worker_recovery as wr
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
@@ -1364,7 +1365,8 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
         from kiro_crew.dashboard.state import load_window_off_loop
 
         await load_window_off_loop(slot)
-        if not wr._never_seeded(slot):  # its seed landed: resumed as a restored worker is
+        # Its seed landed: resumed as a restored worker is.
+        if not worker_orphans._never_seeded(slot):
             delay = wr.STARTUP_DELAY_SECS + random.uniform(0, 10)
             wr.recovery(state).schedule(slot.key, "restart", "", delay)
             return ""

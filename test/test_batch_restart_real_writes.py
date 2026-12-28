@@ -567,7 +567,7 @@ def test_a_start_cut_before_its_bind_binds_the_session_it_opened(monkeypatch) ->
     assert len(opened) == 1 and not item.worker_session_key
     monkeypatch.setattr(batch, "STARTS", batch._Starts())
     batch._TASKS.clear()
-    monkeypatch.setattr("kiro_crew.dashboard.worker_recovery._never_seeded", lambda slot: True)
+    monkeypatch.setattr("kiro_crew.dashboard.worker_orphans._never_seeded", lambda slot: True)
 
     async def full(*_a: Any) -> bool:  # the session it opened holds the last seat
         raise AssertionError("it waited for a seat to bind a session it already has")

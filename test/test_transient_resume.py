@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from kiro_crew.dashboard import transient_resume as tr
+from kiro_crew.dashboard import worker_orphans
 from kiro_crew.dashboard import worker_recovery as wr
 from kiro_crew.dashboard.chat_utils import (
     SYNTHETIC_RECOVERY_KIND,
@@ -348,7 +349,7 @@ def test_a_gateway_start_reschedules_a_chat_still_waiting(monkeypatch) -> None:
         chat_resume_all, "collect_interrupted_idle", lambda *_a, **_k: [(slot.key, slot)]
     )
     monkeypatch.setattr(wr, "_session_key", lambda _s: PERSON)
-    monkeypatch.setattr(wr, "report_orphans", AsyncMock(return_value=0))
+    monkeypatch.setattr(worker_orphans, "report_orphans", AsyncMock(return_value=0))
     monkeypatch.setattr(work_dispatch_batch, "restart_unstarted", AsyncMock())
 
     async def main() -> wr._Recovery:

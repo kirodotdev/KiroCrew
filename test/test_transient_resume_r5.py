@@ -14,6 +14,7 @@ from test_transient_resume import saves  # noqa: F401 - an autouse fixture
 from test_transient_resume import PERSON, _die, _died_slot, _state
 
 from kiro_crew.dashboard import transient_resume as tr
+from kiro_crew.dashboard import worker_orphans
 from kiro_crew.dashboard import worker_recovery as wr
 from kiro_crew.testing.wait import await_until, finished
 
@@ -36,7 +37,7 @@ def _start_with(monkeypatch, slots: list[Any], *, orphans: Any, batch: Any) -> A
         chat_resume_all, "collect_interrupted_idle", lambda *_a, **_k: [(s.key, s) for s in slots]
     )
     monkeypatch.setattr(wr, "_session_key", lambda _s: PERSON)
-    monkeypatch.setattr(wr, "report_orphans", orphans)
+    monkeypatch.setattr(worker_orphans, "report_orphans", orphans)
     monkeypatch.setattr(work_dispatch_batch, "restart_unstarted", batch)
     return state
 

@@ -29,7 +29,7 @@ from kiro_crew import work_ledger as wl
 from kiro_crew.acp.types import AcpEvent
 from kiro_crew.dashboard import chat_runner  # noqa: F401 - composes tool_approval's names
 from kiro_crew.dashboard import work_dispatch_batch as batch
-from kiro_crew.dashboard import worker_recovery as wr
+from kiro_crew.dashboard import worker_orphans
 from kiro_crew.dashboard.chat_turn import tool_approval
 from kiro_crew.hooks import HookManager, HooksConfig
 
@@ -164,7 +164,7 @@ def test_a_deny_or_hold_written_after_the_restart_stops_the_reseed(
     assert _boot(gateway) == 1
     item = wl.read_work_item(CONDUCTOR, item_id)
     assert item.status == "blocked"
-    assert item.summary == f"{wr.UNSEEDED_SUMMARY} Not started again: {words}."
+    assert item.summary == f"{worker_orphans.UNSEEDED_SUMMARY} Not started again: {words}."
     assert boot.sends == [] and _starts(item_id) == 1
     (row,) = [r for r in rows if r["operation"] == "work_dispatch.reseed_check"]
     assert row["outcome"] == "denied" and row["caller"] == f"dashboard:{CONDUCTOR}"
@@ -201,4 +201,4 @@ def test_only_an_explicit_rule_stops_a_reseed(monkeypatch, answer, stops) -> Non
     if stops:
         summary = wl.read_work_item(CONDUCTOR, item_id).summary
         words = batch._REFUSAL_WORDS.get(answer, answer)
-        assert summary == f"{wr.UNSEEDED_SUMMARY} Not started again: {words}."
+        assert summary == f"{worker_orphans.UNSEEDED_SUMMARY} Not started again: {words}."

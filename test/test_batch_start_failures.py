@@ -74,10 +74,10 @@ def test_a_start_whose_made_session_the_restart_could_not_read_opens_no_second(
     monkeypatch,
 ) -> None:
     """Its chat is still open and on disk: it is read again, bound and seeded."""
-    from kiro_crew.dashboard import owed_tabs, worker_recovery
+    from kiro_crew.dashboard import owed_tabs, worker_orphans
 
     gateway, board = _Gateway(monkeypatch), _Board(monkeypatch)
-    monkeypatch.setattr(worker_recovery, "_never_seeded", lambda slot: True)
+    monkeypatch.setattr(worker_orphans, "_never_seeded", lambda slot: True)
     state = SimpleNamespace(_slots={}, unrestored_slot_keys={"chat-7-w"})
 
     async def again(_state: Any, key: str, _timeout: float) -> str:
@@ -348,14 +348,16 @@ def test_the_restart_pass_uses_the_configured_start_limit(monkeypatch) -> None:
 def test_a_bound_item_left_without_its_seed_names_the_steps_that_work() -> None:
     """A bound item is never rebound (``already_bound``) and ``retry_unbound`` skips
     it, so "dispatch it again" is no step; the texts name the ones that are."""
-    from kiro_crew.dashboard import worker_recovery as wr
+    from kiro_crew.dashboard import worker_orphans
 
-    for text in (wr.UNSEEDED_SUMMARY, wr.ORPHAN_SUMMARY):
+    for text in (worker_orphans.UNSEEDED_SUMMARY, worker_orphans.ORPHAN_SUMMARY):
         assert "Dispatch this item again" not in text
         assert "close this item and dispatch a new one" in text
         assert "retry_unbound does not start a bound item" in text
-    assert "session_send" in wr.UNSEEDED_SUMMARY  # its session is open: send it the seed
-    assert "session_send" not in wr.ORPHAN_SUMMARY  # no session to send to
+    assert (
+        "session_send" in worker_orphans.UNSEEDED_SUMMARY
+    )  # its session is open: send it the seed
+    assert "session_send" not in worker_orphans.ORPHAN_SUMMARY  # no session to send to
 
 
 def test_a_create_whose_outcome_cannot_be_read_keeps_its_spec(monkeypatch) -> None:

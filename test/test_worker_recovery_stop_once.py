@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from kiro_crew.dashboard import worker_orphans
 from kiro_crew.dashboard import worker_recovery as wr
 from kiro_crew.dashboard.worker_recovery import RECOVERY_PERSON_STOPPED
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -123,7 +124,9 @@ async def _restart(suite, state, monkeypatch, *, crash: bool = False, reload: bo
     import kiro_crew.dashboard.work_dispatch_batch as wdb
 
     monkeypatch.setattr(cra, "_memory_preparation_settled", AsyncMock(return_value=None))
-    monkeypatch.setattr(wr, "report_orphans", AsyncMock(return_value=None), raising=False)
+    monkeypatch.setattr(
+        worker_orphans, "report_orphans", AsyncMock(return_value=None), raising=False
+    )
     monkeypatch.setattr(wdb, "restart_unstarted", AsyncMock(return_value=None))
     from kiro_crew.dashboard.chat_utils import _history_key_for
 

@@ -22,6 +22,7 @@ from kiro_crew import shutdown_event
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import work_dispatch_batch as batch
+from kiro_crew.dashboard import worker_orphans
 from kiro_crew.dashboard import worker_recovery as wr
 from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
@@ -331,7 +332,7 @@ def test_the_start_pass_runs_only_after_memory_is_ready(monkeypatch) -> None:
 
     monkeypatch.setattr(chat_resume_all, "_memory_preparation_settled", settled)
     monkeypatch.setattr(chat_resume_all, "collect_interrupted_idle", lambda *a, **k: [])
-    monkeypatch.setattr(wr, "report_orphans", no_orphans)
+    monkeypatch.setattr(worker_orphans, "report_orphans", no_orphans)
     monkeypatch.setattr(batch, "restart_unstarted", start_pass)
 
     async def run() -> None:

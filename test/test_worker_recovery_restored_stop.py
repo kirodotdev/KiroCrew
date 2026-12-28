@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from test_worker_recovery_stop_once import _BLOCKED, _ERR, _chat, _fire, _report_kind, _world
 
+from kiro_crew.dashboard import worker_orphans
 from kiro_crew.dashboard import worker_recovery as wr
 from kiro_crew.dashboard.chat_persistence import restore_open_slots
 from kiro_crew.dashboard.chat_utils import _history_key_for
@@ -34,7 +35,9 @@ async def _gateway_start(suite, state, monkeypatch, tmp_path, client):
     import kiro_crew.dashboard.work_dispatch_batch as wdb
 
     monkeypatch.setattr(cra, "_memory_preparation_settled", AsyncMock(return_value=None))
-    monkeypatch.setattr(wr, "report_orphans", AsyncMock(return_value=None), raising=False)
+    monkeypatch.setattr(
+        worker_orphans, "report_orphans", AsyncMock(return_value=None), raising=False
+    )
     monkeypatch.setattr(wdb, "restart_unstarted", AsyncMock(return_value=None))
     monkeypatch.setattr("kiro_crew.autonudge.get_instance", lambda: None)
     state._persist_open_slots()

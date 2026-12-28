@@ -22,6 +22,7 @@ from work_ledger_helpers import CONDUCTOR, WORKER, _new_item
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import chat_recovery_fabric
 from kiro_crew.dashboard import setup_failure_report as sfr
+from kiro_crew.dashboard import worker_orphans
 from kiro_crew.dashboard import worker_recovery as wr
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import finished
@@ -308,7 +309,7 @@ def test_an_item_whose_worker_session_is_gone_after_a_restart_is_told(monkeypatc
     import kiro_crew.dashboard.memory_guard_report as mgr
 
     monkeypatch.setattr(mgr, "record_gateway_report", fake_record)
-    monkeypatch.setattr(wr, "ORPHAN_GRACE_SECS", 0.0)
+    monkeypatch.setattr(worker_orphans, "ORPHAN_GRACE_SECS", 0.0)
     alive, conductor = _Slot("alive"), _Slot(CONDUCTOR.split(":")[-1])
     alive.messages = [{"role": "user", "content": "seed"}]
     conductor.messages = [{"role": "user", "content": "goal"}]
@@ -316,13 +317,13 @@ def test_an_item_whose_worker_session_is_gone_after_a_restart_is_told(monkeypatc
     monkeypatch.setattr(wr, "_session_key", lambda s: "dashboard:" + s.key)
     # A conductor that is gone too has nobody to tell.
     gone = SimpleNamespace(_slots={"alive": _Slot("alive")})
-    assert wr.orphaned_items(wr._live_keys(gone)) == []
-    assert asyncio.run(wr.report_orphans(state)) == 1
+    assert worker_orphans.orphaned_items(worker_orphans._live_keys(gone)) == []
+    assert asyncio.run(worker_orphans.report_orphans(state)) == 1
     assert [i for i, _s, _a in calls] == [item_id]
     assert "not open after" in calls[0][1]
     # Told once: a blocked item already says why, so the next start leaves it.
     assert calls[0][2]["item"].status == "blocked"
-    assert asyncio.run(wr.report_orphans(state)) == 0
+    assert asyncio.run(worker_orphans.report_orphans(state)) == 0
 
 
 def test_a_bound_worker_whose_seed_never_ran_is_told(monkeypatch) -> None:
@@ -345,7 +346,7 @@ def test_a_bound_worker_whose_seed_never_ran_is_told(monkeypatch) -> None:
     import kiro_crew.dashboard.memory_guard_report as mgr
 
     monkeypatch.setattr(mgr, "record_gateway_report", fake_record)
-    monkeypatch.setattr(wr, "ORPHAN_GRACE_SECS", 0.0)
+    monkeypatch.setattr(worker_orphans, "ORPHAN_GRACE_SECS", 0.0)
     unseeded = _Slot(WORKER.split(":")[-1])
     ran = _Slot("seeded")
     ran.messages = [{"role": "user", "content": "seed"}]
@@ -353,17 +354,17 @@ def test_a_bound_worker_whose_seed_never_ran_is_told(monkeypatch) -> None:
     conductor.messages = [{"role": "user", "content": "goal"}]
     state = SimpleNamespace(_slots={"w": unseeded, "s": ran, "c": conductor})
     monkeypatch.setattr(wr, "_session_key", lambda s: "dashboard:" + s.key)
-    assert asyncio.run(wr.report_orphans(state)) == 1
+    assert asyncio.run(worker_orphans.report_orphans(state)) == 1
     assert calls[0][0] == item_id and "seed" in calls[0][1]
     # A session running its first turn, or holding a queued one, is not told.
     calls.clear()
     wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
     busy = _bound_item()
     unseeded.running = True
-    assert asyncio.run(wr.report_orphans(state)) == 0
+    assert asyncio.run(worker_orphans.report_orphans(state)) == 0
     unseeded.running = False
     unseeded._queue = [{"content": "seed"}]
-    assert asyncio.run(wr.report_orphans(state)) == 0
+    assert asyncio.run(worker_orphans.report_orphans(state)) == 0
     assert busy and not calls
 
 
@@ -1051,7 +1052,7 @@ def test_a_restored_worker_whose_seed_left_its_window_is_seeded(tmp_path, monkey
     slot = _rehydrate_slot_from_history(state, key)
     assert slot is not None and slot._disk_older_count > 0
     assert not any(r.get("role") == "user" for r in slot.messages)
-    assert wr._never_seeded(slot) is False
+    assert worker_orphans._never_seeded(slot) is False
 
 
 def test_a_conductor_whose_tab_waits_for_its_restore_is_not_gone() -> None:
@@ -1077,7 +1078,7 @@ def test_a_binding_another_handle_holds_for_a_moment_is_still_swept(monkeypatch)
     monkeypatch.setattr(atomic_write, "_read_bytes", read)
     monkeypatch.setattr(Path, "read_text", lambda self, **_kw: read(self, None).decode())
     monkeypatch.setattr(atomic_write, "retry_read_sharing_window", _twice)
-    assert len(wr.orphaned_items({wr._worker_key(CONDUCTOR)})) == 1 and not held
+    assert len(worker_orphans.orphaned_items({wr._worker_key(CONDUCTOR)})) == 1 and not held
 
 
 def _twice(read: Any, _path: Any) -> Any:
@@ -1091,9 +1092,9 @@ def test_a_worker_that_holds_only_a_note_was_never_seeded() -> None:
     """A ``/note`` row shows text and starts no turn; the seed's own row does."""
     slot = _Slot("w")
     slot.messages = [{"role": "inject", "content": "a note", "meta": {"injectKind": "note"}}]
-    assert wr._never_seeded(slot) is True
+    assert worker_orphans._never_seeded(slot) is True
     slot.messages.append({"role": "user", "content": "the seed"})
-    assert wr._never_seeded(slot) is False
+    assert worker_orphans._never_seeded(slot) is False
 
 
 @pytest.mark.parametrize(
@@ -1212,8 +1213,11 @@ def test_an_orphan_report_never_replaces_a_report_made_meanwhile(monkeypatch) ->
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(mgr, "record_gateway_report", late)
-    assert wr._orphan(worker, wr._live_keys(state)) == owes
-    assert asyncio.run(wr._tell_orphan(state, worker, owes, wr.ORPHAN_SUMMARY)) is None
+    assert worker_orphans._orphan(worker, worker_orphans._live_keys(state)) == owes
+    assert (
+        asyncio.run(worker_orphans._tell_orphan(state, worker, owes, worker_orphans.ORPHAN_SUMMARY))
+        is None
+    )
     assert wl.read_work_item(CONDUCTOR, owes[1]).summary == "it is done"
 
 
@@ -1226,7 +1230,7 @@ def test_a_worker_that_starts_while_the_sweep_waits_for_the_board_keeps_its_repo
 
     state, worker, owes, _tasks = _orphan_world(monkeypatch)
     state._slots["w"] = slot = _Slot(worker)
-    real, live_keys, read_on = mgr.record_gateway_report, wr._live_keys, []
+    real, live_keys, read_on = mgr.record_gateway_report, worker_orphans._live_keys, []
 
     def noting(got: Any) -> set[str]:
         read_on.append(threading.get_ident())
@@ -1237,10 +1241,15 @@ def test_a_worker_that_starts_while_the_sweep_waits_for_the_board_keeps_its_repo
         wl.apply_worker_report(CONDUCTOR, owes[1], status="progress", summary="half done")
         return await real(*args, **kwargs)
 
-    monkeypatch.setattr(wr, "_live_keys", noting)
+    monkeypatch.setattr(worker_orphans, "_live_keys", noting)
     monkeypatch.setattr(mgr, "record_gateway_report", late)
-    assert wr._orphan(worker, live_keys(state)) == owes
-    assert asyncio.run(wr._tell_orphan(state, worker, owes, wr.UNSEEDED_SUMMARY)) is None
+    assert worker_orphans._orphan(worker, live_keys(state)) == owes
+    assert (
+        asyncio.run(
+            worker_orphans._tell_orphan(state, worker, owes, worker_orphans.UNSEEDED_SUMMARY)
+        )
+        is None
+    )
     item = wl.read_work_item(CONDUCTOR, owes[1])
     assert (item.status, item.summary) == ("progress", "half done")
     assert set(read_on) == {threading.get_ident()}, "the slots are read on the event loop"
@@ -1250,7 +1259,10 @@ def test_an_orphan_seeded_by_hand_meanwhile_is_not_told(monkeypatch) -> None:
     state, worker, owes, _tasks = _orphan_world(monkeypatch)
     state._slots["w"] = back = _Slot(worker)
     back.running = True
-    assert asyncio.run(wr._tell_orphan(state, worker, owes, wr.ORPHAN_SUMMARY)) is None
+    assert (
+        asyncio.run(worker_orphans._tell_orphan(state, worker, owes, worker_orphans.ORPHAN_SUMMARY))
+        is None
+    )
     assert wl.read_work_item(CONDUCTOR, owes[1]).status is None
 
 
@@ -1273,11 +1285,11 @@ def test_a_worker_the_start_could_not_read_is_read_again_before_it_is_an_orphan(
         return owed_tabs.BUILT if answers else owed_tabs.LOADING
 
     monkeypatch.setattr(owed_tabs, "wait_for_tab", again)
-    monkeypatch.setattr(wr, "ORPHAN_GRACE_SECS", 0.0)
+    monkeypatch.setattr(worker_orphans, "ORPHAN_GRACE_SECS", 0.0)
 
     async def main() -> int:
         await transient_resume.read_workers_again(state)
-        return await wr.report_orphans(state)
+        return await worker_orphans.report_orphans(state)
 
     assert asyncio.run(main()) == (0 if answers else 1)
     assert read == [name], "only a worker with an open item is read again"
@@ -1311,17 +1323,17 @@ def test_an_orphan_report_that_did_not_land_is_tried_again(monkeypatch) -> None:
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(mgr, "record_gateway_report", record)
-    monkeypatch.setattr(wr, "ORPHAN_GRACE_SECS", 0.0)
+    monkeypatch.setattr(worker_orphans, "ORPHAN_GRACE_SECS", 0.0)
     monkeypatch.setattr(wr, "backoff_secs", lambda _n: 0.0)  # flake-ok: no wait between tries
 
     async def main() -> int:
-        told = await wr.report_orphans(state)
+        told = await worker_orphans.report_orphans(state)
         await asyncio.gather(*tasks)
         return told
 
     assert asyncio.run(main()) == 0 and len(tasks) == 1
     item = wl.read_work_item(CONDUCTOR, owes[1])
-    assert item.status == "blocked" and item.summary.startswith(wr.ORPHAN_SUMMARY)
+    assert item.status == "blocked" and item.summary.startswith(worker_orphans.ORPHAN_SUMMARY)
 
 
 def test_work_handed_back_by_a_fail_verdict_is_resumed_and_told(monkeypatch) -> None:
@@ -1361,7 +1373,7 @@ def test_a_start_leaves_a_parked_worker_to_the_sign_in_probe(monkeypatch) -> Non
         cra, "collect_interrupted_idle", lambda *_a, **_k: [("w", state._slots["w"])]
     )
     monkeypatch.setattr(transient_resume, "reschedule_after_start", nothing)
-    monkeypatch.setattr(wr, "report_orphans", nothing)
+    monkeypatch.setattr(worker_orphans, "report_orphans", nothing)
     monkeypatch.setattr("kiro_crew.dashboard.work_dispatch_batch.restart_unstarted", nothing)
     monkeypatch.setattr(wr, "_track", lambda *_a: None)
     real = wr._start_reason

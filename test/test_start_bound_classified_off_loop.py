@@ -9,7 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew.dashboard import chat_resume_all, transient_resume, work_dispatch_batch
+from kiro_crew.dashboard import (
+    chat_resume_all,
+    transient_resume,
+    work_dispatch_batch,
+    worker_orphans,
+)
 from kiro_crew.dashboard import worker_recovery as wr
 
 N = 6
@@ -54,7 +59,7 @@ def test_start_checks_bound_off_the_loop_and_hands_each_path_its_own(
     )
     monkeypatch.setattr(wr, "open_item", lambda key: (key, "i", None))
     monkeypatch.setattr(wr, "recovery", lambda state: _Rec())
-    monkeypatch.setattr(wr, "report_orphans", no_orphans)
+    monkeypatch.setattr(worker_orphans, "report_orphans", no_orphans)
     monkeypatch.setattr(work_dispatch_batch, "restart_unstarted", start_pass)
     monkeypatch.setattr(transient_resume, "reschedule_after_start", resched)
 

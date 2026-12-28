@@ -1601,10 +1601,12 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         "dashboard/mcp_sign_in_elsewhere_fabric.py",
         # The fabric's create-rate exemption reads one item; identity is server-resolved.
         "fabric_session_create.py",
-        # Worker recovery (``worker_recovery``) reads the binding and the bound item
-        # of the gateway's own interrupted slot, and files its resume trace as the
-        # gateway's report, the memory guard's recording path. No request reaches it.
+        # Worker recovery (``worker_recovery``, ``worker_orphans``) reads the binding
+        # and the bound item of the gateway's own interrupted slot, and files its
+        # resume trace as the gateway's report, the memory guard's recording path. No
+        # request reaches it.
         "dashboard/worker_recovery.py",
+        "dashboard/worker_orphans.py",
         # The turn queue's class (``turn_class``) reads whether the gateway's own
         # session key owns a ledger or holds a binding. Read only; no request
         # reaches it and the key is never a caller's value.
