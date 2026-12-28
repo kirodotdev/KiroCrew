@@ -749,12 +749,20 @@ def _opens_comment(text: str, index: int) -> bool:
     bypass this rule exists to close, for the folded spelling (found in review).
 
     Offset 0 counts as a word start, since the text handed here begins just inside
-    the opener.
+    the opener. A break character behind an odd run of backslashes is escaped, so
+    it is part of the word and the ``#`` after it starts no comment.
     """
     j = index
     while text.endswith("\\\n", 0, j):
         j -= 2
-    return j == 0 or text[j - 1] in _SHELL_WORD_BREAK
+    if j == 0:
+        return True
+    if text[j - 1] not in _SHELL_WORD_BREAK:
+        return False
+    k = j - 1
+    while k and text[k - 1] == "\\":
+        k -= 1
+    return (j - 1 - k) % 2 == 0
 
 
 def _in_command_position(text: str, index: int) -> bool:

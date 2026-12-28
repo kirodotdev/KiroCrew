@@ -71,7 +71,9 @@ def _nested_past_cap(text: str) -> bool:
                 j += 2 if ansi and text[j] == "\\" else 1
             i = j + 1
             continue
-        elif ch == "#" and (i == 0 or text[i - 1] in _WORD_BREAK):
+        elif ch == "#" and (
+            i == 0 or text[i - 1] in _WORD_BREAK and (text[i - 1] == "\n" or escaped != i - 1)
+        ):
             newline = text.find("\n", i)
             if newline < 0:
                 break
