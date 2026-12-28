@@ -625,6 +625,38 @@ async def test_a_close_cancelled_part_way_still_closes_every_holder(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_with_no_broker_a_stored_stdio_record_waits_and_takes_no_pin(tmp_path, server):
+    from kiro_crew.mcp_gateway import resource_subscriptions as rs
+
+    store = ResourceSubscriptionStore(tmp_path / "store" / "subscriptions.json")
+    stdio = HolderRecord(
+        session_key=OTHER,
+        channel_id="",
+        server="local-docs",
+        register={"server": "local-docs"},
+        initialize={"protocolVersion": "2025-06-18"},
+        uris=["file:///notes.md"],
+    )
+    store.put(stdio)
+    sink, vault = RecordingSink(), _Vault()
+    service = _service(tmp_path, sink, vault, {"url": server.url})
+    service._remote_only = True  # started with no broker
+    service._settings = lambda: McpResourceSubscriptionsConfig(
+        enabled=True, remote_enabled=True, max_pinned_backends=1
+    )
+    await service.start()
+    try:
+        (record,) = service.records(OTHER)
+        assert record.dormant_reason == rs._NO_BROKER
+        assert service.pinned_backends() == set()
+        # The one pin is free for a reachable remote server.
+        await _subscribed(service)
+        assert service.records(SESSION)
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
 async def test_a_restart_restores_the_remote_holder_with_one_gap(tmp_path, server):
     sink, vault = RecordingSink(), _Vault()
     service = _service(tmp_path, sink, vault, {"url": server.url})

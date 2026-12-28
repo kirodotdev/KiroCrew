@@ -629,18 +629,11 @@ def test_a_grant_reads_the_same_beside_another_apps_malformed_row(store, clock, 
     assert store.grant(own) == whole
 
 
-@pytest.mark.parametrize(
-    "change, error",
-    [
-        ({"namespace": None}, KeyError),
-        ({"created_at": None}, KeyError),
-        ({"bots": ["alpha"]}, AttributeError),
-    ],
-)
-def test_a_grant_whose_own_row_is_malformed_raises(store, clock, change, error):
+@pytest.mark.parametrize("change", [{"namespace": None}, {"expires_at": None}, {"bots": ["alpha"]}])
+def test_a_grant_whose_own_row_is_malformed_raises(store, clock, change):
     own = _tokens(store, clock)["grant_id"]
     _spoil(store, own, change)
-    with pytest.raises(error):
+    with pytest.raises(ValueError):
         store.grant(own)
 
 

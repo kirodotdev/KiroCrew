@@ -106,6 +106,9 @@ export interface DesktopAgentStep {
   /** The call did not do what it asked: its approval was denied, the gateway
    *  refused it, or it answered with an error. */
   failed: boolean
+  /** Its backend says that it failed, or Kiro Crew did not apply it (`meta.tool_failed`).
+   *  The agent goes on from there, so it says nothing of how the run ended. */
+  error?: boolean
 }
 
 export interface DesktopAgentFeed {
@@ -166,6 +169,7 @@ export function stepFromRow(row: ChatMessage, index: number): DesktopAgentStep |
     key: tool === 'computer_press_key' ? shortField(args.key) : '',
     done: meta.done === true,
     failed: isToolErrorOutput(meta.output),
+    error: meta.tool_failed === true || undefined,
   }
 }
 
@@ -226,6 +230,7 @@ function otherStep(row: ChatMessage, index: number): DesktopAgentStep | null {
     key: '',
     done: meta.done === true,
     failed: false,
+    error: meta.tool_failed === true || undefined,
   }
 }
 
@@ -312,7 +317,7 @@ export interface DesktopAgentStepRow extends DesktopAgentStep {
 
 function sameRow(row: DesktopAgentStepRow, step: DesktopAgentStep): boolean {
   return row.tool === step.tool && row.app === step.app && row.key === step.key
-    && row.done === step.done && row.failed === step.failed
+    && row.done === step.done && (row.failed || row.error === true) === (step.failed || step.error === true)
 }
 
 /** *steps* as the list shows them: each run of steps that read the same folds

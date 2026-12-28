@@ -23,6 +23,11 @@ def is_written(m: dict) -> bool:
     return m.get("role", "assistant") not in _TRANSIENT_ROLES
 
 
+def newest_written_row(window: list[dict]) -> dict:
+    """The last row of *window* a save writes, or ``{}``."""
+    return next((m for m in reversed(window) if is_written(m)), {})
+
+
 def row_digest(m: dict) -> bytes:
     """blake2b of *m*'s ``marshal`` bytes, or ``b""`` when it cannot be marshalled.
 

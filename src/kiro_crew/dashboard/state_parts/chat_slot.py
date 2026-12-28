@@ -169,6 +169,7 @@ class _ChatSlot:
         "_credit_stopped",
         "_request_credits",
         "_request_error",
+        "_request_unstarted_row",
         "_created_by",
         "_sandboxed_opener",
         "_attribution",
@@ -395,6 +396,7 @@ class _ChatSlot:
         "cron_run_read_only",
         "_turn_in_flight_generation",
         "_turn_in_flight_prompt",
+        "_turn_in_flight_anchor",
         "_restored_turn_marker",
         "_active_turn_session_key",
         "_active_turn_history_key",
@@ -577,6 +579,7 @@ class _ChatSlot:
     _credit_stopped: bool
     _request_credits: float
     _request_error: str | None
+    _request_unstarted_row: str | None
     _created_by: str
     _sandboxed_opener: str
     _attribution: Any
@@ -652,6 +655,7 @@ class _ChatSlot:
     # Initialised by state_parts/slot_turns.py.
     _turn_in_flight_generation: int
     _turn_in_flight_prompt: dict[str, Any] | None
+    _turn_in_flight_anchor: dict[str, str] | None
     # What a restore found in a marker that outlived its process, kept after the
     # marker itself is cleared (``slot_persistence.turn_marker``); None otherwise.
     _restored_turn_marker: dict[str, Any] | None
@@ -1010,6 +1014,7 @@ class _ChatSlot:
         mode: str = "",
         memory_mode: str = "persistent",
         ephemeral: bool = False,
+        reasoning_effort: str = "",
     ) -> None:
         self.key = key
         self.title = title or key
@@ -1017,6 +1022,8 @@ class _ChatSlot:
         self._binding.agent, self._binding.workspace = agent, workspace
         # Not through the property: a model a tab is born with is not a choice (``model_set``).
         self._binding.model = model
+        # The same for the effort a tab is born with (a favorite's level).
+        self._binding.reasoning_effort = reasoning_effort
         # "" = default chat; app workers may carry their own mode (apps/seams.py)
         self.mode = mode
         _slot_turns.init_turns_fields(self)

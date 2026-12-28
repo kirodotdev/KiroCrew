@@ -72,6 +72,7 @@ from kiro_crew.computer_use import (
     snapshot_macos,
     structured,
     type_text_macos,
+    window_name_macos,
     window_state_macos,
 )
 from kiro_crew.computer_use.backend import ComputerUseBackend
@@ -320,6 +321,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             return DriverResult(ok=True, apps=(*found.apps, *bare.apps), text=note)
 
         return _guarded("list_apps", run)
+
+    def with_windows(self, apps: "tuple[AppRef, ...]") -> "tuple[AppRef, ...]":
+        return window_name_macos.with_windows(apps)
 
     def resolve_app(self, query: str) -> DriverResult:
         def run() -> DriverResult:
@@ -1091,6 +1095,23 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             # single line and reported "scrolled 1 page(s)", which is the kind of
             # silent no-op that makes an agent loop.
             left, top, width, height = frame
+            if app.named:
+                # The app gives the event to its own topmost window there.
+                at = [(left + width / 2, top + height / 2)]
+                if point_refusals_macos.outside_target_window(
+                    app, self.window_bounds(app), at, "wheel"
+                ) or point_refusals_macos.under_own_window(app, at, "wheel"):
+                    return DriverResult(
+                        ok=False,
+                        text=(
+                            f"could not scroll element {rec.index}: the accessibility action was "
+                            f"refused with error {err}, and it is not certain that a wheel event "
+                            f"reaches '{app.named}' there and no other window, so it was not sent. "
+                            "Try computer_press_key with pagedown or end on an element of it."
+                        ),
+                        app=app,
+                    )
+                served_call.check()
             delta_y, delta_x = _SCROLL_DELTAS[direction]
             lines = whole_pages * macos_ffi.CG_SCROLL_LINES_PER_PAGE
             macos_ffi.post_scroll(

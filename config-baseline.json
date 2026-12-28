@@ -7422,7 +7422,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Remote Server Subscriptions",
-      "help": "Also let a session subscribe on a remote (url) MCP server, not only on servers the gateway runs. Kiro Crew then holds one connection per server and sign-in, and presents, in this order, a bearer from this build's sign-in provider for that url, or one the server entry's own headersHelper prints (run in the sandbox stdio MCP servers run in; on POSIX hosts only, never on Windows), renewed when it expires; it never uses the chats' own sign-in. A server with neither is refused (not_signed_in). Needs Resource Subscriptions on, and at least one stdio MCP server routed through the gateway: remote subscriptions run in the service the gateway's broker starts. Takes effect after a restart; a subscribe made after turning it off is refused at once. Default False -- opt-in.",
+      "help": "Also let a session subscribe on a remote (url) MCP server, not only on servers the gateway runs. Kiro Crew then holds one connection per server and sign-in, and presents, in this order, a bearer from this build's sign-in provider for that url, or one the server entry's own headersHelper prints (run in the sandbox stdio MCP servers run in; on POSIX hosts only, never on Windows), renewed when it expires; it never uses the chats' own sign-in. A server with neither is refused (not_signed_in). Needs Resource Subscriptions on; no stdio MCP server has to be routed through the gateway. Takes effect after a restart; a subscribe made after turning it off is refused at once. Default False -- opt-in.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
@@ -12472,6 +12472,7 @@
         "unfiled_sessions_above_folders": false,
         "update_nudge": {},
         "update_reminders": true,
+        "note_feedback": false,
         "translucent_panels": "",
         "onboarded": false,
         "import_onboarded": false,
@@ -12504,7 +12505,8 @@
         "bitbucket_server_hosts": [],
         "gerrit_hosts": [],
         "jira_auth": [],
-        "link_patterns": []
+        "link_patterns": [],
+        "session_favorites": []
       }
     },
     {
@@ -14643,6 +14645,20 @@
       "defaultValue": true
     },
     {
+      "path": "dashboard.note_feedback",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Learn when to ping from my answers",
+      "help": "Offer Sooner, Later and Not needed on a Bot's notes, and after two answers in a row of one kind make a rule for that Bot's later notes from that source.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.translucent_panels",
       "kind": "core",
       "type": "string",
@@ -14697,7 +14713,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Privacy Acknowledged",
-      "help": "Whether the user has seen the mandatory first-run Privacy chapter, which discloses the anonymous heartbeat and offers the opt-out. Server-backed rather than browser-local because the gateway gates the very FIRST heartbeat on it: until this is true the user has not yet been shown the opt-out, and a ping sent before the offer makes the offer meaningless.",
+      "help": "Legacy marker from builds that showed a first-run privacy screen. It still loads but decides nothing: the heartbeat and metrics wait for no acknowledgement. telemetry.enabled stops metric recording; telemetry.beacon_enabled stops the heartbeat; kirocrew telemetry disable or DO_NOT_TRACK=1 stops both.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -14711,7 +14727,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Privacy Notice Version Acknowledged",
-      "help": "The version of the Privacy chapter text, the one saying local metric recording is on, that the user last acknowledged (0 = none). When the dashboard's notice version is higher, the chapter is shown once more at the next dashboard load, but only while local recording is on. Written by the Privacy chapter and by kirocrew telemetry enable.",
+      "help": "Legacy marker: the privacy notice version an older build's privacy screen recorded (0 = none). It gates nothing that is sent. Its one use: at or above the current notice version, the one-line start-up notice about local metric recording is not printed.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
@@ -14725,7 +14741,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Kiro Telemetry Notice Version Acknowledged",
-      "help": "The privacy notice version the user acknowledged while its text named the built-in Kiro telemetry destination (0 = none). Product usage metrics go to that destination only once this is at least the version that names it, or a start with no dashboard printed the line naming it on a terminal. Written by the Privacy chapter and by kirocrew telemetry enable.",
+      "help": "Legacy marker: the privacy notice version an older build recorded while its text named the built-in Kiro telemetry destination (0 = none). It still loads but decides nothing: it does not enable or block export to Kiro.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
@@ -15287,6 +15303,147 @@
       "tags": [],
       "label": "URL Template",
       "help": "Link target for each match: an absolute http(s) URL in which '{match}' inserts the matched text, percent-encoded (e.g. 'https://tracker.example.com/browse/{match}'). The renderer additionally requires the placeholder outside the host and refuses userinfo.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Favorite Sessions",
+      "help": "Saved ways to start a chat, listed under New chat with favorite in the Sessions create menu: an agent template or Bot, a model, a reasoning effort and a memory mode. At most 20; the order is the menu order.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": []
+    },
+    {
+      "path": "dashboard.session_favorites.*",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "dashboard.session_favorites.*.label",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Label",
+      "help": "Name shown in the create menu. Empty = the menu shows the agent, model, effort and mode instead.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.agent",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Agent",
+      "help": "Agent template or Bot the chat starts with. Empty = the default agent.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.agent_kind",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Agent kind",
+      "help": "'template' for an agent template, 'member' for a Bot. Empty = the agent name is resolved as a plain New chat would resolve it.",
+      "hasChildren": false,
+      "enumValues": [
+        "",
+        "member",
+        "template"
+      ],
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.model",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Model",
+      "help": "Model the chat starts on, as the model picker names it. Empty = the usual default.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.reasoning_effort",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Reasoning effort",
+      "help": "Reasoning effort the chat starts on. Empty = the model's own default.",
+      "hasChildren": false,
+      "enumValues": [
+        "",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.memory_mode",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Memory mode",
+      "help": "'incognito' reads memory but does not write it, 'temporary' neither reads nor writes. Empty = the Default Memory Mode, as for a plain New chat.",
+      "hasChildren": false,
+      "enumValues": [
+        "",
+        "incognito",
+        "temporary"
+      ],
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.project",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Project",
+      "help": "Project directory the chat starts in, for an agent template that project's own spec defines. Set only with agent_kind 'template'. Empty = the chat starts where a plain New chat would.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""

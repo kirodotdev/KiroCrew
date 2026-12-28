@@ -30,8 +30,10 @@ The owner lists, per Bot, the ``kirocrew-mate`` requests that need no card:
   a sub-agent's result, a goal-setup nudge, an app's wake, or a check-in that
   any text was steered into, the owner's included, also when the steer lands after
   the request and before the write (the slot's mark is read again under the goal
-  lock). An audit row that cannot be written, a card someone else is already applying, a record changed since the card was built, or a write
-  that is refused leaves the card pending for the owner, as it is today.
+  lock). An audit row that cannot be written, a card someone else is already
+  applying, a record changed since the card was built, a write that is refused, or a
+  stop or an error before the write starts leaves the card pending for the owner. Once
+  the write started and nobody knows how it ended, the card says it may have changed.
 """
 
 from __future__ import annotations
@@ -40,7 +42,8 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import Iterator
+import threading
+from collections.abc import Callable, Coroutine, Iterator
 from typing import Any
 
 from aiohttp import web
@@ -50,6 +53,7 @@ from kiro_crew import member_goals
 from kiro_crew.change_card_catalog_plans import GOAL_HEARTBEAT_FIELD
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections_agent_fields import SELF_APPLY_REQUESTS, clean_self_apply
+from kiro_crew.dashboard.handlers import change_cards_goal_guard
 
 logger = logging.getLogger(__name__)
 
@@ -194,41 +198,61 @@ class _NotAllowedNow(Exception):
     """The turn, the owner's list or the policy does not allow the change under the lock."""
 
 
+class _LeftToOwner(Exception):
+    """Nothing was written: the card goes back to the owner, for the reason in ``code``."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class _WriteGate:
+    """Whether the goal write has started: the one fact that decides who gets the card.
+
+    The write runs on a worker thread, which outlives a cancelled request. So a request
+    that is cut off closes the gate: either the write had not started, and now never
+    will (:meth:`start` raises), or it had, and its outcome is unknown.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._started = self._closed = False
+
+    def start(self) -> None:
+        with self._lock:
+            if self._closed:
+                raise _NotAllowedNow("cut_off")
+            self._started = True
+
+    def close(self) -> bool:
+        """Keep the write from starting. ``False`` when it already has."""
+        with self._lock:
+            self._closed = True
+            return not self._started
+
+
 def _still_allowed(state: Any, slot_key: str, sk: str, member: str, request_name: str) -> None:
     """Raise :class:`_NotAllowedNow` unless *member* may still make *request_name*. File IO.
+
+    The owner's list and the policy, then the turn, which costs no file read and so is
+    read last. *sk* is the verified caller's session, so the policy is read for the same
+    caller as the checks before the lock.
 
     The Bot's slot must still be in its own check-in that no other text reached: such
     text, the owner's included, or the turn's end clears ``slot._turn_goal_checkin``
     (``slack.turn_requester.forget_turn_requester``, ``queue_cycle``), and the
-    request's own mark was read before the awaits that lead here. *sk* is the verified caller's session, so the policy is read for the same
-    caller as the checks before the lock.
+    request's own mark was read before the awaits that lead here. The two marks of a turn
+    outside text reached are read too, as the request's own check reads them.
     """
-    slot = state.get_slot(slot_key) if slot_key else None
-    if getattr(slot, "_turn_goal_checkin", False) is not True:
-        raise _NotAllowedNow(request_name)
     if not (_listed_now(member, request_name) and policy_allows_self_apply(sk, member)):
         raise _NotAllowedNow(request_name)
-
-
-def _unchanged_now(card: dict[str, Any], member: str) -> None:
-    """Refuse the write when the goal record reads other than the card's preview.
-
-    Run under the goal writer's lock, right before the commit. The write's own
-    ``expected`` accepts the scrubbed form an owner page shows, so an owner edit of
-    only a hidden part would pass it; the raw preview (``cards._goal_state``) does not.
-    """
-    from kiro_crew.dashboard import change_cards as cards
-    from kiro_crew.dashboard.handlers import change_cards as card_routes
-
-    try:
-        now = cards._goal_state(member, card["kind"])
-    except catalog.CardCatalogError as exc:
-        # Unreadable now: nothing is written, and the card waits for the owner.
-        raise member_goals.GoalError(exc.code, "the goals cannot be read now") from None
-    if not card_routes.unchanged_since_preview(card, now):
-        raise member_goals.GoalError(
-            "changed_since_preview", "the goals were changed since this was shown"
-        )
+    slot = state.get_slot(slot_key) if slot_key else None
+    if (
+        getattr(slot, "_turn_goal_checkin", False) is not True
+        or getattr(slot, "_turn_channel_narrowed", False) is True
+        or getattr(slot, "_turn_foreign_steered", False) is True
+    ):
+        raise _NotAllowedNow(request_name)
 
 
 def _undo_would_break() -> member_goals.GoalError:
@@ -291,21 +315,6 @@ def _key_results_keep_owner_undo(slug: str, member: str, items: Any) -> None:
         raise _undo_would_break()
 
 
-def _left_state(card: dict[str, Any], member: str) -> Any:
-    """What the write left, read under the goal writer's lock; ``{}`` when unreadable.
-
-    The card's Undo compares against it, so it is the record this write made, never a
-    later owner edit (``handlers.change_cards.read_after`` reads the same state).
-    """
-    from kiro_crew.dashboard import change_cards as cards
-
-    try:
-        return cards._goal_state(member, card["kind"])
-    except Exception:
-        logger.debug("post-apply read failed for card %s", card["id"], exc_info=True)
-        return {}
-
-
 @contextlib.contextmanager
 def _no_pruning(on: bool = True) -> Iterator[None]:
     """While *on*, a write that would drop old readings to fit the record is refused.
@@ -319,6 +328,19 @@ def _no_pruning(on: bool = True) -> Iterator[None]:
     finally:
         if token is not None:
             member_goals.NO_PRUNE.reset(token)
+
+
+@contextlib.contextmanager
+def _right_before_the_write(check: Callable[[], None]) -> Iterator[None]:
+    """Run *check* under the record lock, once a goal write is ready to be saved.
+
+    The write reads and checks the record first, so only here is it known to start.
+    """
+    token = member_goals.BEFORE_WRITE.set(check)
+    try:
+        yield
+    finally:
+        member_goals.BEFORE_WRITE.reset(token)
 
 
 def undo_keeps_readings(request: web.Request) -> contextlib.AbstractContextManager[None]:
@@ -350,29 +372,37 @@ async def _write_step(
     request_name: str,
     sk: str,
     card: dict[str, Any],
+    gate: _WriteGate,
 ) -> tuple[dict[str, Any], list[dict[str, Any]] | None, Any]:
     """Run the card's first step's write itself. ``(route-shaped answer, replaced, left)``.
 
-    *left* is :func:`_left_state`, read under the same lock as the write.
+    *left* is :func:`change_cards_goal_guard.left_state`, read under the same lock as the
+    write.
 
     The same write the owner's goal routes make for that body, through the same
-    lock and compare-and-set. Raises what :func:`member_goals_routes.locked_goal_write`
-    raises.
+    lock and compare-and-set. *gate* is started right before the record is written, when
+    the Bot is still allowed (:func:`_still_allowed`).
+    Raises what :func:`member_goals_routes.locked_goal_write` raises.
     """
     from kiro_crew.dashboard.handlers import member_goals as goal_routes
 
     saved: dict[str, Any] = {}
 
+    def start() -> None:
+        # Read again with the new record ready, so nothing but its save comes after.
+        _still_allowed(state, card["slot_key"], sk, member, request_name)
+        gate.start()
+
     if kind == catalog.KIND_CREWMATE_GOAL:
 
         def fn(s: str, m: str) -> dict[str, Any]:
-            # Read again under the goal writer's lock, right before the commit.
-            _still_allowed(state, card["slot_key"], sk, m, request_name)
-            _unchanged_now(card, m)
+            change_cards_goal_guard.refuse_changed_since_preview(
+                card, m, code="changed_since_preview"
+            )
             _goal_keeps_owner_undo(s, m, body.get("goal_id"), body["long_term"])
             # Never ``heartbeat_offer``: that is the owner's answer to the card's
             # Heartbeat checkbox, which nobody gave.
-            with _no_pruning():
+            with _no_pruning(), _right_before_the_write(start):
                 result = member_goals.set_goal(
                     s,
                     m,
@@ -382,17 +412,16 @@ async def _write_step(
                     expected=body.get("expected"),
                 )
             saved.update(goal_id=result["goal_id"], before=result["before"], after=result["after"])
-            saved["left"] = _left_state(card, m)
+            saved["left"] = change_cards_goal_guard.left_state(card, m)
             return result["record"]
 
         await goal_routes.locked_goal_write(state, slug, member, cfg, fn)
         return {k: saved[k] for k in ("goal_id", "before", "after")}, None, saved["left"]
 
     def fn_kr(s: str, m: str) -> dict[str, Any]:
-        _still_allowed(state, card["slot_key"], sk, m, request_name)
-        _unchanged_now(card, m)
+        change_cards_goal_guard.refuse_changed_since_preview(card, m, code="changed_since_preview")
         _key_results_keep_owner_undo(s, m, body["items"])
-        with _no_pruning():
+        with _no_pruning(), _right_before_the_write(start):
             result = member_goals.set_key_results(
                 s,
                 m,
@@ -402,7 +431,7 @@ async def _write_step(
                 expected_links=body.get("expected_links"),
             )
         saved["before"] = result["before"]
-        saved["left"] = _left_state(card, m)
+        saved["left"] = change_cards_goal_guard.left_state(card, m)
         return result["record"]
 
     rec = await goal_routes.locked_goal_write(state, slug, member, cfg, fn_kr)
@@ -493,12 +522,20 @@ async def _apply(
         await _not_applied(row, "owner_acted")
         return None
 
+    admission = store.change_mark()
+    saving: asyncio.Task[None] | None = None
+    gate = _WriteGate()
+
     async def back_to_card(code: str) -> None:
         # Nothing was written: the card waits for the owner as it would have.
-        # Persist-before-you-publish: the pending card is on disk before memory shows
-        # it, so no owner press acts on a pending state that was never saved.
+        if saving is not None:
+            await asyncio.wait({saving})
+            if not saving.cancelled():
+                saving.exception()  # read here, so a failed save is not logged as lost
+        # Persist-before-you-publish: no owner press acts on a pending state disk does not
+        # hold. An admission disk never heard of leaves the pending card there.
         try:
-            await store.save_restored(rec, revert)
+            await store.save_restored(rec, revert, admission)
         except cards.CardError:
             # Disk and memory both still hold the admission, so nobody reads the
             # card as pending. The Bot hears it (:class:`_CardUnsaved`).
@@ -509,67 +546,76 @@ async def _apply(
         await card_routes.send_card_update(state, store.public(rec))
         await _not_applied(row, code)
 
+    async def check_then_write() -> tuple[dict[str, Any], list[dict[str, Any]] | None, Any]:
+        """The admitted step, raising :class:`_LeftToOwner` where it is known unwritten."""
+        nonlocal saving
+        try:
+            # The same check the card hook makes before an Apply's first write.
+            current = await cards.read_state(kind, rec["params"], [], state=state, app=request.app)
+            if not card_routes.unchanged_since_preview(rec, current):
+                raise _LeftToOwner("changed_since_preview")
+            # Persist-before-you-publish: the admission is on disk before the write,
+            # and every owner view learns it runs, so none offers a press over it.
+            # Shielded: a request cut off here must know what disk ends up holding.
+            saving = asyncio.ensure_future(store.flush(strict=True))
+            await asyncio.shield(saving)
+            # Reserve room for the completed card (its *after* and Undo plan) before
+            # the goal changes: a store the gateway cannot read back loses every card.
+            key = await asyncio.to_thread(store._store_key)
+            need = 3 * len(json.dumps(rec, ensure_ascii=False).encode("utf-8"))
+            if len(store.serialize(key).encode("utf-8")) + need > _store_cap():
+                raise _LeftToOwner("card_store_full")
+            await card_routes.send_card_update(state, store.public(rec))
+        except (cards.CardError, catalog.CardCatalogError) as exc:
+            raise _LeftToOwner(exc.code) from None
+        # The owner may have taken the permission back, or the policy turned it off,
+        # while this card was raised and audited: read both again just before the write.
+        try:
+            allowed = await asyncio.to_thread(_listed_now, member, request_name) and (
+                await asyncio.to_thread(policy_allows_self_apply, sk, member)
+            )
+        except Exception:
+            raise _LeftToOwner("config_unreadable") from None
+        if not allowed:
+            raise _LeftToOwner("not_allowed_now")
+        body = (admitted.get("step") or {}).get("body")
+        try:
+            cfg = await asyncio.to_thread(KiroCrewConfig.load)
+        except Exception:
+            raise _LeftToOwner("config_unreadable") from None
+        if not isinstance(body, dict):
+            raise _LeftToOwner("invalid_step")
+        try:
+            return await _write_step(
+                state, cfg, kind, slug, member, body, request_name, sk, rec, gate
+            )
+        except _NotAllowedNow:
+            raise _LeftToOwner("not_allowed_now") from None
+        except member_goals.GoalError as exc:
+            raise _LeftToOwner(exc.code) from None
+        except (member_goals.GoalsUnreadable, OSError):
+            logger.warning("a Bot's own goal write failed for %r", slug, exc_info=True)
+            raise _LeftToOwner("goals_write_failed") from None
+        except goal_routes.ScheduleFailed:
+            raise _LeftToOwner("schedule_failed") from None
+
     try:
-        # The same check the card hook makes before an Apply's first write.
-        current = await cards.read_state(kind, rec["params"], [], state=state, app=request.app)
-        if not card_routes.unchanged_since_preview(rec, current):
-            await back_to_card("changed_since_preview")
+        data, replaced, after = await check_then_write()
+    except _LeftToOwner as exc:
+        await _to_the_end(back_to_card(exc.code))
+        return None
+    except BaseException as exc:
+        if not gate.close():
+            # Cut off after the write may have started: never replayed, never pending.
+            await card_routes._settle_cut_off(request, rec)
+            raise
+        # The write never started and cannot start now: the card is still the owner's.
+        if isinstance(exc, Exception):
+            logger.warning("a Bot's own change stopped before its write", exc_info=True)
+            await _to_the_end(back_to_card("stopped_before_write"))
             return None
-        # Persist-before-you-publish: the admission is on disk before the write,
-        # and every owner view learns it runs, so none offers a press over it.
-        await store.flush(strict=True)
-        # Reserve room for the completed card (its *after* and Undo plan) before
-        # the goal changes: a store the gateway cannot read back loses every card.
-        key = await asyncio.to_thread(store._store_key)
-        need = 3 * len(json.dumps(rec, ensure_ascii=False).encode("utf-8"))
-        if len(store.serialize(key).encode("utf-8")) + need > _store_cap():
-            await back_to_card("card_store_full")
-            return None
-        await card_routes.send_card_update(state, store.public(rec))
-    except (cards.CardError, catalog.CardCatalogError) as exc:
-        await back_to_card(exc.code)
-        return None
-    # The owner may have taken the permission back, or the policy turned it off,
-    # while this card was raised and audited: read both again just before the write.
-    try:
-        allowed = await asyncio.to_thread(_listed_now, member, request_name) and (
-            await asyncio.to_thread(policy_allows_self_apply, sk, member)
-        )
-    except Exception:
-        await back_to_card("config_unreadable")
-        return None
-    if not allowed:
-        await back_to_card("not_allowed_now")
-        return None
-    body = (admitted.get("step") or {}).get("body")
-    try:
-        cfg = await asyncio.to_thread(KiroCrewConfig.load)
-    except Exception:
-        await back_to_card("config_unreadable")
-        return None
-    if not isinstance(body, dict):
-        await back_to_card("invalid_step")
-        return None
-    try:
-        data, replaced, after = await _write_step(
-            state, cfg, kind, slug, member, body, request_name, sk, rec
-        )
-    except _NotAllowedNow:
-        await back_to_card("not_allowed_now")
-        return None
-    except member_goals.GoalError as exc:
-        await back_to_card(exc.code)
-        return None
-    except (member_goals.GoalsUnreadable, OSError):
-        logger.warning("a Bot's own goal write failed for %r", slug, exc_info=True)
-        await back_to_card("goals_write_failed")
-        return None
-    except goal_routes.ScheduleFailed:
-        await back_to_card("schedule_failed")
-        return None
-    except BaseException:
-        # Cut off after the write may have started: never replayed, never pending.
-        await card_routes._settle_cut_off(request, rec)
+        with contextlib.suppress(_CardUnsaved, asyncio.CancelledError):
+            await _to_the_end(back_to_card("stopped_before_write"))
         raise
     # *after* was read under the write's own lock, so an owner edit saved since never
     # becomes the Undo's baseline. The step's record and the card's completion
@@ -596,6 +642,16 @@ async def _apply(
         return {**store.public(rec), "checkpoint_failed": True}
     await card_routes._expire_made(state, rec["slot_key"], kind, rec["params"])
     return store.public(rec)
+
+
+async def _to_the_end(work: Coroutine[Any, Any, None]) -> None:
+    """Await *work*, which goes on when this request is cancelled (a gateway stopping)."""
+    from kiro_crew.dashboard.handlers import change_cards as card_routes
+
+    task = asyncio.ensure_future(work)
+    card_routes._BACKGROUND.add(task)
+    task.add_done_callback(card_routes._BACKGROUND.discard)
+    await asyncio.shield(task)
 
 
 async def _not_applied(row: dict[str, Any], code: str) -> None:
@@ -663,6 +719,9 @@ async def propose_and_apply(
             params=params,
             reason=reason,
             app=request.app,
+            # Nobody answered that checkbox: a card left to the owner and applied as it
+            # stands is no "no" to the Heartbeat.
+            heartbeat_untouched=kind == catalog.KIND_CREWMATE_GOAL,
         )
     except (card_routes.CardError, catalog.CardCatalogError) as exc:
         return card_routes._refusal(exc)

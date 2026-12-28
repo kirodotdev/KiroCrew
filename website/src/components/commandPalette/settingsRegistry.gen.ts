@@ -1607,6 +1607,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "agent.fallback_model"
   },
   {
+    "id": "chat.favorite-sessions",
+    "label": "Favorite sessions",
+    "labelKey": "pages.settings.chatPanel.session_favorites",
+    "hint": "Saved ways to start a chat, listed under New chat with favorite in the Sessions create menu. Each one starts on its own agent or Bot, model, reasoning effort and memory mode.",
+    "tab": "chat",
+    "type": "input",
+    "occurrence": 1,
+    "params": {
+      "sub": "favorite-sessions"
+    }
+  },
+  {
     "id": "chat.feature-tips",
     "label": "Feature Tips",
     "labelKey": "pages.settings.chatPanel.feature_tips",
@@ -4060,6 +4072,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "label": "Interrupted dictation",
     "description": "Plays a sound when dictation stops before you end it"
+  },
+  {
+    "id": "notifications.learn-when-to-ping-from-my-answers",
+    "label": "Learn when to ping from my answers",
+    "labelKey": "pages.settings.notificationsLearnedRules.toggle_label",
+    "hint": "Adds Sooner, Later and Not needed to Bot notes. The same answer twice in a row sets a rule for that Bot and source.",
+    "tab": "notifications",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sources"
+    },
+    "configKey": "dashboard.note_feedback"
   },
   {
     "id": "notifications.mark-sessions-unread-only-when-they-need-you",

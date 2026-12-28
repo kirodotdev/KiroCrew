@@ -1214,8 +1214,8 @@ started keeps the chat's mode for its life (#57644). Outside a session a teammat
 does not follow the chat's mode (`deny_override.turn_follows_chat_mode`). A
 teammate's new chat in a session starts on the saved default as the owner's does
 (`chat_default_mode._teammate_seeder`: live access checked, the seed audited as
-`chat_default_mode:<subject>`), so the trust-default tip reaches them through the same
-session gate (`TrustDefaultTip`, `useApprovalModeGate`), hidden outside a session.
+`chat_default_mode:<subject>`). The trust-default tip stays the owner's alone:
+`TrustDefaultTip` shows only to a viewer `/api/auth/me` answers `owner_ok` for.
 This is the recorded decision
 `docs/decisions/2026-12-23-a-teammates-new-chat-in-a-session-opens-on-the-saved-default.md`,
 which supersedes the 2026-12-22 entry's sentence keeping the default to the owner's own
@@ -2920,6 +2920,9 @@ Once the open is redeemed, a request whose cookie is missing or wrong, one that 
 valid UTF-8 included, gets the closed page (401) and a `denied` SEL row.
 The gateway dials the relay through the proxy the environment names (`HTTPS_PROXY`,
 `NO_PROXY`; `relay_client/proxy_env.py`'s `env_proxy_for`), as the Crew list and lease calls do.
+The value is normalized by `http_proxy.usable_proxy`: a bare `host:port` gets `http://`, and a
+`socks5://` or schemeless password-bearing value raises `ProxyUnavailable`, so the dial fails
+naming that reason instead of handing aiohttp a value it cannot use.
 Each relayed page gets one gateway-served same-origin script (`/.kcr/watch.js`)
 that holds `/.kcr/alive` open; the gateway answers it the moment the open is
 dropped (sign-out, sign-in, account change), or the sign-in it compares on each
