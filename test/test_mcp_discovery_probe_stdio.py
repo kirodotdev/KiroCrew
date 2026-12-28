@@ -403,6 +403,39 @@ class TestProbeServerStderrCapture:
         # 500-char stderr tail + 200-char error head + headers = well under 1KB.
         assert len(result.error or "") < 1024
 
+    def test_the_line_that_names_the_error_is_kept_when_usage_text_follows_it(self) -> None:
+        from kiro_crew.mcp_discovery import _end_and_cause
+
+        usage = "".join(f"  --option-{n}  what it does\n" for n in range(60))
+        shown = _end_and_cause(f"starting\nError: run `init` first\nUsage:\n{usage}", 500)
+
+        cause, cut, *end = shown.splitlines()
+        assert (cause, cut) == ("Error: run `init` first", "…")
+        assert end[-1] == "  --option-59  what it does"
+        assert len(shown) <= 500
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Error: run `init` first\nUsage: serve",
+            "x" * 600 + "\nError: it stopped here",
+            "no line opens as one\n" + "errors: 0\n" * 100,
+        ],
+        ids=["it-all-fits", "the-end-has-it", "none"],
+    )
+    def test_the_end_alone_is_shown_when_nothing_is_left_out(self, text) -> None:
+        from kiro_crew.mcp_discovery import _end_and_cause, _last_lines
+
+        assert _end_and_cause(text, 500) == _last_lines(text, 500)
+
+    def test_a_long_error_line_leaves_room_for_the_end(self) -> None:
+        from kiro_crew.mcp_discovery import _end_and_cause
+
+        shown = _end_and_cause("fatal: " + "y" * 900 + "\n" + "usage\n" * 200, 500)
+
+        assert len(shown) <= 500
+        assert shown.startswith("fatal: y") and shown.endswith("usage\n")
+
     @pytest.mark.asyncio
     async def test_credential_in_stderr_is_redacted(self, tmp_path) -> None:
         """stderr is untrusted output — credentials and exfiltration URLs

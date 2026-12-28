@@ -14153,7 +14153,7 @@
         "share_refused_other": "{{count}} 个设为共享的服务器未被共享：{{names}}。每个聊天都会启动自己的 MCP 服务器。",
         "share_refused_review": "打开共享",
         "share_status_failed": "无法检查设为共享的服务器是否已获批准。",
-        "unreadable_file": "{{productName}} 无法读取 {{file}}，原因：{{reason}}。其中的 MCP 服务器未列出。",
+        "unreadable_file": "{{productName}} 无法读取 {{file}}，原因：{{reason}}。其中的 MCP 服务器可能不在此列表中。",
         "unreadable_files_failed": "无法检查哪些 MCP 配置文件被跳过。",
         "apply": "应用更改",
         "applying": "正在应用…",

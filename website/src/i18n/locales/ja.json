@@ -14153,7 +14153,7 @@
         "share_refused_other": "共有に設定した {{count}} 個のサーバーが共有されていません: {{names}}。チャットごとに MCP サーバーを個別に起動します。",
         "share_refused_review": "共有を開く",
         "share_status_failed": "共有に設定したサーバーが承認済みか確認できませんでした。",
-        "unreadable_file": "{{productName}} は {{file}} を読み込めませんでした（理由: {{reason}}）。このファイルの MCP サーバーは一覧に表示されません。",
+        "unreadable_file": "{{productName}} は {{file}} を読み込めませんでした（理由: {{reason}}）。このファイルの MCP サーバーは、この一覧に表示されないことがあります。",
         "unreadable_files_failed": "スキップされた MCP 設定ファイルを確認できませんでした。",
         "apply": "適用",
         "applying": "適用中…",

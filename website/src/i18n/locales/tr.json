@@ -16395,7 +16395,7 @@
         "temp_refusal_sealed": "Bildirilen {{key}}={{path}} yok sayıldı çünkü salt okunur çalışma zamanı klasörünün içinde. Yoklama bunun yerine yönetilen geçici klasörü kullandı.",
         "temp_refusal_unclassifiable": "Bildirilen {{key}}={{path}} yok sayıldı çünkü gerçek konumu doğrulanamadı. Yoklama bunun yerine yönetilen geçici klasörü kullandı.",
         "uninstall_disabled_in_config_help": "Bu sunucuyu, devre dışı bırakıldığı paylaşılan yapılandırma dahil tüm MCP yapılandırmalarından kaldırır.",
-        "unreadable_file": "{{productName}}, {{file}} dosyasını okuyamadı çünkü {{reason}}. Bu dosyadaki MCP sunucuları listelenmiyor.",
+        "unreadable_file": "{{productName}}, {{file}} dosyasını okuyamadı çünkü {{reason}}. Bu dosyadaki MCP sunucuları bu listede eksik olabilir.",
         "unreadable_files_failed": "Hangi MCP yapılandırma dosyalarının atlandığı denetlenemedi."
       },
       "memoryBackupsCard": {
