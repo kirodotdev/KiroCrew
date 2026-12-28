@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.channel_host import inbox_worker
+from kiro_crew.channel_host import inbox_worker, wake_receiver
 from kiro_crew.mcp_tools.catalog import automation as catalog
 from kiro_crew.portable_events.worker import NotNow
 from kiro_crew.scheduling import chat_wakes, default_store
@@ -104,10 +104,10 @@ def test_the_tools_are_listed_by_default_and_not_when_off(
 @pytest.mark.asyncio
 async def test_an_unused_feature_makes_no_file_and_starts_nothing(home: Path, chat: Chat) -> None:
     orch = _orch()
-    await chat_wakes.start_chat_wakes(orch, dict(ENTRY), lazy=True)
+    await wake_receiver.start_chat_wakes(orch, dict(ENTRY), lazy=True)
     wakes = orch._wakes
     try:
-        assert wakes.cron is None and wakes._find is None and not wakes._tasks
+        assert wakes.cron is None and wakes.reader._find is None and not wakes.reader._tasks
         assert await wakes.list(CHAT) == [] and not await wakes.cancel(CHAT, "x")
         assert _files(home) == []
     finally:
@@ -120,7 +120,7 @@ async def test_the_first_schedule_makes_the_store_and_works(
     key: None, home: Path, chat: Chat
 ) -> None:
     orch = _orch()
-    await chat_wakes.start_chat_wakes(orch, dict(ENTRY), lazy=True)
+    await wake_receiver.start_chat_wakes(orch, dict(ENTRY), lazy=True)
     wakes = orch._wakes
     try:
         made = await wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
@@ -141,7 +141,7 @@ async def test_a_restart_with_something_stored_starts_at_once(
     """An upgrade, a downgrade that never opened the store, and an upgrade again: what waited
     is found at the next start."""
     first = _orch()
-    await chat_wakes.start_chat_wakes(first, dict(ENTRY), lazy=True)
+    await wake_receiver.start_chat_wakes(first, dict(ENTRY), lazy=True)
     chat.answer = NotNow("the session runs a turn")
     made = await first._wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
     job = first._wakes.cron.get_job(made["id"])
@@ -152,7 +152,7 @@ async def test_a_restart_with_something_stored_starts_at_once(
     # An older build does not open the store, so it is as the first gateway left it.
     chat.answer = None
     again = _orch()
-    await chat_wakes.start_chat_wakes(again, dict(ENTRY), lazy=True)
+    await wake_receiver.start_chat_wakes(again, dict(ENTRY), lazy=True)
     try:
         assert again._wakes.cron is not None
         await async_wait_until(lambda: len(chat.taken) == 1)
@@ -167,9 +167,9 @@ async def test_two_gateways_on_one_home_wake_the_chat_once(
 ) -> None:
     monkeypatch.setattr(chat_wakes, "_WAIT_FLOOR_SECS", 0.2)  # flake-ok: the test's own bound
     one, two = _orch(), _orch()
-    await chat_wakes.start_chat_wakes(one, dict(ENTRY), lazy=True)
+    await wake_receiver.start_chat_wakes(one, dict(ENTRY), lazy=True)
     made = await one._wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
-    await chat_wakes.start_chat_wakes(two, dict(ENTRY), lazy=True)
+    await wake_receiver.start_chat_wakes(two, dict(ENTRY), lazy=True)
     try:
         job = one._wakes.cron.get_job(made["id"])
         same = two._wakes.cron.get_job(made["id"])
@@ -197,7 +197,7 @@ async def test_a_read_only_home_starts_and_only_schedules_fail(
     home.chmod(stat.S_IRUSR | stat.S_IXUSR)
     try:
         orch = _orch()
-        await chat_wakes.start_chat_wakes(orch, dict(ENTRY), lazy=True)
+        await wake_receiver.start_chat_wakes(orch, dict(ENTRY), lazy=True)
         assert orch._wakes.cron is None
         with caplog.at_level("WARNING", logger="kiro_crew.scheduling.chat_wakes"):
             # A clear no for the model: nothing was stored.
@@ -221,7 +221,7 @@ async def test_a_read_only_store_starts_with_what_waits_and_one_line(
     """Folders that cannot be written: the engine still reads its jobs, the waiting
     schedule is listed, and the one thing it cannot do, reclaim, is one log line."""
     orch = _orch()
-    await chat_wakes.start_chat_wakes(orch, dict(ENTRY), lazy=True)
+    await wake_receiver.start_chat_wakes(orch, dict(ENTRY), lazy=True)
     made = await orch._wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
     await orch._wakes.stop()
     store = chat_wakes.store_dir()
@@ -231,7 +231,7 @@ async def test_a_read_only_store_starts_with_what_waits_and_one_line(
     try:
         later = _orch()
         with caplog.at_level("WARNING", logger="kiro_crew.scheduling.chat_wakes"):
-            await chat_wakes.start_chat_wakes(later, dict(ENTRY), lazy=True)
+            await wake_receiver.start_chat_wakes(later, dict(ENTRY), lazy=True)
         started = later.dashboard_state._wakes
         try:
             assert started.cron is not None
@@ -260,7 +260,7 @@ async def test_a_gateway_started_with_no_crons_starts_no_schedules(
     async def start(orch: Any, entry: Any, *, lazy: bool = False) -> None:
         started.append((entry, lazy))
 
-    monkeypatch.setattr(chat_wakes, "start_chat_wakes", start)
+    monkeypatch.setattr(wake_receiver, "start_chat_wakes", start)
     orch = _make_orchestrator(no_crons=no_crons)
     orch.sessions = _mock_sessions()
     await orch._start_channel_transports(descriptors=())
@@ -295,13 +295,13 @@ async def test_a_full_disk_at_the_first_schedule_sets_nothing_and_starts_nothing
         raise OSError(errno.ENOSPC, "No space left on device")
 
     orch = _orch()
-    await chat_wakes.start_chat_wakes(orch, dict(ENTRY), lazy=True)
+    await wake_receiver.start_chat_wakes(orch, dict(ENTRY), lazy=True)
     wakes = orch._wakes
     monkeypatch.setattr(wakes, "_open", full)
     try:
         with pytest.raises(ValueError, match="Nothing was set"):
             await wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
-        assert wakes.cron is None and wakes._find is None
+        assert wakes.cron is None and wakes.reader._find is None
     finally:
         await wakes.stop()
 
@@ -311,7 +311,7 @@ async def test_a_first_schedule_during_shutdown_leaves_nothing_running(
     key: None, home: Path, chat: Chat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     orch = _orch()
-    await chat_wakes.start_chat_wakes(orch, dict(ENTRY), lazy=True)
+    await wake_receiver.start_chat_wakes(orch, dict(ENTRY), lazy=True)
     wakes = orch._wakes
     engine_start = wakes._start_engine
     exits: list[asyncio.Task[None]] = []
@@ -325,7 +325,7 @@ async def test_a_first_schedule_during_shutdown_leaves_nothing_running(
     with pytest.raises(ValueError, match="stopping"):
         await wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
     await asyncio.wait_for(exits[0], default_timeout())
-    assert wakes._find is not None and wakes._find.done()
+    assert wakes.reader._find is not None and wakes.reader._find.done()
     assert not wakes.cron.list_jobs()
 
 
@@ -335,7 +335,7 @@ async def test_a_schedule_that_waits_for_the_lock_while_the_gateway_stops_sets_n
 ) -> None:
     """Two first schedules: the second waits for the job lock while the gateway stops."""
     orch = _orch()
-    await chat_wakes.start_chat_wakes(orch, dict(ENTRY), lazy=True)
+    await wake_receiver.start_chat_wakes(orch, dict(ENTRY), lazy=True)
     wakes = orch._wakes
     await wakes.schedule(CHAT, "first", {"at_ts": time.time() + 600}, follows=True)
     async with wakes._lock:
@@ -355,10 +355,12 @@ async def test_a_null_setting_is_refused_with_one_line_at_the_start(
     home: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     orch = _orch()
-    with caplog.at_level("WARNING", logger="kiro_crew.scheduling.chat_wakes"):
-        await chat_wakes.start_chat_wakes(orch, default_store.effective_entry(None), lazy=False)
+    with caplog.at_level("WARNING", logger="kiro_crew.channel_host.wake_receiver"):
+        await wake_receiver.start_chat_wakes(orch, default_store.effective_entry(None), lazy=False)
     assert getattr(orch.dashboard_state, "_wakes", None) is None
-    lines = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.scheduling.chat_wakes"]
+    lines = [
+        r.getMessage() for r in caplog.records if r.name == "kiro_crew.channel_host.wake_receiver"
+    ]
     assert len(lines) == 1 and "schedules are off" in lines[0]
 
 
@@ -377,7 +379,7 @@ async def test_the_gateway_start_passes_a_null_setting_on_and_honours_the_switch
     async def start(orch: Any, entry: Any, *, lazy: bool = False) -> None:
         seen.append((entry, lazy))
 
-    monkeypatch.setattr(chat_wakes, "start_chat_wakes", start)
+    monkeypatch.setattr(wake_receiver, "start_chat_wakes", start)
     if off:
         monkeypatch.setenv(default_store.OFF_ENV, off)
     orch = _make_orchestrator()
