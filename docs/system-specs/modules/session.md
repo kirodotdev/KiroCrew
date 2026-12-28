@@ -2813,7 +2813,7 @@ against sweep completeness, and are torn down at `close_all`.
   `configKey="session.compaction_method"`, saved through the panel's
   `optimisticConfigOpts` so the pick shows at once, option labels
   `pages.settings.chatPanel.compaction_method_*` in `en.manual.json`), through
-  the dashboard PATCH allowlist (`handlers/core_config_schema._EDITABLE_CONFIG`, an `enum`
+  the dashboard PATCH allowlist (`dashboard/core_config_schema._EDITABLE_CONFIG`, an `enum`
   over `COMPACTION_METHODS`, so a method added to the tuple is writable without
   a second list); the pins are
   `test_compaction_method_config.TestTheSettingIsWritableFromTheDashboard` and
