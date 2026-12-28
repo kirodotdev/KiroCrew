@@ -3804,6 +3804,19 @@ What holds:
   or `glab`; Azure DevOps is refused as `authorization`; Bitbucket reads without
   the saved credentials. A workflow run follows the GitHub pull request's rule. The
   dashboard's per-watch grant is keyed on a monitor loop, so it never applies.
+- **Reads are shared, and a rate limit is waited out.** A whole read of a subject (no
+  provider error in its lifecycle or in a checks or review read beside it) is reused by
+  any poll of the same subject, under the same credential rule, while it is younger than
+  that poll's `interval_secs`, and a poll joins the newest read of that subject already
+  running (`ProviderProbe`, at most 512 kept, keyed by the URL as asked). An older read
+  still answers the polls already waiting on it, and never replaces a newer kept read. A new or reset subscription always gets a read
+  started for it, so an end before it is `already_ended`. Each read is owned by a task no
+  poll can cancel. So two chats on one pull request cost one read per interval. A GitHub
+  rate limit in any part of a read opens a cooldown window in this process (60 s,
+  doubling per window to 900 s, reset by a whole read; a read started before the window
+  opened moves nothing); a read checks it once it has a worker, no GitHub
+  read runs while it lasts, and each poll answers `rate_limited` with `retryAfterMs`,
+  which the holder waits out.
 - **`timestamp` is when it happened upstream.** A merge or close carries the
   provider's time (`PullRequestProbeResult.ended_at`: GitHub `mergedAt`/`closedAt`
   and REST `merged_at`/`closed_at`, GitLab `merged_at`/`closed_at`, Azure DevOps
@@ -3843,9 +3856,9 @@ What holds:
   `dashboard.gitlab_hosts` (`reason: host_not_allowlisted`). On
   `pull_request.changed`, a failed checks or review read under a readable lifecycle
   (`supplemental_provider_error`) fails it too, as `supplemental_<kind>`; an extra
-  and `pull_request.ended` read only the lifecycle, so it does not. The GitHub
-  cooldown is the task coordinator's, registered in the gateway process only, so in
-  this process it reads as none until it is shared. An extra whose end was sent is
+  and `pull_request.ended` read only the lifecycle, so it does not. The shared
+  GitHub cooldown is the task coordinator's, registered in the gateway process only, so
+  in this process only the server's own cooldown (above) applies. An extra whose end was sent is
   not read again. An open extra that cannot be read fails the poll; today's watch retires such an extra as
   `unreadable` after the watch's provider-error budget, which belongs to the
   subscriber here.
