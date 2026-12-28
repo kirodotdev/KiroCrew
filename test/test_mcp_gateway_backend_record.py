@@ -605,6 +605,96 @@ async def test_a_daemon_that_cannot_move_the_record_aside_refuses_to_start(
     os.close(lock)
 
 
+class _WindowsRenameView:
+    """``platform_compat`` as ``atomic_write`` sees it on Windows, and only there.
+
+    Patching ``platform_compat.IS_WINDOWS`` itself would also turn the daemon's
+    transport onto named pipes; this view flips the flag for the rename retry
+    alone and forwards everything else to the real module.
+    """
+
+    IS_WINDOWS = True
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(platform_compat, name)
+
+
+def _held_rename(record: Path, holds: int | None) -> tuple[Callable[[str, str], None], list[str]]:
+    """``os.replace`` that refuses renaming *record* with WinError 32 *holds* times.
+
+    ``None`` holds the record for good. Every other rename goes through as before.
+    """
+    real_replace = os.replace
+    attempts: list[str] = []
+
+    def _replace(src: str, dst: str) -> None:
+        if Path(src) == record:
+            attempts.append(dst)
+            if holds is None or len(attempts) <= holds:
+                raise PermissionError(errno.EACCES, "used by another process", src)
+        real_replace(src, dst)
+
+    return _replace, attempts
+
+
+def test_detach_retries_a_record_another_handle_holds_for_a_moment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows a scanner or an inherited handle on the record refuses the
+    rename with a PermissionError while it is open. A hold that clears inside the
+    retry window must not keep the daemon from starting."""
+    path = tmp_path / "gw.sock.backends"
+    path.write_text("222 b\n", encoding="utf-8")
+    monkeypatch.setattr(atomic_write, "platform_compat", _WindowsRenameView())
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0.0)
+    replace, attempts = _held_rename(path, holds=1)
+    with patch.object(backend_record.os, "replace", side_effect=replace):
+        (pending,) = backend_record.detach(path)
+    assert len(attempts) == 2, "the held first rename is retried"
+    assert not path.exists()
+    assert pending.read_text(encoding="utf-8") == "222 b\n"
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_a_record_held_past_the_retry_still_refuses_the_start(
+    tmp_path: Path,
+    short_sock_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A hold that outlasts the retry gets the refusal a failed rename always
+    got: the same log line, the record left in place and the lock released."""
+    from kiro_crew.mcp_gateway import transport
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    sock = short_sock_dir / "gw.sock"
+    await asyncio.to_thread(transport.prepare_dir, sock)
+    record = backend_record.record_path(sock)
+    record.write_text("222 b\n", encoding="utf-8")
+    monkeypatch.setattr(atomic_write, "platform_compat", _WindowsRenameView())
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0.0)
+    replace, attempts = _held_rename(record, holds=None)
+    with (
+        caplog.at_level(logging.ERROR, logger=gw.logger.name),
+        patch.object(backend_record.os, "replace", side_effect=replace),
+        pytest.raises(PermissionError),
+    ):
+        await asyncio.wait_for(
+            gw.run_gatewayd(sock, max_backends=1, idle_timeout_secs=60, stop_event=asyncio.Event()),
+            timeout=30,
+        )
+    assert len(attempts) == atomic_write._REPLACE_MAX_ATTEMPTS
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
+        "gatewayd: could not move the previous backend record aside -- refusing to start"
+    ]
+    assert record.read_text(encoding="utf-8") == "222 b\n"
+    assert not await asyncio.to_thread(transport.endpoint_exists, sock)
+    lock = transport.acquire_singleton_lock(sock)
+    assert lock is not None, "the refused daemon must release the singleton lock"
+    os.close(lock)
+
+
 def test_detach_with_nothing_left_behind(tmp_path: Path) -> None:
     assert backend_record.detach(tmp_path / "gw.sock.backends") == []
 
