@@ -49,6 +49,7 @@ if TYPE_CHECKING:
         _run_path_probe,
         _sel,
         _validate_dashboard_path,
+        _write_all,
         data_home,
         ensure_directory,
         is_owner_only_target,
@@ -119,17 +120,55 @@ def _inside_upload_dir(dest: Path, root: Path) -> bool:
     return dest.resolve().is_relative_to(root.resolve())
 
 
+def _remove_upload(path: str | Path, expect: tuple[int, int] | None = None) -> None:
+    """Remove one stored upload, waiting on Windows for a program that has it open.
+
+    A name that is gone is fine, and a file that stays is logged, never raised. With
+    *expect*, a file's ``(st_dev, st_ino)``, any other file at *path* is kept.
+    """
+    try:
+        platform_compat.remove_with_retry(
+            path,
+            retry_hint="Delete it by hand once nothing has it open.",
+            file_only=True,
+            expect=expect,
+        )
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("upload.file cleanup left %s behind: %s", path, exc)
+
+
 def _write_file_restricted(path: Path, data: bytes) -> None:
-    """Write file with owner-only permissions (0o600)."""
+    """Write *data* whole to *path* with owner-only permissions (0o600), or leave no file.
+
+    A write that fails, a disk that cuts it short among them, removes the file this call
+    made before it raises, while the name still holds that file: a cancelled request's
+    worker thread runs on to here with no handler left to clean up after it. A file the
+    disk cannot identify is kept and logged.
+    """
     fd = os.open(
         str(path),
         os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0),
         0o600,
     )
+    made: os.stat_result | None = None
     try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
+        try:
+            made = os.fstat(fd)
+            _write_all(fd, data, path)
+            os.fsync(fd)  # a disk that takes the bytes late reports that it is full here
+        except OSError:
+            made = made or os.fstat(fd)  # a passing error usually answers the second time
+            raise
+        finally:
+            os.close(fd)
+    except BaseException as exc:
+        if made is None:
+            logger.warning("upload.file cleanup left %s behind: %s", path, exc)
+        else:
+            _remove_upload(path, expect=(made.st_dev, made.st_ino))
+        raise
 
 
 def _log_upload_diagnostic(dest: Path, data: bytearray, ext: str, safe_name: str) -> None:
@@ -337,16 +376,7 @@ async def api_upload_file(request: web.Request) -> web.Response:
 
         def _rm() -> None:
             for p in targets:
-                try:
-                    platform_compat.remove_with_retry(
-                        p,
-                        retry_hint="Delete it by hand once nothing has it open.",
-                        file_only=True,
-                    )
-                except FileNotFoundError:
-                    continue
-                except OSError as exc:
-                    logger.warning("upload.file cleanup left %s behind: %s", p, exc)
+                _remove_upload(p)
 
         await asyncio.to_thread(_rm)
 
@@ -588,7 +618,8 @@ async def api_upload_file(request: web.Request) -> web.Response:
             except Exception as exc:
                 if (refused := await _refuse_path_too_long(exc, fname, dest)) is not None:
                     return refused
-                await _cleanup(dest)
+                # The writer removes its own file on a failure, and the name is not
+                # this request's to remove: another file may hold it.
                 raise
             # Register the stored file for cleanup BEFORE the next await: a
             # request cancelled during the diagnostic below must remove it.

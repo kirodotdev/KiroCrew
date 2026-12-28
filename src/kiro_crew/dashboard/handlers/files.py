@@ -65,6 +65,7 @@ from kiro_crew import (  # noqa: F401
 )
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.atomic_write import (  # noqa: F401
+    _write_all,
     atomic_write,
     fsync_dir,
     open_access_control_source,
@@ -348,6 +349,7 @@ from kiro_crew.dashboard.file_api.uploads import (  # noqa: F401
     _inside_upload_dir,
     _log_upload_diagnostic,
     _name_max,
+    _remove_upload,
     _resolve_raster_ext,
     _safe_upload_name,
     _sniff_media_type,
