@@ -19,6 +19,8 @@ vi.mock('../../hooks/useAvailableModels', () => ({
 import { useBoardColumnMutations } from './board'
 import { useSessionCleanup } from './sessionCleanup'
 import { useBulkModelSwitch } from './bulkModelSwitch'
+import { ApiError } from '../../api/apiError'
+import { thrownNotice } from './thrownNotice'
 
 const RAW = 'Unexpected token < in JSON at position 0'
 const client = () => new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -62,5 +64,11 @@ describe('thrown request text (#60983)', () => {
       await result.current.bulkModelMutation.mutateAsync({ model: 'auto', skipRunning: true }).catch(() => undefined)
     })
     await waitFor(() => expect(result.current.bulkModelError).toBe('Switch failed'))
+  })
+
+  it("keeps an ApiError's own message, the gateway's reason or its translated line", () => {
+    const refusal = new ApiError(400, 'That model is not offered by this harness.')
+    expect(thrownNotice(refusal, 'Switch failed').message).toBe('That model is not offered by this harness.')
+    expect(thrownNotice(new TypeError('Failed to fetch'), 'Switch failed').message).toBe('Switch failed')
   })
 })

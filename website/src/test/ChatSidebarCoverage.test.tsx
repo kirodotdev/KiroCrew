@@ -618,7 +618,8 @@ describe('ChatSidebar — Switch All Sessions panel', () => {
     await openHeaderPanel('Switch all to model…')
     fireEvent.click(screen.getByRole('option', { name: /auto/i }))
     fireEvent.click(screen.getByText(/^Switch 1 session$/))
-    expect(await screen.findByText('gateway down')).toBeTruthy()
+    expect(await screen.findByText('Switch failed')).toBeTruthy()
+    expect(screen.queryByText('gateway down')).toBeNull()
   })
 
   it('renders the failure notice as a block on its own line above the button row', async () => {
@@ -726,7 +727,8 @@ describe('ChatSidebar — header menu view + tag entries', () => {
     fireEvent.click(await screen.findByText('Switch to board view'))
     const banner = await screen.findByTestId('lane-seed-error')
     expect(banner.textContent).toContain('Could not add the automatic columns')
-    expect(banner.textContent).toContain('persist failed')
+    expect(banner.textContent).toContain('Something went wrong')
+    expect(banner.textContent).not.toContain('persist failed')
     // The notice is the shared ErrorNotice (hand-off inside); the retry is a
     // separate control beside it, not text inside the banner.
     expect(within(banner).getByRole('button', { name: /ask the agent/i })).toBeInTheDocument()

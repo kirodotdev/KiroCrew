@@ -16,6 +16,8 @@ import { i18nT } from '../../i18n/t'
 import { SESSION_LANES, inferLane } from '../chat/sessionLane'
 import { laneExtrasFor } from '../../lib/laneSignals'
 import type { Slot } from './types'
+import { thrownNotice } from './thrownNotice'
+import type { ErrorReport } from '../../utils/errorReport'
 import { loadBoardFolderCollapse, boardCollapseKey, persistBoardOverride, clearFolderOverrides, persistClearFolderOverrides } from '../../utils/boardFolderCollapse'
 
 /** Board column geometry, mirrored from the column strip's own classes:
@@ -170,7 +172,7 @@ export function useColumnPopover() {
 }
 
 /** Column writes and the state-lane seeding. */
-export function useBoardColumnMutations({ queryClient, setBoardError, orderedColumns, rawColumns, columnsReady, paintedWidthRef, widenForBoard, setSeedError }: {
+export function useBoardColumnMutations({ queryClient, setBoardError, orderedColumns, rawColumns, columnsReady, paintedWidthRef, widenForBoard, setSeedError, setSeedErrorReport }: {
   queryClient: QueryClient
   setBoardError: Dispatch<SetStateAction<string>>
   orderedColumns: TagColumn[]
@@ -182,6 +184,8 @@ export function useBoardColumnMutations({ queryClient, setBoardError, orderedCol
   paintedWidthRef: MutableRefObject<number>
   widenForBoard: (next: number) => void
   setSeedError: Dispatch<SetStateAction<string>>
+  /** The failed request's report, keyed by the line it belongs to, for the notice's hand-off. */
+  setSeedErrorReport: Dispatch<SetStateAction<{ message: string; report: ErrorReport | undefined } | null>>
 }) {
   /** One reader for every board write: the rejections are ApiErrors or plain
    *  Errors, and the strip's banner shows whichever message they carry. */
@@ -301,11 +305,13 @@ export function useBoardColumnMutations({ queryClient, setBoardError, orderedCol
       // is the width owner's job (widenForBoard).
       if (next !== painted) widenForBoard(next)
     },
-    onError: () => {
+    onError: (e) => {
       // Without this the toggle has already flipped to board view and nothing
       // renders: no board, no message, no way to tell it failed from an empty
       // one. Report it and hand back list view when nothing was created.
-      setSeedError(i18nT('components.errorBoundary.something_went_wrong'))
+      const { message, report } = thrownNotice(e, i18nT('components.errorBoundary.something_went_wrong'))
+      setSeedError(message)
+      setSeedErrorReport({ message, report })
       queryClient.invalidateQueries({ queryKey: ['tag-columns'] })
     },
   })

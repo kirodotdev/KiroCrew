@@ -25,6 +25,8 @@ import { armInFlightCloseHold, confirmCloseHold, extendInFlightCloseHold, fetchS
 const CLOSE_HOLD_KEEPALIVE_MS = 10_000
 import { collectFolderSubtreeIds } from '../../utils/folderTree'
 import type { ChatFolder } from '../../types'
+import { thrownNotice } from './thrownNotice'
+import type { ErrorReport } from '../../utils/errorReport'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 
 /** Why a previewed root stays, per the server's `root_kept`. */
@@ -96,6 +98,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
   const activeSlot = useAppSelector(s => s.chat.activeSlot)
   const [includeTopLevel, setIncludeTopLevel] = useState(false)
   const [error, setError] = useState('')
+  const [errorReport, setErrorReport] = useState<ErrorReport | undefined>()
   const [notice, setNotice] = useState('')
   // Busy lines make rows tall, so the capped list can hide a session it will
   // close: fade its bottom edge while more rows sit below.
@@ -140,7 +143,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
   // count and asks for a second press instead of closing on the old one.
   const closeAfterRecount = async () => {
     if (!paneOnline) return
-    setError(''); setNotice('')
+    setError(''); setErrorReport(undefined); setNotice('')
     if (conductors.length > 0) {
       const shown = workerCounts.data
       const fresh = (await workerCounts.refetch()).data
@@ -237,7 +240,10 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
       }
       onClose()
     },
-    onError: () => setError(i18nT('components.errorBoundary.something_went_wrong')),
+    onError: (e) => {
+      const { message, report } = thrownNotice(e, i18nT('components.errorBoundary.something_went_wrong'))
+      setError(message); setErrorReport(report)
+    },
   })
   const title = root
     ? i18nT(closeOnly ? 'pages.chatSidebar.close_all_sessions_in_title' : rootKept ? 'pages.chatSidebar.close_sessions_in_title' : 'pages.chatSidebar.close_sessions_and_delete_title', { name: root.name })
@@ -342,7 +348,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
               </>)}
       </div>
       {notice && <div className="text-[12px] text-muted mb-2" role="status" data-testid="folder-cleanup-notice">{notice}</div>}
-      <ErrorNotice message={error} askAgent onHandoff={onClose} className="mb-2" testId="folder-cleanup-error" />
+      <ErrorNotice message={error} report={errorReport} askAgent onHandoff={onClose} className="mb-2" testId="folder-cleanup-error" />
       </div>
     </Modal>
   )

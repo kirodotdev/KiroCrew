@@ -45,6 +45,7 @@ import type { AgentInfo, HistoryItem, Slot } from './types'
 import type { MemorySourceRow } from '../../lib/agentMemorySource'
 import type { UseQueryResult, useQueryClient } from '@tanstack/react-query'
 import type { useNavigate } from 'react-router-dom'
+import type { ErrorReport } from '../../utils/errorReport'
 
 export interface ChatSidebarProps {
   slots: Slot[]
@@ -178,6 +179,8 @@ export interface SidebarScope {
 
   // Its own state and what it derives
   seedError: string
+  /** The report behind `seedError`, only while `message` is still the line showing. */
+  seedErrorReport: { message: string; report: ErrorReport | undefined } | null
   setSeedError: SetState<string>
   toggleSaveFailed: boolean
   setToggleSaveFailed: SetState<boolean>
