@@ -31,7 +31,7 @@ from kiro_crew.mcp_gateway import backend_record
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.testing.ids import unallocatable_pids
-from kiro_crew.testing.wait import async_wait_until, finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
 
@@ -681,7 +681,12 @@ async def test_a_record_held_past_the_retry_still_refuses_the_start(
         pytest.raises(PermissionError),
     ):
         await asyncio.wait_for(
-            gw.run_gatewayd(sock, max_backends=1, idle_timeout_secs=60, stop_event=asyncio.Event()),
+            gw.run_gatewayd(
+                sock,
+                max_backends=1,
+                idle_timeout_secs=FALLBACK_TIMEOUT_SECS,
+                stop_event=asyncio.Event(),
+            ),
             timeout=30,
         )
     assert len(attempts) == atomic_write._REPLACE_MAX_ATTEMPTS
