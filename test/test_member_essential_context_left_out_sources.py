@@ -266,8 +266,10 @@ def _over_budget_guides(env) -> dict[str, str]:
 def test_guides_the_engine_already_loaded_cost_only_their_header(env, caplog):
     """A guide whose body equals its launch-record entry is kept, uncounted and unnamed.
 
-    The engine holds it in full, so past the cap it keeps its source header only,
-    from the tail, as the native form renders it; no guide is left out or logged.
+    The native form, the one the session receives, carries every held guide's
+    header and no notice; nothing is logged at warning. The complete form, what
+    a session that does not hold them receives, is fitted on full bodies as
+    before.
     """
     guides = _over_budget_guides(env)
     native_out: list[str] = []
@@ -279,15 +281,59 @@ def test_guides_the_engine_already_loaded_cost_only_their_header(env, caplog):
             native_documents=dict(guides),
             native_envelope_out=native_out,
         )
-    assert "essential-context#omitted" not in envelope
-    assert "ESSENTIAL CONTEXT INCOMPLETE" not in envelope
+    native = native_out[0]
+    assert "essential-context#omitted" not in native
     for path in guides:
-        assert f"[Essential source: {path}]" in envelope
-        assert f"[Essential source: {path}]" in native_out[0]
+        assert f"[Essential source: {path}]" in native
+    assert "GUIDE_0_HEAD" not in native and "GUIDE_3_HEAD" not in native
     assert "GUIDE_0_HEAD" in envelope and "GUIDE_3_HEAD" not in envelope
-    assert "GUIDE_0_HEAD" not in native_out[0] and "GUIDE_3_HEAD" not in native_out[0]
+    assert "[Essential source: essential-context#omitted]" in envelope
     assert len(envelope) <= ESSENTIAL_MAX_CHARS
     assert not [r for r in caplog.records if "left out" in r.getMessage()]
+
+
+def test_folder_steering_is_fitted_against_the_native_form(env, tmp_path):
+    """Room the held guides leave in the native form goes to folder steering."""
+    guides = _over_budget_guides(env)
+    folder = tmp_path / "folder-steering"
+    folder.mkdir()
+    (folder / "rules.md").write_text(
+        "FOLDER_RULES_HEAD\n" + "z" * (ESSENTIAL_MAX_CHARS // 2), encoding="utf-8"
+    )
+    native_out: list[str] = []
+    envelope = env.builder._build_v2_essentials(
+        env.store,
+        member=env.member,
+        project=str(env.project),
+        native_documents=dict(guides),
+        native_envelope_out=native_out,
+        steering_dirs=(str(folder),),
+    )
+    assert "FOLDER_RULES_HEAD" in native_out[0]
+    assert "FOLDER_RULES_HEAD" not in envelope
+
+
+def test_held_headers_leave_silently_when_even_they_do_not_fit():
+    """A core that fits is never refused because held guides' headers do not."""
+    from kiro_crew.context_assembly.member import _fit_member_guides_into_envelope
+    from kiro_crew.member_essential_context import render_essentials
+
+    core = ("template://bot#prompt", "c" * (ESSENTIAL_MAX_CHARS - 2_000))
+    held = [(f"/repo/context/{'g' * 80}{i}.md", "") for i in range(60)]
+    unheld = ("/repo/context/plain.md", "PLAIN_HEAD")
+    documents = [core, *held, unheld]
+    fitted, _ = _fit_member_guides_into_envelope(
+        documents,
+        frozenset(source for source, _ in [*held, unheld]),
+        identity="[MEMBER IDENTITY] Bot",
+        owner="bot",
+        held=frozenset(source for source, _ in held),
+    )
+    rendered = render_essentials(fitted, identity="[MEMBER IDENTITY] Bot")
+    assert core in fitted and len(rendered) <= ESSENTIAL_MAX_CHARS
+    assert any(source in dict(held) for source, _ in fitted)
+    named = [body for source, body in fitted if source == "essential-context#omitted"]
+    assert all(source not in body for source, _ in held for body in named)
 
 
 @pytest.mark.parametrize("record", ["none", "differs"])
