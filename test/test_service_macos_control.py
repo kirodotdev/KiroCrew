@@ -1022,6 +1022,22 @@ class TestLauncherFollowsTheStableLinkFromTheInstallerVenv:
 
         assert launcher.read_text() == svc.render_live_program(str(through if moves else named))
 
+    @pytest.mark.parametrize("heal", ["ensure_live_program", "repair_dead_launcher"])
+    def test_an_older_install_launcher_through_the_app_moves_and_keeps_the_app(
+        self, monkeypatch, tmp_path, heal
+    ):
+        named, through = (
+            TestEnsureLiveProgram._exe(p.with_name("kirocrew"))
+            for p in self._layout(monkeypatch, tmp_path)
+        )
+        app = f"{tmp_path}/KiroCrew.app/Contents/MacOS/KiroCrew"
+        svc, launcher, _plist = TestEnsureLiveProgram()._agent(monkeypatch, tmp_path)
+        svc.write_live_program(svc.render_live_program(str(named), app_executable=app), launcher)
+
+        assert getattr(svc, heal)() is True
+
+        assert launcher.read_text() == svc.render_live_program(str(through), app_executable=app)
+
 
 class TestLauncherReconcileIsProductionOnly:
     """Only the real instance may repair the shared launchd launcher.
