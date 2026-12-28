@@ -98,7 +98,7 @@ async def test_a_card_is_answerable_while_its_command_is_still_being_read(tmp_pa
         return build(command, cwd)
 
     monkeypatch.setattr(gateway, "build", held)
-    monkeypatch.setattr(gateway, "TIMEOUT_SECS", 30.0)
+    monkeypatch.setattr(gateway, "TIMEOUT_SECS", 30.0)  # flake-ok: a ceiling the test never reaches
     sessions = MagicMock(count=0)
     sessions.get_pid = MagicMock(return_value=None)
     state = DashboardState(
@@ -114,7 +114,7 @@ async def test_a_card_is_answerable_while_its_command_is_still_being_read(tmp_pa
     task = asyncio.create_task(
         state.request_approval("spawn:r1", "subagent", "shell", shell_command="echo hi")
     )
-    await asyncio.sleep(0)  # one turn of the loop: what a queued answer gets
+    await asyncio.sleep(0)  # flake-ok: one loop turn, what a queued answer gets, not a wait
     try:
         future = state._approval_futures["spawn:r1"]
         ident = state._pending_approvals["spawn:r1"]["reading_id"]
