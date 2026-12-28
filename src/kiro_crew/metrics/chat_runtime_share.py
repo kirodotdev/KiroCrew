@@ -207,6 +207,7 @@ RECLAIM_REASONS: tuple[str, ...] = (
     "unconfirmed_close",
     "mcp_init",
     "start_timeout",
+    "settings_unread",
     "sign_in",
 )
 
@@ -385,7 +386,8 @@ def record_reclaimed(reason: str) -> None:
 
     *reason*: over its RSS ceiling (``rss``), past its age ceiling (``age``), a
     co-tenant's close the host did not confirm (``unconfirmed_close``), a join's session
-    start that failed MCP init (``mcp_init``) or timed out (``start_timeout``) there, or a
+    start that failed MCP init (``mcp_init``) or timed out (``start_timeout``) there, an
+    engine that could not read the organization's settings (``settings_unread``), or a
     mid-session MCP sign-in the engine opened that did not finish (``sign_in``).
     """
     emit_counter(RECLAIMED, {"reason": _closed(reason, RECLAIM_REASONS)})

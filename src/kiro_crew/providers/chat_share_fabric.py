@@ -63,6 +63,7 @@ from kiro_crew.acp.declared_server_count_fabric import count_declared_servers
 from kiro_crew.acp.kas_file_servers_fabric import connected_from_files
 from kiro_crew.acp.mcp_session_report import McpSessionReport, sanitize_sink_text
 from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeError
+from kiro_crew.acp.session_handle_mcp import KasGovernanceOffError
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 from kiro_crew.claims_fabric import SHARED_ENGINE_DIED
 from kiro_crew.fabric_session_verdict import SESSION_ENGINE_NATIVE, SessionFacts, Tri
@@ -662,9 +663,13 @@ class ChatSharePlacement:
         is in a ``finally``) and is re-raised after it, so the process never leaks.
         A joiner whose MCP init *failure* means the engine went bad closes it to
         joins first (:func:`_close_poisoned`). A *failure* on a process that is dead
-        is marked :data:`SHARED_ENGINE_DIED`: the claim starts again on another one.
+        is marked :data:`SHARED_ENGINE_DIED`: the claim starts again on another one. So is
+        a chat's, by main's own mark, when the engine never read the organization's
+        settings: the engine is closed here, so the next start reads them on another.
         """
         _close_poisoned(runtime, self.joined, failure)
+        if isinstance(failure, KasGovernanceOffError):
+            failure.new_start_reads_again = True
         if failure is not None and not runtime.is_alive():
             setattr(failure, SHARED_ENGINE_DIED, True)
         gone = not session_id
@@ -841,11 +846,14 @@ def _close_poisoned(runtime: object, joined: bool, failure: BaseException | None
     stays open so each next chat does not found another that fails. A session start
     that timed out closes it too, joiner or founder and with no memo: an engine that
     did not answer one (stopped, wedged) took the same session back on its resume.
+    So does an engine that could not read the organization's settings: it reads them
+    once, at its start, so every session on it would start without its tools.
     Never raises.
     """
     server = _failed_mcp_server(failure)
     timed_out = isinstance(failure, AcpRequestTimeout) and failure.session_start_failed
-    if not server and not timed_out:
+    unread = isinstance(failure, KasGovernanceOffError)
+    if not server and not timed_out and not unread:
         return
     now = time.monotonic()
     if server and not joined:
@@ -869,16 +877,14 @@ def _close_poisoned(runtime: object, joined: bool, failure: BaseException | None
         if isinstance(pid, int) and runtime_ownership.table().close_to_joins(pid):
             from kiro_crew.metrics.chat_runtime_share import record_reclaimed
 
-            record_reclaimed("mcp_init" if server else "start_timeout")
-            logger.warning(
-                "chat runtime sharing: closed PID %s to joins after %s",
-                pid,
-                (
-                    f"{sanitize_sink_text(server, 120)} failed MCP init"
-                    if server
-                    else "a start timed out"
-                ),
-            )
+            if server:
+                reason, words = "mcp_init", f"{sanitize_sink_text(server, 120)} failed MCP init"
+            elif unread:
+                reason, words = "settings_unread", "it could not read the organization's settings"
+            else:
+                reason, words = "start_timeout", "a start timed out"
+            record_reclaimed(reason)
+            logger.warning("chat runtime sharing: closed PID %s to joins after %s", pid, words)
     except Exception:  # noqa: BLE001 - a failed close never masks the start's error
         logger.debug("chat runtime sharing: close to joins failed", exc_info=True)
 

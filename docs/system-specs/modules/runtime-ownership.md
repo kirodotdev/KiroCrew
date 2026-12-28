@@ -81,7 +81,7 @@ release only drops a reference.
 **A shared process is recycled by draining, never by a kill that takes its
 co-tenants down.** It is closed to joins, keeps its holders, and dies with the last
 of them. The one exception is an engine that answers nobody ("A stuck engine" below). With the switch off that happens in one case, as on main: its tree is over the scaled RSS
-ceiling (`session_cleanup_spare.rss_limit_for`). With the runtime fabric on there are six cases:
+ceiling (`session_cleanup_spare.rss_limit_for`). With the runtime fabric on there are seven cases:
 a join's session start failed MCP init there
 (`chat_share_fabric._close_poisoned`: one failed init left an engine failing every later
 join, 213 and 192 in the 1000-worker run), unless the same server also failed on an
@@ -90,7 +90,10 @@ config, so the error goes to the chat and the engine stays open rather than ever
 next chat founding one that fails; a session start there timed out (an
 `AcpRequestTimeout` marked `session_start_failed`, joiner or founder, no memo: a
 SIGSTOPped engine took the timed-out session straight back on its resume, by its
-sticky placement, and timed it out again); the RSS case above (`rss_limit_for`;
+sticky placement, and timed it out again); the engine could not read the
+organization's settings (a `KasGovernanceOffError`, joiner or founder: it reads them
+once, at its start, so every session on it starts without its tools; each chat that
+failed there is started once more, on another engine); the RSS case above (`rss_limit_for`;
 see *An engine over its RSS ceiling* below); it is past its
 `max_age_secs` (`FabricRuntimeOwnership._drained_for_age`, checked at placement, cheap
 and without I/O); a co-tenant's `session/close` went unconfirmed

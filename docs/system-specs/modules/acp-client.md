@@ -4814,7 +4814,9 @@ second start met the same: the read is the engine's own `GetProfile` call, made 
 process, and in one session on a Mac 3 new chats got no answer to it while the next start
 did. The turn's session claim (`turn_admission._claim_session`) runs once more before
 anything was sent, unless a Stop was pressed or the process serves another session
-(`new_start_reads_again`): that process stays, and would not read again.
+(`new_start_reads_again`): that process stays, and would not read again. With the runtime
+fabric on such a shared process is closed to new chats, so each chat that failed there
+starts once more, on another process (`chat_share_fabric.ChatSharePlacement.abandon`).
 
 Where all of the engine's first calls hang, the start does not wait them out
 (`acp/kas_hung_start.py`). The answer to Crew's one `getState`, sent right after

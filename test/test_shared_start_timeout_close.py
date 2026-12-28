@@ -14,6 +14,8 @@ turns it red:
   and nothing is killed -- put back ``if not joined:`` in ``_close_poisoned``;
 * a sole holder's timeout still kills its engine (the last-lease path);
 * a failure that is not a timed-out start leaves the engine open, as before;
+* chats that met an engine with the organization's settings unread each start once more,
+  on another engine -- drop the ``unread`` arm, or the mark in ``abandon``;
 * the close line names its cause: ``a start timed out`` or ``<server> failed MCP init``;
 * the start path's log line says what it did: ``leaving the shared runtime`` for a
   shared start, ``killing the runtime`` (main's words) for an unshared one.
@@ -33,6 +35,7 @@ from test_failed_start_keeps_runtime import _kiro_provider, _runtime
 
 from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.acp.runtime_session_create import AcpSessionStartTimeout
+from kiro_crew.acp.session_handle_mcp import KasGovernanceOffError
 from kiro_crew.acp.session_handle_runtime_contract import AcpFrameTooLarge
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV, runtime_fabric_on
@@ -56,6 +59,10 @@ def _load_timeout() -> AcpRequestTimeout:
     exc = AcpRequestTimeout("Request session/load timed out after 90s (no MCP reports)")
     exc.session_start_failed = True
     return exc
+
+
+def _settings_unread() -> KasGovernanceOffError:
+    return KasGovernanceOffError("Kiro could not read your organization's MCP settings")
 
 
 def _placement(session_key: str):
@@ -142,6 +149,32 @@ def test_a_founders_timeout_with_cotenants_closes_the_engine_and_kills_nothing(f
     assert fresh_table.leases_on_runtime(rt) == 2, "a co-tenant lost its lease"
 
 
+def test_chats_on_an_engine_with_the_settings_unread_each_start_again_elsewhere(
+    fresh_table, fabric
+):
+    """The engine reads them once, at its start. While others are on it, main's mark on the
+    failure says that a new start meets the same engine; closed, it does not."""
+    unread = _PlacedRuntime(pid=7011, backend=ACP_BACKEND_KAS)
+    fresh = _PlacedRuntime(pid=7586, backend=ACP_BACKEND_KAS)
+    spawn = spawner(unread, fresh)
+    keys = (_FOUNDER, _JOINER, _OTHER)
+    failures = [_settings_unread() for _ in keys]
+
+    async def scenario():
+        placed = [_placement(key) for key in keys]
+        for p in placed:
+            assert await p.place(spawn) is unread
+        again = []
+        for key, p, failure in zip(keys, placed, failures):
+            await p.abandon(unread, f"sess-{key}", failure)
+            again.append(await _placement(key).place(spawn))
+        return again
+
+    assert asyncio.run(scenario()) == [fresh] * 3
+    assert [f.new_start_reads_again for f in failures] == [True] * 3
+    assert unread.kills == ["failed session setup cleanup (last holder)"]
+
+
 _MCP_FAILURE = "KAS managed MCP initialization failed: kirocrew-core: failed (401 Unauthorized)"
 
 
@@ -150,8 +183,9 @@ _MCP_FAILURE = "KAS managed MCP initialization failed: kirocrew-core: failed (40
     [
         (_new_timeout, "after a start timed out"),
         (lambda: AcpRuntimeError(_MCP_FAILURE), "after kirocrew-core failed MCP init"),
+        (_settings_unread, "after it could not read the organization's settings"),
     ],
-    ids=["timeout", "mcp-init"],
+    ids=["timeout", "mcp-init", "settings-unread"],
 )
 def test_the_close_line_names_its_cause(fresh_table, fabric, failure, words, monkeypatch, caplog):
     import kiro_crew.providers.chat_share as share_mod
@@ -175,8 +209,12 @@ def test_the_close_line_names_its_cause(fresh_table, fabric, failure, words, mon
 
 @pytest.mark.parametrize(
     "failure,reason",
-    [(_new_timeout, "start_timeout"), (lambda: AcpRuntimeError(_MCP_FAILURE), "mcp_init")],
-    ids=["timeout", "mcp-init"],
+    [
+        (_new_timeout, "start_timeout"),
+        (lambda: AcpRuntimeError(_MCP_FAILURE), "mcp_init"),
+        (_settings_unread, "settings_unread"),
+    ],
+    ids=["timeout", "mcp-init", "settings-unread"],
 )
 def test_the_close_counts_once_as_a_reclaim_with_its_cause(
     fresh_table, fabric, failure, reason, monkeypatch
