@@ -226,6 +226,7 @@ class HistoryConsolidator:
     _release_consolidation_lease = _lease._release_consolidation_lease
     _lease_is_current = _lease._lease_is_current
     _lease_fence = _lease._lease_fence
+    _advance_history_marker = _lease._advance_history_marker
     _advance_history_marker_now = _lease._advance_history_marker_now
     _advance_history_marker_fenced = _lease._advance_history_marker_fenced
     _mark_consolidated_fenced = _lease._mark_consolidated_fenced
@@ -460,32 +461,6 @@ class HistoryConsolidator:
         """
         state = await asyncio.to_thread(self._log.consolidation_retry_state, key, span.total)
         return state[0] + 1 >= _CONSOLIDATION_MAX_ATTEMPTS
-
-    async def _advance_history_marker(
-        self, key: str, span: AttemptedSpan, lease: str | None = None
-    ) -> None:
-        """Make durable the progress a finished history span represents.
-
-        The one place that decides, from the span alone, whether a pass advanced
-        the whole-message ``last_consolidated`` marker or only the sub-message
-        offset INSIDE an over-budget head — used identically on the success path
-        and the abandon-at-cap path, since both end a slice and hand the next
-        pass the slice after it.
-
-        A span is a NON-FINAL sub-slice when its prompt advanced the sub-offset
-        (``sub_prompted > sub_offset``) but did not reach the end of the head
-        (``prompted`` still at ``offset``, i.e. the message marker was told not to
-        move). That case advances the durable sub-offset to ``sub_prompted`` so
-        the next pass resumes at the next slice; every other case — a final slice
-        (``prompted`` moved past the whole chunk prefix, head plus any
-        display-only rows carried with it) or an ordinary message-aligned
-        chunk — advances ``last_consolidated`` to ``prompted`` and clears the
-        sub-offset. Both run off the event loop (blocking file IO).
-
-        *lease* fences the write on this pass's acquisition token (see
-        ``_lease_fence``); a lost lease raises ``_LeaseLostMidRun``.
-        """
-        await asyncio.to_thread(self._advance_history_marker_fenced, key, span, lease)
 
     async def _note_failed_attempt(
         self, key: str, span: AttemptedSpan, reason: str, lease: str | None = None

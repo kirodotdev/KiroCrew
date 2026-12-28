@@ -1643,7 +1643,7 @@ async def _consolidate(
         # sub-offset (the head is only partly extracted) and everything else
         # to the whole-message marker.
         if include_history:
-            await self._advance_history_marker(key, attempted, lease)
+            await self._advance_history_marker(key, attempted, lease, ends=lease_heartbeat)
 
     except TranscriptWithheld as exc:
         if not commit_state.committed:

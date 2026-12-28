@@ -1020,6 +1020,7 @@ class LaunchHost(Protocol):
     _sandbox_cleanup: str | None
     _sandbox_wrapped_by_crew: bool
     _sandbox_hidden_dirs: tuple[str, ...]
+    _spawn_write_dirs: tuple[str, ...]
     _spawn_sandbox_tier: str
     _ssh_auth_sock_forwarded: bool
     _child_env_names: frozenset[str]
@@ -1582,6 +1583,12 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     host._spawn_sandbox_tier = stricter_tier(tier_before, tier_after)
     sandbox_wrapped_argv = tuple(argv)
     host._sandbox_hidden_dirs = tuple(request.extra_hidden_dirs)
+    # The folders this spawn handed the wrap as its own: the ones the Windows
+    # harness mask labels writable, once (``wrap_harness_session``). A session
+    # opened later on this process in another folder cannot write there, so the
+    # sub-agent placement reads this before it shares the process.
+    spawn_project = str(getattr(host, "_spawn_work_dir", "") or "")
+    host._spawn_write_dirs = tuple(p for p in (spawn_project, *scratch_window) if p)
     # The verdict this child's environment is built with -- the wrap's own, so a
     # socket the wrap dropped stays dropped -- so a server the engine starts later
     # is judged on it, not on a later config or floor.

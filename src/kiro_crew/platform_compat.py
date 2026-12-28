@@ -902,7 +902,10 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _DESKTOP_SESSION_CHECKS,
         _DESKTOP_SESSION_TIMEOUT_SECS,
         _DESKTOP_SESSION_TTL_SECS,
+        _FOLDERID_DESKTOP,
         _FOLDERID_DOCUMENTS,
+        _FOLDERID_DOWNLOADS,
+        _KF_FLAG_DONT_VERIFY,
         _LOCAL_SYSTEM_BIN_DIR,
         _MAX_SYMLINK_HOPS,
         _NO_ACL_ERRNOS,
@@ -959,6 +962,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         trusted_system_bin_quiet,
         trusted_system_path,
         windows_documents_dir,
+        windows_known_folder,
         windows_powershell_env,
         windows_powershell_profile_paths,
     )
