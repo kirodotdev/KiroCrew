@@ -565,8 +565,10 @@ class TestStop:
     def _no_service(self):
         # Force the SIGTERM-by-port path, not ``service_controller.stop_service()``, so an
         # installed host service cannot change the result. Pin the port-lookup tool as
-        # AVAILABLE: a missing ``lsof`` takes a different branch than "no listener".
+        # AVAILABLE: a missing ``lsof`` takes a different branch than "no listener". The
+        # kernel names no listener either: a gateway of this host may hold the port.
         with (
+            patch("kiro_crew.platform_compat._linux_loopback_listener_inodes", return_value=set()),
             patch("kiro_crew.cli_server.service_controller.stop_service", return_value=False),
             patch(
                 "kiro_crew.cli_server.platform_compat.listening_pid_tool_available",
@@ -605,6 +607,22 @@ class TestStop:
                 _stop(5476)
             assert exc.value.code == 1
         assert "No Kiro Crew gateway" in capsys.readouterr().out
+
+    def test_a_listener_that_the_lookup_cannot_see_is_not_no_gateway(self, capsys):
+        # lsof names nothing of another account, the kernel names its socket.
+        from kiro_crew.cli_server import _stop
+
+        with (
+            self._mock_sel(),
+            self._ports([]),
+            patch("kiro_crew.platform_compat._linux_loopback_listener_inodes", return_value={"7"}),
+        ):
+            with pytest.raises(SystemExit) as exc:
+                _stop(5476)
+            assert exc.value.code == 1
+        out = capsys.readouterr().out
+        assert "Port 5476 is held by a program that this command cannot see" in out
+        assert "No Kiro Crew gateway" not in out
 
     def _tool_absent(self, unpinned_at):
         # The lookup tool reads as unavailable; ``unpinned_at`` is where PATH

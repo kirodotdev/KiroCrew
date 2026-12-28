@@ -25,6 +25,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+import source_corpus
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
@@ -1273,6 +1274,7 @@ def _patched_names_in(text: str) -> set[str]:
     return found
 
 
+@source_corpus.untraced()
 def _facade_patched_names() -> set[str]:
     root = repo_root()
     here = Path(__file__).resolve()
@@ -1401,6 +1403,7 @@ def test_the_capture_scan_flags_what_an_owner_evaluates_when_it_loads() -> None:
     assert {"sel", "save_slot_off_loop"} & captured == set()
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_chat_handlers_composition_contract")
 def test_no_owner_captures_a_name_tests_rebind_on_the_facade() -> None:
     """An owner that imported, defaulted or evaluated a rebound name when it loaded
     would keep that object, and a patch of the facade would silently stop applying
