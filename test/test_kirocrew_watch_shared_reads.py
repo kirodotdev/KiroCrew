@@ -143,6 +143,88 @@ async def test_a_cancelled_poll_ends_neither_the_read_nor_the_other_poll() -> No
     assert provider.reads == [(PR,)]
 
 
+class _Scripted:
+    """Answers each read in order with its own answer, each held until its gate opens."""
+
+    def __init__(self, *answers: Any) -> None:
+        self.script = [(threading.Event(), answer) for answer in answers]
+        self.reads = 0
+
+    def probe(self, subjects: Sequence[str], **kw: Any) -> dict[str, Any]:
+        gate, answer = self.script[self.reads]
+        self.reads += 1
+        assert gate.wait(FALLBACK_TIMEOUT_SECS)
+        return {s: answer for s in subjects}
+
+    def release(self, index: int) -> None:
+        self.script[index][0].set()
+
+
+def _scripted(now: list[float], *answers: Any) -> tuple[ProviderProbe, _Scripted]:
+    probe = ProviderProbe(clock=lambda: now[0])
+    provider = _Scripted(*answers)
+    probe._providers[KIND] = provider  # type: ignore[assignment]
+    return probe, provider
+
+
+@pytest.mark.asyncio
+async def test_an_older_open_read_never_answers_or_replaces_a_newer_merged_one() -> None:
+    now = [1000.0]
+    merged = pr_result("m", state="merged", ended_at="2026-12-27T10:00:00Z")
+    probe, provider = _scripted(now, pr_result("open"), merged, merged)
+    older = asyncio.ensure_future(probe(KIND, (PR,)))
+    await async_wait_until(lambda: provider.reads == 1)
+    now[0] += 1
+    newer = asyncio.ensure_future(probe(KIND, (PR,)))
+    await async_wait_until(lambda: provider.reads == 2)
+    provider.release(1)
+    assert (await newer)[PR] is merged
+    # The newer read's cached answer expires while the older read still runs: a going
+    # poll reads again rather than joining the older, superseded read.
+    now[0] += 100
+    provider.release(2)
+    going = await probe(KIND, (PR,), 15)
+    assert going[PR] is merged
+    assert provider.reads == 3
+    provider.release(0)
+    assert (await older)[PR].observation.fingerprint == "open"  # its own waiter's answer
+    assert probe._reads[_key_of(PR)][1] is merged  # never overwrites the newer one
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_fails_first_leaves_the_running_newer_one_to_join() -> None:
+    now = [1000.0]
+    failed = provider_error_result(ProviderErrorKind.TRANSIENT, "provider_transient")
+    probe, provider = _scripted(now, failed, pr_result("a"))
+    joins = _track_joins(probe)
+    first = asyncio.ensure_future(probe(KIND, (PR,)))
+    await async_wait_until(lambda: provider.reads == 1)
+    second = asyncio.ensure_future(probe(KIND, (PR,)))
+    await async_wait_until(lambda: provider.reads == 2)
+    provider.release(0)
+    assert (await first)[PR] is failed
+    going = asyncio.ensure_future(probe(KIND, (PR,), 15))
+    await async_wait_until(lambda: joins.joined == 1)
+    provider.release(1)
+    a, b = await asyncio.gather(second, going)
+    assert a[PR] is b[PR]
+    assert provider.reads == 2
+
+
+def _key_of(subject: str) -> Any:
+    return (KIND, subject.casefold(), True)
+
+
+def test_github_subjects_share_a_read_in_any_case() -> None:
+    now = [1000.0]
+    probe, provider = _probe(now)
+    upper = PR.replace("acme/app", "Acme/App")
+    asyncio.run(probe(KIND, (PR,), 300))
+    answered = asyncio.run(probe(KIND, (upper,), 300))
+    assert provider.reads == [(PR,)]
+    assert upper in answered
+
+
 def test_a_failed_read_is_not_shared() -> None:
     now = [1000.0]
     probe, provider = _probe(now)

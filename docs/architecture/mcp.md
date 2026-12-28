@@ -3807,8 +3807,9 @@ What holds:
 - **Reads are shared, and a rate limit is waited out.** A whole read of a subject (no
   provider error in its lifecycle or in a checks or review read beside it) is reused by
   any poll of the same subject, under the same credential rule, while it is younger than
-  that poll's `interval_secs`, and a poll joins a read of that subject already running
-  (`ProviderProbe`, at most 512 kept). A new or reset subscription always gets a read
+  that poll's `interval_secs`, and a poll joins the newest read of that subject already
+  running (`ProviderProbe`, at most 512 kept; a GitHub subject in any case). An older read
+  still answers the polls already waiting on it, and never replaces a newer kept read. A new or reset subscription always gets a read
   started for it, so an end before it is `already_ended`. Each read is owned by a task no
   poll can cancel. So two chats on one pull request cost one read per interval. A GitHub
   rate limit in any part of a read opens a cooldown window in this process (60 s,

@@ -69,6 +69,11 @@ SHARED_READS_MAX = 512
 _Key = tuple[str, str, bool]
 
 
+def _key(kind: str, subject: str, credentials: bool) -> _Key:
+    """The shared-read key of *subject*: GitHub owners and repositories match in any case."""
+    return (kind, subject.casefold() if kind in _GITHUB_KINDS else subject, credentials)
+
+
 def _rate_limited(result: MonitorProbeResult | None) -> bool:
     """Whether GitHub refused any part of *result* for its rate limit: the lifecycle read
     or a checks or review read beside it."""
@@ -168,7 +173,7 @@ class ProviderProbe:
         waits: dict[str, asyncio.Future[MonitorProbeResult]] = {}
         missing: list[str] = []
         for subject in subjects:
-            key = (kind, subject, credentials)
+            key = _key(kind, subject, credentials)
             kept = self._reads.get(key)
             if fresh_secs > 0 and kept is not None and now - kept[0] < fresh_secs:
                 out[subject] = kept[1]
@@ -191,11 +196,12 @@ class ProviderProbe:
         read: Callable[[tuple[str, ...]], Mapping[str, MonitorProbeResult]],
     ) -> dict[str, asyncio.Future[MonitorProbeResult]]:
         """Start one read of *subjects* in a task of its own, which publishes each result
-        to its future; a running read of a subject keeps its place for later joiners."""
+        to its future. The newest read of a subject is the one later polls join; an older
+        one still answers the polls already waiting on it."""
         loop = asyncio.get_running_loop()
         futures = {subject: loop.create_future() for subject in subjects}
         for subject, future in futures.items():
-            self._running.setdefault((kind, subject, credentials), future)
+            self._running[_key(kind, subject, credentials)] = future
         task = asyncio.ensure_future(self._own_read(kind, credentials, read, futures))
         self._owners.add(task)
         task.add_done_callback(self._owners.discard)
@@ -235,7 +241,7 @@ class ProviderProbe:
         limited = False
         whole = False
         for subject, future in futures.items():
-            key = (kind, subject, credentials)
+            key = _key(kind, subject, credentials)
             if self._running.get(key) is future:
                 del self._running[key]
             result = answered.get(subject) if isinstance(answered, Mapping) else None
