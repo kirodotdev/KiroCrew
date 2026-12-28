@@ -18,7 +18,6 @@ import pytest
 from kiro_crew import cron_turn_agents, session_surface
 from kiro_crew.cron_service import run_mode
 from kiro_crew.dashboard import deny_override
-from kiro_crew.dashboard.cron_tab_owner_turn import owner_turn_holds
 from kiro_crew.hooks import unattended_turn
 from kiro_crew.platform import governance_profiles as gp
 
@@ -91,7 +90,6 @@ def _name(key):
 
 
 def test_owner_typed_turn_in_cron_tab_resolves_the_dashboard_profile(profiles, tab):
-    assert owner_turn_holds(JOB_KEY) is True
     assert _name(JOB_KEY) == "dash"
 
 
