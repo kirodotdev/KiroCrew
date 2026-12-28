@@ -649,7 +649,11 @@ def test_a_tool_server_reads_the_gateway_status_once(monkeypatch, answers):
         return payload
 
     rstatus = SimpleNamespace(
-        posture="ample", memory_pressure_held=False, summary_lines=lambda: ["Memory: 19G free"]
+        posture="ample",
+        under_pressure=False,
+        memory_pressure_held=False,
+        memory_pressure_level=None,
+        summary_lines=lambda: ["Memory: 19G free"],
     )
     floor = host_status.SpawnFloorReading(floor_gb=2.0, available_gb=16.0, min_start_gb=2.15)
     monkeypatch.setattr(host_status, "probe", lambda: rstatus)
