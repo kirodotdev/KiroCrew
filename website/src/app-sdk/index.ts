@@ -34,6 +34,7 @@ import { AppQueryClientProvider } from './appQueryClient'
 // barrel -- see the header of ./scopedApi for why.
 import { useCtx, AppScopedApiProvider, refuseSendBesideSend, type AppApi, type AppApiError, type AppInfo, type AppUpdate } from './scopedApi'
 import type { SlotPush } from './slotPush'
+import { requestChatDelete, type ChatDeleteOutcome } from './chatDelete'
 import { chatLaunchMemoryMode, chatLaunchOpensDraft, type ChatLaunchMemoryMode } from './chatLaunch'
 import { ComposerSpotCallerContext } from './composerSpots'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
@@ -109,7 +110,7 @@ const WS_SLOT_SCOPED_EVENTS = new Set([
   'subagent_snapshot', 'subagent_status', 'subagent_queued',
   'subagent_stalled', 'subagent_retrying', 'subagent_recovering',
   'subagent_waiting', 'subagent_resumed',
-  'subagent_injection_failed',
+  'subagent_injection_failed', 'subagent_computer_use',
   // Slack-gateway driven, slot-scoped
   'autonudge_state', 'batch_finished', 'spawn_batch_started',
   // Workflows / misc
@@ -129,7 +130,7 @@ const WS_SUBAGENT_EVENTS = new Set([
   'subagent_snapshot', 'subagent_status', 'subagent_queued',
   'subagent_stalled', 'subagent_retrying', 'subagent_recovering',
   'subagent_waiting', 'subagent_resumed',
-  'subagent_injection_failed',
+  'subagent_injection_failed', 'subagent_computer_use',
 ])
 
 /** Global events — no `slot` field; each needs an explicit scope declaration. */
@@ -148,6 +149,7 @@ const WS_GLOBAL_EVENT_TO_SCOPE: Record<string, string> = {
   yolo_expired: 'yolo',
   artifact_update: 'artifacts',
   'skills.pending_changed': 'skills',
+  'skills.drafting_changed': 'skills',
   // The global lesson store changed: {action, source, count}, never the text.
   // Re-read GET /api/lessons (a separate `permissions.api` grant) for the rows.
   'lessons.changed': 'lessons',
@@ -186,6 +188,9 @@ type SubscribeCheckResult =
 export function checkSubscribeAllowed(event: string, allowed: string[]): SubscribeCheckResult {
   if (WS_TIER0_EVENTS.has(event)) return { level: 'ok' }
   if (allowed.includes('*')) return { level: 'ok' }
+  // Declared by this very name, so the app's own backend may publish it, also when the
+  // dashboard has an event of that name. A slot-scoped one still gets its hint below.
+  if (allowed.includes(event) && !WS_SLOT_SCOPED_EVENTS.has(event)) return { level: 'ok' }
 
   // Slot-scoped: own slots are always visible, so only hint when the author
   // likely wants wider visibility.
@@ -473,14 +478,15 @@ export interface ChatLaunchOptions {
   sessionFolder?: false
 }
 
-export type { ChatLaunchMemoryMode }
+export type { ChatLaunchMemoryMode, ChatDeleteOutcome }
 
 /**
  * The person's chat an app creates or reopens with `createChat`, inside its
  * manifest's `permissions.chatLaunch`. The gateway refuses anything else.
  */
 export interface ChatCreateOptions {
-  /** `chatLaunch.keyPrefix` followed by 1-128 of `[A-Za-z0-9._-]`. The same key
+  /** `chatLaunch.keyPrefix` followed by 1-128 of `[A-Za-z0-9._-]`, or your app's own name
+   *  when the manifest declares `chatLaunch.ownKey` (App Kit seam level 120). The same key
    *  reopens the same chat; a key holding another app's or a core slot is refused. */
   slotKey: string
   /** One of `chatLaunch.agents`. */
@@ -519,8 +525,16 @@ export function useChatLauncher(): {
    * manifest's `permissions.chatLaunch`.
    */
   createChat: (opts: ChatCreateOptions) => Promise<string>
+  /**
+   * Ask the person to delete a chat your `permissions.chatLaunch` admits, with its whole
+   * history (App Kit seam level 121; feature-detect `requestDelete`). The dashboard shows
+   * the question and deletes only on the person's click. Resolves to `'deleted'` (or there
+   * was no such chat) or `'kept'` (the person said no, or was not asked: another question
+   * is open, or your page left the screen), and rejects with the gateway's refusal when the chat was not deleted.
+   */
+  requestDelete: (opts: { slotKey: string }) => Promise<ChatDeleteOutcome>
 } {
-  const { navigate, launchChat, isActive, info } = useCtx()
+  const { navigate, launchChat, isActive, isOnScreen, info } = useCtx()
   const spotCaller = useContext(ComposerSpotCallerContext)?.name
 
   const openChat = useCallback((opts: ChatLaunchOptions = {}) => {
@@ -558,7 +572,12 @@ export function useChatLauncher(): {
       : Promise.reject(new Error('[app-sdk] this host cannot create an app chat'))
   ), [launchChat])
 
-  return { openChat, createChat }
+  const requestDelete = useCallback(async (opts: { slotKey: string }) => {
+    refuseSendBesideSend(spotCaller, info.name)
+    return requestChatDelete(info.name, opts.slotKey, () => !isOnScreen || isOnScreen())
+  }, [isOnScreen, spotCaller, info.name])
+
+  return { openChat, createChat, requestDelete }
 }
 
 // ---------------------------------------------------------------------------
@@ -765,6 +784,10 @@ export { APP_SDK_LEVEL } from './sdkLevel'
 export { useKeepAlive } from './keepAlive'
 export { useDraftReport } from './draftReport'
 export type { KeepAliveStatus } from './keepAlive'
+
+// What a chat the app's declaration covers is doing (level 125).
+export { useChatActivity } from './chatActivity'
+export type { ChatActivity } from './chatActivity'
 
 export { useClaimChatLinks } from './chatLinkClaims'
 export type { ChatLinkClaim } from './chatLinkClaims'

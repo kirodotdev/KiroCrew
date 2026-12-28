@@ -842,7 +842,7 @@ def test_hidden_turn_language_reads_the_configured_dashboard_language(
     ("change", "outcome"),
     [
         ("turn", "skipped: the Bot is busy"),
-        ("queue", "skipped: the Bot is busy"),
+        ("queue", "skipped: the Bot's queued messages wait to run"),
         ("reopen", "skipped: the Bot's thread is not open"),
     ],
     ids=["a-turn-started", "a-message-queued", "the-thread-was-reopened"],
@@ -1754,3 +1754,20 @@ def test_a_hidden_turn_may_raise_a_card_only_for_servers_the_gateway_runs(
     ):
         status, body = _call(state, PROPOSE, ask(draft), slot.key)
         assert (status, body["code"]) == (403, "not_user_turn"), draft
+
+
+def test_a_report_recorded_after_a_backward_clock_step_lists_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The reports list sorts by ``at`` and pages after a slug, so a pointer stamped
+    # before one a client holds would never be listed.
+    slug = _slug(ORDINARY)
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(member_goals, "_now", lambda: now[0])
+    member_goals.record_report(slug, ORDINARY, kind="weekly", artifact="first", title="One")
+    now[0] -= 3600
+    member_goals.record_report(slug, ORDINARY, kind="weekly", artifact="second", title="Two")
+    reports = member_goals.read_goals(slug, ORDINARY)["reports"]
+    ordered = sorted(reports, key=lambda r: float(r["at"]))
+    assert [r["slug"] for r in ordered] == ["first", "second"]
+    assert float(ordered[1]["at"]) > float(ordered[0]["at"])

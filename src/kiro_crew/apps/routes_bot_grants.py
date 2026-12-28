@@ -102,6 +102,10 @@ async def handle_bot_grants(request: web.Request) -> web.Response:
         outcome="success",
         resources=f"name={name!r} bots={len(stored)}",
     )
+    # A background Crew API turn with a Bot just unticked ends now, not at its lease.
+    from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+
+    await stop_ended_grant_turns_after(request.app.get("state"), "app Bot access", request)
     return web.json_response(await asyncio.to_thread(_view, name))
 
 

@@ -1183,6 +1183,7 @@ class TestStandaloneCliPathsSync:
         assert (base / "deploy" / "SKILL.md").is_file()
 
 
+@pytest.mark.usefixtures("umask_022")
 class TestPermissionBitsInFingerprint:
     """chmod customizations on dirs (and the root) diverge the tree."""
 

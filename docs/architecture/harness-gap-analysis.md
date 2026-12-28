@@ -84,14 +84,14 @@ Legend: ✅ met, ❌ not met, ❓ unknown (not measured), ➖ does not apply, �
 | R-APP-1 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-APP-2 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-APP-3 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
-| R-APP-4 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | marked: `DIRECT_CLIENT_CHILD_CALLS_MARKED` `agent_sdk/backends_routing.py`, `SHARED_RUNTIME_CHILD_CALLS_MARKED`; others fail closed (Trust leaves the override card to a person) |
+| R-APP-4 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | marked: `DIRECT_CLIENT_CHILD_CALLS_MARKED` `agent_sdk/backends_routing.py`, `SHARED_RUNTIME_CHILD_CALLS_MARKED`; others fail closed (Approve for me leaves the override card to a person) |
 | R-APP-5 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-SPEC-1 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-SPEC-2 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Crew fires: `CREW_FIRES_SPEC_HOOKS` `agent_sdk/backends_routing.py`; others named in card `ineffective` (hooks / hooks_pre_tool_use) |
 | R-SPEC-3 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-SPEC-4 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-SPEC-5 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
-| R-SPEC-6 | ✅ | ✅ | ✅ | ✅ | ✅ | ❓ | ✅ | ❓ | ❓ | `CREW_LOADS_SPEC_STEERING` = {claude, codex, opencode, pi} `agent_sdk/backends_routing.py`; kiro/KAS native |
+| R-SPEC-6 | ✅ | ✅ | ✅ | ✅ | ✅ | ❓ | ✅ | ❓ | ❓ | `CREW_LOADS_SPEC_STEERING` = {claude, codex, opencode, pi, antigravity} `agent_sdk/backends_routing.py`; kiro/KAS native |
 | R-SPEC-7 | ➖ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | KAS reader `acp/kas_prompt.py` |
 | R-SPEC-8 | ➖ | ✅ | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | claude imports the fixed readers (`acp/spec_tools_allowlists.py`); other mirrors rule `TOOLS_SETTINGS` withheld/no-channel |
 | R-SPEC-9 | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | ➖ | ➖ | ➖ | shared payload `agent_sdk/spec_hooks.py`; observer set `agent_sdk/backends_routing.py` |
@@ -103,7 +103,7 @@ Legend: ✅ met, ❌ not met, ❓ unknown (not measured), ➖ does not apply, �
 | R-MCP-1 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | card `crew_tools` all Y |
 | R-MCP-2 | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | card `member_thread_tools`; kiro-cli is not a member host by decision |
 | R-MCP-3 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
-| R-MCP-4 | ✅ | ✅ | ❓ | ❓ | ❓ | ✅ | ❓ | ✅ | ✅ | `ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP` `agent_sdk/backends_mcp.py`; kiro/KAS notice (#32527, #30643) |
+| R-MCP-4 | ✅ | ✅ | ❓ | ❓ | ❓ | ✅ | ❓ | ✅ | ✅ | `ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP` `agent_sdk/backends_mcp.py`; a server that is slow or dead after it starts: the relay's stand-in (`ACP_BACKENDS_MCP_FAILURE_ENDS_START`, `ACP_BACKENDS_MCP_SILENCE_HOLDS_START`); kiro/KAS notice (#32527, #30643) |
 | R-MCP-5 | ✅ | ✅ | ❓ | ❓ | ❓ | ❓ | ❓ | ❓ | ❓ | `MCP_CONFIG_HOT_RELOAD` {kiro} `backends_mcp.py`, `MCP_WIRE_REINJECT` {kas}; others not measured |
 | R-MCP-6 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | card `mcp.per_tool_deny` / `costs_whole_server` declared for every harness |
 | R-MCP-7 | ✅ | ✅ | ❓ | ❓ | ❓ | ❓ | ❓ | ❓ | ❓ | `acp/client_mcp_array.py` declares wait servers only on kiro-cli; KAS #30898 |

@@ -11,7 +11,7 @@ of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_answer_tasks``, ``_audit_tasks``, ``_kas_host_auth_logged``,
 ``_kas_host_auth_failure_logged``, ``_kas_served_token_digest``,
 ``_mcp_consent_hooks``, ``_mcp_reattempts``, ``_mcp_sign_in``, ``_mcp_sign_in_apart``,
-``_mcp_sign_in_ended_hooks``.
+``_mcp_sign_in_ended_hooks``, ``_mcp_sign_in_offers``.
 
 Instance fields read: ``_agent``, ``_answer_cap_wait_secs``, ``_dead``, ``_fold_mcp_frame``,
 ``_max_answer_tasks``, ``_mcp_secret_server``, ``_pid``, ``_session_queues``,
@@ -579,7 +579,8 @@ def begin_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str) -> 
     server), or while a re-attempt of the same server is still unanswered.
     Re-attempts of different servers may run together: none of them opens
     a consent URL, and one that arrives with no sign-in in flight is
-    refused.
+    refused. The end of the last one makes each sign-in offer that
+    ``begin_mcp_sign_in`` refused for them again (``_mcp_sign_in_offers``).
     """
     if not self.reattempts_mcp_servers:
         return False
@@ -596,7 +597,10 @@ def begin_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str) -> 
 
 
 async def _run_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str) -> None:
-    """Hold the re-attempt until the engine's reset answer arrives."""
+    """Hold the re-attempt until the engine's reset answer arrives.
+
+    The last one to end then makes the sign-in offers that waited for it.
+    """
     entry = (session_id, server_name)
     try:
         await self._send_and_await(
@@ -612,6 +616,13 @@ async def _run_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str
         )
     finally:
         self._mcp_reattempts.discard(entry)
+        if not self._mcp_reattempts:
+            offers, self._mcp_sign_in_offers = self._mcp_sign_in_offers, {}
+            for offer in offers.values():
+                try:
+                    offer()
+                except Exception:  # noqa: BLE001 -- one session's offer never costs another's
+                    logger.warning("MCP sign-in offer failed", exc_info=True)
 
 
 async def _banner_gate_refuses(server_name: str, url: str) -> bool:
@@ -678,6 +689,8 @@ async def _answer_open_external_url(self: AcpRuntime, request_id: int | str, par
             logger.info("MCP consent URL not opened: %s", refusal)
             await self.send_error(request_id, _MCP_URL_NOT_OPENED, refusal)
         else:
+            if self._mcp_secret_server is not None and isinstance(url, str):
+                self._mcp_secret_server.link_shown(url)
             await self.send_response(request_id, {"success": True})
     except AcpRuntimeDead:
         return

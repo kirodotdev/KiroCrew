@@ -2,7 +2,8 @@
 
 The crash-dump file and exit budget the watchdog is armed with, the 5-second heartbeat
 that beats it, the prior session's crash dump reported once, the healthy-boot
-marker both entrypoints dispatch once ready, and the watchdog's shutdown.
+marker (the dashboard dispatches it once every saved chat is back, the API-only server
+at ready), and the watchdog's shutdown.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
         LowBatteryNotifier,
         TreeHold,
         attribute_dump,
+        boot_start,
         claim_dump_notification,
         data_home,
         describe,
@@ -38,6 +40,7 @@ if TYPE_CHECKING:
         register_pre_exec_stop,
         resolve_loop_stall_exit_after,
         rotate_dumps,
+        shutdown_event,
         sweep_stale_dumps,
         watchdog_reasons,
     )
@@ -89,8 +92,9 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
         # Config failure must not erase the managed-service grace that protects
         # the process while its config filesystem is itself under pressure.
         _exit_after = float(resolve_loop_stall_exit_after(environ=_launch_environment))
-    # The desktop app's own liveness probe ends a silent gateway about a minute in, so
-    # a gateway it hosts keeps the exact alarm through a host memory stall too.
+    # The desktop app's own liveness probe waits for about five minutes at most, and for
+    # about one where it cannot read the stall deadline, so a gateway it hosts keeps
+    # the exact alarm through a host memory stall too.
     desktop_hosted = hosted_by_desktop()
     # Through a host memory stall the watchdog asks the memory guard, off the loop,
     # to stop trees before it exits, and writes why it held or exited
@@ -359,19 +363,32 @@ def _spawn_watchdog_reasons(state: DashboardState) -> None:
     task.add_done_callback(state._background_tasks.discard)
 
 
-def _dispatch_healthy_boot_marker(state: DashboardState) -> None:
-    """Write the healthy-boot marker without holding readiness behind it.
+def _dispatch_healthy_boot_marker(
+    state: DashboardState, *, after: asyncio.Task[None] | None = None
+) -> None:
+    """Write the healthy-boot marker without holding the start behind it.
 
-    Dispatched rather than awaited. The data home can be on network storage,
-    and this coroutine's RETURN is what publishes ``KIROCREW_READY``, so
-    awaiting the write would let a stalled mount hold readiness open forever
-    -- and a supervisor waiting on that line respawns straight into the same
-    hang. Everything the marker is for belongs to the NEXT boot, so nothing
-    here needs it to have landed.
+    Dispatched rather than awaited. The data home can be on network storage, and
+    a stalled mount would hold whoever waited for the write. In the API-only
+    server that is the ``KIROCREW_READY`` line, which follows the return of the
+    function that calls this, and a supervisor waiting on that line respawns
+    straight into the same hang. Everything the marker is for belongs to the
+    NEXT boot, so nothing here needs it to have landed.
 
     Tracked in ``state._background_tasks`` so the task is not collected
     mid-write and shutdown can see it.
+
+    The apps' backends are part of the battery the marker says got away, so it is
+    written once they have started, and once *after*, the dashboard's boot MCP probe, is
+    over: it starts a child per configured server. ``asyncio.wait`` never raises.
     """
-    task = asyncio.create_task(asyncio.to_thread(record_healthy_boot), name="healthy-boot-marker")
+
+    async def _record() -> None:
+        if after is not None:
+            await asyncio.wait({after})
+        if await boot_start.wait_until_all_started() and not shutdown_event.is_set():
+            await asyncio.to_thread(record_healthy_boot)
+
+    task = asyncio.create_task(_record(), name="healthy-boot-marker")
     state._background_tasks.add(task)
     task.add_done_callback(state._background_tasks.discard)

@@ -34,6 +34,7 @@ from kiro_crew.session_lifecycle import (
 )
 from kiro_crew.slack.handler import is_allowed_user, is_owner, is_shared_listed, is_shared_user
 from kiro_crew.slack.interactions_context import _orch, ack_button
+from kiro_crew.slack.reconnect import client_after_reconnect
 
 logger = logging.getLogger("kiro_crew.slack.interactions")
 
@@ -361,7 +362,8 @@ async def _handle_session_resume(
     # the user's DM channel so the choice buttons land somewhere visible.
     if not channel:
         try:
-            dm_id = await _orch.slack.open_dm(user_id)
+            slack = await client_after_reconnect(_orch)
+            dm_id = await slack.open_dm(user_id)
         except Exception:
             logger.exception("session_resume: open_dm failed for user %s", user_id)
             dm_id = ""
@@ -384,7 +386,8 @@ async def _handle_session_resume(
                 logger.exception("session_resume: response_url POST failed")
         elif channel:
             try:
-                await _orch.slack.post_message(channel, label)
+                slack = await client_after_reconnect(_orch)
+                await slack.post_message(channel, label)
             except Exception:
                 logger.exception("session_resume: post_message to %s failed", channel)
         return
@@ -437,7 +440,8 @@ async def _handle_session_resume(
             logger.exception("session_resume: response_url POST failed")
     elif channel:
         try:
-            await _orch.slack.post_blocks(
+            slack = await client_after_reconnect(_orch)
+            await slack.post_blocks(
                 channel, blocks, f"Resume {title} \u2014 choose Thread or DM"  # type: ignore[arg-type]
             )
         except Exception:

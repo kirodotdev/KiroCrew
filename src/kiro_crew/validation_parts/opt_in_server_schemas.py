@@ -13,7 +13,7 @@ import dataclasses
 import re
 from typing import Any
 
-from kiro_crew import member_goals as _goals
+from kiro_crew import member_goals_bounds as _goals
 from kiro_crew.constants import MAX_SHORT_STRING
 from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, ValidationError
 from kiro_crew.work_vocab import (
@@ -561,6 +561,11 @@ DASHBOARD_SAVE_SCHEMA = ToolSchema(
         # behaves as it did before widgets existed. Typed only as a list for the same
         # reason as above; ``dashboard_widgets`` owns the shape and its refusals.
         FieldSpec("widgets", list),
+        # Optional, with the same keep-when-absent rule as ``widgets``: the page's own
+        # refresh scripts. ``artifact_store.dashboard_refresh`` owns the shape.
+        FieldSpec("refresh", list),
+        # The same again: summaries of the refresh data (``dashboard_summaries``).
+        FieldSpec("summaries", list),
     ],
 )
 

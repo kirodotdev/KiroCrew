@@ -82,6 +82,34 @@ def reset_published() -> None:
         _published.pressure_gb = _published.critical_gb = 0.0
 
 
+def session_engines(manager: Any) -> list[tuple[str, Any, int]]:
+    """``(ACP session id, runtime, runtime pid)`` of each live session of *manager*.
+
+    The pid is the one the guard reads for the session (``session_runtime_pids``). The
+    id is ``""`` before the session has one, and the runtime is None for a session that
+    runs on a process of its own. A runtime no session entry holds (a sub-agent's
+    companion, the background runtime, a process only a sub-agent's claim holds) follows as ``("", runtime, pid)``. On the loop.
+    """
+    found: list[tuple[str, Any, int]] = []
+    for _key, pid, session in manager._cleanup_boundary().session_runtime_pids():
+        client = getattr(getattr(session, "provider", None), "client", None)
+        acp_id = getattr(client, "session_id", None)
+        runtime = getattr(client, "_runtime", None)
+        found.append((acp_id if isinstance(acp_id, str) else "", runtime, pid))
+    found.extend(("", runtime, pid) for runtime, pid in manager._companion_runtimes())
+    # A process only a sub-agent still holds: its principal's session is gone and it is
+    # no companion, so the tenancy claim is the one record of it.
+    from kiro_crew.runtime_ownership import RUNTIME_TENANCY
+
+    seen = {pid for _id, _runtime, pid in found}
+    found.extend(
+        ("", runtime, pid)
+        for runtime, pid in RUNTIME_TENANCY.claimed_session_runtimes()
+        if pid not in seen
+    )
+    return found
+
+
 def inputs_of(manager: Any) -> Inputs:
     """Read the guard's inputs from *manager* now. On the loop, with no await between
     the reads, so no coroutine can change the maps in between."""

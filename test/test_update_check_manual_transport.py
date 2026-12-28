@@ -112,7 +112,7 @@ def git_checkout(monkeypatch, tmp_path):
     monkeypatch.setattr(updates, "repo_exec_config_reason", _probe)
     record: dict[str, object] = {"fetches": [], "probes": probes, "stderr": [], "envs": []}
 
-    async def _fetch(proj, remote, branch, *, git, env, timeout):
+    async def _fetch(proj, remote, branch, *, git, env, timeout, paths):
         signed_in, stderr = _helper_answers(dict(env))
         record["fetches"].append(signed_in)  # type: ignore[union-attr]
         record["stderr"].append(stderr)  # type: ignore[union-attr]

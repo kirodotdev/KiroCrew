@@ -203,3 +203,63 @@ def test_block_scrubs_the_crewmate_name_like_the_identity_block(builder, monkeyp
     assert scrubbed != forged_key
     assert "[PERMANENT RULES]" not in naming_line
     assert f'"{scrubbed}"' in naming_line
+
+
+def _after_compaction(builder, tmp_path, *, mounted: bool | None = True, **turn) -> str:
+    """The message of the first turn after a compaction in a crewmate's chat."""
+    provider = None if mounted is None else _direct_provider(mounted, str(tmp_path))
+    text, _ = builder.build_message(
+        "hand this to a worker",
+        False,
+        "dashboard_member-atlas-bot",
+        **{"mode": "member", "needs_reinjection": True, "context_provider": provider} | turn,
+    )
+    return text
+
+
+@pytest.mark.parametrize(
+    ("mounted", "configured", "expected"),
+    [(True, False, True), (False, True, False), (None, True, True), (None, False, False)],
+)
+def test_the_first_turn_after_a_compaction_carries_the_block(
+    builder, monkeypatch, tmp_path, mounted, configured, expected
+):
+    """The compaction dropped it with the session start, under the same gate."""
+    _capable(monkeypatch, configured)
+    text = _after_compaction(builder, tmp_path, mounted=mounted)
+    assert (BLOCK in text) is expected, (mounted, configured)
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [{"needs_reinjection": False}, {"minimal_context": True}, {"mode": ""}],
+    ids=["no compaction", "minimal turn", "not a crewmate's chat"],
+)
+def test_no_other_later_turn_carries_the_block(builder, monkeypatch, tmp_path, turn):
+    _capable(monkeypatch, True)
+    assert BLOCK not in _after_compaction(builder, tmp_path, **turn)
+
+
+@pytest.mark.parametrize("ledger", [True, False])
+def test_the_block_comes_back_as_the_session_start_sent_it(builder, monkeypatch, tmp_path, ledger):
+    from kiro_crew import member_mate_tools
+    from kiro_crew.config.sections_session import KiroCrewAgentConfig
+    from kiro_crew.context_assembly import member
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
+
+    cfg = KiroCrewConfig()
+    cfg.agents["Atlas Bot"] = KiroCrewAgentConfig(member_id="atlas-bot", kiro_agent="Atlas Bot")
+    monkeypatch.setattr(ctx.KiroCrewConfig, "load", lambda: cfg)
+    monkeypatch.setattr(ctx, "agent_skill_globs", lambda agent, **_: [])
+    monkeypatch.setattr(member_mate_tools, "binding_has_ledger_tools", lambda binding: ledger)
+    block = member.operating_mode_block("Atlas Bot", ledger=ledger)
+    start = builder.build_session_context(
+        agent=MATE_CONDUCTOR_AGENT,
+        session_key="dashboard_member-atlas-bot",
+        mode="member",
+        member_dispatch_mounted=True,
+    )
+    later = _after_compaction(builder, tmp_path, agent=MATE_CONDUCTOR_AGENT)
+    assert start.count(block) == 1
+    # ``build_message`` folds the whole message's dashes and quotes to ASCII.
+    assert later.count(block.translate(ctx._MULTIBYTE_TABLE)) == 1

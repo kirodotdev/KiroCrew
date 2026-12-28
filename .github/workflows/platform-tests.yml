@@ -230,6 +230,27 @@ jobs:
             exit 1
           }
 
+      # The launchd ssh-agent socket rule is a Seatbelt rule, so only a real child on real
+      # Darwin shows what it refuses and what it leaves alone: four cases, one refused and
+      # three that connect as before. As above, `-q` names no test and a skip exits 0, so
+      # it runs by node id here, and the step fails unless pytest's summary line is
+      # exactly "4 passed" (warnings allowed). The test binds a socket at the launchd
+      # agent's own path shape, so it is opt-in: only this step sets the variable, and
+      # the cases skip in the shards and on a developer's machine.
+      - name: Assert the launchd ssh-agent socket cases pass on macOS
+        env:
+          KIROCREW_TEST_LAUNCHD_SOCKET: "1"
+        run: |
+          set -o pipefail
+          echo "::remove-matcher owner=python::"
+          pytest -v -n0 --no-cov --color=no --timeout=300 \
+            "test/test_sandbox_plan.py::test_the_kernel_refuses_the_launchd_ssh_agent_only_on_strict_without_the_forward" \
+            | tee launchd-agent.log
+          grep -qE '^=+ 4 passed(, [0-9]+ warnings?)? in [0-9.]+s' launchd-agent.log || {
+            echo "::error::the launchd ssh-agent socket test did not pass all 4 cases on macOS"
+            exit 1
+          }
+
       - name: Terminal handler suite (verbose, so a darwin PTY hang names its test)
         # test/macos-collect-ignore.txt keeps these files (test_terminal_handler.py
         # and its topic parts) out of the shards and this step runs them instead:

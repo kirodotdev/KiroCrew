@@ -114,6 +114,21 @@ def compose(
                 fn.__code__ = _requalify(fn.__code__, prefix)
 
 
+def borrow(namespace: dict[str, Any], owners: Iterable[ModuleType]) -> None:
+    """Give *namespace* its own copy of every owner function it has imported.
+
+    For a second module that runs some functions of a facade's owners on its own names,
+    without loading the facade: ``kiro_crew.dashboard.first_stage`` beside
+    ``kiro_crew.dashboard.server``. Nothing changes in the owners, so the facade's own
+    :func:`compose` finds and rebinds them whichever of the two is imported first, and a
+    patch of either module's name reaches that module's copies alone.
+    """
+    paths = {owner.__file__ for owner in owners}
+    for name, value in list(namespace.items()):
+        if isinstance(value, FunctionType) and value.__code__.co_filename in paths:
+            namespace[name] = rebind(value, namespace)
+
+
 def _functions_of(member: Any) -> list[FunctionType]:
     """The plain functions a class member wraps: itself, a static/class method, a property."""
     if isinstance(member, FunctionType):

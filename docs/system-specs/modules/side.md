@@ -204,7 +204,10 @@ restored panel draws the stopped turn as the live one did; a cancel the stop did
 not make (a shutdown) stores nothing. The queue is held, not drained, until the
 next submit. The panel's Stop
 control (`SideChat`) calls this route; `website/src/test/SideChat.stop.test.tsx`
-pins it.
+pins it. It also ends a question that would start a turn and has no answer yet, in the
+page: one the panel still asks again because the chat is loading is not asked any more.
+A question that never went out has its text back in the composer without a notice, and the
+route's refusal is not shown for that press (`website/src/test/SideChat.sendReceipt.test.tsx`).
 
 **Reload.** A page reload empties the panel, but the sidecar lives on the slot
 until it is closed or the gateway restarts, and the next question joins it. So
@@ -651,8 +654,10 @@ native read runs outside the gate, and the guarantee holds because it is a
 read. kiro-cli trusts it only inside the session cwd; a read outside it raises
 a permission request. So the derived spec also adds `deniedPaths` under
 `toolsSettings` `grep`, `glob` and one read key (`read`, else `fs_read`), built from
-`security.sandbox_credential_targets()` (the list the claude side session
-denies), and kiro-cli refuses those reads itself even inside the cwd
+`security.sandbox_credential_targets()` and, on Windows, each profile-folder store
+under a moved `%APPDATA%` or `%LOCALAPPDATA%` as the environment names it (fully
+qualified), and each one where that folder resolves to, both from one root lookup
+(`security.credential_rule_targets()`, the list the claude side session denies), and kiro-cli refuses those reads itself even inside the cwd
 (`side_readonly_spec.credential_denied_paths`). FAIL CLOSED: a turn whose spec
 cannot be derived or published is refused with a coded error
 (`ReadOnlySpecError.code`: `unsafe_name`, `base_spec_missing`,
@@ -823,8 +828,9 @@ session confined (`ClaudeAcpClient._claude_session_meta`):
   either, so it does not cover a native read in a side turn.
 - Inline `permissions.deny` rules fence the host's sensitive paths from the read
   tools: `Read(//<target>)` and `Read(//<target>/**)` for every entry of
-  `security.sandbox_credential_targets()`, the set the sandbox mask denies
-  (`acp/client_claude_session._claude_side_read_deny_rules`). Claude Code checks a deny rule from
+  `security.sandbox_credential_targets()`, the set the sandbox mask denies, and of
+  each Windows profile-folder store as configured and where its folder resolves, both from one root lookup
+  (`security.credential_rule_targets()`, `acp/client_claude_session._claude_side_read_deny_rules`). Claude Code checks a deny rule from
   any source before an allow rule, applies Read rules to Grep and Glob (best
   effort, in its own words), and denies a symlink whose target a rule matches,
   so an inherited allow rule or

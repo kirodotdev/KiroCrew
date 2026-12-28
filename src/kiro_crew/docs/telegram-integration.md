@@ -199,7 +199,8 @@ failing silently.
 
 When the agent wants to run something that needs your say-so, you get three
 buttons: **Approve** this one, **Deny** it, or **Trust this conversation** —
-which auto-approves the rest of this conversation's tools. The prompt shows the
+which auto-approves the rest of this conversation's tools, except a cloud command that
+cannot be undone, which asks each time. The prompt shows the
 tool's actual arguments, so "approve bash?" becomes "approve `rm -rf
 /tmp/build`?", which is the difference between a decision and a guess. These
 prompts appear only while `agent.approval_mode` is `interactive`; under the

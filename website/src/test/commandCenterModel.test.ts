@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { FAILED_WORKFLOW_BLOCKED_MS, buildCommandCenter, questionText, runTitle, scopedSlots, slotKey, type CommandCenterSources } from '../pages/chat/command-center/model'
+import answerableCases from '../../../test/fixtures/inbox_answerable_cases.json'
+import { FAILED_WORKFLOW_BLOCKED_MS, buildCommandCenter, decidedInItsChat, questionText, runTitle, scopedSlots, slotKey, type CommandCenterSources } from '../pages/chat/command-center/model'
 import { slotNeedsMe } from '../pages/chat-sidebar/needsMeCard'
 import type { ChatSlot, SubagentActivity } from '../types'
 
@@ -244,6 +245,16 @@ describe('command center projection', () => {
     expect(model.attention.map(a => a.id)).toEqual(['native-approval:root:same:row-same', 'native-approval:child:same:row-same'])
     expect(model.attention.map(a => a.approvalMode)).toEqual(['normal', 'trust_reads'])
   })
+  it('keeps what a yes covers for the session on a native approval', () => {
+    const approval = { origin: 'native' as const, request_mid: 'row', request_id: 'req', tool: 'shell', tool_input: 'aws ec2 x', tool_kind: 'execute', session_allow: 'aws ec2' }
+    const model = buildCommandCenter(sources({ slots: [slot('root', { pending_approval: true, pending_approval_info: approval })] }))
+    expect(model.attention[0].approval?.session_allow).toBe('aws ec2')
+  })
+  it('lists a security-rule override with no buttons, whichever registry holds it', () => {
+    const approval = { origin: 'native' as const, request_mid: 'row', request_id: 'req', tool: 'shell', tool_input: 'x', tool_kind: 'execute', deny_override: '1' }
+    const model = buildCommandCenter(sources({ slots: [slot('root', { pending_approval: true, pending_approval_info: approval })] }))
+    expect(model.attention.map(a => [a.id, a.approval])).toEqual([['session-approval:root', undefined]])
+  })
   it('counts only explicit failed and stalled runs as blocked', () => {
     const model = buildCommandCenter(sources({ subagents: { root: {
       running: agent('running'), error: agent('error', { status: 'error', error: 'failed' }),
@@ -364,5 +375,21 @@ describe('effectiveApprovalMode', () => {
     expect(effectiveApprovalMode('normal', slot)).toBe('trust')
     expect(effectiveApprovalMode('normal', slot)).toBe(slotApprovalMode('normal', slot))
     expect(effectiveApprovalMode('normal', { ...slot, trust_scope: '' })).toBe('normal')
+  })
+})
+
+describe('an approval only its chat decides', () => {
+  it('gives every case of the table the gateway reads', () => {
+    for (const c of answerableCases.cases) expect(decidedInItsChat(c.approval, c.slot), c.name).toBe(c.in_its_chat)
+  })
+
+  // The bell's rule only: the Command Center keeps its buttons on these two kinds.
+  it.each([{ soft_confirm: 's3.rb' }, { aws_first_use: '1' }])('leaves the Command Center its Approve and Reject (%o)', mark => {
+    const native = { origin: 'native' as const, request_mid: 'm1', request_id: 'r1', tool: 'shell', tool_input: 'aws s3 rb', tool_kind: 'execute', ...mark }
+    const own = buildCommandCenter(sources({ slots: [slot('root', { pending_approval: true, pending_approval_info: native })] }))
+    expect(own.attention.map(a => [a.id, a.approval?.id])).toEqual([['native-approval:root:r1:m1', 'r1']])
+    expect(decidedInItsChat(own.attention[0].approval!, own.attention[0].slot)).toBe(true)
+    const listed = buildCommandCenter(sources({ slots: [slot('root')], approvals: [{ id: 'req', instance: 'inst', slot: 'dashboard:root', tool: 'shell', ...mark }] }))
+    expect(listed.attention.map(a => [a.id, a.approval?.id])).toEqual([['approval:root:req:inst', 'req']])
   })
 })

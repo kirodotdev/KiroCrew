@@ -5,6 +5,7 @@ import { Trans } from 'react-i18next'
 import { Check, CircleHelp, TriangleAlert, X } from 'lucide-react'
 
 import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, agentChoiceSaved, configuredAcpBackend, DEFAULT_ACP_BACKEND, mcpWholeServerDeny, setupMarkerErrorBody, setupMarkerErrorMessage } from '../../api/acpBackend'
+import { apiErrorCode } from '../../api/apiError'
 import { api } from '../../api/client'
 import type { AcpBackendProbe } from '../../api/client'
 import ErrorBoundary from '../../components/ErrorBoundary'
@@ -32,6 +33,7 @@ import { HarnessPickerList } from '../../components/agentHarness/HarnessPickerLi
 import { HarnessInstallDetail } from '../../components/agentHarness/HarnessInstallDetail'
 import { KIRO_PREREQUISITE_KEY } from '../../hooks/useKiroPrerequisite'
 import type { CrewmateHarnessReadout } from '../../api/client'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 
 /** The config field the switch owns. Also the schema path the options are gated on. */
 const CONFIG_KEY = 'agent.acp_backend'
@@ -40,6 +42,7 @@ const CONFIG_KEY = 'agent.acp_backend'
 const KIRO = ACP_BACKEND_KIRO
 /** Kiro CLI's install guide: the same page as `OFFICIAL_INSTALL_DOCS_URL` (kiro_prerequisite_status.py). */
 const CLAUDE = 'claude'
+const CODEX = 'codex'
 const KAS = ACP_BACKEND_KAS
 const STRANDS = 'strands'
 const DEEPSEEK = 'deepseek'
@@ -343,7 +346,7 @@ export function AgentBackendTab() {
    * render a match rather than a race, and it also keeps the message: re-highlight A
    * and the error it earned is still there.
    */
-  const [stripError, setStripError] = useState<{ backend: string; message: string } | null>(null)
+  const [stripError, setStripError] = useState<{ backend: string; message: string; report?: ErrorReport } | null>(null)
   const schema = useConfigSchema()
   // Platform facts for the Kiro CLI install commands; the same entry the setup gate reads.
   const prereqQ = useQuery({ queryKey: KIRO_PREREQUISITE_KEY, queryFn: () => api.kiroPrerequisite(), staleTime: 60_000 })
@@ -516,7 +519,12 @@ export function AgentBackendTab() {
       }
       setStripError({
         backend,
-        message: i18nT('pages.developer.agentBackendTab.install_check_failed'),
+        // The in-app restart keeps the old PATH, so this message must not name it.
+        message: apiErrorCode(error) === 'saved_path_read_failed'
+          ? i18nT('pages.developer.agentBackendTab.saved_path_unread')
+          : i18nT('pages.developer.agentBackendTab.install_check_failed'),
+        // Translated text matches no journal entry, so the hand-off needs the report itself.
+        report: reportForError(error),
       })
     },
   })
@@ -1104,15 +1112,16 @@ export function AgentBackendTab() {
   }
 
   /**
-   * What the three Kiro-or-Claude choices ARE, one plain line each above the
-   * state, and which sign-in each one uses: the names alone do not tell Kiro
-   * Agent from Kiro CLI. Shown whatever the install state, because it is the
-   * reason to pick one.
+   * Which sign-in the Kiro, Claude and Codex choices use, one plain line each
+   * above the state; the Kiro and Claude lines also say what the choice IS,
+   * because the names alone do not tell Kiro Agent from Kiro CLI. Shown whatever
+   * the install state, because it is the reason to pick one.
    */
   const description = (value: string): string | null => {
     if (value === KAS) return i18nT('pages.developer.agentBackendTab.kas_kiro_agent_description')
     if (value === KIRO) return i18nT('pages.developer.agentBackendTab.kiro_cli_description')
     if (value === CLAUDE) return i18nT('pages.developer.agentBackendTab.claude_code_description')
+    if (value === CODEX) return i18nT('pages.developer.agentBackendTab.codex_description')
     return null
   }
 
@@ -1515,6 +1524,7 @@ export function AgentBackendTab() {
                     {stripError?.backend === value && (
                       <ErrorNotice
                         message={stripError.message}
+                        report={stripError.report}
                         variant="inline"
                         askAgent
                         onDismiss={() => setStripError(null)}

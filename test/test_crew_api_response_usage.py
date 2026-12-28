@@ -8,6 +8,7 @@ keeps its billing between turns, as a reused engine session does.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -30,15 +31,20 @@ from test_crew_api_responses_json_schema import ASKED, GOOD, _ResultTurn
 
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.types import STOP_REASON_CANCELLED, STOP_REASON_END_TURN, TurnUsage
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard import crew_api_idempotency as idem
 from kiro_crew.dashboard import crew_api_responses as responses
-from kiro_crew.dashboard.chat_turn.turn_stats import _note_turn_billed
+from kiro_crew.dashboard.chat_turn.queue_cycle import _TurnExit
 from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND
 from kiro_crew.dashboard.handlers import usage as usage_mod
+from kiro_crew.dashboard.turn_billed import _note_turn_billed
 from kiro_crew.dashboard.turn_dispatch import TurnTimeoutError, spawn_guarded_turn
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+from kiro_crew.shared_crew import turn_gate
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 TOKENS = TurnUsage(
     input_tokens=3, cache_read_tokens=40, cache_creation_tokens=7, output_tokens=5, cost_usd=0.2
@@ -49,7 +55,9 @@ CREDITS = TurnUsage(credits=1.5)
 
 def _bill(slot: Any, usage: TurnUsage | None) -> None:
     if usage is not None:
-        _note_turn_billed(SimpleNamespace(slot=slot, _turn_usage_noted=False), usage)
+        _note_turn_billed(
+            SimpleNamespace(slot=slot, _turn_usage_noted=False, turn_exit=_TurnExit()), usage
+        )
 
 
 class _Billed(_Turn):
@@ -242,6 +250,65 @@ async def test_a_recovered_turn_gives_both_attempts(client, monkeypatch) -> None
     assert body["usage"] == {"input_tokens": 100, "output_tokens": 10, "total_tokens": 110}
 
 
+# ── a background turn ────────────────────────────────────────────────────────
+
+
+BACKGROUND = {**ASK, "background": True}
+
+
+async def _ended(client, response_id: str) -> dict[str, Any]:  # noqa: F811
+    store = client.app[responses.STORE_KEY]
+    await async_wait_until(lambda: response_id not in store.live)
+    read = await client.get(f"{PATH}/{response_id}", headers=AS_OWNER)
+    assert read.status == 200, await read.text()
+    body = await read.json()
+    _valid("Response", body)
+    return body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("billed", "given"), [(TOKENS, TOKENS_GIVEN), (CREDITS, {"credits": 1.5}), (None, None)]
+)
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_a_background_turn_is_read_back_with_what_it_used(
+    client, monkeypatch, billed, given, cancelled  # noqa: F811
+) -> None:
+    turn = _runs(monkeypatch, _Billed(billed))
+    turn.release = asyncio.Event()
+
+    async def _stop_turn(_key: str, **_kwargs: Any) -> str:
+        turn.entered[0]["slot"].task.cancel()
+        return "soft"
+
+    client.state.sessions.stop_turn = _stop_turn
+    client.state.sessions.compaction_in_flight = lambda _key: False
+    _response, body = await _ask(client, BACKGROUND)
+    # Billed before the answer: neither it nor a read of the running turn says so.
+    assert (body["status"], body["usage"]) == ("queued", None)
+    running = await client.get(f"{PATH}/{body['id']}", headers=AS_OWNER)
+    running = await running.json()
+    assert (running["status"], running["usage"]) == ("in_progress", None)
+    if cancelled:
+        stopped = await client.post(f"{PATH}/{body['id']}/cancel", headers=AS_OWNER)
+        assert (await stopped.json())["usage"] == given
+    else:
+        turn.release.set()
+    ended = await _ended(client, body["id"])
+    assert (ended["status"], ended["usage"]) == ("cancelled" if cancelled else "completed", given)
+
+
+@pytest.mark.asyncio
+async def test_a_background_turn_that_failed_is_read_back_with_what_it_used(
+    client, monkeypatch  # noqa: F811
+) -> None:
+    turn = _runs(monkeypatch, _Billed(TOKENS))
+    turn.raises = RuntimeError("engine gone")
+    _response, body = await _ask(client, BACKGROUND)
+    ended = await _ended(client, body["id"])
+    assert (ended["status"], ended["usage"]) == ("failed", TOKENS_GIVEN)
+
+
 # ── the real turn ────────────────────────────────────────────────────────────
 
 
@@ -266,6 +333,7 @@ def engine(client, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(chat_runner, "_recovery_delay", AsyncMock())
     provider = MagicMock()
     provider.client = provider
+    provider.capabilities = capabilities_for(ACP_BACKEND_KAS)
     provider.shutdown = AsyncMock()
     provider.context_usage_pct = MagicMock(return_value=1.0)
     provider.last_prompt_stats = _Stats(TurnUsage())
@@ -286,6 +354,9 @@ def engine(client, monkeypatch, tmp_path):  # noqa: F811
     sessions.record_failure = AsyncMock()
     client.state.is_yolo_active = MagicMock(return_value=False)
     monkeypatch.setattr(responses, "_run_chat", chat_runner._run_chat)
+    # A turn that overlaps its continuation leaves its finished task in this registry, and
+    # the task holds the test's whole gateway: about 12 MB a test for the life of the worker.
+    monkeypatch.setattr(turn_gate, "_UNADMITTED_RUNNING", {})
     return provider
 
 
@@ -361,3 +432,32 @@ async def test_a_usage_row_that_cannot_be_written_still_counts_once(
     engine.plays = [_breaks(engine, CREDITS, MALFORMED)]
     _response, body = await _ask(client)
     assert (body["status"], body["usage"]) == ("failed", {"credits": 1.5})
+
+
+@pytest.mark.asyncio
+async def test_a_real_background_turn_stopped_midway_keeps_what_it_was_billed(
+    client, engine  # noqa: F811
+) -> None:
+    billed = asyncio.Event()
+
+    async def _never_ends():
+        engine.last_prompt_stats = _Stats(CREDITS)
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Half. ")
+        billed.set()
+        await asyncio.Event().wait()
+
+    async def _stop_turn(key: str, **_kwargs: Any) -> str:
+        (slot,) = [s for s in client.state._slots.values() if s.key.startswith("resp-")]
+        slot.task.cancel()
+        return "soft"
+
+    client.state.sessions.stop_turn = _stop_turn
+    client.state.sessions.compaction_in_flight = lambda _key: False
+    engine.plays = [_never_ends]
+    _response, body = await _ask(client, BACKGROUND)
+    assert body["status"] == "queued"
+    await await_until(billed, what="the engine to bill the turn")
+    stopped = await client.post(f"{PATH}/{body['id']}/cancel", headers=AS_OWNER)
+    assert stopped.status == 200, await stopped.text()
+    ended = await _ended(client, body["id"])
+    assert (ended["status"], ended["usage"]) == ("cancelled", {"credits": 1.5})

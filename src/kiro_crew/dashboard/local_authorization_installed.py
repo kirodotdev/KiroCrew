@@ -11,7 +11,9 @@ belongs to the grant (``crew_api_app_turn``).
 
 * :func:`turn_on` runs when the owner turns the App on. It makes the grant, or resumes
   one paused because the App was off, and sets its scopes and Bots to what the owner
-  approved. A grant paused by the owner stays paused.
+  approved. A grant paused by the owner stays paused. An App whose owner approved no
+  scope but a tool for its own Bots' work gets a grant with no scopes: its token opens
+  no route a scope guards, and the grant carries the owner's pause and revoke.
 * :func:`turn_off` pauses it with ``pause.by`` ``app_off``; only :func:`turn_on`
   resumes such a pause. :meth:`LocalAuthorization.verify` also reads the owner-enable
   marker on every request, so an App that is off is refused when this write failed.
@@ -27,7 +29,7 @@ One App has at most one live grant: :func:`turn_on` revokes any other first.
 from __future__ import annotations
 
 import secrets
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -36,11 +38,14 @@ from kiro_crew.apps.crew_api_grant import (
     INSTALLED_SCOPES,
     UNATTENDED_ENTITLEMENT,
     installed_scopes,
+    own_bot_tools,
     same_install_digest,
     unattended_entries,
     unattended_tools,
 )
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard import local_authorization_damaged as damaged
+from kiro_crew.dashboard.local_authorization_audit import Change, write_audited
 from kiro_crew.sel import sel
 
 #: What an installed App's grant records as its end. Every reader of the record
@@ -82,15 +87,26 @@ def _live_of(state: Mapping[str, Any], app: str) -> list[tuple[str, dict[str, An
     ]
 
 
-def _audit(operation: str, caller: str, grant_id: str, app: str, outcome: str) -> None:
-    sel().log_api_access(
-        caller=caller,
-        operation=f"local_auth.installed.{operation}",
-        outcome=outcome,
-        source="local-authorization",
-        resources=f"grant={grant_id} app={app}",
-        critical=True,
-    )
+def _damaged_of(
+    state: Mapping[str, Any], app: str, install: str | None = None
+) -> list[tuple[str, dict[str, Any]]]:
+    """*app*'s damaged grants, for a caller that revokes them; not one of *install*."""
+    ids = [
+        gid
+        for gid, row in damaged.apps(state).items()
+        if row["app"] == app and not same_install_digest(row.get("install"), install)
+    ]
+    return [(gid, g) for gid in ids if (g := damaged.to_revoke(state, gid)) is not None]
+
+
+def _change(operation: str, grant_id: str, app: str, done: str) -> Change:
+    return Change(f"local_auth.installed.{operation}", done, f"grant={grant_id} app={app}")
+
+
+def _write(
+    store: la.LocalAuthorization, serialized: str, changes: Iterable[Change], caller: str
+) -> None:
+    write_audited(store, serialized, changes, caller=caller, log=sel().log_api_access)
 
 
 #: Every entitlement only an installed App's grant holds, in the order a grant lists them.
@@ -104,6 +120,13 @@ def _entitled_by(entitlement: object, approved: Iterable[str]) -> bool:
     if entitlement == UNATTENDED_ENTITLEMENT:
         return bool(unattended_tools(approved))
     return any(INSTALLED_ONLY_SCOPES.get(s) == entitlement for s in approved)
+
+
+def earns_grant(approved: Iterable[str]) -> bool:
+    """Whether the *approved* ``permissions.crewApi`` entries need a grant: a scope, or a
+    tool the App's turns on its own Bots run unasked, which are judged by the grant."""
+    approved = list(approved)
+    return bool(installed_scopes(approved) or own_bot_tools(approved))
 
 
 def _apply(grant: dict[str, Any], terms: InstalledTerms) -> None:
@@ -123,30 +146,43 @@ def _apply(grant: dict[str, Any], terms: InstalledTerms) -> None:
 
 
 def turn_on(
-    store: la.LocalAuthorization, app: str, terms: InstalledTerms, *, caller: str
+    store: la.LocalAuthorization,
+    app: str,
+    terms: InstalledTerms,
+    *,
+    caller: str,
+    create: bool = True,
 ) -> str | None:
     """Give *app* its grant now that the owner turned it on; its id, or ``None`` when
-    the owner approved no scope it may hold (then any grant it had is revoked)."""
+    the owner approved nothing that needs one (then any grant it had is revoked), or
+    when it has none and *create* is false."""
     la._require_subject(caller)
-    now = store._clock()
     with store._revocations() as revoked, la._LOCK:
+        now = store._clock()
         state = store._load()
         live = _live_of(state, app)
-        scopes = installed_scopes(terms.scopes)
+        earned = earns_grant(terms.scopes)
         # A grant of an earlier install of this name is never this install's: a
-        # reinstall gets a new grant, whatever an uninstall could not revoke.
-        same = [(gid, g) for gid, g in live if same_install_digest(g.get("install"), terms.install)]
-        keep = same[-1] if same and scopes else None
+        # reinstall gets a new grant, whatever an uninstall could not revoke. Nor is one
+        # the owner asked to revoke kept: this write revokes it.
+        same = [
+            (gid, g)
+            for gid, g in live
+            if same_install_digest(g.get("install"), terms.install) and not store.revoke_asked(gid)
+        ]
+        keep = same[-1] if same and earned else None
+        # Decided under the lock that also revokes, so a revoke cannot slip between.
+        make = earned and create
         ended = [(gid, g) for gid, g in live if keep is None or gid != keep[0]]
+        ended += _damaged_of(state, app)
         for _gid, old in ended:
             la._revoke(old, now)
-        if keep is None and not scopes:
+        if keep is None and not make:
             if not ended:
                 return None
             serialized = store._encode(state, now)
-            for gid, _grant in ended:
-                _audit("revoke", caller, gid, app, "revoked")
-            store._write(serialized)
+            changes = [_change("revoke", gid, app, "revoked") for gid, _grant in ended]
+            _write(store, serialized, changes, caller)
             revoked.extend(gid for gid, _grant in ended)
             return None
         if keep is None:
@@ -168,16 +204,15 @@ def turn_on(
         else:
             grant_id, grant = keep
             operation = "update"
-            if (grant.get("pause") or {}).get("by") == la.PAUSED_BY_APP_OFF:
+            if damaged.shown_pause(grant).get("by") == la.PAUSED_BY_APP_OFF:
                 grant["status"] = la.ACTIVE
                 grant.pop("pause", None)
                 operation = "resume"
         _apply(grant, terms)
         serialized = store._encode(state, now)
-        for gid, _grant in ended:
-            _audit("revoke", caller, gid, app, "revoked")
-        _audit(operation, caller, grant_id, app, "updated")
-        store._write(serialized)
+        changes = [_change("revoke", gid, app, "revoked") for gid, _grant in ended]
+        changes.append(_change(operation, grant_id, app, "updated"))
+        _write(store, serialized, changes, caller)
         revoked.extend(gid for gid, _grant in ended)
         return grant_id
 
@@ -186,11 +221,14 @@ def turn_off(store: la.LocalAuthorization, app: str, *, caller: str) -> str | No
     """Pause *app*'s grant because the App is off; its id, or ``None`` when it has none.
 
     A grant the owner paused keeps that pause and its time. Nothing is written for a
-    grant already paused."""
+    grant already paused, and then no lock of the record is taken."""
     la._require_subject(caller)
-    now = store._clock()
-    # A pause revokes nothing, but its write may drop an expired grant whose stream goes.
-    with store._revocations(announce=False), la._LOCK:
+    live = _live_of(store._read(), app)
+    if not live or live[-1][1]["status"] == la.PAUSED:
+        return live[-1][0] if live else None
+    # On the event loop it waits for no lock.
+    with store._revocations(announce=False), la._unwaited_on_loop(la._LOCK):
+        now = store._clock()
         state = store._load()
         live = _live_of(state, app)
         if not live:
@@ -201,26 +239,33 @@ def turn_off(store: la.LocalAuthorization, app: str, *, caller: str) -> str | No
         grant["status"] = la.PAUSED
         grant["pause"] = {"by": la.PAUSED_BY_APP_OFF, "at": int(now)}
         serialized = store._encode(state, now)
-        _audit("pause", caller, grant_id, app, "updated")
-        store._write(serialized)
+        _write(store, serialized, [_change("pause", grant_id, app, "updated")], caller)
         return grant_id
 
 
 def narrow(store: la.LocalAuthorization, app: str, scopes: Iterable[str], *, caller: str) -> None:
     """Keep only *scopes* on *app*'s grant: never adds one, never resumes it. A grant
-    left with no scope is revoked; one left with no unattended tool loses
-    ``turns.unattended``."""
+    left with nothing that needs one (:func:`earns_grant`) is revoked; one left with no
+    unattended tool loses ``turns.unattended``."""
     la._require_subject(caller)
     allowed = set(scopes)
     tools = unattended_entries(sorted(allowed))
-    now = store._clock()
+    own_bots = bool(own_bot_tools(allowed))
 
     def narrower(grant: Mapping[str, Any]) -> bool:
-        return not set(grant.get("scopes", ())) <= allowed or (
-            UNATTENDED_ENTITLEMENT in grant.get("entitlements", ()) and not tools
+        held = set(grant.get("scopes", ()))
+        return (
+            not held <= allowed
+            or not (held or own_bots)
+            or (UNATTENDED_ENTITLEMENT in grant.get("entitlements", ()) and not tools)
         )
 
-    with store._revocations() as revoked, la._LOCK:
+    # A change that drops nothing takes no lock of the record, so it waits for none.
+    if not any(narrower(g) for _gid, g in _live_of(store._read(), app)):
+        return
+    # On the event loop a lock held elsewhere refuses the change (``la.RecordBusy``).
+    with store._revocations() as revoked, la._unwaited_on_loop(la._LOCK):
+        now = store._clock()
         state = store._load()
         live = _live_of(state, app)
         changed = [(gid, g) for gid, g in live if narrower(g)]
@@ -228,7 +273,7 @@ def narrow(store: la.LocalAuthorization, app: str, scopes: Iterable[str], *, cal
             return
         for grant_id, grant in changed:
             kept = [s for s in grant["scopes"] if s in allowed]
-            if kept:
+            if kept or own_bots:
                 grant["scopes"] = kept
                 grant["entitlements"] = [
                     e for e in grant.get("entitlements", ()) if _entitled_by(e, kept + tools)
@@ -236,122 +281,59 @@ def narrow(store: la.LocalAuthorization, app: str, scopes: Iterable[str], *, cal
             else:
                 la._revoke(grant, now)
         serialized = store._encode(state, now)
-        for grant_id, grant in changed:
-            ended = grant["status"] == "revoked"
-            _audit("revoke" if ended else "narrow", caller, grant_id, app, "updated")
-        store._write(serialized)
+        changes = [
+            _change("revoke" if g["status"] == "revoked" else "narrow", gid, app, "updated")
+            for gid, g in changed
+        ]
+        _write(store, serialized, changes, caller)
         revoked.extend(gid for gid, g in changed if g["status"] == "revoked")
 
 
-def _reconcile_step(
-    grant: Mapping[str, Any],
-    installs: Mapping[str, str],
-    on: set[str],
-    unread: frozenset[str] = frozenset(),
-) -> str | None:
-    """What :func:`reconcile` does to *grant*: ``"revoke"``, ``"pause"`` or ``None``.
-
-    An App in *unread* is still on disk but its install could not be read: its grant is
-    left as it is (its token is refused meanwhile, because ``verify`` reads the install
-    too), so a record that reads again keeps the grant and its conversations."""
-    if not la._live(grant) or grant.get("kind") != la.KIND_INSTALLED:
-        return None
-    app = str(grant.get("app", ""))
-    if app not in installs and app in unread:
-        return None
-    if not same_install_digest(grant.get("install"), installs.get(app)):
-        return "revoke"
-    if app not in on and grant["status"] == la.ACTIVE:
-        return "pause"
-    return None
+def apps_with_grant(store: la.LocalAuthorization) -> list[str]:
+    """The Apps that have a live grant, active or paused, or a damaged one."""
+    state = store._read()
+    names = {
+        str(g.get("app", ""))
+        for g in state["grants"].values()
+        if la._live(g) and g.get("kind") == la.KIND_INSTALLED
+    }
+    return sorted(names | {str(row["app"]) for row in damaged.apps(state).values()})
 
 
-def reconcile(
-    store: la.LocalAuthorization,
-    installs: Mapping[str, str],
-    enabled: Iterable[str],
-    *,
-    caller: str,
-    still_there: Callable[[str], bool] | None = None,
+def remove(
+    store: la.LocalAuthorization, app: str, *, caller: str, install: str | None = None
 ) -> list[str]:
-    """Revoke every installed grant whose App is gone or was reinstalled, and
-    pause one whose App is off; the ids revoked. Never makes or resumes a grant.
-
-    *installs* maps each installed App to ``crew_api_grant.install_of``; *enabled* names
-    the Apps the owner has enabled now. *still_there* says whether an App missing from
-    *installs* may still be on disk; such an App's grant is kept, not revoked. For a
-    gateway start, where an uninstall whose revoke failed is finished."""
+    """Revoke every grant of *app*, for its uninstall; the ids revoked. With *install* the
+    grant of that install (``crew_api_grant.install_of``) is kept. A change that ends
+    nothing takes no lock of the record."""
     la._require_subject(caller)
-    on = set(enabled)
-    with la._LOCK:
-        read = {
-            gid: g
-            for gid, g in store._load()["grants"].items()
-            if la._live(g) and g.get("kind") == la.KIND_INSTALLED
-        }
-    # Only the grants read here are judged: one an enable makes after this read is for
-    # an App *installs* never listed, and is that enable's to keep.
-    missing = {str(g.get("app", "")) for g in read.values() if g.get("app") not in installs}
-    # Read with the record lock let go: it looks at the App's files.
-    unread = frozenset(a for a in missing if still_there is not None and still_there(a))
-    # A start with nothing to change writes nothing, not even the event stream.
-    with la._LOCK:
-        grants = store._load()["grants"]
-        if not any(_reconcile_step(grants[g], installs, on, unread) for g in read if g in grants):
-            return []
-    now = store._clock()
-    with store._revocations() as revoked, la._LOCK:
-        state = store._load()
-        ended: list[tuple[str, str]] = []
-        paused: list[tuple[str, str]] = []
-        for grant_id, grant in state["grants"].items():
-            if grant_id not in read:
-                continue
-            step = _reconcile_step(grant, installs, on, unread)
-            app = str(grant.get("app", ""))
-            if step == "revoke":
-                la._revoke(grant, now)
-                ended.append((grant_id, app))
-            elif step == "pause":
-                grant["status"] = la.PAUSED
-                grant["pause"] = {"by": la.PAUSED_BY_APP_OFF, "at": int(now)}
-                paused.append((grant_id, app))
-        if not ended and not paused:
-            return []
-        serialized = store._encode(state, now)
-        for grant_id, app in ended:
-            _audit("revoke", caller, grant_id, app, "revoked")
-        for grant_id, app in paused:
-            _audit("pause", caller, grant_id, app, "updated")
-        store._write(serialized)
-        revoked.extend(gid for gid, _app in ended)
-        return [gid for gid, _app in ended]
 
-
-def remove(store: la.LocalAuthorization, app: str, *, caller: str) -> list[str]:
-    """Revoke every grant of *app*, for its uninstall; the ids revoked."""
-    la._require_subject(caller)
-    now = store._clock()
-    with store._revocations() as revoked, la._LOCK:
-        state = store._load()
+    def ended(state: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
         live = _live_of(state, app)
+        gone = [(gid, g) for gid, g in live if not same_install_digest(g.get("install"), install)]
+        return gone + _damaged_of(state, app, install)
+
+    if not ended(store._read()):
+        return []
+    with store._revocations() as revoked, la._LOCK:
+        now = store._clock()
+        state = store._load()
+        live = ended(state)
         if not live:
             return []
         for _gid, grant in live:
             la._revoke(grant, now)
         serialized = store._encode(state, now)
-        for gid, _grant in live:
-            _audit("revoke", caller, gid, app, "revoked")
-        store._write(serialized)
+        changes = [_change("revoke", gid, app, "revoked") for gid, _grant in live]
+        _write(store, serialized, changes, caller)
         ids = [gid for gid, _grant in live]
         revoked.extend(ids)
         return ids
 
 
 def grant_id_of(store: la.LocalAuthorization, app: str) -> str | None:
-    """The id of *app*'s live grant, active or paused, or ``None``."""
-    with la._LOCK:
-        live = _live_of(store._load(), app)
+    """The id of *app*'s live grant, active or paused, or ``None``. Waits for no lock."""
+    live = _live_of(store._read(), app)
     return live[-1][0] if live else None
 
 
@@ -387,7 +369,7 @@ def access_token(
     now = store._clock()
     with la._LOCK:
         live = _live_of(store._load(), app)
-    if not live:
+    if not live or store.revoke_asked(live[-1][0]):
         raise NoInstalledGrant(NO_GRANT)
     grant_id, grant = live[-1]
     if presented_install is not None and not same_install_digest(
@@ -406,10 +388,11 @@ __all__ = [
     "InstalledTerms",
     "NoInstalledGrant",
     "access_token",
+    "apps_with_grant",
+    "earns_grant",
     "grant_id_of",
     "installed_scopes",
     "narrow",
-    "reconcile",
     "remove",
     "turn_off",
     "turn_on",

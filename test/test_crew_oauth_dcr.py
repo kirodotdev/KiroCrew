@@ -79,7 +79,7 @@ def vendor(tmp_path, monkeypatch):
     monkeypatch.setattr(crew_oauth_dcr, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(crew_oauth, "_audit", lambda *a, **k: None)
     # A local gateway: no public URL configured.
-    monkeypatch.setattr(crew_oauth_dcr, "_public_origin", lambda: "")
+    monkeypatch.setattr(crew_oauth_dcr, "_public_base", lambda: "")
     v.card(
         STRIPE_MCP,
         STRIPE_ISS,
@@ -776,7 +776,16 @@ def _config(monkeypatch, url, tunnel=""):
 @pytest.mark.parametrize(
     ("url", "tunnel", "expected"),
     [
-        (f"{POD}/some/page", "", POD_REDIRECT),
+        (POD, "", POD_REDIRECT),
+        (f"{POD}/", "", POD_REDIRECT),
+        # A sub-path is the prefix a proxy publishes the dashboard under and
+        # strips before forwarding, so the vendor's redirect keeps it.
+        (f"{POD}/proxy/kirocrew", "", f"{POD}/proxy/kirocrew/api/connections/oauth/callback"),
+        (f"{POD}/proxy/kirocrew/", "", f"{POD}/proxy/kirocrew/api/connections/oauth/callback"),
+        # Any path is that prefix: dashboard.url names where the dashboard is served.
+        (f"{POD}/some/page", "", f"{POD}/some/page/api/connections/oauth/callback"),
+        # A path dashboard_path_prefix refuses keeps the root route.
+        (f"{POD}/a/../b", "", POD_REDIRECT),
         # A local gateway keeps the loopback: no URL (a live tunnel is not
         # configuration), plain http, or a loopback host.
         ("", "https://t.example.net/", "http://127.0.0.1:48100/callback"),
@@ -793,7 +802,7 @@ def test_the_redirect_host_comes_from_config_never_a_request(monkeypatch, url, t
 def test_a_gateway_gaining_a_public_url_registers_again_and_drops_the_old_pair(vendor, monkeypatch):
     asyncio.run(crew_oauth_dcr.prepare("stripe"))
     TokenStore().replace("stripe", Tokens("a", "r", None, ""))
-    monkeypatch.setattr(crew_oauth_dcr, "_public_origin", lambda: POD)
+    monkeypatch.setattr(crew_oauth_dcr, "_public_base", lambda: POD)
     plan = asyncio.run(crew_oauth_dcr.prepare("stripe"))
     registered = _registered(vendor)
     assert len(registered) == 2 and registered[1][3]["redirect_uris"] == [POD_REDIRECT]
@@ -876,7 +885,7 @@ def test_the_gateway_route_answers_its_state_with_a_fixed_page(audits):
 def test_a_pod_sign_in_state_is_gone_after_the_sign_in_window(vendor, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setattr(crew_oauth_dcr, "_public_origin", lambda: POD)
+    monkeypatch.setattr(crew_oauth_dcr, "_public_base", lambda: POD)
     # 0: the wait gives up at once, with no real clock in the test.
     monkeypatch.setattr(crew_oauth, "SIGN_IN_TTL_SECS", 0)
 
@@ -932,7 +941,7 @@ def test_the_gateway_route_is_token_free_for_get_only():
 def test_a_dcr_sign_in_on_a_pod_completes_through_the_gateway_route(vendor, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setattr(crew_oauth_dcr, "_public_origin", lambda: POD)
+    monkeypatch.setattr(crew_oauth_dcr, "_public_base", lambda: POD)
     monkeypatch.setattr(crew_oauth_dcr, "drop_harness_grants", lambda *a: asyncio.sleep(0))
     vendor.posts["https://access.stripe.com/mcp/oauth2/token"] = [
         (200, {"access_token": "at", "refresh_token": "rt", "expires_in": 60}, "")
@@ -962,3 +971,190 @@ def test_a_dcr_sign_in_on_a_pod_completes_through_the_gateway_route(vendor, monk
     assert TokenStore().read("stripe")[0].access == "at"
     form = vendor.calls[-1][2]
     assert form["redirect_uri"] == POD_REDIRECT and form["code"] == "c"
+
+
+# --- a registration the server does not take ---------------------------------
+
+
+def _open_sign_ins(vendor, monkeypatch, answers: list[str | None], after=None) -> list[str]:
+    """Open one sign-in per item through the card's mint row and answer its callback.
+
+    ``"code"`` answers with a code, ``"code-refused"`` with a code whose swap the
+    token endpoint refuses, ``"code-untrusted"`` with a code from another issuer,
+    any other text with that error, ``None`` leaves it unanswered; *after*, given
+    the item's index, runs once it is settled. One event loop for all of them, as
+    the shared callback listener lives on one. The client id each sign-in was
+    opened with, in order.
+    """
+    import aiohttp
+
+    from kiro_crew.connections import mint
+
+    monkeypatch.setattr(crew_oauth_dcr, "DCR_CALLBACK_PORT", 0)
+    monkeypatch.setattr(crew_oauth_dcr, "drop_harness_grants", lambda *a: asyncio.sleep(0))
+    monkeypatch.setattr(mint, "_mints", {})
+    used: list[str] = []
+
+    async def _run():
+        for index, answer in enumerate(answers):
+            await crew_oauth.start_mint_row("stripe", ())
+            row = mint._mints["stripe"]
+            assert row["state"] == "waiting", row.get("reason")
+            sign_in, watcher = row["client"], row["watcher"]
+            used.append(sign_in._dcr.client.client_id)
+            if answer is None:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
+                # A watcher cancelled before its first step never shut the sign-in.
+                await sign_in.shutdown()
+                if after is not None:
+                    after(index)
+                continue
+            state = urllib.parse.parse_qs(urllib.parse.urlsplit(row["oauth_url"]).query)["state"]
+            params = {
+                "state": state[0],
+                **({"code": "c"} if answer.startswith("code") else {"error": answer}),
+            }
+            untrusted = answer == "code-untrusted"
+            if untrusted:
+                params["iss"] = "https://evil.example"
+            async with aiohttp.ClientSession() as s:
+                target = f"http://127.0.0.1:{sign_in.bound_port}/callback"
+                async with s.get(target, params=params) as r:
+                    assert r.status == (400 if untrusted else 200)
+            await asyncio.wait_for(watcher, 30)
+            assert mint._mints["stripe"]["state"] == ("granted" if answer == "code" else "failed")
+            if after is not None:
+                after(index)
+
+    asyncio.run(_run())
+    return used
+
+
+def test_a_sign_in_the_server_never_answered_registers_a_new_client_next_time(vendor, monkeypatch):
+    """A refused redirect shows the vendor's page and never calls back: reuse would fail again."""
+    vendor.posts["https://access.stripe.com/mcp/oauth2/register"] = [
+        (201, {"client_id": "cid-1"}, ""),
+        (201, {"client_id": "cid-2"}, ""),
+        (201, {"client_id": "cid-3"}, ""),
+    ]
+    vendor.posts["https://access.stripe.com/mcp/oauth2/token"] = [
+        (200, {"access_token": "at-1", "refresh_token": "rt-1", "expires_in": 60}, ""),
+        (200, {"access_token": "at-2", "refresh_token": "rt-2", "expires_in": 60}, ""),
+    ]
+    held: list[tuple[str, str]] = []
+
+    marks: list[dict[str, str]] = []
+
+    def _after(index: int) -> None:
+        held.append(
+            (ClientStore().read("stripe")[0].client_id, TokenStore().read("stripe")[0].access)
+        )
+        marks.append(dict(crew_oauth_dcr._unanswered))
+
+    used = _open_sign_ins(vendor, monkeypatch, ["code", None, None, "code"], _after)
+    assert used == ["cid-1", "cid-1", "cid-2", "cid-3"]
+    # Each new client is staged: the pair the stored one issued keeps working.
+    assert held[:3] == [("cid-1", "at-1")] * 3
+    # One mark per server, for the stored client only, gone once it is replaced.
+    assert marks == [{}, {"stripe": "cid-1"}, {"stripe": "cid-1"}, {}]
+    assert ClientStore().read("stripe")[0].client_id == "cid-3"
+    pair = TokenStore().read("stripe")[0]
+    assert (pair.access, pair.client) == ("at-2", "cid-3")
+
+
+def test_a_refused_swap_with_a_staged_client_keeps_the_stored_one(vendor, monkeypatch):
+    """``invalid_client`` on a client that was never stored forgets nothing."""
+    vendor.posts["https://access.stripe.com/mcp/oauth2/register"] = [
+        (201, {"client_id": "cid-1"}, ""),
+        (201, {"client_id": "cid-2"}, ""),
+    ]
+    vendor.posts["https://access.stripe.com/mcp/oauth2/token"] = [
+        (200, {"access_token": "at-1", "refresh_token": "rt-1", "expires_in": 60}, ""),
+        (401, {"error": "invalid_client"}, ""),
+    ]
+    used = _open_sign_ins(vendor, monkeypatch, ["code", None, "code-refused"])
+    assert used == ["cid-1", "cid-1", "cid-2"]
+    assert ClientStore().read("stripe")[0].client_id == "cid-1"
+    assert TokenStore().read("stripe")[0].access == "at-1"
+
+
+def test_a_refused_registration_after_an_unanswered_sign_in_reuses_the_stored_client(
+    vendor, monkeypatch
+):
+    """A rate-limited registration endpoint leaves the stored client as the one that can sign in."""
+    vendor.posts["https://access.stripe.com/mcp/oauth2/register"] = [
+        (201, {"client_id": "cid-1"}, ""),
+        (429, {"error": "slow_down"}, ""),
+    ]
+    vendor.posts["https://access.stripe.com/mcp/oauth2/token"] = [
+        (200, {"access_token": "at-1", "refresh_token": "rt-1", "expires_in": 60}, ""),
+        (200, {"access_token": "at-2", "refresh_token": "rt-2", "expires_in": 60}, ""),
+    ]
+    used = _open_sign_ins(vendor, monkeypatch, ["code", None, "code"])
+    assert used == ["cid-1", "cid-1", "cid-1"]
+    assert len(_registered(vendor)) == 2
+    pair = TokenStore().read("stripe")[0]
+    assert (pair.access, pair.client) == ("at-2", "cid-1")
+
+
+def test_a_sign_in_the_server_answered_keeps_its_client(vendor, monkeypatch):
+    """Any answer on the callback, a refusal included, means the redirect was taken."""
+    used = _open_sign_ins(vendor, monkeypatch, ["access_denied", "access_denied", None])
+    assert used == ["cid-1", "cid-1", "cid-1"]
+    assert len(_registered(vendor)) == 1
+
+
+def test_an_answer_from_another_issuer_keeps_the_mark(vendor, monkeypatch):
+    """It does not show that the server took the redirect, so the next sign-in registers anew."""
+    vendor.posts["https://access.stripe.com/mcp/oauth2/register"] = [
+        (201, {"client_id": "cid-1"}, ""),
+        (201, {"client_id": "cid-2"}, ""),
+    ]
+    marks: list[dict[str, str]] = []
+
+    def _after(_index):
+        marks.append(dict(crew_oauth_dcr._unanswered))
+
+    used = _open_sign_ins(vendor, monkeypatch, ["code-untrusted", None], _after)
+    assert marks[0] == {"stripe": "cid-1"}
+    assert used == ["cid-1", "cid-2"]
+
+
+def test_declining_a_staged_client_with_the_stored_id_keeps_the_mark(vendor, monkeypatch):
+    """A server may register again under one id: declining that sign-in proves nothing stored."""
+    vendor.posts["https://access.stripe.com/mcp/oauth2/register"] = [
+        (201, {"client_id": "cid-1"}, "") for _ in range(3)
+    ]
+    vendor.posts["https://access.stripe.com/mcp/oauth2/token"] = [
+        (200, {"access_token": "at-1", "refresh_token": "rt-1", "expires_in": 60}, ""),
+    ]
+    _open_sign_ins(vendor, monkeypatch, ["code", None, "access_denied", None])
+    # The stored client is not reused: the last sign-in registers a third time.
+    assert len(_registered(vendor)) == 3
+
+
+def test_a_sign_in_that_never_showed_its_link_marks_nothing(vendor, monkeypatch):
+    """A start that fails before the link is shown says nothing about the server."""
+    from kiro_crew.connections import mint
+
+    monkeypatch.setattr(crew_oauth_dcr, "DCR_CALLBACK_PORT", 0)
+    monkeypatch.setattr(mint, "_mints", {})
+    real = crew_oauth_dcr.listen
+    refused: list[bool] = []
+
+    async def _busy_once(*args, **kwargs):
+        if not refused:
+            refused.append(True)
+            raise CrewOAuthError("callback_port_busy", port=48100)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(crew_oauth_dcr, "listen", _busy_once)
+
+    async def _run():
+        await crew_oauth.start_mint_row("stripe", ())
+        assert mint._mints["stripe"]["state"] == "failed"
+
+    asyncio.run(_run())
+    assert _open_sign_ins(vendor, monkeypatch, [None]) == ["cid-1"]
+    assert len(_registered(vendor)) == 1

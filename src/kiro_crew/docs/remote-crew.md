@@ -259,6 +259,12 @@ not this one — owns the session:
 Only **live** sessions appear here. The other machine's closed ones are reachable
 through search.
 
+The same switch adds a connected machine's **Channels rooms** to the Channels
+page: one section per crew, under its name, below your own rooms. Open one to
+read it and post in it; it refreshes every few seconds while open. Everything
+else a room offers (closing it, adding or changing members, answering an
+approval, WhatsApp and Weixin setup) stays on that machine's own tab.
+
 ## Searching every machine's history
 
 With at least one machine connected, both search surfaces — the ⌘K palette's
@@ -490,7 +496,8 @@ once and then pauses until you show it again.
   offline), renewal stops and the tab shows a notice saying which, in place of
   the Crew's page. The tab sends no token from then on. **Check again** (where
   the notice has it), reloading, or opening that Crew from its row again tries a
-  fresh token and reloads.
+  fresh token and reloads. When the Crew is offline, the tab also tries by
+  itself, about every half a minute, and reconnects once the Crew is back.
 - If your Kiro sign-in has ended, main stops every renewal and closes every relay
   Crew tab when a renewal or opening a Crew from its row gets the signed-out
   answer. Sign out and Switch account in any desktop dashboard window close every
@@ -512,9 +519,9 @@ turned off is noticed at the next renewal.
 ### What stays local
 
 The gateway routes behind this (`GET /api/relay-viewer/crews`,
-`POST /api/relay-viewer/crews/seen`, `POST /api/relay-viewer/token` and
-`POST /api/relay-viewer/browser-open`) answer 404 in an LTS build, and the relay
-refuses them, so nobody can reach them through it. Only the owner's dashboard reads
+`POST /api/relay-viewer/crews/seen`, `POST /api/relay-viewer/redact`,
+`POST /api/relay-viewer/token` and `POST /api/relay-viewer/browser-open`) answer 404 in
+an LTS build, and the relay refuses them, so nobody can reach them through it. Only the owner's dashboard reads
 the list. Only the desktop app's own main process can get a token, from this
 machine. No token, sign-in or credential is logged.
 

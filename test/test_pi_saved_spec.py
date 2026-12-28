@@ -246,16 +246,15 @@ def test_a_re_resolve_takes_the_edited_tools_list(agents_dir, tmp_path) -> None:
     assert _stub_names(client, member=True) == ["search"]
 
 
-def test_a_member_stub_with_a_globally_switched_off_tool_is_withheld_whole(
-    agents_dir, tmp_path
-) -> None:
-    """pi has no per-tool deny, so a narrowed pooled server is not mounted at all."""
+def test_a_member_stub_with_a_globally_switched_off_tool_still_mounts(agents_dir, tmp_path) -> None:
+    """The handoff hides the tool on the stub, or leaves the stub out itself when it
+    cannot (``pi_mcp_handoff_payload``), so the allowlist does not mute it."""
     _write(agents_dir, dict(SAVED, tools=["*"]))
     (tmp_path / "settings-mcp.json").write_text(
         json.dumps({"mcpServers": {"docs": {"disabledTools": ["delete_page"]}}}),
         encoding="utf-8",
     )
-    assert _stub_names(_pi_member(tmp_path), member=True) == ["search"]
+    assert _stub_names(_pi_member(tmp_path), member=True) == ["docs", "search"]
 
 
 def test_a_non_member_pi_session_keeps_every_stub(agents_dir, tmp_path) -> None:

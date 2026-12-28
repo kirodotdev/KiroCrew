@@ -7,7 +7,7 @@
 import { useAppApi, useAppEvents, useNavBadge } from '@kirocrew/app-sdk'
 import * as sdk from '@kirocrew/app-sdk'
 import { Card, CardTitle, PageHeader, StatCard, Badge, EmptyState } from '@kirocrew/app-sdk/ui'
-import { useState, useEffect } from 'react'
+import { useCallback, useState, useEffect } from 'react'
 import Tour from './Tour'
 
 interface Ticket {
@@ -24,12 +24,13 @@ export default function OncallWatchtower() {
   const [tickets, setTickets] = useState<Ticket[]>([])
   const [loading, setLoading] = useState(true)
 
-  useEffect(() => {
+  const load = useCallback(() => {
     api.get<Ticket[]>('/api/tickets')
       .then((data) => setTickets(data))
       .catch((err) => console.error('Failed to load tickets', err))
       .finally(() => setLoading(false))
-  }, [])
+  }, [api])
+  useEffect(load, [load])
 
   // Update badge when ticket count changes
   useEffect(() => {
@@ -37,12 +38,8 @@ export default function OncallWatchtower() {
     setBadge(urgent.length)
   }, [tickets, setBadge])
 
-  // Listen for real-time notifications — update state, not just log
-  useAppEvents('notification', (data: any) => {
-    if (data?.type === 'new-ticket' && data.ticket) {
-      setTickets(prev => [data.ticket, ...prev])
-    }
-  })
+  // The session list changed: an agent may have worked on a ticket, so read them again
+  useAppEvents('slots', load)
 
   const urgentCount = tickets.filter(t => t.severity === 'sev-1').length
   const activeCount = tickets.filter(t => t.status === 'open').length

@@ -1,7 +1,8 @@
 import { useEffect, useCallback, useMemo, useRef, useState } from 'react'
+import { readsOfflineNow } from '../lib/offlineReading'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppStore } from '../store'
-import { switchSlot, openActivityToTab } from '../store/chatSlice'
+import { selectOpeningSession, switchSlot, openActivityToTab } from '../store/chatSlice'
 import { localCovered } from '../store/instancesSlice'
 import { decideClosePrompt } from '../lib/closeConfirmPrompt'
 import { cachedViewerIds } from './sharedCrew/cachedViewer'
@@ -56,7 +57,7 @@ import { requestDictationMuteToggle } from '../lib/dictationMute'
 import { openGlobalChatSearch } from '../components/globalChatSearch/globalChatSearchStore'
 import { moveToBackgroundAnswered, requestMoveToBackground } from '../lib/moveToBackgroundShortcut'
 
-/** Shortcuts scoped to the session on screen (see the crew-window guard). */
+/** Shortcuts scoped to the session on screen (see the two guards where one is hit). */
 const CREW_WINDOW_SCOPED: ReadonlySet<string> = new Set([
   'close-chat', 'focus-input', 'focus-approval', 'reject-approval',
   'cycle-agent', 'cycle-prev-agent', 'cycle-reasoning', 'cycle-prev-reasoning',
@@ -323,6 +324,7 @@ export const SHORTCUT_LABEL_KEY: Record<string, string> = {
   'edit-last-message': 'hooks.useKeyboardShortcuts.edit_last_message',
   // Reused: the "+" menu tile this chord opens.
   'upload-file': 'components.chatInput.upload_file',
+  'submit-comments': 'hooks.useKeyboardShortcuts.submit_all_comments',
   'list-indent': 'hooks.useKeyboardShortcuts.indent_list_line',
   'list-outdent': 'hooks.useKeyboardShortcuts.outdent_list_line',
   'stash-prompt': 'components.promptStash.shortcut_label',
@@ -891,6 +893,9 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     const kbSwitch = (key: string) => {
       // Inert under a remote Crew, whose local chat is hidden but still mounted.
       if (localCovered(appStore.getState())) return
+      // Offline a session row refuses the switch, so the chord does too: an
+      // unloaded session would replace the readable transcript with a failed load.
+      if (readsOfflineNow(appStore.getState().dashboard)) return
       // Release only on a REAL target change: a same-key switch (self-jump,
       // or a single-session bracket/arrow wrap) produces no autoFocusKey
       // transition, so ChatInput's effect would never consume the one-shot —
@@ -940,7 +945,7 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // With no open chat able to move a call (the background jobs preview off, or
     // another engine), the chord stays what it is without the feature.
     // Nor under a remote Crew, whose local chat is hidden but still mounted.
-    if (hit === 'move-to-background' && (!moveToBackgroundAnswered() || localCovered(appStore.getState()))) hit = null
+    if (hit === 'move-to-background' && (!moveToBackgroundAnswered() || localCovered(appStore.getState()) || readsOfflineNow(appStore.getState().dashboard))) hit = null
 
     if (ctrlDigits && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
       const jumpIdx = jumpIndexForCode(code)
@@ -1033,7 +1038,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // yields to a terminal, as every chord outside the skip-shell set does, and
     // to a crew window, which covers the main chat's Stop.
     if (panelToggle === 'stop-turn' && enabled && !disabled && !e.defaultPrevented
-        && !isTerminalTarget(e.target) && !crewWindowShown() && requestStopTurn(e.repeat)) {
+        && !isTerminalTarget(e.target) && !crewWindowShown()
+        && !selectOpeningSession(appStore.getState()) && requestStopTurn(e.repeat)) {
       e.preventDefault()
       return
     }
@@ -1155,12 +1161,17 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
         // workers, a chat another person in a shared Crew started).
         'close-chat': () => {
           if (!activeSlot) return
+          // Offline the visible Close is held, so the chord is too: the close
+          // would switch away and drop the row before the gateway answers.
+          if (readsOfflineNow(appStore.getState().dashboard)) return
           const modChord = e.metaKey || e.ctrlKey
           const opts = { settingOn: loadChatConfig().confirmCloseSession, checkBusy: modChord, viewerIds: cachedViewerIds() }
           // The slot captured here is the one the chord closed, even if the
           // user switches sessions while the dialog is open.
           const slot = activeSlot
-          const closeSlot = () => closeSessionForUndo(dispatch, appStore.getState, slot)
+          // Checked again at close: a confirm opened online can be answered
+          // after the link dropped.
+          const closeSlot = () => { if (!readsOfflineNow(appStore.getState().dashboard)) closeSessionForUndo(dispatch, appStore.getState, slot) }
           // A conductor with workers asks the server how many its close takes first.
           decideClosePrompt(appStore.getState, slot, opts, ask => {
             if (ask === null) { closeSlot(); return }
@@ -1192,6 +1203,12 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
       if (crewWindowShown() && CREW_WINDOW_SCOPED.has(hit)) {
         e.preventDefault()
         if (hit === 'close-chat') closeShownCrewWindow()
+        return
+      }
+      // The same while a closed session opens in the pane: the page names that one, and
+      // the current session is still the one being left.
+      if (CREW_WINDOW_SCOPED.has(hit) && selectOpeningSession(appStore.getState())) {
+        e.preventDefault()
         return
       }
       const action = Object.prototype.hasOwnProperty.call(actions, hit) ? actions[hit] : undefined

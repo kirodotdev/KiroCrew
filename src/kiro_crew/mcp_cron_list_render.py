@@ -31,7 +31,7 @@ from kiro_crew.cron_service.schedule import (
     job_zone_name,
     never_fires,
 )
-from kiro_crew.loopback_http import loopback_urlopen
+from kiro_crew.loopback_http import gateway_socket_kwargs, loopback_urlopen
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.port_resolution import resolve_serving_port
 
@@ -239,6 +239,7 @@ def _fetch_history_stats(
         return {}, "no gateway credential on this host, so run history cannot be read"
 
     headers = {**(identity_headers or {}), "X-Internal-Secret": secret}
+    over = {} if identity_headers else gateway_socket_kwargs(port)
     stats: dict[str, dict[str, Any]] = {}
     refused: list[str] = []
     started = time.time()
@@ -248,7 +249,7 @@ def _fetch_history_stats(
         url = f"http://127.0.0.1:{port}/api/crons/{jid}/history?limit={_JSON_HISTORY_LIMIT}"
         req = urllib.request.Request(url, method="GET", headers=headers)
         try:
-            with loopback_urlopen(req, timeout=_JSON_HISTORY_TIMEOUT_SECS) as resp:
+            with loopback_urlopen(req, timeout=_JSON_HISTORY_TIMEOUT_SECS, **over) as resp:
                 body = json.loads(resp.read())
         except urllib.error.HTTPError as exc:
             # The gateway answered for THIS job (a one-shot job that removed itself
@@ -377,7 +378,7 @@ def _render_cron_list_full(jobs: list[Any]) -> str:
     This rendering MUST stay byte-for-byte stable so that ``verbose=true``
     keeps working for existing callers that parse this format.
     """
-    from kiro_crew.cron_service.auto_vouch import withheld_note
+    from kiro_crew.cron_service.auto_vouch import withheld_note, without_edited_note
 
     active = sum(1 for j in jobs if j.enabled)
     paused = len(jobs) - active
@@ -403,8 +404,8 @@ def _render_cron_list_full(jobs: list[Any]) -> str:
             entry += "\n  Waiting: the usage limit was reached; it runs again after the reset"
         elif held:
             entry += "\n  The last run met the usage limit"
-        elif j.last_status == "error" and j.last_error:
-            san_err = _sanitize(j.last_error)
+        elif j.last_status == "error" and (reason := without_edited_note(j.last_error)):
+            san_err = _sanitize(reason)
             entry += f"\n  Warning: last error: {san_err}"
         elif (
             j.last_status == "ok"
@@ -436,7 +437,7 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
     Callers that need full bodies pass ``verbose=true`` (legacy shape)
     or ``ids=["<job_id>", ...]`` (drill-in for specific jobs).
     """
-    from kiro_crew.cron_service.auto_vouch import withheld_note
+    from kiro_crew.cron_service.auto_vouch import withheld_note, without_edited_note
 
     active = sum(1 for j in jobs if j.enabled)
     paused = len(jobs) - active
@@ -507,9 +508,16 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
         # script/command jobs whose result isn't the trivial "ok".
         if withheld_note(j):
             extras.append("auto=paused (approval record unreadable)")
-        if not held and last_status == "error" and isinstance(j.last_error, str) and j.last_error:
+        if (
+            not held
+            and last_status == "error"
+            and isinstance(j.last_error, str)
+            and without_edited_note(j.last_error)
+        ):
             # Start and end both kept: a refusal names its rule at the end.
-            extras.append(f"err={keep_ends(_sanitize(j.last_error), _ERR_PREVIEW_LEN)}")
+            extras.append(
+                f"err={keep_ends(_sanitize(without_edited_note(j.last_error) or ""), _ERR_PREVIEW_LEN)}"
+            )
         elif (
             last_status == "ok"
             and (getattr(j, "script", "") or getattr(j, "command", ""))

@@ -40,20 +40,13 @@ def _write_skill(directory: Path, body: str = "# Skill\n") -> Path:
 
 
 def _packaged_app_skill() -> Path:
-    """A skill dir that a built-in app ships INSIDE the installed package.
+    """A skill dir that ships INSIDE the installed package, as a built-in app's would.
 
-    Resolved rather than hardcoded per-test so drift fails with this message
-    instead of a bare ``FileNotFoundError`` from ``os.symlink``.
+    No built-in app ships a skill, so a packaged deploy skill stands in: the walk admits
+    both for one reason, that the target is inside the package.
     """
-    skill = (
-        Path(skills_mod.__file__).parent
-        / "apps"
-        / "builtins"
-        / "auto_improvement"
-        / "skills"
-        / "metric-design"
-    )
-    assert skill.is_dir(), f"fixture drift: expected a built-in app skill at {skill}"
+    skill = Path(skills_mod.__file__).parent / "deploy" / "skills" / "deploy-web"
+    assert skill.is_dir(), f"fixture drift: expected a packaged skill at {skill}"
     return skill
 
 
@@ -63,11 +56,11 @@ class TestBuiltinAppSkillsAreVisible:
         """A built-in app's skill lives under the installed package, not the skills base."""
         base = tmp_path / "skills"
         base.mkdir()
-        os.symlink(str(_packaged_app_skill()), str(base / "metric-design"))
+        os.symlink(str(_packaged_app_skill()), str(base / "deploy-web"))
 
         found = dict(_iter_skill_files(base))
-        assert "metric-design" in found, "app skill symlinked into the skills tree must be indexed"
-        assert found["metric-design"].is_file()
+        assert "deploy-web" in found, "app skill symlinked into the skills tree must be indexed"
+        assert found["deploy-web"].is_file()
 
     def test_double_registration_yields_one_key(self, tmp_path: Path) -> None:
         """bridges registers BOTH ``skills/<app>/<skill>`` and a flat ``skills/<skill>``.
@@ -78,13 +71,13 @@ class TestBuiltinAppSkillsAreVisible:
         """
         packaged = _packaged_app_skill()
         base = tmp_path / "skills"
-        (base / "auto-improvement").mkdir(parents=True)
-        os.symlink(str(packaged), str(base / "auto-improvement" / "metric-design"))
-        os.symlink(str(packaged), str(base / "metric-design"))
+        (base / "aaa-app").mkdir(parents=True)
+        os.symlink(str(packaged), str(base / "aaa-app" / "deploy-web"))
+        os.symlink(str(packaged), str(base / "deploy-web"))
 
         names = [name for name, _ in _iter_skill_files(base)]
         assert (
-            names.count("auto-improvement/metric-design") + names.count("metric-design") == 1
+            names.count("aaa-app/deploy-web") + names.count("deploy-web") == 1
         ), f"one skill must yield one key, got {names}"
 
     def test_surviving_key_is_a_function_of_the_names_not_the_filesystem(
@@ -93,24 +86,24 @@ class TestBuiltinAppSkillsAreVisible:
         """The sort buys DETERMINISM, not a namespacing preference.
 
         Which of the two registered keys survives depends on how the app
-        directory name collates against the skill name — ``auto-improvement`` sorts
-        before ``metric-design`` so the namespaced key wins, while ``zzz-app`` sorts
+        directory name collates against the skill name — ``aaa-app`` sorts
+        before ``deploy-web`` so the namespaced key wins, while ``zzz-app`` sorts
         after it so the flat key wins. Both are correct; the point is that the
         outcome is a pure function of the names rather than of ``scandir`` order.
         """
         packaged = _packaged_app_skill()
 
         early = tmp_path / "early"
-        (early / "auto-improvement").mkdir(parents=True)
-        os.symlink(str(packaged), str(early / "auto-improvement" / "metric-design"))
-        os.symlink(str(packaged), str(early / "metric-design"))
-        assert "auto-improvement/metric-design" in [n for n, _ in _iter_skill_files(early)]
+        (early / "aaa-app").mkdir(parents=True)
+        os.symlink(str(packaged), str(early / "aaa-app" / "deploy-web"))
+        os.symlink(str(packaged), str(early / "deploy-web"))
+        assert "aaa-app/deploy-web" in [n for n, _ in _iter_skill_files(early)]
 
         late = tmp_path / "late"
         (late / "zzz-app").mkdir(parents=True)
-        os.symlink(str(packaged), str(late / "zzz-app" / "metric-design"))
-        os.symlink(str(packaged), str(late / "metric-design"))
-        assert "metric-design" in [n for n, _ in _iter_skill_files(late)]
+        os.symlink(str(packaged), str(late / "zzz-app" / "deploy-web"))
+        os.symlink(str(packaged), str(late / "deploy-web"))
+        assert "deploy-web" in [n for n, _ in _iter_skill_files(late)]
 
         # Repeating a walk must give the identical key both times.
         assert [n for n, _ in _iter_skill_files(early)] == [n for n, _ in _iter_skill_files(early)]

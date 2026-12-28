@@ -158,7 +158,8 @@ class TestRefreshNow:
         from kiro_crew.edition_locks import preview_on
 
         w = ConfigWatch()
-        initial = KiroCrewConfig.load()
+        # In a thread, so the upgrade of the file is written before the first tick.
+        initial = await asyncio.to_thread(KiroCrewConfig.load)
         w.prime(initial, fingerprint=w._current_fingerprint())
         monkeypatch.setattr(live, "_WATCH", w)
         assert preview_on("installed_app_crew_api", initial) is True

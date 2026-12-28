@@ -12,7 +12,7 @@ Instance fields written: ``_last_id_suffix``, ``_run_session_keys``, ``_runs``,
 ``_shutdown_started``, ``_stall_cancelled_ids``, ``_start_ids_in_flight``, ``_stop_frozen``,
 ``_stop_settles``, ``_tasks``.
 
-Instance fields read: ``_consolidator``, ``_ctx``, ``_fresh``, ``_sessions``,
+Instance fields read: ``_consolidator``, ``_ctx``, ``_fresh``, ``_on_run_dropped``, ``_sessions``,
 ``_start_lock``, ``_task_admission``, ``_work_dir``, ``_workspace_dir``.
 """
 
@@ -160,6 +160,9 @@ async def run(
     _effective_ws = _override or self._workspace_dir
     task_dir = Path(_effective_ws) if _effective_ws else self._work_dir / spec_path.stem
     await asyncio.to_thread(task_dir.mkdir, parents=True, exist_ok=True)
+    # Named before `existing` is read, so naming adds no wait between that read and the
+    # write of the run below.
+    run_name = name or await asyncio.to_thread(auto_name, spec_content, str(spec_path))
     existing = self._runs.get(task_id)
     run = Project(
         spec_path=str(spec_path),
@@ -187,7 +190,7 @@ async def run(
     # both read this one age of it, so they cannot disagree after a step.
     _MonotonicAge.of_run_start(run, fresh=True)
     run.task_id = task_id
-    run.name = name or auto_name(spec_content, str(spec_path))
+    run.name = run_name
     run.work_dir = str(task_dir)
     await self._grant_run_trust(run, bool(auto_approve))
     self._runs[task_id] = run
@@ -593,6 +596,8 @@ async def delete_run(self: TaskRunner, task_id: str) -> bool:
         )
     except Exception:
         logger.debug("SEL audit failed for delete_run %s", task_id)
+    if self._on_run_dropped is not None:
+        self._on_run_dropped(task_id)
     return True
 
 
@@ -679,6 +684,8 @@ async def cancel_paused(self: TaskRunner, task_id: str) -> bool:
                 for step, status in steps:
                     step.status = status
                 raise
+            if self._on_run_dropped is not None:
+                self._on_run_dropped(task_id)
             # A cancelled plan never runs, so the runtime its decomposition started is
             # freed here; a paused run's driver already freed its own.
             await release_unexecuted_run_runtime(self._sessions, task_id)

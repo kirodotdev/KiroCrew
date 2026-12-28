@@ -72,7 +72,7 @@ _SCAN_STDERR_LIMIT = 8192
 #: Stop git from spawning a child git in a submodule gitdir we did NOT scan by name: a recursive
 #: fetch/checkout would otherwise read a submodule's config (including a deinitialized
 #: submodule's gitdir, which has no working tree and so is invisible to the by-name scan) and
-#: run its hooks. ``push.recurseSubmodules`` is pinned at the auto_improvement site. Placed
+#: run its hooks. A caller that pushes pins ``push.recurseSubmodules`` itself. Placed
 #: before the subcommand like the hook-disable flags. ``diff.ignoreSubmodules`` is deliberately
 #: NOT pinned (overridable per submodule, and it would blind status to real changes).
 _SUBMODULE_RECURSION_PINS = ["-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false"]

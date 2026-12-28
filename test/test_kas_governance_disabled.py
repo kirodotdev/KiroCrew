@@ -217,7 +217,7 @@ class TestTheChatSaysWhatToCheck:
         card = record.rows("error")[-1]["content"]
         for internal in ("KAS", "managed MCP", "governance", "api_failure", "host"):
             assert internal not in card
-        assert "sign out of Kiro and sign in again" in card
+        assert "your Kiro sign-in or API key still works" in card
         assert "organization's admin" in card
 
 

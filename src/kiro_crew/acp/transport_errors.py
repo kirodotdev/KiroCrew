@@ -377,6 +377,7 @@ class AcpAuthRequired(AcpError):  # noqa: N818
 
     def __init__(self, message: str = "", *, backend: str = "") -> None:
         super().__init__(message)
+        self.backend = backend
         self.auth_required = backend in ACP_BACKENDS_HOST_AUTH_CALLBACK
         self.kiro_cli_sign_in = backend == ACP_BACKEND_KIRO
 
@@ -898,9 +899,12 @@ _RE_STREAM_ENVELOPE = re.compile(
 )
 # Trailing "(request_id: ...)" is stripped from the detail because every branch
 # re-appends it via req_id_suffix; leaving it would print the id twice. It takes
-# every spelling the suffix reader takes ("(Request ID: ...)" included).
+# every spelling the suffix reader takes ("(Request ID: ...)" included). The
+# pattern starts at the "(": with a leading `\s*` each character of a whitespace
+# run was a start that rescanned the rest of the run. `_provider_detail` strips
+# the whitespace left in front of the suffix.
 _RE_TRAILING_REQ_ID = re.compile(
-    r"\s*\(request(?:_|\s+)id\s*[:=]\s*[0-9a-fA-F-]+\)\s*$", re.IGNORECASE
+    r"\(request(?:_|\s+)id\s*[:=]\s*[0-9a-fA-F-]+\)\s*$", re.IGNORECASE
 )
 
 
@@ -1164,7 +1168,9 @@ def _format_acp_error_worded(
                 "rotated, or mistyped) — refresh your AWS credentials."
                 f"{req_id_suffix}"
             )
-        elif _RE_AUTH.search(haystack) and host_auth.bedrock_auth_remedy(backend):
+        elif host_auth.reports_hidden_aws_profile(backend, haystack) or (
+            _RE_AUTH.search(haystack) and host_auth.bedrock_auth_remedy(backend)
+        ):
             formatted = host_auth.bedrock_auth_remedy(backend) + req_id_suffix
         elif _RE_AUTH.search(haystack):
             # Bedrock auth failure — almost always missing/expired AWS

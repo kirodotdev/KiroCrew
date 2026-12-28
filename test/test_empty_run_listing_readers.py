@@ -177,6 +177,7 @@ class TestSensitiveChangeReviewComment:
         "<!-- agent-signoff on_behalf_of=owner grant=https://github.com/example/repo/blob/main/"
         "docs/decisions/2026-12-18-agents-may-sign-off-for-owner.md -->\n"
         "Agent sign-off on behalf of @owner.\n"
+        "Human permission: yes, sign the Sensitive Change record for me\n"
     )
 
     @pytest.mark.parametrize("created_at", ["2026-12-19T11:18:40Z", "", "not a time"])

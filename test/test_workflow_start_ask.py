@@ -15,6 +15,7 @@ import contextlib
 import contextvars
 import json
 import threading
+import urllib.error
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -22,6 +23,7 @@ import pytest
 from chat_test_helpers import _make_state
 from test_workflow_start_ask_routes import SESSION, SOURCE, _manager, _state
 
+from kiro_crew.dashboard.workflow_step_mode import RunLaunch
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.slack.gateway import GatewayOrchestrator
 from kiro_crew.subagent import SpawnApprovalUnreachable
@@ -79,7 +81,9 @@ class _Req(dict):
 
 
 async def _start(req, body=BODY, tool="workflow_run"):
-    return await model_start_refusal(req, SOURCE, body, ask_mod.Arrival(False, False), tool=tool)
+    launch = RunLaunch(req.app["state"], req.headers.get("X-Session-Key", ""))
+    arrival = ask_mod.Arrival(launch, withheld=False)
+    return await model_start_refusal(req, SOURCE, body, arrival, tool=tool)
 
 
 def _pending_id(response) -> str:
@@ -149,7 +153,8 @@ async def test_a_sub_agents_start_reads_the_rungs_with_its_lineage_root():
         "kiro_crew.subagent_manager.admission.start_rungs.admitting_rung", return_value=""
     ) as rung:
         assert await _start(_Req(_state(manager=manager), session="subagent:r1")) is None
-    rung.assert_called_once_with(manager, "subagent:r1", "dashboard:root", owner_grants=True)
+    assert rung.call_args.args == (manager, "subagent:r1", "dashboard:root")
+    assert rung.call_args.kwargs["owner_grants"] is True
 
 
 # --- who asks -------------------------------------------------------------------
@@ -784,6 +789,26 @@ _AWAY = {"error": "connection refused", "transport_error": True}
 def test_a_lost_collect_reply_then_no_start_reports_the_outcome_unknown(replies, says, never):
     text, _post = _tool_call("workflow_run", {"source": SOURCE}, replies)
     assert says in text and never not in text
+
+
+def test_a_collect_that_was_never_sent_is_sent_again():
+    from kiro_crew import mcp_core
+
+    never_sent = mcp_core._transport_failure(
+        urllib.error.URLError(FileNotFoundError(2, "no agent socket")), True
+    )
+    text, _post = _tool_call("workflow_run", {"source": SOURCE}, [_PENDING, never_sent, _STARTED])
+    assert "Started workflow run `wf_x`" in text
+
+
+def test_collects_never_sent_then_a_refusal_say_it_did_not_start():
+    from kiro_crew import mcp_core
+
+    never_sent = mcp_core._transport_failure(
+        urllib.error.URLError(FileNotFoundError(2, "no agent socket")), True
+    )
+    text, _post = _tool_call("workflow_run", {"source": SOURCE}, [_PENDING, never_sent, _REFUSED])
+    assert "workflow_run failed: the workflow was not started" in text
 
 
 def test_an_abandoned_call_after_a_lost_reply_reports_the_outcome_unknown():

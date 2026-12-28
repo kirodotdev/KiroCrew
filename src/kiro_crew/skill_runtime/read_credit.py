@@ -76,33 +76,65 @@ def _shell_segments_reading_content(command: str) -> list[tuple[list[str], str]]
     program, and the raw text of those words. The shared shell reader splits
     the line, so a quoted or escaped path holding a space is one word, a quote
     inside a comment opens nothing, and a here-document body is data. A
-    command's verb is its first word; leading environment assignments
-    (``FOO=bar cat x``) and absolute paths (``/bin/cat``) are tolerated.
+    command's verb is its first word past leading ``VAR=value`` assignments, as
+    Windows names a program. The line ``cmd /c`` runs is read the same way, as a
+    command line of its own.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
+    from kiro_crew.program_name import windows_program_name
     from kiro_crew.security import shell_commands, shell_normalizer
+    from kiro_crew.security.argv_rules import _cmd_line_args
 
     reading: list[tuple[list[str], str]] = []
-    for cmd in shell_commands.read_commands(command, heredocs=True):
-        # `< f`, `<f`, `0<f` and `<> f` hand the program its file; `<<` and `<&` do not.
-        stdin: list[str] = []
-        for op, target in cmd.redirects:
-            fd, _, glued = op.raw.partition("<")
-            glued = glued.removeprefix(">")
-            if fd in ("", "0") and not glued.startswith(("<", "&")) and (glued or target):
-                stdin.append(target.raw if target is not None else glued)
-        text = " ".join([*(w.raw for w in cmd.argv), *stdin])
-        words = shell_normalizer._shell_tokens(text)
-        for token in words:
-            if "=" in token and not token.startswith("-"):
-                continue  # leading VAR=value assignment
-            verb = token.rsplit("/", 1)[-1]
-            if verb in sk._SHELL_READ_VERBS:
+    lines = [command]
+    while lines:
+        for cmd in shell_commands.read_commands(lines.pop(), heredocs=True):
+            # `< f`, `<f`, `0<f` and `<> f` hand the program its file; `<<` and `<&` do not.
+            stdin: list[str] = []
+            for op, target in cmd.redirects:
+                fd, _, glued = op.raw.partition("<")
+                glued = glued.removeprefix(">")
+                if fd in ("", "0") and not glued.startswith(("<", "&")) and (glued or target):
+                    stdin.append(target.raw if target is not None else glued)
+            argv = [w.raw for w in cmd.argv]
+            text = " ".join([*argv, *stdin])
+            while argv and "=" in argv[0] and not argv[0].startswith("-"):
+                argv.pop(0)  # leading VAR=value assignment
+            if not argv:
+                continue
+            # The shell-decoded word reads `c"at"` as `cat`; the raw one keeps the
+            # backslashes of `C:\Windows\System32\more.com`.
+            spellings = ("".join(shell_normalizer._shell_tokens(argv[0])), argv[0].strip("'\""))
+            verbs = {windows_program_name(word) for word in spellings}
+            inner = _cmd_line_args(argv[1:]) if "cmd" in verbs else None
+            if inner:
+                lines.append(" ".join([_cmd_line(inner), *stdin]))
+                continue
+            words = shell_normalizer._shell_tokens(text)
+            if verbs & sk._SHELL_READ_VERBS and not _reads_a_stream(verbs, words):
                 # Not the whole line: a write or here-string target is not read, and a
                 # quoted substitution stays one placeholder step.
                 reading.append((words, text))
-            break  # only the command's first word is its verb
     return reading
+
+
+def _cmd_line(words: list[str]) -> str:
+    """The line ``cmd /c`` runs, from its raw *words*, without quotes around the whole line."""
+    line = " ".join(words)
+    quote = line[0]
+    if quote not in "'\"" or len(line) < 2 or line[-1] != quote:
+        return line
+    if len(words) > 1 and words[0].endswith(quote):
+        return line  # `"type" "x"`: each word has its own quotes
+    return line[1:-1].replace('\\"', '"')
+
+
+def _reads_a_stream(verbs: set[str], words: list[str]) -> bool:
+    """Whether ``Get-Content`` is given ``-Stream`` (any prefix): it prints that, not the body."""
+    flags = (word.lower().partition(":")[0] for word in words)
+    return bool(verbs & {"get-content", "gc"}) and any(
+        len(flag) > 1 and "-stream".startswith(flag) for flag in flags
+    )
 
 
 def _served_key_by_realpath(loader: SkillsLoader) -> dict[str, str]:

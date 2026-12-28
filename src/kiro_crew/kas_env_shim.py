@@ -22,8 +22,8 @@ per server, so it must not import the ACP stack. The bridge path adds the
 package's trust bootstrap (:mod:`kiro_crew._ssl_compat`) and, once a request
 fails, :mod:`kiro_crew.asset_downloader`. The Windows job layout comes from
 :mod:`kiro_crew.platform_compat_native`, itself standard library only, and a
-Windows launch reads its engine's pid through the ``platform_compat`` owners. It prints
-no env value.
+Windows launch reads its engine's pid through the ``platform_compat`` owners and checks
+it with :mod:`kiro_crew.windows_parent_identity`. It prints no env value.
 """
 
 from __future__ import annotations
@@ -46,6 +46,10 @@ from kiro_crew import inherited_signal_ignores
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
 from kiro_crew.program_resolution import VIA_GIVEN, VIA_NOT_FOUND, resolution_record
+from kiro_crew.windows_parent_identity import (
+    PROCESS_QUERY_LIMITED_INFORMATION,
+    started_this_process,
+)
 
 #: The crew data-home leaf the snapshots live in.
 SNAPSHOT_LEAF = "kas-mcp-launch"
@@ -365,17 +369,24 @@ def _windows_exit_with_parent(kernel32: Any) -> threading.Thread | None:
 
     The parent is opened now, before any child starts, and waited on by a daemon
     thread, which ends this process and so closes its job. A parent already gone
-    before the open ends this process at once, before any server starts; one that
-    cannot be opened for another reason is not watched.
+    before the open ends this process at once, before any server starts, and so
+    does one whose pid Windows already gave to a later process; one that cannot be
+    opened for another reason is not watched.
     """
     kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
     kernel32.OpenProcess.restype = ctypes.c_void_p
     kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     kernel32.WaitForSingleObject.restype = ctypes.c_uint32
-    parent = kernel32.OpenProcess(_SYNCHRONIZE, False, _engine_pid())
+    access = _SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    parent = kernel32.OpenProcess(access, False, _engine_pid())
     if not parent:
         if _last_error() == _ERROR_INVALID_PARAMETER:
             _exit_process(_EXIT_PARENT_GONE)
+        return None
+    # Checked on the open handle, so the pid cannot pass to another process between.
+    if not started_this_process(kernel32, parent, os.getppid()):
+        kernel32.CloseHandle(parent)
+        _exit_process(_EXIT_PARENT_GONE)
         return None
 
     def _watch() -> None:

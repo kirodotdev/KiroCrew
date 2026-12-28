@@ -183,6 +183,20 @@ class TestBroadcastReports:
         assert "queued until its turn ends" in out
         assert "started a turn on it" in out
 
+    def test_a_target_whose_fence_lift_was_not_saved_says_the_save_is_unconfirmed(self) -> None:
+        out, _ = _bc(
+            {"message": "rebase", "mode": "queue", "all": True},
+            {
+                "ok": True,
+                "mode": "queue",
+                "requested": 2,
+                "delivered": 2,
+                "results": [_row("chat-2", fence_lift_unconfirmed=True), _row("chat-3")],
+            },
+        )
+        assert "`chat-2`: Note: this worker's fence lift save was not confirmed" in out
+        assert "`chat-3`: Note" not in out
+
     def test_a_steer_broadcast_says_it_cut_into_the_running_turns(self) -> None:
         out, _ = _bc(
             {"message": "stop", "mode": "steer", "all": True},

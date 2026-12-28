@@ -9,6 +9,7 @@ there is none.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 
@@ -42,6 +43,8 @@ def admitting_rung(
     approval_mode: str | None = "",
     *,
     owner_grants: bool = True,
+    follows: bool = False,
+    job_answers: Callable[[], bool] = lambda: False,
 ) -> str:
     """The rung that starts this request now, or ``""`` when a person must answer.
 
@@ -49,7 +52,9 @@ def admitting_rung(
     the request's own ``approval_mode="auto"``, unless a ``permission_mode`` deny of
     ``trust`` refuses it. ``"parent_trusted"``: the session that asked has an ``auto``
     approval policy (``turn_session.parent_auto_starts_spawn``: Trust on the chat, a
-    cron job set to auto). ``"tool_calls_gated"``: ``hooks.auto_approve_subagent_spawn``
+    cron job set to auto; *follows* says the turn that asked follows its chat's mode), or
+    *job_answers* says the mode of the scheduled job behind it does, its Bot's Trust
+    included. ``"tool_calls_gated"``: ``hooks.auto_approve_subagent_spawn``
     is ``true``. The names are the ``reason`` the start's audit row records. With
     *owner_grants* false (a run a non-owner's channel turn asked for,
     ``messaging.owner_grants``) only the request's own ``approval_mode="auto"`` is read.
@@ -64,7 +69,7 @@ def admitting_rung(
         return ""
     from kiro_crew.subagent_manager.turn_session import parent_auto_starts_spawn
 
-    if parent_auto_starts_spawn(manager, parent_key, root_key):
+    if parent_auto_starts_spawn(manager, parent_key, root_key, follows) or job_answers():
         return "parent_trusted"
     hooks = manager._ctx_builder.hooks if manager._ctx_builder else None
     if hooks and hooks.auto_approve_subagent_spawn is True:

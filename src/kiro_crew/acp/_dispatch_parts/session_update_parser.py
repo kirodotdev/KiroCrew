@@ -39,6 +39,7 @@ from kiro_crew.acp._dispatch_parts.tool_result_events import (
     settles_on_arrival,
 )
 from kiro_crew.acp.harness_tool_names import start_event_tool_id
+from kiro_crew.acp.tool_call_facts import facts_event, read_tool_call_facts
 from kiro_crew.acp.types import (
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
@@ -384,6 +385,7 @@ def _build_tool_call_event(
         tool_input_redacted=input_redacted,
         tool_call_id=tool_call_id,
         raw_tool_params=raw_input if isinstance(raw_input, dict) else None,
+        tool_facts=read_tool_call_facts(update),
         is_shell=is_shell,
         # Trusted identity from the adapter-authored markers (NOT the
         # LLM-authored title) -- see classify_tool_call for the sources.
@@ -573,6 +575,7 @@ def _build_tool_refinement_event(
         tool_input_redacted=input_redacted,
         tool_call_id=tool_use_id,
         raw_tool_params=raw_input if isinstance(raw_input, dict) else None,
+        tool_facts=read_tool_call_facts(update),
         is_shell=is_shell,
         diff_old_text=_diff_old_text,
         diff_path=_diff_path,
@@ -685,6 +688,10 @@ def parse_session_update(
         )
         if refine is not None:
             events.append(refine)
+        if not events:
+            alone = facts_event(update)
+            if alone is not None:
+                events.append(alone)
         # A todo_list result carries the agent's whole task list. Emit it as an
         # ADDITIONAL event rather than swallowing the update — the tool call
         # itself must still render in the transcript like any other. The name

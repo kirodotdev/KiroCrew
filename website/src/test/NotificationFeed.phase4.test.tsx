@@ -74,6 +74,22 @@ describe('NotificationFeed Phase 4: inline approval actions', () => {
     expect(mockResolveApproval).toHaveBeenCalledWith(target, 'approve')
   })
 
+  it.each(['panel', 'mac'] as const)('names what a yes covers for the rest of the session (%s)', async (variant) => {
+    renderFeed([mkN({ ...approval, session_allow: 'aws ec2' })], variant)
+    expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
+    await act(async () => {
+      expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Allow for this session: all aws ec2 commands' }))
+    })
+    expect(mockResolveApproval).toHaveBeenCalledWith({ ...target, scope: 'session' }, 'approve')
+  })
+
+  it.each(['panel', 'mac'] as const)('warns on a cloud command that cannot be undone outside Trust too (%s)', (variant) => {
+    renderFeed([mkN({ ...approval, soft_confirm: 'aws-s3-rb' })], variant)
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+  })
+
   it('one-click reject resolves via the approvals endpoint', async () => {
     renderFeed([approval])
     await act(async () => {

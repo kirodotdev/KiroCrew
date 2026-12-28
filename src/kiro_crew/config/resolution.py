@@ -15,6 +15,9 @@ from collections.abc import Callable
 from dataclasses import fields, is_dataclass
 from pathlib import Path
 
+from kiro_crew.config.fields import _declared_fields
+from kiro_crew.user_json import wide_encoding
+
 logger = logging.getLogger("kiro_crew.config.loader")
 
 
@@ -75,6 +78,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "stt",
         "computer_use",
         "aws",
+        "pods",
         "instances",
         "mcp_gateway",
         "mcp",
@@ -89,6 +93,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "decisions",
         "browser",
         "files",
+        "app_hosts",
         "knowledge",
         "heartbeat",
         "monitoring",
@@ -219,8 +224,18 @@ _MAP_ENTRIES_RETIRED: dict = {
     # RETIRED: kas_background_jobs graduated; KAS background jobs are always on.
     # RETIRED: dashboard_stale_fields; the out-of-date mark and the wake are always on
     # outside the LTS edition (dashboard_agentic.stale_fields_enabled).
+    # RETIRED: webhooks graduated; Settings > Webhooks is always there.
+    # RETIRED: background_compaction left Feature previews for session.background_compaction
+    # (on by default); a stored preview switch is not carried over.
     ("dashboard", "feature_previews"): frozenset(
-        {"layout_harness", "dashboard_stale_wake", "kas_background_jobs", "dashboard_stale_fields"}
+        {
+            "layout_harness",
+            "dashboard_stale_wake",
+            "kas_background_jobs",
+            "dashboard_stale_fields",
+            "webhooks",
+            "background_compaction",
+        }
     ),
 }
 _SECTION_KEYS_DELIBERATELY_DROPPED: dict = {
@@ -283,8 +298,13 @@ _logged_extra_key_sets: set[bytes] = set()
 
 
 def _unknown_keys_of(raw: dict, obj: object, recognized_extra: frozenset) -> dict:
-    recognized = {f.name for f in fields(obj)} | recognized_extra  # type: ignore[arg-type]
-    return {k: v for k, v in raw.items() if k not in recognized and not k.startswith("_")}
+    dto: typing.Any = obj if isinstance(obj, type) else type(obj)
+    declared = _declared_fields(dto)
+    return {
+        k: v
+        for k, v in raw.items()
+        if k not in declared and k not in recognized_extra and not k.startswith("_")
+    }
 
 
 def capture_extra_section_keys(data: dict, cfg: object) -> dict:
@@ -891,6 +911,62 @@ def reset_degraded_observations() -> None:
     which is the same ceremony every other boot-time config decision requires.
     """
     _OBSERVED_DEGRADED_SECTIONS.clear()
+    _LOGGED_NOT_UTF8.clear()
+
+
+#: LogRecord attribute, true for a notice the gateway's terminal gets from the start
+#: report or the live watcher, which know which settings are in effect.
+NOT_UTF8_NOTICE = "kirocrew_not_utf8_notice"
+NOT_UTF8_AT = "is not UTF-8 text at line"
+
+#: What :func:`log_unread_config` logged. :func:`reset_degraded_observations` clears it.
+_LOGGED_NOT_UTF8: set[str] = set()
+
+
+class ConfigNotUtf8Error(UnicodeDecodeError):
+    """A config file that does not decode, named by its path, line and column.
+
+    The text quotes nothing from the file: the line can hold a credential. A file
+    saved as UTF-16 or UTF-32 (Windows PowerShell 5.1's ``>``, Notepad's "Unicode")
+    is named as such, from its first byte: no single character in it is wrong.
+    """
+
+    def __init__(self, path: Path, error: UnicodeDecodeError) -> None:
+        super().__init__(error.encoding, error.object, error.start, error.end, error.reason)
+        self.path = path
+        #: ``"UTF-16"`` or ``"UTF-32"`` when the whole file is in that encoding, else None.
+        self.wide_encoding = wide_encoding(bytes(error.object))
+        if self.wide_encoding is not None:
+            self.line, self.column = 1, 1
+            self.fix = "open the file in a text editor and choose UTF-8 as the encoding"
+            return
+        before = error.object[: error.start].decode("utf-8", "replace").removeprefix("\ufeff")
+        lines = before.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        self.line = len(lines)
+        self.column = len(lines[-1]) + 1
+        self.fix = (
+            "open the file in a text editor, check the character there "
+            "and choose UTF-8 as the encoding"
+        )
+
+    def summary(self) -> str:
+        at = f"{self.path} {NOT_UTF8_AT} {self.line}, column {self.column}"
+        if self.wide_encoding is not None:
+            return f"{at}: it is saved as {self.wide_encoding}."
+        return f"{at}."
+
+    def __str__(self) -> str:
+        return f"{self.summary()} To fix it: {self.fix}, then save it."
+
+
+def log_unread_config(log: logging.Logger, message: str, error: Exception) -> None:
+    """Log *message* and *error*; a file that is not UTF-8 once for each such place."""
+    if not isinstance(error, ConfigNotUtf8Error):
+        log.warning("%s: %s", message, error)
+    elif str(error) not in _LOGGED_NOT_UTF8:
+        _LOGGED_NOT_UTF8.add(str(error))
+        text = "Failed to load config: %s Until then Kiro Crew ignores this file."
+        log.warning(text, error, extra={NOT_UTF8_NOTICE: True})
 
 
 def _mark_file_degraded(path: Path) -> None:

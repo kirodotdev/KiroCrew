@@ -7,7 +7,7 @@ import json
 import os
 from datetime import date
 from datetime import datetime as real_datetime
-from datetime import timedelta, timezone
+from datetime import timedelta
 from unittest.mock import Mock
 
 import pytest
@@ -274,25 +274,30 @@ async def test_private_history_rejects_oversized_replacement_before_commit(env):
 async def test_private_history_replacement_keeps_one_day_across_midnight(env, monkeypatch):
     await document_store(env, "member-alice")
     tier = env.tiers["member-alice"]
-    day = date.today()
+    # Any day: every clock read below goes through the stand-in, whatever the host
+    # zone or hour.
+    day = date(2026, 6, 15)
     next_day = day + timedelta(days=1)
     day_name = day.isoformat()
     with tier.db:
         tier._write_history(day_name, "before midnight")
-    baseline = await asyncio.to_thread(tier.read_editable_history)
 
     class CrossingDateTime:
         calls = 0
 
         @classmethod
-        def now(cls, *args, **kwargs):
+        def now(cls, tz=None):
             cls.calls += 1
             selected = day if cls.calls == 1 else next_day
-            return real_datetime(
-                selected.year, selected.month, selected.day, 12, tzinfo=timezone.utc
-            )
+            # Noon in the zone asked for, as the real clock answers. Noon UTC is the
+            # next local day from twelve hours east of Greenwich on.
+            return real_datetime(selected.year, selected.month, selected.day, 12, tzinfo=tz)
 
     monkeypatch.setattr(vector_memory, "datetime", CrossingDateTime)
+    baseline = await asyncio.to_thread(tier.read_editable_history)
+    assert baseline == "before midnight"
+    # The replacement's first read is on the day; midnight passes before its next.
+    CrossingDateTime.calls = 0
     assert await asyncio.to_thread(
         tier.replace_today_history,
         "after midnight",

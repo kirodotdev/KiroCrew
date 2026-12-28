@@ -40,7 +40,6 @@ from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.crew_api_approval_records import set_aside
-from kiro_crew.llm_helpers import good_usage
 
 logger = logging.getLogger(__name__)
 
@@ -167,10 +166,18 @@ _ENDED: Final = ("completed", "failed", "cancelled", "incomplete")
 #: between its attempts (``crew_api_responses._answer_turn``).
 STOP_ASKED: Final = "stop_asked"
 #: The one error code and the cut-short reasons ``POST /v1/responses`` gives: a turn
-#: out of time, and a ``json_schema`` turn with no result that matches its schema
-#: (``crew_api_structured_output.MISMATCH``).
+#: out of time, a ``json_schema`` turn with no result that matches its schema
+#: (``crew_api_structured_output.MISMATCH``), a turn its credit cap kept from sending
+#: its next prompt (``turn_credit_cap.BUDGET_EXCEEDED``), and a background turn whose
+#: grant could not be verified when its lease ran out (``crew_api_response_background``).
 _ERROR_CODE: Final = "server_error"
-_CUT_REASONS: Final = ("turn_time_limit", "output_schema_mismatch")
+GRANT_UNVERIFIED: Final = "grant_unverified"
+_CUT_REASONS: Final = (
+    "turn_time_limit",
+    "output_schema_mismatch",
+    "budget_exceeded",
+    GRANT_UNVERIFIED,
+)
 _RESPONSE_KEYS: Final = frozenset(
     {
         "id",
@@ -366,13 +373,19 @@ def request_bytes(texts: list[str], ignored: list[str]) -> int:
     return sum(_size(text) for text in [*texts, *ignored])
 
 
+def running_grant(turn: dict[str, Any]) -> str:
+    """The grant a running turn belongs to, ``""`` for the machine owner's. A turn of the
+    owner's ``owner_remote`` grant runs in an owner session, so its entry names the grant."""
+    return str(turn.get("owner_remote") or grant_of(turn["slot"]))
+
+
 def belongs_to(turn: dict[str, Any], grant: str | None) -> bool:
     """Only the turn's caller may read or cancel it, including the machine owner.
 
-    A running turn belongs to its slot's grant; a kept record names its grant
+    A running turn belongs to :func:`running_grant`; a kept record names its grant
     (``None``: the owner's).
     """
-    owner = (grant_of(turn["slot"]) or None) if "slot" in turn else turn["created_by_grant"]
+    owner = (running_grant(turn) or None) if "slot" in turn else turn["created_by_grant"]
     return owner == grant
 
 
@@ -416,6 +429,8 @@ class ResponseStore:
         """The usage kept beside a record, or ``None``: there is none, or it cannot be
         read. The figures never keep a caller from the reply they came with. Only their
         good items are served (``llm_helpers.good_usage``)."""
+        from kiro_crew.llm_helpers import good_usage  # deferred: loads the agent engine
+
         path = self._usage_path(response_id)
         try:
             parsed = json.loads(read_bytes_with_retry(path, max_bytes=_MAX_USAGE_BYTES))
@@ -445,6 +460,8 @@ class ResponseStore:
         """Keep the good items of *usage* (``llm_helpers.good_usage``) beside a record,
         with the record's time; when none is good, no file is kept. One that cannot be
         kept is logged, and the record is written without it."""
+        from kiro_crew.llm_helpers import good_usage  # deferred: loads the agent engine
+
         path = self._usage_path(response_id)
         usage = good_usage(usage)
         try:
@@ -590,8 +607,8 @@ class ResponseStore:
     def _set_aside(self, path: Path) -> None:
         try:
             # The approval records' own move: a name nothing holds, so nothing is
-            # overwritten. Called off the event loop, with no lock held, so a retry
-            # on Windows blocks no one.
+            # overwritten. Called off the event loop. A route's read holds
+            # RETENTION_LOCK here, so a retry on Windows holds the streams up as long.
             target = set_aside(path, self.clock())
         except FileNotFoundError:
             # Another read moved it first, or its time was up and it was removed.

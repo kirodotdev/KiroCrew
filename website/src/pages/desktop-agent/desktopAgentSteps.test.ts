@@ -126,7 +126,7 @@ describe('desktopAgentFeed', () => {
 
   it('marks a reply that is still streaming', () => {
     const feed = desktopAgentFeed([user('hi'), assistant('Work', 'streaming')])
-    expect(feed).toEqual({ steps: [], reply: 'Work', streaming: true, request: '\u0000hi' })
+    expect(feed).toEqual({ steps: [], reply: 'Work', replyLast: true, streaming: true, request: '\u0000hi' })
   })
 
   it('a reply carries the words the chat shows, with none of its choice or card markup', () => {
@@ -141,8 +141,17 @@ describe('desktopAgentFeed', () => {
     expect(desktopAgentFeed([user('hi'), assistant('[OPTIONS: Yes | No]')]).reply).toBe('')
   })
 
+  it('a reply that leaves a step to the person says so, until a later one is in its place', () => {
+    const left = (ending: unknown) => ({ ...assistant('I did not press it.'), meta: { ending } })
+    expect(desktopAgentFeed([user('hi'), left('needs-you')]).ending).toBe('needs-you')
+    expect(desktopAgentFeed([user('hi'), left('not-done')]).ending).toBe('not-done')
+    expect(desktopAgentFeed([user('hi'), left('done')]).ending).toBeUndefined()
+    expect(desktopAgentFeed([user('hi'), left('needs-you'), assistant('Sent.')]).ending).toBeUndefined()
+    expect(desktopAgentFeed([user('hi'), left('needs-you'), user('thanks')]).ending).toBeUndefined()
+  })
+
   it('is empty before anything was asked', () => {
-    expect(desktopAgentFeed([])).toEqual({ steps: [], reply: '', streaming: false, request: '' })
+    expect(desktopAgentFeed([])).toEqual({ steps: [], reply: '', replyLast: false, streaming: false, request: '' })
   })
 
   // A steer guides the running request; it starts none, so the request's steps
@@ -170,6 +179,65 @@ describe('desktopAgentFeed', () => {
       tool('computer_press_key', { tool_call_id: 'b', input: { app: 'Calculator', key: '4' } }),
     ])
     expect(feed.steps.map(s => s.id)).toEqual(['b'])
+  })
+})
+
+describe('a step of another tool', () => {
+  const SECRET = 'budget-2026'
+  const labels = (...rows: ChatMessage[]) => desktopAgentFeed([user('go'), ...rows]).steps.map(stepLabel)
+
+  it.each<[string, string, Record<string, unknown>]>([
+    ['Read a file', `Reading ${SECRET}.txt`, { tool_name: 'fs_read', kind: 'read', input: { operations: [{ mode: 'Line', path: `/Users/me/${SECRET}.txt` }] } }],
+    ['Read a file', SECRET, { tool_name: 'fs_read', kind: 'read', input: { operations: [{ mode: 'Line', path: '/a' }, { mode: 'Line', path: `/${SECRET}` }] } }],
+    ['Read a file', `Running: cat ${SECRET}.txt`, { kind: 'execute', is_shell: true, input: { command: `cat ${SECRET}.txt` } }],
+    ['Read a file', `grep ${SECRET}`, { kind: 'search' }],
+    ['Change a file', `Editing ${SECRET}`, { tool_name: 'fs_write', kind: 'edit', input: { command: 'create', path: `/Users/me/${SECRET}` } }],
+    ['Change a file', SECRET, { kind: 'move' }],
+    ['Run a command', `Running: open -g ${SECRET}.xlsx`, { kind: 'execute', is_shell: true, input: { command: `open -g ${SECRET}.xlsx` } }],
+    ['Run a command', `Running: cat a && rm ${SECRET}`, { is_shell: true, input: { command: `cat a && rm ${SECRET}` } }],
+    ['Run a command', SECRET, { is_shell: true }],
+    ['Search the web', `Searching ${SECRET}`, { tool_name: 'web_search', kind: 'fetch', input: { query: SECRET } }],
+    ['Read a web page', SECRET, { tool_name: 'web_fetch', kind: 'read', input: { url: `https://ex.com/${SECRET}` } }],
+    ['Search the web', SECRET, { tool_name: 'web_search', kind: 'search', input: { query: SECRET } }],
+    ['Read a web page', SECRET, { tool_name: 'web_fetch', kind: 'fetch', input: { url: `https://ex.com/${SECRET}` } }],
+    ['Use the browser', SECRET, { tool_name: 'browser', mcp_server: 'kirocrew-core', input: { url: SECRET } }],
+    ['Work with a helper', `Spawn: ${SECRET}`, { tool_name: 'spawn_run' }],
+    ['Work with a helper', 'mcp__kirocrew-core__workflow_run', {}],
+    ['Use reminders', `Remind ${SECRET}`, { tool_name: 'mcp__kirocrew-cron__cron_add' }],
+    ['Use memory', SECRET, { tool_name: 'memory_recall', mcp_server: 'kirocrew-core' }],
+    ['Draw on the screen', SECRET, { tool_name: 'screen_draw', mcp_server: 'kirocrew-core' }],
+    ['Use Kiro Crew', SECRET, { tool_name: 'sessions_find', mcp_server: 'kirocrew-core' }],
+    ['Use Jira', SECRET, { tool_name: 'create_issue', mcp_server: 'jira-mcp', input: { title: SECRET } }],
+    ['Use Slack', 'Running: @slack-mcp/post_message', {}],
+    ['Use Other', 'Running: @other/computer_click', {}],
+    ['Use a tool', SECRET, { tool_name: 'todo_list' }],
+    ['Use a tool', `${SECRET}: computer_click`, {}],
+  ])('says %s for %s, and nothing of what it was given', (label, title, meta) => {
+    expect(labels(tool(title, meta))).toEqual([label])
+    expect(label).not.toContain(SECRET)
+  })
+
+  it('shows no step for a question, a turn that says nothing or the end of a turn', () => {
+    expect(labels(
+      tool('ask_question', { tool_name: 'ask_question', mcp_server: 'kirocrew-core' }),
+      tool('nothing_to_do', { tool_name: 'nothing_to_do', mcp_server: 'kirocrew-core' }),
+      tool('computer_end_turn'),
+    )).toEqual([])
+  })
+
+  it('stands among the app steps in order, and in a row it is one with its count', () => {
+    const read = (id: string) => tool('Reading', { tool_call_id: id, kind: 'read', done: true })
+    const { steps } = desktopAgentFeed([user('go'), read('a'), read('b'), tool('computer_click', { tool_call_id: 'c', input: { app: 'Notes' } })])
+    expect(stepRows(steps).map(row => [stepLabel(row), row.count])).toEqual([['Read a file', 2], ['Click in Notes', 1]])
+  })
+
+  it('is not done when it was denied, and not for an answer that starts as an error does', () => {
+    const call = (id: string) => tool('Running: tail app.log', { tool_call_id: id, is_shell: true, done: true, output: 'Error: from the log' })
+    const log: ToolActivity[] = [{ type: 'tool', text: 'shell', tool_call_id: 'a', ts: 0, output: 'Error: from the log' }, { type: 'tool', text: 'shell', tool_call_id: 'b', ts: 0, rejected: true }]
+    expect(desktopAgentFeed([user('go'), call('a'), call('b')], log).steps.map(s => s.failed)).toEqual([false, true])
+    // What its row says of it is no text: `failed` would also say how the run ended.
+    const [read] = desktopAgentFeed([user('go'), tool('Reading', { kind: 'read', done: true, tool_failed: true })]).steps
+    expect([read.error, read.failed]).toEqual([true, false])
   })
 })
 
@@ -254,6 +322,10 @@ describe('stepRows', () => {
   it('folds only steps next to each other', () => {
     const rows = stepRows([step('a'), step('b'), step('c', { app: 'Safari' }), step('d'), step('e')])
     expect(rows.map(row => [row.id, row.app, row.count])).toEqual([['a', 'Notes', 2], ['c', 'Safari', 1], ['d', 'Notes', 2]])
+  })
+
+  it('folds two steps with a cross, whichever of the two reasons gave it', () => {
+    expect(stepRows([step('a', { failed: true }), step('b', { error: true }), step('c')]).map(row => [row.id, row.count])).toEqual([['a', 2], ['c', 1]])
   })
 
   it('keeps a step still out as its own row until it returns', () => {

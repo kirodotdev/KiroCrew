@@ -57,6 +57,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
     ResponseStore,
     is_conversation_id,
 )
+from kiro_crew.dashboard.crew_api_stream_pool import stream_ask
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +109,7 @@ async def _list(request: web.Request) -> web.Response:
         return _bad(request, str(invalid))
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
     try:
-        records = await asyncio.to_thread(store.listed, caller_of(request))
+        records = await stream_ask(request, store.listed, caller_of(request))
     except OSError:
         return unavailable(request)
     await audit(request, LIST_OPERATION, f"conversations={len(records)}")
@@ -126,7 +127,8 @@ def _items(
     caller: Caller,
 ) -> list[dict[str, Any]] | None:
     """The items of *caller*'s conversation, oldest first; ``None`` when it names
-    none. Blocks: it reads the conversation's record and each listed turn's.
+    none. Blocks: it reads the conversation's record and each listed turn's. The texts
+    are as the records hold them: redact them before they are served.
 
     Only the turns the conversation's own record lists are read, and each one's
     record must name this conversation, as for a turn that continues it. A listed
@@ -153,8 +155,7 @@ def _items(
             # The contract has no field for the turn's own status on an item: an item
             # of a turn that did not complete reads incomplete.
             items.append(item if completed else {**item, "status": "incomplete"})
-    redacted: list[dict[str, Any]] = _texts_redacted(items)
-    return redacted
+    return items
 
 
 async def _list_items(request: web.Request) -> web.Response:
@@ -169,12 +170,15 @@ async def _list_items(request: web.Request) -> web.Response:
     responses: ResponseStore = request.app[STORE_KEY]
     conversation_id = request.match_info["conversation_id"]
     try:
-        # Off the loop: the disk reads and the redaction of every text.
-        items = await asyncio.to_thread(
-            _items, conversations, responses, conversation_id, caller_of(request)
+        items = await stream_ask(
+            request, _items, conversations, responses, conversation_id, caller_of(request)
         )
     except OSError:
         return unavailable(request)
+    if items is not None:
+        # Off the loop, and not under the lock the reads take: long texts take a while.
+        kept = items
+        items = await asyncio.to_thread(lambda: _texts_redacted(kept))
     named = conversation_id if is_conversation_id(conversation_id) else "invalid"
     found = "no" if items is None else "yes"
     await audit(request, ITEMS_OPERATION, f"conversation={named} found={found}")

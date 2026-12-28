@@ -52,7 +52,7 @@ from pathlib import Path
 from types import ModuleType as _ModuleType
 from typing import Any
 
-from kiro_crew import platform_compat
+from kiro_crew import env_wsl, platform_compat
 from kiro_crew.release_channel import distribution_name as _distribution_name
 from kiro_crew.sandbox import (
     app_backend_secret_mask_targets,
@@ -206,7 +206,11 @@ async def _run_app_build(
         # Resolve to a full path, mirroring the pip branch below: on Windows npm
         # is ``npm.CMD``, which shutil.which finds but CreateProcess cannot spawn
         # by the bare name "npm".
-        npm = shutil.which("npm")
+        # On WSL the appended Windows PATH would run Windows node.exe outside the sandbox.
+        build_env["PATH"] = env_wsl.path_without_windows_drives(build_env.get("PATH", ""))
+        npm = await asyncio.to_thread(
+            shutil.which, "npm", path=env_wsl.path_without_windows_drives()
+        )
         if not npm:
             # Off PATH, the backend's lookup finds both, and its node goes on npm's
             # PATH. Imported here: backend imports this module. Off the loop: the
@@ -608,6 +612,7 @@ _PART_MODULES: tuple[str, ...] = tuple(
         "clone_metadata",
         "process_wait",
         "checkout",
+        "prewarm_batch",
         "store_art",
         "indexes",
         "manifests",
@@ -849,6 +854,7 @@ if _typing.TYPE_CHECKING:
         _mkdtemp_settled,
         _names_a_missing_ref,
         _probe_settled,
+        _put_checkout_back,
         _read_owner_transfer_config,
         _resolved_clone_commit,
         _rmtree_force_settled,
@@ -858,6 +864,7 @@ if _typing.TYPE_CHECKING:
         _trusted_git,
         _with_network_hint,
         _with_redirect_hint,
+        contextvars,
     )
     from kiro_crew.apps.registry_pipeline.clone_metadata import (  # noqa: F401
         _HEAD_READ_LIMIT,
@@ -884,6 +891,7 @@ if _typing.TYPE_CHECKING:
         _shlex,
         _subprocess,
         _urlsplit,
+        per_user_git,
     )
     from kiro_crew.apps.registry_pipeline.git_targets import (  # noqa: F401
         _FETCH_CAUSE_AUTH,
@@ -928,7 +936,9 @@ if _typing.TYPE_CHECKING:
         _git_output_is_ssh_name_unresolved,
         _git_target_has_ambiguous_scp_prefix,
         _git_target_has_ambiguous_ssh_userinfo,
+        _git_target_has_encoded_authority,
         _git_target_has_query_or_fragment,
+        _git_target_is_option_shaped,
         _git_target_is_unsupported,
         _git_transport_env,
         _git_url_host,
@@ -965,6 +975,7 @@ if _typing.TYPE_CHECKING:
         _SCRIPT_LOG_TAIL_CHARS,
         _SCRIPT_TIMEOUT,
         NATIVE_WINDOWS_HOOK_REFUSAL,
+        NO_BASH_HOOK_REFUSAL,
         RESERVED_APP_NAME_CODE,
         Awaitable,
         StreamingLogLines,
@@ -978,14 +989,15 @@ if _typing.TYPE_CHECKING:
         _trust_grant_would_stay_local,
         app_name_error,
         git_unavailable_refusal,
+        hook_bash,
         install_app,
         install_from_registry,
         install_receipt,
         is_reserved_app_name,
         registry_source_repository,
         repository_bound_grant_denied,
-        set_app_provenance,
         trusted_app_repository,
+        unknown_permissions_warnings,
         update_app,
         verified_signer,
     )
@@ -1022,8 +1034,10 @@ if _typing.TYPE_CHECKING:
     )
     from kiro_crew.apps.registry_pipeline.install_rollback import (  # noqa: F401
         _DESKTOP_LAYOUT_FILES,
+        AppResult,
         _desktop_layout_present,
         _layout_cleanup_escaped,
+        _register_and_check,
         _remove_new_layout_files,
         _roll_back_post_script_refusal,
         _set_aside_new_layout_files,
@@ -1042,6 +1056,29 @@ if _typing.TYPE_CHECKING:
         official_catalog,
         sanitize_links,
     )
+    from kiro_crew.apps.registry_pipeline.prewarm_batch import (  # noqa: F401
+        _PENDING_PREWARM_CLEANUPS,
+        _PREWARM_BACKGROUND,
+        _PREWARM_BATCH_BUDGET,
+        _PREWARM_CLEANUP_BUDGET,
+        _PREWARM_CLOSED,
+        _PREWARM_LISTING_WAIT,
+        _PREWARM_OWNERS,
+        _PREWARM_STOP_NAME,
+        _cancel_once,
+        _cancel_prewarm_batch_at_budget,
+        _detach_prewarm_cleanup,
+        _finish_prewarm_batch,
+        _forget_background,
+        _owned_prewarm,
+        _PrewarmBatchState,
+        _retrieve_batch_cancellation,
+        _run_prewarm_owner,
+        _settle_cancelled_prewarm_batch,
+        _stop_all_prewarms,
+        _stop_background_prewarm,
+        register_pre_exec_stop,
+    )
     from kiro_crew.apps.registry_pipeline.process_wait import (  # noqa: F401
         _CLONE_CEILING,
         _TRANSFER_OUTPUT_TAIL,
@@ -1051,6 +1088,7 @@ if _typing.TYPE_CHECKING:
     from kiro_crew.apps.registry_pipeline.recovery import (  # noqa: F401
         _STALE_CHECKOUT_PATTERN,
         _STALE_CHECKOUT_RETENTION_DAYS,
+        _UNREADABLE_SLOT,
         _app_sources_dir,
         _is_stale_candidate,
         _move_checkout_aside,
@@ -1058,11 +1096,15 @@ if _typing.TYPE_CHECKING:
         _rename_and_refresh_mtime,
         _restorable_or_none,
         _restore_moved_aside,
+        _set_aside_unrecorded_clone,
+        _slot_identity,
         _stale_sibling,
         _sweep_stale_checkouts,
         _sweep_stale_checkouts_sync,
+        _undo_unfinished_source,
         app_source_dir,
         checkout_write_carveout,
+        rename_with_retry,
         uuid,
     )
     from kiro_crew.apps.registry_pipeline.sources import (  # noqa: F401
@@ -1118,10 +1160,8 @@ if _typing.TYPE_CHECKING:
         _LFS_POINTER_PREAMBLE,
         _MANIFEST_MAX_BYTES,
         _MAX_LIST_ART_PATHS_PER_FIELD,
-        _PENDING_PREWARM_CLEANUPS,
-        _PREWARM_BATCH_BUDGET,
-        _PREWARM_CLEANUP_BUDGET,
         _PREWARM_CONCURRENCY,
+        _PREWARM_CURSOR_LOCK,
         _PREWARM_FIELD_MAX_LEN,
         _PREWARM_MAX_ROWS,
         _PREWARM_NEXT_ROW,
@@ -1130,6 +1170,7 @@ if _typing.TYPE_CHECKING:
         _SAFE_BRANCH_RE,
         _SAFE_PATH_RE,
         _UNOBTAINABLE_ART_SUFFIX,
+        _background_row_refused,
         _blob_cache_key,
         _check_rewarm_age,
         _clear_clone_failure,
@@ -1139,27 +1180,33 @@ if _typing.TYPE_CHECKING:
         _copy_declared_art,
         _declared_art_present,
         _declared_store_art,
-        _detach_prewarm_cleanup,
         _dropped_list_art_paths,
         _fetch_owner_tier_store_assets,
         _open_pinned_asset,
         _open_pinned_asset_stat,
+        _prewarm_cursor_path,
         _prewarm_foreign_claims,
         _prewarm_owner_tier_store_assets,
         _prewarm_provenance_ambiguous,
+        _prewarm_registry_rows,
         _publish_pinned_asset,
         _read_clone_failure,
         _read_pinned_sidecar,
+        _read_prewarm_cursor,
         _read_unobtainable_art,
-        _retrieve_batch_cancellation,
+        _registry_still_configured,
+        _row_warm_now,
+        _run_prewarm_workers,
         _servable_art_path,
         _slim_prewarm_row,
         _stale_row_art_present,
         _store_art_cache_path,
         _store_asset_path,
         _store_assets_warm,
+        _store_prewarm_cursor,
         _unobtainable_art_path,
         _write_clone_failure,
+        _write_prewarm_cursor,
         _write_unobtainable_art,
         is_reparse_point,
         loads_user_json,
@@ -1179,15 +1226,18 @@ if _typing.TYPE_CHECKING:
         _found_agent_socket,
         _git_network_env,
         _git_network_step_env,
+        _index_tls_config,
         _is_probe_env_key,
         _is_safe_env_key,
         _proxy_env_has_credentials,
+        _system_tls_backend,
         _uses_http_proxy,
         _with_windows_longpaths,
         agent_socket_refusal,
         anonymous_git_env,
         contextlib,
         isolated_git_home,
+        isolated_user_config,
         mkdtemp,
         os,
         resolve_ssh_auth_sock,

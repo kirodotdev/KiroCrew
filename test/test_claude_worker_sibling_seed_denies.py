@@ -41,7 +41,7 @@ _DENIES = {MATE_CONDUCTOR_AGENT: _CONDUCTOR_DENIES, MATE_WORKER_AGENT: _WORKER_D
 @pytest.fixture(autouse=True)
 def _fakes(_floor_monkeypatch):
     """Fixed per-agent deny rules, no credential or write asks, a cold model cache."""
-    _floor_monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: ())
+    _floor_monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: (), raising=False)
     _floor_monkeypatch.setattr(client_claude_file_asks, "_claude_write_ask_rules", lambda: ())
     _floor_monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
     _floor_monkeypatch.setattr(

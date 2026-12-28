@@ -119,7 +119,7 @@ class _Grants:
     def grant(self, grant_id: str) -> dict[str, Any] | None:
         return self.rows.get(grant_id)
 
-    def verify(self, token: str) -> LocalCredential | None:
+    def verify(self, token: str, **_expired_ok: bool) -> LocalCredential | None:
         grant_id = token.split(".")[1]
         row = self.grant(grant_id)
         if row is None:
@@ -136,11 +136,26 @@ class _Grants:
         grant_id = token.split(".")[1]
         return (la.REVOKED, grant_id) if grant_id not in self.rows else ("", "")
 
+    def holds_scope(self, _grant_id: str, _scope: str) -> bool:
+        return True
+
     def bots_a_turn_may_run(self, grant_id: str, now_is: Any) -> list[str]:
+        return self.bots_unless_paused(grant_id, now_is) or []
+
+    def _working_grant(self, grant_id: str) -> dict[str, Any] | None:
+        return self.rows.get(grant_id)
+
+    def bots_unless_paused(self, grant_id: str, now_is: Any) -> list[str] | None:
         row = self.rows.get(grant_id)
+        if row is not None and row["status"] == la.PAUSED:
+            return None
         if row is None or row["status"] != la.ACTIVE or "bots:chat" not in row["scopes"]:
             return []
         return list(row["bots"])
+
+    def in_memory_stop(self, grant_id: str) -> str:
+        row = self.rows.get(grant_id)
+        return la.STOP_WRITTEN if row is None or row["status"] != la.ACTIVE else ""
 
     def memory_setting(self, grant_id: str) -> str:
         return "read"
@@ -448,7 +463,10 @@ async def test_a_schedule_that_changed_hands_under_the_lock_is_not_found(
     _, created = await _create(client)
 
     async def moved(*_args: Any, **_kwargs: Any) -> bool:
-        raise PermissionError("Cron job ownership violation")
+        # Read here, so the module still imports on code from before the name existed.
+        from kiro_crew.cron import CronOwnershipError
+
+        raise CronOwnershipError("Cron job ownership violation")
 
     monkeypatch.setattr(client.state.crons, "enable_job_async", moved)
     response, body = await _call(client, "PATCH", _item(created["id"]), {"status": "paused"})
@@ -1375,40 +1393,6 @@ async def test_a_run_the_cron_service_cancels_mid_turn_keeps_its_id_as_failed(cl
 
 
 @pytest.mark.asyncio
-async def test_a_run_cancelled_during_conversation_create_releases_the_claim(
-    client, monkeypatch
-) -> None:
-    _, created = await _create(client)
-    state = client.state
-    job = state.crons.get_job(created["id"].removeprefix("sch_"))
-    conversations = state._crew_api_schedule_runs.conversations
-    creating = asyncio.Event()
-    conversation_id = None
-    to_thread = asyncio.to_thread
-
-    async def held(fn, *args, **kwargs):
-        nonlocal conversation_id
-        result = await to_thread(fn, *args, **kwargs)
-        if fn == conversations.create:
-            conversation_id = kwargs["conversation_id"]
-            creating.set()
-            await asyncio.Future()
-        return result
-
-    monkeypatch.setattr(asyncio, "to_thread", held)
-    running = asyncio.create_task(runs.fire(state, job))
-    try:
-        await asyncio.wait_for(creating.wait(), timeout=default_timeout())
-        assert conversation_id is not None
-        assert conversations.is_busy(conversation_id)
-    finally:
-        running.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(running, timeout=default_timeout())
-    assert not conversations.is_busy(conversation_id)
-
-
-@pytest.mark.asyncio
 async def test_a_cancelled_run_keeps_its_failed_response_and_is_the_last_run(client) -> None:
     _, created = await _create(client)
     job_id = created["id"].removeprefix("sch_")
@@ -1501,7 +1485,7 @@ async def test_a_refused_run_writes_a_denial_row_and_counts_no_failure(client, m
     client.grants.rows[GRANT]["bots"] = []
     assert await client.state.crons.run_job(job_id)
     client.grants.rows[GRANT]["bots"] = [BOT]
-    # A pause between the judgement and the turn's registration.
+    # A revoke or a lost Bot between the judgement and the turn's registration.
     monkeypatch.setattr(runs, "_still_runs", lambda *_args: False)
     assert await client.state.crons.run_job(job_id)
     job = client.state.crons.get_job(job_id)

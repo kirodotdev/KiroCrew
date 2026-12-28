@@ -1,6 +1,8 @@
 /** Switch every live session to one model: the pick, the roster read, the
  *  skip-running choice and the switch write (`useBulkModelSwitch`), and the
  *  header menu's panel that drives them. */
+import { offlineProps } from '../../utils/offline'
+import { readsOffline } from '../../lib/offlineReading'
 import { useState, useRef, useMemo, useId } from 'react'
 import { Cpu } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -18,6 +20,8 @@ import { fmtList, fmtNumber } from '../../i18n/format'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import type { Slot } from './types'
 import type { SidebarScope } from './scope'
+import { thrownNotice } from '../../utils/thrownNotice'
+import type { ErrorReport } from '../../utils/errorReport'
 
 /** The effort choice that leaves each session's effort as it is. Not a level,
  *  so it never reaches the wire. */
@@ -49,8 +53,8 @@ export function useBulkModelSwitch({ localSlots, slots }: {
   // skipped as busy, deferred to their next start and failed on, and the model
   // and effort it was for. One state, so every caller that clears the notice
   // also forgets the outcome.
-  const [bulkError, setBulkError] = useState({ message: '', model: '', effort: undefined as string | undefined, ...NO_OUTCOME })
-  const setBulkModelError = (message: string) => setBulkError({ message, model: '', effort: undefined, ...NO_OUTCOME })
+  const [bulkError, setBulkError] = useState({ message: '', report: undefined as ErrorReport | undefined, model: '', effort: undefined as string | undefined, ...NO_OUTCOME })
+  const setBulkModelError = (message: string, report?: ErrorReport) => setBulkError({ message, report, model: '', effort: undefined, ...NO_OUTCOME })
   // Per-instance id: SessionsSidebarChrome mounts a mobile-drawer sidebar and a desktop one, so
   // a literal id would collide and point one panel's checkbox at the other's label.
   const bulkSkipRunningLabelId = useId()
@@ -183,13 +187,16 @@ export function useBulkModelSwitch({ localSlots, slots }: {
         failed: res.failed ?? [],
       }
       if (outcome.failed.length || outcome.busy.length || outcome.deferred.length) {
-        setBulkError({ message: '', model, effort, ...outcome })
+        setBulkError({ message: '', report: undefined, model, effort, ...outcome })
       } else {
         setBulkModelOpen(false)
         resetBulkPanel()
       }
     },
-    onError: (e) => setBulkModelError(e instanceof Error ? e.message : i18nT('pages.chatSidebar.switch_failed')),
+    onError: (e) => {
+      const { message, report } = thrownNotice(e, i18nT('pages.chatSidebar.switch_request_failed'))
+      setBulkModelError(message, report)
+    },
   })
   // Roving-focus keyboard nav for the model list (WAI-ARIA listbox). No filter
   // input here, so the hook moves focus into the list on open; Escape/Tab close.
@@ -204,13 +211,15 @@ export function useBulkModelSwitch({ localSlots, slots }: {
     onEnterSingleMatch: () => {},
     closeToTrigger: () => { setBulkModelOpen(false); resetBulkPanel() },
   })
-  return { bulkModelOpen, setBulkModelOpen, setBulkModel, bulkSkipRunning, setBulkSkipRunning, bulkModelError, setBulkModelError, bulkSkipRunningLabelId, bulkModelsQuery, bulkModelOptions, bulkModelsFailed, bulkModelPick, bulkAffectedCount, bulkFailedCount: bulkError.failed.length, bulkRetriesFailed, bulkRunningCount, bulkRunningStoppedCount, bulkModelMutation, bulkListRef, bulkOnListKeyDown, bulkEffort, setBulkEffort, bulkEffortSupported, bulkEffortPick, bulkOutcomeApplied, bulkOutcomeNotices, bulkOnTargetNotice, resetBulkPanel }
+  return { bulkModelOpen, setBulkModelOpen, setBulkModel, bulkSkipRunning, setBulkSkipRunning, bulkModelError, bulkModelErrorReport: bulkError.failed.length ? undefined : bulkError.report, setBulkModelError, bulkSkipRunningLabelId, bulkModelsQuery, bulkModelOptions, bulkModelsFailed, bulkModelPick, bulkAffectedCount, bulkFailedCount: bulkError.failed.length, bulkRetriesFailed, bulkRunningCount, bulkRunningStoppedCount, bulkModelMutation, bulkListRef, bulkOnListKeyDown, bulkEffort, setBulkEffort, bulkEffortSupported, bulkEffortPick, bulkOutcomeApplied, bulkOutcomeNotices, bulkOnTargetNotice, resetBulkPanel }
 }
 
 /** The model switch panel. */
 export function renderBulkModelPanel(shell: SidebarScope): React.ReactNode {
+  // A panel left open as the pane went offline: the switch is held.
+  const heldOffline = readsOffline() && !shell.connected && !shell.gatewayConnecting
   const { bulkAffectedCount, bulkEffort, bulkEffortPick, bulkEffortSupported, bulkFailedCount,
-    bulkListRef, bulkModelError, bulkModelMutation, bulkModelOptions, bulkModelPick, bulkModelsFailed, bulkModelsQuery,
+    bulkListRef, bulkModelError, bulkModelErrorReport, bulkModelMutation, bulkModelOptions, bulkModelPick, bulkModelsFailed, bulkModelsQuery,
     bulkOnListKeyDown, bulkOnTargetNotice, bulkOutcomeApplied, bulkOutcomeNotices, bulkRetriesFailed, bulkRunningCount, bulkRunningStoppedCount, bulkSkipRunning,
     bulkSkipRunningLabelId, resetBulkPanel, setBulkEffort, setBulkModel, setBulkModelError, setBulkModelOpen, setBulkSkipRunning } = shell.bulkModel
   const effortHintId = `${bulkSkipRunningLabelId}-effort-hint`
@@ -292,7 +301,7 @@ export function renderBulkModelPanel(shell: SidebarScope): React.ReactNode {
               Cancel/Switch pair: a third control in that row would break
               max-two-buttons-per-row, and an inline notice sharing the row
               collapses to one character per line at sidebar width. */}
-          <ErrorNotice message={bulkModelError} className="mb-2 max-h-32" scrollMessage testId="bulk-model-error" />
+          <ErrorNotice message={bulkModelError} report={bulkModelErrorReport} className="mb-2 max-h-32" scrollMessage testId="bulk-model-error" />
           {bulkOutcomeNotices.length > 0 && (
             <div data-testid="bulk-model-outcome" role="status" className="text-[12px] text-muted mb-2 max-h-48 overflow-y-auto">
               {bulkOutcomeNotices.map(line => <div key={line}>{line}</div>)}
@@ -305,7 +314,7 @@ export function renderBulkModelPanel(shell: SidebarScope): React.ReactNode {
                 keeps the panel open, so focus must still be on this button. Native
                 `disabled` waits for the mutation to settle: the slots push that
                 lands mid-request can drop the count to 0 before the response. */}
-            <Btn primary className="text-[12px] px-3 py-1 aria-disabled:bg-bg-hover aria-disabled:text-muted aria-disabled:border-transparent aria-disabled:shadow-none aria-disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-bg-hover aria-disabled:hover:shadow-none" disabled={!bulkModelMutation.isPending && (!bulkModelPick || (bulkAffectedCount === 0 && !bulkRetriesFailed))} aria-disabled={bulkModelMutation.isPending || undefined} aria-busy={bulkModelMutation.isPending || undefined} onClick={() => { if (bulkModelMutation.isPending) return; setBulkModelError(''); bulkModelMutation.mutate({ model: bulkModelPick, skipRunning: bulkSkipRunning, effort: bulkEffortPick }) }}>{bulkModelMutation.isPending ? i18nT('pages.chatSidebar.switching') : bulkRetriesFailed ? i18nT('pages.chatSidebar.retry_failed_session', { count: bulkFailedCount }) : i18nT('pages.chatSidebar.switch_session', { count: bulkAffectedCount })}</Btn>
+            <Btn primary className="text-[12px] px-3 py-1 aria-disabled:bg-bg-hover aria-disabled:text-muted aria-disabled:border-transparent aria-disabled:shadow-none aria-disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-bg-hover aria-disabled:hover:shadow-none" disabled={!bulkModelMutation.isPending && (!bulkModelPick || (bulkAffectedCount === 0 && !bulkRetriesFailed))} aria-busy={bulkModelMutation.isPending || undefined} {...(heldOffline ? offlineProps(false, i18nT('utils.offline.switch_models')) : { 'aria-disabled': bulkModelMutation.isPending || undefined })} onClick={() => { if (bulkModelMutation.isPending || heldOffline) return; setBulkModelError(''); bulkModelMutation.mutate({ model: bulkModelPick, skipRunning: bulkSkipRunning, effort: bulkEffortPick }) }}>{bulkModelMutation.isPending ? i18nT('pages.chatSidebar.switching') : bulkRetriesFailed ? i18nT('pages.chatSidebar.retry_failed_session', { count: bulkFailedCount }) : i18nT('pages.chatSidebar.switch_session', { count: bulkAffectedCount })}</Btn>
           </div>
         </div>
   )

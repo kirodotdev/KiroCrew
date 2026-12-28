@@ -149,6 +149,15 @@ def effective_wake_budget(job: CronJob) -> int:
     return int(raw) if 1 <= raw <= 86400 else seams._JOB_TIMEOUT_SECS
 
 
+def runs_once(job: CronJob) -> bool:
+    """Whether ``job`` is a one-shot: a run that succeeds is its last.
+
+    It is then removed (``delete_after_run``) or, a plain ``at`` job, kept and disabled
+    (:func:`run_parks_one_shot`), as an imported one is.
+    """
+    return job.delete_after_run or job.schedule.kind == "at"
+
+
 def run_parks_one_shot(job: CronJob) -> bool:
     """Whether this run of ``job`` leaves it, a one-shot ``at`` job, disabled.
 
@@ -159,8 +168,9 @@ def run_parks_one_shot(job: CronJob) -> bool:
     not parked, whatever the job's shape: nothing ran, so the one-shot stays
     enabled and retries, as :meth:`CronService._merge_job_result` keeps a
     ``delete_after_run`` one-shot whose fire never started. The exception is a
-    plain one-shot refused for a reason in its own configuration
-    (``refusal_cannot_clear``): a retry meets the same refusal, so it is parked.
+    plain one-shot refused for a reason it should not retry on every tick
+    (``refusal_cannot_clear``: one in its own configuration, which a retry meets
+    again, or a Crew API schedule's refusal other than a busy one), so it is parked.
     """
     if job.schedule.kind != "at":
         return False
@@ -245,7 +255,11 @@ def close_run(
     back to ``prior_status`` / ``prior_error`` / ``prior_error_kind``, what the job
     held when the run began, so the registry is not handed a blank status or a
     stale error as this run's. A stopped run that had already recorded its
-    outcome keeps it.
+    outcome keeps it. The record of a ``delete_after_run`` job's run stopped
+    before ``_execute`` carries ``run_never_started``: the run ran nothing, so
+    ``one_shot_consume_owed`` keeps the job instead of consuming it on the
+    previous run's ``last_status``. The mark is the record's, not the shared
+    job's, whose own flag the next ``_execute`` resets.
     """
     # For 'every' jobs, use started_at to prevent cumulative drift.
     # `_execute` bound this run's retry count to the `last_run_ts` it
@@ -295,6 +309,10 @@ def close_run(
     # The merge copies this run's fields to the disk copy field by
     # field; a shallow copy freezes them as this run left them.
     terminal = copy.copy(job)
+    if being_cancelled and not dispatched and job.delete_after_run:
+        # The run ran nothing, so its record says so and ``one_shot_consume_owed``
+        # keeps the job. On the copy, not the shared job: the mark is this run's.
+        terminal.run_never_started = True
     # The record's generation, which the merge compares against the
     # one the store holds and stamps on it. Set on the copy, not
     # the shared job -- only a merge moves the store's generation,
@@ -334,10 +352,13 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # sole authority for user-controlled pause/resume state.
     # Propagate the fired/parked disable for at-jobs — including a
     # fire-time-DENIED one (parked disabled instead of deleted so
-    # it cannot refire every tick yet stays re-enableable).
-    if run_parks_one_shot(run):
-        target.enabled = run.enabled
-        target.user_paused = not run.enabled
+    # it cannot refire every tick yet stays re-enableable). A park
+    # lands only from a record that says the job is disabled: a run
+    # stop() cut before that disable leaves the store's own enabled
+    # and user_paused alone, a pause another writer saved included.
+    if run_parks_one_shot(run) and not run.enabled:
+        target.enabled = False
+        target.user_paused = True
     # auto_paused is execution-owned (repeated-failure auto-pause and
     # its reset on success), so propagate it for every job — unlike
     # `enabled`, which must not be clobbered for recurring jobs. Also
@@ -376,6 +397,8 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # reached the stamp in `_execute`, so on it these still hold the
     # last completed run's values and the copy changes nothing.
     target.limit_hold_until = run.limit_hold_until
+    target.usage_hold_until = run.usage_hold_until
+    target.usage_hold_account = run.usage_hold_account
     # A Crew API schedule's last ``resp_`` id, which only its run path writes. Never
     # over a newer outcome: a record Cancel run or the reaper froze before its stopped
     # run wrote one (``record_crew_api_stop_async``) carries the run before it.

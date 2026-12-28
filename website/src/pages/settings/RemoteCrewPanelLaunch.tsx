@@ -5,7 +5,8 @@
  * launch cancel, and the device-code sign-in block that both the progress card
  * and a crew row render. One of the owners `RemoteCrewPanel.tsx` composes.
  */
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import {
   Rocket,
   RefreshCw,
@@ -25,9 +26,10 @@ import {
   type LaunchJob,
   type RemoteProvisioner,
 } from '../../api/client'
+import { retryTransportNow } from '../../api/transportHealth'
 import { Card, Btn, Badge } from '../../components/ui'
 import { BUILTIN_PROVISIONER_ID } from '../../utils/remoteCrew'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import ErrorDetails from '../../components/ErrorDetails'
 import type { ErrorReport } from '../../utils/errorReport'
 import { RawTunnelError } from './remoteCrewTunnelError'
@@ -38,7 +40,7 @@ import { useSecondClock } from '../../hooks/useSecondClock'
 import {
   isTerminal, isRemoving, isRegistered, needsSignin, connectWaiting, isSsoLaunch, cancelCopy, signinSkipped, type SizeTier,
   tierLabel, tierWhy, gatewayIsDown, failureSentence, type SigninNotice, HOURS_PER_MONTH, SIZE_FLAG,
-  launchCardClosable,
+  launchCardClosable, hostIsGoing, launcherPolicyQuery, type LauncherPolicy,
 } from './remoteCrewPanelModel'
 
 /** One selectable size card. Shared by the arm64 ladder and the x86 lane so the
@@ -574,10 +576,13 @@ export function SettingUpRow({
   const stepsId = useId()
   // The launch is waiting on the reader, not on the machine. The code box sits
   // outside the disclosure: a reader who comes back to My Crews must see the
-  // code without first guessing that a "Setting up" pill hides it.
-  const waitingOnYou = job.status === 'awaiting_signin'
+  // code without first guessing that a "Setting up" pill hides it. A host that is
+  // going has nothing to approve a code for; its row stays until the job ends.
+  const waitingOnYou = job.status === 'awaiting_signin' && !hostIsGoing(job)
   // Kept while its instance is deleted, then for a while after (`cancelledRowShown`).
   const cancelled = job.status === 'cancelled'
+  // A host being removed: nothing is being set up, and no step or Cancel is left.
+  const going = !cancelled && hostIsGoing(job)
   return (
     <div className="py-2.5 border-b border-border last:border-b-0" data-testid="setting-up-row">
       <div className="flex items-start gap-3 min-w-0 pl-[1.875rem]">
@@ -589,7 +594,11 @@ export function SettingUpRow({
           <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[12px] text-muted">
             {/* The status is the disclosure: it opens the launch steps and Cancel.
                 A cancelled launch has neither left to offer. */}
-            {cancelled ? <Badge variant="muted">{i18nT('pages.settings.remoteCrewPanel.launch_cancelled')}</Badge> : (
+            {cancelled ? <Badge variant="muted">{i18nT('pages.settings.remoteCrewPanel.launch_cancelled')}</Badge> : going ? (
+              <Badge variant="muted" data-testid="setting-up-status">
+                <Loader2 size={12} className="animate-spin" aria-hidden /> {i18nT('pages.settings.remoteCrewPanel.deleting')}
+              </Badge>
+            ) : (
             <button
               type="button"
               aria-expanded={open}
@@ -615,7 +624,7 @@ export function SettingUpRow({
             )}
             <span>{job.region}{job.instance_id ? ` · ${job.instance_id}` : ''}</span>
           </div>
-          {!cancelled && job.steps.some(isRunningProvision) && <ProvisionElapsed job={job} className="text-[11px] text-muted mt-0.5" />}
+          {!cancelled && !going && job.steps.some(isRunningProvision) && <ProvisionElapsed job={job} className="text-[11px] text-muted mt-0.5" />}
           {cancelled && <RemovalLine job={job} />}
         </div>
       </div>
@@ -638,7 +647,7 @@ export function SettingUpRow({
           />
         </div>
       )}
-      {open && !cancelled && (
+      {open && !cancelled && !going && (
         <div id={stepsId} className="mt-2 ml-[4.25rem] text-[12px]">
           <div className="text-[13px] text-text-strong font-medium mb-1.5">
             {i18nT('pages.settings.remoteCrewPanel.launching_crew', { name })}
@@ -835,12 +844,37 @@ export function PrereqRow({
   )
 }
 
+/** A copy button's answer. `notice` is the gateway's word that a second launcher policy is needed: status, not an error. */
+export interface CopyAnswer { copied?: boolean; error?: string; notice?: string }
+
+/** Copies the launcher policy: the CloudFormation check's row and a denied launch's card. */
+export function CopyPolicyAction({ answer: { copied, notice } = {}, onCopy }: { answer?: CopyAnswer; onCopy: (policy: LauncherPolicy) => void }) {
+  const { data: policy, error, refetch } = useQuery(launcherPolicyQuery)
+  // No hand-off: it sits beside the live launch form, which navigating away discards.
+  // The connection banner speaks for this read while it shows. Where there is none,
+  // this Retry also ends an outage's shared wait.
+  if (!policy) return error ? <>
+    <ErrorNotice variant="inline" message={error.message} read />
+    <HiddenWhileWaiting message={error.message} read><Btn onClick={() => { retryTransportNow(); void refetch() }}>{i18nT('pages.settings.instancesPanel.retry')}</Btn></HiddenWhileWaiting>
+  </> : null
+  return (
+    <>
+      <Btn onClick={() => onCopy(policy)}>
+        {copied ? <Check className="lucide-inline" /> : <Copy className="lucide-inline" />} {copied ? i18nT('pages.settings.remoteCrewPanel.copied') : i18nT('pages.settings.remoteCrewPanel.copy_policy_json')}
+      </Btn>
+      {notice ? <span role="status" className="text-[12px] text-muted">{notice}</span> : null}
+    </>
+  )
+}
+
 /** The launch-in-progress card (setup tab): 4 steps + device-code sign-in. */
 export function LaunchProgressCard({
   job, onCancel, onRestartSignin, restartingSignin, onFetchSignin, fetchingSignin, signinNotice, cancelling,
-  onSkipSignin, skippingSignin, onDismiss,
+  onSkipSignin, skippingSignin, onDismiss, policyHelp,
 }: {
   job: LaunchJob
+  /** Shown under the error of a built-in EC2 launch that failed for want of a grant. */
+  policyHelp?: ReactNode
   /** Close the card of a launch that needs nothing more, or of a failed one; absent, no close button. */
   onDismiss?: (id: string) => void
   onCancel: (id: string) => void
@@ -1010,6 +1044,7 @@ export function LaunchProgressCard({
       {job.error ? <ErrorNotice message={job.error} className="mt-3" /> : null}
       {/* AWS's own text (ARNs, account id) stays folded under the plain sentence. */}
       {job.error && job.error_detail ? <div className="mt-1"><RawTunnelError text={job.error_detail} /></div> : null}
+      {job.status === 'failed' && job.missing_action && job.provider_id === BUILTIN_PROVISIONER_ID ? policyHelp : null}
       {/* What the machine printed before it was removed: a failed card's only copy. */}
       {job.status === 'failed' && job.failure_log ? (
         <div className="mt-2">

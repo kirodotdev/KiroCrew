@@ -1,9 +1,9 @@
 """Tell people once when Slack refuses a code channel's writes, instead of failing silently.
 
-Two refusals switch a channel's context bar, tabs and commands off for good
-(`Slack Code authorization model`_): ``not_agent_channel`` (Slack does not hold
-the channel as a code channel) and ``not_authorized`` (this app is not the
-channel's agent any more). Each is said ONCE per channel, as a dashboard
+Two refusals switch a channel's context bar, tabs and commands off until the channel
+is adopted again (`Slack Code authorization model`_): ``not_agent_channel`` (Slack
+does not hold the channel as a code channel) and ``not_authorized`` (this app is not
+the channel's agent any more). Each is said ONCE per adoption, as a dashboard
 notification naming the channel, so the bar going stale has a reason someone
 can read. ``feature_disabled`` (the workspace has no code channels at all) is
 install-wide and already raises its own one-time notification through the
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 
 from kiro_crew.slack.code_channels import surface
 from kiro_crew.slack.code_channels.surface_store import get_async, update_async
@@ -46,7 +47,13 @@ TITLE = "Slack code channel: updates stopped"
 
 #: One per channel: two refusals arriving together (a command sync and a refresh)
 #: read, notify and record one after the other, so each code is said once.
-_locks: dict[str, asyncio.Lock] = {}
+#: Weak: a lock goes once nobody holds or awaits it.
+_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+def lock(channel_id: str) -> asyncio.Lock:
+    """The lock :func:`notify_refusal` holds, for the adoption that clears what it told."""
+    return _locks.setdefault(channel_id, asyncio.Lock())
 
 
 async def notify_refusal(channel_id: str, code: str, *, session_key: str = "") -> bool:
@@ -79,6 +86,8 @@ async def _notify_once(channel_id: str, code: str, session_key: str) -> bool:
     except (OSError, StoreUnavailable):
         logger.debug("code channel %s: refusal notice not read", channel_id, exc_info=True)
         return False
+    if surface.adopted_since_pass(channel_id):
+        return False  # about the binding the channel lost: the new one asks Slack itself
     name = (binding.channel_name if binding is not None else "") or channel_id
     try:
         # The dashboard's own push (no store, no file): a failure there is

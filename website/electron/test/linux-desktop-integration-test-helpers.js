@@ -189,6 +189,14 @@ function makeFakeFs(present, opts = {}) {
         .update(JSON.stringify(entries)).digest("hex");
     },
     existsSync: (p) => files.has(p),
+    constants: realFs.constants,
+    accessSync(p, mode) {
+      const granted = this.lstatSync(p).mode & 0o111 ? realFs.constants.X_OK : 0;
+      if (mode & realFs.constants.X_OK & ~granted) {
+        throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      }
+    },
+    statSync(p) { return this.lstatSync(this.realpathSync(p)); },
     readFileSync: (p) => { if (!files.has(p)) throw enoent(); return files.get(p); },
     readdirSync: (d) =>
       [...files.keys()]
@@ -292,8 +300,10 @@ const APPDIR = "/mnt/appimage";
 const HOME = "/home/u";
 const STATE_ROOT = `${HOME}/.config/kirocrew-desktop/linux-desktop-integration`;
 const STATE_PATH = `${STATE_ROOT}/state.json`;
-// System binaries the refresher resolution should find (kbuildsycoca5 absent on purpose).
+// System binaries the module should find (kbuildsycoca5 absent on purpose).
 const SYS_BINS = {
+  "/usr/bin/env": "bin",
+  "/usr/bin/sh": "bin",
   "/usr/bin/gtk-update-icon-cache": "bin",
   "/usr/bin/update-desktop-database": "bin",
   "/usr/bin/kbuildsycoca6": "bin",

@@ -422,7 +422,11 @@ def test_opus_contract_comes_from_base_ref_prompt_files():
 
 def test_opus_wrapper_prompts_extracted_for_every_stage():
     scalars = local_review.block_scalars(_opus_text())
-    wrappers = [s for s in scalars if s.key == "prompt"]
+    # The discovery resume continues the discovery session, so its wrapper
+    # names neither the prompt file nor the diff path again.
+    resumes = {s.step for s in scalars if s.key == "claude_args" and "--resume " in s.text}
+    assert len(resumes) == 1, resumes
+    wrappers = [s for s in scalars if s.key == "prompt" and s.step not in resumes]
     assert len(wrappers) >= 2, "the Opus lane runs discovery then validation"
     for wrapper in wrappers:
         assert "review-prompts" in wrapper.text

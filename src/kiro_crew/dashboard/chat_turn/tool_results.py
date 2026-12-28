@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.recovery import _notice_compaction_after_turn
     from kiro_crew.dashboard.chat_turn.tool_rows import (
+        _mark_call_failed,
         _persist_tool_result_rows,
         _rows_of_other_sessions,
         _tcid_identity_key,
@@ -359,6 +360,8 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # combined with spawn_run sub-agents running their own loop, no
     # sub-agent can ever arm/mutate its parent (isolation).
     _dir_tool = _pending_dir_tool.get(event.tool_call_id, "")
+    _dir_was_consumed = event.tool_call_id in _dir_consumed_out
+    _applied_outcome = None
     # DIAGNOSTIC ONLY (never a grant): a marker arrived under a call
     # the identity gate did not record. That is the correct outcome
     # for a forged shell result, and ALSO what a backend which emits
@@ -822,9 +825,22 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # `done`, `output` and read mark. Otherwise nothing tells the result's
         # own row apart, so the walk stays id-wide, as it always was.
         _other_call_rows = _rows_of_other_sessions(turn, _tcid)
+        _not_completed = _tool_terminal and (event.refusal is not None or not event.tool_final)
         # A read that ended without completing read no file: its rows preview none.
-        if _tool_terminal and (event.refusal is not None or not event.tool_final):
+        if _not_completed:
             _withdraw_read_path_arg(state, slot, _tcid, keep_mids=_other_call_rows)
+        # A directive's tool completes with "requested"; this frame is where it was applied or
+        # refused.
+        _not_applied = (
+            not _dir_was_consumed
+            and event.tool_call_id in _dir_consumed_out
+            and not (_applied_outcome is not None and _applied_outcome.applied)
+        )
+        from kiro_crew.agent_sdk import kas_mcp_apps
+
+        _said_error = kas_mcp_apps.is_error_result((event.mcp_app or {}).get("result"))
+        if (_not_completed or _said_error or _not_applied) and _tcid_identifies:
+            _mark_call_failed(state, slot, _tcid, _other_call_rows, _rows_before_turn)
         for m in slot.messages:
             if m.get("role") == "tool" and m.get("meta", {}).get("tool_call_id") == _tcid:
                 _meta = m.setdefault("meta", {})
@@ -1050,7 +1066,11 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # working. Compaction waits for the turn to end, so say so to
         # the person, once per turn.
         _compact_after_turn_noticed = await _notice_compaction_after_turn(
-            state, slot, client, session_key
+            state,
+            slot,
+            client,
+            session_key,
+            rotation_method=turn._rotation_method,
         )
         turn._compact_after_turn_noticed = _compact_after_turn_noticed
 

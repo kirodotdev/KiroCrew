@@ -33,7 +33,7 @@ def _clean(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setattr(crew_mode, "persisted_parents", lambda: {})
     _floor_monkeypatch.setattr(crew_mode, "_live_cfg", lambda: None)
     _floor_monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    _floor_monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    _floor_monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: True)
 
 
 @web.middleware
@@ -44,7 +44,7 @@ async def _owner(request: web.Request, handler):
 
 
 def _wake_keeps_trust(slot) -> bool:
-    return dash_bt.wake_follows_chat_mode(slot)
+    return not dash_bt.wake_withholds_grants(slot)
 
 
 def _card(slot, request_id: str) -> None:

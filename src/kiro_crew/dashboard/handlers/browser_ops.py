@@ -126,6 +126,7 @@ from kiro_crew.browser_harness.live_hub import (
     LiveHub,
     get_live_hub,
 )
+from kiro_crew.browser_harness.recording import clean_url_cut
 from kiro_crew.browser_harness.relay import CdpError, RelayClosed
 from kiro_crew.browser_harness.supervisor import (
     IPC_LEAF,
@@ -135,8 +136,9 @@ from kiro_crew.browser_harness.supervisor import (
 )
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.handlers import browser_windows
-from kiro_crew.dashboard.handlers.browser_op_pin import pin_to_judged_browser
+from kiro_crew.dashboard.handlers.browser_op_pin import other_contexts, pin_to_judged_browser
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
+from kiro_crew.dashboard.handlers.browser_session_key import session_key_refusal
 from kiro_crew.dashboard.handlers.governance_reads import read_permitted
 from kiro_crew.dashboard.state import _normalize_slot_key
 
@@ -444,6 +446,7 @@ def build_context(
         step=_step,
         in_control=_in_control,
         agent_targets=_agent_targets,
+        other_contexts=functools.partial(other_contexts, hub, supervisor, session_key),
         screenshot_dir=harness_ops.screenshot_dir(config_dir()),
         staging_dir=config_dir() / IPC_LEAF / "shots",
         upload_dir=config_dir() / IPC_LEAF / "uploads",
@@ -1055,14 +1058,19 @@ def _refused_for_tab_move(
     )
 
 
-def _with_tab_move(hub: LiveHub, key: str, answer: Any, *, take: bool = True) -> Any:
+def _with_tab_move(
+    hub: LiveHub, key: str, answer: Any, *, take: bool = True, html: bool = False
+) -> Any:
     """Report the unreported tab move on *answer*, success or refusal alike.
 
     Taking it clears it, so the agent is told exactly once. A non-answer (the
     person holds the browser, or a claim cut the op short) leaves it pending. With
     *take* false (an app's op) the app's own pending move is reported and cleared,
     and the Bot's stays pending, since its next ref would otherwise land on the page
-    it left; the Bot taking its own leaves the app's in place the same way.
+    it left; the Bot taking its own leaves the app's in place the same way. With
+    *html* (an html ``read``) a notice drops its ``title``, which is page text, and
+    its ``url`` is cut by :func:`~kiro_crew.browser_harness.recording.clean_url_cut`,
+    or dropped at :data:`POPUP_URL_CAP`, where the cut may end inside its user part.
     """
     if not isinstance(answer, dict) or answer.get("code") == DENIED_CODE:
         # A governance deny is shown as fixed text, so the move waits for the next answer.
@@ -1072,6 +1080,12 @@ def _with_tab_move(hub: LiveHub, key: str, answer: Any, *, take: bool = True) ->
         return answer
     out = dict(answer)
     for kind, view in notice.items():
+        if html:
+            view = {
+                k: clean_url_cut(v) if k == "url" else v
+                for k, v in view.items()
+                if k != "title" and (k != "url" or len(v) < POPUP_URL_CAP)
+            }
         if kind not in out:
             out[kind] = {**view, "hint": _TAB_MOVE_HINTS[kind]}
     return out
@@ -1213,6 +1227,8 @@ async def api_browser_op(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "session_key required", "code": "session_key_required"}, status=400
         )
+    if (mismatched := await session_key_refusal(request, session_key)) is not None:
+        return mismatched
     approval = body.get("approval")
     answer, status = await run_browser_op(
         session_key,
@@ -1616,6 +1632,8 @@ async def api_browser_handback(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "session_key required", "code": "session_key_required"}, status=400
         )
+    if (mismatched := await session_key_refusal(request, session_key)) is not None:
+        return mismatched
     # A deny ends a parked op: the tool reads the code and stops waiting.
     denied = await browse_refusal(session_key=session_key, audit=False)
     if denied is not None:
@@ -1686,7 +1704,9 @@ async def _fenced_op(
         # A quick ask's text is its outcome alone (``mcp_tools.browser._ask_text``),
         # so the move would be cleared without being shown: it waits for the next op.
         return answer
-    return _with_tab_move(hub, key, answer, take=not isinstance(request, GatewayCaller))
+    # From the request, so a refused html read gets the same cut notice.
+    html = op == "read" and args.get("format") == "html"
+    return _with_tab_move(hub, key, answer, take=not isinstance(request, GatewayCaller), html=html)
 
 
 async def _run_fenced_op(
@@ -1824,6 +1844,7 @@ async def _bound_op(
                     if stopped is not None:
                         _audit(request, "denied", run_budget.CODE)
                         return stopped
+            hub.page_used(key)
             task = asyncio.ensure_future(
                 browser_sign_in.run_op(op, args, ctx, supervisor, caller_key)
             )

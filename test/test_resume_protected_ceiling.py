@@ -10,6 +10,7 @@ where the ceiling does not bind, the message is the one built without it.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from pathlib import Path
 
@@ -18,6 +19,8 @@ import pytest
 from kiro_crew import context as ctx
 from kiro_crew import resource_status
 from kiro_crew.context import ContextBuilder
+from kiro_crew.context_assembly import budget as _budgets
+from kiro_crew.context_assembly import store_admission
 from kiro_crew.context_assembly import turn as turn_mod
 from kiro_crew.learn import LessonStore
 from kiro_crew.memory import MemoryStore
@@ -152,6 +155,26 @@ def test_the_resumes_protected_blocks_stay_under_the_ceiling(make_builder, held_
     assert "[CRITICAL RULES" in held
     assert len(held) + len(prefs) + len(full) > ceiling
     assert len(held) + len(prefs) + len(lessons) <= ceiling
+
+
+def test_the_room_left_for_the_lessons_counts_the_text_as_it_is_sent():
+    """The message spells an em dash ``--``, so a part with one is sent longer than it is."""
+    blocks = _budgets.ContextParts()
+    blocks.append_required("p" * 40 + "\u2014" * 10)
+    blocks.append_required("\u2014" * 5 + "l" * 100)
+    rooms: list[int] = []
+
+    def _render(room: int) -> str:
+        rooms.append(room)
+        return ("\u2014" * 5 + "l" * 100)[:room]
+
+    caps = dataclasses.replace(ctx._resolve_caps(WINDOW), protected_context=120)
+    counted = store_admission.refit_lessons(
+        blocks, essentials="", caps=caps, renderer=_render, part_index=1
+    )
+    assert rooms == [120 - 60 - 5]
+    assert len("".join(blocks.parts).translate(ctx._MULTIBYTE_TABLE)) == 120
+    assert counted == len("".join(blocks.parts))
 
 
 def test_the_resumes_own_blocks_count_against_the_ceiling(make_builder, held_seen):
