@@ -169,7 +169,7 @@ class TestRecycleIfIdle:
         backend = _make_backend()
         backend.launch_argv = ("wsl.exe", "-d", "Ubuntu", "--", "python3", "s.py")
         assert await backend.recycle_if_idle() is True
-        assert "Windows side only" in caplog.text
+        assert "stop acted on the Windows launcher" in caplog.text
 
     @pytest.mark.asyncio
     async def test_audit_failure_never_breaks_recycle(
@@ -444,10 +444,11 @@ class TestBackgroundTasksAndShutdown:
     @pytest.mark.parametrize(
         ("argv", "warns"),
         [
-            (("wsl.exe", "-d", "Ubuntu", "--", "python3", "s.py"), True),
+            (("wsl.exe", "-d", "Ubuntu", "--", "python3", "s.py", "--api-key", "tok"), True),
             (("C:\\Windows\\System32\\WSL.EXE", "--", "python3", "s.py"), True),
             (("python3", "s.py"), False),
             ((), False),
+            (("wsl.exe", "--exec", "python3", "-d", "server.py"), True),
         ],
     )
     async def test_forced_stop_of_wsl_launch_warns_linux_side_may_survive(
@@ -463,9 +464,11 @@ class TestBackgroundTasksAndShutdown:
         backend = _make_backend()
         backend.launch_argv = argv
         await backend.shutdown(timeout=0)
-        assert ("Windows side only" in caplog.text) is warns
-        if warns and "-d" in argv:
-            assert "distribution=Ubuntu" in caplog.text
+        assert ("stop acted on the Windows launcher" in caplog.text) is warns
+        if warns:
+            expected = "Ubuntu" if argv[1:2] == ("-d",) else "default"
+            assert f"distribution={expected}" in caplog.text
+        assert "--api-key" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_tree_kill_failure_falls_back_to_process_kill(

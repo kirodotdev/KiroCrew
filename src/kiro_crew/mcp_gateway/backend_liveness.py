@@ -25,7 +25,6 @@ import asyncio
 import contextlib
 import json
 import time
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from kiro_crew import platform_compat
@@ -762,28 +761,45 @@ async def recycle_if_idle(self: Backend) -> bool:
     return False
 
 
+def _wsl_distribution(argv: tuple[str, ...]) -> str:
+    """The ``-d`` / ``--distribution`` value among ``wsl.exe``'s own options, else ``""``.
+
+    Reading stops at ``--``, ``-e``, ``--exec`` or the first bare word: past those
+    the args are the Linux command's, whose ``-d`` is not a distribution.
+    """
+    i = 1
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-d", "--distribution"):
+            return argv[i + 1] if i + 1 < len(argv) else ""
+        if arg in ("-u", "--user", "--cd"):
+            i += 2
+        elif arg.startswith("-") and arg not in ("--", "-e", "--exec"):
+            i += 1
+        else:
+            return ""
+    return ""
+
+
 def _warn_wsl_survivor(self: Backend) -> None:
-    """Say that a forced stop or recycle of a ``wsl.exe`` backend ended the Windows side only.
+    """Say that a stop aimed at a ``wsl.exe`` backend may have left its Linux server running.
 
     The Linux server runs under the distribution's init, so ``taskkill /T`` and
     ``TerminateProcess`` never reach it: a server that ignores stdin EOF and
-    SIGHUP keeps running. The gateway holds no Linux-side handle to end it.
+    SIGHUP keeps running. The gateway holds no Linux-side handle to end it. The
+    args are left out of the line: they can carry a credential.
     """
+    from kiro_crew.doctor_deadpath import _runs_in_wsl
+
     argv = self.launch_argv
-    if not argv or Path(argv[0].replace("\\", "/")).name.lower() not in ("wsl", "wsl.exe"):
+    if not argv or not _runs_in_wsl(argv[0]):
         return
-    distro = ""
-    for flag, value in zip(argv[1:], argv[2:]):
-        if flag in ("-d", "--distribution"):
-            distro = value
-            break
     logger.warning(
-        "backend pid=%s was a wsl.exe launch (distribution=%s, command=%s): the forced "
-        "stop ended the Windows side only; a Linux server that ignores stdin EOF and "
-        "SIGHUP may still be running inside the distribution",
+        "backend pid=%s was a wsl.exe launch (distribution=%s): the stop acted on the "
+        "Windows launcher, so a Linux server that ignores stdin EOF and SIGHUP may "
+        "still be running inside the distribution",
         self.process.pid,
-        distro or "default",
-        " ".join(argv),
+        _wsl_distribution(argv) or "default",
     )
 
 
