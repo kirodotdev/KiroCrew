@@ -24,7 +24,7 @@ export type SubmitVerdict = void | boolean | string
  *  Its own module so the chat side panel (`ArtifactPanel`) and the standalone
  *  artifact page's comments sidebar render the SAME bar, rather than growing a
  *  second one that drifts. */
-export function SubmitBar({ count, submitting, onSubmit, bleed = false, connected = true, connecting = false, stacked = false, hostReportsRefusal = false, shortcut = false }: {
+export function SubmitBar({ count, submitting, onSubmit, bleed = false, connected = true, connecting = false, stacked = false, hostReportsRefusal = false, shortcut = false, onDraftDirtyChange, discardSignal }: {
   count: number; submitting: boolean
   /** This bar is the one on screen, so the submit chord is its to answer
    *  (`useSubmitCommentsChord`). Off for a bar in a background tab or a
@@ -46,6 +46,11 @@ export function SubmitBar({ count, submitting, onSubmit, bleed = false, connecte
    *  own send-failure banner), so the bar only hands the instruction back. A
    *  second notice would disagree with the host's and invite a duplicate send. */
   hostReportsRefusal?: boolean
+  /** Reports whether the overall-instruction textarea holds unsent text so a
+   *  tab-close guard can ask before discarding it. */
+  onDraftDirtyChange?: (dirty: boolean) => void
+  /** Incremented by the host after a confirmed discard to clear the draft. */
+  discardSignal?: number
 }) {
   const [extraPrompt, setExtraPrompt] = useState('')
   const [showExtraPrompt, setShowExtraPrompt] = useState(false)
@@ -56,6 +61,16 @@ export function SubmitBar({ count, submitting, onSubmit, bleed = false, connecte
   const chord = useSubmitCommentsChord(shortcut && count > 0, { root: rootRef, submit: submitRef, instruction: extraPromptRef }, connected && !submitting)
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const draftDirty = count > 0 && showExtraPrompt && extraPrompt.trim() !== ''
+  useEffect(() => { onDraftDirtyChange?.(draftDirty) }, [draftDirty, onDraftDirtyChange])
+  useEffect(() => () => onDraftDirtyChange?.(false), [onDraftDirtyChange])
+  const seenDiscardRef = useRef(discardSignal)
+  useEffect(() => {
+    if (discardSignal === seenDiscardRef.current) return
+    seenDiscardRef.current = discardSignal
+    setExtraPrompt('')
+    setShowExtraPrompt(false)
+  }, [discardSignal])
   // Focus the textarea when the toggle reveals it. A handed-back instruction
   // opens without taking the focus, so Enter on Submit still retries.
   const handedBack = useRef(false)

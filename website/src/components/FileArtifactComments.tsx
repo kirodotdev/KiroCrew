@@ -1,5 +1,5 @@
 import { safeSetItem } from '../utils/safeStorage'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { ArtifactComment, CommentAnchor } from '../types'
@@ -311,11 +311,67 @@ export function useFileArtifactComments({
   // chat-slot switch replaces the whole side panel. Per artifact, per passage.
   const {
     selectionComposer, iframeSelection, stageIframeSelection, isComposerOpen, guardCommentDraft,
-    guardCommentClose, hasUnsavedDraft, discardDrafts,
+    guardCommentClose: guardComposerClose, hasUnsavedDraft: hasComposerUnsavedDraft, discardDrafts: discardComposerDrafts,
   } = useSelectionComposerAnchor<PendingAnchor>({
     resolveDomAnchor: resolveSelectionAnchor, quoteOf, quoteOnly, submit: submitAnchored,
     draftKey: `mc-artifact-composer-draft:${slug ?? ''}`, confirmDiscard: confirmDiscardDraft, onRefusedAfterClose,
   })
+  // Track unsent drafts in the sidebar's whole-artifact box and the open thread
+  // popover so tab close asks about them too (#61131).
+  const sidebarDraftDirtyRef = useRef(false)
+  const threadDraftDirtyRef = useRef(false)
+  const [sidebarDiscardSignal, setSidebarDiscardSignal] = useState(0)
+  const onSidebarDraftDirtyChange = useCallback((dirty: boolean) => {
+    sidebarDraftDirtyRef.current = dirty
+  }, [])
+  const onThreadDraftDirtyChange = useCallback((dirty: boolean) => {
+    threadDraftDirtyRef.current = dirty
+  }, [])
+  const hasUnsavedDraft = useCallback(
+    () => hasComposerUnsavedDraft() || sidebarDraftDirtyRef.current || threadDraftDirtyRef.current,
+    [hasComposerUnsavedDraft],
+  )
+  const discardDrafts = useCallback(() => {
+    discardComposerDrafts()
+    if (sidebarDraftDirtyRef.current) {
+      sidebarDraftDirtyRef.current = false
+      setSidebarDiscardSignal(n => n + 1)
+    }
+    if (threadDraftDirtyRef.current) {
+      threadDraftDirtyRef.current = false
+      setOpenThread(null)
+    }
+  }, [discardComposerDrafts])
+  const guardCommentClose = useCallback(async (proceed: () => void) => {
+    if (hasComposerUnsavedDraft()) {
+      // Let the composer guard own the snapshot + prompt; if confirmed it also
+      // clears sidebar/thread drafts before proceeding.
+      await guardComposerClose(() => {
+        if (sidebarDraftDirtyRef.current) {
+          sidebarDraftDirtyRef.current = false
+          setSidebarDiscardSignal(n => n + 1)
+        }
+        if (threadDraftDirtyRef.current) {
+          threadDraftDirtyRef.current = false
+          setOpenThread(null)
+        }
+        proceed()
+      })
+      return
+    }
+    if (sidebarDraftDirtyRef.current || threadDraftDirtyRef.current) {
+      if (confirmDiscardDraft && !(await confirmDiscardDraft())) return
+      if (sidebarDraftDirtyRef.current) {
+        sidebarDraftDirtyRef.current = false
+        setSidebarDiscardSignal(n => n + 1)
+      }
+      if (threadDraftDirtyRef.current) {
+        threadDraftDirtyRef.current = false
+        setOpenThread(null)
+      }
+    }
+    proceed()
+  }, [hasComposerUnsavedDraft, guardComposerClose, confirmDiscardDraft])
   // In-iframe text selection (widget/html via the bridge): stage the
   // iframe-derived anchor, then ask the toolbar to open the composer at the
   // supplied viewport rect. Offsets are deliberately dropped — they are in the
@@ -381,6 +437,7 @@ export function useFileArtifactComments({
           onReopen={reopen}
           onDelete={remove}
           onEditComment={editComment}
+          onDraftDirtyChange={onThreadDraftDirtyChange}
         />
       )}
     </>
@@ -408,6 +465,8 @@ export function useFileArtifactComments({
       containerClassName={sidebarClassName}
       containerStyle={sidebarStyle}
       pendingSubmitIds={pendingSubmitIds}
+      onDraftDirtyChange={onSidebarDraftDirtyChange}
+      discardSignal={sidebarDiscardSignal}
     />
   ) : null
 

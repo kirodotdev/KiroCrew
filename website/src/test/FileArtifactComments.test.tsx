@@ -397,4 +397,60 @@ describe('useFileArtifactComments', () => {
       expect(api.postArtifactComment).not.toHaveBeenCalled()
     })
   })
+
+  describe('tab close draft guard (#61131)', () => {
+    it('guards and discards an unsent sidebar whole-artifact comment draft', async () => {
+      vi.mocked(api.artifactComments).mockResolvedValue({ comments: [mk('c1')] } as CommentsResponse)
+      const confirmDiscardDraft = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+      const { result } = renderHookWithProviders(() =>
+        useFileArtifactComments({ slug: 'doc', confirmDiscardDraft, ...refs() }),
+      )
+      await waitFor(() => expect(result.current.commentCount).toBe(1))
+      const view = renderWithProviders(<>{result.current.sidebar}</>)
+      fireEvent.click(view.getByRole('button', { name: /add comment/i }))
+      const box = view.getByRole('textbox')
+      fireEvent.change(box, { target: { value: 'whole artifact draft' } })
+      expect(result.current.hasUnsavedDraft()).toBe(true)
+
+      const proceed = vi.fn()
+      await act(async () => { await result.current.guardCommentClose(proceed) })
+      expect(confirmDiscardDraft).toHaveBeenCalledTimes(1)
+      expect(proceed).not.toHaveBeenCalled()
+
+      await act(async () => { await result.current.guardCommentClose(proceed) })
+      expect(confirmDiscardDraft).toHaveBeenCalledTimes(2)
+      expect(proceed).toHaveBeenCalledTimes(1)
+      expect(result.current.hasUnsavedDraft()).toBe(false)
+      view.rerender(<>{result.current.sidebar}</>)
+      expect(view.queryByRole('textbox')).toBeNull()
+      view.unmount()
+    })
+
+    it('guards and discards an unsent thread popover reply draft', async () => {
+      vi.mocked(api.artifactComments).mockResolvedValue({ comments: [mk('c1')] } as CommentsResponse)
+      const confirmDiscardDraft = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+      const { result } = renderHookWithProviders(() =>
+        useFileArtifactComments({ slug: 'doc', confirmDiscardDraft, ...refs() }),
+      )
+      await waitFor(() => expect(result.current.commentCount).toBe(1))
+      act(() => result.current.activateComment('c1'))
+      const view = renderWithProviders(<>{result.current.popovers}</>)
+      const replyBox = view.getByRole('textbox')
+      fireEvent.change(replyBox, { target: { value: 'unsent reply' } })
+      expect(result.current.hasUnsavedDraft()).toBe(true)
+
+      const proceed = vi.fn()
+      await act(async () => { await result.current.guardCommentClose(proceed) })
+      expect(confirmDiscardDraft).toHaveBeenCalledTimes(1)
+      expect(proceed).not.toHaveBeenCalled()
+
+      await act(async () => { await result.current.guardCommentClose(proceed) })
+      expect(confirmDiscardDraft).toHaveBeenCalledTimes(2)
+      expect(proceed).toHaveBeenCalledTimes(1)
+      expect(result.current.hasUnsavedDraft()).toBe(false)
+      view.rerender(<>{result.current.popovers}</>)
+      expect(view.queryByRole('textbox')).toBeNull()
+      view.unmount()
+    })
+  })
 })

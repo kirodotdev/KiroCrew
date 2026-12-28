@@ -181,6 +181,27 @@ describe('CommentThreadPopover dismissal', () => {
     }
   })
 
+  it('stays open when the side-panel tab close button or middle-click on a tab is pressed', () => {
+    const onClose = renderPopover()
+    const tab = document.createElement('div')
+    tab.setAttribute('role', 'tab')
+    const closeBtn = document.createElement('button')
+    closeBtn.setAttribute('data-side-panel-tab-close', '')
+    tab.append(closeBtn)
+    document.body.append(tab)
+    try {
+      pressMouse(closeBtn)
+      expect(onClose).not.toHaveBeenCalled()
+      tab.dispatchEvent(new MouseEvent('mousedown', { button: 1, bubbles: true }))
+      expect(onClose).not.toHaveBeenCalled()
+      // Left-clicking the tab body itself still closes the popover.
+      pressMouse(tab)
+      expect(onClose).toHaveBeenCalledTimes(1)
+    } finally {
+      tab.remove()
+    }
+  })
+
   it('still closes on a plain Escape and on an outside click', () => {
     const onClose = renderPopover()
     fireEvent.keyDown(screen.getByTestId('outside'), { key: 'Escape' })

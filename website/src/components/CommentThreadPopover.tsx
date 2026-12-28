@@ -172,7 +172,10 @@ export function CommentThreadPopover({
       if (modalOpen()) return
       const t = e.target as Element | null
       if (cardRef.current?.contains(t as Node)) return
-      if (t?.closest?.('.mc-cmt-bubble, .mc-cmt-rect, iframe, [role="menu"], [role="dialog"], [role="alertdialog"], [data-ui-location="artifacts.detail.more"]')) return
+      if (t?.closest?.('.mc-cmt-bubble, .mc-cmt-rect, iframe, [role="menu"], [role="dialog"], [role="alertdialog"], [data-ui-location="artifacts.detail.more"], [data-side-panel-tab-close]')) return
+      // Middle-clicking a side-panel tab asks the close guard before unmounting;
+      // keep the popover so the guard still sees an unsent reply.
+      if (e.button === 1 && t?.closest?.('[role="tab"]')) return
       // A code-block thread chip is the code twin of `.mc-cmt-bubble`, but it
       // lives in Pierre's shadow DOM, where `e.target` is retargeted to the
       // host and `closest` cannot see it: read the composed path instead, so a

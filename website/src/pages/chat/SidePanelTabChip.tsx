@@ -176,6 +176,7 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
           {/* A terminal tab's close stops its shell on the gateway, so an
               embedded pane offline holds it; other tabs close locally. */}
           <button
+            data-side-panel-tab-close=""
             onClick={(e) => { e.stopPropagation(); onClose() }}
             className={`shrink-0 -ml-0.5 flex items-center justify-center w-[18px] h-[18px] rounded-full transition-all bg-transparent border-none cursor-pointer text-muted hover:text-text hover:bg-bg-hover ${active ? 'opacity-70' : 'opacity-0 group-hover:opacity-70 [@media(hover:none)]:opacity-70 group-focus-within:opacity-70'}`}
             title={i18nT('pages.chat.sidePanel.close_tab')}
