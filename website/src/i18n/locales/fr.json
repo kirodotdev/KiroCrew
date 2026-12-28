@@ -1915,6 +1915,19 @@
         "built_in": "Intégré",
         "kirocrew_registry": "Registre {{productName}}"
       },
+      "updateAsk": {
+        "title": "{{app}} {{version}} demande de nouvelles autorisations",
+        "lead": "Nouveau dans cette version",
+        "confirm": "Autoriser et mettre à jour",
+        "spawn": "Elle peut lancer des sous-agents qui travaillent en arrière-plan.",
+        "jobs": "Elle peut exécuter de longues tâches en arrière-plan.",
+        "agent_turns": "Elle peut faire travailler un agent pour elle en arrière-plan.",
+        "propose_crewmate": "Elle peut te suggérer un nouveau Bot.",
+        "expose_to_apps": "Elle montre ses chats et ses sous-agents à ces apps : {{apps}}.",
+        "mcp_tools_all": "Ses agents peuvent utiliser tous les outils de {{productName}}, et plus seulement certains.",
+        "opens_by_itself": "Une fenêtre s’ouvre toute seule tant que l’app est activée.",
+        "skipped_in_batch": "{{name}} n’a pas été mise à jour : la nouvelle version demande de nouvelles autorisations. Ouvre ses détails pour les vérifier."
+      },
       "trustAppModal": {
         "title": "Faire confiance à « {{app}} » pour exécuter son propre code ?",
         "on_cancel_granted": "« Annuler » laisse « {{app}} » de confiance et désactivée ; tu peux l'activer plus tard depuis sa page.",

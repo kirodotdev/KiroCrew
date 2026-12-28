@@ -1770,6 +1770,19 @@
         "path_to_app_directory": "/path/to/app-directory",
         "app_directory_path_label": "앱 디렉터리 경로"
       },
+      "updateAsk": {
+        "title": "{{app}} {{version}}에 새 권한이 필요합니다",
+        "lead": "이 버전에서 추가된 권한",
+        "confirm": "허용하고 업데이트",
+        "spawn": "백그라운드에서 작업하는 서브에이전트를 시작할 수 있습니다.",
+        "jobs": "오래 걸리는 작업을 백그라운드에서 실행할 수 있습니다.",
+        "agent_turns": "에이전트가 백그라운드에서 이 앱의 작업을 하게 할 수 있습니다.",
+        "propose_crewmate": "새 Bot을 제안할 수 있습니다.",
+        "expose_to_apps": "자신의 채팅과 서브에이전트를 다음 앱에 보여 줍니다: {{apps}}.",
+        "mcp_tools_all": "이 앱의 에이전트가 지정된 도구뿐 아니라 {{productName}}의 모든 도구를 사용할 수 있습니다.",
+        "opens_by_itself": "앱이 켜져 있는 동안 창이 저절로 열립니다.",
+        "skipped_in_batch": "{{name}}이(가) 업데이트되지 않았습니다. 새 버전에 새 권한이 필요합니다. 세부 정보를 열어 확인하세요."
+      },
       "trustAppModal": {
         "cancel": "취소",
         "capability_backend": "{{productName}}이(가) 열려 있는 동안 백그라운드에서 프로그램을 계속 실행합니다",

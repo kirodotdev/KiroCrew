@@ -1590,6 +1590,19 @@
         "manage_app_sources": "Uygulama kaynaklarını yönet",
         "path_to_app_directory": "/path/to/app-directory"
       },
+      "updateAsk": {
+        "title": "{{app}} {{version}} yeni izinler istiyor",
+        "lead": "Bu sürümdeki yenilikler",
+        "confirm": "İzin ver ve güncelle",
+        "spawn": "Arka planda çalışan alt ajanlar başlatabilir.",
+        "jobs": "Arka planda uzun işler çalıştırabilir.",
+        "agent_turns": "Bir ajanı arka planda kendisi için çalıştırabilir.",
+        "propose_crewmate": "Sana yeni bir Bot önerebilir.",
+        "expose_to_apps": "Sohbetlerini ve alt ajanlarını şu uygulamalara gösterir: {{apps}}.",
+        "mcp_tools_all": "Ajanları yalnızca belirli araçları değil, tüm {{productName}} araçlarını kullanabilir.",
+        "opens_by_itself": "Uygulama açıkken bir pencere kendiliğinden açılır.",
+        "skipped_in_batch": "{{name}} güncellenmedi: yeni sürüm yeni izinler istiyor. İncelemek için ayrıntılarını aç."
+      },
       "trustAppModal": {
         "agent_tools_heading": "Ajanlarınız için araçlar",
         "agent_tools_note": "Ajanlar bunları sormadan çağırır. Bunları değiştiren bir güncelleme yeniden sorar.",
