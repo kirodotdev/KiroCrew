@@ -9790,7 +9790,9 @@ every other rule reads that. The person attends while
 Hidden, or behind a locked screen, nobody attends, and a pointer or a focus counts only as it
 comes anew. A summons for the field holds at once, since the shell sends it
 before `desktop-agent:panel-shown` and gives the window the keys: the field is there for the first
-words, out of view until the window took its size. No face comes under a button held down, so a quick click on
+words, out of view until the window took its size. A blocked microphone, or a voice that is not set
+up, holds the panel open when that is first known, never because a run ended: nobody asked for the
+panel then, and the ending would count as seen. No face comes under a button held down, so a quick click on
 the icon stays a click on it. The hook never moves the focus and never asks the shell for the keys. As the
 attention ends the panel closes to the icon, an opened run and a field with words included;
 the words stay in the field and are back with the next hover, press or summons.
