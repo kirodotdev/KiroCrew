@@ -609,6 +609,7 @@ from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pyte
 )
 from conftest_resets_patrol_shadow import _no_patrol_shadow_left_running  # noqa: E402,F401
 from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E402,F401
+from conftest_resets_pid_age import _fresh_pid_age_unknown_warning  # noqa: E402,F401
 from conftest_resets_pod import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_detached_pod_children,
     _reset_pod_host_lend_cache,

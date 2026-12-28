@@ -824,6 +824,27 @@ class _ModuleClock:
         return getattr(time, name)
 
 
+_STUB_PID = 424242
+
+
+def _stub_real_proc_stat(monkeypatch: pytest.MonkeyPatch, *, start_secs: float) -> None:
+    """Answer ``read_proc_stat`` on the real ``/proc`` for ``_STUB_PID`` only.
+
+    The production branch for the default root runs, without depending on the
+    host having a procfs at all.
+    """
+    hz = os.sysconf("SC_CLK_TCK")
+
+    def fake_read_proc_stat(
+        pid: int, *, proc_root: Path | None = None
+    ) -> platform_compat.ProcStat | None:
+        if pid != _STUB_PID or proc_root != Path("/proc"):
+            return None
+        return platform_compat.ProcStat(start_ticks=int(start_secs * hz))
+
+    monkeypatch.setattr(platform_compat, "read_proc_stat", fake_read_proc_stat)
+
+
 class TestPidAgeSeconds:
     """Tests for _pid_age_seconds using a fake proc_root."""
 
@@ -915,35 +936,27 @@ class TestPidAgeSeconds:
             return real_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
 
         monkeypatch.setattr(Path, "read_text", read_text_without_uptime)
-        stat = platform_compat.read_proc_stat(os.getpid())
-        assert stat is not None and stat.start_ticks is not None
-        monkeypatch.setattr(
-            "kiro_crew.platform_compat_runtime.boottime_now",
-            lambda: stat.start_ticks / os.sysconf("SC_CLK_TCK") + 500.0,
-        )
+        _stub_real_proc_stat(monkeypatch, start_secs=1000.0)
+        monkeypatch.setattr("kiro_crew.platform_compat_runtime.boottime_now", lambda: 1500.0)
 
-        age = _pid_age_seconds(os.getpid())
+        age = _pid_age_seconds(_STUB_PID)
 
-        assert age is not None
-        assert abs(age - 500.0) < 1.0
-        assert _pid_in_spawn_grace(os.getpid()) is False
+        assert age == pytest.approx(500.0)
+        assert _pid_in_spawn_grace(_STUB_PID) is False
 
     @_linux_only
     def test_unknown_age_logs_one_warning(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         """An age that cannot be dated logs one WARNING, not one per pid per pass."""
-        import threading
-
-        from kiro_crew import session_pid_tracking
         from kiro_crew.session_pid import _pid_age_seconds
 
-        monkeypatch.setattr(session_pid_tracking, "_pid_age_unknown_warned", threading.Event())
+        _stub_real_proc_stat(monkeypatch, start_secs=1000.0)
         monkeypatch.setattr("kiro_crew.platform_compat_runtime.boottime_now", lambda: None)
 
         with caplog.at_level("WARNING", logger="kiro_crew.session_pid"):
-            assert _pid_age_seconds(os.getpid()) is None
-            assert _pid_age_seconds(os.getpid()) is None
+            assert _pid_age_seconds(_STUB_PID) is None
+            assert _pid_age_seconds(_STUB_PID) is None
 
         warnings = [
             r

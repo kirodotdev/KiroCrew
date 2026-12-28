@@ -130,7 +130,9 @@ def _pid_age_seconds(pid: int, proc_root: str = "/proc") -> float | None:
 
 
 _DEFAULT_PROC_ROOT = "/proc"
-_pid_age_unknown_warned = threading.Event()
+#: Whether the unknown-age WARNING was given; the suite resets it per test
+#: (``test/conftest_resets_pid_age.py``).
+_pid_age_unknown_logged = False
 
 
 def _warn_pid_age_unknown_once() -> None:
@@ -140,9 +142,10 @@ def _warn_pid_age_unknown_once() -> None:
     sweep reaps nothing; one WARNING makes that state visible without a line
     per pid per pass.
     """
-    if _pid_age_unknown_warned.is_set():
+    global _pid_age_unknown_logged
+    if _pid_age_unknown_logged:
         return
-    _pid_age_unknown_warned.set()
+    _pid_age_unknown_logged = True
     logger.warning(
         "pid age unknown: the start time could not be dated against the boot clock;"
         " the orphan sweep treats such pids as too young and does not reap them"
