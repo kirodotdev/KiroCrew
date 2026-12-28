@@ -33,18 +33,20 @@ def _list_refusal(server: str) -> str:
     return always_allow_tool.server_refusal(server)
 
 
-def _snapshot(server: str) -> dict:
+def _snapshot(server: str, *, stored: bool = False) -> dict:
     """The grants in force and, for a named *server*, what else decides its tools.
 
     ``refusal`` is why its tools cannot be granted, ``agentAllows`` the tool patterns the
     default agent runs without asking (``*`` is every tool), and ``askRefusal`` why those
-    cannot be set to Ask.
+    cannot be set to Ask. With *stored*, both answer for the spec as it is, also where
+    the configured Agent Harness reads no grant from it: a chat can run on another one.
     """
     out: dict = {"grants": [{"ref": ref} for ref in always_allow_tool.list_grants()]}
     if server:
         out["server"] = server
         out["refusal"] = _list_refusal(server)
-        out["agentAllows"] = agent_spec_grants.allowed_tools(server)
+        reads = stored or agent_spec_grants.harness_reads_grants()
+        out["agentAllows"] = agent_spec_grants.allowed_tools(server) if reads else []
         out["askRefusal"] = agent_spec_grants.ask_refusal(server, out["agentAllows"])
     return out
 
@@ -155,7 +157,7 @@ async def api_tool_grant_remove(request: web.Request) -> web.Response:
         return ref
     server, _, tool = ref[1:].partition("/")
     try:
-        held = await asyncio.to_thread(_snapshot, server)
+        held = await asyncio.to_thread(_snapshot, server, stored=True)
         own = await asyncio.to_thread(agent_spec_grants.auto_approved, server, tool)
     except OSError:
         return _spec_unreadable()

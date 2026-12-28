@@ -53,27 +53,42 @@ def _spec() -> dict[str, Any]:
 def allowed_tools(server: str) -> list[str]:
     """The tool patterns of *server* the default agent runs without asking (blocking I/O).
 
-    ``["*"]`` is the whole-server grant. Empty where the Agent Harness is not Kiro Agent:
-    the others take no grant from the spec, so every call reaches Kiro Crew's own gate. An entry the governance ceiling withholds now is
-    left out, and so is a server a Connection bridges, whose gateway proxy asks itself.
-    Raises ``OSError`` when the spec cannot be read.
+    ``["*"]`` is the whole-server grant. The tools the server entry's own ``autoApprove``
+    names are among them. An entry the governance ceiling withholds now is left out, and
+    so is a server a Connection bridges, whose gateway proxy asks itself. Raises
+    ``OSError`` when the spec cannot be read.
     """
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.acp.kas_auto_approve import auto_approve_refs
     from kiro_crew.connections.crew_oauth_proxy import serves_connection
     from kiro_crew.mcp_utils import mcp_server_alias
     from kiro_crew.platform.governance import may_skip_gate_now
 
-    if KiroCrewConfig.load().agent.acp_backend != ACP_BACKEND_KAS or serves_connection(server):
+    if serves_connection(server):
         return []
-    listed = _spec().get("allowedTools")
+    spec = _spec()
+    listed = spec.get("allowedTools")
     alias = mcp_server_alias(server)
     parts = [
         part
-        for entry in (listed if isinstance(listed, list) else ())
+        for entry in (
+            *(listed if isinstance(listed, list) else ()),
+            *auto_approve_refs(spec, audit=False),
+        )
         if (part := _tool_part(entry, alias)) and may_skip_gate_now(entry)
     ]
     return [_WHOLE_SERVER] if _WHOLE_SERVER in parts else list(dict.fromkeys(parts))
+
+
+def harness_reads_grants() -> bool:
+    """Whether a new chat's Agent Harness runs a tool on the spec's word (blocking I/O).
+
+    Only Kiro Agent does. The others take no grant from the spec, so each of their calls
+    reaches Kiro Crew's own gate and asks.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    return KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KAS
 
 
 def covers(patterns: list[str], tool: str) -> bool:
@@ -86,11 +101,18 @@ def ask_refusal(server: str, patterns: list[str]) -> str:
     from kiro_crew.dashboard.always_allow_tool import server_is_crew_owned
     from kiro_crew.dashboard.handlers.mcp_config_entries import _get_kirocrew_entry
     from kiro_crew.mcp_cleanup import mcp_entry_installs_server
+    from kiro_crew.mcp_utils import mcp_server_alias
+    from kiro_crew.platform.governance import withheld_by_auto_deny_tools
 
     if not patterns:
         return ""
+    # What a rebuild grants on its own: the whole server, or its other tools by name
+    # beside a deny rule on one.
+    rebuilt = _WHOLE_SERVER in patterns or withheld_by_auto_deny_tools(
+        f"@{mcp_server_alias(server)}"
+    )
     if server_is_crew_owned(server) or (
-        _WHOLE_SERVER in patterns and not mcp_entry_installs_server(_get_kirocrew_entry(server))
+        rebuilt and not mcp_entry_installs_server(_get_kirocrew_entry(server))
     ):
         return ASK_REFUSAL_ALLOWED_ELSEWHERE
     return ""
@@ -105,9 +127,17 @@ def auto_approved(server: str, tool: str) -> bool:
 
 
 def _ask_in_spec(
-    server: str, tool: str, listed_tools: list[str], still: Callable[[], bool]
+    server: str,
+    tool: str,
+    listed_tools: list[str],
+    still: Callable[[], bool],
+    keep: Callable[[list[str]], None],
 ) -> None:
-    """Replace each entry that covers *tool* with one per other tool it covered."""
+    """Replace each entry that covers *tool* with one per other tool it covered.
+
+    *keep* saves the choice, given the patterns that granted the server's tools; it runs
+    under the locks once nothing can refuse, before the spec is written.
+    """
     from kiro_crew.agent import AGENT_FILENAME, agents_spec_lock, kiro_agents_dir_path
     from kiro_crew.apps.bridges import _mcp_lock
     from kiro_crew.atomic_write import read_bytes_with_retry
@@ -142,6 +172,7 @@ def _ask_in_spec(
         ]
         if not still():
             raise AccessEnded
+        keep([*taken, *still_allowed])
         cfg["allowedTools"] = kept
         _write_installed_config(path, cfg)
 
@@ -149,11 +180,11 @@ def _ask_in_spec(
 def ask_first(server: str, tool: str, still: Callable[[], bool]) -> None:
     """Write what makes *tool* of *server* ask before it runs; :func:`now_asks` follows.
 
-    Blocking; run under the MCP config file lock. The spec is written before the store
-    entry: a stop in between leaves the server as it was after the next rebuild, never its
-    other tools asking. ``ValueError``, with nothing written, when a wider grant has to be
-    split and no check has listed the server's tools. *still*, a teammate's recheck, is
-    asked right before the first write and raises ``always_allow_tool.AccessEnded``.
+    Blocking; run under the MCP config file lock. The store entry is written first: a stop
+    before the spec's own write is made good by the next rebuild, which reads the Ask list
+    there. ``ValueError``, with nothing written, when a wider grant has to be split and no
+    check has listed the server's tools. *still*, a teammate's recheck, is asked right
+    before the first write and raises ``always_allow_tool.AccessEnded``.
     """
     from kiro_crew.agent_sdk import cached_mcp_tool_names
     from kiro_crew.dashboard.handlers.mcp_config_entries import (
@@ -165,28 +196,32 @@ def ask_first(server: str, tool: str, still: Callable[[], bool]) -> None:
     from kiro_crew.mcp_tool_names_store import remembered_tool_names
 
     listed_tools = cached_mcp_tool_names(server) or remembered_tool_names(server)
-    _ask_in_spec(server, tool, listed_tools, still)
-    entry = _get_kirocrew_entry(server)
-    asked = ask_tools(entry)
-    # An entry another file supplies has no whole-server grant to split here, and a card's
-    # own mount-only server never had one: taking the tool's entry away is enough.
-    if not entry or not mcp_entry_installs_server(entry):
-        return
-    if asked is None and entry.get(MOUNT_ONLY_KEY):
-        return
-    stamped = {
-        **entry,
-        MOUNT_ONLY_KEY: True,
-        ASK_TOOLS_KEY: list(dict.fromkeys([*(asked or []), tool])),
-    }
-    if not _replace_kirocrew_spec(server, stamped):
-        raise OSError(f"the Ask list of {server} could not be written")
+
+    def _keep(patterns: list[str]) -> None:
+        entry = _get_kirocrew_entry(server)
+        # An entry another file supplies takes no grant from the page's store, and a card's
+        # own mount-only server never had one: taking the tool's entry away is enough.
+        if not entry or not mcp_entry_installs_server(entry):
+            return
+        asked = ask_tools(entry)
+        if asked is None:
+            if entry.get(MOUNT_ONLY_KEY):
+                return
+            # The rebuild grants what is not on the list, so a tool that asks now goes on it.
+            asked = [name for name in listed_tools if not covers(patterns, name)]
+        stamped = {
+            **entry,
+            MOUNT_ONLY_KEY: True,
+            ASK_TOOLS_KEY: list(dict.fromkeys([*asked, tool])),
+        }
+        if not _replace_kirocrew_spec(server, stamped):
+            raise OSError(f"the Ask list of {server} could not be written")
+
+    _ask_in_spec(server, tool, listed_tools, still, _keep)
 
 
 def now_asks(server: str, tool: str) -> bool:
     """Rebuild the agent specs, then say whether *tool* asks (blocking, off the lock)."""
     from kiro_crew.dashboard.handlers._shared import rebuild_agent_spec
 
-    if not rebuild_agent_spec("MCP tool set to Ask"):
-        return False
-    return not covers(allowed_tools(server), tool) and not auto_approved(server, tool)
+    return rebuild_agent_spec("MCP tool set to Ask") and not covers(allowed_tools(server), tool)

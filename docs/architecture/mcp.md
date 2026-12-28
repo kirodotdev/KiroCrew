@@ -5241,10 +5241,10 @@ change card, and the server is written to the template's additions record
   (`toolGrantState` in `McpToolAlwaysAllow.tsx`, the one reading both use). An entry the
   governance ceiling withholds, and a server a Connection bridges, are left out. Where
   `agent.acp_backend` is not KAS the list is empty: the other harnesses take no grant from
-  the spec, so each call asks. Choosing Ask for one tool (`/remove`,
+  the spec, so each call asks; `/remove` still edits the spec, for a chat on KAS. Choosing Ask for one tool (`/remove`,
   `dashboard/agent_spec_grants.py` `ask_first`) stamps the store entry
   `x-kirocrew-mount-only` with the tool in `x-kirocrew-ask-tools`
-  (`mcp_provenance.ASK_TOOLS_KEY`), and rebuilds. For a stamped entry with that list the
+  (`mcp_provenance.ASK_TOOLS_KEY`; a tool that already asked joins the list), and rebuilds. For a stamped entry with that list the
   rebuild grants every other known tool by name (`operator_deny_grants.exact_tool_grants`:
   the probe cache's list, or the remembered one after a restart), so switching the server
   off and on, an edit, a deny rule on another tool or a tool the server gains later adds no
@@ -5256,8 +5256,9 @@ change card, and the server is written to the template's additions record
   names the tool. The route then answers 409 `allowed_elsewhere`; for the first,
   `askRefusal` says so and Ask is greyed out with the reason. An entry of the grant list
   still goes. The route answers 500 when the spec cannot be read or the tool would still
-  run after the rebuild. The lists read `allowedTools` only: an entry's own `autoApprove`,
-  and another agent's grants, are not shown there.
+  run after the rebuild. `agentAllows` also holds the tools the entry's own `autoApprove`
+  names; another agent's grants are not shown. A switch runs no rebuild after it, so
+  `mcp_agent_sync._grant_tools_not_asked` grants the same names there.
 - **The default agent and the worker get a mount-only card.** Both normally
   take their servers from the MCP page
   (`template_mcp_additions.DEFAULT_TEMPLATES`), whose add also approves every

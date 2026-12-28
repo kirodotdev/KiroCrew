@@ -26,6 +26,9 @@ from types import MappingProxyType
 #: name a tool other than the one listed, a denied one included, so it gets none.
 _EXACT_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 
+#: The same for a server's name, which may also hold a colon (``team:notes``).
+_EXACT_SERVER = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+
 #: Servers a grant writer found withheld by a deny while the probe cache held no
 #: tool list for them (a spec built at boot, before the first probe). The spec
 #: rebuild reads :func:`newly_listed` before each start, so it is written again
@@ -73,7 +76,7 @@ def exact_tool_grants(
     (:func:`sibling_tool_grants`) or a tool the person set to Ask
     (``mcp_provenance.ASK_TOOLS_KEY``).
     """
-    if not _EXACT_NAME.fullmatch(server):
+    if not _EXACT_SERVER.fullmatch(server):
         return []
     # Deferred: the probe cache loads MCP discovery, which a plain grant never needs.
     from kiro_crew.agent_sdk import cached_mcp_tool_names

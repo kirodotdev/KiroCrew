@@ -40,9 +40,10 @@ from kiro_crew.dashboard.handlers.mcp_config_files import (
     _global_mcp_json,
 )
 from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_sessions_for_mcp_change
-from kiro_crew.mcp_provenance import COPIED_KEY, WITHHELD_KEY
+from kiro_crew.mcp_provenance import COPIED_KEY, WITHHELD_KEY, asked_by_mount
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
 from kiro_crew.platform.governance import may_skip_gate_now
+from kiro_crew.platform.operator_deny_grants import add_sibling_grants
 from kiro_crew.sel import sel
 from kiro_crew.user_json import loads_mcp_config
 
@@ -419,6 +420,20 @@ def _page_withholds_grant(
     return placeholder, False
 
 
+def _grant_tools_not_asked(cfg: dict, name: str, alias: str) -> list[str]:
+    """Grant the tools of a stamped server that nobody set to Ask; the refs added to *cfg*.
+
+    The rebuild does the same (``mcp_sources.sync_shared_server_refs``), but none follows
+    a switch on, and switching the server off dropped these grants.
+    """
+    asked = asked_by_mount({name: _get_kirocrew_entry(name)}, {name: alias}, frozenset({name}))
+    if not asked:
+        return []
+    held = len(cfg.setdefault("allowedTools", []))
+    add_sibling_grants(cfg, [], may_skip_gate_now, split=[alias], asked=asked)
+    return cfg["allowedTools"][held:]
+
+
 def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = False) -> bool:
     """Sync MCP server state to kirocrew.json mcpServers (not tools/allowedTools).
 
@@ -515,6 +530,8 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         # A stamped server holds no whole-server grant, so an older one goes.
         if stamped and strip_whole_server_grant(cfg, alias):
             changed = True
+        exact = _grant_tools_not_asked(cfg, name, alias) if stamped and ungoverned else []
+        changed = changed or bool(exact)
         if not ungoverned:
             stale = cfg.get("allowedTools")
             if isinstance(stale, list):
@@ -545,7 +562,8 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
                 operation="mcp_tools_added",
                 outcome="ok",
                 source="dashboard",
-                resources=f"{tool_ref} added to {'/'.join(keys)}",
+                resources=f"{tool_ref} added to {'/'.join(keys)}"
+                + (f"; {', '.join(exact)} added to allowedTools" if exact else ""),
             )
     # On disable/remove, clean up any @server-name refs the user may have added
     if not enabled or remove:
@@ -710,6 +728,9 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
                     lst.append(tool_ref)
                     changed = True
             if stamped and strip_whole_server_grant(cfg, alias):  # see the single path
+                changed = True
+            if stamped and ungoverned and (exact := _grant_tools_not_asked(cfg, name, alias)):
+                granted_refs.extend(exact)
                 changed = True
             if not ungoverned:
                 stale = cfg.get("allowedTools")

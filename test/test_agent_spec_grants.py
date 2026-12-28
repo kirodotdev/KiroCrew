@@ -143,16 +143,69 @@ def test_a_card_added_server_under_the_same_launch_keeps_every_tool_on_ask() -> 
     assert asked_by_mount({"a": {**_ENTRY, ASK_TOOLS_KEY: []}}, {"a": "a"}, frozenset()) == {}
 
 
+def test_the_switch_gives_the_other_tools_their_grants_back(env, monkeypatch):
+    """The page's switches edit the spec with no rebuild after them."""
+    from kiro_crew.dashboard.handlers import agents, mcp_agent_sync
+
+    monkeypatch.setattr(agents, "_installed_agent_config", lambda: env["spec"])
+    # A name with a colon is a legal one on the page.
+    entry = {**_ENTRY, MOUNT_ONLY_KEY: True, ASK_TOOLS_KEY: ["add"]}
+    env["store"].write_text(json.dumps({"mcpServers": {"team:notes": entry}}), encoding="utf-8")
+    agent_mod.rebuild_agent_config()
+    others = ["@team:notes/read", "@team:notes/word"]
+    assert _allowed(env, "team") == others
+    one = mcp_agent_sync._sync_mcp_to_agent_unlocked
+    many = mcp_agent_sync._sync_mcp_to_agent_batch_unlocked
+    for switch in (lambda on: one("team:notes", on), lambda on: many(["team:notes"], on)):
+        switch(False)
+        assert _allowed(env, "team") == []
+        switch(True)
+        assert _allowed(env, "team") == others
+
+
+@pytest.mark.asyncio
+async def test_a_tool_that_asked_before_still_asks(env):
+    """Only what ran without a card keeps its grant when one tool is set to Ask."""
+    _add(env)
+    spec = json.loads(env["spec"].read_text(encoding="utf-8"))
+    spec["allowedTools"] = ["@notes/add", "@notes/read"]
+    env["spec"].write_text(json.dumps(spec), encoding="utf-8")
+    async with _client() as client:
+        resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
+        assert resp.status == 200
+    assert _allowed(env) == ["@notes/read"]
+
+
+@pytest.mark.asyncio
+async def test_a_choice_that_could_not_be_saved_leaves_the_grant_in_place(env, monkeypatch):
+    from kiro_crew.dashboard.handlers import mcp_config_entries
+
+    _add(env)
+    before = env["spec"].read_bytes()
+    monkeypatch.setattr(mcp_config_entries, "_replace_kirocrew_spec", lambda *a: False)
+    async with _client() as client:
+        for _ in range(2):
+            resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
+            assert resp.status == 500
+    assert env["spec"].read_bytes() == before
+
+
 @pytest.mark.asyncio
 async def test_another_agent_harness_is_said_to_ask(env):
     """It takes no grant from the spec, so each of its calls shows a card."""
     _add(env)
-    (env["home"] / "config.json").write_text(
-        json.dumps({"agent": {"acp_backend": "claude"}}), encoding="utf-8"
-    )
+    config = {
+        "agent": {"acp_backend": "claude"},
+        "hooks": {"auto_approve_tool_identities": ["@notes/add"]},
+    }
+    (env["home"] / "config.json").write_text(json.dumps(config), encoding="utf-8")
     async with _client() as client:
         listed = await (await client.get("/api/security/tool-grants?server=notes")).json()
-    assert (listed["agentAllows"], listed["askRefusal"]) == ([], "")
+        assert (listed["agentAllows"], listed["askRefusal"]) == ([], "")
+        # A chat can still run on Kiro Agent, so Ask takes the spec's grant as well.
+        resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
+        assert (resp.status, (await resp.json())["grants"]) == (200, [])
+    assert _allowed(env) == ["@notes/read", "@notes/word"]
 
 
 @pytest.mark.asyncio
@@ -217,7 +270,9 @@ def test_a_wider_pattern_is_split_into_the_other_tools_it_covered(env):
     spec["allowedTools"] = ["fs_read", "@notes/*d", "@other/add"]
     env["spec"].write_text(json.dumps(spec), encoding="utf-8")
     assert agent_spec_grants.allowed_tools("notes") == ["*d"]
-    agent_spec_grants._ask_in_spec("notes", "add", _TOOLS + ["old"], lambda: True)
+    agent_spec_grants._ask_in_spec(
+        "notes", "add", _TOOLS + ["old"], lambda: True, lambda held: None
+    )
     kept = json.loads(env["spec"].read_text(encoding="utf-8"))["allowedTools"]
     assert kept == ["fs_read", "@other/add", "@notes/read", "@notes/word", "@notes/old"]
 
@@ -230,7 +285,7 @@ def test_a_grant_that_stays_is_not_copied_into_single_tools(env):
     spec = json.loads(env["spec"].read_text(encoding="utf-8"))
     spec["allowedTools"] = ["@notes/add", "@notes/*d*"]
     env["spec"].write_text(json.dumps(spec), encoding="utf-8")
-    agent_spec_grants._ask_in_spec("notes", "word", _TOOLS, lambda: True)
+    agent_spec_grants._ask_in_spec("notes", "word", _TOOLS, lambda: True, lambda held: None)
     kept = json.loads(env["spec"].read_text(encoding="utf-8"))["allowedTools"]
     assert kept == ["@notes/add", "@notes/read"]
 
@@ -266,6 +321,13 @@ async def test_a_tool_the_entry_approves_itself_is_not_said_to_ask(env, monkeypa
         assert env["spec"].read_bytes() == before
         resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/read"})
         assert resp.status == 200
+    # And the lists say so with no other grant left for it.
+    spec = json.loads(before)
+    spec["allowedTools"] = []
+    env["spec"].write_text(json.dumps(spec), encoding="utf-8")
+    from kiro_crew.dashboard import agent_spec_grants
+
+    assert agent_spec_grants.allowed_tools("notes") == ["add"]
 
 
 @pytest.mark.asyncio
@@ -304,6 +366,11 @@ async def test_ask_works_beside_a_deny_rule_on_another_tool(env):
         resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
         assert resp.status == 200, await resp.text()
     assert _allowed(env) == ["@notes/read"]
+    # Without the page's own entry the next rebuild would grant it again.
+    env["store"].write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+    from kiro_crew.dashboard import agent_spec_grants
+
+    assert agent_spec_grants.ask_refusal("notes", ["read"]) == "allowed_elsewhere"
 
 
 def test_the_spec_is_edited_under_the_lock_its_other_writers_take(env, monkeypatch):
@@ -320,7 +387,7 @@ def test_the_spec_is_edited_under_the_lock_its_other_writers_take(env, monkeypat
         write(path, cfg)
 
     monkeypatch.setattr(agent_config, "_write_installed_config", _write)
-    agent_spec_grants._ask_in_spec("notes", "add", _TOOLS, lambda: True)
+    agent_spec_grants._ask_in_spec("notes", "add", _TOOLS, lambda: True, lambda held: None)
     assert held == [True]
 
 
