@@ -1214,8 +1214,8 @@ started keeps the chat's mode for its life (#57644). Outside a session a teammat
 does not follow the chat's mode (`deny_override.turn_follows_chat_mode`). A
 teammate's new chat in a session starts on the saved default as the owner's does
 (`chat_default_mode._teammate_seeder`: live access checked, the seed audited as
-`chat_default_mode:<subject>`), so the trust-default tip reaches them through the same
-session gate (`TrustDefaultTip`, `useApprovalModeGate`), hidden outside a session.
+`chat_default_mode:<subject>`). The trust-default tip stays the owner's alone:
+`TrustDefaultTip` shows only to a viewer `/api/auth/me` answers `owner_ok` for.
 This is the recorded decision
 `docs/decisions/2026-12-23-a-teammates-new-chat-in-a-session-opens-on-the-saved-default.md`,
 which supersedes the 2026-12-22 entry's sentence keeping the default to the owner's own
