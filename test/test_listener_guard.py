@@ -220,14 +220,19 @@ async def test_a_failed_accept_during_a_probe_rebind_joins_it(monkeypatch: Any) 
 
         monkeypatch.setattr(guard, "_new_site", _slow_new_site)
         probe_recovery = asyncio.create_task(guard._recover_in_slot("probe found it closed"))
-        await _wait_until(lambda: binds == [1])
-        in_flight = guard._recover_task
+        try:
+            await _wait_until(lambda: binds == [1])
+            in_flight = guard._recover_task
 
-        guard._schedule_check("accept failed on the listening socket")
-        assert guard._recover_task is in_flight
-
-        bind_gate.set()
-        assert await probe_recovery is True
+            guard._schedule_check("accept failed on the listening socket")
+            assert guard._recover_task is in_flight
+        finally:
+            # Released and joined however the race went, so no recovery outlives the test.
+            bind_gate.set()
+            recovered = await await_until(probe_recovery)
+            if guard._recover_task is not None:
+                await await_until(guard._recover_task)
+        assert recovered is True
         assert binds == [1]
         assert guard.recoveries == 1
         assert await _get_live(port) == 200
