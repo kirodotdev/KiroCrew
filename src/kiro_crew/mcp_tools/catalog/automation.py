@@ -40,13 +40,13 @@ _IDLE_SECONDS = {
     "type": "integer",
     "minimum": 15,
     "maximum": 86400,
-    "description": "Or repeat after this much quiet (24 wakes, 4 h max).",
+    "description": "Or repeat after N s quiet; max 24 wakes, 4 h.",
 }
 
 _SCHEDULE_DESCRIPTION = (
-    "Wake this chat later: your text returns here as a new turn. "
-    "Once: at or in_seconds. Repeat: cron (+timezone) or idle_seconds. Max 20 per chat. "
-    "Without this chat's memory: cron_add."
+    "Wake this chat later: your text comes as a new turn. "
+    "Once: at or in_seconds. Repeat: cron or idle_seconds. Max 20. "
+    "Else, for no chat memory: cron_add."
 )
 
 
