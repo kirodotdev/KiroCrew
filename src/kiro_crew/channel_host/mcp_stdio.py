@@ -294,7 +294,7 @@ class McpStdioClient:
             else:
                 # A long-lived server, as the gateway's own MCP backends are.
                 self._proc = await create_subprocess_limited(
-                    *wrapped, profile=RLIMIT_PROFILE_SESSION_HOST, **spawn_kwargs
+                    *command, profile=RLIMIT_PROFILE_SESSION_HOST, **spawn_kwargs
                 )
         except BaseException:
             if log is not None:
