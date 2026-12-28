@@ -195,6 +195,29 @@ class TestARowOfALongList:
         assert lookup_drift.fact_of(result) is not None
         assert acted == []
 
+    @pytest.mark.parametrize(("before", "after", "place"), [(510, 509, 510), (510, 509, 511)])
+    def test_a_row_kept_beside_the_cap_is_known_by_its_own_place(
+        self, com, acted, monkeypatch, before: int, after: int, place: int
+    ) -> None:
+        rows, _ = self._shown_last(com, monkeypatch)
+        self._scrolled(before, rows)
+        records = S.build_snapshot(_APP, SnapshotRequest()).elements
+        row = next(rec for rec in records if rec.walk_place == (0, place))
+        self._scrolled(after, rows)
+        result = _verbs(row)["click"](WindowsBackend())
+        assert lookup_drift.fact_of(result) is not None
+        assert acted == []
+
+    def test_a_list_cut_short_below_the_cap_still_refuses_its_old_row(
+        self, com, acted, monkeypatch
+    ) -> None:
+        rows, records = self._shown_last(com, monkeypatch)
+        row = next(rec for rec in records if rec.walk_place == (0, 550))
+        del rows.children[511:]
+        result = _verbs(row)["click"](WindowsBackend())
+        assert lookup_drift.fact_of(result) is not None
+        assert acted == []
+
     def test_scrolling_does_not_refuse_what_is_beside_the_list(
         self, com, acted, monkeypatch
     ) -> None:

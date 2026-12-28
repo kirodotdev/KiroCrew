@@ -814,9 +814,9 @@ def _lookup(
                         # as ``Button`` at this position, so a role-only check would accept
                         # Delete and press it.
                         # In a long list, two rows of one name can take turns at a
-                        # position as it is scrolled, so the place is compared too.
+                        # position as it is scrolled, so a known place is compared too.
                         if render.fingerprint(now) != render.fingerprint(rec) or (
-                            walk.long_list and walk.places[rec.walk_position] != rec.walk_place
+                            rec.walk_place and walk.places[rec.walk_position] != rec.walk_place
                         ):
                             drift = lookup_drift.refused(rec.index, _secured(element, now))
                         else:

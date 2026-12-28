@@ -249,7 +249,7 @@ class TestTheWindowsWalkRecordsItsReason:
     ) -> None:
         """Every node has *fanout* children down to *depth_limit*; *fail*'s read fails."""
 
-        def children(parent, cache, limit, scratch, **_scan):
+        def children(parent, cache, limit, scratch, **asked):
             if parent.name == fail:
                 return [], False, True
             if parent.level >= depth_limit:
@@ -257,6 +257,7 @@ class TestTheWindowsWalkRecordsItsReason:
             kids = [
                 _Node(f"{parent.name}.{i}", parent.level + 1) for i in range(min(fanout, limit))
             ]
+            asked.get("places", []).extend(range(len(kids)))
             return kids, fanout >= limit, False
 
         monkeypatch.setattr(ffi, "_cached_children", children)

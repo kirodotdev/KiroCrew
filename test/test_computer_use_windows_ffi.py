@@ -267,7 +267,7 @@ class TestWalkBoundedHonoursItsBudgets:
     def _tree(monkeypatch, fanout: int, depth_limit: int) -> None:
         """Install a synthetic infinite-ish tree: every node has *fanout* children."""
 
-        def children(parent, cache, limit, scratch, **_scan):
+        def children(parent, cache, limit, scratch, **asked):
             # (children, capped, failed) — a genuine leaf did not FAIL.
             level = getattr(parent, "level", 0)
             if level >= depth_limit:
@@ -277,6 +277,7 @@ class TestWalkBoundedHonoursItsBudgets:
                 child = _FakeElement(f"{parent.name}.{i}")
                 child.level = level + 1  # type: ignore[attr-defined]
                 kids.append(child)
+            asked.get("places", []).extend(range(len(kids)))
             return kids, fanout >= limit, False
 
         monkeypatch.setattr(ffi, "_cached_children", children)
@@ -385,10 +386,11 @@ class TestWalkBoundedHonoursItsBudgets:
         produces exactly this.
         """
 
-        def failing(parent, cache, limit, scratch, **_scan):
+        def failing(parent, cache, limit, scratch, **asked):
             # Root yields one child; that child's read FAILS.
             if getattr(parent, "name", "") == "root":
                 child = _FakeElement("root.0")
+                asked.get("places", []).append(0)
                 return [child], False, False
             return [], False, True
 
