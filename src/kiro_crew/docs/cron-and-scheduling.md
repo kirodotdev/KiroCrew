@@ -445,7 +445,7 @@ The field is offered only on such an edition; elsewhere no run waits for a host 
 | Delete an installer's job | Delete button | — | `kirocrew cron remove --managed-by <key>` |
 | Adopt / release | — | — | `kirocrew cron adopt <id> --session-of <slot>` / `--release` |
 
-A running agent job's panel on the Schedule page lists the Kiro Agent background jobs its run started. A background job runs for at most 2 hours; then Kiro Crew stops it, and its row says so. A job that can still be stopped has its own **Stop**; in a relayed pane the list is read-only and shows no Stop. The list shows nothing until the run has a job, unless reading it fails, which shows an error instead. A `spawn_run` sub-agent's card in the Subagents panel shows the same list while the run goes.
+A running agent job's panel on the Schedule page lists the Kiro Agent background jobs its run started. A background job runs for at most 2 hours, and never past the time limit of the run that started it (30 minutes unless the job sets its own); then Kiro Crew stops it, and its row says so. A run that reaches its limit with a job still going counts as failed, and its error names the job and the limit. A job that can still be stopped has its own **Stop**; in a relayed pane the list is read-only and shows no Stop. The list shows nothing until the run has a job, unless reading it fails, which shows an error instead. A `spawn_run` sub-agent's card in the Subagents panel shows the same list while the run goes.
 
 `kirocrew cron trigger <id>` exits 0 when the run starts, 75 when the job is already running (try again later), and 1 on any other failure.
 
