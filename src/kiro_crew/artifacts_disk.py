@@ -41,7 +41,7 @@ from kiro_crew.artifact_store.model import (
     ArtifactValidationError,
 )
 from kiro_crew.artifact_store.rules import _validate_slug, slugify
-from kiro_crew.constants import ARTIFACT_MAX_CONTENT_BYTES
+from kiro_crew.constants import ARTIFACT_MAX_CONTENT_BYTES, WINDOWS_DEVICE_STEMS
 from kiro_crew.owner_only_files import GROUP_OTHER_BITS as _GROUP_OTHER_BITS
 from kiro_crew.owner_only_files import mkdirs_owner_only as _mkdirs_owner_only
 from kiro_crew.owner_only_files import owner_only_opener as _owner_only_opener
@@ -472,13 +472,18 @@ def _claim_slug(self: ArtifactStore, slug: str | None, name: str) -> tuple[str, 
     ``collided_with`` then names the derived slug when a suffix was needed, and
     is empty otherwise -- the uniquifier is the only place that knows it
     suffixed. An explicit ``slug`` is validated and refused, never renamed,
-    when taken. The caller must hold ``self._lock`` until the directory exists.
+    when taken. An explicit Windows device name (``nul``, ``con``, ...) is
+    refused on every platform, because Windows reports it as present in every
+    folder; only a NEW claim is gated, so an existing artifact stays readable.
+    The caller must hold ``self._lock`` until the directory exists.
     """
     if slug is None:
         derived = slugify(name)
         slug = self._unique_slug(derived)
         return slug, derived if slug != derived else ""
     slug = _validate_slug(slug)
+    if slug in WINDOWS_DEVICE_STEMS:
+        raise ArtifactValidationError(f"invalid slug {slug!r}: reserved Windows device name")
     if self._artifact_dir(slug).exists():
         raise ArtifactAlreadyExistsError(f"artifact already exists: {slug}")
     return slug, ""
