@@ -5107,12 +5107,15 @@ with background jobs on read such a turn. Design record:
   the `wait` advice of `config/prompt.md`
   (`context_assembly/sections.background_jobs_section`): in a run's words for a cron
   run or sub-agent that reads its own jobs, in a chat's for every other session
-  (`background_tasks.contract_jobs_mode`). Both say to start a command likely to run
+  (`background_tasks.contract_jobs_mode`). Only `config/prompt.md` holds the
+  process-lifetime rule, so a prompt without it (a conductor's, a worker's, a custom
+  agent's, an edited `prompt.md`) gets the job rule at its end: whatever the agent, a
+  session with jobs is told how to start one. Both say to start a command likely to run
   over a minute with `start_in_background: true`, although the shell tool's own text
   keeps that flag for servers, and never with `&` or `nohup`, whose end nothing
-  reports; to start independent ones at once and go on with work that does not need
-  their results; and that each result arrives by itself, between two tool calls or as
-  a new turn. An outside system a command can check is watched by one such job that
+  reports, unless the task itself asks for a detached daemon; to start independent
+  ones at once and go on with work that does not need their results; and that each
+  result arrives by itself, between two tool calls or as a new turn. An outside system a command can check is watched by one such job that
   loops the check, prints a line each round (KAS starts a check-in turn for a job
   silent for minutes) and is bounded; `wait` is kept for a state no command can
   check. On native Windows the loop is put in words (`sections.windows_cron_section`).
