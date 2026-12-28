@@ -479,9 +479,21 @@ async def test_the_inbox_rings_nothing_for_a_deleted_chat(desk, life):
     assert _bell(desk.state) == ["build-8 failed"]
 
 
-@pytest.mark.parametrize("fault", ["unreadable once", "blank first line", "damaged first line"])
+def _raise_unreadable(*_args, **_kwargs):
+    raise PermissionError("the file is held")
+
+
+@pytest.mark.parametrize(
+    ("fault", "rows"),
+    [
+        ("unreadable once", "first line only"),
+        ("unreadable once", "rows too"),
+        ("blank first line", ""),
+        ("damaged first line", ""),
+    ],
+)
 async def test_the_inbox_keeps_a_message_while_the_chats_file_does_not_say_closed(
-    desk, life, monkeypatch, fault
+    desk, life, monkeypatch, fault, rows
 ):
     slot, _, inbox = await busy_chat(desk, life, "build-8 failed", "build-9 failed")
     await _stop_looking(inbox, slot)
@@ -494,6 +506,8 @@ async def test_the_inbox_keeps_a_message_while_the_chats_file_does_not_say_close
         if fault == "unreadable once":
             unreadable = ({}, METADATA_LINE_TRANSIENT)
             patch.setattr(log, "_read_metadata_state", lambda _key: unreadable)
+            if rows == "rows too":
+                patch.setattr(log, "read_newest_first", _raise_unreadable)
         else:
             first = b"\n" if fault == "blank first line" else b"{broken\n"
             path.write_bytes(first + path.read_bytes().split(b"\n", 1)[1])

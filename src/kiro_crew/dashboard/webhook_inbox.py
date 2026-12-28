@@ -184,6 +184,14 @@ def _swept(state: Any, slot: Any) -> bool:
     )
 
 
+async def _row_saved(state: DashboardState, key: str, delivery_id: str) -> bool:
+    """Whether the saved chat *key* holds the row of *delivery_id*. Raises ``OSError`` when
+    its file cannot be read this time, which is no failed delivery."""
+    from kiro_crew.channel_host.deliver import _row_on_disk
+
+    return await asyncio.to_thread(_row_on_disk, state.conversation_log, key, delivery_id)
+
+
 class _Retry(Exception):
     """A check that may pass later: the row is tried again, then parked."""
 
@@ -374,7 +382,7 @@ class WebhookInbox:
 
     async def _receive(self, slot_key: str, message: Message) -> NotNow | None:
         """Settle one head; None once it is done with (see the module docstring)."""
-        from kiro_crew.channel_host.deliver import _holds_delivery, _row_on_disk
+        from kiro_crew.channel_host.deliver import _holds_delivery
         from kiro_crew.dashboard.chat_utils_slots import slot_history_key
         from kiro_crew.dashboard.slot_close_handoff import (
             bell_holds,
@@ -453,10 +461,12 @@ class WebhookInbox:
                 # The close is not over: it can still fail and leave the chat open.
                 self._waiting.add(slot_key)
                 return NotNow("its chat is closing")
-            if history != "" and await asyncio.to_thread(
-                _row_on_disk, state.conversation_log, history, delivery_id
-            ):
-                return None  # The chat took it before it closed.
+            try:
+                # The chat took it before it closed.
+                if history and await _row_saved(state, history, delivery_id):
+                    return None
+            except OSError:
+                return NotNow("the chat's file cannot be read")
             told = await tell_closed_chat(
                 state,
                 slot_key,
@@ -475,8 +485,11 @@ class WebhookInbox:
             # The load put its row back from the turn-in-flight marker.
             return None if await _flushed(state, slot) else NotNow("its row is not saved yet")
         key = slot_history_key(slot)
-        if await asyncio.to_thread(_row_on_disk, state.conversation_log, key, delivery_id):
-            return None
+        try:
+            if await _row_saved(state, key, delivery_id):
+                return None
+        except OSError:
+            return NotNow("the chat's file cannot be read")
         admitted = delivery.Admitted(
             slot,
             str(data.get("label") or ""),
