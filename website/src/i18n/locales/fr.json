@@ -5349,6 +5349,7 @@
       "search": "Rechercher",
       "search_everywhere": "Rechercher partout",
       "show_or_focus_the_kiro_crew_window": "Afficher ou mettre au premier plan la fenêtre {{productName}}",
+      "split_view_read_failed": "Le raccourci de la vue divisée n’apparaît pas ici, car le réglage Vue divisée n’a pas pu être lu.",
       "use_ctrl_not_option_for_chat_1_9": "Utilisez ⌃ Ctrl (pas ⌥ Option) pour les conversations 1–9",
       "use_ctrl_not_option_for_chat_1_to_9": "Utilisez Ctrl (pas Option) pour les conversations 1 à 9",
       "browser_reserved_hint": "Dans un onglet de navigateur, le navigateur intercepte ces raccourcis avant que la page ne les voie — les alternatives fonctionnent partout ; l'application de bureau prend en charge les deux.",

@@ -245,6 +245,9 @@ export const SHORTCUT_REGISTRY: readonly ShortcutEntry[] = [
   // chat header's pop-out button. Not browser-reserved: a browser tab hands the
   // keydown to the page, and claiming it cancels the browser's Open File.
   { id: 'pop-out-session', group: 'actions', dispatch: 'registry', defaults: both({ key: 'o', mod: true }) },
+  // ⌘D / Ctrl+D splits the chat. Dispatched by the chat page (splitChord.ts), not
+  // the global handler; listed for the reference, while it works.
+  { id: 'enter-split-view', group: 'actions', dispatch: 'code', defaults: both({ key: 'd', mod: true }) },
   // ⌘⇧F / Ctrl+Shift+F — Search all chats: the cross-chat twin of ⌘F, which
   // searches the open chat (useMessageSearch reads `e.key === 'f'`, and Shift
   // makes it `F`, so the two never fire together).

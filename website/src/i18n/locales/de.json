@@ -5248,6 +5248,7 @@
       "search": "Suchen",
       "search_everywhere": "Überall suchen",
       "show_or_focus_the_kiro_crew_window": "{{productName}}-Fenster anzeigen oder fokussieren",
+      "split_view_read_failed": "Das Tastenkürzel für die geteilte Ansicht fehlt hier, weil die Einstellung „Geteilte Ansicht“ nicht gelesen werden konnte.",
       "use_ctrl_not_option_for_chat_1_9": "⌃ Strg (nicht ⌥ Option) für Chat 1–9 verwenden",
       "use_ctrl_not_option_for_chat_1_to_9": "Strg (nicht Option) für Chat 1 bis 9 verwenden",
       "browser_reserved_hint": "In einem Browser-Tab fängt der Browser diese Tastenkürzel ab, bevor die Seite sie sieht — die Alternativen funktionieren überall; die Desktop-App unterstützt beide.",

@@ -317,6 +317,8 @@ export const SHORTCUT_LABEL_KEY: Record<string, string> = {
   'toggle-dictation-mute': 'hooks.useKeyboardShortcuts.toggle_dictation_mute',
   // Reused: the chat header button this chord fires.
   'pop-out-session': 'pages.chatPage.pop_out_session_to_its_own_window',
+  // Reused: the chat header button's name.
+  'enter-split-view': 'pages.chatPage.enter_split_view',
   // Reused: the dialog's own title.
   'search-all-chats': 'components.globalChatSearch.title',
   // Reused: the ChatInput control this chord fires.

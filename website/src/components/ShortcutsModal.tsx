@@ -12,12 +12,13 @@ import { formatAcceleratorKeys, type GlobalHotkeyInfo } from '../lib/globalHotke
 import { isElectron } from '../lib/electron'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
 import { useTerminalEnabled } from '../utils/terminalRegistry'
-import { Toggle, SearchInput, FilteredEmpty } from './ui'
+import { Btn, Toggle, SearchInput, FilteredEmpty } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { useKeyboardLayout } from '../hooks/useNavShortcutHint'
+import { useSplitChordWorks } from '../hooks/splitChord'
 import { shortcutPlatform, useShortcutBindings } from '../hooks/useKeyboardShortcuts'
 import { matchShortcutEvent } from '../lib/shortcutRegistry'
 import { isSubmitCommentsChordTaken, useSubmitCommentsChordTaken } from './submitCommentsShortcut'
@@ -89,9 +90,10 @@ export function useShortcutPrefs() {
 /**
  * Shortcuts in `group`, with the Mac Ctrl/Option digit display adjustment
  * applied and the user's registry overrides resolved (a rebound entry shows the
- * chord the user chose; an entry the user unbound is not listed).
+ * chord the user chose; an entry the user unbound is not listed). `splitWorks` is
+ * {@link useSplitChordWorks}: without it the split key's row is left out.
  */
-export function groupShortcuts(group: string, macCtrl: boolean): ShortcutDef[] {
+export function groupShortcuts(group: string, macCtrl: boolean, splitWorks = false): ShortcutDef[] {
   // The Instances chord (⌘/Ctrl+digit) only works in the Electron shell — in a
   // plain browser those chords are reserved for browser tab switching and the
   // handler never binds (see useInstanceShortcuts). Don't advertise a binding
@@ -104,6 +106,7 @@ export function groupShortcuts(group: string, macCtrl: boolean): ShortcutDef[] {
   const out: ShortcutDef[] = []
   for (const s of DEFAULT_SHORTCUTS.filter(s => s.group === group)) {
     if (!tabIndents && (s.id === 'list-indent' || s.id === 'list-outdent')) continue
+    if (s.id === 'enter-split-view' && !splitWorks) continue
     // Bound to another action in Settings: that action has the key, so the row would name one that sends nothing.
     if (s.id === 'submit-comments' && isSubmitCommentsChordTaken()) continue
     // When Mac user toggles back to Alt+digit, adjust the display
@@ -488,11 +491,12 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
   }
 
   const submitCommentsTaken = useSubmitCommentsChordTaken()
+  const { works: splitWorks, unread: splitUnread, query: splitQuery } = useSplitChordWorks()
   const filteredGroups = useMemo(() => {
     void layout // chord glyphs follow the keyboard layout
     void submitCommentsTaken // `groupShortcuts` leaves the row out while it is taken
     return SHORTCUT_GROUPS.map(group => {
-      const entries = groupShortcuts(group, macCtrl)
+      const entries = groupShortcuts(group, macCtrl, splitWorks)
       const groupName = shortcutGroupLabel(group).toLowerCase()
       const matchingEntries = entries.filter(s => {
         if (!normalizedQuery) return true
@@ -509,7 +513,7 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
       })
       return { group, entries: matchingEntries }
     }).filter(g => g.entries.length > 0)
-  }, [layout, macCtrl, normalizedQuery, queryWithoutPlus, submitCommentsTaken])
+  }, [layout, macCtrl, normalizedQuery, queryWithoutPlus, submitCommentsTaken, splitWorks])
 
   const showSearchEverywhere = useMemo(() => {
     void layout
@@ -665,6 +669,12 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
               <span>{i18nT('components.shortcutsModal.use_ctrl_not_option_for_chat_1_9')}</span>
             </span>
           </div>
+        )}
+        {/* No hand-off: this window opens over any page, and leaving that page would discard an
+            unsaved draft on it (the allowed handles in IMessagePanel). */}
+        {splitUnread && (
+          <ErrorNotice impact="partial" message={i18nT('components.shortcutsModal.split_view_read_failed')} read testId="split-view-read-error" className="mt-3"
+            actions={<Btn type="button" busy={splitQuery.isFetching} onClick={() => { void splitQuery.refetch() }}>{i18nT('components.mobileConnect.try_again')}</Btn>} />
         )}
         {saveError && (
           <ErrorNotice variant="inline" message={saveError} askAgent testId="shortcut-pref-save-error" className="mt-2" />
