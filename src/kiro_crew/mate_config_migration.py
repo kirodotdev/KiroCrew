@@ -34,6 +34,7 @@ from typing import Any, Callable
 
 from kiro_crew.agent_files import AGENT_FILENAME, is_mate_service_agent
 from kiro_crew.agent_sdk import agent_specs
+from kiro_crew.build_reuse import one_build
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.hook_event_governance import CARRIED_NAME_KEY
@@ -386,6 +387,23 @@ def _crew_owned_shadow(cfg: KiroCrewConfig, name: str) -> Any:
     return path
 
 
+def _put_back(target: Any, path: Any) -> None:
+    """Move a retired private copy *target* back to *path*, recorded as Crew's copy first, so
+    the move's new change time cannot make its hooks read as the owner's."""
+    import os
+
+    from kiro_crew.host_import_ledger import crew_written
+
+    payload = target.read_bytes()
+    try:
+        doc = json.loads(payload)
+        hooks = doc.get("hooks") if isinstance(doc, dict) else True
+    except ValueError:
+        hooks = True  # hooks that cannot be told are recorded too
+    with crew_written(path, hooks, payload=payload, copied=True):
+        os.replace(target, path)
+
+
 def _retire_shadow(cfg: KiroCrewConfig, name: str, path: Any) -> Callable[[], None]:
     """Move crewmate *name*'s private copy *path* out of the agents folder and drop its lineage.
 
@@ -422,7 +440,7 @@ def _retire_shadow(cfg: KiroCrewConfig, name: str, path: Any) -> Callable[[], No
         try:
             agent_state.clear_fork_info(name)
         except BaseException:
-            os.replace(target, path)
+            _put_back(target, path)
             raise
     refresh_materialized_agents(heal_default=False)
     logger.info("crewmate migration: retired %s's private copy to %s", name, target)
@@ -430,7 +448,7 @@ def _retire_shadow(cfg: KiroCrewConfig, name: str, path: Any) -> Callable[[], No
     def undo() -> None:
         with agent_mod.agents_spec_lock(agents_dir):
             if not path.exists():
-                os.replace(target, path)
+                _put_back(target, path)
             agent_state.set_fork_info(name, info["forked_from"], info["private_to"])
         refresh_materialized_agents(heal_default=False)
         logger.info("crewmate migration: put %s's private copy back at %s", name, path)
@@ -531,15 +549,15 @@ def _mint_candidates(cfg: KiroCrewConfig) -> set[str]:
             _IDENTITY_SOURCES
         ):
             continue
-        if not _on_unowned_user_spec(getattr(binding, "kiro_agent", "")):
-            continue
+        # Before the spec lookup, which reads every agent spec: most rows were never used.
         try:
             if not _chatted(cfg, name, sessions_dir):
                 continue
         except HistoryUnreadable as exc:
             logger.info("crewmate migration: %r kept as it is: %s", name, exc)
             continue
-        out.add(name)
+        if _on_unowned_user_spec(getattr(binding, "kiro_agent", "")):
+            out.add(name)
     return out
 
 
@@ -601,8 +619,11 @@ def _candidates(
     ``member_id``, ones already on their own file, and moved ones. A binding with
     no ``kiro_agent`` maps to ``""`` and is read as the default template.
     """
+    from kiro_crew.agent import claimed_agent_names
+
     out: dict[str, str] = {}
     ledger = _read_ledger()
+    claimed: frozenset[str] | None = None
     for name, binding in cfg.agents.items():
         if name == "default":
             continue
@@ -629,10 +650,14 @@ def _candidates(
         # (``mate_worker.member_chat_agent``), so it moves as a row bound to that
         # template does (owner decision in docs/decisions, case N5); it stays recorded as ``""``,
         # the value the repoint compares against.
-        if source == name and has_mate_config(name) and not _shadowed_by_user_agent(name):
-            # A file that a user-level spec still shadows is not read yet: a move
-            # that stopped before retiring its private copy is resumed.
-            continue
+        if source == name and has_mate_config(name):
+            # The folder is read once for all crewmates: a name no spec claims has no shadow.
+            if claimed is None:
+                claimed = claimed_agent_names(paths_mod.kiro_agents_dir())
+            if name not in claimed or not _shadowed_by_user_agent(name):
+                continue
+            # A file that a user-level spec still shadows is not read yet: a move that
+            # stopped before retiring its private copy is resumed.
         out[name] = source
     return out
 
@@ -1298,8 +1323,11 @@ def migrate_existing_crewmates(
     try:
         cfg = cfg or KiroCrewConfig.load()
         paths_mod.mate_agents_dir().mkdir(parents=True, exist_ok=True)
-        to_mint = _mint_candidates(cfg)
-        candidates = _candidates(cfg, to_mint)
+        # Each row asks which spec declares a name, so one block reads each spec once. The
+        # scan alone: a move below grants tools by governance answers it must read fresh.
+        with one_build():
+            to_mint = _mint_candidates(cfg)
+            candidates = _candidates(cfg, to_mint)
         if not candidates:
             report.threads_repointed = repoint_moved_threads()
             return report

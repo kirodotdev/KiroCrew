@@ -1,6 +1,7 @@
 """The restart-drop breadcrumb: a record that a timed grant was live, so a restart can say it ended.
 
-A grant lives in memory only. This module writes, on one daemon worker, the
+A live grant is held in memory; ``kept_yolo`` keeps the one a restart should
+restore, and this record covers a grant that was not restored. This module writes, on one daemon worker, the
 wall-clock deadline and source of the live grant to
 ``safety_override_last_grant.json`` in the data home, and at startup
 ``take_dropped_grant`` reads it once, deletes it, and returns a ``DroppedGrant``

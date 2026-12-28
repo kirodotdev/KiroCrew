@@ -599,9 +599,10 @@ The **Sharing** view, beside **Servers** under the card, holds the rest. In
 the **Share** column, named **Enable MCP sharing** (`mcp_gateway.stub_servers`,
 which [MCP Apps](mcp-apps.md) calls routing). Turning it on reads the command the
 server runs and approves exactly that launch; the row's **Details** shows it, with
-env names only, never a secret value. A row's switch takes effect at the next
-Kiro Crew restart, and the page says so. Until then the server keeps running the
-way it did, even when you turn sharing on at the top. When a server's PATH
+env names only, never a secret value. A row's switch takes effect at once and can
+restart your open chats. A busy chat restarts when its reply ends, but its running
+calls to shared servers can fail before that. The page says so above the rows. If
+the change cannot go live, the page asks you to restart Kiro Crew. When a server's PATH
 changes, Details names the folders added and removed. A row's state is one of:
 
 | State | Meaning |

@@ -89,6 +89,10 @@ KAS_CHAT_SIGN_IN_CHAT = "chat"
 KAS_CHAT_SIGN_IN_AGAIN = "again"
 
 
+#: How the engine reports a vendor's authorization error response on a server.
+_ENGINE_REFUSAL = "OAuth authorization failed: "
+
+
 class _KasMintFailed(Exception):
     """A KAS sign-in that cannot continue; ``reason`` is the row's coarse code."""
 
@@ -406,6 +410,16 @@ class _KasMintProcess:
                 return state
         return ""
 
+    def sign_in_refused(self, alias: str) -> bool:
+        """Whether *alias* failed because the vendor answered the sign-in with an error.
+
+        The engine writes this sentence for one case only: its callback received an
+        authorization error response. Which one it was is ``mint.consent_declined``'s.
+        """
+        payload = self.handle.mcp_session_report().payload() or {}
+        failure = (payload.get("failures") or {}).get(alias)
+        return isinstance(failure, str) and _ENGINE_REFUSAL in failure
+
     def sign_in_in_flight(self, alias: str) -> bool:
         """Whether the engine has not yet answered this server's sign-in."""
         return bool(self.runtime.mcp_sign_in_holds(self.handle.session_id, alias))
@@ -566,7 +580,14 @@ async def _signed_in(
     return tokens_before is False or process.server_state(alias) == "ready"
 
 
-async def _end_row(slug: str, token: str, state: str, not_saved: bool = False) -> None:
+async def _end_row(
+    slug: str,
+    token: str,
+    state: str,
+    not_saved: bool = False,
+    reason: str = "",
+    declined: bool = False,
+) -> None:
     """Set this flow's row terminal and release what it holds; a newer row is left alone."""
     doomed: MintState | None = None
     async with _mint._mints_lock:
@@ -575,6 +596,10 @@ async def _end_row(slug: str, token: str, state: str, not_saved: bool = False) -
             row["state"] = state
             if not_saved:
                 row["not_saved"] = True
+            if reason:
+                row["reason"] = reason
+            if declined:
+                row["declined"] = True
             doomed = row
     if doomed is not None:
         await _mint._dispose_mint(doomed)
@@ -616,7 +641,19 @@ async def _kas_mint_watcher(
                 await _end_row(slug, token, "granted")
                 logger.info("OAuth mint for %r completed on KAS (sign-in saved)", slug)
                 return
-            if not alive or (answered and process.server_state(alias) == "failed"):
+            failed = answered and process.server_state(alias) == "failed"
+            if alive and failed and process.sign_in_refused(alias):
+                # The reason the kiro-cli mint gives for the same end.
+                await _end_row(
+                    slug,
+                    token,
+                    "failed",
+                    reason="mint_sign_in_rejected",
+                    declined=_mint.consent_declined(process.handle.mcp_session_report(), slug),
+                )
+                logger.info("OAuth mint for %r failed: the vendor refused the sign-in", slug)
+                return
+            if not alive or failed:
                 # The engine closed its callback listener with the attempt, so
                 # nothing can redeem the URL the row shows. No reason: the card
                 # reads a reasonless expiry as the sign-in window running out.

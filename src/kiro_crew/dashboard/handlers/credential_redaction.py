@@ -266,11 +266,8 @@ def _push_to_owners(dashboard_state, state: redaction_switch.RedactionState) -> 
 def seed_pushed_switch() -> None:
     """Record the setting in force at boot, so the first policy refresh can compare."""
     global _pushed_enabled
-    # Read and publish under the store lock an owner write holds, so a PUT cannot
-    # land between them and be overwritten by this older read.
     with redaction_switch.transaction():
-        state = redaction_switch.read_state()
-        redaction_switch.publish_verdict(state)
+        state = redaction_switch.publish_in_force()
         off_by_default = not state.enabled and redaction_switch.reads_the_default()
     _pushed_enabled = state.enabled
     if off_by_default:
@@ -295,11 +292,8 @@ def push_switch_moved_by_policy(app: web.Application, loop: asyncio.AbstractEven
     refresher thread on every confirming poll, so it pushes only on a change.
     """
     # Every poll re-publishes the verdict, so a policy that withdraws the opt-in turns
-    # redaction back on in this process within one refresh. The read and the publish share
-    # the owner write's lock, as at boot.
-    with redaction_switch.transaction():
-        state = redaction_switch.read_state()
-        redaction_switch.publish_verdict(state)
+    # redaction back on in this process within one refresh.
+    state = redaction_switch.publish_in_force()
     if state.enabled == _pushed_enabled:
         return
     seen = _push_count

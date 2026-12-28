@@ -22,16 +22,17 @@ What makes it un-flippable by the agent:
 * every read fails soft to ``{}`` -> **NOT CONSENTED**. A missing, unreadable,
   truncated or hand-mangled file must never mean "send".
 
-Five scopes sit on the keystone beside the switch, and each is a SEPARATE yes:
+Six scopes sit on the keystone beside the switch, and each is a SEPARATE yes:
 ``tool_args`` (one tool-call argument: the task of a sub-agent start the decision
 model routes), ``compaction`` (a whole slot transcript, conversation text and every
 tool input in it), ``memory_text`` (the question a memory recall asks, the start of
 each recalled memory, and the browser's site notes),
 ``nudge_evidence`` (a watched session's transcript tail, and a watched pull
 request's typed facts plus up to six of its newest comment and review bodies, each
-clipped; the loop's monitor record keeps only a fingerprint of each)
-and ``desktop_text`` (what is said near the desktop agent, and the
-front app's name). A ceiling sits beside them --
+clipped; the loop's monitor record keeps only a fingerprint of each),
+``desktop_text`` (what is said near the desktop agent, and the
+front app's name) and ``desktop_app_text`` (the text of the app window a fast desktop
+run works in, and the request it runs). A ceiling sits beside them --
 ``history_budget_chars``, on prior turns. Absent reads as not consented in every
 case, so a record written before a scope existed authorizes exactly the text its
 owner reviewed and never a category added later. The two browser scopes
@@ -213,6 +214,17 @@ STATE_KEY_LAPSED = "lapsed_scopes"
 #: browser's default-on exception.
 STATE_KEY_DESKTOP_TEXT = "desktop_text"
 
+#: Whether the owner consented to sending THE TEXT OF THE APP WINDOW a desktop run works
+#: in, with the request it runs -- the category ``computer.task`` needs. It is also what
+#: turns fast desktop runs on, which act without asking at each step, and the switch says
+#: so. Its own leaf beside :data:`STATE_KEY_DESKTOP_TEXT`: a yes to what is heard near the
+#: Mac was never a yes to what its apps show. Absent reads as NOT consented.
+STATE_KEY_DESKTOP_APP_TEXT = "desktop_app_text"
+#: The address that yes was given for, in a leaf of its own: a build without this scope keeps
+#: the yes and moves every other address with a new consent. Only a grant writes it, and the
+#: picker's own transfer (:func:`rebind_if_enabled`).
+STATE_KEY_DESKTOP_APP_ENDPOINT = "desktop_app_text_endpoint"
+
 #: The PAGE-OUTLINE scope ``browser.step`` needs: the outline of the agent's own
 #: browser tab (roles, names, headings) and the element the agent described. ON
 #: BY DEFAULT once consent stands, like :data:`STATE_KEY_BROWSER_IMAGES`: the owner chose that a
@@ -265,6 +277,9 @@ KEEP_NUDGE_EVIDENCE: object = object()
 
 #: "Keep whatever desktop-speech scope is recorded", on the same terms.
 KEEP_DESKTOP_TEXT: object = object()
+
+#: "Keep whatever app-window scope is recorded", on the same terms.
+KEEP_DESKTOP_APP_TEXT: object = object()
 
 #: "Keep whatever browser scope is recorded" -- one for each of the two browser
 #: fields, on the same terms as the sentinels above.
@@ -510,6 +525,21 @@ def consented_desktop_text(state: "dict | None" = None) -> bool:
     return data.get(STATE_KEY_DESKTOP_TEXT) is True
 
 
+def consented_desktop_app_text(state: "dict | None" = None) -> bool:
+    """Whether the owner consented to sending the text of the window a desktop run works in.
+
+    Absent reads False. Only a literal ``True`` consents, for the address it was given for
+    (:data:`STATE_KEY_DESKTOP_APP_ENDPOINT`), and a yes to :func:`consented_desktop_text` is not one.
+    """
+    data = load_state() if state is None else state
+    granted_for = normalize_endpoint(data.get(STATE_KEY_DESKTOP_APP_ENDPOINT))
+    return (
+        data.get(STATE_KEY_DESKTOP_APP_TEXT) is True
+        and bool(granted_for)
+        and granted_for == consented_endpoint(data)
+    )
+
+
 def consented_browser(state: "dict | None" = None) -> bool:
     """Whether page outlines may be sent while consent stands. Absent reads TRUE.
 
@@ -594,6 +624,7 @@ def save_enabled(
     memory_text: object = False,
     nudge_evidence: object = False,
     desktop_text: object = False,
+    desktop_app_text: object = False,
     browser: object = KEEP_BROWSER,
     browser_images: object = KEEP_BROWSER_IMAGES,
 ) -> dict:
@@ -662,7 +693,8 @@ def save_enabled(
     are watching leaving the machine.
 
     *desktop_text* is the DESKTOP-SPEECH scope ``voice.addressed`` needs, on the same
-    terms again, down to :data:`KEEP_DESKTOP_TEXT` and the lock.
+    terms again, down to :data:`KEEP_DESKTOP_TEXT` and the lock. *desktop_app_text* is the
+    APP-WINDOW scope ``computer.task`` needs, with :data:`KEEP_DESKTOP_APP_TEXT`.
 
     This is what makes the route safe rather than careful. A caller that must supply
     ``enabled`` can only supply what it last read, so a view read before a revoke
@@ -716,6 +748,9 @@ def save_enabled(
     keep_desktop = desktop_text is KEEP_DESKTOP_TEXT
     if not keep_desktop and not isinstance(desktop_text, bool):
         raise ValueError("desktop_text must be a bool")
+    keep_app = desktop_app_text is KEEP_DESKTOP_APP_TEXT
+    if not keep_app and not isinstance(desktop_app_text, bool):
+        raise ValueError("desktop_app_text must be a bool")
     for name, value, sentinel in (
         ("browser", browser, KEEP_BROWSER),
         ("browser_images", browser_images, KEEP_BROWSER_IMAGES),
@@ -761,6 +796,8 @@ def save_enabled(
             nudge_evidence = consented_nudge_evidence(state)
         if keep_desktop:
             desktop_text = consented_desktop_text(state)
+        if keep_app:
+            desktop_app_text = consented_desktop_app_text(state)
         unanswered = {SCOPE_MEMORY_TEXT: keep_memory, SCOPE_NUDGE_EVIDENCE: keep_nudge}
         _keep_lapsed(
             state, [name for name in lapsed_scopes(state) if not enabled or unanswered[name]]
@@ -774,6 +811,10 @@ def save_enabled(
         state[STATE_KEY_MEMORY_TEXT] = memory_text is True if enabled else False
         state[STATE_KEY_NUDGE_EVIDENCE] = nudge_evidence is True if enabled else False
         state[STATE_KEY_DESKTOP_TEXT] = desktop_text is True if enabled else False
+        state[STATE_KEY_DESKTOP_APP_TEXT] = desktop_app_text is True if enabled else False
+        state.pop(STATE_KEY_DESKTOP_APP_ENDPOINT, None)
+        if state[STATE_KEY_DESKTOP_APP_TEXT]:
+            state[STATE_KEY_DESKTOP_APP_ENDPOINT] = target
         # Both browser scopes are on by default. A disabling write drops a recorded
         # yes (back to the default) but KEEPS a recorded no: an owner who turned one
         # off must not have it back just by cycling consent.
@@ -834,6 +875,7 @@ def _drop_grants(state: dict[str, Any]) -> None:
         STATE_KEY_MEMORY_TEXT,
         STATE_KEY_NUDGE_EVIDENCE,
         STATE_KEY_DESKTOP_TEXT,
+        STATE_KEY_DESKTOP_APP_TEXT,
     ):
         state[key] = False
     for key in (STATE_KEY_BROWSER, STATE_KEY_BROWSER_IMAGES):
@@ -859,6 +901,12 @@ def rebind_if_enabled(endpoint: str) -> bool:
         if not is_enabled(state):
             return False
         _settle_moved_scopes(state)
+        if consented_desktop_app_text(state):
+            state[STATE_KEY_DESKTOP_APP_ENDPOINT] = target
+        else:
+            # A yes that reads as off for this address does not come back at another one.
+            state[STATE_KEY_DESKTOP_APP_TEXT] = False
+            state.pop(STATE_KEY_DESKTOP_APP_ENDPOINT, None)
         state[STATE_KEY_ENDPOINT] = target
         state[STATE_KEY_GRANTED_ENDPOINT] = target
         rewrite_in_place(consent_path(), json.dumps(state, indent=2) + "\n")

@@ -1557,6 +1557,10 @@ async def api_spawn_stop_all(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "valid slot is required", "code": "invalid_slot"}, status=400
         )
+    from kiro_crew.dashboard.slot_ownership import hold_for_chats
+
+    if (held := await hold_for_chats(request, slot_name)) is not None:
+        return held
     slot = state.get_slot(slot_name)
     if slot is None:
         return web.json_response({"error": "slot not found", "code": "slot_not_found"}, status=404)

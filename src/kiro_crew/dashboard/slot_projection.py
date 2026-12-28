@@ -31,6 +31,13 @@ def _admission_queued(slot_key: str) -> bool:
     return admission_pending(slot_key)
 
 
+def _admission_work_id(slot_key: str) -> str:
+    """The waiting turn's work id, which Start now names (``admission_entry``)."""
+    from kiro_crew.shared_crew.admission_entry import pending_work_id
+
+    return pending_work_id(slot_key)
+
+
 #: What a deny-rule override card draws beside its tool: the rule, what it protects, the
 #: refused command, and how far a yes reaches.
 _OVERRIDE_CARD_FIELDS = (
@@ -738,6 +745,7 @@ class SlotProjection:
             # stays available; ``admission_queued`` says it has not started.
             "running": in_flight,
             "admission_queued": _admission_queued(slot.key),
+            "admission_work_id": _admission_work_id(slot.key),
             # The same for a turn waiting for a background-turn permit
             # (``DashboardState.run_background_turn``).
             "background_queued": bool(getattr(slot, "_background_waits", 0)),

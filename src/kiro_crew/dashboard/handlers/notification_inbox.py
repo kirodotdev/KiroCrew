@@ -17,6 +17,8 @@ read the dashboard takes it from, so nothing here is a second, less redacted vie
 - native tool permissions, ``[OPTIONS:]`` replies and chats that wait in ways only the
   chat can answer: the slot list rows ``GET /api/chat/slots`` serializes
   (``shared_slot_list``), to the same callers;
+- a conductor's or a Bot's recorded questions for the person (``work_ask_record``): the
+  ``person_asks`` those same rows carry, the Board's "needs you" (:func:`_ask_items`);
 - question cards: ``pending_question_cards``, the listing ``GET /api/ask-question/pending``
   serves, to the owner and every collaborator;
 - waiting notes: the stored notes ``GET /api/notifications`` returns, without the
@@ -34,7 +36,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -229,23 +231,115 @@ def _decided_in_its_chat(info: Mapping[str, Any], slot: str) -> bool:
     )
 
 
-def _slot_items(rows: Iterable[Mapping[str, Any]], asked: set[str]) -> list[dict[str, Any]]:
+def _standing_asks(
+    row: Mapping[str, Any], rows: Mapping[str, Mapping[str, Any]]
+) -> list[Mapping[str, Any]]:
+    """The questions *row*'s work ledger holds for the person now.
+
+    Without one whose worker runs again (it moved on) or has a tool approval open (that
+    approval is the item), and none for a Crew Mode worker whose conductor is open: its
+    questions are that conductor's to pass on. The dashboard's ``standingAsks``; both read
+    ``test/fixtures/inbox_person_ask_cases.json``.
+    """
+    from kiro_crew import crew_mode
+
+    if str(row.get(crew_mode.WORKER_FIELD) or "") in rows:
+        return []
+    out = []
+    for ask in row.get("person_asks") or []:
+        worker = rows.get(str(ask.get("worker") or "")) or {}
+        if ask.get("what") and not worker.get("running") and not worker.get("pending_approval"):
+            out.append(ask)
+    return out
+
+
+def _same_ask(ask: Mapping[str, Any], offered: Iterable[str]) -> bool:
+    """Whether a reply's *offered* choices are *ask*'s own: a conductor ends the reply that
+    passes a question on with the same labels, and one wait is one item."""
+    labels = {str(option.get("label") or "") for option in ask.get("options") or []}
+    choices = set(offered)
+    return bool(labels and choices) and (labels <= choices or choices <= labels)
+
+
+def _ask_id(key: str, ask: Mapping[str, Any]) -> str:
+    """The id of chat *key*'s recorded question *ask*: one asked anew is another wait."""
+    return f"ledger-ask:{key}:{ask.get('item_id')}:{ask.get('written_at')}"
+
+
+def _ask_items(
+    key: str,
+    asks: Iterable[Mapping[str, Any]],
+    offered: Iterable[str] = (),
+    options_ts: str = "",
+    dismissed: Collection[str] = (),
+) -> list[dict[str, Any]]:
+    """One item per standing question of chat *key*'s work ledger.
+
+    A question the chat's newest reply passes on (*offered*, the choices of the reply
+    stamped *options_ts*) names that reply, so the note cut from it is this item's too. One
+    the person took off the list (*dismissed*) names none: that reply is listed by itself.
+    """
+    offered = list(offered)
+    items: list[dict[str, Any]] = []
+    for ask in asks:
+        ask_id = _ask_id(key, ask)
+        passed_on = ask_id not in dismissed and _same_ask(ask, offered)
+        pick = str(ask.get("pick") or "")
+        question = {
+            "question": ask["what"],
+            "options": [
+                {
+                    "label": option["label"],
+                    **({"consequence": option["outcome"]} if option.get("outcome") else {}),
+                }
+                for option in ask.get("options") or []
+            ],
+            **({"recommended": pick} if pick else {}),
+            **({"recommended_reason": ask["pick_why"]} if pick and ask.get("pick_why") else {}),
+        }
+        items.append(
+            {
+                "id": ask_id,
+                "brief": {"why_you": ask["why"]} if ask.get("why") else {},
+                "kind": KIND_QUESTION,
+                "slot": key,
+                "ts": _epoch(ask.get("written_at")),
+                "title": _short(ask["what"]),
+                "summary": _short(ask.get("title")),
+                "payload": {
+                    "questions": [question],
+                    "work_item": {"item_id": ask.get("item_id"), "title": ask.get("title")},
+                },
+                **({"options_ts": options_ts} if passed_on else {}),
+                # The answer is a message to that chat, as a choice's is.
+                "answer": None,
+                "open": key,
+            }
+        )
+    return items
+
+
+def _slot_items(
+    rows: Iterable[Mapping[str, Any]], asked: set[str], dismissed: Collection[str] = ()
+) -> list[dict[str, Any]]:
     """The items a slot list row says wait on the person.
 
-    A native tool permission, an ``[OPTIONS:]`` reply of an idle chat (the rule the
-    dashboard's ``offeredReplyOptions`` applies), and one "open the chat" item for a
-    wait only the chat can answer. A coordinator approval the row mirrors is listed
+    Its work ledger's questions (:func:`_ask_items`), a native tool permission, an
+    ``[OPTIONS:]`` reply of an idle chat (the rule the dashboard's
+    ``offeredReplyOptions`` applies), and one "open the chat" item for a wait only the
+    chat can answer. A coordinator approval the row mirrors is listed
     from its record instead. *asked* is the set of slots a question card already
     covers. A Crew Mode worker's reply is its conductor's to read while that chat is
     open, so its choices are not listed, as the dashboard's ``crewModeView`` leaves
-    them out.
+    them out. A recorded question in *dismissed* hides no reply (:func:`_ask_items`).
     """
     from kiro_crew import crew_mode
     from kiro_crew.dashboard.inbox_context import offering_text
 
     items: list[dict[str, Any]] = []
     rows = list(rows)
-    open_keys = {str(row.get("key") or "") for row in rows}
+    by_key = {str(row.get("key") or ""): row for row in rows}
+    open_keys = by_key.keys()
     for row in rows:
         key = str(row.get("key") or "")
         if not key:
@@ -284,8 +378,12 @@ def _slot_items(rows: Iterable[Mapping[str, Any]], asked: set[str]) -> list[dict
             )
         elif isinstance(info, Mapping) and info.get("origin") == "coordinator":
             listed = True
+        asks = _standing_asks(row, by_key)
         offered = _offered(row) if not root or root not in open_keys else []
-        if offered and key not in asked:
+        recorded = _ask_items(key, asks, offered, str(row.get("options_ts") or ""), dismissed)
+        items.extend(recorded)
+        passed_on = any("options_ts" in item for item in recorded)
+        if offered and not passed_on and key not in asked:
             listed = True
             items.append(
                 {
@@ -497,7 +595,7 @@ _ContextKey = tuple[str, str | None, float | None]
 
 #: The ids of the items whose ``ts`` is their own time. Every other item is read off its
 #: chat's slot list row, so it is what that chat waits for now.
-_OWN_TIME_IDS = ("approval:", "question:", "note:")
+_OWN_TIME_IDS = ("approval:", "question:", "note:", "ledger-ask:")
 
 
 def _context_key(item: Mapping[str, Any]) -> _ContextKey:
@@ -539,8 +637,11 @@ async def _contexts(state: Any, items: list[dict[str, Any]]) -> dict[_ContextKey
     return out
 
 
-async def build_items(state: Any, request: web.Request) -> list[dict[str, Any]]:
-    """Every item waiting on the person this caller may see, oldest wait first."""
+async def _listed(
+    state: Any, request: web.Request
+) -> tuple[dict[str, Mapping[str, Any]], list[dict[str, Any]], bool]:
+    """The slot rows, every item this caller may see, dismissed or not, and whether the
+    caller is the owner."""
     from kiro_crew.dashboard.handlers.messaging import _withheld_from
     from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
     from kiro_crew.dashboard.inbox_settle import settle_ended_waits
@@ -555,14 +656,15 @@ async def build_items(state: Any, request: web.Request) -> list[dict[str, Any]]:
         listed = await shared_slot_list(state)
         rows = {str(row.get("key") or ""): row for row in listed if row.get("key")}
         items.extend(_coordinator_items(state, rows))
-        items.extend(_slot_items(rows.values(), {q["slot"] for q in questions}))
+        dismissed = await asyncio.to_thread(state.inbox_dismissed.ids)
+        items.extend(_slot_items(rows.values(), {q["slot"] for q in questions}, dismissed))
     items.extend(questions)
     await settle_ended_waits(state)
     hidden = _withheld_from(request)
     notes = [n for n in list(state._notification_log) if hidden is None or not hidden(n)]
     # A note that mirrors a live choice listed above is that choice's: one wait is
     # one item, and answering the choice answers it (``inbox.same_wait``).
-    choices = [(item["slot"], item["options_ts"]) for item in items if item["kind"] == KIND_CHOICE]
+    choices = [(item["slot"], item["options_ts"]) for item in items if "options_ts" in item]
     # A chat with a queued message offers no choice, for that message may be the answer; its
     # note is no wait of its own meanwhile. It is read once the message is a row.
     choices += [
@@ -581,6 +683,60 @@ async def build_items(state: Any, request: web.Request) -> list[dict[str, Any]]:
             and not any(mirrors_chat_wait(n, slot=s) for s in chats)
         ]
     items.extend(_note_items(notes, can_ack=owner))
+    return rows, items, owner
+
+
+async def with_replies(state: Any, request: web.Request, ids: list[str]) -> list[str]:
+    """*ids* to dismiss, plus the reply each recorded question among them is listed with now:
+    a caller that names only the item's id must not get that reply back as an item of its own.
+    A caller that names a reply of the chat itself, as the dashboard does from what it showed
+    at the press, gets no other, so a newer reply stays listed."""
+    asked = {i for i in ids if i.startswith("ledger-ask:")}
+    if not asked:
+        return ids
+    _rows, items, _owner = await _listed(state, request)
+    replies = [
+        f"options:{item['slot']}:{item['options_ts']}"
+        for item in items
+        if item["id"] in asked
+        and "options_ts" in item
+        and not any(i.startswith(f"options:{item['slot']}:") for i in ids)
+    ]
+    return list(dict.fromkeys([*ids, *replies]))
+
+
+async def live_wait_ids(state: Any, request: web.Request) -> set[str]:
+    """The ids of the waits that go on now, as a dismissal names them. Every chat counts
+    with its last activity: the dashboard also names an approval by its chat. A reply that
+    a recorded question stands for counts by its own id, which is dismissed with it."""
+    from kiro_crew.notifications.inbox_dismissed import chat_wait_id
+
+    rows, items, _owner = await _listed(state, request)
+    replies = {f"options:{i['slot']}:{i['options_ts']}" for i in items if "options_ts" in i}
+    chats = {chat_wait_id(key, row) for key, row in rows.items()}
+    return {item["id"] for item in items} | replies | chats
+
+
+def _dismiss_id(item: Mapping[str, Any], row: Mapping[str, Any]) -> str:
+    """The id a dismissal names *item* by: its own, or its chat's with that chat's last
+    activity (*row*) for a wait that names only its chat."""
+    from kiro_crew.notifications.inbox_dismissed import chat_wait_id
+
+    item_id = str(item["id"])
+    return chat_wait_id(item["slot"], row) if item_id.startswith("chat:") else item_id
+
+
+async def build_items(state: Any, request: web.Request) -> list[dict[str, Any]]:
+    """Every item waiting on the person this caller may see, oldest wait first."""
+    rows, items, owner = await _listed(state, request)
+    # The owner's own dismissals: a collaborator still sees the questions they can answer.
+    dismissed = set(await asyncio.to_thread(state.inbox_dismissed.ids)) if owner else set()
+    if dismissed:
+        items = [
+            item
+            for item in items
+            if _dismiss_id(item, rows.get(item["slot"]) or {}) not in dismissed
+        ]
 
     threads = _bot_threads(rows)
     named = {threads[i["slot"]] for i in items if i["slot"] in threads}
@@ -589,6 +745,10 @@ async def build_items(state: Any, request: web.Request) -> list[dict[str, Any]]:
     for item in items:
         row = rows.get(item["slot"]) or {}
         item["chat_title"] = str(row.get("title") or "")
+        if owner and item["kind"] != KIND_NOTE:
+            # What ``POST /api/notifications/inbox/dismiss`` calls this wait. A note has
+            # none: it is taken off the list by deleting it.
+            item["dismiss_id"] = _dismiss_id(item, row)
         # The Bot whose chat it is; an app's note about that chat is still the app's.
         source = str((item["payload"].get("note") or {}).get("source") or "")
         by_app = source.startswith(("app:", "crew-api:"))
@@ -608,7 +768,12 @@ async def build_items(state: Any, request: web.Request) -> list[dict[str, Any]]:
 
 
 async def api_notification_inbox(request: web.Request) -> web.Response:
-    """GET /api/notifications/inbox — every item waiting on the person."""
+    """GET /api/notifications/inbox — every item waiting on the person.
+
+    ``?whole=1`` waits until every saved chat is back after a restart, 8 s at most, then 409
+    ``session_loading``: for another Crew's bell, which rings for each item that its last
+    list did not hold.
+    """
     refused = _refusal(request)
     if refused is not None:
         return refused
@@ -616,6 +781,12 @@ async def api_notification_inbox(request: web.Request) -> web.Response:
 
     if not enabled():
         return web.json_response({"enabled": False, "items": []})
+    if request.query.get("whole") == "1":
+        from kiro_crew.dashboard import tab_waits
+
+        loading = await tab_waits.hold_for_every_chat(request.app["state"])
+        if loading is not None:
+            return loading
     items = await build_items(request.app["state"], request)
     # A note Do Not Disturb or a mute silenced is listed, so it is never lost, and
     # counted nowhere, as the bell counts it.

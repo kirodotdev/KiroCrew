@@ -186,9 +186,11 @@ export default function EmbeddedHostBridge() {
 
     const announceReady = () => {
       try {
+        // `offlineReading`: this page keeps its content while offline
+        // (lib/offlineReading), so the host may leave it on screen then.
         // `lease: 1`: this document answers `mc-embedded-ping` (lib/paneLeaseAnswer.ts).
         // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
-        window.parent?.postMessage({ type: 'mc-embedded-ready', v: 1, lease: 1 }, '*')
+        window.parent?.postMessage({ type: 'mc-embedded-ready', v: 1, lease: 1, offlineReading: true }, '*')
       } catch {
         /* no parent / cross-origin restriction — a later retry covers it */
       }

@@ -13,7 +13,6 @@ as ``kiro_crew.apps.routes.<name>``, and a patch there reaches this module too
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import logging
 import os
@@ -24,9 +23,8 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import platform_compat
-from kiro_crew.apps import permissions_waiting_note
+from kiro_crew.apps import boot_start, permissions_waiting_note
 from kiro_crew.apps.backend import start_app_backend, stop_app_backend
-from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.dependencies import resolve_dependencies as _resolve_deps
 from kiro_crew.apps.event_bus import build_broadcast_fn
 from kiro_crew.apps.execution import app_execution_denied
@@ -649,8 +647,9 @@ async def handle_disable_app(request: web.Request) -> web.Response:
     # Per-app lifecycle lock: disable stops the backend and deregisters
     # resources — must not interleave with a concurrent install/update/
     # uninstall/enable of the same app. The stop fence spans the teardown and
-    # the disabled-state write, so no Bot chat mounts the app in between.
-    async with app_lifecycle_lock(name), app_stop_fence(name):
+    # the disabled-state write, so no Bot chat mounts the app in between. A gateway
+    # still starting the app holds that lock, and gives it up for as long as this lasts.
+    async with boot_start.given_up(name), app_lifecycle_lock(name), app_stop_fence(name):
         startup_refusal = await _refuse_while_startup_hook_runs(name, action="disable")
         if startup_refusal is not None:
             return startup_refusal
@@ -696,27 +695,6 @@ async def handle_disable_app(request: web.Request) -> web.Response:
             return web.json_response(result.to_dict(), status=400)
         _unregister_notification_channels(request, name)
         await _stop_crew_api_turns(request, name)
-
-        # Run builtin on_disable hook if available. `name` is the manifest name
-        # (hyphenated, e.g. `my-app`) while `BUILTIN_NAMES` and the
-        # package dirs use underscores, so the membership test and the import both
-        # need the normalized form — without it this hook is unreachable for every
-        # multi-word builtin.
-        module_name = name.replace("-", "_")
-        from kiro_crew.apps.builtin_adoption import builtin_package_released
-
-        # An adopted app's hooks are its own; the wheel package's must not run. The
-        # check walks the shipped manifests, so it runs off the loop.
-        if module_name in BUILTIN_NAMES and not await asyncio.to_thread(
-            builtin_package_released, module_name
-        ):
-            try:
-                mod = importlib.import_module(f"kiro_crew.apps.builtins.{module_name}")
-                if hasattr(mod, "on_disable"):
-                    mod.on_disable(request.app)
-            except Exception as exc:
-                logger.warning("on_disable hook for %s failed: %s", name, exc)
-                warnings.append(_redact_warning(f"on_disable hook failed: {exc}"))
 
         # Sync config.json and stop live service for builtin apps
         origin = info.get("origin", "")
@@ -856,7 +834,8 @@ async def handle_open_app(request: web.Request) -> web.Response:
     On cloud/remote environments (no display, and on Linux no desktop session
     the user's systemd manager names), returns the command for the user to run
     locally instead of executing it. On native Windows, which has no
-    ``/bin/sh``, answers 409 ``app_open_unsupported_platform``.
+    ``/bin/sh``, answers 409 ``app_open_unsupported_platform``. An app the host's
+    policy excludes answers 403 ``app_policy_denied`` on every other host.
     """
     # local import: avoids a circular import with dashboard.handlers
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
@@ -912,6 +891,38 @@ async def handle_open_app(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": error, "code": "app_open_unsupported_platform"}, status=409
         )
+
+    # The host's policy (the governance ``apps`` scope and the admission policy), the
+    # question a restart of the app's backend asks. Enabling asked it once, and nothing
+    # turns the app off when the policy changes after that. Off-loop: it reads both.
+    # This check and the read of ``openCommand`` above are not one step: an update that
+    # lands between them is judged by the update route's own admission check, and the
+    # answer here is never looser than it was without this check. No lifecycle lock is
+    # taken for it, because Open would then wait for a running update.
+    # Local: the routes facade does not serve it.
+    from kiro_crew.apps.backend_runtime.restart import boot_refusal
+    from kiro_crew.apps.execution import UnreadDenial
+
+    try:
+        excluded = await asyncio.to_thread(boot_refusal, name)
+    except Exception as exc:  # noqa: BLE001 - a policy that cannot be asked refuses
+        excluded = f"it could not be asked ({type(exc).__name__})"
+    if excluded:
+        error = shown = f"blocked by the host's policy: {excluded}"
+        if isinstance(excluded, UnreadDenial):
+            # A policy file that does not read is refused in the words of an allow list
+            # that leaves the app out. The log row says what happened instead, and the
+            # answer gives no reason.
+            error = "blocked by the host's policy: the admission policy could not be read"
+            shown = "blocked by the host's policy"
+        sel().log_api_access(
+            caller="dashboard",
+            operation="app_open",
+            outcome="denied",
+            resources=name,
+            error=error,
+        )
+        return web.json_response({"error": shown, "code": "app_policy_denied"}, status=403)
 
     # Detect cloud/remote — no DISPLAY and not macOS desktop
     import platform

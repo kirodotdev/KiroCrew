@@ -83,7 +83,12 @@ def _size(event: dict) -> int:
 
 
 def _event(
-    delivery_id: str, message: delivery.Admitted, connection: str, admitted_at: float, target: dict
+    delivery_id: str,
+    message: delivery.Admitted,
+    connection: str,
+    admitted_at: float,
+    cut_mark: str,
+    target: dict,
 ) -> dict | None:
     """The stored form of *message*, its text compressed when plain would not fit; None
     when neither fits."""
@@ -92,6 +97,7 @@ def _event(
         "source": f"webhook:{connection}",
         "subject": f"chat:{message.slot.key}",
         "due": admitted_at,
+        "cut": cut_mark,
         "slot": message.slot.key,
         "history": _history_key(message.slot),
         "target": dict(target),
@@ -128,11 +134,12 @@ def queued(slot: Any, delivery_id: str) -> bool:
     )
 
 
-def _live_entry(connection: str, admitted_at: float) -> dict[str, Any] | None:
-    """The stored connection while a message it brought at *admitted_at* may still run.
+def _live_entry(connection: str, data: dict[str, Any]) -> dict[str, Any] | None:
+    """The stored connection, with its ``cut_mark``, while the message in *data* it brought
+    may still run.
 
     None once it is removed, paused or expired, or cut off (it, or the switch for all
-    webhooks) since that call came in. Reads files: off the loop. Raises
+    webhooks) since that call came in (``webhooks.cut_mark``). Reads files: off the loop. Raises
     :class:`webhooks.WebhookStoreUnreadable`, so a store that cannot be read waits.
     """
     store = webhooks.token_store()
@@ -143,8 +150,13 @@ def _live_entry(connection: str, admitted_at: float) -> dict[str, Any] | None:
         return None
     if webhooks.token_expired(entry, time.time()):
         return None
-    cut = max(float(entry.get("cut_at") or 0.0), store.switched_off_at())
-    return None if cut and cut >= admitted_at else entry
+    off_at, cut_at = store.switched_off_at(), entry.get("cut_at")
+    entry["cut_mark"] = webhooks.cut_mark(off_at, cut_at)
+    if "cut" not in data:
+        # Stored by a build that kept no mark: all it has is when the call came in.
+        cut = max(float(cut_at or 0.0), off_at)
+        return None if cut and cut >= float(data.get("due") or 0.0) else entry
+    return entry if entry["cut_mark"] == data["cut"] else None
 
 
 async def _flushed(state: Any, slot: Any) -> bool:
@@ -234,10 +246,11 @@ class WebhookInbox:
         *,
         connection: str,
         admitted_at: float,
+        cut_mark: str,
         target: dict[str, str],
     ) -> str:
         """Write an admitted message; ``""`` once it is kept, else why it is not."""
-        event = _event(delivery_id, message, connection, admitted_at, target)
+        event = _event(delivery_id, message, connection, admitted_at, cut_mark, target)
         if event is None:
             return TOO_LARGE
         try:
@@ -401,7 +414,7 @@ class WebhookInbox:
             return None
         connection = str(data.get("source") or "").removeprefix("webhook:")
         try:
-            entry = await asyncio.to_thread(_live_entry, connection, admitted_at)
+            entry = await asyncio.to_thread(_live_entry, connection, data)
         except webhooks.WebhookStoreUnreadable:
             return NotNow("the webhook store cannot be read")
         if entry is None:
@@ -435,7 +448,7 @@ class WebhookInbox:
             state,
             admitted,
             connection=connection,
-            admitted_at=admitted_at,
+            cut_mark=entry["cut_mark"],
             delivery_id=delivery_id,
             # Read again at the insert itself: a Stop or cancel since the check above wins.
             admit=lambda: not self._dropped_here(slot_key, delivery_id, admitted_at),

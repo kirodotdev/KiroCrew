@@ -6,7 +6,7 @@ here owns one responsibility; the facade imports them lowest layer first, and a 
 imports only the ones listed before it, never the facade:
 
 * ``matching`` -- how an item matches a pattern: the enforcer-owned strictness scales,
-  the five matchers and their registry, item normalization and host extraction;
+  the matchers and their registry, item normalization and host extraction;
 * ``tool_calls`` -- what a tool call touches: the computer-use action classes, the
   tool-title classification and the (scope, item) pairs a call's arguments name;
 * ``archetypes`` -- the decision record, the four control archetypes and the algebra

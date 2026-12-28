@@ -13,6 +13,7 @@ every name here; that module's comment lists the owners.
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -441,6 +442,9 @@ class McpServerInfo:
     # The entry's ``type`` (``stdio``, ``http``, ``sse``), empty when it declares
     # none. Read by ``is_remote`` only; never serialized.
     declared_type: str = ""
+    # Rises with every record built, so of two setups of one server the probe cache
+    # can tell which was read later. Never serialized.
+    read_seq: int = field(default_factory=itertools.count(1).__next__, compare=False, repr=False)
 
     @property
     def is_remote(self) -> bool:

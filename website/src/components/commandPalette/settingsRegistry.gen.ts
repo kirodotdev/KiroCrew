@@ -1463,7 +1463,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.default-approval-mode",
     "label": "Default Approval Mode",
     "labelKey": "settings.chat.defaultApprovalMode.label",
-    "hint": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.",
+    "hint": "New chats start on this mode. Apply to open chats changes them all, even ones you or other people set by hand. Bots' own, app, scheduled and Slack chats don't change. Chats that can't use Approve for me get Normal.",
     "tab": "chat",
     "type": "select",
     "occurrence": 1,
@@ -3845,6 +3845,15 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Enable remote crew management"
   },
   {
+    "id": "instances.phone-access",
+    "labelKey": "components.tailnetMobile.card_title",
+    "tab": "instances",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "settingId": "instances.phone-access",
+    "label": "Phone access"
+  },
+  {
     "id": "instances.remote-control",
     "labelKey": "pages.settings.remoteControlCard.title",
     "tab": "instances",
@@ -3974,6 +3983,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "label": "Heartbeat",
     "description": "Heartbeat task results"
+  },
+  {
+    "id": "notifications.include-remote-crews",
+    "label": "Include remote crews",
+    "labelKey": "pages.settings.notificationsPanel.smart_notification_remote",
+    "hint": "Each crew needs its own Smart notification on.",
+    "tab": "notifications",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sources"
+    },
+    "configKey": "dashboard.smart_notification_remote_crews"
   },
   {
     "id": "notifications.sound-category-dictation",

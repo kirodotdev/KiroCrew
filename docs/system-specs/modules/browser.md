@@ -127,7 +127,16 @@ and build (`ARCHIVE_PINS`); the bytes are checked as they stream and an archive
 that does not match, from either host, is refused before it is unpacked, so the
 installed copy stays as it was. A version with no pin is refused before any
 download, and a test fails a version bump that leaves one out. A copy already on
-disk is kept as it is; it is not downloaded or checked again. The prefix is a `READONLY` crew-home leaf, so
+disk is kept as it is; it is not downloaded or checked again. When every host
+fails and one failed its certificate check, the install error
+(`ChromiumCertificateError`, shown as `install_job.error_detail` with no stage
+prefix) leads with `CERTIFICATE_FAILURE_MESSAGE`: the cause in plain words and two
+next steps (use another network, or make the gateway's computer trust the
+organization's root certificate). It names no store and no file, so it holds
+whichever roots the download trusts; an added root counts at the next Retry without
+a restart. `Details:` and each host's raw error follow. The error is cut from its
+end at `ERROR_DETAIL_CAP`, so the plain text stays; every other install error is `<stage>: <detail>`, its detail
+cut from its start. The prefix is a `READONLY` crew-home leaf, so
 a sandboxed process can neither replace the interpreter nor the browser the
 gateway executes; the install job (`POST /api/browser/install`, one at a time,
 `409` otherwise, `{"components": ["harness"|"chromium"]}` to redo one part) runs
@@ -145,7 +154,9 @@ hard exit of a graceful shutdown that ran out of time: the same cleanup hook and
 
 **Startup auto-install.** The owner never has to press Install: at every gateway
 start, in the background task that first reclaims a stray daemon
-(`server_runtime/browser_lifecycle.py`), `auto_setup_browser_harness`
+(`server_runtime/browser_lifecycle.py`) and then takes its turn as the last job of the
+quiet queue ([slack-gateway](slack-gateway.md)), at most a minute after the last saved chat
+is back, `auto_setup_browser_harness`
 (`handlers/browser_harness_status.py`) starts the SAME install job when the
 Harness is missing or stale (`install.harness_current`:
 installed AND the marker's `lock_sha256` equals the shipped lock's digest, so a

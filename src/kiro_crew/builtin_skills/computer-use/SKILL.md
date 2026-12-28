@@ -60,7 +60,7 @@ differs:
 computer_list_apps()
 ```
 
-Returns the on-screen applications with their bundle ids (on Windows, image names),
+Returns the open applications with their bundle ids (on Windows, image names),
 pids and window titles. Skip this if the user named an app you can pass straight
 through — `app` accepts a display name (`"Finder"`, `"Preview"`) or a bundle id
 (`"com.apple.finder"`) on macOS, and an app name (`"Notepad"`) or an image name
@@ -355,9 +355,9 @@ person opened over a Mac app. The entry is Kiro Crew's, not the person's.
 - **`Screen: on-screen text only`**: no screenshot comes; use the tree, never ask
   for one again.
 - **The person is at the machine.** Pointer moves are refused while they type or use
-  the mouse; every acting call after Pause, Stop or taking the app back, and once
-  the request ended (its turn finished, or this turn is not the panel's), sub-agents
-  too. Relay the refusal; never retry around it.
+  the mouse; every acting call after Pause, Stop or taking any app back, and once
+  the request ended. Relay the refusal; never retry around it.
+- **A separate job** goes to a sub-agent: it can act until it is done.
 - **Reply in a sentence or two**: the panel is small.
 
 ## Reading the refusals correctly

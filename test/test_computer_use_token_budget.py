@@ -47,8 +47,7 @@ from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend
 # The service caches each walk under the caller's session; the parts are read back from it.
 _SESSION = "dashboard:main"
 _PLACEHOLDER = "<one line: why this size changed>"
-_CUT = "the cut note names the full node budget and the larger one that shows more"
-_UNLISTED = "rows leave out AXShowMenu and AXScrollToVisible"
+_FITTED = "a tree is cut to what KAS passes on whole, so the model reads rows, not a stub"
 _NOTE = "the screenshot note is shorter"
 _DRAWN = "a frame-only tree ends with the coordinate route; flat depths hide the frame, so indent counts it"
 
@@ -80,16 +79,9 @@ PINS: dict[str, Pin] = {
     "win-settings": Pin(3664, 3445, 1038, 322, 370, _NOTE),
     "win-canvas": Pin(1037, 851, 104, 43, 256, _DRAWN),
     "web-508-r42": Pin(23302, 23107, 10499, 30, 4378, _NOTE),
-    "web-508-r86": Pin(28726, 28540, 11133, 900, 4888, _NOTE),
-    "web-1200-r42": Pin(54969, 54924, 25282, 30, 10418, _CUT),
-    "web-1200-r86": Pin(
-        67912,
-        67876,
-        26801,
-        2100,
-        11630,
-        "rows leave out the two web actions, so the whole walk fits one response",
-    ),
+    "web-508-r86": Pin(24981, 25123, 8963, 900, 4290, _FITTED),
+    "web-1200-r42": Pin(24967, 25106, 11182, 30, 4658, _FITTED),
+    "web-1200-r86": Pin(24971, 25091, 7122, 1530, 4078, _FITTED),
 }
 
 

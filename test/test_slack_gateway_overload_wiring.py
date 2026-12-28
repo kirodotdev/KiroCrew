@@ -332,9 +332,11 @@ async def test_run_starts_adaptive_only_after_dashboard_and_taskq_ready(
 
     orch = GatewayOrchestrator.__new__(GatewayOrchestrator)
     orch._background_tasks = set()
+    orch._server_start_over = asyncio.Event()
     # The boot work-dir sweep reads this flag before the adaptive controller
     # starts; True skips it, as the offline E2E gate does.
     orch._test_mode = True
+    orch._listener = None
     orch._no_dashboard = no_dashboard
     orch._headless = False
     orch._json_ready = True
@@ -344,9 +346,12 @@ async def test_run_starts_adaptive_only_after_dashboard_and_taskq_ready(
     # (the crewmate-prune barrier); a bare orchestrator has none, as the
     # ``__init__`` this test skips would have set.
     orch.dashboard_state = None
+    orch.sessions = None
     order = []
 
     async def bind_dashboard():
+        # Where both server starts wait for the agent specs before they serve.
+        await orch._agent_specs_ready()
         order.append("bound")
 
     ready_written = Future()  # the queued console's; boot goes no further before it settles
@@ -400,6 +405,7 @@ async def test_run_starts_adaptive_only_after_dashboard_and_taskq_ready(
         "_start_embeddings",
         "_init_mcp_gateway",
         "_init_cron",
+        "_reconcile_app_crons",
     ):
         monkeypatch.setattr(orch, method, AsyncMock())
 
@@ -413,6 +419,7 @@ async def test_run_starts_adaptive_only_after_dashboard_and_taskq_ready(
     from kiro_crew.mcp_gateway import overlay_prune
 
     orch._cfg = KiroCrewConfig()
+    orch._after_ready_steps = []
     monkeypatch.setattr(
         overlay_prune, "set_aside_overlays", lambda _dir: order.append("overlays-aside")
     )
@@ -422,6 +429,8 @@ async def test_run_starts_adaptive_only_after_dashboard_and_taskq_ready(
         "_init_task_runner",
         "_schedule_console_script_repair",
         "_wire_mcp_gateway_dashboard",
+        "_start_announcement",
+        "_start_after_ready",
     ):
         monkeypatch.setattr(orch, method, MagicMock())
 
