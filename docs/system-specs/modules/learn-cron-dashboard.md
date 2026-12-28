@@ -10205,6 +10205,21 @@ bytes are left to send. A request reports its start when it is sent, so one that
 never reaches the gateway stalls too; files still being prepared (a HEIC conversion,
 a resize) are not sent yet and do not.
 
+A staged image tile in a composer that can upload (`ChatInput`: the main chat, split
+panes, the side chat and the crew window; not an app's `ChatEmbed`) carries an
+Annotate pencil in its bottom-right corner (`useImageAnnotation`). It reads the
+image from the same `/api/file-raw` address as the thumbnail and opens the Sketch
+pad (`SketchDialog` with `background`) on it: the image is one locked Excalidraw
+element at its own pixel size, so a stray drag cannot move it, and Attach stays
+held until something is drawn on top. Attach exports one PNG with no padding and
+no `.excalidraw` sidecar, which would carry the image again, and stages it
+through the same upload. By default it replaces the original, but only once the
+annotated copy is in the staged list, so a failed or cancelled upload leaves the
+original in place; "Attach original too" keeps both. An annotation is never
+written to the free sketch's `mc-sketch-scene` storage and offers no "New
+sketch". An image that cannot be read opens the pad on an `ErrorNotice` instead.
+Paste, drop and the file picker are unchanged.
+
 Audio upload accepts `.mp3`, `.m4a`, `.wav`, `.ogg`, `.oga`, `.opus`, and `.flac`.
 `_sniff_media_type` validates each container family before any bytes reach the
 unpublished temp file;

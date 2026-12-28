@@ -2652,6 +2652,7 @@
       "agent": "エージェント：{{name}}",
       "allow_once": "1 回のみ許可",
       "allow_session": "このセッションで許可",
+      "annotate": "注釈",
       "scope_commands": "すべての {{command}} コマンド",
       "allow_session_for": "このセッションで許可: {{scopes}}",
       "approve": "承認",
@@ -6755,6 +6756,8 @@
     },
     "sketchDialog": {
       "title": "スケッチパッド",
+      "annotate_title": "画像に注釈を付ける",
+      "attach_original_too": "元の画像も添付",
       "draw_something_first": "まず何か描いてください",
       "loading": "スケッチパッドを読み込み中…",
       "export_failed": "スケッチを書き出せませんでした。もう一度お試しください",
@@ -6763,7 +6766,8 @@
       "new_sketch": "新規スケッチ",
       "confirm_discard": "描画を破棄",
       "already_attached": "添付済み — キャンバスを編集すると再度スケッチできます",
-      "load_failed": "スケッチパッドを読み込めませんでした。接続を確認してページを再読み込みしてください"
+      "load_failed": "スケッチパッドを読み込めませんでした。接続を確認してページを再読み込みしてください",
+      "image_load_failed": "この画像を開けませんでした。削除してもう一度添付してください"
     },
     "pinSurfaceButton": {
       "pin_limit_reached": "サイドバーにピン留めできるのは最大 {{n}} 個です - まず1つ解除してください"

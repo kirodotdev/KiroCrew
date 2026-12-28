@@ -2756,6 +2756,7 @@
       "agent": "Agente: {{name}}",
       "allow_once": "Permitir una vez",
       "allow_session": "Permitir en esta sesión",
+      "annotate": "Anotar",
       "scope_commands": "todos los comandos {{command}}",
       "allow_session_for": "Permitir en esta sesión: {{scopes}}",
       "approve": "Aprobar",
@@ -6991,6 +6992,8 @@
     },
     "sketchDialog": {
       "title": "Bloc de bocetos",
+      "annotate_title": "Anotar imagen",
+      "attach_original_too": "Adjuntar también el original",
       "draw_something_first": "Dibuja algo primero",
       "loading": "Cargando el bloc de bocetos…",
       "export_failed": "No se pudo exportar el boceto; inténtalo de nuevo",
@@ -6999,7 +7002,8 @@
       "new_sketch": "Nuevo boceto",
       "confirm_discard": "Descartar dibujo",
       "already_attached": "Adjuntado: edita el lienzo para volver a dibujar",
-      "load_failed": "No se pudo cargar el bloc de bocetos: revisa tu conexión y recarga la página"
+      "load_failed": "No se pudo cargar el bloc de bocetos: revisa tu conexión y recarga la página",
+      "image_load_failed": "No se pudo abrir esta imagen: quítala y vuelve a adjuntarla"
     },
     "pinSurfaceButton": {
       "pin_limit_reached": "Máximo {{n}} elementos fijados en la barra lateral: quita uno primero"

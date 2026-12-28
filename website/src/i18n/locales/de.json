@@ -2704,6 +2704,7 @@
       "agent": "Agent: {{name}}",
       "allow_once": "Einmal erlauben",
       "allow_session": "In dieser Sitzung erlauben",
+      "annotate": "Annotieren",
       "scope_commands": "alle {{command}}-Befehle",
       "allow_session_for": "In dieser Sitzung erlauben: {{scopes}}",
       "approve": "Genehmigen",
@@ -6873,6 +6874,8 @@
     },
     "sketchDialog": {
       "title": "Skizzenblock",
+      "annotate_title": "Bild annotieren",
+      "attach_original_too": "Original auch anhängen",
       "draw_something_first": "Zeichne zuerst etwas",
       "loading": "Skizzenblock wird geladen…",
       "export_failed": "Skizze konnte nicht exportiert werden – bitte erneut versuchen",
@@ -6881,7 +6884,8 @@
       "new_sketch": "Neue Skizze",
       "confirm_discard": "Zeichnung verwerfen",
       "already_attached": "Angehängt — Canvas bearbeiten, um erneut zu skizzieren",
-      "load_failed": "Skizzenblock konnte nicht geladen werden – Verbindung prüfen und Seite neu laden"
+      "load_failed": "Skizzenblock konnte nicht geladen werden – Verbindung prüfen und Seite neu laden",
+      "image_load_failed": "Dieses Bild konnte nicht geöffnet werden – entferne es und hänge es erneut an"
     },
     "pinSurfaceButton": {
       "pin_limit_reached": "Maximal {{n}} Anheftungen in der Seitenleiste - zuerst eine lösen"

@@ -2756,6 +2756,7 @@
       "agent": "Agente: {{name}}",
       "allow_once": "Consenti una volta",
       "allow_session": "Consenti in questa sessione",
+      "annotate": "Annota",
       "scope_commands": "tutti i comandi {{command}}",
       "allow_session_for": "Consenti in questa sessione: {{scopes}}",
       "approve": "Approva",
@@ -6991,6 +6992,8 @@
     },
     "sketchDialog": {
       "title": "Blocco schizzi",
+      "annotate_title": "Annota immagine",
+      "attach_original_too": "Allega anche l'originale",
       "draw_something_first": "Disegna prima qualcosa",
       "loading": "Caricamento del blocco schizzi…",
       "export_failed": "Impossibile esportare lo schizzo: riprova",
@@ -6999,7 +7002,8 @@
       "new_sketch": "Nuovo schizzo",
       "confirm_discard": "Elimina disegno",
       "already_attached": "Allegato — modifica la tela per disegnare di nuovo",
-      "load_failed": "Impossibile caricare il blocco schizzi: controlla la connessione e ricarica la pagina"
+      "load_failed": "Impossibile caricare il blocco schizzi: controlla la connessione e ricarica la pagina",
+      "image_load_failed": "Impossibile aprire questa immagine: rimuovila e allegala di nuovo"
     },
     "pinSurfaceButton": {
       "pin_limit_reached": "Massimo {{n}} elementi fissati alla barra laterale: rimuovine uno prima"

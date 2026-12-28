@@ -2756,6 +2756,7 @@
       "agent": "Agent : {{name}}",
       "allow_once": "Autoriser une fois",
       "allow_session": "Autoriser pour cette session",
+      "annotate": "Annoter",
       "scope_commands": "toutes les commandes {{command}}",
       "allow_session_for": "Autoriser pour cette session : {{scopes}}",
       "approve": "Approuver",
@@ -6991,6 +6992,8 @@
     },
     "sketchDialog": {
       "title": "Bloc de croquis",
+      "annotate_title": "Annoter l'image",
+      "attach_original_too": "Joindre aussi l'original",
       "draw_something_first": "Dessinez d’abord quelque chose",
       "loading": "Chargement du bloc de croquis…",
       "export_failed": "Impossible d’exporter le croquis — réessayez",
@@ -6999,7 +7002,8 @@
       "new_sketch": "Nouveau croquis",
       "confirm_discard": "Abandonner le dessin",
       "already_attached": "Joint — modifiez le canevas pour dessiner à nouveau",
-      "load_failed": "Impossible de charger le bloc de croquis — vérifiez votre connexion et rechargez la page"
+      "load_failed": "Impossible de charger le bloc de croquis — vérifiez votre connexion et rechargez la page",
+      "image_load_failed": "Impossible d'ouvrir cette image — supprime-la et joins-la à nouveau"
     },
     "pinSurfaceButton": {
       "pin_limit_reached": "Maximum {{n}} éléments épinglés à la barre latérale : détachez-en un d'abord"
