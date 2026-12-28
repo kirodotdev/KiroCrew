@@ -478,8 +478,8 @@ async def stream_and_collect(
             them (KAS; ``cron_service.turn_hooks.CronTurnHooks``). Every event
             is shown to it first. On a gated turn its PreToolUse hooks are asked
             first on each permission request and refuse it on a block. When it
-            says ``owns_pre_tool_fire``, the Hooks page's informational
-            tool-call fire is skipped, since it fires those hooks itself. The caller
+            says ``fires_pre_tool_at_gate``, the Hooks page's informational
+            tool-call fire is skipped, since its gate runs those hooks. The caller
             fires the prompt and Stop events itself.
         also_agent: A second name the hook gate judges each call under, beside
             *agent*, the stricter verdict holding (``_resolve_permission``). Empty
@@ -827,9 +827,9 @@ async def stream_and_collect(
                     )
                     # The turn's own session names the caller, so a bot- or
                     # folder-scoped hook is judged for this turn. Skipped where
-                    # *spec_hooks* fires them itself (a cron turn), so each runs once
-                    # and a deny on this frame can still refuse the call's request.
-                    if not getattr(spec_hooks, "owns_pre_tool_fire", False):
+                    # *spec_hooks* runs them at the permission request this frame
+                    # comes before (a cron turn on KAS), so each runs once.
+                    if not getattr(spec_hooks, "fires_pre_tool_at_gate", False):
                         await fire_tool_hooks(
                             get_global_hook_store(),
                             event.title,

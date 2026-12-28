@@ -1,4 +1,4 @@
-"""A Hooks-page PreToolUse hook on a cron turn gates the call (P602650311).
+"""A Hooks-page PreToolUse hook on a cron turn gates the call.
 
 A cron turn asks :class:`kiro_crew.cron_service.turn_hooks.CronTurnHooks` on each
 permission request, before any approval. The Hooks page's saved hooks gate there
@@ -33,11 +33,13 @@ class _Provider:
     def __init__(
         self,
         backend: str,
-        request_title: str = "Running: email_send",
         frame_title: str = "Running: email_send",
+        request_title: str = "Running: email_send",
+        harness_tool_id: str = "",
     ) -> None:
-        self.request_title = request_title
         self.frame_title = frame_title
+        self.request_title = request_title
+        self.harness_tool_id = harness_tool_id
         self.approved: list[str] = []
         self.rejected: list[str] = []
         self.session_id = "acp-1"
@@ -51,6 +53,7 @@ class _Provider:
             request_id="rq1",
             tool_call_id="tc1",
             title=self.request_title,
+            harness_tool_id=self.harness_tool_id,
         )
         yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
 
@@ -130,38 +133,35 @@ def test_a_hooks_page_deny_refuses_a_cron_call_on_kas_and_runs_once(
     assert page["runs"] == 1
 
 
-@pytest.mark.parametrize(
-    "request_title",
-    ["Running: email_send", "Send mail to me@example.com"],
-    ids=["same-title", "request-retitled"],
-)
-def test_a_hooks_page_deny_refuses_a_cron_call_on_claude(monkeypatch, page, request_title):
-    """claude approves some calls itself, so the hook fires on the tool-call frame;
-    a call that then asks is refused by that verdict, even when its request is
-    titled otherwise, with no approval sent and no second run."""
-    _no_spec_hooks(monkeypatch, gated=False)
-    provider = _Provider(ACP_BACKEND_CLAUDE, request_title)
-    _run(provider)
-    assert (provider.rejected, provider.approved) == (["rq1"], [])
-    assert page["runs"] == 1
-
-
-def test_a_request_that_names_more_than_its_frame_is_judged_again_on_claude(monkeypatch, page):
-    """claude's frame says ``Read File``; its request then names the path. A hook
-    on the path does not meet the frame, so the request is judged on what it says."""
-    store = hooks_mod.get_global_hook_store()
-    store._hooks["no-send"] = dataclasses.replace(store._hooks["no-send"], matcher="Read .env")
-    _no_spec_hooks(monkeypatch, gated=False)
-    provider = _Provider(ACP_BACKEND_CLAUDE, request_title="Read .env", frame_title="Read File")
-    _run(provider)
-    assert (provider.rejected, provider.approved) == (["rq1"], [])
-    assert page["runs"] == 1
-
-
-def test_an_allowed_frame_lets_a_claude_cron_call_run_without_a_second_fire(monkeypatch, page):
-    page["exit"] = 0
+def test_a_hooks_page_deny_refuses_a_cron_call_on_claude(monkeypatch, page):
+    """claude approves some calls itself, so its tool-call fire stays; a call that
+    asks is still refused by the deny, with no approval sent."""
     _no_spec_hooks(monkeypatch, gated=False)
     provider = _Provider(ACP_BACKEND_CLAUDE)
     _run(provider)
-    assert (provider.rejected, provider.approved) == ([], ["rq1"])
+    assert (provider.rejected, provider.approved) == (["rq1"], [])
+    assert page["runs"] == 2
+
+
+@pytest.mark.parametrize(
+    ("matcher", "frame", "asked", "tool_id"),
+    [
+        # The request names the path the frame did not.
+        ("Read .env", "Read File", "Read .env", ""),
+        # Only the request carries claude's own tool id, which meets ``execute_bash``.
+        ("execute_bash", "Terminal", "Terminal", "claude#Bash"),
+    ],
+    ids=["request-names-the-path", "request-carries-the-tool-id"],
+)
+def test_a_claude_cron_request_is_judged_on_what_it_says(
+    monkeypatch, page, matcher, frame, asked, tool_id
+):
+    """The gate judges the permission request itself, so a deny that only the
+    request meets refuses the call; the frame's fire met nothing."""
+    store = hooks_mod.get_global_hook_store()
+    store._hooks["no-send"] = dataclasses.replace(store._hooks["no-send"], matcher=matcher)
+    _no_spec_hooks(monkeypatch, gated=False)
+    provider = _Provider(ACP_BACKEND_CLAUDE, frame, asked, tool_id)
+    _run(provider)
+    assert (provider.rejected, provider.approved) == (["rq1"], [])
     assert page["runs"] == 1

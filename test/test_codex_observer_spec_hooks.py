@@ -746,7 +746,8 @@ def test_the_specs_prompt_and_stop_hooks_fire_on_a_codex_cron_turn(agents_dir, m
     )
     hooks = asyncio.run(CronTurnHooks.prepare(provider, "a1", "cron:j1", "go", fresh_session=True))
     # Only the Hooks page's hooks gate here (none in this process); the spec's
-    # preToolUse is codex's own.
+    # preToolUse is codex's, and the tool-call frame keeps its informational fire.
+    assert hooks.fires_pre_tool_at_gate is False
     monkeypatch.setattr(hooks_mod, "get_global_hook_store", lambda: ScriptHookStore(load=False))
     event = SimpleNamespace(title="Running: ls", tool_name="execute_bash")
     assert asyncio.run(hooks.refusal(event)) is None
