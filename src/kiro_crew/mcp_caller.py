@@ -565,10 +565,7 @@ def _report_co_tenancy(pid: int, tenants: int) -> None:
         logger.debug("pid %d still names %d sessions; identity still refused", pid, tenants)
         return
     if os.environ.get(STUB_SESSION_TOKEN_ENV, ""):
-        why = (
-            "This element carries a per-session token, but it did not resolve to a "
-            "session."
-        )
+        why = "This element carries a per-session token, but it did not resolve to a session."
     else:
         why = (
             "This element carries no per-session token, which is what distinguishes "
