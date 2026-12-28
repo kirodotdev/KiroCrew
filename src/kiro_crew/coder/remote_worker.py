@@ -442,11 +442,21 @@ class RemoteWorkerLaunch:
         self._lost_watch_relay = self.relay
         self._lost_watch = _keep(asyncio.ensure_future(self._watch_lost(self.relay)))
 
+    def report_recovered(self) -> None:
+        """A link to the guest connected and authenticated: end the current relay's
+        lost-machine watch, since the guest answered."""
+        watch = self._lost_watch
+        if watch is not None and not watch.done() and self._lost_watch_relay is self.relay:
+            watch.cancel()
+
+    def _relay_current(self, relay: Any) -> bool:
+        return relay is not None and self.relay is relay and not getattr(relay, "closing", False)
+
     async def _watch_lost(self, relay: Any) -> None:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + _LOST_WATCH_SECONDS
         delay = _LOST_RECHECK_FIRST_SECONDS
-        while not self._gone_reported and self.relay is relay and loop.time() < deadline:
+        while not self._gone_reported and self._relay_current(relay) and loop.time() < deadline:
             self.report_trouble()
             probe = self._gone_probe
             if probe is not None:
@@ -458,6 +468,7 @@ class RemoteWorkerLaunch:
 
     async def _probe_gone(self) -> None:
         assert self.guest_gone is not None
+        relay = self.relay
         try:
             gone = await self.guest_gone()
         except Exception as exc:  # noqa: BLE001 -- unknown is not gone; the link keeps trying
@@ -465,8 +476,9 @@ class RemoteWorkerLaunch:
                 "remote workspace %s: could not check its machine (%s)", self.binding_id, exc
             )
             return
-        if not gone or self._gone_reported or self.relay is None:
-            # A relay closed while the question ran: no session waits on its answer.
+        if not gone or self._gone_reported or not self._relay_current(relay):
+            # Its relay closed or was replaced while the question ran: no session
+            # waits on this answer.
             return
         self._gone_reported = True
         logger.warning("remote workspace %s: its machine is gone", self.binding_id)

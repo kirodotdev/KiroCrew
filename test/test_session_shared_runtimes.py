@@ -1477,3 +1477,32 @@ class TestReloadDefersABusySession:
             mgr.release("chat")
         finally:
             await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)
+
+    @pytest.mark.asyncio
+    async def test_a_lost_machine_keeps_the_follow_ups_queued_on_its_session(self, cfg):
+        """Messages accepted while the lost turn ran reach the next session, whichever
+        path removes the old one: a queued claim's eviction or the retire's reset."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        try:
+            lost, _, _ = await mgr.get_or_create("chat")  # holds the turn semaphore
+            entry = ("2026-12-26T18:00:00", "and then run the tests", {})
+            mgr._sessions["chat"].queue.append(entry)
+            queued = asyncio.create_task(mgr.get_or_create("chat"))
+            session = mgr._sessions["chat"]
+            await async_wait_until(lambda: bool(getattr(session.semaphore, "_waiters", None)))
+            lost.remote_workspace_lost = True
+            mgr.release("chat")
+            fresh, _, _ = await asyncio.wait_for(queued, timeout=FALLBACK_TIMEOUT_SECS)
+            assert fresh is not lost
+            assert list(mgr._sessions["chat"].queue) == [entry]
+            mgr.release("chat")
+
+            idle = mgr._sessions["chat"]
+            idle.queue.append(entry)
+            assert await mgr.reset_after_turns(["chat"], provider=fresh) == 1
+            successor, _, _ = await mgr.get_or_create("chat")
+            assert successor is not fresh
+            assert entry in list(mgr._sessions["chat"].queue)
+            mgr.release("chat")
+        finally:
+            await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)

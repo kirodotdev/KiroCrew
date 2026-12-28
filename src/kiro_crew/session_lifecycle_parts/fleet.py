@@ -253,6 +253,10 @@ async def reset_after_turns(
                 continue
             owner._advance_session_generation(key)
             owner._sessions.pop(key, None)
+            if provider is not None:
+                # A retire for a lost machine ends a process, not the conversation:
+                # its follow-ups wait for the next session, as a deferred reset's do.
+                self._park_reset_queue(key, session)
             now.append((key, session))
         if now:
             task = asyncio.create_task(_shutdown_all())

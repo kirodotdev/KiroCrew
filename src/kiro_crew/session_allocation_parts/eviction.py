@@ -89,13 +89,17 @@ async def _evict_stale_session(
                 and session.semaphore.locked()
             ):
                 return
+            from kiro_crew.session_environment import workspace_lost
+
             del self._sessions[key]
             self.advance_ownership_generation(key)
             dead = session.provider
-            if tightened:
-                # Same lock hold as the pop, as ``reset`` parks and selects them.
+            if tightened or workspace_lost(dead):
+                # Same lock hold as the pop, as ``reset`` parks and selects them; a
+                # session whose remote machine is gone keeps its follow-ups too.
                 lifecycle = self._owner._lifecycle_boundary()
                 lifecycle._park_reset_queue(key, session)
+            if tightened:
                 shared = lifecycle._select_shared_children(key)
             # Same lock hold as the removal, before any await: a turn still
             # holding this permit is recorded and its parked claimants woken,

@@ -435,16 +435,26 @@ class PersistentVmEnvironments:
         """Whether the session's VM ``name`` is gone for good: the session's row
         names another VM or none, or the account that created it does not find it.
 
-        Read-only. A machine found under the name is not "gone", whatever its id: the
-        next start refuses another machine there (``check_identity``). A miss under
-        another account's credential is not "gone", and a lookup that fails raises:
-        neither proves the VM will not answer again.
+        Creates, wakes and deletes nothing. A machine found under the name is not
+        "gone", whatever its id: the next start refuses another machine there
+        (``check_identity``). When the one found is the row's own machine under
+        another credential (a token rotated in the same account), that credential
+        is remembered, so a later miss under it reads as gone. A miss under another
+        account's credential is not "gone", and a lookup that fails raises: neither
+        proves the VM will not answer again.
         """
         row = await asyncio.to_thread(self.registry.get, session_key)
         if row is None or row.name != name:
             return True
         record, used = await self.remote_get(self.cleanup_profile(row), name)
         if record is not None:
+            if (
+                row.resource_id
+                and self.record_id(record) == row.resource_id
+                and used
+                and used != row.credential_id
+            ):
+                await asyncio.to_thread(self.registry.set_credential_id, session_key, name, used)
             return False
         return not (row.credential_id and used and used != row.credential_id)
 

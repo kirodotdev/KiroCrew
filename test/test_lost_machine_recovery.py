@@ -287,6 +287,126 @@ async def test_a_replacement_relay_gets_its_own_watch_while_the_old_one_sleeps(m
         old_watch.cancel()
 
 
+@sync
+async def test_a_connection_that_drops_before_its_token_asks_nothing():
+    # Any local process can reach the relay socket: only the token holder may make
+    # the gateway query the provider.
+    from kiro_crew.remote_session.relay import WorkspaceRelay
+
+    reports: list[str] = []
+    launch = SimpleNamespace(
+        report_trouble=lambda: reports.append("trouble"),
+        report_lost=lambda: reports.append("lost"),
+    )
+    relay = WorkspaceRelay(launch, ["true"], b"t" * 32, name="vm-test", prestart=False)
+    reader = asyncio.StreamReader()
+    reader.set_exception(ConnectionResetError("reset by peer"))
+    await relay._handle(reader, SimpleNamespace(close=lambda: None))
+    assert reports == []
+
+
+@sync
+async def test_a_link_opened_while_the_relay_is_abandoned_is_ended_not_pumped():
+    from kiro_crew.remote_session.relay import WorkspaceRelay
+
+    closed: list[str] = []
+    pumped: list[int] = []
+    opened = asyncio.Event()
+    release = asyncio.Event()
+
+    class Link:
+        async def aclose(self) -> None:
+            closed.append("link")
+
+    launch = SimpleNamespace(
+        report_trouble=lambda: None,
+        mark_stopping=lambda workers: None,
+        stop_worker=lambda worker_id: asyncio.sleep(0),
+    )
+    relay = WorkspaceRelay(launch, ["true"], b"t" * 32, name="vm-test", prestart=False)
+
+    async def open_link():
+        opened.set()
+        await release.wait()
+        return Link(), "w-1"
+
+    async def pump(*args):
+        pumped.append(1)
+
+    relay._open_link = open_link
+    relay._pump = pump
+    reader = asyncio.StreamReader()
+    reader.feed_data(b"t" * 32 + b"\n")
+    handler = asyncio.create_task(relay._handle(reader, SimpleNamespace(close=lambda: None)))
+    await await_until(opened, what="the link is opening")
+    relay._closing = True  # abandon() started
+    release.set()
+    await await_until(handler, what="the handler ends")
+    assert pumped == [] and closed == ["link"] and relay._links == set()
+    late = asyncio.StreamReader()
+    late.feed_data(b"t" * 32 + b"\n")
+    await relay._handle(late, SimpleNamespace(close=lambda: None))
+    assert pumped == []
+
+
+@sync
+async def test_the_lost_link_watch_ends_once_the_guest_answers_or_its_relay_closes(
+    monkeypatch,
+):
+    from kiro_crew.coder import remote_worker
+    from kiro_crew.coder.remote_worker import RemoteWorkerLaunch
+
+    monkeypatch.setattr(remote_worker, "_LOST_RECHECK_FIRST_SECONDS", FALLBACK_TIMEOUT_SECS)
+    asked: list[int] = []
+
+    async def probe() -> bool:
+        asked.append(1)
+        return False
+
+    launch = RemoteWorkerLaunch("kirocrew-0123456789abcdef", shell=SimpleNamespace())
+    launch.relay = SimpleNamespace(closing=False)
+    launch.guest_gone = probe
+    launch.report_lost()
+    await async_wait_until(lambda: asked == [1], describe=lambda: f"{asked}")
+    launch.report_recovered()  # a link on that relay connected and authenticated
+    watch = launch._lost_watch
+    await async_wait_until(watch.done, describe=lambda: "the watch ends on recovery")
+
+    monkeypatch.setattr(remote_worker, "_LOST_RECHECK_FIRST_SECONDS", 0)
+    launch.relay.closing = True  # the idle reaper closed it
+    launch.report_lost()
+    await await_until(launch._lost_watch, what="the watch ends for a closing relay")
+    assert asked == [1]
+
+
+@sync
+async def test_a_gone_answer_for_a_relay_that_closed_meanwhile_retires_nothing():
+    from kiro_crew.coder.remote_worker import RemoteWorkerLaunch
+
+    calls: list[str] = []
+    asked = asyncio.Event()
+    answer = asyncio.Event()
+
+    async def probe() -> bool:
+        asked.set()
+        await answer.wait()
+        return True
+
+    async def retire() -> None:
+        calls.append("retired")
+
+    launch = RemoteWorkerLaunch("kirocrew-0123456789abcdef", shell=SimpleNamespace())
+    launch.relay = SimpleNamespace(closing=False)
+    launch.on_guest_gone(retire)
+    launch.guest_gone = probe
+    launch.report_trouble()
+    await await_until(asked, what="the provider is being asked")
+    launch.relay.closing = True  # closed while the question ran
+    answer.set()
+    await launch._gone_probe
+    assert calls == []
+
+
 def test_a_lost_link_starts_the_watch_unless_its_relay_is_closing():
     from kiro_crew.remote_session.link import LOST
     from kiro_crew.remote_session.relay import WorkspaceRelay

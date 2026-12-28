@@ -108,6 +108,11 @@ class WorkspaceRelay(_Relay):
         #: it never retires the session a replacement now serves.
         self._closing = False
 
+    @property
+    def closing(self) -> bool:
+        """True once a close (or an abandon) started."""
+        return self._closing
+
     async def start(self) -> int:
         port = await super().start()
         self._refill()
@@ -216,12 +221,13 @@ class WorkspaceRelay(_Relay):
         return worker
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        if self._active >= self.max_connections:
+        if self._active >= self.max_connections or self._closing:
             writer.close()
             return
         self._active += 1
         worker_id = ""
         link = None
+        authenticated = False
         opening = False
         try:
             try:
@@ -232,15 +238,20 @@ class WorkspaceRelay(_Relay):
             if not hmac.compare_digest(presented, self._token):
                 logger.warning("remote workspace %s: refused a relay connection", self.name)
                 return
-            opening = True
+            authenticated = opening = True
             link, worker_id = await self._open_link()
             opening = False
+            if self._closing:
+                # Opened while the relay closed: the cleanup below ends it unpumped.
+                return
             self._workers.add(worker_id)
             self._links.add(link)
             await self._pump(reader, writer, link)
         except Exception as exc:  # the bridge sees the stream end; record why
             logger.warning("remote workspace %s: connection failed: %s", self.name, exc)
-            self._report_trouble()
+            if authenticated:
+                # Only a client that presented the token makes the guest be checked.
+                self._report_trouble()
             if opening:
                 # No link exists to report LOST, so the launch keeps asking instead.
                 self._report_lost()
@@ -284,8 +295,13 @@ class WorkspaceRelay(_Relay):
         return link, worker_id
 
     def _link_state(self, state: str) -> None:
-        from kiro_crew.remote_session.link import LOST, RECONNECTING
+        from kiro_crew.remote_session.link import CONNECTED, LOST, RECONNECTING
 
+        if state == CONNECTED and not self._closing:
+            # The guest answered and authenticated: it is not gone.
+            recovered = getattr(self.launch, "report_recovered", None)
+            if callable(recovered):
+                recovered()
         if state in (RECONNECTING, LOST):
             self._report_trouble()
         if state == LOST:

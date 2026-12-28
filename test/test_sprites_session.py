@@ -876,3 +876,19 @@ async def test_a_cancelled_proxy_dial_closes_its_http_session(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await dial
     assert closed.is_set()
+
+
+@sync
+async def test_a_rotated_token_that_finds_the_same_sprite_is_kept_for_the_next_check(
+    tmp_path, monkeypatch
+):
+    # Else a later deletion, missed under the rotated token, never reads as gone.
+    async with fake_api(tmp_path) as (fake, url):
+        envs, _ = _envs(tmp_path, url, fake)
+        prepared = await envs.prepare("dashboard:chat-32", "fly-dev")
+        rotated = "my-org/tok-2/rotated-value"
+        envs._token_reader = lambda _name: rotated
+        monkeypatch.setattr(fake, "_authed", lambda request: True)
+        assert await prepared.launch.guest_gone() is False
+        del fake.sprites[prepared.workspace]
+        assert await prepared.launch.guest_gone() is True
