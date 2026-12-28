@@ -293,13 +293,13 @@ class TestEveryCommandDataHomeRefusal:
     ) -> None:
         if os.name != "posix":
             pytest.skip("needs POSIX symlinks")
-        from kiro_crew import cli_gateway_boot
+        from kiro_crew import cli
 
         home = tmp_path / "crew"
         home.symlink_to(home)
-        monkeypatch.setattr(cli_gateway_boot, "peek_data_home", lambda: home)
+        monkeypatch.setattr(cli, "peek_data_home", lambda: home)
         with pytest.raises(SystemExit) as excinfo:
-            cli_gateway_boot._refuse_uncreatable_data_home(OSError(errno.ELOOP, "loop"))
+            cli._refuse_uncreatable_data_home(OSError(errno.ELOOP, "loop"))
         assert excinfo.value.code == 1
         err = capsys.readouterr().err
         assert f"❌ Cannot persist state: cannot create files in {home}: " in err
