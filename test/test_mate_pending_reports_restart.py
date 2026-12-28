@@ -70,6 +70,11 @@ def woken(monkeypatch):
     from kiro_crew.dashboard import mate_welcome
 
     monkeypatch.setattr(mate_welcome, "app_is_stopping", lambda state: False)
+    # The Bots these tests hold reports for are on the roster, so a start keeps them.
+    monkeypatch.setattr(
+        "kiro_crew.member_roster.roster_slugs",
+        lambda: ({"alpha": ["alpha"], "beta": ["beta"]}, True),
+    )
 
     def _dispatch(state, slot, prompt, *, human_seen, sound_automation=None):
         turns.append((slot.key, prompt, store.load(store.record_path())))
@@ -125,6 +130,8 @@ async def test_a_report_held_for_a_busy_bot_is_delivered_once_after_a_restart(wo
     assert len(woken) == 1
     key, prompt, kept_at_dispatch = woken[0]
     assert key == THREAD and "PR #12 is green" in prompt
+    # Recorded with no thread to name, as while a restart brings it back.
+    assert "/members?member=alpha&session=chat-w1" in prompt
     # The kept copy was gone before the wake started, so no restart repeats it.
     assert kept_at_dispatch == {}
 

@@ -3138,9 +3138,11 @@ paths:
         whatever default memory mode the owner set. It reads and writes memory. (2) The body is empty or {}. Any field is 400 invalid_request, so a request picks
         neither the chat''s key nor its working directory. A body over 64 KiB is 413 payload_too_large, a number we
         chose. A body whose Content-Type is not JSON is 415 unsupported_media_type; a request with no body
-        needs no Content-Type. (3) While the gateway opens the saved chats after a start, a create is 503
-        instance_unavailable and makes nothing. When the gateway cannot save the list of open chats and read it back,
-        a create is 503 too, and works again once it can; no restart is needed. While the gateway tidies the Bot
+        needs no Content-Type. (3) A create works while the gateway opens the saved chats after a start, and so does
+        its id. GET /v1/crew/chats, and an id no open chat has yet, wait for the saved chats, and are 503
+        instance_unavailable with Retry-After when those take more than 8 seconds.
+        When the gateway cannot save the list of open chats and read it back,
+        a create is 503 instance_unavailable, and works again once it can; no restart is needed. While the gateway tidies the Bot
         roster after a start, a create waits, and after 60 seconds it is 503 prune_in_progress and makes nothing. A client that disconnects does not
         stop the create. (4) With an Idempotency-Key, a retry gets
         the chat the first request made only within 24 hours of that request''s arrival and while the gateway has not
@@ -3774,7 +3776,7 @@ paths:
         '404':
           $ref: ./components.yaml#/components/responses/NotFound
         '409':
-          description: '409: chat_busy, the chat is being closed, reopened or deleted by another request; try again after Retry-After seconds. chat_not_reopenable, the dashboard refuses to open it, such as a Bot''s chat whose Bot is gone; a retry gets the same answer.'
+          description: '409: chat_busy, the chat is being closed, reopened or deleted by another request, or an open workflow result tab shows it, until that tab is closed; try again after Retry-After seconds. chat_not_reopenable, the dashboard refuses to open it, such as a Bot''s chat whose Bot is gone; a retry gets the same answer.'
           headers:
             X-Request-Id:
               $ref: ./components.yaml#/components/headers/X-Request-Id
@@ -5559,7 +5561,19 @@ paths:
         revoked or paused, its running runs are cancelled. When the app loses the right to start a run
         while this one starts (amendment, 2026-12-23, proposed), the run is cancelled and the answer is still 202,
         with the run as it reads then and error null; a retry with the same Idempotency-Key gets that answer and starts no
-        second run. (6) Idempotency-Key is honoured. (7) The grant
+        second run. (6) Idempotency-Key is honoured. One key starts at most one run within its 24 hours, a gateway
+        restart included (amendment, 2026-12-27, accepted by maintainer buluoray on 2026-12-27, as recorded in
+        https://github.com/kirodotdev/KiroCrew/pull/60728#issuecomment-8127971519), as the key and the run's id are on disk before the run starts.
+        When the first request kept no answer, a retry with the same key is 202 with the run it started, as that run
+        reads then, and 404 idempotency_result_gone when the gateway does not hold that run, as after a restart for an
+        app's run; it starts none. Whether the run did its work is not known after that 404, so the caller checks the
+        state of its work, then sends a new key. An owner's saved task plan is on disk just before its start. When the
+        gateway stopped in between, or the start failed and the plan could not be removed, the retry is 202 with that
+        plan. It can read running, but does no work until the owner resumes it. A key that cannot be written is 503
+        instance_unavailable, no run started, and the same key can be sent again. When the gateway cannot remove the
+        key of a start it refused or that failed, a retry with that key can be 404 idempotency_result_gone too, though
+        no run started. After a power cut, a key starts at most one run only where the disk can confirm that the key's
+        folder was written. (7) The grant
         quota is not served yet. (8) An owner starting a saved task-plan workflow while Task Runner is off
         receives 409 app_disabled with the service's refusal message.
       requestBody:

@@ -191,6 +191,7 @@ def test_twenty_small_jobs_stop_one_at_a_time_heaviest_first(host: _Host):
     # The dashboard draws the row from its token, in the reader's language.
     assert host.metas == [
         {
+            "kind": "background_job_stop",
             "notice": "background_job_memory_stopped",
             "notice_args": {"description": "j19", "mb": 419},
         }
@@ -301,12 +302,32 @@ def test_a_session_with_no_chat_slot_is_found_by_the_guards_own_reading(host: _H
 
 
 def test_a_job_the_stop_cannot_reach_is_not_chosen(host: _Host):
-    # A Slack thread's engine is found, but the stop reaches only a slot's or a run's job.
+    # The engine of a session bound to no key is found, but the stop has no provider to ask.
     host.chat("a", 100)
     host.engines.append(("slack-thread", None, 500))
     host.job("slack-thread", 500, "big", 4000)
     host.job("a", 100, "small", 900)
     assert host.relieved() == ["small"]
+
+
+def test_a_native_slack_threads_job_is_the_one_stopped_when_it_holds_the_most(
+    host: _Host, monkeypatch
+):
+    key, provider = "slack:1795569220.916459", SimpleNamespace(_client=None)
+    host.chat("a", 100)
+    host.job("a", 100, "small", 100)
+    host.engines.append(("slack-thread", None, 500))
+    host.job("slack-thread", 500, "big", 4000)
+    bt.STORE.bind("slack-thread", key, None)  # what ``slack.wake_turns.watch`` binds
+    monkeypatch.setattr(
+        host.state.sessions, "get_provider", lambda k: provider if k == key else host._provider(k)
+    )
+    monkeypatch.setattr(
+        bt,
+        "provider_session",
+        lambda p: ("slack-thread", bt.BACKEND_KAS) if p is provider else ("", ""),
+    )
+    assert host.relieved() == ["big"]
 
 
 def test_a_job_the_stop_cannot_reach_still_counts_toward_the_floor(host: _Host):

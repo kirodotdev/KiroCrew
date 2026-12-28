@@ -194,8 +194,9 @@ server keeps `agent.sandbox`. The values are `auto` (the standard tier) and
 floor never lowers a tier (`agent.sandbox: "strict"` stays `strict`). It is read
 only for those harnesses: an entry for Kiro CLI, KAS or Claude Code is ignored.
 It needs something that can apply the mask: a working sandbox backend, or on
-native Windows the harness mask that covers OpenAI Codex, OpenCode and GitHub
-Copilot CLI. Every other enforced harness is still refused on native Windows. A
+native Windows the harness mask that covers OpenAI Codex, OpenCode, GitHub
+Copilot CLI and Strands (a Strands chat is still refused there unless its
+provider needs no key, such as a local model). Every other enforced harness is still refused on native Windows. A
 change applies to sessions started after it; a chat already running
 keeps the tier it started with.
 
@@ -755,7 +756,7 @@ or decoder: Settings names Transcribe or turning voice off instead, and
 compressed audio uses a system FFmpeg, as in a source environment). In a source
 environment the recognizer and AWS client are the optional `voice` extra,
 installed as its own dependencies
-(`pip install "boto3>=1.34,<2" "amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5,<2"`):
+(`pip install "boto3>=1.34,<2" "amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5.3,<2"`):
 
 - **Intel Macs have no prebuilt recognizer.** Every other platform Kiro Crew
   supports (Apple silicon macOS, glibc and musl Linux on x86_64 and arm64, and
@@ -1643,7 +1644,7 @@ The path must resolve to a regular file inside the models folder. A name with `.
 
 The file is hashed on every load and is not used unless it matches the digest, so a file replaced in the models folder is refused rather than run. If either setting is missing or malformed, `custom` falls back to the default model with a warning.
 
-Only whisper.cpp ggml weights work. This picks a different model for the bundled recognizer, not a different recognizer.
+Only whisper.cpp ggml weights work; any other file is refused. This picks a different model for the bundled recognizer, not a different recognizer.
 
 ## Environment Variables
 
@@ -1653,6 +1654,7 @@ Only whisper.cpp ggml weights work. This picks a different model for the bundled
 | `KIROCREW_PORT` | Override the dashboard port | `5476` |
 | `KIROCREW_PROJECT_DIR` | Override the agent-config/skills project directory | Auto-detected |
 | `KIROCREW_WORKSPACE` | Override the workspace root. No subdirectory is appended; one surrounding quote pair is dropped and `~` is expanded. A value that is not absolute is logged and replaced by the platform default | Saved `workspace_dir`, else a platform default |
+| `KIROCREW_BOOT_IMAGE` | Set to `0` for a gateway that loads each of its files on its own and opens the dashboard once everything is loaded. Starts are slower; use it when a start misbehaves and you want to rule out the fast path. Set it where the gateway is started: it is read before `~/.kiro/crew/.env` | unset |
 | `KIROCREW_SCHEDULES` | Set to `0` (or `false`, `no`, `off`) to turn off the schedules a chat sets for itself: the `schedule`, `list` and `cancel` tools are not listed and nothing of it starts | on |
 | `KIROCREW_SKIP_MODEL_DOWNLOAD` | Set to `1` to skip the background embedding-model download at gateway startup (tests, CI, airgapped hosts) | unset |
 | `KIROCREW_EMBED_MODEL_URL` | Override HTTPS URL for the embedding-model GGUF; wins over `memory.embed_model_url` and the CDN default | unset |
@@ -1796,7 +1798,7 @@ start. A policy minimum version still prepares a mandatory update.
 | The `cli.sh` managed venv (macOS, Linux) | Prepares it beside the running install and restarts onto it overnight |
 | pipx (what `cli.sh` uses when pipx is on `PATH`) or plain `pip` | Shows the update only |
 | Docker | Neither checks nor prepares. The About page says to pull a newer image |
-| The gateway bundled in the desktop app | Neither. The app's own updater owns it, reads the same switch, and installs overnight on macOS, Windows (its installer shows a progress window) and a Linux AppImage; a .deb or .rpm installs on your next quit |
+| The gateway bundled in the desktop app | Neither. The app's own updater owns it, reads the same switch, and installs overnight on macOS, Windows (an install for all users, or an update that could not be unpacked beforehand, shows the installer's progress window) and a Linux AppImage; a .deb or .rpm installs on your next quit |
 
 **Update** on a checkout applies, at the next start, when the tip of its branch
 carries a newer `__version__` than the running code, and then hard-resets to that

@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Bytecode steps for the POSIX backend trees packaging/build-desktop.sh builds.
+# Bytecode steps for the backend trees packaging/build-desktop.sh builds.
 # Sourced by that script, which owns the globals these read: ROOT, OS and log.
 
 # Coverage gate: every .py under a tree must ship with a bytecode cache, so a
@@ -120,4 +120,17 @@ precompile_macos_backend() {
   env -u PYTHONDONTWRITEBYTECODE PYTHONNOUSERSITE=1 PYTHONPATH= "$py" -s -c \
     'import sys; raise SystemExit(0 if sys.dont_write_bytecode else 1)' \
     || { echo "ERROR: the bundled interpreter would write bytecode into the signed bundle" >&2; exit 1; }
+}
+
+# Every desktop backend: the gateway's boot image (kiro_crew.boot_image), one file with
+# the modules a start loads. The builder starts the tree's own gateway once, offline, so it
+# comes after every prune and stamp of the tree, and before signing: an installed app
+# cannot write this file itself.
+#   $1 = the tree's python   $2... = options for packaging/build_boot_image.py
+build_boot_image() {
+  local py="$1"
+  shift
+  log "Building the gateway's boot image…"
+  env PYTHONNOUSERSITE=1 PYTHONPATH= "$py" -s -P "$ROOT/packaging/build_boot_image.py" "$@" \
+    || { echo "ERROR: the boot image was not built" >&2; exit 1; }
 }

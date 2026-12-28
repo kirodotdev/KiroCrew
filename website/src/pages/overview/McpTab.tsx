@@ -7,6 +7,7 @@ import { Link, useInRouterContext, useSearchParams } from 'react-router-dom'
 import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, configuredAcpBackend, mcpServerDeny, type AcpBackendConfig } from '../../api/acpBackend'
 import { api } from '../../api/client'
 import type { AcpBackendProbe } from '../../api/client'
+import { frontUntilRead } from '../../api/readGate'
 import { Card, Btn, Badge, SearchInput, ContentSkeleton } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
 import TruncatedText from '../../components/TruncatedText'
@@ -647,7 +648,7 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
 
   const { data: servers = [], isLoading, isSuccess: serversLoaded, isFetching: serversFetching, refetch, dataUpdatedAt: serversReadAt } = useQuery<McpServer[]>({
     queryKey: ['mcp-servers'],
-    queryFn: fetchServers,
+    queryFn: ctx => frontUntilRead(ctx, fetchServers),
   })
   // Only on a loaded list: while loading or after a failed read `servers` is
   // the empty default, and pruning against it would drop every staged change.

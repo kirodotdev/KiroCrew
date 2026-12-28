@@ -13,6 +13,9 @@ import { viewerIdsOf } from '../../hooks/sharedCrew/cachedViewer'
 import { useSharedCrewCapabilities, useSharedCrewMode } from '../../hooks/sharedCrew/useSharedCrew'
 import type { ChatSlot } from '../../types'
 import { FEATURE_PREVIEW_LOCK_WAIT_MS } from '../../utils/editionLocks'
+import { lastActivityEpoch } from './sessionOrder'
+
+type LandingRow = Pick<ChatSlot, 'key' | 'attribution' | 'restoring' | 'last_turn_ts' | 'last_ts' | 'created'>
 
 /** The viewer's ids when the Crew is one other people use (`network`), its
  *  sessions carry a creator (the attribution capability is usable) and the mode
@@ -25,8 +28,13 @@ export function landingViewerIds(mode: CrewModeResponse | undefined, attribution
 
 /** The row the page's fallback opens: the first of *rows* (the auto-open rows,
  *  in list order), skipping, under the gate, every row another person started.
- *  `undefined` when none is left, and the page creates a chat instead. */
-export function firstChatFallback<T extends Pick<ChatSlot, 'attribution'>>(rows: readonly T[], viewerIds: ReadonlySet<string> | null): T | undefined {
+ *  `undefined` when none is left, and the page creates a chat instead.
+ *
+ *  A gateway that starts lists its chats newest first once it has them all back. Until
+ *  then a row stands where it happened to arrive (`restoring`), so the newest is looked for. */
+export function firstChatFallback<T extends LandingRow>(listed: readonly T[], viewerIds: ReadonlySet<string> | null): T | undefined {
+  const rows = listed.some(row => row.restoring)
+    ? [...listed].sort((a, b) => lastActivityEpoch(b) - lastActivityEpoch(a)) : listed
   if (!viewerIds) return rows[0]
   return rows.find(row => {
     const creator = slotCreatorKey(row.attribution, viewerIds)

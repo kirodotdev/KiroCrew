@@ -40,7 +40,6 @@ from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.crew_api_approval_records import set_aside
-from kiro_crew.llm_helpers import good_usage
 
 logger = logging.getLogger(__name__)
 
@@ -424,6 +423,8 @@ class ResponseStore:
         """The usage kept beside a record, or ``None``: there is none, or it cannot be
         read. The figures never keep a caller from the reply they came with. Only their
         good items are served (``llm_helpers.good_usage``)."""
+        from kiro_crew.llm_helpers import good_usage  # deferred: loads the agent engine
+
         path = self._usage_path(response_id)
         try:
             parsed = json.loads(read_bytes_with_retry(path, max_bytes=_MAX_USAGE_BYTES))
@@ -453,6 +454,8 @@ class ResponseStore:
         """Keep the good items of *usage* (``llm_helpers.good_usage``) beside a record,
         with the record's time; when none is good, no file is kept. One that cannot be
         kept is logged, and the record is written without it."""
+        from kiro_crew.llm_helpers import good_usage  # deferred: loads the agent engine
+
         path = self._usage_path(response_id)
         usage = good_usage(usage)
         try:

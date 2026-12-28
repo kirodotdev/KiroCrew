@@ -90,6 +90,7 @@ omit the policy.
 | `speech` | adapter | `DefaultSpeechProviderRegistry` (no STT or TTS providers, `default_stt()` / `default_tts()` → `None`) | edition-registered speech-to-text and text-to-speech providers and the edition's default choice. **ADD-only**: a registered name joins the built-in `stt.provider` / `voice_reply.provider` sets and can never shadow a built-in, a retired STT name or `off` (boot raises `PlatformCompositionError`). The edition default applies only to an absent key; a stored value always wins. Validation, defaults, STT/TTS dispatch, live dictation and the capability lists route through it (pluggable speech providers RFC, [#22982](https://github.com/kirodotdev/KiroCrew/issues/22982)) |
 | `acceptance_checks` | adapter | `DefaultAcceptanceCheckProvider` (`run_acceptance_check()` → exit 2, no report) | the edition's checks behind `kirocrew acceptance-check`, the goal conductor's `edition_check` ([Acceptance check command](#acceptance-check-command-edition_check)) |
 | `decision_models` | adapter | `DefaultDecisionModelRegistry` (`entries()` → `()`) | decision models the edition adds to the Decision model list in Settings. **ADD-only**: an entry's id can never be a built-in model's, `none`, `custom`, `clef` or a duplicate (boot raises `PlatformCompositionError`). Config can select a registered entry by the address the owner-only provider route builds and cannot load code ([decisions § 17](decisions.md#17-decision-models-an-edition-adds-platformcontextdecision_models)) |
+| `remote_sign_in` | adapter | `DefaultRemoteSignInProvider` (`provider_for()` → `None`) | the bearer the gateway's remote resource holder presents to a remote (`url`) MCP server: a `SignInProvider` (`kiro_crew.mcp_gateway.remote_sign_in`) for the url's exact endpoint (`url_key`). The holder never borrows an engine's OAuth grant: with the Default it presents the entry's own `headersHelper` bearer (run through the sandboxed stdio-MCP launcher, on POSIX hosts only: the holder runs no helper on Windows), and a server with neither is refused (`not_signed_in`) |
 | `feature_apps` | tuple | **RESERVED** — `()`; apps register via `apps_loader` (provenance record only) | — (slot inert) |
 
 > `remote_provisioners` note — this seam lets the Set-up tab under Settings →
@@ -200,8 +201,8 @@ cfg = KiroCrewConfig.load()
 ctx = boot_platform(cfg)      # platform/bootstrap.py (idempotent)
 ```
 
-`boot_platform` is the single idempotent entry point — `cli.main` and
-`run_gateway` both call it; only the first call resolves the profile and
+`boot_platform` is the single idempotent entry point — `cli.main`, `gateway_entry.start` and
+`run_gateway` all call it; only the first call resolves the profile and
 installs the context. `bootstrap_context`:
 1. `build_default_context(cfg, profile=resolve_profile(...))` composes all `Default*` adapters and selects the applicable Level-1 governance ceiling through `load_security_policy`.
 2. If profile != standalone: `discover_companion_context` (fail-closed), then validate `contract_version` and the ADD-only security floor.
@@ -839,9 +840,9 @@ Core consumption sites read the context rather than a module global. Standalone
 behavior is unchanged because each Default adapter delegates to that same global.
 Wired sites:
 
-- `cli.py:main` / `slack/gateway_runtime/process_entry.py:run_gateway` — `boot_platform(cfg)` once at
+- `cli.py:main` / `gateway_entry.py:start` / `slack/gateway_runtime/process_entry.py:run_gateway` — `boot_platform(cfg)` once at
   startup (gateway raises fail-closed; cli is defensive — standalone never raises). A
-  `PlatformCompositionError` in `cli.main` still stops every command except `doctor` and the
+  `PlatformCompositionError` in the first two still stops every command except `doctor` and the
   sign-in verbs, but as one `❌ <error>` line plus a `kirocrew doctor` hint and exit 1, not a
   traceback (an LTS build's policy refusal exits through `refuse_policy_boot` first).
 - `slack/gateway_runtime/service_boot.py` gateway boot — `AgentRuntime.run_first_run_setup()` through
@@ -1173,7 +1174,7 @@ Wired sites:
   a row for it mints its own.
 - Preflight checks (`IdentityProvider.preflight_checks()`) —
   `kiro_crew.preflight.run_preflight_checks()` runs seam-supplied pre-launch
-  checks at exactly two sites: the `gateway` dispatch in `cli.py` (before
+  checks at exactly two sites: `gateway_entry.start` (before
   faulthandler/lock/`asyncio.run`) and `_token` in `cli_server_requests.py` (before TTL
   parsing). The method returns **already-resolved callables** — checks are
   never `module:function` strings resolved from config (an agent-writable
@@ -1408,7 +1409,9 @@ Wired sites:
   (the async sibling — same re-raise-`PlatformCompositionError` / degrade-other
   contract, centralized so the fail-closed policy cannot diverge). `stop_services`
   takes the same `app` handle as `start_services` (symmetric) so a companion need
-  not stash services in process-global state.
+  not stash services in process-global state. `start_services` is awaited before the
+  whole application answers. Every enabled app is still owed its start then, and none starts before
+  `start_services` has returned: it must not wait for an app, and leaves that to a task.
 - `dashboard/server_runtime/security_middleware.py` `_mixed_internal_api_paths()` — unions
   `dashboard.mixed_internal_api_paths()` into the module-level
   `_MIXED_INTERNAL_API_PATHS` at BOTH `token_auth_middleware` construction sites

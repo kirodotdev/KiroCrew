@@ -156,6 +156,12 @@ def provider_for_session(session_id: str) -> Any:
     return None if found is None else found[1]
 
 
+def run_key(session_id: str) -> str:
+    """The key of the admitted run whose session is *session_id*, or ``""``."""
+    found = _run_of_session(session_id)
+    return "" if found is None else found[0]
+
+
 def run_jobs(session_key: str) -> tuple[Any, list[bt.BackgroundTask]]:
     """``(provider, jobs)`` of the run that holds *session_key* now, else ``(None, [])``.
 
@@ -662,6 +668,7 @@ __all__ = [
     "WAKE",
     "WAKE_GRACE_SECS",
     "WAKE_UNFINISHED",
+    "run_key",
     "admit",
     "admitted",
     "begin_wake",
