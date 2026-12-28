@@ -12620,6 +12620,7 @@
       "star_artifacts": "star or unstar artifacts",
       "submit_comments": "submit comments",
       "switch_sessions": "switch sessions",
+      "change_session_favorites": "change favorite sessions",
       "switch_versions": "switch reply versions",
       "delete_sessions": "delete sessions",
       "restart_gateway": "restart the gateway"

@@ -311,19 +311,23 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``browser_harness.ops`` moved the walker-source assembly into
 #: ``browser_harness.ops_walker``, which ``ops`` imports; the module count rose by that
 #: one file and nothing new loads.
+#: Raised by 1 more for every server: ``dashboard.session_favorites`` lives in its own
+#: config owner, ``kiro_crew.config.sections_dashboard_favorites``, which the sections
+#: facade imports with the rest of its owners; every module it imports was loaded
+#: already, so that one file is the whole rise.
 #: Main's raise by 2 holds on every server on the runtime fabric line. Each ceiling is the
 #: larger of the server's count with the switch off and with ``KIROCREW_RUNTIME_FABRIC=1``
 #: handed to it, as a gateway started with it on does: on, core loads the sharing
 #: decision's nine modules named above, and ``mcp-work`` and ``mcp-dashboard`` load
 #: ``kiro_crew.fabric_texts``.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 549,
-    "mcp-cron": 391,
-    "mcp-guide": 385,
-    "mcp-mate": 389,
-    "mcp-work": 387,
-    "mcp-panel": 462,
-    "mcp-dashboard": 391,
+    "mcp-core": 550,
+    "mcp-cron": 392,
+    "mcp-guide": 386,
+    "mcp-mate": 390,
+    "mcp-work": 388,
+    "mcp-panel": 463,
+    "mcp-dashboard": 392,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

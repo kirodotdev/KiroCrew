@@ -141,7 +141,7 @@ def _mask_strings(value: object) -> object:
 def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
     """Return ``cfg.to_dict()`` with sensitive string values masked.
 
-    Applied ONLY to the GET /api/config/kirocrew response — never to the value
+    Applied to the GET and PATCH responses for /api/config/kirocrew — never to the value
     ``cfg.to_dict()`` / ``cfg.save()`` serialize, since masking there would
     persist the sentinel and destroy the real secret (e.g. ``telegram.bot_token``).
     Safe here because no config write endpoint accepts sensitive fields; if one
@@ -195,6 +195,11 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
     # above keeps them; main's view held none of them.
     _resolution.drop_unserved_fabric_keys(masked, main_kept=True)
     _resolution.drop_unserved_fabric_keys(masked, main_kept=False)
+
+    # The dedicated dashboard config read checks who may see saved favorites and their paths.
+    dashboard = masked.get("dashboard")
+    if isinstance(dashboard, dict):
+        dashboard.pop("session_favorites", None)
 
     # Walks the document alongside the schema, so a secret field inside a
     # map-shaped section (``additionalProperties``, e.g.

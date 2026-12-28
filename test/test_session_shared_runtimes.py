@@ -32,7 +32,12 @@ from kiro_crew.session import (
 )
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
+from kiro_crew.testing.wait import (
+    DEFAULT_INTERVAL_SECS,
+    FALLBACK_TIMEOUT_SECS,
+    async_wait_until,
+    await_until,
+)
 
 
 class TestRecycleBackground:
@@ -1274,6 +1279,29 @@ async def test_a_stalled_run_runtime_is_replaced_only_once_confirmed_dead(cfg, c
     dead.kill.assert_awaited_once()
 
 
+def test_a_job_holds_its_session_until_its_wake_can_no_longer_come(monkeypatch) -> None:
+    """A deferred reset must not drop the turn that reports a job's result, so
+    a job that ended still holds its session while its wake may come or is unread."""
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    store = bt.BackgroundTaskStore()
+    monkeypatch.setattr(bt, "STORE", store)
+    provider = MagicMock(spec=AcpSessionProvider)
+    provider.session_id = "sid-job-wake"
+    provider.agent_turn_pending = lambda: False
+
+    assert not bt.provider_jobs_held(provider)
+    store.upsert("sid-job-wake", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+    assert bt.provider_jobs_held(provider)
+    store.upsert("sid-job-wake", bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+    assert bt.provider_jobs_held(provider)  # its wake turn may still come
+    monkeypatch.setattr(bt, "WAKE_GRACE_SECS", 0)
+    assert not bt.provider_jobs_held(provider)
+    provider.agent_turn_pending = lambda: True  # the wake came and is unread
+    assert bt.provider_jobs_held(provider)
+
+
 class TestReloadDefersABusySession:
     """A reload with ``defer_busy`` leaves a mid-turn session alone until its turn ends."""
 
@@ -1362,6 +1390,86 @@ class TestReloadDefersABusySession:
             await async_wait_until(lambda: not mgr.has_session("busy"))
             assert mgr.has_session("kept")
             kept.shutdown.assert_not_awaited()
+        finally:
+            await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)
+
+    @pytest.mark.asyncio
+    async def test_an_idle_session_with_a_running_job_is_reset_when_the_job_ends(
+        self, cfg, monkeypatch
+    ):
+        """An MCP launch swap must not end an idle chat's running background
+        job; the chat is reset once that job has ended."""
+        from kiro_crew.agent_sdk import background_tasks
+        from kiro_crew.session_lifecycle_parts import fleet
+
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        try:
+            worker, _, _ = await mgr.get_or_create("worker")
+            mgr.release("worker")  # the turn ended; its job runs on
+            idle, _, _ = await mgr.get_or_create("idle")
+            mgr.release("idle")
+            jobs = {worker: 1}
+            reads: list[object] = []
+
+            def jobs_held(provider):
+                reads.append(provider)
+                return jobs.get(provider, 0) > 0
+
+            monkeypatch.setattr(background_tasks, "provider_jobs_held", jobs_held, raising=False)
+            monkeypatch.setattr(fleet, "_JOB_POLL_SECS", DEFAULT_INTERVAL_SECS, raising=False)
+
+            assert (
+                await asyncio.wait_for(
+                    mgr.reset_after_turns(["worker", "idle"]), timeout=FALLBACK_TIMEOUT_SECS
+                )
+                == 2
+            )
+
+            idle.shutdown.assert_awaited_once()
+            assert mgr.has_session("worker")
+            # The deferred reset re-reads the job count while it waits.
+            await async_wait_until(lambda: reads.count(worker) >= 3)
+            worker.shutdown.assert_not_awaited()
+            assert mgr.has_session("worker")
+
+            jobs[worker] = 0
+            await async_wait_until(lambda: not mgr.has_session("worker"))
+            await async_wait_until(lambda: worker.shutdown.await_count == 1)
+        finally:
+            await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)
+
+    @pytest.mark.asyncio
+    async def test_reload_and_drain_keep_an_idle_session_with_a_running_job(self, cfg, monkeypatch):
+        """The reset-all route (a broker restart) keeps a chat whose job runs."""
+        from kiro_crew.agent_sdk import background_tasks
+        from kiro_crew.session_lifecycle_parts import fleet
+
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        try:
+            worker, _, _ = await mgr.get_or_create("worker")
+            mgr.release("worker")
+            jobs = {worker: 1}
+            monkeypatch.setattr(
+                background_tasks,
+                "provider_jobs_held",
+                lambda p: jobs.get(p, 0) > 0,
+                raising=False,
+            )
+            monkeypatch.setattr(fleet, "_JOB_POLL_SECS", DEFAULT_INTERVAL_SECS, raising=False)
+            with (
+                patch.object(KiroCrewConfig, "load", return_value=cfg),
+                patch.object(cfg, "create_provider_factory", return_value=_mock_provider_factory()),
+            ):
+                await asyncio.wait_for(
+                    mgr.reload_provider_factory(defer_busy=True), timeout=FALLBACK_TIMEOUT_SECS
+                )
+            assert await mgr.drain_all_providers(keep_busy=True) == []
+            assert mgr.has_session("worker")
+            worker.shutdown.assert_not_awaited()
+
+            jobs[worker] = 0
+            await async_wait_until(lambda: not mgr.has_session("worker"))
+            await async_wait_until(lambda: worker.shutdown.await_count == 1)
         finally:
             await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)
 
