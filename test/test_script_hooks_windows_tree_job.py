@@ -18,11 +18,12 @@ import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT, ScriptHook, run_script_hook
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 _IS_WINDOWS = platform.system() == "Windows"
 
-_SHELL_PID = 4242
+_SHELL_PID = UNALLOCATABLE_PID
 
 
 def _hook(command: str) -> ScriptHook:
@@ -145,8 +146,8 @@ def _sleeper(tmp_path: Path) -> str:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stop", ["timeout", "cancel"])
 async def test_a_start_b_child_ends_with_the_hook_on_windows(tmp_path, monkeypatch, stop):
-    """Cases A and B of #59694 on a real Windows host: ``start /b`` leaves a child
-    whose shell exited, and a timeout or a cancel of the hook ends it."""
+    """On a real Windows host ``start /b`` leaves a child whose shell exited, and
+    a timeout or a cancel of the hook ends it."""
     import kiro_crew.hooks as hooks_mod
 
     monkeypatch.setattr("kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None))
