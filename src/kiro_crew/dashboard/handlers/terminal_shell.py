@@ -119,7 +119,7 @@ def _is_unc(path: str) -> bool:
     return p.startswith("\\\\") and not p.startswith(("\\\\?\\", "\\\\.\\"))
 
 
-def _windows_shell_argv(shell: str, cwd: str) -> list[str]:
+def _windows_shell_argv(shell: str, cwd: str, ready_token: str | None = None) -> list[str]:
     """The ConPTY argv for *shell* started in *cwd* on Windows.
 
     cmd.exe refuses a UNC working directory: it prints "UNC paths are not
@@ -127,9 +127,17 @@ def _windows_shell_argv(shell: str, cwd: str) -> list[str]:
     adds ``/k echo <notice>`` so the terminal also says what to do; the notice holds
     true where cmd's UNC check is turned off too. The notice is fixed text with none
     of cmd's special characters, never the path.
+
+    With *ready_token*, PowerShell (5.1 or 7) runs ``-NoExit -Command`` that writes the
+    ready marker. ``-Command`` runs after the profile, so the marker means the profile
+    has returned; ConPTY's own start-up bytes come before it.
     """
-    if "powershell" in shell.lower():
-        return [shell, "-NoLogo"]
+    if _is_powershell(shell):
+        argv = [shell, "-NoLogo"] if "powershell" in shell.lower() else [shell]
+        if ready_token is None:
+            return argv
+        osc = f"[char]27+']697;KiroCrewReady;{ready_token}'+[char]7"
+        return [*argv, "-NoExit", "-Command", f"[Console]::Out.Write({osc})"]
     if not _is_cmd_shell(shell) or not _is_unc(cwd):
         return [shell]
     return [shell, "/k", "echo", *_CMD_UNC_NOTICE.split()]
@@ -164,6 +172,12 @@ def _is_bash_shell(shell: str) -> bool:
     """Whether *shell* supports the injected post-profile readiness marker."""
     name = shell.replace("\\", "/").rsplit("/", 1)[-1].lower()
     return name in {"bash", "bash.exe"}
+
+
+def _is_powershell(shell: str) -> bool:
+    """Whether *shell* is PowerShell: Windows PowerShell 5.1 or PowerShell 7 (``pwsh``)."""
+    name = shell.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return "powershell" in shell.lower() or name in {"pwsh", "pwsh.exe"}
 
 
 def _is_windows_powershell(shell: str) -> bool:
