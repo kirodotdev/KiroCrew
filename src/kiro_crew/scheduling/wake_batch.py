@@ -85,6 +85,11 @@ class Row:
         return str(self.event["id"]) if self.signed is not None else self.delivery_id
 
     @property
+    def signed_id(self) -> str | None:
+        """Its event id when this gateway signed it for the chat, else None."""
+        return str(self.event["id"]) if self.signed is not None else None
+
+    @property
     def data(self) -> dict[str, Any]:
         data = self.event.get("data")
         return data if isinstance(data, dict) else {}
@@ -567,12 +572,12 @@ class Batcher:
         for row in repeats:
             if await self._drop(port, address, row):
                 held.pop(row.delivery_id)
-                self._wakes._end(self._wakes.settle_key(address, row.delivery_id), {})
+                self._wakes._end(self._wakes.settle_id(address, row.delivery_id, row.signed_id), {})
                 left = True
         for row in todo.replaced:
             if await self._drop(port, address, row):
                 held.pop(row.delivery_id)
-                self._wakes._end(self._wakes.settle_key(address, row.delivery_id), {})
+                self._wakes._end(self._wakes.settle_id(address, row.delivery_id, row.signed_id), {})
                 left = True
         if more and left:
             return True  # What waits behind may hold newer ones: look again first.
@@ -693,7 +698,7 @@ class Batcher:
             for row in turn:
                 self._wakes._taken(
                     chat,
-                    self._wakes.settle_key(address, row.delivery_id),
-                    job_event=row.id if row.signed is not None else None,
+                    self._wakes.settle_id(address, row.delivery_id, row.signed_id),
+                    job_event=row.signed_id,
                 )
         return answer, turn

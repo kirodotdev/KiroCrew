@@ -253,9 +253,8 @@ class ChatWakes:
         #: The events a chat took in this process, oldest first.
         self._done: dict[str, None] = {}
         #: The event id of each send this process made, by the inbox address and the
-        #: delivery id the store answered for it, oldest first. Only such a pair settles a
-        #: fire's wait (:meth:`settle_key`): an event id alone, which a sender writes,
-        #: never does.
+        #: delivery id the store answered for it, oldest first: what an unsigned row
+        #: settles (:meth:`settle_id`).
         self._sent: dict[tuple[str, str], str] = {}
         self._ends: set[asyncio.Task[None]] = set()
         #: For each chat with a reader, the event its closed tab was told about.
@@ -556,6 +555,10 @@ class ChatWakes:
                     self._sent[(address, delivery)] = str(event["id"])
                     while len(self._sent) > _DONE_MAX:
                         self._sent.pop(next(iter(self._sent)))
+                    if delivery in self._done:
+                        # Taken before the pair was known (the reader came first, or a
+                        # send whose answer was lost): settle it now, after its turn.
+                        self._taken(chat, str(event["id"]))
             finally:
                 # Also when the answer was lost: the store may have taken it.
                 self._watch(chat, address)
@@ -642,9 +645,9 @@ class ChatWakes:
         address: str = "",
     ) -> NotNow | None:
         """*address* is the inbox *message* came from: with the store's delivery id it names
-        the send it answers (:meth:`settle_key`)."""
+        the send it answers (:meth:`settle_id`)."""
         state = self._orch.dashboard_state
-        settle = self.settle_key(address, message.delivery_id)
+        store_id = message.delivery_id
         signed = await asyncio.to_thread(wake_rights.event_follows, chat.inbox, message.event)
         # Only an event whose whole text is the setter's own runs as the chat's own turn.
         # One that carries what a third party wrote stays untrusted whatever its grant
@@ -674,8 +677,10 @@ class ChatWakes:
                 chat,
             ),
         )
+        own = str(message.event["id"]) if signed is not None else None
+        settle = self.settle_id(address, store_id, own)
         if left is None:
-            self._taken(chat, settle, job_event=message.delivery_id if signed is not None else None)
+            self._taken(chat, settle, job_event=own)
             return None
         if left.reason != inbox_worker.NOT_OPEN or state is None:
             return left
@@ -717,17 +722,28 @@ class ChatWakes:
                 logger.warning("chat wakes: could not remove schedule %s of %s", job.id, chat)
         if removed:
             await end_removed_runs(self.cron, removed)
+            # A quiet-time schedule's row goes with it (:mod:`.idle`).
+            if self.idle is not None and [job for job in removed if self.idle.forget(job)]:
+                await self._save_idle()
 
-    def settle_key(self, address: str, delivery_id: str) -> str:
+    def settle_id(self, address: str, delivery_id: str, signed_id: str | None) -> str:
         """What a row handed over from inbox *address* under the store's *delivery_id*
-        settles: the event id of the send of this process that the store answered so, else
-        the delivery id itself, which no fire waits on. The pair, never an event id alone,
-        so a row of another inbox, or one whose sender wrote the id of a wake here, ends no
-        wait and marks no occurrence as done."""
+        settles (a fire's wait, ``_done``). *signed_id* is its event id when this gateway
+        signed it for this chat's inbox (``wake_rights.event_follows``): the signature
+        covers the inbox, the id and the type, so the id is this gateway's own proof, and it
+        holds across a restart and a lost answer. An unsigned row settles only the send of
+        this process the store answered with that pair, else its delivery id, which no fire
+        waits on: an id an outside sender wrote ends no wait and marks nothing done.
+
+        shortcut: a send answered ``conflict`` gives no delivery id, so an unsigned row of it
+        settles nothing; that needs the signing key to appear between two sends of one
+        occurrence."""
+        if signed_id is not None:
+            return signed_id
         return self._sent.get((address, delivery_id), delivery_id)
 
     def _taken(self, chat: Conversation, event_id: str, *, job_event: str | None = None) -> None:
-        """The chat took the row that *event_id* settles (:meth:`settle_key`): answer its
+        """The chat took the row that *event_id* settles (:meth:`settle_id`): answer its
         fire once the turn it started has ended. *job_event* is the id of a signed event,
         signed for this chat's inbox: a quiet-time job's next deadline counts from that end
         (:mod:`.idle`), also for an event from before a restart, which no fire waits for.

@@ -818,3 +818,71 @@ async def test_an_unsigned_event_of_another_chat_with_a_wakes_id_leaves_that_wai
     own = Message("d-own", "crew", {"id": one_shot, "type": "other", "data": {}})
     assert await wakes._receive(CHAT, own, audited={}, address="addr-1") is None
     assert waiter.done() and one_shot in wakes._done
+
+
+class _Port:
+    """An inbox store that takes every send under one address and one delivery id."""
+
+    def __init__(self, address: str, delivery_id: str) -> None:
+        self.address, self.delivery_id = address, delivery_id
+
+    def ensure(self, *, key: str) -> dict[str, str]:
+        return {"address": self.address, "key": key}
+
+    def send(self, *, address: str, event: dict[str, Any]) -> dict[str, str]:
+        return {"delivery_id": self.delivery_id}
+
+
+@pytest.mark.asyncio
+async def test_a_signed_row_taken_before_its_fire_after_a_restart_sends_nothing(
+    key: None, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No send of this process is known (a restart): a signed row settles by its own id,
+    so the job's fire of that occurrence returns at once."""
+    wakes, _quiet, cron = await _engine(home, monkeypatch)
+    try:
+
+        async def taken(*_a: Any, **_k: Any) -> None:
+            return None
+
+        monkeypatch.setattr(inbox_worker, "_receive", taken)
+        at = chat_wakes.time.time() + 600
+        once = cron.get_job((await wakes.schedule(CHAT, "once", {"at_ts": at}, follows=True))["id"])
+        assert once is not None and wakes._sent == {}
+        event_id = f"sch_{once.id}_{int(at)}"
+        event = wake_rights.wake_event(CHAT.inbox, event_id, at, "once", follows=True)
+        await wakes._receive(CHAT, Message("d-old", "crew", event), audited={}, address="a-1")
+        sends: list[str] = []
+
+        async def record(_chat: Any, sent: dict[str, Any]) -> None:
+            sends.append(sent["id"])
+
+        monkeypatch.setattr(wakes, "send", record)
+        await asyncio.wait_for(wakes._fire(once), 5)
+        assert sends == [] and event_id in wakes._done
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_an_unsigned_row_taken_before_its_send_is_known_ends_the_fires_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reader took the row before ``send`` recorded the store's answer (a race, or a
+    lost answer sent again): recording it settles the wait then."""
+    state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
+    wakes = ChatWakes(SimpleNamespace(dashboard_state=state), ENTRY)
+
+    async def taken(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(inbox_worker, "_receive", taken)
+    monkeypatch.setattr(wakes, "_watch", lambda *_a: None)
+    setattr(wakes, "_port", _Port("addr-1", "d-race"))
+    event = {"id": "sch_j1_60", "type": "other", "data": {}}
+    waiter = wakes._waiter("sch_j1_60")
+    await wakes._receive(CHAT, Message("d-race", "crew", event), audited={}, address="addr-1")
+    assert not waiter.done()
+    await wakes.send(CHAT, event)
+    await async_wait_until(waiter.done)
+    assert waiter.result() == {} and "sch_j1_60" in wakes._done
