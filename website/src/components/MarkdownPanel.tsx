@@ -1176,7 +1176,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   const baselineRef = useRef(savedBaseline)
   useEffect(() => { baselineRef.current = savedBaseline }, [savedBaseline])
   /** The last save asked for: the write in flight, or the one queued behind it. */
-  const tailRef = useRef<{ p: Promise<boolean>; content: string; overwrite: boolean } | null>(null)
+  const tailRef = useRef<{ p: Promise<boolean>; content: string; overwrite: boolean; gen: number } | null>(null)
   // True when the disk now holds the buffer. `overwrite` sends no baseline.
   const saveBuffer = useCallback((overwrite: boolean): Promise<boolean> => {
     // Every path to a save (button, Cmd+S, Snapshot) lands here.
@@ -1187,8 +1187,11 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     // One at a time, in the order asked: a second write would read the first
     // one's write as a change. A request for the same text as the last one
     // asked for joins it; any other waits for the one before it to succeed.
+    // A save dropped by a discard is neither joined nor read as a failure: a
+    // request made after the discard still waits its turn, then runs.
     const prior = tailRef.current
-    if (prior && prior.content === content && prior.overwrite === overwrite) return prior.p
+    const priorDropped = prior !== null && prior.gen !== saveGen
+    if (prior && !priorDropped && prior.content === content && prior.overwrite === overwrite) return prior.p
     const run = async (): Promise<boolean> => {
       if (saveGenRef.current !== saveGen) return false
       setSaving(true); setSaveError(null); setStaleSave(false)
@@ -1213,9 +1216,9 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       }
       finally { setSaving(false) }
     }
-    const entry = { p: Promise.resolve(false), content, overwrite }
+    const entry = { p: Promise.resolve(false), content, overwrite, gen: saveGen }
     tailRef.current = entry
-    entry.p = (prior ? prior.p.then(ok => ok && run()) : run())
+    entry.p = (prior ? prior.p.then(ok => (ok || priorDropped) && run()) : run())
       .finally(() => { if (tailRef.current === entry) tailRef.current = null })
     return entry.p
   }, [filePath, content, partial, onSave, qc, evictFileRead])
