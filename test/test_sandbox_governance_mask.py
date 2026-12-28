@@ -1570,3 +1570,13 @@ class TestTheBotMoveLedgerIsSealedInEveryMode:
         assert sandbox._materialize_mate_ledger() == []
         with open(ledger, "rb") as fh:
             assert fh.read() == recorded
+
+
+@pytest.mark.parametrize("mode", _MODES)
+def test_adoption_state_cannot_be_written_in_the_sandbox(mode: str) -> None:
+    """A ledger reading ``adopted`` makes the gateway adopt and trust an app again."""
+    profile = sandbox._build_seatbelt_profile(mode)
+    for prefix in _CREW_PREFIXES:
+        ledgers = _crew_path(prefix, "app-adoption")
+        assert f'(deny file-write* (subpath "{ledgers}"))' in profile
+        assert security.is_sensitive_write_path(ledgers + "/x.json")

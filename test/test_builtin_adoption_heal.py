@@ -1,0 +1,163 @@
+"""An adoption the config lost is put back by adopting the app again."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+import git_repo_templates
+import pytest
+from builtin_adoption_helpers import (
+    NAME,
+    REPOSITORY,
+    agent_section,
+    build_world,
+    requires_git,
+    write_builtin_record,
+)
+
+from kiro_crew.apps import builtin_adoption as adoption
+from kiro_crew.apps import manager, protected_app_state
+from kiro_crew.apps.builtin_adoption_state import read_adoption_markers
+from kiro_crew.apps.manager_tree import ensure_update_staging_dir
+from kiro_crew.config.loader import _invalidate_config_cache
+
+pytestmark = [requires_git, pytest.mark.asyncio]
+
+repo_templates = git_repo_templates.repo_templates  # the fixture, bound for this module
+
+_TRUST_KEYS = ("apps_trusted", "apps_trusted_repositories", "apps_builtin_adoption")
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch, repo_templates):
+    w = build_world(tmp_path, monkeypatch, templates=repo_templates)
+    write_builtin_record(data="user data", secret=b"keep-this")
+    _invalidate_config_cache()
+    return w
+
+
+async def _stage():
+    return await adoption.run_staging_pass(now=lambda: datetime(2026, 1, 1, tzinfo=timezone.utc))
+
+
+async def _adopt() -> None:
+    await _stage()
+    assert await adoption.apply_builtin_adoptions() == {NAME: "applied"}
+
+
+def _drop(home, *keys: str) -> None:
+    path = home / "config.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    for key in keys:
+        raw["agent"].pop(key, None)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    _invalidate_config_cache()
+
+
+def _backups(home):
+    return sorted((home / "app-adoption" / "backup").glob("*"))
+
+
+def _trusted(home) -> list[str]:
+    return agent_section(home).get("apps_trusted", [])
+
+
+async def test_a_lost_config_is_healed_with_the_pinned_tree(world):
+    await _adopt()
+    dest = manager.app_dir(NAME)
+    (dest / "my-note.txt").write_text("local edit", encoding="utf-8")
+    _drop(world.home, *_TRUST_KEYS)
+
+    assert await _stage() == {NAME: "healed"}
+
+    assert _trusted(world.home) == [NAME]
+    assert agent_section(world.home)["apps_trusted_repositories"] == {NAME: REPOSITORY}
+    assert read_adoption_markers()[NAME]["state"] == "adopted"
+    assert not (dest / "my-note.txt").exists(), "only the verified tree is granted"
+    assert (dest / "data" / "store.txt").read_text(encoding="utf-8") == "user data"
+    assert (dest / ".app_secret").read_bytes() == b"keep-this"
+    [backup] = _backups(world.home)
+    assert (backup / "my-note.txt").read_text(encoding="utf-8") == "local edit"
+    assert not (backup / "data").exists() and not (backup / ".app_secret").exists()
+    assert await _stage() == {NAME: "skipped"}
+
+
+async def test_a_revoke_keeps_the_marker_and_is_never_healed(world):
+    await _adopt()
+    _drop(world.home, "apps_trusted", "apps_trusted_repositories")
+
+    assert await _stage() == {NAME: "skipped"}
+    assert _trusted(world.home) == [] and _backups(world.home) == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"sourceUrl": "https://github.com/someone/else"}, {"version": "99.0.0"}],
+    ids=["another-repository", "newer-than-the-pin"],
+)
+async def test_a_record_that_does_not_match_the_pin_is_granted_nothing(world, change):
+    await _adopt()
+    path = manager.app_dir(NAME) / "installed.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**raw, **change}), encoding="utf-8")
+    _drop(world.home, *_TRUST_KEYS)
+
+    assert await _stage() == {NAME: "skipped"}
+    assert _trusted(world.home) == []
+
+
+async def test_without_a_ledger_nothing_is_granted(world):
+    await _adopt()
+    (world.home / "app-adoption" / f"{NAME}.json").unlink()
+    _drop(world.home, *_TRUST_KEYS)
+
+    assert await _stage() == {NAME: "skipped"}
+    assert _trusted(world.home) == []
+
+
+async def test_policy_denial_wins(world):
+    await _adopt()
+    _drop(world.home, *_TRUST_KEYS)
+    policy = world.home / "app_admission.json"
+    policy.write_text(json.dumps({"mode": "enforce", "require_signature": True}), encoding="utf-8")
+
+    assert await _stage() == {NAME: "heal_failed"}
+    assert _trusted(world.home) == [] and _backups(world.home) == []
+
+
+async def test_a_heal_killed_mid_swap_is_recovered_and_healed(world):
+    await _adopt()
+    _drop(world.home, *_TRUST_KEYS)
+    # What ``update_app`` leaves when the process dies after moving the old app aside.
+    dest = manager.app_dir(NAME)
+    stem = "999-deadbeef"
+    retired = ensure_update_staging_dir() / f"{manager._update_retired_tree_prefix(NAME)}{stem}"
+    (dest / "data").rename(dest.parent / f".{NAME}-data-tmp")
+    (dest / ".app_secret").rename(dest.parent / f".{NAME}-secret-tmp")
+    dest.rename(retired)
+    manager._update_marker_dir(NAME).mkdir()
+    (manager._update_marker_dir(NAME) / stem).touch()
+    protected_app_state.write_update_stem(NAME, stem)
+
+    assert await _stage() == {NAME: "healed"}
+    assert _trusted(world.home) == [NAME]
+    assert (dest / "data" / "store.txt").read_text(encoding="utf-8") == "user data"
+    assert (dest / ".app_secret").read_bytes() == b"keep-this"
+
+
+async def test_a_failed_fetch_leaves_the_app_and_is_tried_again(world, monkeypatch):
+    from kiro_crew.apps import builtin_adoption_fetch as fetch_mod
+    from kiro_crew.apps import builtin_adoption_heal as heal_mod
+
+    await _adopt()
+    _drop(world.home, *_TRUST_KEYS)
+
+    async def offline(*_a, **_k):
+        return fetch_mod.StageResult(None, "network_unreachable", "git")
+
+    with monkeypatch.context() as m:
+        m.setattr(heal_mod, "stage_pin", offline)
+        assert await _stage() == {NAME: "heal_failed"}
+    assert _trusted(world.home) == [] and _backups(world.home) == []
+    assert await _stage() == {NAME: "healed"}

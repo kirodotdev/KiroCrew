@@ -11917,6 +11917,23 @@ built-in keeps running, and the next boot tries again. The pass logs one warning
 naming the pending file and every waiting pin, each trace at DEBUG. Recording the
 legacy nav of an already adopted app waits the same way, logged at DEBUG only.
 
+**Healing a lost adoption** (`apps/builtin_adoption_heal.py`, called from the STAGE
+pass). A save from a stale copy of `config.json` can drop an adoption's marker and grant
+together; the config writer now refuses a write that drops a marker (`config/bot_loss.py`),
+and this puts back what was already lost. A pin qualifies when its ledger reads `adopted`,
+no marker exists (revoke and uninstall keep it), the record is installed from the pin's
+repository at a version no newer than the pin, and execution of the app is denied. Neither
+ledger nor record decides what runs: the pinned tree is fetched and verified as on first
+adoption, every APPLY refusal applies (policy, permissions, a conflicting grant), the
+verified tree is swapped in with the old app files moved to `<home>/app-adoption/backup/`
+(`data/` and `.app_secret` stay in place), and only then is the grant written. A record a
+killed swap removed is recovered first. A crash in between leaves
+no grant and the next start runs it again. A failure leaves the app as it is until the next
+start, with a `heal_failed` audit row; success writes `healed` naming the backup. A revoke
+made before the config was lost cannot be seen and is undone. `app-adoption/` is read-only
+in the agent sandbox and write-fenced from its file tools. Pinned by
+`test/test_builtin_adoption_heal.py`.
+
 **A stdio MCP server through adoption** (`apps/builtin_adoption_mcp.py`,
 `adopted_mcp_servers_refusal`, called from the E10 check). A pinned tree may declare
 `mcpServers` only as stdio servers it starts from its own files: a bare `python`,

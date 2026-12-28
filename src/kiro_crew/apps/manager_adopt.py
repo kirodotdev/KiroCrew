@@ -97,6 +97,42 @@ def adopt_builtin_record(
     )
 
 
+@holds_app_record_locks
+def readopt_record(
+    name: str,
+    source: Path,
+    *,
+    repository: str,
+    commit: str,
+    baseline: GrantBaseline | None = None,
+    keep_old: Path,
+) -> AppResult:
+    """:func:`adopt_builtin_record` again, for a record already on *repository*. Blocking.
+
+    For ``builtin_adoption_heal``: the record lost its trust, and the verified tree
+    replaces whatever its directory holds before it is granted again. The old app files
+    are moved to *keep_old*.
+    """
+    from kiro_crew.apps.builtin_adoption import record_is_adopted_from
+
+    hold_app_record_lock(name)
+    if not record_is_adopted_from(_read_installed(name), repository):
+        return AppResult(
+            ok=False,
+            name=name,
+            error=f"app {name!r} is not installed from its pinned repository",
+            error_code="not_adopted_record",
+        )
+    return update_app(
+        source,
+        expected_name=name,
+        source_repository=repository,
+        _adoption=AdoptionProvenance(
+            repository=repository, commit=commit, baseline=baseline, keep_old=keep_old
+        ),
+    )
+
+
 #: The ``<pid>-<8 hex>`` stem ``update_app`` gives its sibling trees and its token.
 _LEFTOVER_STEM_RE = re.compile(r"(\d+)-[0-9a-f]{8}")
 

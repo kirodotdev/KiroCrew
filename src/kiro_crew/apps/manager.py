@@ -79,6 +79,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _tree_stem,
         adopt_builtin_record,
         logger,
+        readopt_record,
         recover_interrupted_adoption,
         swap_leftover_names,
         sweep_completed_swap_leftovers,

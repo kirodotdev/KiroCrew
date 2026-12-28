@@ -751,12 +751,15 @@ class AdoptionProvenance:
 
     ``baseline`` is set once the app's wheel copy is gone: the pin row's frozen copy,
     which the swap compares with and carries in place of the record's ``app.json``
-    copy and approved set (``builtin_adoption_baseline``).
+    copy and approved set (``builtin_adoption_baseline``). ``keep_old`` is set by
+    ``manager_adopt.readopt_record``: it allows a record already on *repository*, which
+    that function has checked, and moves the old app files there instead of deleting them.
     """
 
     repository: str
     commit: str
     baseline: GrantBaseline | None = None
+    keep_old: Path | None = None
 
 
 @holds_app_record_locks
@@ -946,7 +949,7 @@ def update_app(
 
     version_asks = asked_by_manifest(grant_widening)
     if _adoption is not None:
-        if not builtin_owned:
+        if not builtin_owned and _adoption.keep_old is None:
             return AppResult(
                 ok=False,
                 name=name,
@@ -1329,7 +1332,16 @@ def update_app(
         assert out_pin is not None and new_pin is not None  # bound by the swap above
         with contextlib.suppress(OSError):  # the live record is back; a stale stem is inert
             protected_app_state.write_update_stem(name, None)
-        _remove_tree(out_pin)
+        if _adoption is not None and _adoption.keep_old is not None:
+            # shortcut: a kill right here leaves the old files in the staging folder, where
+            # the leftover sweep removes them; move them inside the transaction if it happens.
+            try:
+                _adoption.keep_old.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                shutil.move(retired, _adoption.keep_old)
+            except (OSError, shutil.Error):
+                logger.warning("could not keep the old files of %s", name, exc_info=True)
+        else:
+            _remove_tree(out_pin)
         _remove_tree(new_pin)
         protected_app_ui.discard(previous_ui)
 
