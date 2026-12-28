@@ -83,6 +83,7 @@ async def _owed_prompts_lost_on_line(
     the same seam every other blocking read this module performs takes.
     """
     owed = slot.durable_queue_entries()
+    slot._handed_over_ids = frozenset(entry["id"] for entry in owed)
     if not owed:
         return 0
     holder = state._slots.get(name)
