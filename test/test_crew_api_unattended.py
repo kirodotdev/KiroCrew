@@ -11,7 +11,12 @@ and that the switch off and App Kit's own slots behave as before.
 from __future__ import annotations
 
 import asyncio
+import builtins
+import contextlib
+import io
 import json
+import os
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
@@ -25,12 +30,16 @@ from test_crew_api_installed_grant import INSTALL, installed_preview
 from kiro_crew import edition_locks, sel
 from kiro_crew.apps import crew_api_grant, host_exec_grants
 from kiro_crew.apps.manifest_sections import Permissions
+from kiro_crew.config import live as live_config
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard import chat_runner  # composes tool_approval's names
 from kiro_crew.dashboard import chat_utils, crew_api_scopes, crew_api_unattended
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard import local_authorization_installed as installed
 from kiro_crew.dashboard.chat_turn import tool_approval
 from kiro_crew.hook_runtime.hook_types import HooksConfig
+from kiro_crew.hooks import HookManager
 
 audit = _audit_fixture
 clock = _clock_fixture
@@ -357,7 +366,6 @@ def _decide(
     decider_sel = MagicMock()
     decider_sel.return_value.log_tool_invocation = lambda **k: decider_rows.append(k)
     rows: list[dict] = []
-    import contextlib
 
     @contextlib.contextmanager
     def gate_mode(flag):
@@ -470,8 +478,10 @@ def test_only_a_whole_mcp_tool_name_matches(store, app) -> None:
         assert crew_api_unattended.listed_call(grant_id, call) is None
 
 
-def _direct(store, grant_id, client, on_audit=lambda: None):
-    """Run ``approve_listed_call`` alone; *on_audit* runs while the first row is written."""
+def _direct(store, grant_id, client, on_audit=lambda: None, *, call=None, hooks=None):
+    """Run ``approve_listed_call`` alone; *on_audit* runs while the first row is written.
+
+    *call* is the call asked about, *hooks* the gateway's hook manager (no pattern set)."""
     rows: list[dict] = []
 
     def write(**row):
@@ -482,16 +492,18 @@ def _direct(store, grant_id, client, on_audit=lambda: None):
     slot = SimpleNamespace(_app=f"local-grant:{grant_id}", agent="pixel", key="k")
     turn = SimpleNamespace(
         slot=slot,
-        state=SimpleNamespace(broadcast_ws=lambda *a, **k: None),
+        state=SimpleNamespace(
+            broadcast_ws=lambda *a, **k: None,
+            context_builder=SimpleNamespace(hooks=hooks or HookManager()),
+        ),
         session_key="k",
         client=client,
         _gate_failed_closed=True,
     )
-    event = SimpleNamespace(**vars(_call()), child_low_fidelity=False, request_id="r1")
+    event = SimpleNamespace(**vars(call or _call()), child_low_fidelity=False, request_id="r1")
     event.tool_kind = "read"
     with (
         patch.object(sel, "sel", lambda: Mock(log_tool_invocation=write)),
-        patch.object(chat_runner, "_operator_confirms_call", lambda s, e: False),
         patch.object(chat_utils, "_broadcast_auto_tool", lambda *a: "t"),
         patch.object(crew_api_unattended, "_policy_permits", lambda: policy["on"]),
     ):
@@ -1015,3 +1027,160 @@ def test_the_rung_leaves_an_operator_confirmed_engine_call_to_the_owner(store, a
     ):
         assert asyncio.run(crew_api_unattended.approve_listed_call(turn, event, False, {})) == ""
     assert seen == [event]
+
+
+# --- An operator confirm pattern that lands while a call is being approved -----------
+
+#: A listed call and the ``hooks.confirm_tools`` pattern that names it.
+CONFIRMED = [
+    pytest.param(_call("fs_write"), "fs_write", id="built-in"),
+    pytest.param(_call("list_issues", server="tracker"), "@tracker/*", id="mcp"),
+    # Antigravity's id reaches the pattern only through the name it stands for.
+    pytest.param(_engine_call("antigravity#edit_file"), "fs_write", id="engine-own-id"),
+]
+
+
+def _confirms(hooks: HookManager, *patterns: str):
+    """What installs *patterns* in *hooks*, as the config watcher does on a reload."""
+    return lambda: hooks.reload(HooksConfig(confirm_tools=list(patterns)))
+
+
+def _writing_grant(store, app) -> str:
+    app.declared = [*SCOPES, WRITE, MCP_TOOL]
+    return _grant(store, *SCOPES, WRITE, MCP_TOOL)
+
+
+@pytest.mark.parametrize(("call", "pattern"), CONFIRMED)
+def test_a_confirm_pattern_that_lands_during_the_audit_asks_the_owner(
+    store, app, call, pattern
+) -> None:
+    grant_id, hooks, reached = _writing_grant(store, app), HookManager(), []
+    client = _Client(before_lock=lambda: reached.append("transport"))
+    answer, rows = _direct(
+        store, grant_id, client, _confirms(hooks, pattern), call=call, hooks=hooks
+    )
+    assert (answer, client.sent) == ("", 0)
+    assert rows == [("auto_approved", False), ("auto_approve_declined", True)]
+    assert reached == []  # the reread after the row holds it, before any approval is sent
+
+
+@pytest.mark.parametrize(("call", "pattern"), CONFIRMED)
+def test_a_confirm_pattern_that_lands_after_the_last_read_asks_the_owner(
+    store, app, call, pattern
+) -> None:
+    grant_id, hooks = _writing_grant(store, app), HookManager()
+    client = _Client(before_lock=_confirms(hooks, pattern))
+    answer, rows = _direct(store, grant_id, client, call=call, hooks=hooks)
+    assert (answer, client.sent) == ("", 0)
+    assert rows == [("auto_approved", False), ("auto_approve_declined", True)]
+
+
+@pytest.mark.parametrize("when", ["during_the_audit", "before_the_write_lock"])
+@pytest.mark.parametrize(("call", "pattern"), CONFIRMED)
+def test_a_confirm_pattern_for_another_tool_lets_the_call_through(
+    store, app, call, pattern, when
+) -> None:
+    grant_id, hooks = _writing_grant(store, app), HookManager()
+    land, nothing = _confirms(hooks, "web_fetch", "@other/*"), lambda: None
+    on_audit, before_lock = (land, nothing) if when == "during_the_audit" else (nothing, land)
+    client = _Client(before_lock=before_lock)
+    answer, rows = _direct(store, grant_id, client, on_audit, call=call, hooks=hooks)
+    assert (answer, client.sent, rows) == ("approved", 1, [("auto_approved", False)])
+
+
+def test_a_confirm_list_that_cannot_be_matched_under_the_lock_asks_the_owner(store, app) -> None:
+    grant_id, hooks = _grant(store), HookManager()
+    broken = SimpleNamespace(confirm_tools_unknown=False, confirm_tools=[None])
+    client = _Client(before_lock=lambda: hooks.reload(broken))
+    answer, rows = _direct(store, grant_id, client, hooks=hooks)
+    assert (answer, client.sent) == ("", 0)
+    assert rows == [("auto_approved", False), ("auto_approve_declined", True)]
+
+
+def _torn_overlay(monkeypatch, tmp_path, text: str) -> None:
+    """The watcher rides out a torn ``config.local.json``: it keeps the settings it had,
+    flags them degraded, and builds no hooks config, so only the file shows *text*."""
+    home = tmp_path / "kirocrew-home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    (home / "config.local.json").write_text(text, encoding="utf-8")
+    degraded = frozenset({DEGRADED_WHOLE_CONFIG})
+    live_config.watch().prime(replace(KiroCrewConfig(), _degraded_sections=degraded))
+
+
+@contextlib.contextmanager
+def _file_reads(monkeypatch):
+    """Every path opened or looked up while this is entered."""
+    seen: list[str] = []
+
+    def recorded(real):
+        def call(path, *args, **kwargs):
+            seen.append(str(path))
+            return real(path, *args, **kwargs)
+
+        return call
+
+    with monkeypatch.context() as patched:
+        for module, name in ((builtins, "open"), (io, "open"), (os, "open"), (os, "stat")):
+            patched.setattr(module, name, recorded(getattr(module, name)))
+        yield seen
+
+
+@pytest.mark.parametrize("degraded", [False, True])
+@pytest.mark.parametrize(("call", "pattern"), CONFIRMED)
+def test_the_check_under_the_write_lock_reads_no_file(
+    store, app, monkeypatch, tmp_path, call, pattern, degraded
+) -> None:
+    grant_id, hooks = _writing_grant(store, app), HookManager(HooksConfig(confirm_tools=["x"]))
+    if degraded:
+        # No file names the confirm list, so the call is approved after reading them.
+        _torn_overlay(monkeypatch, tmp_path, '{"skills": {},}')
+    full: list[str] = []
+    locked: list[str] = []
+
+    class _Watched(_Client):
+        async def approve_tool(self, request_id, *, withdraw_if=None, deny_waivers=frozenset()):
+            state = SimpleNamespace(context_builder=SimpleNamespace(hooks=hooks))
+            with _file_reads(monkeypatch) as seen:
+                assert chat_runner._operator_confirms_call(state, call) is False
+            full.extend(seen)
+            with _file_reads(monkeypatch) as seen:
+                assert withdraw_if() is False
+                hooks.reload(HooksConfig(confirm_tools=[pattern]))
+                assert withdraw_if() is True
+            locked.extend(seen)
+            return await super().approve_tool(request_id, withdraw_if=withdraw_if)
+
+    client = _Watched()
+    answer, _rows = _direct(store, grant_id, client, call=call, hooks=hooks)
+    assert (answer, client.sent) == ("", 0)
+    assert locked == []
+    # The check off the loop does read the files then, so the recorder sees such a read.
+    assert any(path.endswith("config.local.json") for path in full) is degraded
+
+
+def test_a_torn_edit_naming_the_list_during_the_audit_asks_the_owner(
+    store, app, monkeypatch, tmp_path
+) -> None:
+    grant_id, reached = _grant(store), []
+    client = _Client(before_lock=lambda: reached.append("transport"))
+    torn = '{"hooks": {"confirm_tools": ["fs_read"]},}'
+    answer, rows = _direct(
+        store, grant_id, client, lambda: _torn_overlay(monkeypatch, tmp_path, torn)
+    )
+    assert (answer, client.sent, reached) == ("", 0, [])
+    assert rows == [("auto_approved", False), ("auto_approve_declined", True)]
+
+
+def test_a_torn_edit_after_the_last_read_lets_at_most_the_call_in_flight_through(
+    store, app, monkeypatch, tmp_path
+) -> None:
+    """The known limit, pinned: only the file shows a torn edit's pattern, and no file is
+    read under the write lock, so the call at the send passes and the next one asks."""
+    grant_id = _grant(store)
+    torn = '{"hooks": {"confirm_tools": ["fs_read"]},}'
+    in_flight = _Client(before_lock=lambda: _torn_overlay(monkeypatch, tmp_path, torn))
+    assert _direct(store, grant_id, in_flight)[0] == "approved" and in_flight.sent == 1
+    following = _Client()
+    assert _direct(store, grant_id, following) == ("", [])
+    assert following.sent == 0

@@ -25,10 +25,13 @@ of grant alone.
   lock (``withdraw_if``) from memory alone: a pause or revoke written to the grant record
   (``LocalAuthorization.stopped_in_memory``), a write of the App's record
   (``crew_api_grant.record_writes``, counted when a writer takes the App's record lock
-  and again after its write, and ``record_writer_active`` while a writer holds it), the preview and the approval-mode policy. A stop the
-  gateway's own process writes before the answer is sent stops this call. One written
-  after it, or by another process (the CLI's own path when no gateway answers it), stops
-  the next call, which reads the files again.
+  and again after its write, and ``record_writer_active`` while a writer holds it), the
+  preview, the approval-mode policy and the operator's loaded ``hooks.confirm_tools``
+  list. A stop the gateway's own process writes before the answer is sent stops this
+  call. One written after it, or by another process (the CLI's own path when no gateway
+  answers it), stops the next call, which reads the files again. So does a confirm
+  pattern saved in a config file that does not parse: the config watcher keeps the list
+  it had, and only the file shows the new one.
 * **Never above the ceiling.** The approval-mode policy must permit auto-approval
   (``yolo_policy_permits``, the read App Kit's unattended grants take). The hook gate,
   ``POLICY ∩ PROFILE`` with it, has already judged the call and its PreToolUse hooks
@@ -238,6 +241,20 @@ async def approve_unattended_call(
     ) or await approve_listed_call(turn, event, person_needed, waivers)
 
 
+async def _operator_confirms(state: Any, event: Any) -> bool:
+    """Whether an operator ``hooks.confirm_tools`` pattern names *event*'s call, by its own
+    names or by the built-in its engine-own id stands for."""
+    # Deferred: the decider imports this module. The runner is the one import path of
+    # the decider's own functions.
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.crew_api_unattended_harness import operator_confirms_declared
+
+    # Off the loop: after a degraded config load it reads the config files on every call.
+    return await asyncio.to_thread(
+        chat_runner._operator_confirms_call, state, event
+    ) or operator_confirms_declared(state, event)
+
+
 async def audited_listed_call(
     grant_id: str, event: Any, state: Any, row: Mapping[str, Any], *, own_bots: bool = False
 ) -> tuple[str, int, dict[str, Any], dict[str, Any]] | None:
@@ -258,15 +275,7 @@ async def audited_listed_call(
     """
     if getattr(event, "child_low_fidelity", False) is not False:
         return None
-    # Deferred: the decider imports this module. The runner is the one import path of
-    # the decider's own functions.
-    from kiro_crew.dashboard import chat_runner
-    from kiro_crew.dashboard.crew_api_unattended_harness import operator_confirms_declared
-
-    # Off the loop: after a degraded config load it reads the config files on every call.
-    if await asyncio.to_thread(chat_runner._operator_confirms_call, state, event):
-        return None
-    if operator_confirms_declared(state, event):
+    if await _operator_confirms(state, event):
         return None
     from kiro_crew import person_ask
 
@@ -317,13 +326,17 @@ async def audited_listed_call(
     # From the first audit row on, an error or a cancel must not leave that row standing
     # alone as the record of an approval.
     try:
-        # The audit was a thread hop: a pause, the App turned off, a tool taken back or a
-        # policy change may have landed during it. Read everything again.
+        # The audit was a thread hop: a pause, the App turned off, a tool taken back, a
+        # confirm pattern or a policy change may have landed during it. Read everything again.
         from kiro_crew.apps.crew_api_grant import record_writer_active, record_writes
 
+        # The grant last: a stop another process writes is seen here or not at all.
+        confirmed = await _operator_confirms(state, event)
         writes = record_writes(app)
         again = await asyncio.to_thread(listed_call, grant_id, event, own_bots=own_bots)
-        stands = again == found and _policy_permits() and not record_writer_active(app)
+        stands = (
+            again == found and not confirmed and _policy_permits() and not record_writer_active(app)
+        )
     except BaseException:
         await _withdrawn(full, meta)
         raise
@@ -334,21 +347,31 @@ async def audited_listed_call(
     return app, writes, full, meta
 
 
-def still_approvable(store: Any, grant_id: str, app: str, writes: int) -> bool:
+def still_approvable(
+    store: Any, grant_id: str, app: str, writes: int, state: Any, event: Any
+) -> bool:
     """Whether an approval :func:`audited_listed_call` cleared still stands. Memory only.
 
     Read by the transport under its write lock: a pause or a revoke this process wrote
     to the grant record, a write of the App's record (turned off, a tool taken back), the
-    preview and the approval-mode policy."""
+    preview, the approval-mode policy and an operator confirm pattern that names *event*'s
+    call in *state*'s hook config. What cannot be read does not stand."""
     from kiro_crew.apps.crew_api_grant import record_writer_active, record_writes
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.crew_api_unattended_harness import operator_confirms_declared
 
-    return (
-        _policy_permits()
-        and _preview_on()
-        and not store.stopped_in_memory(grant_id)
-        and not record_writer_active(app)
-        and record_writes(app) == writes
-    )
+    try:
+        return (
+            _policy_permits()
+            and _preview_on()
+            and not store.stopped_in_memory(grant_id)
+            and not record_writer_active(app)
+            and record_writes(app) == writes
+            and not chat_runner._operator_confirms_in_memory(state, event)
+            and not operator_confirms_declared(state, event)
+        )
+    except Exception:  # noqa: BLE001 - the owner is asked instead
+        return False
 
 
 async def withdrawn(row: Mapping[str, Any], meta: Mapping[str, Any]) -> None:
@@ -400,7 +423,7 @@ async def approve_listed_call(
         store = await asyncio.to_thread(la.gateway_local_authorization)
 
         def withdrawn_now() -> bool:
-            return not still_approvable(store, grant_id, app, writes)
+            return not still_approvable(store, grant_id, app, writes, turn.state, event)
 
         try:
             sent = await client.approve_tool(event.request_id, withdraw_if=withdrawn_now, **waivers)

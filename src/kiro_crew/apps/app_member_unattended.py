@@ -39,8 +39,8 @@ the tool for that work too:
 * **Withdrawn under the transport's lock.** Everything above is read again after the
   audit row. The approval is then sent with the turn's withdrawal check, which the
   transport reads once more under its write lock from memory alone: a pause or revoke
-  this process wrote to the grant record, a write of the App's record, the preview and
-  the approval-mode policy.
+  this process wrote to the grant record, a write of the App's record, the preview, the
+  approval-mode policy and the operator's loaded ``hooks.confirm_tools`` list.
 """
 
 from __future__ import annotations
@@ -97,6 +97,8 @@ class MemberUnattended:
         #: resolves its permission requests one at a time and :meth:`floor` clears the
         #: slot as each one starts, so one slot is enough.
         self._approving: int | None = None
+        #: That request, which :meth:`withdrawal` matches with the confirm patterns.
+        self._event: Any = None
         #: The grant store :meth:`withdrawal` reads, built off the loop with the approval.
         self._store: Any = None
         #: The audit row and metadata of that approval while its request is in flight.
@@ -117,7 +119,7 @@ class MemberUnattended:
         Called as each request starts and when the turn ends. Never raises."""
         pending, self._pending = self._pending, None
         refused, self._refused = self._refused, False
-        self._approving = None
+        self._approving = self._event = None
         if pending is None or not (refused or ended_early):
             return
         from kiro_crew.dashboard.crew_api_unattended import withdrawn
@@ -136,7 +138,7 @@ class MemberUnattended:
 
         try:
             still = not self._credential_stopped() and still_approvable(
-                self._store, self._grant_id, self._app, writes
+                self._store, self._grant_id, self._app, writes, self._state, self._event
             )
         except Exception:  # noqa: BLE001 - what cannot be read withdraws
             still = False
@@ -176,6 +178,7 @@ class MemberUnattended:
             if cleared is None:
                 return await owner(event)
             self._approving, self._pending = cleared
+            self._event = event
             return True
 
         return _approve

@@ -22,6 +22,7 @@ from test_app_member_unattended import (  # noqa: F401 -- world registers by imp
 from kiro_crew.apps import app_member_unattended as mu
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard import local_authorization_entry as entry
+from kiro_crew.hooks import HookManager
 
 OWNER = "owner"
 
@@ -62,7 +63,7 @@ STOPS = [_revoke, _pause, _pause_then_resume]
 
 
 def _turn() -> mu.MemberUnattended:
-    rung = _run(mu.for_turn(APP, session_key="k", agent="scout", hooks=object()))
+    rung = _run(mu.for_turn(APP, session_key="k", agent="scout", hooks=HookManager()))
     assert rung is not None
     return rung
 

@@ -19219,7 +19219,8 @@ turns failed review:
   goes out with the turn's `turn_withdrawal` check, which judges only the request the rung
   approved (the turn's `turn_floor` clears it as each request starts) and which the
   transport reads under its write lock from memory: a pause or revoke this process wrote
-  to the grant, a write of the App's record, the preview and the policy. An approval the
+  to the grant, a write of the App's record, the preview, the policy and the operator's
+  loaded `confirm_tools` list. An approval the
   check refuses, or one in flight when the turn is cancelled or fails, gets the same
   `auto_approve_declined` row a Crew API turn writes (`crew_api_unattended.withdrawn`).
   In flight means until the transport answers (`turn_approval_answered`), as on that turn:
@@ -20293,20 +20294,23 @@ name as well) and the call is not a
 sub-agent's whose arguments the host did not see. A critical SEL row (`source`
 `crew_api`, `metadata.reason` `turns_unattended`, the App and the grant) is written before
 the approval; one that cannot be written leaves the call to the owner's card. After that
-row the rung reads the grant, the approval and the policy again, and the transport reads,
+row the rung reads the grant, the approval, the policy and the confirm patterns again, and the transport reads,
 under its write lock and from memory only (`withdraw_if`): a pause or revoke this process
 wrote to the grant record (`LocalAuthorization.stopped_in_memory`, from just before the record
 replaces the file, dropped if that fails), a write of the App's record since the last read
 (`crew_api_grant.record_writes`, counted when a writer takes the App's record lock and
 again after its write, and `record_writer_active` while a writer still holds that lock),
-the preview and the approval-mode policy. An approval withdrawn at either point is audited
+the preview, the approval-mode policy and the operator's loaded `hooks.confirm_tools` list
+(`_operator_confirms_in_memory`, `operator_confirms_declared`). An approval withdrawn at either point is audited
 and left to the owner's card, so no call is approved after the gateway writes a stop. Each
 of these rows is written to its end once it is handed to a worker thread
 (`crew_api_unattended._write_row`), whatever cancels the turn: its deadline, a stop or a
 gateway that shuts down. A withdrawal waits for the approval's own row, follows it, and is
 left out when that row could not be written. A stop
 another process writes (the CLI's own path when no gateway answers it) stops the next call,
-which reads the files again. With the preview on,
+which reads the files again. So does a confirm pattern saved in a config file that does not
+parse, once that second read is over: the config watcher keeps the list it had, and only the
+file shows the new one. With the preview on,
 the hook gate judges a turn of a grant that holds `turns.unattended` as unattended
 (`gate_fails_closed`), so a governance check that cannot be evaluated refuses the call
 instead of letting a listed call through unread; the rung approves only a call the gate
