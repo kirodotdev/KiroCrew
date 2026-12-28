@@ -413,6 +413,9 @@ class SessionLifecycleState:
     # stayed up). Empty after a complete sweep. Read by the caller's warning so
     # an incomplete sweep names what it is waiting on.
     identity_sweep_waiting_on: tuple[str, ...] = ()
+    # The account the stamp check of the background runtime compares against once the
+    # runtime's start lets go of its lock. Empty while no such check is in line.
+    bg_stamp_check_live: str = ""
     recycling: dict[str, _SessionEntry] = field(default_factory=dict)
     # Folded key -> the session ``reset`` popped under it, for exactly the life of
     # that teardown. ``reset`` pops the session out of the live map under the
