@@ -778,7 +778,6 @@ _name_grant_refusal_off_loop = refusal_for_command_off_loop
 # when many slots fire signals at once (bulk restore, slot surfing); a
 # speculative spawn that cannot get a permit skips and the first message
 # cold-starts. The focus prefetch and FOREGROUND starts wait for a permit.
-# With the runtime fabric on the permits are ``chat_eager_spawn_fabric``'s.
 _EAGER_SPAWN_MAX_CONCURRENT = 2
 _eager_spawn_sem = asyncio.Semaphore(_EAGER_SPAWN_MAX_CONCURRENT)
 
@@ -1892,11 +1891,7 @@ async def _run_chat(
         if turn.died_notice and runtime_fabric_on():
             from kiro_crew.dashboard import worker_recovery  # noqa: PLC0415 -- on only
 
-            await worker_recovery.read_bound(turn)  # holds a cancel, re-raised below
-            # A bound worker's item hears of a stopped death too: its conductor waits on it.
-            _bound_error = turn.died_notice == "chat_stopped_error" and (
-                getattr(turn, "worker_bound", False) or getattr(turn, "bound_unread", False)
-            )
+            _bound_error = await worker_recovery.item_hears_error(turn)
         if turn.died_notice and (
             turn.died_notice not in ("chat_stopped_step_limit", "chat_stopped_error")
             or _step_limit_still_owed(turn)

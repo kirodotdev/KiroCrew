@@ -236,6 +236,18 @@ async def read_bound(turn: Any) -> None:
         turn.worker_bound, turn.bound_unread = False, True
 
 
+async def item_hears_error(turn: Any) -> bool:
+    """Whether *turn*'s error note goes out though a person stopped the turn meanwhile.
+
+    A bound worker's item hears of that death too: its conductor waits on it. Reads the
+    binding first (:func:`read_bound`), so a cancel is held for the turn to raise at its end.
+    """
+    await read_bound(turn)
+    return turn.died_notice == "chat_stopped_error" and bool(
+        getattr(turn, "worker_bound", False) or getattr(turn, "bound_unread", False)
+    )
+
+
 def auto_resume_on() -> bool:
     """``work_ledger.auto_resume``: whether a bound worker's dead turn is resumed
     unattended. Read at each death, so a change needs no restart; a config that
