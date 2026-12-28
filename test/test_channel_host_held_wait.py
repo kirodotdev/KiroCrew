@@ -92,7 +92,13 @@ class _Server:
             self.go.set()
 
     async def request(self, method: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
-        assert (method, params["name"]) == ("events/poll", shim.STOP_QUERY)
+        assert method == "events/poll"
+        if params["name"] == "message.received":
+            after = int(params["cursor"])
+            waiting = [e for e in self.messages if int(e["cursor"]) > after]
+            page = [{k: v for k, v in e.items() if k != "cursor"} for e in waiting]
+            return {"events": page, "cursor": str(after), "hasMore": False}
+        assert params["name"] == shim.STOP_QUERY
         self.stop_queries += 1
         stops, self.stops = self.stops, []
         return {"events": stops, "cursor": params["cursor"], "hasMore": False}
@@ -370,6 +376,166 @@ class TestHeldBehindATurn:
                 await _stopped(task)
         # Ending the wait never cancels the session's turn.
         assert not turn.done()
+
+
+def _in_thread(event: dict[str, Any], thread: str) -> dict[str, Any]:
+    event["data"]["thread_id"] = thread
+    return event
+
+
+def _stop(cursor: int, thread: str) -> dict[str, Any]:
+    """A Stop pressed in *thread*, as the Slack server names it."""
+    event = _in_thread(_event(cursor, kind="stop"), thread)
+    event["data"]["message_id"] = thread
+    return event
+
+
+class TestStopNamesItsMessage:
+    """A Stop pressed for a message that still waits, while another message's turn runs."""
+
+    async def _pressed(
+        self,
+        tmp_path: Path,
+        stop: dict[str, Any],
+        *waiting: dict[str, Any],
+        first: dict[str, Any] | None = None,
+        other_turn: bool = False,
+        ended: bool = False,
+        allowed: bool = True,
+        again: dict[str, Any] | None = None,
+    ) -> tuple[list[str], shim.EventsShim]:
+        """What the session was handed after the turn of *first* (message ``m1``) began,
+        the messages *waiting* came behind it and *stop* was pressed behind them.
+
+        *other_turn*: a turn the shim did not start runs by then; *ended*: none does. *allowed*: what the
+        host answers when asked whether the Stop may act. *again*: a second press."""
+        turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        running: list[asyncio.Future[None]] = []
+        took: list[str] = []
+
+        async def take(event: dict[str, Any]) -> bool:
+            took.append(event["eventId"])
+            running.append(turn)
+            return True
+
+        server = _Server()
+        s = _Shim(server, tmp_path, take)
+        s.turn = lambda: running[0] if running else None
+        assert await s._take({"events": [first or _event(1)], "cursor": "1"})
+        took.clear()
+        if other_turn:
+            running[0] = asyncio.get_running_loop().create_future()
+        if ended:
+            running.clear()
+
+        async def may_stop(event: dict[str, Any]) -> bool:
+            return allowed
+
+        s.may_stop = may_stop
+        server.messages = [*waiting, stop, *([again] if again else [])]
+        server.stops = [stop, *([again] if again else [])]
+        await s._answer_held_stops(server)
+        return took, s
+
+    @pytest.mark.asyncio
+    async def test_the_running_turn_goes_on_and_the_stopped_message_never_starts(
+        self, tmp_path: Path
+    ) -> None:
+        stop = _stop(4, "m3")
+        took, s = await self._pressed(tmp_path, stop, _event(2), _event(3))
+        assert took == []
+        # The queue is read on: only the message nobody stopped starts a turn.
+        assert await s._take({"events": [_event(2), _event(3), stop], "cursor": "4"})
+        assert took == ["chat:bot-main:2"] and s.cursor == "4"
+
+    @pytest.mark.asyncio
+    async def test_a_shim_that_replaces_this_one_starts_no_turn_for_it_either(
+        self, tmp_path: Path
+    ) -> None:
+        stop = _stop(3, "m2")
+        await self._pressed(tmp_path, stop, _event(2))
+        took: list[str] = []
+
+        async def take(event: dict[str, Any]) -> bool:
+            took.append(event["eventId"])
+            return True
+
+        fresh = _Shim(_Server(), tmp_path, take)
+        await fresh._load_answered()
+        assert await fresh._take({"events": [_event(2), stop], "cursor": "3"})
+        assert took == []
+
+    @pytest.mark.asyncio
+    async def test_a_stop_in_the_running_turns_thread_stops_it_though_a_follow_up_waits(
+        self, tmp_path: Path
+    ) -> None:
+        stop = _stop(3, "m1")
+        follow_up = _in_thread(_event(2), "m1")
+        took, s = await self._pressed(tmp_path, stop, follow_up)
+        assert took == [stop["eventId"]]
+        assert await s._take({"events": [follow_up, stop], "cursor": "3"})
+        assert took == [stop["eventId"], follow_up["eventId"]]
+
+    @pytest.mark.asyncio
+    async def test_the_stopped_message_never_starts_though_the_running_turn_just_ended(
+        self, tmp_path: Path
+    ) -> None:
+        stop = _stop(3, "m2")
+        took, s = await self._pressed(tmp_path, stop, _event(2), ended=True)
+        assert took == []
+        assert await s._take({"events": [_event(2), stop], "cursor": "3"})
+        assert took == []
+
+    @pytest.mark.asyncio
+    async def test_a_second_press_on_the_same_message_stops_no_other_turn(
+        self, tmp_path: Path
+    ) -> None:
+        took, _ = await self._pressed(tmp_path, _stop(3, "m2"), _event(2), again=_stop(4, "m2"))
+        assert took == []
+
+    @pytest.mark.asyncio
+    async def test_of_a_turn_the_shim_did_not_start_the_second_press_stops_it(
+        self, tmp_path: Path
+    ) -> None:
+        again = _stop(4, "m2")
+        took, _ = await self._pressed(
+            tmp_path, _stop(3, "m2"), _event(2), other_turn=True, again=again
+        )
+        assert took == [again["eventId"]]
+
+    @pytest.mark.asyncio
+    async def test_a_stop_that_may_not_act_takes_nothing_off_the_queue(
+        self, tmp_path: Path
+    ) -> None:
+        stop = _stop(3, "m2")
+        took, s = await self._pressed(tmp_path, stop, _event(2), allowed=False)
+        # Handed on, where the host drops it by the same checks; the message still waits.
+        assert took == [stop["eventId"]]
+        assert await s._take({"events": [_event(2), stop], "cursor": "3"})
+        assert took == [stop["eventId"], "chat:bot-main:2"]
+
+    @pytest.mark.asyncio
+    async def test_a_turn_a_reaction_started_is_stopped_as_its_thread_is_not_known(
+        self, tmp_path: Path
+    ) -> None:
+        stop = _stop(3, "m1")
+        follow_up = _in_thread(_event(2), "m1")
+        reaction = _event(1, kind="reaction")
+        reaction["data"]["message_id"] = "a-reply-in-m1"
+        took, _ = await self._pressed(tmp_path, stop, follow_up, first=reaction)
+        assert took == [stop["eventId"]]
+
+    @pytest.mark.asyncio
+    async def test_a_stop_in_a_thread_nothing_waits_in_stops_the_running_turn(
+        self, tmp_path: Path
+    ) -> None:
+        # A thread the agent opened itself, say. Another conversation's message with the
+        # same id is not what it was pressed for.
+        elsewhere = _event(2)
+        elsewhere["data"].update(conversation_id="C2", message_id="m9")
+        stop = _stop(3, "m9")
+        took, _ = await self._pressed(tmp_path, stop, elsewhere)
+        assert took == [stop["eventId"]]
 
 
 async def _no_session(crew_bot: str, channel: str) -> str | None:

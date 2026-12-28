@@ -996,7 +996,17 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   the turn it was pressed for: a press answered while a message was held is recorded
   in `<data home>/channel-host/cursors/<server>.stops.json` (the newest 200 per bot),
   so a shim that replaces this one does not answer it again, and when the main stream
-  meets it again the cursor is saved past it. Only Kiro Crew's own servers are supported, and every one of
+  meets it again the cursor is saved past it. A press in the thread of a message that
+  still waits means that message, not another message's turn (`EventsShim._withdraw`):
+  the thread's waiting messages ahead of the press start no turn, their ids are recorded
+  in the same file in one write with the press, and the running turn goes on, also when
+  the press is made twice, or has ended by then. `boot.may_stop` answers first, by the checks a Stop of the
+  running turn passes. When the running turn came from that same thread, or from a
+  reaction or a button press, whose event names no thread, the press stops the turn, and
+  what waits runs next. Of a turn the shim did not start (the dashboard's, or one that
+  outlived the shim before this one) the first press takes what waits and the next stops
+  the turn. The waiting messages are looked for on one page of the queue; a press for one
+  past it stops the running turn. Only Kiro Crew's own servers are supported, and every one of
   them speaks the extension (Bot messaging, the Python Slack server and its Rust
   build), so the host has no tool path and no fallback, and never probes. It stores
   the bot's cursor in `<data home>/channel-host/cursors/<server>.json` only after

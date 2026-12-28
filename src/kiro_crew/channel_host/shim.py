@@ -163,17 +163,20 @@ class CursorStore:
         return self.path.with_name(self.path.stem + ".stops.json")
 
     def answered_stops(self, bot: str) -> list[str]:
-        """The ``eventId``s of the Stop presses already answered for *bot*, oldest first."""
+        """The ``eventId``s of the Stop presses already answered for *bot*, and of the
+        messages they took off the queue, oldest first."""
         try:
             value = json.loads(self._stops_path.read_text(encoding="utf-8")).get(bot, [])
         except (OSError, ValueError, AttributeError):
             return []
         return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
-    def answer_stop(self, bot: str, event_id: str) -> None:
-        """Record that *bot*'s Stop *event_id* was answered, before it is acked: a
-        press answered while a message was held stays in the server's queue, and a
-        shim that replaces this one must not answer it again."""
+    def answer_stop(self, bot: str, *event_ids: str) -> None:
+        """Record that a Stop of *bot* was answered, before it is acked: a press
+        answered while a message was held stays in the server's queue, and a shim that
+        replaces this one must not answer it again. *event_ids* are the messages it
+        took off the queue, if any, then the Stop: one write, so neither is kept
+        without the other."""
         with self._lock:
             path = self._stops_path
             try:
@@ -182,10 +185,10 @@ class CursorStore:
                     current = {}
             except (OSError, ValueError):
                 current = {}
-            kept = [v for v in current.get(bot) or [] if isinstance(v, str) and v != event_id]
+            kept = [v for v in current.get(bot) or [] if isinstance(v, str) and v not in event_ids]
             # shortcut: the newest STOPS_KEPT only; a press older than that has long
             # been acked past, so the cursor alone keeps it from coming again.
-            current[bot] = (kept + [event_id])[-STOPS_KEPT:]
+            current[bot] = [*kept, *event_ids][-STOPS_KEPT:]
             ensure_directory(path.parent)
             atomic_write(path, json.dumps(current), restrict_to_owner=True)
 
@@ -212,6 +215,13 @@ def valid_event(event: object, cursor: bool = True) -> bool:
     return all(isinstance(data.get(k), str) for k in _FIELDS[event["name"]])
 
 
+def _thread_of(event: dict[str, Any]) -> tuple[str, str]:
+    """The conversation and thread of *event*: a top-level message's thread is the one a
+    reply to it opens, and a Stop names the thread it was pressed in."""
+    data = event["data"]
+    return data["conversation_id"], data.get("thread_id") or data["message_id"]
+
+
 class EventsShim:
     def __init__(
         self,
@@ -226,6 +236,7 @@ class EventsShim:
         turn: Callable[[], asyncio.Future[Any] | None] = lambda: None,
         push: bool = True,
         stops: bool = True,
+        may_stop: Callable[[dict[str, Any]], Awaitable[bool]] | None = None,
     ):
         self.server, self.bot, self.url, self.key = server, bot, url, events_key
         self.cursors, self.deliver = cursors, deliver
@@ -241,9 +252,16 @@ class EventsShim:
         #: The server offers the Stop side query (``message.stop``): every Slack
         #: server does; Bot messaging, which has no Stop button, does not.
         self.stops = stops
+        #: Whether a Stop may act now, by the checks its delivery asks: see ``_withdraw``.
+        self.may_stop = may_stop
         #: Whether a message on the current page started its turn (``_take``). A
         #: poll's page is its answer; a stream's is one of the server's reads.
         self._page_delivered = False
+        #: The turn the last event taken here started, and the thread it came from:
+        #: None for a reaction or a button press, whose event does not name it.
+        self._started: tuple[object, tuple[str, str] | None] | None = None
+        #: The messages a Stop took off the queue that the held cursor has not passed.
+        self._withdrawn: set[str] = set()
         # Read from the store when ``run`` starts, off the event loop.
         self.cursor = "0"
         self._seen: OrderedDict[str, None] = OrderedDict()
@@ -287,22 +305,63 @@ class EventsShim:
                 # A Stop is never the owner's message, and names no workspace.
                 event["data"]["live"], event["vouched"] = "false", None
                 event["data"]["workspace"] = ""
-                if (
-                    event["data"].get("kind") == "stop"
-                    and event["eventId"] not in self._seen
-                    and await self.deliver(event)
-                ):
+                if event["data"].get("kind") != "stop" or event["eventId"] in self._seen:
+                    continue
+                withdrawn = await self._withdraw(client, event)
+                if withdrawn is not None or await self.deliver(event):
                     # Remembered, so the replay from the held cursor skips it, also
                     # in a shim that replaces this one: a press stops at most the
                     # turn it was pressed for.
-                    self._remember(event["eventId"])
-                    await asyncio.to_thread(self.cursors.answer_stop, self.bot, event["eventId"])
+                    answered = [*(withdrawn or []), event["eventId"]]
+                    await asyncio.to_thread(self.cursors.answer_stop, self.bot, *answered)
+                    for event_id in answered:
+                        self._remember(event_id)
             nxt = out.get("cursor")
             if not out.get("hasMore") or not isinstance(nxt, str) or not _CURSOR.fullmatch(nxt):
                 return
             if int(nxt) <= int(after):
                 return
             after = nxt
+
+    async def _withdraw(self, client: Any, stop: dict[str, Any]) -> list[str] | None:
+        """The waiting messages *stop* was pressed for, which start no turn; None when it
+        means the running turn, so it is delivered.
+
+        It means a waiting message when one of its thread waits ahead of it and the
+        running turn is not known to come from that thread, or no turn runs any more. That
+        turn is another message's and goes on, also when Stop is pressed twice. Of a turn this
+        shim did not start (the dashboard's, or one that outlived the shim before this
+        one) the thread is unknown: the first press takes what waits, the next stops it.
+        """
+        thread, turn = _thread_of(stop), self.turn()
+        started = self._started if turn and self._started and self._started[0] is turn else None
+        if started and started[1] in (thread, None):
+            return None
+        if self.may_stop is not None and not await self.may_stop(stop):
+            return None
+        # The held cursor's own page once more: it acks nothing new.
+        page = await client.request(
+            "events/poll", {"name": self.event_name, "arguments": {}, "cursor": self.cursor}, 30
+        )
+        queued = [e for e in page.get("events") or [] if valid_event(e, cursor=False)]
+        ahead: list[str] = []
+        for event in queued:
+            if event["eventId"] == stop["eventId"]:
+                break
+            if event["data"].get("kind") == "message" and _thread_of(event) == thread:
+                ahead.append(event["eventId"])
+        waiting = [e for e in ahead if e not in self._seen]
+        if not waiting and not (started and self._withdrawn.intersection(ahead)):
+            return None
+        self._withdrawn.intersection_update(e["eventId"] for e in queued)
+        self._withdrawn.update(waiting)
+        logger.info(
+            "channel host: %s/%s: a Stop took %d waiting message(s) off the queue",
+            self.server,
+            self.bot,
+            len(waiting),
+        )
+        return waiting
 
     async def _take(self, out: dict[str, Any], keep_page: bool = False) -> bool:
         """Deliver one page; True when every event in it was taken.
@@ -362,6 +421,9 @@ class EventsShim:
             # A dropped message started no turn, so a Stop after it may still mean one.
             if not is_stop and taken is not DROPPED:
                 self._page_delivered = True
+                if self.stops and (turn := self.turn()) is not None:
+                    named = event["data"].get("kind") == "message"
+                    self._started = (turn, _thread_of(event) if named else None)
             self._remember(event["eventId"])
             self.cursor = event["cursor"]
             await self._save_cursor()
