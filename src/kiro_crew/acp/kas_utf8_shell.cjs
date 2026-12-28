@@ -18,10 +18,15 @@ if (process.platform === "win32") {
   const PREFIX =
     "if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') " +
     "{ [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }; ";
-  // shortcut: a fixed margin under the 32,767-unit CreateProcess limit for the
-  // node, flags and quoting around the text; measure the real line if one trips it.
-  const MAX_TEXT = 32767 - 1024;
-  const MUST_LEAD = /^\s*(using\s|#requires\b|param\s*\(|\[\w+\s*\()/i;
+  // CreateProcess refuses a command line over 32,767 units, its terminator included.
+  const MAX_LINE = 32767;
+  // Comments and blank space PowerShell skips before the first statement.
+  const LEADING_TRIVIA = /^(?:\s+|<#[\s\S]*?#>|#(?!requires\b)[^\n]*(?:\n|$))*/i;
+  const MUST_LEAD = /^(using\s|#requires\b|param\s*\(|\[\w+\s*\()/i;
+  // An upper bound of one argument once libuv quotes it: two quotes, plus one
+  // escape for every quote and every backslash.
+  const quotedLength = (a) => a.length + 2 + (a.match(/["\\]/g) || []).length;
+  const lineLength = (args) => args.reduce((n, a) => n + quotedLength(String(a)) + 1, 0);
   const original = ChildProcess.prototype.spawn;
   ChildProcess.prototype.spawn = function (options) {
     try {
@@ -31,9 +36,11 @@ if (process.platform === "win32") {
         const text = args.length === 4 && /^-NoProfile$/i.test(args[1]) &&
           /^-Command$/i.test(args[2]) ? String(args[3]) : null;
         if (text !== null && text !== "-" && !text.startsWith(PREFIX) &&
-            !MUST_LEAD.test(text) && PREFIX.length + text.length <= MAX_TEXT) {
+            !MUST_LEAD.test(text.replace(LEADING_TRIVIA, ""))) {
           const next = args.slice(0, 3).concat(PREFIX + text);
-          options = Object.assign({}, options, { args: next });
+          if (lineLength(next) <= MAX_LINE) {
+            options = Object.assign({}, options, { args: next });
+          }
         }
       }
     } catch (_) {

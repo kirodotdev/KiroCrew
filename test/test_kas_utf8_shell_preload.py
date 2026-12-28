@@ -30,7 +30,9 @@ const cases = [
   {file: 'pwsh.exe', args: ['pwsh.exe', '-NoProfile', '-Command', 'using namespace System.IO; 1']},
   {file: 'pwsh.exe', args: ['pwsh.exe', '-NoProfile', '-Command', '  #requires -Version 5']},
   {file: 'pwsh.exe', args: ['pwsh.exe', '-NoProfile', '-Command', '[CmdletBinding()] param() 1']},
-  {file: 'pwsh.exe', args: ['pwsh.exe', '-NoProfile', '-Command', 'x'.repeat(32000)]},
+  {file: 'pwsh.exe', args: ['pwsh.exe', '-NoProfile', '-Command', 'x'.repeat(32700)]},
+  {file: 'pwsh.exe', args: ['pwsh.exe', '-NoProfile', '-Command', '# note\\n<# block #>\\n using namespace System.IO']},
+  {file: 'pwsh.exe', args: ['pwsh.exe', '-NoProfile', '-Command', 'x"'.repeat(10880)]},
 ];
 for (const c of cases) new ChildProcess().spawn(c);
 console.log(JSON.stringify(seen.map((o) => o.args)));
