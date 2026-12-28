@@ -1,5 +1,5 @@
 import { IS_MAC } from '../../hooks/useKeyboardShortcuts'
-import { SHORTCUT_GROUPS, ShortcutGroupRows, GlobalHotkeyRow, GlobalHotkeyNotice, PANEL_TOGGLE_LABEL_KEY, groupShortcuts, shortcutGroupLabel, shortcutsHelpText, useShortcutPrefs } from '../../components/ShortcutsModal'
+import { SHORTCUT_GROUPS, ShortcutGroupRows, GlobalHotkeyRow, GlobalHotkeyNotice, PANEL_TOGGLE_LABEL_KEY, groupShortcuts, shortcutGroupLabel, shortcutsHelpText, useShortcutPrefs, useSplitViewEnabled } from '../../components/ShortcutsModal'
 import { SettingsSection, SettingsCard, SettingsToggle, SettingsButtonGroup } from '../../components/settings'
 import { useQuickSearchShortcut } from '../../hooks/useQuickSearchShortcut'
 import { usePanelToggleShortcuts } from '../../hooks/usePanelToggleShortcuts'
@@ -173,6 +173,7 @@ export function ShortcutsPanel() {
   const { enabled, macCtrl, toggle, toggleMacCtrl, saveError } = useShortcutPrefs()
   const globalHotkey = useGlobalHotkey()
   const desktopAgentOffered = useDesktopAgentOffered()
+  const splitViewEnabled = useSplitViewEnabled()
 
   return (
     <div>
@@ -197,7 +198,7 @@ export function ShortcutsPanel() {
         )}
       </SettingsCard>
       {SHORTCUT_GROUPS.map((group, gi) => {
-        const entries = groupShortcuts(group, macCtrl)
+        const entries = groupShortcuts(group, macCtrl, { splitViewEnabled })
         if (entries.length === 0) return null
         return (
           <div key={group}>

@@ -1,6 +1,8 @@
 import { savePrefExplicitly } from '../lib/uiPrefs'
 import { safeGetItem } from '../utils/safeStorage'
 import { Fragment, useEffect, useRef, useState, useMemo } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { fetchDashboardConfig } from '../api/dashboardConfigQuery'
 import { X, Keyboard } from 'lucide-react'
 import { DEFAULT_SHORTCUTS, formatShortcut, formatChordCaps, isMacPlatform, resolveShortcutDef, SHORTCUT_GROUPS, shortcutGroupLabel, shortcutLabel, SHORTCUTS_ENABLED_KEY, SHORTCUTS_ENABLED_EVENT, IS_MAC, MAC_CTRL_DIGITS_KEY, type ShortcutDef } from '../hooks/useKeyboardShortcuts'
 import { useQuickSearchShortcut } from '../hooks/useQuickSearchShortcut'
@@ -86,12 +88,22 @@ export function useShortcutPrefs() {
   return { enabled, macCtrl, toggle, toggleMacCtrl, saveError }
 }
 
+/** Whether Settings → Chat → Split View (`dashboard.session_grid`) is enabled. */
+export function useSplitViewEnabled(): boolean {
+  const { data } = useQuery<{ session_grid?: boolean }>({
+    queryKey: ['dashboardConfig'],
+    queryFn: fetchDashboardConfig,
+    staleTime: 30_000,
+  })
+  return data?.session_grid === true
+}
+
 /**
  * Shortcuts in `group`, with the Mac Ctrl/Option digit display adjustment
  * applied and the user's registry overrides resolved (a rebound entry shows the
  * chord the user chose; an entry the user unbound is not listed).
  */
-export function groupShortcuts(group: string, macCtrl: boolean): ShortcutDef[] {
+export function groupShortcuts(group: string, macCtrl: boolean, opts?: { splitViewEnabled?: boolean }): ShortcutDef[] {
   // The Instances chord (⌘/Ctrl+digit) only works in the Electron shell — in a
   // plain browser those chords are reserved for browser tab switching and the
   // handler never binds (see useInstanceShortcuts). Don't advertise a binding
@@ -104,6 +116,8 @@ export function groupShortcuts(group: string, macCtrl: boolean): ShortcutDef[] {
   const out: ShortcutDef[] = []
   for (const s of DEFAULT_SHORTCUTS.filter(s => s.group === group)) {
     if (!tabIndents && (s.id === 'list-indent' || s.id === 'list-outdent')) continue
+    // Split View is opt-in; its chord only fires while Settings → Chat → Split View is on.
+    if (s.id === 'split-view' && opts?.splitViewEnabled !== true) continue
     // Bound to another action in Settings: that action has the key, so the row would name one that sends nothing.
     if (s.id === 'submit-comments' && isSubmitCommentsChordTaken()) continue
     // When Mac user toggles back to Alt+digit, adjust the display
@@ -488,11 +502,12 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
   }
 
   const submitCommentsTaken = useSubmitCommentsChordTaken()
+  const splitViewEnabled = useSplitViewEnabled()
   const filteredGroups = useMemo(() => {
     void layout // chord glyphs follow the keyboard layout
     void submitCommentsTaken // `groupShortcuts` leaves the row out while it is taken
     return SHORTCUT_GROUPS.map(group => {
-      const entries = groupShortcuts(group, macCtrl)
+      const entries = groupShortcuts(group, macCtrl, { splitViewEnabled })
       const groupName = shortcutGroupLabel(group).toLowerCase()
       const matchingEntries = entries.filter(s => {
         if (!normalizedQuery) return true
@@ -509,7 +524,7 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
       })
       return { group, entries: matchingEntries }
     }).filter(g => g.entries.length > 0)
-  }, [layout, macCtrl, normalizedQuery, queryWithoutPlus, submitCommentsTaken])
+  }, [layout, macCtrl, normalizedQuery, queryWithoutPlus, submitCommentsTaken, splitViewEnabled])
 
   const showSearchEverywhere = useMemo(() => {
     void layout

@@ -200,6 +200,15 @@ describe('ShortcutsModal & subcomponents', () => {
     expect(groupShortcuts('actions', true).map(s => shortcutLabel(s))).not.toContain('Stop generation')
   })
 
+  it('lists the Split View shortcut only when Split View is enabled', () => {
+    expect(groupShortcuts('actions', true).map(s => s.id)).not.toContain('split-view')
+    expect(groupShortcuts('actions', true, { splitViewEnabled: false }).map(s => s.id)).not.toContain('split-view')
+    const enabled = groupShortcuts('actions', true, { splitViewEnabled: true })
+    const entry = enabled.find(s => s.id === 'split-view')
+    expect(entry).toBeDefined()
+    expect(shortcutLabel(entry!)).toBe('Enter split view')
+  })
+
   it('handles Escape key: clears search input first, then closes modal', () => {
     const onClose = vi.fn()
     renderWithQuery(<ShortcutsModal onClose={onClose} />)
