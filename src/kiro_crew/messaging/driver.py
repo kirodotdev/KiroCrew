@@ -175,11 +175,7 @@ def directive_event_observer(tracker: DirectiveTracker) -> Callable[[Any], Await
 
     async def _observe(event: Any) -> None:
         kind = getattr(event, "kind", "")
-        if kind == EVENT_STEER_CONSUMED and event.job_notice:
-            tracker.note_job_notice()
-        elif kind == EVENT_TEXT_CHUNK and not event.control_notice:
-            tracker.note_text(event.text)
-        elif kind == EVENT_TOOL_CALL:
+        if kind == EVENT_TOOL_CALL:
             tracker.record_tool_call(event)
         elif kind == EVENT_TOOL_CALL_UPDATE:
             tracker.record_tool_call_update(event)

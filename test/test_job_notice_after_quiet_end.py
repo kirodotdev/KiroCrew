@@ -24,8 +24,10 @@ from test_nothing_to_do_directive import (
 from test_slack_nudge_wake_directives import _armed, _OneToolProvider, _orchestrator
 
 from kiro_crew import session_directive
+from kiro_crew.acp.engine_fallback import ModelFallbackNotice
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
+    EVENT_MODEL_FALLBACK,
     EVENT_STEER_CONSUMED,
     EVENT_TEXT_CHUNK,
     AcpEvent,
@@ -132,6 +134,12 @@ async def test_a_report_keeps_its_leading_spaces(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_report_that_only_opens_like_the_placeholder_is_shown(tmp_path, monkeypatch):
+    events = [*_quiet(), _notice(), _text("("), _END]
+    assert await _run(tmp_path, monkeypatch, events) == (["("], [])
+
+
+@pytest.mark.asyncio
 async def test_work_on_the_notice_with_no_reply_is_recovered(tmp_path, monkeypatch):
     events = [*_quiet(), _notice(), _core_call("read", "r1"), _result("body", "r1"), _END]
     replies, queued = await _run(tmp_path, monkeypatch, events)
@@ -168,6 +176,10 @@ def test_a_channel_turn_sends_the_report_after_a_job_notice():
     assert "".join(renderer.text) == _REPORT
 
 
+_REFUSED = AcpEvent(
+    kind=EVENT_MODEL_FALLBACK,
+    model_fallback=ModelFallbackNotice("a", "b", cause="refused"),
+)
 _WORK = [_core_call("read", "r1"), _result("body", "r1")]
 
 
@@ -177,6 +189,9 @@ _WORK = [_core_call("read", "r1"), _result("body", "r1")]
     [
         ([_text(_REPORT)], [_REPORT]),
         ([_text(_FILLER), _text(_REPORT)], [_REPORT]),
+        ([_text("(")], ["("]),
+        ([_text("Refused."), _REFUSED, _text(_REPORT)], [_REPORT]),
+        ([_text(_REPORT), *_quiet("q2"), _text(" ")], []),
         ([*_WORK, _text(_REPORT)], [_REPORT]),
         (_WORK, []),
         ([_text(_FILLER)], []),

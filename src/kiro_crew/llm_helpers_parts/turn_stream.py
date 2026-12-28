@@ -350,6 +350,7 @@ async def stream_and_collect(
     on_deny_hit: Callable[[str, str, bool], None] | None = None,
     agent_started: bool = False,
     late: LateApprovals | None = None,
+    restart_reply: Callable[[LLMEvent], bool] | None = None,
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
 
@@ -474,6 +475,8 @@ async def stream_and_collect(
             ``messaging.directive_tracker.DirectiveTracker.observe``. Raising
             from it is logged and swallowed, so observation cannot fail the
             turn.
+        restart_reply: Asked with every event before *on_event*. True drops the text
+            collected so far, so the reply is only what follows the event.
         spec_hooks: The turn's agent spec hooks on a backend that never runs
             them (KAS; ``cron_service.turn_hooks.CronTurnHooks``). Every event
             is shown to it first. On a gated turn its PreToolUse hooks are asked
@@ -668,6 +671,9 @@ async def stream_and_collect(
                     # A native sub-agent's call, named before its permission
                     # request: that request gets none of the turn's waivers.
                     _child_calls.add(event.tool_call_id)
+                if restart_reply is not None and restart_reply(event):
+                    result_text = echo_held = continued_text = refused_kept = ""
+                    refusal = RefusalHopText()
                 if on_event is not None:
                     try:
                         await on_event(event)

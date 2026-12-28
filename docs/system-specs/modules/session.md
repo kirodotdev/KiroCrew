@@ -2294,7 +2294,7 @@ against sweep completeness, and are torn down at `close_all`.
   such a notice by its KAS id (`AcpEvent.job_notice`,
   `kas_background_jobs.is_job_notice`), never by its text. A Slack thread's plain
   monitor wake follows the same rule and posts only the text after the notice
-  (`DirectiveTracker.reply`); a turn
+  (`DirectiveTracker.restarts_reply`); a turn
   `TurnDriver` runs keeps every text after any steer it took in.
   **The end token.** The `nothing_to_do` result asks the model to reply with
   exactly `session_directive.QUIET_END_TOKEN` and nothing else, so

@@ -125,14 +125,12 @@ def is_echo(text: str) -> bool:
     return bool(n) and not text[n:].strip()
 
 
-def reply_past_echo(text: str) -> str:
-    """*text* past every placeholder it opens with, or ``""`` while what is left is
-    blank or could still be one."""
+def past_echo(text: str) -> str:
+    """*text* past every placeholder it opens with."""
     cut = 0
     while more := echo_prefix_len(text, cut):
         cut += more
-    rest = text[cut:].lstrip() if cut else text
-    return "" if not rest.strip() or could_be_echo(rest) else rest
+    return text[cut:].lstrip() if cut else text
 
 
 def could_be_echo(text: str) -> bool:

@@ -446,10 +446,10 @@ class _ChatTurn:
     _tcid_collapsed: "set[str]"
     _tcid_first_source: "dict[str, str]"
     _terminal_directive_applied: "bool"
-    # The text since the turn read a background job's notice after its quiet end, None
-    # when it read none. A reply or a tool call takes the quiet end back
+    # The text chunks since the turn read a background job's notice after its quiet end,
+    # None when it read none. A reply or a tool call takes the quiet end back
     # (``leave_quiet_end``).
-    _text_after_job_notice: "str | None"
+    _held_after_job_notice: "list[Any] | None"
     _terminal_directive_kind: "str"
     _terminal_directive_refused: "bool"
     _terminal_directive_text: "str"
@@ -751,9 +751,9 @@ class _ChatTurn:
         With no output after the notice the quiet end stands: the model read the
         notice and ended quietly again. A later quiet end counts anew.
         """
-        if self._text_after_job_notice is None:
+        if self._held_after_job_notice is None:
             return
-        self._text_after_job_notice = None
+        self._held_after_job_notice = None
         self._terminal_directive_applied = False
         self._terminal_directive_kind = ""
         self._terminal_directive_text = ""

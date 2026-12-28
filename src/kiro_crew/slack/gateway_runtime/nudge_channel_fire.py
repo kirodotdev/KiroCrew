@@ -352,22 +352,23 @@ async def _fire_slack_inner_nudge(
                     on_complete=_capture_raw_completion,
                     undelivered_watch_key=key,
                     on_event=directive_event_observer(_directives),
+                    restart_reply=_directives.restarts_reply,
                     # The spec PreToolUse hooks of the agent the live session runs, asked first.
                     spec_hooks=SessionSpecGate(client, key),
                 ),
                 timeout=_NUDGE_TURN_TIMEOUT,
             )
             # A directive tool result the reply quotes is protocol, not reply text.
-            from kiro_crew.messaging.driver import strip_steering_markers
             from kiro_crew.session_directive import strip_quoted_markers
 
-            # A plain wake has no human-steer path. Its accepted quiet end
-            # is the reply, not any text the provider streams around it, so
-            # both Slack delivery and replay stay quiet. A job notice the turn
-            # answers after it reopens the turn for that answer alone.
-            response = strip_steering_markers(_directives.reply(response or ""))
-            response = strip_quoted_markers(response)
-            if response.strip():
+            response = strip_quoted_markers(response or "")
+            if _directives.terminal_applied:
+                # A plain wake has no human-steer path. Its accepted quiet end
+                # is the reply, not any text the provider streams around it.
+                # Keep both Slack delivery and replay quiet. A job notice read
+                # after it lifts it and restarts the reply (``restarts_reply``).
+                response = ""
+            elif response.strip():
                 response += _error_after_text_notice(_plain_stop)
         else:
 
