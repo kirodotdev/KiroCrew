@@ -747,6 +747,12 @@ async def _run_one(
                     "wake_turn_capped",
                     cap_pause=pause if pause_began or key in _CAP_NOTICE_OWED else None,
                 )
+                if pause_began:
+                    from kiro_crew.agent_sdk import background_tasks as bt
+                    from kiro_crew.dashboard import background_stop_notices as notices
+
+                    session_id, _backend = bt.provider_session(provider)
+                    await notices.tell_model_turns_paused(provider, session_id)
             else:
                 deliver, again = await _stream(turn, provider, stop_gen)
                 if deliver:

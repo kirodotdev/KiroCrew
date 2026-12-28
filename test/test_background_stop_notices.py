@@ -345,6 +345,46 @@ def test_a_note_that_cannot_be_sent_holds_the_stop_up_no_longer_than_its_limit(
     assert not held_job_notices._HELD.get(SID)
 
 
+def test_past_the_hourly_limit_the_model_is_told_once_a_pause_who_cut_its_turn(
+    make_state, provider, monkeypatch
+):
+    from kiro_crew.dashboard import chat_runner
+
+    monkeypatch.setattr(dash_bt, "WAKE_CAP", 1)
+    state = make_state("chat-1")
+    seen: list[tuple[bool, int]] = []
+
+    async def cut_turn(stopped: bool) -> None:
+        turn = SimpleNamespace(_kas_wake=False, _agent_cancel_owed=False)
+        chat_runner._note_kas_wake(state, state.get_slot("chat-1"), turn, provider)
+        assert turn._agent_cancel_owed is stopped
+        for _ in range(5):  # the turn goes on until its cancel lands
+            await asyncio.sleep(0)
+        seen.append((stopped, len(provider.notes())))
+
+    async def scenario() -> None:
+        async def run(stopped: bool) -> None:
+            await asyncio.create_task(cut_turn(stopped))
+            while pending := [t for t in state._background_tasks if not t.done()]:
+                await asyncio.wait_for(asyncio.gather(*pending), 30)
+
+        for stopped in (False, True, True):
+            await run(stopped)
+        assert len(provider.notes()) == 1
+        dash_bt._registry(state)["paused_until"].clear()  # that pause is over
+        await run(True)
+
+    asyncio.run(scenario())
+    # The first cut turn is over before the note goes out: read in it, it starts one more.
+    assert seen == [(False, 0), (True, 0), (True, 1), (True, 1)]
+    assert len(provider.notes()) == 2 and len(state.rows) == 2
+    [note] = set(provider.notes())
+    assert note.startswith("[notification/warning] Kiro Crew stopped the turn")
+    assert "No person interrupted that turn" in note and "still to do" in note
+    # The person reads how long it lasts, never a raw UTC time.
+    assert "For the next 59 min" in state.rows[0][1] or "For the next 60 min" in state.rows[0][1]
+
+
 def test_a_note_ends_no_wait_for_a_job(make_state, provider):
     _stop(make_state("chat-1"))
     assert held_job_notices.take_for_wait(SID, "w1") is False  # the job still runs

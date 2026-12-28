@@ -5420,6 +5420,14 @@ with background jobs on read such a turn. Design record:
   check-in (`PendingWakes.note_queued`), since the job may still run. The note's text names
   the job's id, it ends no `wait`, and it holds the cancel up for at most 5 seconds, its
   sending included. A note KAS did not queue is one log line: the stop goes on.
+- **What the model is told past the hourly limit of job turns.** Past the limit
+  (`dashboard/background_tasks.wake_allowed`; a Slack thread's in `slack/wake_turns.py`) the
+  turn KAS began for a job is cancelled at its first event, and KAS records each client
+  cancel as the person's interruption. So once the first such turn of a pause is over, the
+  session gets one note by the same steer (`background_stop_notices.wake_turn_cut`,
+  `tell_model_turns_paused`): Kiro Crew's limit stopped it, no person did, and what it left
+  undone is still to do at the next message. It starts no turn and changes no limit. The
+  person's notice names the minutes left.
 - **A wake turn takes the chat's Trust and YOLO.** A turn KAS starts when a job ends
   is answered by the chat's Trust (a Crew Mode card trust included) and a YOLO that
   reaches the chat, as any other turn of that chat is: an owner's chat, a conductor's

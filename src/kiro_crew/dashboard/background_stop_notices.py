@@ -1,4 +1,4 @@
-"""Who hears that Kiro Crew stopped a background job, and in which chat.
+"""Who hears that Kiro Crew stopped a background job or its turn, and in which chat.
 
 Two readers, both told by ``dashboard.background_tasks.crew_stop``:
 
@@ -8,6 +8,10 @@ Two readers, both told by ``dashboard.background_tasks.crew_stop``:
 * **The model**, with a note on the job's own session (:func:`tell_model`). KAS names every
   stop a client asks for ``stopReason="user"`` in the job's end notice, so without the note
   the model tells the person that they cancelled the job.
+
+The hourly limit of job turns has the same two readers: ``background_tasks.wake_allowed``
+writes the person's notice, and :func:`tell_model_turns_paused` tells the model, whose
+history shows the turn cut at the limit as one the person interrupted.
 """
 
 from __future__ import annotations
@@ -40,6 +44,14 @@ _STOP_NOTE = (
 _STOP_FAILED_NOTE = (
     'Kiro Crew could not stop the background job "{description}" ({job}): it still runs. Do '
     "not report it as stopped."
+)
+_TURNS_PAUSED_NOTE = (
+    "Kiro Crew stopped the turn that began when a background job ended: background jobs "
+    "started as many turns in the last hour as it allows, and it stops each further one "
+    "until the hour has room again. No person interrupted that turn or cancelled its work or "
+    "its tool calls, so do not say that they did: name Kiro Crew's hourly limit instead. What "
+    "that turn and the ones stopped after it left undone is still to do: do it when the next "
+    "message arrives. The jobs' results can still be read then."
 )
 
 
@@ -109,8 +121,10 @@ async def post_to_channel(state: Any, key: str, text: str) -> None:
 # ── the model: a note on the job's session ──
 
 
-async def _tell(provider: Any, session_id: str, task: bt.BackgroundTask, text: str) -> None:
+async def _tell(provider: Any, session_id: str, about: str, text: str) -> None:
     """Queue *text* as a system notification on *session_id*. Never raises.
+
+    *about* names the note's subject in the log: a job's id, or the turn limit.
 
     KAS queues a ``[notification/...]`` steer whether or not a turn runs, starts no turn
     for it, and the session's next model call reads it: in an idle chat, the one of the
@@ -131,9 +145,9 @@ async def _tell(provider: Any, session_id: str, task: bt.BackgroundTask, text: s
         answer = await asyncio.wait_for(call, _NOTE_TIMEOUT_SECS)
         queued = isinstance(answer, dict) and answer.get("queued") is True
         if not queued:
-            logger.warning("background job %s: the model was not told", task.id)
+            logger.warning("background job %s: the model was not told", about)
     except Exception:  # noqa: BLE001 -- the stop matters more than its note
-        logger.warning("background job %s: the model was not told", task.id, exc_info=True)
+        logger.warning("background job %s: the model was not told", about, exc_info=True)
     if not queued:
         held_job_notices.note_read(session_id, note_id)
 
@@ -141,13 +155,43 @@ async def _tell(provider: Any, session_id: str, task: bt.BackgroundTask, text: s
 async def tell_model(provider: Any, session_id: str, task: bt.BackgroundTask, notice: str) -> None:
     """Tell the model that Kiro Crew is stopping *task*, in the person's *notice*'s words."""
     said = bt.one_line(notice.removeprefix("⚠ "), _NOTICE_MAX)
-    await _tell(provider, session_id, task, _STOP_NOTE.format(notice=said, job=task.id))
+    await _tell(provider, session_id, task.id, _STOP_NOTE.format(notice=said, job=task.id))
 
 
 async def tell_model_failed(provider: Any, session_id: str, task: bt.BackgroundTask) -> None:
     """Tell the model that the stop it was told of did not happen."""
     said = bt.one_line(task.description or task.id, bt.DESCRIPTION_MAX)
-    await _tell(provider, session_id, task, _STOP_FAILED_NOTE.format(description=said, job=task.id))
+    text = _STOP_FAILED_NOTE.format(description=said, job=task.id)
+    await _tell(provider, session_id, task.id, text)
+
+
+async def tell_model_turns_paused(
+    provider: Any, session_id: str, cut_turn: asyncio.Task[Any] | None = None
+) -> None:
+    """Tell the model that Kiro Crew, not the person, cut the job turn past the hourly limit.
+
+    Sent once *cut_turn* is over: a note the cut turn leaves unread would start one more
+    turn, which the limit cuts too.
+    """
+    if cut_turn is not None:
+        await asyncio.wait({cut_turn})
+    await _tell(provider, session_id, "turn limit", _TURNS_PAUSED_NOTE)
+
+
+def wake_turn_cut(state: Any, slot_key: str, provider: Any, session_id: str) -> None:
+    """Tell the model who cuts the turn KAS began past the limit: once a pause.
+
+    Called on that turn. A turn Kiro Crew itself would have begun is refused before it
+    starts, so nothing is cut and it does not come here.
+    """
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    pauses = dash_bt._registry(state)["paused_until"]
+    ends, until, told = pauses[slot_key]
+    if not told:
+        pauses[slot_key] = (ends, until, True)
+        turn = asyncio.current_task()
+        dash_bt._spawn(state, tell_model_turns_paused(provider, session_id, turn))
 
 
 __all__ = [
@@ -156,4 +200,6 @@ __all__ = [
     "stop_place",
     "tell_model",
     "tell_model_failed",
+    "tell_model_turns_paused",
+    "wake_turn_cut",
 ]

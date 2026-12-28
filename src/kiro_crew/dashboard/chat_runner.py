@@ -1957,7 +1957,7 @@ def _note_kas_wake(state: Any, slot: Any, turn: Any, client: Any) -> None:
     Only on a KAS session that started with background jobs on: its reply row names why (``slot._turn_kas_wake_sid``), its approvals follow
     the background-turn mode rule (``turn._kas_wake``), and past the wake cap the
     turn is stopped at its first event as a Stop pressed during its preparation
-    is (``turn._agent_cancel_owed``).
+    is (``turn._agent_cancel_owed``), and the model is told that no person did it.
     """
     from kiro_crew.agent_sdk import background_tasks as _bg
     from kiro_crew.dashboard import background_tasks as _bg_dash
@@ -1974,6 +1974,7 @@ def _note_kas_wake(state: Any, slot: Any, turn: Any, client: Any) -> None:
             _bg_dash.wake_origin_lost(state, slot.key)
         if not _bg_dash.wake_allowed(state, slot.key):
             turn._agent_cancel_owed = True
+            _bg_dash.stop_notices.wake_turn_cut(state, slot.key, client, session_id)
         else:
             _bg_dash.wake_turn_started(state, slot.key, session_id)
     except Exception:  # noqa: BLE001 -- the turn still reads as an agent-started one

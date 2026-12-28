@@ -11,6 +11,7 @@ import asyncio
 import time
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from slack_handler_helpers import _clean_approval_state  # noqa: F401
@@ -575,7 +576,6 @@ async def test_an_inline_wake_settles_its_attempt_before_the_typed_prompt(wake):
 
 def test_the_slack_transport_gate_refuses_a_taken_over_wakes_asks(monkeypatch):
     import importlib
-    from unittest.mock import AsyncMock, MagicMock
 
     from kiro_crew.slack import transport_dispatch
 
@@ -924,6 +924,8 @@ async def test_past_a_cap_a_wake_is_cancelled_and_the_thread_told_once(wake, mon
         await expire(key)
 
     monkeypatch.setattr(wake_turns, "_expire_options", _expire)
+    told = AsyncMock()  # the note that tells the model Kiro Crew, not a person, cut its turn
+    monkeypatch.setattr(dash_bt.stop_notices, "tell_model_turns_paused", told)
     await w.fire()
     for _ in range(2):
         w.sessions.provider = provider = _Provider([LLMEvent(kind="text_chunk", text="late")])
@@ -934,6 +936,7 @@ async def test_past_a_cap_a_wake_is_cancelled_and_the_thread_told_once(wake, mon
     assert "first" in text and "late" not in text
     assert text.count("the most Kiro Crew allows") == 1
     assert ("across all chats" in text) is (cap != "thread")
+    told.assert_awaited_once()
 
 
 def test_a_pinned_answer_or_a_linked_key_registers_no_watch(monkeypatch):
@@ -1422,7 +1425,6 @@ async def test_a_wake_spends_the_threads_last_options_buttons(wake, monkeypatch)
 def test_a_code_channel_top_level_turn_starts_no_wake_runner(monkeypatch, code_channel):
     import importlib
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock, MagicMock
 
     from kiro_crew.slack import transport_dispatch
 
