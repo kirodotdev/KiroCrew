@@ -1255,8 +1255,7 @@ replaces "The event does not say what the turn used" in item 4 above.
    each turn once. When that event has no `usage`, what the turn used is not known; it is not 0. Each
    figure in it is whole or left out. It is left out when one of the wake's own turns did not report
    all of it, when the engine did not end one of them itself (a stall, a time limit, a Stop it did not
-   answer), when a turn is cancelled just as what it used is being saved, and when a person stops the
-   wake while one continuation runs and another waits.
+   answer), and when a person stops the wake while one continuation runs and another waits.
 3. `usage` holds what the engine reported for the wake's own turn and its continuations. Workers the
    Bot started are not in it. Claude Code's token counts leave out the sub-agents it runs itself, here
    and on the dashboard. A message the owner typed into the turn is in it. Credits the engine reports
@@ -1268,8 +1267,7 @@ replaces "The event does not say what the turn used" in item 4 above.
    version it reported when it started; for a harness reached through an adapter, the adapter's
    version. Each is left out when it is not known. `model` is also left out when the engine chose it
    and did not say which, when the engine takes a model only as it starts and never confirms it, when
-   the engine did not end the turn itself, when a turn is cancelled just as what it used is being
-   saved, and when Claude Code moved to another model by itself.
+   the engine did not end the turn itself, and when Claude Code moved to another model by itself.
 5. The gateway keeps these fields beside the stream and adds them to the event when it is read. When
    they cannot be read, or the oldest of them were dropped to keep to a size limit, the event comes
    without them, and no reader is told to resync for that. A gateway older than this amendment gives
