@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from governance_chokepoints_helpers import _isolate  # noqa: F401
@@ -181,6 +183,48 @@ def test_the_facade_asks_no_rule_only_for_the_built_in_server(
 def test_the_facade_refuses_a_bot_with_no_chat_session(monkeypatch: pytest.MonkeyPatch) -> None:
     _install(None)
     assert _facade_refusal(monkeypatch, "", True) == "this Bot has no chat session"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gate", ["host", "facade"])
+@pytest.mark.parametrize("session", ["dashboard:member-momo", ""])
+@pytest.mark.parametrize("write_fails", [False, True])
+async def test_builtin_session_decision_is_audited_without_changing_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    gate: str,
+    session: str,
+    write_fails: bool,
+) -> None:
+    _install(DENY_MESSAGING)
+    caller_thread = threading.get_ident()
+    audit_threads = []
+
+    def write(**kwargs: Any) -> None:
+        audit_threads.append(threading.get_ident())
+        if write_fails:
+            raise OSError("SEL unavailable")
+
+    audit = Mock(side_effect=write)
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: SimpleNamespace(log_governance_decision=audit))
+    if gate == "host":
+        assert await bot_messaging_boot.bot_posts_permitted(session, bot_messaging.SERVER) is bool(
+            session
+        )
+    else:
+        expected = None if session else "this Bot has no chat session"
+        assert _facade_refusal(monkeypatch, session, True) == expected
+
+    audit.assert_called_once_with(
+        session_key=session,
+        tool_name="channel_server",
+        scope="bot_messaging.session",
+        item=bot_messaging.SERVER,
+        outcome="allowed" if session else "denied",
+        reason="this Bot has a chat session" if session else "this Bot has no chat session",
+    )
+    assert (audit_threads[0] != caller_thread) is (gate == "host")
+    assert capsys.readouterr() == ("", "")
 
 
 def test_a_denied_messaging_capability_still_holds_the_core_messaging_tools() -> None:

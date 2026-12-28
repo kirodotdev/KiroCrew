@@ -95,7 +95,9 @@ def _serve(
         # core of the Bot chat, so neither rule applies to it: only a Bot with no
         # chat session, an identity nobody can name, is refused.
         if builtin:
-            return None if session else "this Bot has no chat session"
+            from kiro_crew.channel_host.bot_messaging_boot import bot_messaging_refusal
+
+            return bot_messaging_refusal(session, member)
         why = _vet_messaging_governance(session, "channel_server")
         if why is not None:
             return why

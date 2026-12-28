@@ -327,7 +327,9 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   (`events/stream`), so the events it needs start with it; `mcp_events` (the auto
   events shim for kit servers) and the `slack_v2` servers stay off until they are
   set up. `bot_messaging.preview_on` is `edition_locks.preview_on`. There is no
-  `bot_messaging` setting. It is read at gateway start: `start_channel_host` calls
+  `bot_messaging` setting. An unreadable config layer turns the preview off
+  (`FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG`), since it may hold the owner's opt-out.
+  It is read at gateway start: `start_channel_host` calls
   `bot_messaging_boot.start_bot_messaging`, which asks `preview_gate` and runs
   Kiro bot messaging on a host of its own, with no `channel_servers` entry,
   registering its stop with `pre_exec_stops` (`bot-messaging`). In Settings its
@@ -354,7 +356,11 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   exemption follows what the server is, never its name. The same server package
   run as a `channel_servers` entry gets the plain gate and keeps the list. Only its
   Feature Preview turns it on or off (an LTS build reads every preview off). A Bot
-  with no chat session has no identity, so both places still refuse it. Membership,
+  with no chat session has no identity, so both places still refuse it. Each gate
+  records that session-presence decision through the shared `bot_messaging_refusal`
+  helper as a best-effort Security Event Log row (`channel_server`, scope
+  `bot_messaging.session`), off the host event loop and without changing the answer
+  or writing to the facade's stdout or stderr if the audit fails. Membership,
   the home-channel limit, redaction and tool approval are unchanged, and
   `capabilities.messaging` still holds every other agent message, every
   `channel_servers` entry's tools included.

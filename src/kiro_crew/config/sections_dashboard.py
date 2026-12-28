@@ -89,10 +89,12 @@ FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = ("installed_app_crew_api",)
 
 #: Feature previews that read as off while a config layer cannot be read, since it may
 #: hold the owner's ``false`` (``edition_locks.effective_previews``): each default-on one,
-#: and ``ask_kiro_crew``, whose desktop app holds a global shortcut on this answer.
+#: ``ask_kiro_crew``, whose desktop app holds a global shortcut on this answer, and
+#: ``bot_messaging``, whose built-in chat server must respect an unread opt-out.
 FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG: tuple[str, ...] = (
     *FEATURE_PREVIEW_DEFAULT_ON,
     "ask_kiro_crew",
+    "bot_messaging",
 )
 
 

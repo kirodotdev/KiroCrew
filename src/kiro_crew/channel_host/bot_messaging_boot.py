@@ -141,11 +141,31 @@ def warn_if_messaging_would_hold_it() -> bool:
     return True
 
 
+def bot_messaging_refusal(session: str, member: str) -> str | None:
+    """Decide and audit session presence, without asking a governance rule."""
+    refusal = None if session else "this Bot has no chat session"
+    try:
+        from kiro_crew.sel import sel
+
+        sel().log_governance_decision(
+            session_key=session,
+            tool_name="channel_server",
+            scope="bot_messaging.session",
+            item=member,
+            outcome="allowed" if refusal is None else "denied",
+            reason=refusal or "this Bot has a chat session",
+        )
+    except Exception:
+        # Best-effort audit: never change the answer or write to a stdio facade.
+        pass
+    return refusal
+
+
 async def bot_posts_permitted(session: str, member: str) -> bool:
     """Whether one Bot may use bot messaging's tools now: any Bot with a chat session.
     No governance rule is asked; with no session there is no identity, so the
-    answer is no."""
-    return bool(session)
+    answer is no. Keep SEL initialization and writes off the event loop."""
+    return await asyncio.to_thread(bot_messaging_refusal, session, member) is None
 
 
 async def start_bot_messaging(orch: Any) -> None:
