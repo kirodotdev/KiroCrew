@@ -175,6 +175,9 @@ class _Sessions:
     def find_mirror_sessions(self, link: Any, *, inbound_only: bool = False) -> list[str]:
         return []
 
+    def inbound_mirror_owners(self, link: Any) -> dict[str, bool]:
+        return dict.fromkeys(self.find_mirror_sessions(link, inbound_only=True), False)
+
 
 class _Resume:
     """Routing stub: this conversation owns itself and owes no detach notice."""

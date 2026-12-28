@@ -28,7 +28,7 @@ from kiro_crew.dashboard.handlers.sessions_parts import delete_claim, slot_teard
 from kiro_crew.history import transcript_stem
 from kiro_crew.messaging.link import ChannelLink, legacy_dashboard_mirror_key
 from kiro_crew.session import FirstTurnState, SessionManager, _Session
-from kiro_crew.telegram.session_resume import TelegramSessionResume
+from kiro_crew.telegram.session_resume import ResumeReleaseError, TelegramSessionResume
 from kiro_crew.testing.wait import await_until
 
 CHANNEL_KEY = "telegram:old-bot:direct:123:gen1"
@@ -153,7 +153,9 @@ async def test_deleting_another_chat_keeps_the_link(env) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["a later session", "a running turn", "an open tab"])
+@pytest.mark.parametrize(
+    "change", ["a later session", "a running turn", "a starting turn", "an open tab"]
+)
 async def test_a_conversation_in_use_again_keeps_its_link(env, change) -> None:
     """A message landing between the unlink and the cleanup starts the key again."""
     slot = await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
@@ -165,6 +167,9 @@ async def test_a_conversation_in_use_again_keeps_its_link(env, change) -> None:
         env.sessions._advance_session_generation(CHANNEL_KEY)
     elif change == "a running turn":
         await env.sessions._sessions[CHANNEL_KEY].semaphore.acquire()
+    elif change == "a starting turn":
+        # Reserved before the claim, and no session is registered until its provider is up.
+        env.sessions._allocation_boundary()._allocation_reservations[CHANNEL_KEY] = {object()}
     else:
         env.state.get_or_create_slot(stem, linked_session_key=CHANNEL_KEY)
 
@@ -387,17 +392,48 @@ async def test_a_dashboard_chat_named_like_a_channel_chat_keeps_its_link(env) ->
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("closed", [True, False], ids=["closed", "open"])
-async def test_a_leftover_copy_of_the_old_tab_does_not_hold_the_link(env, closed) -> None:
-    """An upgraded install can keep the old tab's transcript beside the channel chat's."""
+@pytest.mark.parametrize("first", ["channel", "dashboard"])
+async def test_a_link_either_of_two_chats_could_own_goes_with_the_last_one(
+    env, closed, first
+) -> None:
+    """From before nonces: the channel chat's own link, or a dashboard chat's of that name."""
     slot = await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
     legacy = _move_link_to_the_older_spelling(env)
     await asyncio.to_thread(env.state.conversation_log.append, legacy, "user", "from the old tab")
+    order = [transcript_stem(CHANNEL_KEY), transcript_stem(legacy)]
+    if first == "dashboard":
+        order.reverse()
     async with TestClient(TestServer(env.app)) as client:
         if closed:
             await _ok(await client.delete(f"/api/chat/slots/{slot}"))
-        await _ok(await client.delete(f"/api/sessions/{transcript_stem(CHANNEL_KEY)}"))
+        await _ok(await client.delete(f"/api/sessions/{order[0]}"))
+        assert env.sessions.get_mirror_link(legacy) == LINK
 
+        await _ok(await client.delete(f"/api/sessions/{order[1]}"))
         assert await _connect_new_bot(client) == 200
+
+
+@pytest.mark.asyncio
+async def test_a_failed_unlink_does_not_change_whose_link_it_is(env, monkeypatch) -> None:
+    """Its rollback puts the old link back; with a nonce it would pass for the other chat's."""
+    slot = await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
+    legacy = _move_link_to_the_older_spelling(env)
+    await asyncio.to_thread(env.state.conversation_log.append, legacy, "user", "from the old tab")
+    resume = TelegramSessionResume(env.sessions, env.state.conversation_log, {123})
+
+    async def disk_full():
+        raise OSError("no space left on device")
+
+    async with TestClient(TestServer(env.app)) as client:
+        await _ok(await client.delete(f"/api/chat/slots/{slot}"))
+        with monkeypatch.context() as failing:
+            failing.setattr(env.sessions, "aflush", disk_full)
+            with pytest.raises(ResumeReleaseError):
+                await resume.leave_resumed_session(123, None)
+        assert env.sessions.get_mirror_link(CHANNEL_KEY) == LINK
+
+        await _ok(await client.delete(f"/api/sessions/{transcript_stem(legacy)}"))
+        assert env.sessions.get_mirror_link(CHANNEL_KEY) == LINK
 
 
 @pytest.mark.asyncio
@@ -544,6 +580,27 @@ async def test_a_pending_release_never_clears_a_replacement_binding(env):
     assert sm.clear_mirror_links_at(LINK) == []
     await sm.aclose()
     assert sm.find_mirror_sessions(replacement, inbound_only=True) == [DASHBOARD_KEY]
+
+
+@pytest.mark.asyncio
+async def test_a_released_owner_connected_elsewhere_is_not_read_as_live(env, monkeypatch) -> None:
+    """Another thread connects the key to a second conversation while the first is looked up."""
+    sm = env.sessions._session_map
+    resume = TelegramSessionResume(env.sessions, env.state.conversation_log, {123})
+    await asyncio.to_thread(sm.set_mirror_link, DASHBOARD_KEY, LINK, accepts_inbound=True)
+    sm.delete(DASHBOARD_KEY, reason="session_destroyed")
+    find = type(sm).find_mirror_sessions
+
+    def then_connect_elsewhere(self, link, **kwargs):
+        found = find(self, link, **kwargs)
+        sm.set_mirror_link(DASHBOARD_KEY, ChannelLink("telegram", "456"), accepts_inbound=True)
+        return found
+
+    monkeypatch.setattr(type(sm), "find_mirror_sessions", then_connect_elsewhere)
+    owner = resume.resolve_inbound(123, None)
+
+    assert (owner.key, owner.releasing) == (DASHBOARD_KEY, True)
+    await sm.aclose()
 
 
 def _refuse_writes(monkeypatch) -> None:

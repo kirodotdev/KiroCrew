@@ -191,6 +191,9 @@ class _Sessions:
         # because Teams routes EVERY message through the resume resolver.
         return []
 
+    def inbound_mirror_owners(self, link) -> dict[str, bool]:
+        return dict.fromkeys(self.find_mirror_sessions(link, inbound_only=True), False)
+
     def is_busy(self, key) -> bool:
         self.busy_checks += 1
         idx = min(self.busy_checks - 1, len(self._busy) - 1)

@@ -76,6 +76,9 @@ class _Sessions:
     def find_mirror_sessions(self, link: ChannelLink, *, inbound_only: bool = False) -> list[str]:
         return [k for k, row in self.rows.items() if row == link and k in self.inbound]
 
+    def inbound_mirror_owners(self, link: Any) -> dict[str, bool]:
+        return dict.fromkeys(self.find_mirror_sessions(link, inbound_only=True), False)
+
     def get_origin_link(self, key: str) -> ChannelLink | None:
         return self.origins.get(key)
 

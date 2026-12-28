@@ -5884,13 +5884,15 @@ The entry and its settings stay. If a batch writer holds the map lock, the clear
 the flush wait for it in a worker. Once the loop acquires the lock without blocking,
 it checks session ownership and clears the matching binding in one critical section.
 The link is kept when the entry holds another binding than the claim read, the
-generation moved other than by the delete's own teardown, a turn is running on the key,
-or a live slot owns it. A session that merely exists is no proof of a successor: a
+generation moved other than by the delete's own teardown, a turn is running or starting
+on the key, or a live slot owns it. A session that merely exists is no proof of a successor: a
 channel chat's session outlives its tab. A `dashboard:<channel stem>` entry can be the
-channel chat's older spelling or a dashboard chat of that name; the binding's nonce
-tells them apart, since a channel chat's link is made under its channel key only. With
-one it goes with the dashboard chat's own transcript, without one with the channel
-chat's. Closing a chat never releases its link.
+channel chat's older spelling or a dashboard chat of that name. While transcripts of
+both names exist, a binding with a nonce goes with the dashboard chat's own transcript,
+since a channel chat's link is made under its channel key only. One without a nonce
+could be either's, so it stays until the last of the two is deleted. A rollback that
+puts a binding back restores its nonce, or its lack of one (`set_mirror_link(nonce=)`),
+so it never changes whose link it is. Closing a chat never releases its link.
 
 Removing a deleted chat's link, alone or with its session row, queues the removal with
 the first snapshot ticket that can contain it. A destroyed row that holds no link is not
@@ -5898,10 +5900,13 @@ queued: if its save fails, no link can come back. Until that snapshot or a newer
 lands, the pending inbound owner still occupies the conversation for competing claims,
 but takes no turn: its binding, mute included, is already gone from memory, so inbound
 routing refuses the message and asks for a resend (`InboundResolution.releasing`), and
-settles nothing. A press on a Telegram or Discord model picker is refused as stale, so
+settles nothing. `SessionMap.inbound_mirror_owners` answers the owner and whether it is
+only being released from one look at the conversation. A press on a Telegram or Discord model picker is refused as stale, so
 it cannot switch the deleted chat's session. A new binding on the same key takes
 precedence. Unlink by location only clears stored bindings. The successful write
-releases the inbound-unbind audit and the channel's detach notice.
+releases the inbound-unbind audit and the channel's detach notice. That notice names a
+deleted session by its key, since a slot under the key may by then be a later chat's, and
+gives the transport's own `sessions_command` as the way back.
 The delete routes wait for pending removals before answering. An unrelated dirty
 map alone does not require a save. A failed save returns 503
 `channel_link_release_unsaved` and keeps the removal and its notice pending for

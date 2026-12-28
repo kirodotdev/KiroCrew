@@ -933,7 +933,7 @@ class TestModelPicker:
         sess.set_mirror_link("dashboard:old", link, accepts_inbound=True)
         await d.handle_message(_inbound("!model"))
         if releasing:
-            sess.has_mirror_row = lambda _key: False
+            sess.inbound_mirror_owners = lambda _link: {"dashboard:old": True}
         await d.on_interaction(
             DiscordInteraction(
                 interaction_id="i1",
@@ -959,11 +959,11 @@ class TestModelPicker:
         if press == "used":
             d._model_pickers.clear()
         seen = []
-        find = sess.find_mirror_sessions
+        owners = sess.inbound_mirror_owners
         monkeypatch.setattr(
             sess,
-            "find_mirror_sessions",
-            lambda *args, **kwargs: seen.append(args) or find(*args, **kwargs),
+            "inbound_mirror_owners",
+            lambda link: seen.append(link) or owners(link),
         )
         await d.on_interaction(
             DiscordInteraction(

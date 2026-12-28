@@ -1635,6 +1635,7 @@ class SessionMap:
     mirror_link_nonce = _links.mirror_link_nonce
     slack_link_nonce = _links.slack_link_nonce
     find_mirror_sessions = _links.find_mirror_sessions
+    inbound_mirror_owners = _links.inbound_mirror_owners
     mirror_rows = _links.mirror_rows
     clear_mirror_row_if = _links.clear_mirror_row_if
     clear_mirror_links_at = _links.clear_mirror_links_at

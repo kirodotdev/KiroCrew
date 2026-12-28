@@ -674,14 +674,11 @@ class SessionBinder:
     # -- reads ---------------------------------------------------------------
     def resolve_inbound(self, link: ChannelLink) -> InboundResolution:
         """Resolve this conversation's inbound owner, keeping "none" and "many" apart."""
-        matches = self.sessions.find_mirror_sessions(link, inbound_only=True)
-        if len(matches) == 1:
-            return InboundResolution(
-                key=matches[0],
-                ambiguous=False,
-                releasing=not self.sessions.has_mirror_row(matches[0]),
-            )
-        if matches:
+        owners = self.sessions.inbound_mirror_owners(link)
+        if len(owners) == 1:
+            ((key, releasing),) = owners.items()
+            return InboundResolution(key=key, ambiguous=False, releasing=releasing)
+        if owners:
             logger.error(
                 "%s resume: ambiguous inbound bindings for a conversation; routing denied",
                 self.channel_type,
@@ -911,6 +908,7 @@ class SessionBinder:
             releasing = seen.key is not None or seen.ambiguous
             cleared: list[str] = []
             links_before: dict[str, ChannelLink] = {}
+            nonces_before: dict[str, str] = {}
             if releasing:
                 # Evidence BEFORE mutation, for the reason in the docstring.
                 try:
@@ -944,6 +942,7 @@ class SessionBinder:
                     key: self.sessions.get_mirror_link(key) or link
                     for key in self.sessions.find_mirror_sessions(link)
                 }
+                nonces_before = {key: self.sessions.mirror_link_nonce(key) for key in links_before}
                 # Free every co-located occupant, so unlink cannot leave an ambiguous
                 # owner behind.
                 cleared = self.sessions.clear_mirror_links_at(
@@ -982,6 +981,7 @@ class SessionBinder:
                             restorable_link(key, links_before.get(key, link)),
                             accepts_inbound=key in inbound_before,
                             reason=UNBIND_REASON_USER_UNLINK,
+                            nonce=nonces_before.get(key),
                         )
                     except Exception:
                         # Nothing further to try: the refusal is already being raised, and
@@ -1309,13 +1309,14 @@ class SessionResumeController:
             # peer): the rollback undoes only a row that is still this one, whole.
             stored_row: ChannelLink | None = None
             selected_original: ChannelLink | None = None
+            selected_nonce = ""
             selected_was_inbound = False
             late_conflict: str | None = None
             late_owner_refused = False
             # Each displaced occupant's OWN row, captured before it is cleared, so a
             # rollback puts back what stood there -- recorded peer and admission
             # verbatim, as ``restorable_link`` allows -- rather than this pick's link.
-            displaced_before: dict[str, ChannelLink | None] = {}
+            displaced_before: dict[str, tuple[ChannelLink | None, str]] = {}
 
             # Both batches run in a WORKER THREAD. ``batched_save`` holds
             # ``session_map._MAP_LOCK`` across the block and rewrites the whole map
@@ -1330,7 +1331,8 @@ class SessionResumeController:
             # into the critical section. ``self.binder.lock`` is still held around
             # both, so a second PICKER cannot interleave with this transaction.
             def commit_binding() -> None:
-                nonlocal claimed, stored_row, selected_original, selected_was_inbound
+                nonlocal claimed, stored_row
+                nonlocal selected_original, selected_nonce, selected_was_inbound
                 nonlocal late_conflict, late_owner_refused
                 with self.sessions.batched_save():
                     if still_owner is not None and not still_owner():
@@ -1348,12 +1350,14 @@ class SessionResumeController:
                         late_conflict = conflict_now
                         return
                     selected_original = self.sessions.get_mirror_link(choice.key)
+                    selected_nonce = self.sessions.mirror_link_nonce(choice.key)
                     selected_was_inbound = choice.key in self.sessions.find_mirror_sessions(
                         link, inbound_only=True
                     )
                     for displaced_key in displaced_now:
-                        displaced_before[displaced_key] = self.sessions.get_mirror_link(
-                            displaced_key
+                        displaced_before[displaced_key] = (
+                            self.sessions.get_mirror_link(displaced_key),
+                            self.sessions.mirror_link_nonce(displaced_key),
                         )
                         if self.sessions.clear_mirror_link(
                             displaced_key, reason=UNBIND_REASON_ORIGIN_REBIND
@@ -1408,10 +1412,12 @@ class SessionResumeController:
                                 restorable_link(choice.key, selected_original),
                                 accepts_inbound=selected_was_inbound,
                                 reason=UNBIND_REASON_ORIGIN_REBIND,
+                                nonce=selected_nonce,
                             )
                     for displaced_key in cleared:
                         if self.sessions.get_mirror_link(displaced_key) is None:
-                            original = displaced_before.get(displaced_key) or ChannelLink(
+                            original, nonce = displaced_before[displaced_key]
+                            original = original or ChannelLink(
                                 link.channel_type,
                                 channel_id=link.channel_id,
                                 thread_id=link.thread_id,
@@ -1421,6 +1427,7 @@ class SessionResumeController:
                                 restorable_link(displaced_key, original),
                                 accepts_inbound=False,
                                 reason=UNBIND_REASON_ORIGIN_REBIND,
+                                nonce=nonce,
                             )
 
             try:

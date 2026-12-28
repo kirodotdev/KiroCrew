@@ -20,9 +20,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.discord.transport import DiscordTransport
 from kiro_crew.messaging.link import ChannelLink
+from kiro_crew.teams.transport import TeamsTransport
+from kiro_crew.telegram.transport import TelegramTransport
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN, github_classic
 from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.webex.transport import WebexTransport
 
 KEY = "discord:kirocrew:direct:42"
 
@@ -49,6 +53,8 @@ def _has_running_loop() -> bool:
 
 
 class _Transport:
+    sessions_command = "!sessions"
+
     def __init__(self, fail: bool = False, proactive: bool = True) -> None:
         self.sent: list[tuple[str, str, str | None]] = []
         self.fail = fail
@@ -248,6 +254,32 @@ class TestDelivery:
     ) -> None:
         """No slot displays the session, so the key is what identifies it."""
         assert KEY in await _sent(state, reason="session_destroyed")
+
+    @pytest.mark.asyncio
+    async def test_a_deleted_session_is_never_named_by_a_later_chats_title(
+        self, state: DashboardState
+    ) -> None:
+        """The notice waits for the save, and by then another chat can hold the key."""
+        text = await _sent(state, title="Someone else's plans", reason="session_destroyed")
+        assert "Someone else's plans" not in text
+        assert KEY in text
+
+    @pytest.mark.parametrize(
+        "transport_cls, command",
+        [
+            (DiscordTransport, "!sessions"),
+            (TelegramTransport, "/session"),
+            (TeamsTransport, "/sessions"),
+            (WebexTransport, ""),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_the_way_back_is_the_channels_own_command(
+        self, state: DashboardState, monkeypatch, transport_cls, command: str
+    ) -> None:
+        monkeypatch.setattr(_Transport, "sessions_command", transport_cls.sessions_command)
+        text = await _sent(state)
+        assert text.endswith(f"Run `{command}` to reattach." if command else "from the dashboard.")
 
     @pytest.mark.parametrize(
         "transport, permit",

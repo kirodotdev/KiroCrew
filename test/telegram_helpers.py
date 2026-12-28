@@ -478,6 +478,9 @@ class FakeSessions:
             if candidate == link and (not inbound_only or key in self.inbound_keys)
         ]
 
+    def inbound_mirror_owners(self, link: Any) -> dict[str, bool]:
+        return dict.fromkeys(self.find_mirror_sessions(link, inbound_only=True), False)
+
     async def aflush(self) -> None:
         return None
 

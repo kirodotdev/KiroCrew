@@ -341,8 +341,8 @@ async def _release_channel_links(
     to every other session (``SessionMap.mirror_claim_blockers``).
 
     A closed channel chat's session outlives its tab, so a session existing under the key
-    proves nothing. The link is kept when a slot owns the key, when a turn is running on
-    it, when its generation moved after the claim, or when the row holds another binding
+    proves nothing. The link is kept when a slot owns the key, when a turn is running or
+    starting on it, when its generation moved after the claim, or when the row holds another binding
     than the claim read: a successor holds it then. *destroyed* is the session this delete
     tore down, whose generation that teardown advanced once. The checks and the clear have
     no ``await`` between them. Only the link goes; the row's settings stay.
@@ -367,6 +367,7 @@ async def _release_channel_links(
             return (
                 state.sessions.session_generation(link.owner) == link.generation + own_teardown
                 and not state.sessions.is_busy(link.owner)
+                and not state.sessions._has_allocation_reservation(link.owner)
                 and not any(
                     slot_owns_session(state, held, key) for held in {link.owner, link.row_key}
                 )

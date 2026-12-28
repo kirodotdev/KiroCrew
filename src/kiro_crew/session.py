@@ -793,6 +793,7 @@ class SessionManager:
     set_origin_link = _links.set_origin_link
     get_origin_link = _links.get_origin_link
     find_mirror_sessions = _links.find_mirror_sessions
+    inbound_mirror_owners = _links.inbound_mirror_owners
     mirror_rows = _links.mirror_rows
     clear_mirror_row_if = _links.clear_mirror_row_if
     mirror_claim_blockers = _links.mirror_claim_blockers

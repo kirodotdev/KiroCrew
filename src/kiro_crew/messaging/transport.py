@@ -364,6 +364,8 @@ class MessagingTransport(ABC):
     """
 
     channel_type: str = ""
+    #: What a person types here to pick a session to resume; "" where there is no such command.
+    sessions_command: str = ""
     capabilities: TransportCapabilities
 
     def __init_subclass__(cls, **kwargs: Any) -> None:

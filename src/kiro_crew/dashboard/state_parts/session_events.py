@@ -325,13 +325,10 @@ _SESSION_RECYCLED_NOTICE = (
 
 
 #: Sent to a conversation that just lost its inbound resume binding, so the next
-#: message landing in a brand-new session is explained rather than mysterious.
-#: ``!sessions`` is Discord's command and Discord is the only transport that binds
-#: inbound, so the instruction is reachable wherever this notice can arrive.
-_INBOUND_UNBIND_NOTICE = (
-    '🔗 This conversation was detached from session "{title}" — {why}. '
-    "Run `!sessions` to reattach."
-)
+#: message landing in a brand-new session is explained rather than mysterious. The way
+#: back is added only for a transport that names its ``sessions_command``.
+_INBOUND_UNBIND_NOTICE = '🔗 This conversation was detached from session "{title}" — {why}.'
+_INBOUND_UNBIND_REATTACH = " Run `{command}` to reattach."
 
 
 #: Human phrasing per audited reason, so the notice never shows an audit token.
@@ -813,10 +810,16 @@ async def _notify_inbound_unbind(
             )
             return
         resolved, transport = target
+        # A deleted session's notice waits for the save, so a slot under its key now
+        # belongs to a later chat, whose title this conversation must not be told.
+        deleted = reason == UNBIND_REASON_SESSION_DESTROYED
         notice = _INBOUND_UNBIND_NOTICE.format(
-            title=self._unbind_notice_title(key),
+            title=key if deleted else self._unbind_notice_title(key),
             why=_INBOUND_UNBIND_WHY.get(reason, _INBOUND_UNBIND_WHY_DEFAULT),
         )
+        command = getattr(transport, "sessions_command", "")
+        if command:
+            notice += _INBOUND_UNBIND_REATTACH.format(command=command)
         # The title is user-controlled (a rename, or an LLM-authored one), so
         # the rendered notice goes through the SHARED outbound display sink —
         # display canonicalization, exfiltration URLs, credentials, then

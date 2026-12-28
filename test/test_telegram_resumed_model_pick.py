@@ -59,7 +59,7 @@ def test_a_press_never_switches_a_chat_whose_link_is_being_released(releasing: b
     )
     asyncio.run(d.handle_message(_dm("/model")))
     if releasing:
-        sess.has_mirror_row = lambda _key: False
+        sess.inbound_mirror_owners = lambda _link: {"dashboard:old": True}
 
     asyncio.run(d.on_callback(_press("m:1")))
 

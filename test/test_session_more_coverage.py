@@ -159,27 +159,35 @@ class TestSessionMapDelegation:
         smap.channel_key_for_stem.assert_called_once_with("channel_slack_C1")
 
     @pytest.mark.parametrize(
-        "kwargs, accepts_inbound, reason",
+        "kwargs, accepts_inbound, reason, nonce",
         [
             pytest.param(
                 {"accepts_inbound": True},
                 True,
                 UNBIND_REASON_UNSPECIFIED,
+                None,
                 id="forwards_accepts_inbound_as_a_keyword",
             ),
             pytest.param(
-                {"reason": "origin_rebind"}, False, "origin_rebind", id="forwards_a_callers_reason"
+                {"reason": "origin_rebind"},
+                False,
+                "origin_rebind",
+                None,
+                id="forwards_a_callers_reason",
+            ),
+            pytest.param(
+                {"nonce": ""}, False, UNBIND_REASON_UNSPECIFIED, "", id="forwards_a_restored_nonce"
             ),
         ],
     )
-    def test_set_mirror_link(self, mgr, smap, kwargs, accepts_inbound, reason) -> None:
+    def test_set_mirror_link(self, mgr, smap, kwargs, accepts_inbound, reason, nonce) -> None:
         """The unbind reason rides along on the same call: a rebind through this
         wrapper can displace an inbound binding, and the map's audit is what
         records which caller did it."""
         link = ChannelLink(channel_type="discord", channel_id="C9")
         assert mgr.set_mirror_link("dashboard:a", link, **kwargs) is None
         smap.set_mirror_link.assert_called_once_with(
-            "dashboard:a", link, accepts_inbound=accepts_inbound, reason=reason
+            "dashboard:a", link, accepts_inbound=accepts_inbound, reason=reason, nonce=nonce
         )
 
     def test_get_mirror_link_returns_the_stored_link(self, mgr, smap) -> None:

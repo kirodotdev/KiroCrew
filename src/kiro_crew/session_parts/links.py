@@ -120,19 +120,22 @@ def set_mirror_link(
     *,
     accepts_inbound: bool = False,
     reason: str = UNBIND_REASON_UNSPECIFIED,
+    nonce: str | None = None,
 ) -> None:
     """Bind (or clear) a session's channel-neutral mirror target.
 
     ``accepts_inbound`` upgrades a non-Slack outbound mirror into a
     persisted session-resume binding. Slack owns its dedicated reverse
     index; other channels use :meth:`find_mirror_sessions`. ``reason`` is
-    recorded when this call ends an existing inbound binding.
+    recorded when this call ends an existing inbound binding. ``nonce`` restores the
+    identity of a binding a rollback puts back; see ``SessionMap.set_mirror_link``.
     """
     self._session_map.set_mirror_link(
         key,
         link,
         accepts_inbound=accepts_inbound,
         reason=reason,
+        nonce=nonce,
     )
 
 
@@ -277,6 +280,12 @@ def find_mirror_sessions(
         link,
         inbound_only=inbound_only,
     )
+
+
+def inbound_mirror_owners(self: SessionManager, link: ChannelLink) -> dict[str, bool]:
+    """The inbound owners of *link*, each with whether its deleted binding is only waiting
+    for a save; see ``SessionMap.inbound_mirror_owners``."""
+    return self._session_map.inbound_mirror_owners(link)
 
 
 def mirror_rows(self: SessionManager) -> dict[str, dict[str, Any]]:

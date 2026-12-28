@@ -177,6 +177,9 @@ class FakeSessions:
         # because Teams routes EVERY message through the resume resolver.
         return []
 
+    def inbound_mirror_owners(self, link) -> dict[str, bool]:
+        return dict.fromkeys(self.find_mirror_sessions(link, inbound_only=True), False)
+
     def is_busy(self, key) -> bool:
         return self._busy
 

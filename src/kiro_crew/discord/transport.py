@@ -144,6 +144,7 @@ class DiscordTransport(MessagingTransport):
     """Concrete Discord transport over the low-level ``DiscordClient``."""
 
     channel_type = "discord"
+    sessions_command = "!sessions"
 
     def __init__(
         self,

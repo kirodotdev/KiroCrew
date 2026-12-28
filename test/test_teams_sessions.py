@@ -155,6 +155,12 @@ class _Sessions:
             if bound == link and (not inbound_only or key in self.inbound_keys)
         ]
 
+    def mirror_link_nonce(self, key: str) -> str:
+        return ""
+
+    def inbound_mirror_owners(self, link: Any) -> dict[str, bool]:
+        return dict.fromkeys(self.find_mirror_sessions(link, inbound_only=True), False)
+
     def get_mirror_link(self, key):
         return self.mirror_links.get(key)
 
@@ -162,7 +168,7 @@ class _Sessions:
         return key in self.mirror_links
 
     def set_mirror_link(
-        self, key, link, *, accepts_inbound: bool = False, reason: str = ""
+        self, key, link, *, accepts_inbound: bool = False, reason: str = "", nonce=None
     ) -> None:
         self.mirror_links[key] = link
         if accepts_inbound:

@@ -195,6 +195,9 @@ def _turn_sessions(backend: Backend) -> Any:
         def find_mirror_sessions(self, link: Any, *, inbound_only: bool = False) -> list:
             return []
 
+        def inbound_mirror_owners(self, link: Any) -> dict[str, bool]:
+            return dict.fromkeys(self.find_mirror_sessions(link, inbound_only=True), False)
+
         def is_mirror_paused(self, key: str, *, origin: bool = False) -> bool:
             return False
 
