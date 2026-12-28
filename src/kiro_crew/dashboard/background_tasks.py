@@ -1072,16 +1072,7 @@ def jobs_held(provider: Any) -> bool:
     a job whose wake never comes stops holding the session then. Read by the
     context cap (``chat_turn.context_cap``). Unknown reads as held. Never raises.
     """
-    if provider is None:
-        return False
-    try:
-        session_id = bt.provider_session(provider)[0]
-        held = bool(session_id) and bool(
-            bt.STORE.running(session_id) or bt.STORE.wake_may_follow(session_id)
-        )
-    except Exception:  # noqa: BLE001 -- unknown: the session stays, as a busy one does
-        return True
-    return held or agent_turn_pending(provider)
+    return bt.provider_jobs_held(provider)
 
 
 def end_outside_mark(state: Any, slot: Any, message: str) -> None:
