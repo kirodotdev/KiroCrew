@@ -145,7 +145,7 @@ def test_render_lists_taught_first_and_stops_at_limit(tmp_path: Path) -> None:
     assert [line.split()[1] for line in listed] == ["taught", "inferred", "inferred"]
     assert keys["taught"][0] not in "\n".join(listed)
     assert "In no recorded prompt, 3 of 5:" in text
-    assert text[-1].startswith("Receipts cover dashboard turns only")
+    assert text[-1].startswith("Prompt receipts cover dashboard turns only")
 
 
 def _parser() -> argparse.ArgumentParser:

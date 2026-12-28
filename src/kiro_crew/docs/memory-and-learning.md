@@ -284,7 +284,8 @@ To see which stored lessons no recorded prompt has carried, run
 shown, and lists up to `--limit N` (default 20) of the never-shown ones.
 It also counts, per stored lesson, how often a newly taught lesson came
 close to it (in any scope), and lists up to `--limit N` of them.
-`--since`, `--store` and `--json` work as above. Receipts: dashboard turns only.
+`--since`, `--store` and `--json` work as above. Prompt receipts: dashboard
+turns only; a re-teach is also recorded for a lesson saved outside a chat turn.
 
 ## Memory Modes
 

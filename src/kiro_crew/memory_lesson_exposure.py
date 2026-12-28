@@ -6,7 +6,7 @@ store still holds, the lines whose blocks name it and the time of the last one; 
 re-teach line names no block. A re-teach (``learn_add``) line is counted apart, as the lessons it
 names taught again. It reads the shards and the store's file ``mode=ro``, writing nothing.
 
-Receipts cover dashboard turns only. A channel, cron, heartbeat, hook or CLI turn and an
+Prompt receipts cover dashboard turns only. A channel, cron, heartbeat, hook or CLI turn and an
 incognito or temporary chat write none, so a lesson in no recorded prompt is not proven unused.
 """
 
@@ -173,7 +173,7 @@ def render_text(report: dict[str, Any], *, limit: int = 20) -> list[str]:
     if not report["receipts"] and not again:
         return [
             f"No receipt names a lesson of store {report['store']} in this window: "
-            "nothing to count. Receipts are written by dashboard turns only."
+            "nothing to count. Prompt receipts are written by dashboard turns only."
         ]
     window = report["since"] or report["first_receipt"]
     out = [
@@ -200,8 +200,9 @@ def render_text(report: dict[str, Any], *, limit: int = 20) -> list[str]:
         for row in again[:limit]:
             out.append(f"  {row['key']}  {row['group']:<8}  {row['retaught']}x  {row['rule'][:80]}")
     out.append(
-        "Receipts cover dashboard turns only; a channel, cron or CLI turn and an incognito "
-        "chat write none. 'again' counts similarity matches of newly taught lessons, in any "
-        "scope, recorded only while a memory stage is on: an estimate, not an exact count."
+        "Prompt receipts cover dashboard turns only; a channel, cron or CLI turn and an "
+        "incognito chat write none. 'again' counts the stored lessons a newly taught lesson "
+        "came close to, and 'Nx' the recorded matches for each, in any scope, recorded only "
+        "while a memory stage is on: an estimate, not an exact count."
     )
     return out
