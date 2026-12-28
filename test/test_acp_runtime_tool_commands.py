@@ -55,18 +55,18 @@ runner = subprocess.Popen(["sh", "-c", "while :; do sleep 0.05; done"],
 print(runner.pid, flush=True)
 time.sleep(600)
 """
-_ENGINE = f"""
+_TIMEOUT_JOB = "timeout 600 sh -c 'while :; do sleep 0.05; done' & wait"
+_ENGINE = """
 import subprocess, sys, time
-server = subprocess.Popen([sys.executable, "-c", {_SERVER!r}],
+server = subprocess.Popen([sys.executable, "-c", {server!r}],
     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
 runner = int(server.stdout.readline())
 # ``timeout`` moves itself and its child to a process group of their own, inside
 # the command's session, as a real command line often does.
-cmd = subprocess.Popen(
-    ["sh", "-c", "timeout 600 sh -c 'while :; do sleep 0.05; done' & wait"],
+cmd = subprocess.Popen(["sh", "-c", {command!r}],
     start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 print(cmd.pid, runner, flush=True)
-print({_TOOL_CALL!r}, flush=True)
+print({frame!r}, flush=True)
 time.sleep(600)
 """
 
@@ -77,6 +77,37 @@ def _group_running(pgid: int) -> bool:
 
 def _session_running(sid: int) -> bool:
     return bool(platform_compat.linux_session_members(sid))
+
+
+def _session_groups(sid: int) -> set[int]:
+    groups = set()
+    for member in platform_compat.linux_session_members(sid) or {}:
+        stat = platform_compat.read_proc_stat(member)
+        if stat is not None and stat.pgrp is not None:
+            groups.add(stat.pgrp)
+    return groups
+
+
+def _reap_session(sid: int) -> None:
+    for member in platform_compat.linux_session_members(sid) or {}:
+        try:
+            os.kill(member, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def _pidfd_works() -> bool:
+    """Whether this kernel lets the pinned signal path open a pidfd at all."""
+    try:
+        fd = os.pidfd_open(os.getpid())
+    except (AttributeError, OSError):
+        return False
+    os.close(fd)
+    return True
+
+
+# The production path refuses to signal by number, so with no pidfd it ends nothing.
+_needs_pidfd = pytest.mark.skipif(not _pidfd_works(), reason="pidfd_open is unavailable")
 
 
 def _kill_group(pgid: int) -> None:
@@ -105,7 +136,7 @@ def _reap_instance(instance: str) -> None:
             continue
 
 
-async def _start_engine(tmp_path, instance: str):
+async def _start_engine(tmp_path, instance: str, command: str = _TIMEOUT_JOB):
     env = {
         **os.environ,
         KIROCREW_SPAWNED_ENV: KIROCREW_SPAWNED_VALUE,
@@ -115,7 +146,7 @@ async def _start_engine(tmp_path, instance: str):
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
             "-c",
-            _ENGINE,
+            _ENGINE.format(server=_SERVER, command=command, frame=_TOOL_CALL),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             env=env,
@@ -128,6 +159,7 @@ async def _start_engine(tmp_path, instance: str):
         cmd, runner = (int(p) for p in line.split())
     except BaseException:
         _reap_instance(instance)
+        _reap_session(cmd)
         await asyncio.wait_for(proc.wait(), 20)
         raise
     return proc, cmd, runner
@@ -145,6 +177,8 @@ async def _recorded(rt, proc, instance: str, cmd: int) -> asyncio.Task:
     _bind(rt, proc, instance)
     reader = await _start_reader(rt)
     await async_wait_until(lambda: set(rt._tool_commands) == {cmd}, timeout=20)
+    # The command's own job group exists before anything ends it.
+    await async_wait_until(lambda: len(_session_groups(cmd)) >= 2, timeout=20, off_loop=True)
     return reader
 
 
@@ -156,6 +190,7 @@ def _quick(monkeypatch):
 
 
 @pytest.mark.asyncio
+@_needs_pidfd
 @pytest.mark.usefixtures("_quick")
 async def test_a_dead_engines_shell_command_is_ended_and_a_detached_runner_kept(tmp_path):
     instance = secrets.token_hex(8)
@@ -175,10 +210,12 @@ async def test_a_dead_engines_shell_command_is_ended_and_a_detached_runner_kept(
         if reader is not None:
             await _stop_reader(reader)
         _reap_instance(instance)
+        _reap_session(cmd)
         await asyncio.wait_for(proc.wait(), 20)
 
 
 @pytest.mark.asyncio
+@_needs_pidfd
 @pytest.mark.usefixtures("_quick")
 async def test_a_kill_after_the_engine_died_ends_its_command(tmp_path):
     """The kill can cancel the reader before its death path ran: the kill ends it."""
@@ -201,10 +238,12 @@ async def test_a_kill_after_the_engine_died_ends_its_command(tmp_path):
         if reader is not None:
             await _stop_reader(reader)
         _reap_instance(instance)
+        _reap_session(cmd)
         await asyncio.wait_for(proc.wait(), 20)
 
 
 @pytest.mark.asyncio
+@_needs_pidfd
 @pytest.mark.usefixtures("_quick")
 async def test_a_finished_command_is_not_signalled(tmp_path, monkeypatch):
     """A leader that is gone is not ended: what it left behind was meant to stay."""
@@ -230,10 +269,12 @@ async def test_a_finished_command_is_not_signalled(tmp_path, monkeypatch):
         if reader is not None:
             await _stop_reader(reader)
         _reap_instance(instance)
+        _reap_session(cmd)
         await asyncio.wait_for(proc.wait(), 20)
 
 
 @pytest.mark.asyncio
+@_needs_pidfd
 @pytest.mark.usefixtures("_quick")
 async def test_every_death_observer_shares_one_pass(tmp_path, monkeypatch):
     """The reader, the exit watcher and a kill can all ask: the command is signalled once."""
@@ -269,6 +310,34 @@ async def test_every_death_observer_shares_one_pass(tmp_path, monkeypatch):
         if reader is not None:
             await _stop_reader(reader)
         _reap_instance(instance)
+        _reap_session(cmd)
+        await asyncio.wait_for(proc.wait(), 20)
+
+
+@pytest.mark.asyncio
+@_needs_pidfd
+@pytest.mark.usefixtures("_quick")
+async def test_a_member_the_vouch_cannot_reach_is_reported_left(tmp_path):
+    """A job started with a clean environment carries no token: it is left, not ended."""
+    instance = secrets.token_hex(8)
+    rt, _, _ = _make_runtime()
+    command = "env -i timeout 600 sh -c 'while :; do sleep 0.05; done' & wait"
+    proc, cmd, runner = await _start_engine(tmp_path, instance, command)
+    reader = None
+    try:
+        reader = await _recorded(rt, proc, instance, cmd)
+        await _stop_reader(reader)
+        # The ``timeout`` process lives for the whole test; its ``sleep`` children churn.
+        (job,) = (p for p in _session_groups(cmd) if p != cmd)
+        os.kill(proc.pid, signal.SIGKILL)
+        await asyncio.wait_for(proc.wait(), 20)
+        left = await asyncio.wait_for(tool_commands.end_tool_commands(rt, proc.pid, instance), 30)
+        assert job in left and cmd not in left
+    finally:
+        if reader is not None:
+            await _stop_reader(reader)
+        _reap_instance(instance)
+        _reap_session(cmd)
         await asyncio.wait_for(proc.wait(), 20)
 
 

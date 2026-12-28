@@ -974,12 +974,13 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
             # reaped. Pruning now would retain it as a survivor, and a reset's
             # survivor check would force-kill a process the SIGTERM already ended.
             await _wait_for_group_exit(pid, grace_ends)
-        # An engine that died before this kill, or that had to be SIGKILLed, ran
-        # no cleanup of its own, so its shell commands are ended here (#61186);
+        # An engine that died before this kill, or that died by SIGKILL (ours, or
+        # an OOM kill inside the grace), ran no cleanup of its own, so its shell commands are ended here (#61186);
         # the death path may have done it already, or been cancelled mid-way. One
         # that went down on its SIGTERM ended its own, so the record is dropped.
         commands_left: list[int] = []
-        if exited_first or escalated:
+        killed = self._process.returncode == -platform_compat.SIGKILL
+        if exited_first or escalated or killed:
             commands_left = await tool_commands.end_tool_commands(self, pid, instance)
         await tool_commands.drop_tool_commands(self)
         # Before the handle is dropped, whatever the ladder reached: see

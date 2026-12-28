@@ -151,8 +151,9 @@ def end_tool_commands_sync(
 ) -> tuple[list[int], dict[int, str]]:
     """SIGTERM, then SIGKILL, the groups of the *commands* still running.
 
-    Returns ``(ended, left)``: the leaders this call signalled that are gone
-    now, and the commands whose leader is still running. A command already
+    Returns ``(ended, left)``: the leaders this call signalled whose session is
+    empty now, and ``pid -> start id`` of what still runs: a leader, or any
+    member left in a command's session. A command already
     finished at entry is in neither. A host that cannot vouch a group signals
     nothing and returns every running command as left.
     """
@@ -181,7 +182,14 @@ def end_tool_commands_sync(
                 pid, platform_compat.SIGKILL, instance, expected=members, pinned_only=True
             )
     left = _still_running(running)
-    return sorted({pid for pid in leaders.values() if pid not in left}), left
+    ended = sorted({pid for pid in leaders.values() if pid not in left})
+    # A member the vouch could not reach (one started with a clean environment)
+    # can outlive its leader. It is not signalled, but it is not gone either.
+    for pid in running:
+        for member, start in (platform_compat.linux_session_members(pid) or {}).items():
+            if start is not None:
+                left.setdefault(member, str(start))
+    return [pid for pid in ended if pid not in left], left
 
 
 async def _capture(runtime: AcpRuntime) -> None:
