@@ -544,9 +544,9 @@ class TestWindowsRecycledDescendantAgeDisproof:
 
         The System process is the stable instance of that shape: terminating it
         is denied to every caller, while ``PROCESS_QUERY_LIMITED_INFORMATION``
-        still lets an elevated caller identify it. A positive instant here also
-        proves the read validated its own handle, since an identity naming
-        another PID is reported as unknown.
+        still identifies it to any caller granted that query-only handle. A
+        positive instant here also proves the read validated its own handle,
+        since an identity naming another PID is reported as unknown.
         """
 
         system_pid = 4
@@ -555,11 +555,17 @@ class TestWindowsRecycledDescendantAgeDisproof:
             pc.close_process_handle(granted)
         assert granted is None, "the System process granted a termination handle"
 
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        query = kernel32.OpenProcess(pc._PROCESS_QUERY_LIMITED_INFORMATION, False, system_pid)
+        refused_with = None if query else ctypes.get_last_error()
+        if query:
+            pc.close_process_handle(int(query))
         instant = pc._windows_process_query_creation(system_pid)
-        if not ctypes.windll.shell32.IsUserAnAdmin():
-            # An unelevated caller is refused even a query-only handle on the
-            # System process, and the refused read is reported as unknown.
-            assert instant is None, "an unelevated caller read the System process instant"
+        if not query:
+            assert refused_with == 5, f"the query-only open failed with error {refused_with}"
+            assert instant is None, "a caller refused a query-only handle read the instant"
             return
         assert isinstance(instant, int) and instant > 0, (
             "a query-only handle could not read the System process creation instant, "
