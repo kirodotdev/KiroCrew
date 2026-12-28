@@ -26,6 +26,7 @@ from kiro_crew.acp import session_handle_harness_surfaces as _sh_surfaces
 from kiro_crew.acp import session_handle_kas as _sh_kas
 from kiro_crew.acp import session_handle_lifecycle as _sh_lifecycle
 from kiro_crew.acp import session_handle_mcp as _sh_mcp
+from kiro_crew.acp import session_handle_mcp_ask as _sh_mcp_ask
 from kiro_crew.acp import session_handle_model_selection as _sh_models
 from kiro_crew.acp import session_handle_native_children as _sh_children
 from kiro_crew.acp import session_handle_permissions as _sh_permissions
@@ -86,6 +87,7 @@ _MEMBER_OWNERS = frozenset(
         "kiro_crew.acp.session_handle_kas",
         "kiro_crew.acp.session_handle_lifecycle",
         "kiro_crew.acp.session_handle_mcp",
+        "kiro_crew.acp.session_handle_mcp_ask",
         "kiro_crew.acp.session_handle_model_selection",
         "kiro_crew.acp.session_handle_native_children",
         "kiro_crew.acp.session_handle_permissions",
@@ -164,9 +166,9 @@ class AcpSessionHandle:
     wait_mounted_mcp = _sh_mcp.wait_mounted_mcp
     _note_mcp_sign_in_status = _sh_mcp._note_mcp_sign_in_status
     _probe_mcp_sign_in = _sh_mcp._probe_mcp_sign_in
-    _offer_mcp_sign_in = _sh_mcp._offer_mcp_sign_in
-    want_mcp_sign_in_named = _sh_mcp.want_mcp_sign_in_named
-    _match_mcp_sign_in_ask = _sh_mcp._match_mcp_sign_in_ask
+    _offer_mcp_sign_in = _sh_mcp_ask._offer_mcp_sign_in
+    want_mcp_sign_in_named = _sh_mcp_ask.want_mcp_sign_in_named
+    _match_mcp_sign_in_ask = _sh_mcp_ask._match_mcp_sign_in_ask
     _sync_mcp_reattempting = _sh_mcp._sync_mcp_reattempting
     _runtime_reattempts_mcp = _sh_mcp._runtime_reattempts_mcp
     _reattempt_failed_mcp_servers = _sh_mcp._reattempt_failed_mcp_servers
