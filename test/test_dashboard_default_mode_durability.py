@@ -108,3 +108,38 @@ async def test_a_refused_directory_sync_reports_the_default_saved_but_unconfirme
         record.levelno == logging.WARNING and "Could not sync" in record.getMessage()
         for record in caplog.records
     )
+
+
+@pytest.mark.asyncio
+async def test_a_refused_favorites_save_leaves_the_default_unsaved_and_restores_the_move(
+    config_client_app, cfg_file, mock_sel, monkeypatch  # noqa: F811
+):
+    from kiro_crew.dashboard import mode_scope, yolo_migration
+    from kiro_crew.dashboard.handlers import files as files_facade
+
+    monkeypatch.setattr(yolo_migration, "cancel", lambda *_a, **_k: True)
+    sync = MagicMock()
+    monkeypatch.setattr(files_facade, "fsync_dir", sync)
+    restore = AsyncMock()
+    monkeypatch.setattr(mode_scope, "_restore_move", restore)
+    async with TestClient(TestServer(config_client_app)) as client:
+        response = await client.put(
+            "/api/dashboard/config",
+            json={
+                "default_approval_mode": "off",
+                "session_favorites": [],
+                # Nothing is stored, so this base is one another save changed.
+                "session_favorites_base": [{"label": "Mine", "memory_mode": "temporary"}],
+            },
+        )
+        assert response.status == 409
+        assert (await response.json())["code"] == "session_favorites_changed"
+    assert "dashboard" not in json.loads(cfg_file.read_text(encoding="utf-8"))
+    sync.assert_not_called()
+    restore.assert_awaited_once()
+    mock_sel.log_tool_invocation.assert_called_once_with(
+        session_key="dashboard",
+        tool_name="dashboard_config_write",
+        outcome="failure",
+        error="session_favorites_changed",
+    )
