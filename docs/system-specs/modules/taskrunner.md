@@ -942,9 +942,12 @@ An app caller (a non-empty `app` claim) that names an `agent` on `POST /api/task
 `_foreign_agent_refusal` (`dashboard/handlers/taskrunner_app_agent.py`) runs the proof `ctx.turns`
 holds a turn to (`agent_turn_sdk._not_own_denial`, off the event loop): the file the session
 resolver picks for the
-name, `agent.spec_pins` applied, must be the `<app>--<agent>.json` the app bridge wrote. The filed
-stem itself (`<app>--<agent>`, the only name of a spec that declares none) passes too, when the
-app's own manifest lists it and the resolver picks that file (`_own_filed_stem`). Any other
+name, `agent.spec_pins` applied, must be the `<app>--<agent>.json` the app bridge wrote. A file's
+stem (`<app>--<agent>`, the only name of a spec that declares none) passes too, when it starts
+with the app's own `<app>--` prefix and the resolver picks `<stem>.json` in the user agents folder
+(`_own_filed_stem`). That test reads no install record and no manifest, so it answers the same
+while an install is damaged or an update runs; a file the owner made by hand under that prefix
+runs by its stem, as it did before the check. Any other
 name, a name pinned to another file, a name two specs declare with no pin, a non-string or a proof
 that cannot run answers `403 not_own_agent` before fair admission, the inline spec write and the
 runner. On execute, a run that has begun keeps its agent, so the name must also be the one the run

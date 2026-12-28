@@ -59,20 +59,19 @@ def _kept_agent(runner: Any, task_id: str) -> str | None:
 
 
 def _own_filed_stem(app: str, agent: str) -> bool:
-    """Whether *agent* is the ``<app>--<name>`` stem the app bridge filed an agent of *app* under.
+    """Whether *agent* is the stem of a file under *app*'s own ``<app>--`` prefix.
 
     The only name of a spec that declares none: the session resolver picks its file by stem.
-    Own only when the stem is a registration target of *app*'s own agent entries, read where
-    registration reads them, and the resolver picks ``<agent>.json`` in the user agents folder.
-    Blocking; a fault is not own.
+    Own only when the name starts with ``<app>--`` (an app name holds no ``--``) and the
+    resolver picks ``<agent>.json`` in the user agents folder. No install record or manifest
+    is read, so a missing one or an update under way changes no answer. Blocking; a fault is
+    not own.
     """
     from kiro_crew.agent import session_agent_spec_path
-    from kiro_crew.apps.manager import _registration_targets, app_dir
     from kiro_crew.config.paths import kiro_agents_dir
 
     try:
-        targets = _registration_targets(app_dir(app))
-        if targets is None or agent not in targets:
+        if not app or not agent.startswith(f"{app}--"):
             return False
         path = session_agent_spec_path(agent)
         return (
