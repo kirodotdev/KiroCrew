@@ -1918,3 +1918,24 @@ def test_main_detach_prints_the_slot_and_exits_0(monkeypatch, capsys):
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert code == 0 and seen["detach"] is True
     assert (out["status"], out["exit_code"], out["slot"]) == ("detached", 0, ROOT)
+
+
+def test_main_keeps_the_exit_code_when_the_terminal_is_gone(monkeypatch):
+    class HungUp:
+        def write(self, text):
+            raise OSError(5, "Input/output error")
+
+        def flush(self):
+            raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(h, "run", lambda opts, client, cfg: h.Result(status="interrupted"))
+    monkeypatch.setattr("kiro_crew.port_resolution.resolve_client_port", lambda port=None: 1)
+    monkeypatch.setattr(sys, "stdout", sys.stdout)
+    monkeypatch.setattr(sys, "stderr", HungUp())
+    try:
+        code = h.main(_parse(["--headless", "-m", "go"]))
+    except OSError as exc:
+        code = exc  # the failed result write escaped main
+    assert code == h.EXIT_INTERRUPTED
+    sys.stderr.write("x")  # a working stream for the interpreter's exit flush
+    sys.stderr.close()
