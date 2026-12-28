@@ -1750,7 +1750,7 @@
       "yolo_approves_everything": "YOLO 会直接批准，不显示卡片，包括你开启的大多数拦截规则。",
       "normal_line": "更改前会先询问。",
       "reads_line": "还会搜索记忆和过去的聊天。",
-      "approve_for_me_line": "批准常规操作。不确定时会询问。",
+      "approve_for_me_line": "批准常规操作。不确定时会询问或拒绝。",
       "trust_line": "只在有风险的操作时询问。",
       "yolo_line": "除固定限制和 YOLO 停止规则外，全部批准。",
       "how_approvals_work_link": "查看模式详情",

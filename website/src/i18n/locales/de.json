@@ -1788,7 +1788,7 @@
       "yolo_approves_everything": "YOLO genehmigt ohne Karte, auch die meisten Sperrregeln, die du eingeschaltet hast.",
       "normal_line": "Fragt vor Änderungen.",
       "reads_line": "Durchsucht auch Erinnerungen und frühere Chats.",
-      "approve_for_me_line": "Genehmigt Routineaktionen. Fragt, wenn unsicher.",
+      "approve_for_me_line": "Genehmigt Routineaktionen. Fragt oder lehnt ab, wenn unsicher.",
       "trust_line": "Fragt nur bei riskanten Aktionen.",
       "yolo_line": "Genehmigt alles außer festen Grenzen und YOLO-Stopp-Regeln.",
       "how_approvals_work_link": "Modusdetails ansehen",

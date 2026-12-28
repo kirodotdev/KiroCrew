@@ -1826,7 +1826,7 @@
       "yolo_approves_everything": "YOLO aprueba sin tarjeta, incluida la mayoría de las reglas de bloqueo que activaste.",
       "normal_line": "Pregunta antes de hacer cambios.",
       "reads_line": "También busca en la memoria y en chats anteriores.",
-      "approve_for_me_line": "Aprueba acciones rutinarias. Pregunta si duda.",
+      "approve_for_me_line": "Aprueba acciones rutinarias. Si duda, pregunta o rechaza.",
       "trust_line": "Solo pregunta en acciones arriesgadas.",
       "yolo_line": "Aprueba todo salvo los límites fijos y las reglas con parada YOLO.",
       "how_approvals_work_link": "Ver detalles de los modos",

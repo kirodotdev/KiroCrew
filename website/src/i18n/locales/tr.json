@@ -1426,7 +1426,7 @@
       "yolo_approves_everything": "YOLO, açtığınız engelleme kurallarının çoğu dahil, kart göstermeden onaylar.",
       "normal_line": "Değişiklik yapmadan önce sorar.",
       "reads_line": "Bellekte ve geçmiş sohbetlerde de arar.",
-      "approve_for_me_line": "Rutin işlemleri onaylar. Emin değilse sorar.",
+      "approve_for_me_line": "Rutin işlemleri onaylar. Emin değilse sorar veya reddeder.",
       "trust_line": "Yalnızca riskli eylemlerde sorar.",
       "yolo_line": "Sabit sınırlar ve YOLO durdurma kuralları dışında her şeyi onaylar.",
       "how_approvals_work_link": "Mod ayrıntılarını gör",
