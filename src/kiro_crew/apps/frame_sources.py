@@ -15,9 +15,10 @@ process or a trust grant edited in ``config.json``. The middleware only reads th
 published string: no manifest is read per request.
 
 A staged start serves the page before any scan has run (``dashboard/first_stage.py``), and a
-page keeps the header it was loaded with. So a scan that admits an origin leaves an empty
-file in ``run/``, and only when the last one did (:func:`last_scan_published`) does that page
-wait for a scan of its own. The file says that there are origins and never which.
+page keeps the header it was loaded with. So a scan that admits an origin or an app frame's
+script hash leaves an empty file in ``run/``, and only when the last one did
+(:func:`last_scan_published`) does that page wait for a scan of its own. The file says that
+there are some and never which.
 
 A trusted page module already runs with the dashboard's authority, so admitting the
 origins it declares lets it do nothing it could not do before, except show those
@@ -160,7 +161,8 @@ def _marker() -> Path:
 
 
 def last_scan_published() -> bool:
-    """Whether the newest scan of any gateway on this data home admitted an origin."""
+    """Whether the newest scan of any gateway on this data home admitted an origin or a
+    frame script hash."""
     return _marker().exists()
 
 
@@ -191,11 +193,11 @@ def refresh_frame_sources() -> str:
         except Exception:  # noqa: BLE001 - fail closed: admit no app origin
             published = _published = ""
             logger.warning("frameSources scan failed", exc_info=True)
-        _leave_marker(bool(published))
-    # Deferred: the hash scan reads app_frame, which imports aiohttp and the manager.
-    from kiro_crew.apps.frame_script_hashes import refresh_frame_script_hashes  # noqa: PLC0415
+        # Deferred: the hash scan reads app_frame, which imports aiohttp and the manager.
+        from kiro_crew.apps.frame_script_hashes import refresh_frame_script_hashes  # noqa: PLC0415
 
-    refresh_frame_script_hashes()
+        hashes = refresh_frame_script_hashes()
+        _leave_marker(bool(published or hashes))
     return published
 
 

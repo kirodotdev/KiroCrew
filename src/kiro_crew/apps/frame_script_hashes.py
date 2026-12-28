@@ -105,7 +105,7 @@ def _app_hashes(name: str) -> set[str]:
 def _scan() -> list[str]:
     from kiro_crew.apps.manager import _is_sidecar_entry, apps_dir  # noqa: PLC0415
 
-    hashes = set(bootstrap_hashes())
+    hashes: set[str] = set()
     root = apps_dir()
     if root.is_dir():
         for entry in root.iterdir():
@@ -115,6 +115,10 @@ def _scan() -> list[str]:
                 hashes |= _app_hashes(entry.name)
             except Exception:  # noqa: BLE001 - one damaged app must not drop the others
                 logger.warning("App %s: frame script hash scan failed", entry.name, exc_info=True)
+    # The frame document's own module runs only in a frame an app's entry draws. With no
+    # such entry the policy names no hash, as the staged start's page does before a scan.
+    if hashes:
+        hashes |= set(bootstrap_hashes())
     return sorted(hashes)
 
 

@@ -17,7 +17,7 @@ import pytest
 
 from kiro_crew.apps import app_frame as lp
 from kiro_crew.apps import frame_script_hashes as fsh
-from kiro_crew.apps.frame_sources import refresh_frame_sources
+from kiro_crew.apps.frame_sources import last_scan_published, refresh_frame_sources
 from kiro_crew.apps.manager import (
     APP_MANIFEST_FILENAME,
     app_dir,
@@ -122,8 +122,8 @@ def test_an_enabled_apps_entry_is_published_and_follows_its_updates(
     assert v1 not in _published()
 
     assert disable_app(APP).ok
-    assert v2 not in _published()
-    assert set(fsh.bootstrap_hashes()) <= set(_published())
+    # No app frame is left, so no hash is either.
+    assert _published() == []
 
     assert enable_app(APP).ok
     assert v2 in _published()
@@ -142,6 +142,16 @@ def test_an_entry_edited_in_place_is_picked_up_on_the_next_republication(
     refresh_frame_sources()
     assert fsh.app_module_hash(V2.encode("utf-8")) in _published()
     assert fsh.app_module_hash(V1.encode("utf-8")) not in _published()
+
+
+def test_an_app_frame_with_no_frame_origin_is_marked_for_a_staged_start(
+    app_home: Path, tmp_path: Path
+) -> None:
+    """A staged start's page names no hash, so it waits for a scan when one would."""
+    assert install_app(_source(tmp_path, "v1", "1.0.0", V1)).ok
+    assert enable_app(APP).ok
+    refresh_frame_sources()
+    assert last_scan_published()
 
 
 def test_the_frame_origin_refresh_republishes_the_hashes_even_when_its_own_scan_fails(
@@ -164,7 +174,7 @@ def test_an_entry_the_ui_route_will_not_serve_gets_no_hash(app_home: Path, tmp_p
     assert enable_app(APP).ok
     (app_dir(APP) / "ui" / "dist" / "lp.mjs").unlink()
     fsh.refresh_frame_script_hashes()
-    assert _published() == fsh.bootstrap_hashes()
+    assert _published() == []
 
 
 def test_a_failed_scan_publishes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
