@@ -56,7 +56,7 @@ import urllib.request
 from typing import Any, Final
 
 from kiro_crew.cli_server_peer import (
-    _CLI_LOOPBACK,
+    _cli_loopback,
     _GatewayPeerRefused,
     _owner_verified_secret_urlopen,
 )
@@ -173,11 +173,11 @@ def _send(req: urllib.request.Request, port: int) -> Any:
 
 def _credential(port: int) -> str:
     """A two-minute owner credential for the Crew API, minted for this one use."""
-    secret = read_local_secret(port, dial_host=_CLI_LOOPBACK)
+    secret = read_local_secret(port, dial_host=_cli_loopback(port))
     if not secret:
         raise _Refused("gateway not running; start it with: kirocrew gateway")
     mint = urllib.request.Request(
-        f"http://{_CLI_LOOPBACK}:{port}/api/token/local?ttl=2m&kind=session",
+        f"http://{_cli_loopback(port)}:{port}/api/token/local?ttl=2m&kind=session",
         headers={"X-Local-Secret": secret},
     )
     try:
@@ -207,7 +207,7 @@ def _call_with(
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(
-        f"http://{_CLI_LOOPBACK}:{port}{path}", data=data, headers=headers, method=method
+        f"http://{_cli_loopback(port)}:{port}{path}", data=data, headers=headers, method=method
     )
     try:
         return _send(req, port)

@@ -7,8 +7,8 @@ over HTTP (the ``kiro_crew.cli_server`` commands, ``kirocrew spawn``,
 very connection is proven to be this install's recorded gateway (the owner-only unix
 socket's peer credentials, or the kernel's owner of the loopback TCP 4-tuple, against
 ``run/gateway-<port>.pid`` and its start token) and refuses anything unproven before the
-first byte, with a SEL event either way. ``_CLI_LOOPBACK`` is the address those requests
-use. This is the lowest owner: the token, logout and update-approve commands, ``kirocrew stop``,
+first byte, with a SEL event either way. ``_cli_loopback`` names the address those
+requests use. This is the lowest owner: the token, logout and update-approve commands, ``kirocrew stop``,
 ``kirocrew restart`` and ``kirocrew update`` all import from it.
 
 Split out of ``kiro_crew.cli_server``, which stays the import path and the patch target: every
@@ -34,8 +34,9 @@ from kiro_crew.loopback_http import stale_socket_refused, tcp_verified_urlopen, 
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self, get_peer_pid
 from kiro_crew.sel import sel
 
+
 # Loopback address used for the CLI's OWN requests to the gateway. Deliberately
-# the literal IPv4 address, never the name ``localhost``: on a dual-stack host
+# a literal address, never the name ``localhost``: on a dual-stack host
 # ``localhost`` may resolve to ``::1`` first, so a different local user who binds
 # ``[::1]:<port>`` beside the real IPv4 gateway would receive requests carrying
 # ``X-Local-Secret`` — and the listener verification in _gateway_owns_port is
@@ -49,7 +50,16 @@ from kiro_crew.sel import sel
 # every dashboard setting appear reset. The exception is a gateway that could not
 # hold the other loopback family: its login links name the literal it holds
 # (``urls.login_link_host``).
-_CLI_LOOPBACK = "127.0.0.1"
+#
+# The literal is ``127.0.0.1``, or ``[::1]`` when the gateway on *port* exported
+# ``KIROCREW_BOUND_HOST=::1`` (``loopback_http.gateway_dial_host``): a ``::1``-only
+# gateway holds nothing at ``127.0.0.1``.
+def _cli_loopback(port: int) -> str:
+    """The loopback literal the CLI dials, and pairs its secret with, for *port*."""
+    # In-function: a module-scope import would surface on the cli_server facade.
+    from kiro_crew.loopback_http import gateway_dial_host
+
+    return gateway_dial_host(port)
 
 
 # A connection the gateway has not yet accept()ed sits in the kernel accept

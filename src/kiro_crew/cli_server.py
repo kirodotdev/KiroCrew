@@ -586,12 +586,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew import _process_group_supervisor, update_next_start  # noqa: F401
     from kiro_crew._bootstrap import _source_checkout_root  # noqa: F401
     from kiro_crew.cli_server_peer import (  # noqa: F401
-        _CLI_LOOPBACK,
         _PEER_RESOLVE_RETRY_INTERVAL,
         _PEER_RESOLVE_RETRY_SECONDS,
         _REPUBLISH_IDENTITY_HINT,
         _audit_peer_allowed,
         _audit_peer_denied,
+        _cli_loopback,
         _connected_peer_verdict,
         _connected_tcp_peer_pid,
         _connected_unix_peer_is_recorded_gateway,

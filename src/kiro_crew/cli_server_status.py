@@ -35,8 +35,11 @@ def _status(args: argparse.Namespace) -> None:
     which a gateway answers -- stats, token auth, an HTTP error, a busy timeout,
     a connection it accepted and then dropped, or an unexpected body -- exits 0.
     """
+    # In-function: a module-scope import would surface on the cli_server facade.
+    from kiro_crew.loopback_http import gateway_dial_host
+
     port = resolve_client_port(getattr(args, "port", None))
-    url = f"http://127.0.0.1:{port}/api/status"
+    url = f"http://{gateway_dial_host(port)}:{port}/api/status"
     try:
         with loopback_urlopen(url, timeout=3) as resp:
             data = json.loads(resp.read())
@@ -140,9 +143,9 @@ def _owner_get(port: int, route: str, *, operation: str) -> dict | None:
     """
     from kiro_crew import cli_server_peer as peer  # in-function: see ``deadline_expired`` above
 
-    base = f"http://{peer._CLI_LOOPBACK}:{port}"
+    base = f"http://{peer._cli_loopback(port)}:{port}"
     try:
-        secret = read_local_secret(port, dial_host=peer._CLI_LOOPBACK)
+        secret = read_local_secret(port, dial_host=peer._cli_loopback(port))
         if not secret:
             return None
         mint = urllib.request.Request(

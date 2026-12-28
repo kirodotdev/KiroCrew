@@ -15,6 +15,7 @@ from pathlib import Path
 from kiro_crew.instances import run_marker
 from kiro_crew.loopback_http import (
     deadline_expired,
+    gateway_dial_host,
     gateway_socket_kwargs,
     http_error_reason,
     loopback_urlopen,
@@ -96,7 +97,8 @@ def trigger_cron_job_status(
     if not _JOB_ID_RE.fullmatch(job_id):
         return False, f"Invalid job ID format: {job_id}", None
 
-    url = f"http://127.0.0.1:{port}/api/crons/{job_id}/run"
+    dial_host = gateway_dial_host(port)
+    url = f"http://{dial_host}:{port}/api/crons/{job_id}/run"
     headers: dict[str, str] = dict(identity_headers or {})
     # Credential for the LISTENER first: the shared file has one slot per data
     # home and a second gateway generation replaces it, so reading a home-wide
@@ -113,8 +115,8 @@ def trigger_cron_job_status(
     # caller does that; closing it means this parameter going away, not the order
     # flipping.
     #
-    # This dials the IPv4 loopback literal, so the credential is resolved for THAT
-    # listener first (``read_listener_secret``): a port names a SET of listeners,
+    # This dials a loopback literal (``gateway_dial_host``), so the credential is
+    # resolved for THAT listener first (``read_listener_secret``): a port names a SET of listeners,
     # and the address-keyed read refuses to hand the credential to whatever else
     # holds the port. When the gateway published listener entries but none covers
     # the dialled family, that is the desync -- fail closed, do NOT fall back. When
@@ -127,7 +129,7 @@ def trigger_cron_job_status(
     # which is why this does its own resolution rather than delegating to
     # ``read_local_secret``: that helper's tail is the very home-wide file a
     # second generation replaces.
-    secret = run_marker.read_listener_secret(port, "127.0.0.1")
+    secret = run_marker.read_listener_secret(port, dial_host)
     if not secret and run_marker.has_listener_entries(port) is False:
         secret = run_marker.read_secret(port)
         if not secret:

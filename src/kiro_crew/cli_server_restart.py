@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat, update_next_start
 from kiro_crew.cli_server_peer import (
-    _CLI_LOOPBACK,
+    _cli_loopback,
     _GatewayPeerRefused,
     _owner_verified_secret_urlopen,
 )
@@ -560,7 +560,7 @@ def _probe_gateway_ready(port: int, timeout: int = 3, *, timed_out: int = 0) -> 
     default ``0`` keeps the restart callers reading it as unreachable;
     ``kirocrew resume`` passes its own value, since ``0`` ends its wait at once.
     """
-    url = f"http://{_CLI_LOOPBACK}:{port}/api/ready"
+    url = f"http://{_cli_loopback(port)}:{port}/api/ready"
     try:
         # Loopback-only probe to our own gateway on 127.0.0.1; the URL is
         # internally derived (never attacker-supplied), so the dynamic-URL SSRF
@@ -896,7 +896,7 @@ def _print_token_url(port: int) -> None:
     deadline = time.monotonic() + _RESTART_TOKEN_WAIT
     while time.monotonic() < deadline:
         try:
-            secret = read_local_secret(port, dial_host=_CLI_LOOPBACK)
+            secret = read_local_secret(port, dial_host=_cli_loopback(port))
             if not secret:
                 time.sleep(_RESTART_READY_POLL_INTERVAL)
                 continue
@@ -914,7 +914,7 @@ def _print_token_url(port: int) -> None:
             # OSError) is caught by the loop's except below and falls into the
             # non-fatal fallback. No pre-send gate is needed here; the live
             # connected-peer verdict is the single authority.
-            url = f"http://{_CLI_LOOPBACK}:{port}/api/token/local?ttl={_RESTART_TOKEN_TTL}"
+            url = f"http://{_cli_loopback(port)}:{port}/api/token/local?ttl={_RESTART_TOKEN_TTL}"
             req = urllib.request.Request(url, headers={"X-Local-Secret": secret})
             with _owner_verified_secret_urlopen(
                 req, port, timeout=3, operation="gateway_token"

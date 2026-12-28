@@ -181,6 +181,13 @@ class ScriptContext:
         # ``call_tool`` spawns inherit the same env and need the same token.
         self._session_token = os.environ.get(STUB_SESSION_TOKEN_ENV, "")
 
+    def _gateway_base(self) -> str:
+        """``http://<loopback literal>:<port>`` for the gateway this context dials."""
+        # In-function: a module-scope import would surface on the cron_script facade.
+        from kiro_crew.loopback_http import gateway_dial_host
+
+        return f"http://{gateway_dial_host(self._port)}:{self._port}"
+
     @property
     def message(self) -> str:
         """The cron job's message field (it carries args to scripts)."""
@@ -225,7 +232,7 @@ class ScriptContext:
         """
         result = self._exchange(
             urllib.request.Request(
-                f"http://127.0.0.1:{self._port}/api/chat/folders",
+                f"{self._gateway_base()}/api/chat/folders",
                 headers=self._headers(),
                 method="GET",
             )
@@ -249,7 +256,7 @@ class ScriptContext:
         """
         result = self._exchange(
             urllib.request.Request(
-                f"http://127.0.0.1:{self._port}/api/chat/slots",
+                f"{self._gateway_base()}/api/chat/slots",
                 headers=self._headers(),
                 method="GET",
             )
@@ -393,7 +400,7 @@ class ScriptContext:
         """
         result = self._exchange(
             urllib.request.Request(
-                f"http://127.0.0.1:{self._port}/api/chat/slots/{urllib.parse.quote(slot, safe='')}",
+                f"{self._gateway_base()}/api/chat/slots/{urllib.parse.quote(slot, safe='')}",
                 headers=self._headers(),
                 method="DELETE",
             )
@@ -473,7 +480,7 @@ class ScriptContext:
         # A literal path, not a ``_get(path)`` twin of ``_post``: the call-site auth guard
         # (``test_mcp_call_site_auth_coverage``) only vouches for a path it can read.
         req = urllib.request.Request(
-            f"http://127.0.0.1:{self._port}/api/agent-panel/dashboard/read",
+            f"{self._gateway_base()}/api/agent-panel/dashboard/read",
             headers=self._headers(),
             method="GET",
         )
@@ -562,7 +569,7 @@ class ScriptContext:
     def _post(self, path: str, body: dict) -> dict:
         """POST *body* to *path* as this cron, decoded; ``{"error": ...}`` on failure."""
         req = urllib.request.Request(
-            f"http://127.0.0.1:{self._port}{path}",
+            f"{self._gateway_base()}{path}",
             data=json.dumps(body).encode(),
             headers=self._headers(),
             method="POST",

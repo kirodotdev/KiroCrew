@@ -623,6 +623,25 @@ def gateway_socket_kwargs(port: int) -> dict[str, "os.PathLike[str]"]:
     return {"unix_socket_path": path} if is_socket_file(path) else {}
 
 
+def gateway_dial_host(port: int) -> str:
+    """The loopback host a local client dials to reach this install's gateway on *port*.
+
+    ``[::1]`` when the gateway exported ``KIROCREW_BOUND_HOST=::1`` for that same
+    port (``KIROCREW_BOUND_PORT``), which it does for an IPv6 loopback or wildcard
+    bind that ``127.0.0.1`` may not reach; ``127.0.0.1`` otherwise. The same rule as
+    ``apps.gateway_origin.loopback_gateway_origin``. The port must match so that a
+    caller dialling some other gateway is not sent to this one's address family.
+    The value is URL-ready (bracketed) and is also the ``dial_host`` spelling
+    ``run_marker.read_listener_secret`` accepts, so the credential is paired to
+    the listener this host reaches.
+    """
+    bound_host = os.environ.get("KIROCREW_BOUND_HOST", "").strip()
+    bound_port = os.environ.get("KIROCREW_BOUND_PORT", "").strip()
+    if bound_host == "::1" and bound_port.isdigit() and int(bound_port) == int(port):
+        return "[::1]"
+    return "127.0.0.1"
+
+
 def stale_socket_refused(exc: BaseException) -> bool:
     """Whether a unix-socket send found no listener at ``connect()``: a stale socket file.
 

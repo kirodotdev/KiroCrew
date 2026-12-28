@@ -109,7 +109,7 @@ class _Host:
         self.sel = MagicMock()
 
         def read_secret(port, dial_host=None):
-            assert (port, dial_host) == (_PORT, cli_server._CLI_LOOPBACK)
+            assert (port, dial_host) == (_PORT, cli_server._cli_loopback(_PORT))
             self.reads += 1
             if self.boot_after_reads is not None and self.reads > self.boot_after_reads:
                 self.secret = _NEW
@@ -214,7 +214,10 @@ class TestInPlace:
         host.assert_not_stopped_or_spawned()
         req, port, timeout, operation = host.sent[0]
         assert len(host.sent) == 1
-        assert req.full_url == f"http://{cli_server._CLI_LOOPBACK}:{_PORT}/api/restart/when-idle"
+        assert (
+            req.full_url
+            == f"http://{cli_server._cli_loopback(_PORT)}:{_PORT}/api/restart/when-idle"
+        )
         assert req.get_method() == "POST"
         assert json.loads(req.data) == {"restart": True}
         assert req.get_header("X-internal-secret") == _OLD

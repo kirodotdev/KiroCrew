@@ -1073,12 +1073,13 @@ class TestCliLoopbackAddress:
     socket.
     """
 
-    def test_cli_requests_use_the_ipv4_literal(self):
+    def test_cli_requests_use_the_ipv4_literal(self, monkeypatch):
         import inspect
 
         from kiro_crew import cli_server
 
-        assert cli_server._CLI_LOOPBACK == "127.0.0.1"
+        monkeypatch.delenv("KIROCREW_BOUND_HOST", raising=False)
+        assert cli_server._cli_loopback(5476) == "127.0.0.1"
         src = "".join(
             inspect.getsource(sys.modules[m]) for m in ("kiro_crew.cli_server", *cli_server._OWNERS)
         )
@@ -1087,7 +1088,7 @@ class TestCliLoopbackAddress:
         for fn in (cli_server._token, cli_server._logout, cli_server._print_token_url):
             body = inspect.getsource(fn)
             if "http://" in body:
-                assert "_CLI_LOOPBACK" in body, fn.__name__
+                assert "_cli_loopback(" in body, fn.__name__
 
     def test_printed_browser_url_still_uses_the_canonical_host(self):
         """The URL handed to the browser must NOT be switched to 127.0.0.1 —

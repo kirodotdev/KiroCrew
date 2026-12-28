@@ -103,7 +103,7 @@ live in its owners, and new work for each goes to its module:
 
 | Module | Owns |
 |---|---|
-| `cli_server_peer.py` | the proven route to the gateway every local-secret send takes: `_owner_verified_secret_urlopen` and its connected-peer proofs, and `_CLI_LOOPBACK` |
+| `cli_server_peer.py` | the proven route to the gateway every local-secret send takes: `_owner_verified_secret_urlopen` and its connected-peer proofs, and `_cli_loopback` (the loopback literal it dials, `[::1]` for a gateway that exported `KIROCREW_BOUND_HOST=::1`) |
 | `cli_server_requests.py` | the commands that make one owner request of the running dashboard with the local secret: `token` (with the session URLs it prints), `logout`, `update approve` |
 | `cli_server_status.py` | `status`: one `/api/status` read of the running gateway, printed |
 | `cli_server_stop.py` | finding and stopping this home's gateway (`stop`, `gateway-pid`): the authenticated shutdown, the pid verification, and the service-alias and lock-holder refusals `restart` shares |

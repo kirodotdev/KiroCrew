@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from typing import NoReturn
 
 from kiro_crew.cli_server_peer import (
-    _CLI_LOOPBACK,
+    _cli_loopback,
     _GatewayPeerRefused,
     _owner_verified_secret_urlopen,
 )
@@ -127,9 +127,9 @@ def _ask_gate(
     *commit*: an idle answer also pauses and fences admission for the restart
     that follows. *release* reopens it when that restart did not happen.
     """
-    url = f"http://{_CLI_LOOPBACK}:{port}/api/restart/when-idle"
+    url = f"http://{_cli_loopback(port)}:{port}/api/restart/when-idle"
     headers = {"Content-Type": "application/json"}
-    secret = read_local_secret(port, dial_host=_CLI_LOOPBACK)
+    secret = read_local_secret(port, dial_host=_cli_loopback(port))
     if secret:
         headers["X-Internal-Secret"] = secret
     flags = {
