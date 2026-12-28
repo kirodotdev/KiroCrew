@@ -434,6 +434,7 @@ async def _start_channel_host(
     from kiro_crew.channel_host.deliver import (
         deliver_to_session,
         event_text,
+        heard_message,
         listed_message,
         owner_message,
         person_message,
@@ -768,11 +769,29 @@ async def _start_channel_host(
         if members.get(server) not in TRUSTED_LIVE_MEMBERS:
             # Another chat app's listed senders get no Trust, so their tool calls ask.
             return False
+        return server in real and listed_message(event, admits(server, bot, event))
+
+    def admits(server: str, bot: str, event: dict[str, Any]) -> Callable[[str], bool]:
+        """Whether a sender id is one *bot*'s ``allow_senders`` lists for *event*'s
+        conversation: by name, or ``*`` in a conversation it lists."""
         named = listed.get((server, bot), frozenset())
         conversation = str(event["data"].get("conversation_id") or "")
         everyone = "*" in named and bots[(server, bot)].lists_channel(conversation, members[server])
-        return server in real and listed_message(
-            event, lambda user_id: user_id != "*" and (user_id in named or everyone)
+        return lambda user_id: user_id != "*" and (user_id in named or everyone)
+
+    def heard(server: str, bot: str, event: dict[str, Any]) -> bool:
+        """Whether *event* is a plain message from a sender *bot*'s list admits
+        (:func:`admits`: by name, or ``*`` in a conversation it lists, never a
+        one-to-one direct message), on a page the running server of an entry that talks
+        to the chat app itself vouched for (``page_vouched``, the shim's origin proof),
+        live or read back after a restart: the message the recorded decision lets the
+        Bot answer in text where it came from (``reply_grant``)."""
+        vouched = event.get("page_vouched")
+        return (
+            server in real
+            and callable(vouched)
+            and vouched() is True
+            and heard_message(event, admits(server, bot, event))
         )
 
     #: Per shared server, the last direct message no bot of it took: logged once,
@@ -896,6 +915,12 @@ async def _start_channel_host(
             # An untrusted turn may not start a workflow run under a grant; a turn
             # that follows the grant itself is not held (``deliver_to_session``).
             hold_under_grants=workflows_on(orch),
+            # Its turn may answer in text where it came from (``reply_grant``).
+            replies_to=(
+                frozenset({(server, bot, conversation)})
+                if conversation and heard(server, bot, event)
+                else frozenset()
+            ),
             # A listed person's proven post names its sender to the turn: the
             # ``[CURRENT USER]`` line and the ``[SLACK SENDER]`` block.
             row_meta=sender_meta(

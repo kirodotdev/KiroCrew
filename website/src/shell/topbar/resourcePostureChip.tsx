@@ -4,11 +4,12 @@ import { InstantTip, useInstantTip } from '../../components/InstantTip'
 import { i18nT } from '../../i18n/t'
 
 /** `/api/system`'s `memory_pill`: which pill to draw, decided by the gateway. */
-export type MemoryPill =
-  | { level: 'critical'; available_gb: number }
-  /** `available_gb` is the figure the level was judged on; null when the macOS
-   *  kernel's own pressure level decided, which that figure can contradict. */
-  | { level: 'tight'; available_gb: number | null }
+export type MemoryPill = {
+  level: 'critical' | 'tight'
+  /** The figure the level was judged on; null when the macOS kernel's own
+   *  pressure level decided, which that figure can contradict. */
+  available_gb: number | null
+}
 
 /**
  * The capsule's "Tight · cap: N" chip, shown while host memory is short.
@@ -38,11 +39,10 @@ export function ResourcePostureChip({ pill, subagentCap, seg }: {
   void _bubbleId
   const critical = pill.level === 'critical'
   const label = critical ? i18nT('app.resource_critical') : i18nT('app.resource_tight')
-  const summary = pill.level === 'critical'
-    ? i18nT('app.resource_posture_tooltip_critical', { gb: pill.available_gb.toFixed(1) })
-    : pill.available_gb === null
-      ? i18nT('app.resource_posture_tooltip_tight_no_figure')
-      : i18nT('app.resource_posture_tooltip_tight', { gb: pill.available_gb.toFixed(1) })
+  const gb = pill.available_gb?.toFixed(1)
+  const summary = gb === undefined
+    ? (critical ? i18nT('app.resource_posture_tooltip_critical_no_figure') : i18nT('app.resource_posture_tooltip_tight_no_figure'))
+    : (critical ? i18nT('app.resource_posture_tooltip_critical', { gb }) : i18nT('app.resource_posture_tooltip_tight', { gb }))
   const capLine = subagentCap != null
     ? i18nT('app.subagent_cap_explained', { count: subagentCap })
     : null

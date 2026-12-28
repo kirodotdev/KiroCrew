@@ -259,8 +259,8 @@ front of that one, such as the app you are using, covers it, and it disappears
 when that window closes or leaves the screen. The same setting draws it on Windows.
 
 The agent reads and acts in one window at a time. When that window has just
-closed or is minimized, the call is refused and the agent lists the apps again,
-instead of reading or clicking in another window of the same app.
+closed, or on Windows and Linux is minimized, the call is refused and the agent lists the
+apps again, instead of reading or clicking in another window of the same app.
 
 On a Mac the app can be on another desktop, or in full screen on its own. The agent
 reads it, presses, types and clicks there, while your screen, your pointer and the app
@@ -272,6 +272,16 @@ clicks in it. A few apps do not hand out their window while it is on another des
 agent then asks you to switch to it. If the app also has a window on the desktop you are
 looking at, the agent uses that one. A window there with Kiro Crew in its title is never
 read or used; the app's other windows are.
+
+On a Mac it also does not matter whether an app is hidden or its window is in the Dock. The
+agent reads it, presses its buttons and fills its fields there, and you see nothing of it.
+It takes no screenshot of such a window and works from its text. Two things work only on a
+window that is on the screen: a click at a point, and typing into a window that is in the
+Dock or into a page the app draws, such as a slide. For these the agent shows the window for
+a moment and puts it back, and once for the first press on a web page. The app does not
+come to the front. If you go to its window meanwhile, it stays open, and the agent says so. A
+click with the real pointer and a drawing over such a window are refused. An app that is
+open without any window is in the agent's list too, with that said.
 
 A window with only a few controls in an app built on Electron (such as Slack or
 VS Code) can take about two seconds to read the first time, while computer use
@@ -909,7 +919,10 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   Reading a window or the list of apps never asks you. In the Normal approval mode a
   click or a keystroke does.
   Opening the panel wakes the agent of the chat in use when it was idle, so its first step
-  comes sooner. Nothing is sent until you send it. If
+  comes sooner. Nothing is sent until you send it. When a request opens a new chat, the
+  chat you leave frees its memory sooner: its idle timeout is the shorter of
+  `session.timeout_secs` and five minutes, and with that setting at 0 it never times out.
+  It stays in the list, and a message wakes it. If
   voice input cannot record, the panel shows **Set up voice input in Settings**,
   which opens Settings > Voice in the dashboard.
 - **Hands-free voice.** With voice chosen, **Streaming** on in Settings > Voice and
@@ -1019,7 +1032,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   delete or sign in, the agent does it as usual. If such a step comes up on the way, or the
   window asks for a password, it stops there, leaves the step to you, and reads Needs you. It never changes
   System Settings. A request it is not sure about goes to the agent as usual, about a second
-  later at most. If it gets stuck, the agent goes on from there.
+  later at most. If it gets stuck, the agent goes on from there. It looks at the
+  window once more right before each step: when that shows something else by then, such as the next song or another
+  chat, it does not act and decides anew.
 - **Its steps.** Each step it took is listed with a check once it did what it asked.
   A step whose approval was denied, that Kiro Crew refused, or that failed has a cross
   instead, read out as Not done. When you pause or stop the run, its last step says
@@ -1080,9 +1095,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   panel itself do not pause it. If Kiro Crew cannot tell whether work still goes on, it
   ends the request and says so. While you use the mouse or keyboard, the agent does not
   move the pointer; it presses controls through the accessibility layer instead, or
-  waits. Reading the screen goes on while it is paused. If the panel closes or
-  crashes during a run, Kiro Crew stops the run, and the menu bar's Stop stays until
-  it has.
+  waits. In an app behind the one in front, it has to try a click that leaves your
+  pointer and your windows alone before it may single-click or double-click with your
+  left mouse button. Right clicks and drags are not held back like that. Reading the
+  screen goes on while it is paused. If the panel closes or crashes during a run, Kiro
+  Crew stops the run, and the menu bar's Stop stays until it has.
 - **The menu bar icon.** It shows what you should not miss: a small bell when the panel
   waits for your answer, a small microphone while it listens, and how a run ended that you did
   not look at yet, a small check for done or a small triangle for not done. Each badge has its own

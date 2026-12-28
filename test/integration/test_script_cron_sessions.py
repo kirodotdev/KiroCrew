@@ -1170,6 +1170,8 @@ _OWN_SLOT_ROUTES = [
     ("POST", "/fork", {}, (400, "no_messages_to_fork")),
     ("POST", "/stop", {}, (200, None)),
     ("POST", "/interrupt", {}, (200, None)),
+    # No side panel is open on the cron's slot: the handler's own answer.
+    ("POST", "/side/stop", {}, (409, "side_not_open")),
     ("DELETE", "", None, (200, None)),
 ]
 
@@ -1178,7 +1180,7 @@ _OWN_SLOT_ROUTES = [
 @pytest.mark.parametrize(
     ("method", "suffix", "body", "answer"),
     _OWN_SLOT_ROUTES,
-    ids=["project", "workspace", "agent", "fork", "stop", "interrupt", "close"],
+    ids=["project", "workspace", "agent", "fork", "stop", "interrupt", "side-stop", "close"],
 )
 async def test_a_switched_off_gateway_still_admits_a_sandboxed_cron_on_its_own_slot(
     gateway_boot,

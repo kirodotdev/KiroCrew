@@ -4022,7 +4022,7 @@ view: a stage opened for another of its sessions closes the older one.
   `last_accessed_at`, or on V2 any kind with a `memory_usage` entry, which also gives
   `uses`). A page that would render past the 100,000-character tool cut keeps the rows
   that fit and answers `has_more` true with `next_offset` at the first row left out
-  (`mcp_page_fit.fit_page_reply`). The card carries up to 20 changes, each `delete` or `edit`
+  (`mcp_page_fit.fit_page_reply`; a session on KAS has a lower cut, `mcp_reply_limit`). The card carries up to 20 changes, each `delete` or `edit`
   of one memory by id with a one-line reason, and is raised only from a turn the
   user sent. The gateway fills `member` and `store` from the Bot's own thread: the
   store its configuration binds (`member_memory_records.own_store`), never the
@@ -6940,7 +6940,14 @@ drop (below). A delete made from the CLI while a gateway runs drops nothing that
 gateway holds, so the adopt, which the gateway runs, drops the reports it still holds
 for the thread before the new Bot is made, and fences the open sessions that thread
 created: what they report later is never held (`mate_thread_wakes.hand_over_thread`,
-from `retire_stale_member_slot`).
+from `retire_stale_member_slot`). The adopt is refused with the reports unchanged while
+boot is still restoring slots, the thread key is being built or closed, or its live
+thread cannot be closed without another live, building or closing thread taking the
+key. Once those checks pass, the hand-over reserves the key against a resume until its
+record write finishes, releasing the reservation on every outcome. The fence takes
+every worker the thread started before its close ended, including one held outside the
+live slot table by a close in flight, and every restored worker whose creator the
+session tree has yet to confirm as that thread.
 A flush whose thread's reports were dropped while it read the thread's page starts
 no wake.
 `start_dashboard`'s start passes (`server_runtime/start_around_tabs._start_after_tabs`) read the kept reports back only after the upgrade-notice pass
@@ -7625,7 +7632,8 @@ skips the hook auto-approve rung, asks the caller's approver inside `held_call` 
 surface has no approver, a READ_ONLY turn (a Side Chat) included. The other approval ladders do the same: the native Slack
 ladder (`slack/handler_runtime/permission_ladder.py`), the channel transports'
 `messaging.driver.TurnDriver` (which asks its decider inside `held_call`), agent channels (`channel.py`), the shared ladder
-`tool_permission.settle` (sub-agents, the task runner) and the background approver
+`tool_permission.settle` (sub-agents, the task runner; each names the agent its run started, so the Bot
+that name resolves to is found for a run whose record carries no member id) and the background approver
 (`slack/gateway_runtime/turn_approvals._interactive_approval`) skip every
 auto-approve rung but YOLO for a held call and ask a person, or refuse with no one to ask.
 A held `subagent` limit also makes Crew's own spawns ask, at spawn admission: every
@@ -8579,8 +8587,8 @@ One text says when a crew agent stops for a person. It lives in
   request can take, a clearly best option, a ruling already made, a done
   report even when the next step is the person's), and the safety
   holds (another spelling of a blocked effect is the same block; the reroute
-  path must not hit (a)-(e) itself; no bypassing an approval or review, no ask
-  to loosen a rule, sandbox or approval mode).
+  path must not hit (a)-(e) itself). The rules name no approval mode and no
+  bypass of an approval: the gateway enforces approvals from outside.
 - `CONDUCTOR_ASK_TAIL`: a worker's ask is a claim the conductor checks against
   (a)-(e).
 - `WORKER_ASK_TAIL`: try an allowed path before `blocked` or `question`;

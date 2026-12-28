@@ -615,6 +615,8 @@ class TestThroughTheDriver:
         assert result.ok is True
         assert _posted(fakes)
         assert "was not the frontmost app when the shortcut was sent" in result.text
+        assert "arrow keys" in result.text and 'click_method "sky_click"' in result.text
+        assert "to the front" not in result.text
         assert len(_reads(fakes, "AXFrontmost")) == 1
 
     def test_the_caveat_says_when_the_app_was_behind(self, fakes: _Fakes) -> None:

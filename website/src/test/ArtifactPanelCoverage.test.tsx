@@ -90,6 +90,14 @@ vi.mock('../components/FileArtifactComments', async () => {
     layerArgs.push(args)
     const [sidebarOpen, setSidebarOpen] = useState(args.sidebarDefaultOpen ?? true)
     const which = args.sidebarClassName ? 'stacked' : 'full'
+    const guard = async (proceed: () => void) => {
+      guardCalls += 1
+      if (stubHasDraft) {
+        if (!(await args.confirmDiscardDraft?.())) return
+        draftSlotClears.push(which)
+      }
+      proceed()
+    }
     return {
       overlay: null,
       popovers: <div data-testid={`popovers-${which}`} />,
@@ -98,15 +106,12 @@ vi.mock('../components/FileArtifactComments', async () => {
       isComposerOpen: () => stubComposerOpen,
       // The layer's own guard, as the real hook shapes it: ask through the
       // host's prompt only while a draft is open; a confirmed discard clears
-      // that layer's slot.
-      guardCommentDraft: async (proceed: () => void) => {
-        guardCalls += 1
-        if (stubHasDraft) {
-          if (!(await args.confirmDiscardDraft?.())) return
-          draftSlotClears.push(which)
-        }
-        proceed()
-      },
+      // that layer's slot. The close variant does the same over every stored
+      // draft, which the stub reports through the same flag.
+      guardCommentDraft: guard,
+      guardCommentClose: guard,
+      hasUnsavedDraft: () => stubHasDraft,
+      discardDrafts: () => { draftSlotClears.push(`${which}:all`) },
       iframeSelection: stubIframeSelection,
       toggleSidebar: () => setSidebarOpen((v: boolean) => !v),
       sidebarOpen,
@@ -498,6 +503,17 @@ describe('ArtifactPanel', () => {
       act(() => { ref.current!.requestClose({ beforePrompt: unasked }) })
       expect(onClose).toHaveBeenCalledTimes(1)
       expect(unasked).not.toHaveBeenCalled()
+    })
+
+    it('tells a batch-closing host about a comment draft, and discards it when told to', async () => {
+      const ref = createRef<ArtifactPanelHandle>()
+      renderPanel({ ref })
+      await screen.findByText(NAME)
+      expect(ref.current!.hasUnsavedComments()).toBe(false)
+      stubHasDraft = true
+      expect(ref.current!.hasUnsavedComments()).toBe(true)
+      act(() => { ref.current!.discardComments() })
+      expect(draftSlotClears).toEqual(['stacked:all'])
     })
 
     it('passes the toolbar no row actions — the composer alone (Add comment, Close) is the row', async () => {

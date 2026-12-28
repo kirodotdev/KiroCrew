@@ -475,7 +475,7 @@ export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onOp
   const leaveForCrew = item.kind === 'remote' ? () => onOpenCrewChat?.(item.crew.id, item.remote.open) : undefined
   const openChat = (chatSlot || (item.kind === 'remote' && item.remote.open)) && !answersWithOpenChat(item)
     ? <Btn className="shrink-0 whitespace-nowrap border-none bg-transparent px-1 py-0.5 text-[12px] text-muted hover:text-accent hover:bg-transparent" onClick={leaveForCrew ?? (() => onOpenChat(chatSlot!, note))}>
-      {t('components.notifications.notificationInbox.open_chat')}<ArrowUpRight size={12} aria-hidden="true" />
+      {item.kind === 'remote' && item.crew.relay ? t('pages.membersPage.other_crews_open', { crew: item.crew.name }) : t('components.notifications.notificationInbox.open_chat')}<ArrowUpRight size={12} aria-hidden="true" />
     </Btn>
     : null
   return <section

@@ -775,6 +775,17 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "credential cannot survive by sitting past the length limit).",
     ),
     (
+        "Relay crew inbox",
+        "dashboard/handlers/relay_viewer.py",
+        "What waits on a crew reached over the Kiro relay, answered by "
+        "POST /api/relay-viewer/redact to the desktop app before the owner's "
+        "dashboard gets any of it. The desktop app reads the crew, so the reply "
+        "never passed this gateway's peer proxy: it is untrusted remote JSON holding "
+        "MODEL-AUTHORED text from the other machine. It goes whole through the peer "
+        "proxy's own redactor, and a reply that cannot be redacted is refused, never "
+        "returned.",
+    ),
+    (
         "Profile artifact",
         "perf_sampler.py",
         "Folded-stack profiles written by `kirocrew perf sample`. Frame labels are "

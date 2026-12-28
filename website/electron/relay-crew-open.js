@@ -401,6 +401,22 @@ function createRelayCrewOpener({
       if (!entry || !entry.dashboard || entry.win.isClosed()) return null;
       return { handle: entry.win, dashboard: entry.dashboard };
     },
+    // One request of the dashboard's bell to an open pane's Crew. Reading a hidden
+    // pane's Crew keeps its token renewed, so its own page stays connected too.
+    async inbox(endpointId, request) {
+      const entry = windows.get(endpointId);
+      const lost = { status: 503, body: { code: "proxy_peer_not_connected" } };
+      const open = () => windows.get(endpointId) === entry && !entry.win.isClosed();
+      if (!entry || !entry.dashboard || !open()) return lost;
+      const usable = await entry.renewal.keepFresh();
+      if (!open()) return lost;
+      // Stopped: the page says why. Offline is an outage, which keeps what was listed; any
+      // other reason ended the access it was read under.
+      if (entry.renewal.isStopped()) return entry.notice === NOTICE.UNAVAILABLE ? lost : { status: 403, body: { code: "relay_access_ended" } };
+      if (!usable) return lost;
+      const reply = await entry.win.requestInbox(request);
+      return open() ? reply : lost;
+    },
   };
 }
 

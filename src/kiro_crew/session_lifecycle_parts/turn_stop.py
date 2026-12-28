@@ -481,6 +481,14 @@ async def stop_turn(
     return "hard"
 
 
+def start_in_flight(self: SessionLifecycleService, key: str) -> bool:
+    """Whether a successor or any other start is under way for *key*."""
+    key = self._owner._fold_key(key)
+    return bool(self.state.respawns.get(canonical_key(key))) or (
+        self._owner._has_allocation_reservation(key)
+    )
+
+
 def _select_shared_children(self: SessionLifecycleService, key: str) -> tuple[Any, ...]:
     """The run records of *key*'s sub-agents that share its process, for a hard Stop's reset.
 

@@ -1352,7 +1352,13 @@ def _reset_waiting_sends():
     def clear():
         module = sys.modules.get("kiro_crew.shared_crew.admission_entry")
         # getattr: prove.py runs the tests on a tree with these maps reverted away.
-        for name in "_WAITING_SENDS _WAITING_CHANNEL_TURNS _PENDING_SLOTS _RUNNING_SLOTS".split():
+        for name in (
+            "_WAITING_SENDS",
+            "_WAITING_CHANNEL_TURNS",
+            "_PENDING_SLOTS",
+            "_PENDING_QUEUE_IDS",
+            "_RUNNING_SLOTS",
+        ):
             getattr(module, name, {}).clear()
 
     clear()
@@ -1940,6 +1946,27 @@ def _reset_materialized_agents_snapshot():
         for name in ("_MATERIALIZED_SEEN", "_MATERIALIZED_STEMS"):
             if hasattr(loader_mod, name):
                 setattr(loader_mod, name, {})
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _no_mcp_server_check_left_running():
+    """No test inherits another test's running MCP server checks, or their shutdown.
+
+    The gateway's exit sets ``_CHECKS_CLOSED``; left set, every later check on the worker
+    would end the server it had just started.
+    """
+
+    def clear() -> None:
+        probe = sys.modules.get("kiro_crew.mcp_discovery_probe")
+        for name in ("_CHECKS_CLOSED", "_RUNNING_CHECKS"):
+            if hasattr(probe, name):
+                getattr(probe, name).clear()
 
     clear()
     try:

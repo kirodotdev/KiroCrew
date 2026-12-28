@@ -97,6 +97,15 @@ memory at most, until the stream is next written whole or the gateway stops. A p
 loss can also undo a conversation's creation or deletion whose directory could not be
 synced (``ConversationStore`` logs it), while its event stays.
 
+What a wake of the owner's used (``turn_refs``, ``usage``, ``model``, ``engine``,
+``engine_version``) is not in the event's line, which holds what every build reads: an
+older one takes a line with any other field as a bad stream. It is kept beside the
+stream, in ``<reader>.used``: one line per turn, with the ids of the turn's events,
+written before them (:meth:`InstanceLog.keep_used`) and put into the event when it is
+read. A line that is missing or cannot be read costs its events those fields and nothing
+else. A turn's line goes once the stream holds none of its events, looked at each time
+the stream is written whole.
+
 The stream holds at most ``MAX_FILE_BYTES`` and then drops its oldest lines, as a
 conversation's stream does. It has no time limit. A grant's stream goes with its grant:
 local authorization removes it once the record that revokes the grant, or drops it past
@@ -106,6 +115,7 @@ not live (:meth:`InstanceLog.remove_ended`), one a failed removal left included.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -118,11 +128,12 @@ from pathlib import Path
 from typing import Any, Final
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import fsync_dir
+from kiro_crew.atomic_write import fsync_dir, read_bytes_with_retry
 from kiro_crew.dashboard.crew_api_event_records import (
     _FIELDS,
     _GAP,
     EVENTS_KIND,
+    MAX_FILE_BYTES,
     QUESTION_REQUESTED,
     QUESTION_RESOLVED,
     EventLog,
@@ -182,6 +193,13 @@ TYPES: Final = (
 )
 #: The ``data`` keys of a wake's turn event.
 _BOT_TURN_DATA: Final = frozenset({"bot", "wake_ref", "result"})
+#: The words :func:`_used_of` reads, besides the refs and the usage.
+_USED_WORDS: Final = ("model", "engine", "engine_version")
+#: What a wake's turn used, beside the stream (:meth:`InstanceLog.keep_used`).
+_USED: Final = ".used"
+#: The most bytes that file holds: twice the stream's, since a turn's line is about as
+#: long as its event. Past it the oldest lines go, until it holds at most half.
+MAX_USED_BYTES: Final = 2 * MAX_FILE_BYTES
 #: The ``data`` keys of each chat event.
 _CHAT_DATA: Final = {
     CHAT_TURN_COMPLETED: frozenset({"chat", "turn", "result"}),
@@ -213,6 +231,10 @@ def _response_end(raw: dict[str, Any]) -> bool:
         and isinstance(data["status"], str)
         and raw["type"] == "response." + data["status"]
     )
+
+
+def new_event_id() -> str:
+    return "evt_" + uuid.uuid4().hex
 
 
 def is_stream_key(key: Any) -> bool:
@@ -286,6 +308,35 @@ def _bot_turn_data(conversation: Any, data: dict[str, Any]) -> bool:
     )
 
 
+def _used_line(text: bytes) -> tuple[list[str], dict[str, Any]]:
+    """The event ids a line of a ``.used`` file names and what it holds; none for a line
+    that cannot be read."""
+    try:
+        line = json.loads(text)
+        ids = line["event_ids"]
+    except (ValueError, RecursionError, KeyError, TypeError):
+        return [], {}
+    if not isinstance(ids, list) or not all(isinstance(one, str) for one in ids):
+        return [], {}
+    return ids, line
+
+
+def _used_of(line: dict[str, Any]) -> dict[str, Any]:
+    """The good fields of a ``.used`` line. A bad one, and one this build does not know,
+    is left out alone."""
+    from kiro_crew.llm_helpers import good_usage  # deferred: loads the agent engine
+
+    used: dict[str, Any] = {
+        word: line[word] for word in _USED_WORDS if isinstance(line.get(word), str)
+    }
+    refs = line.get("turn_refs")
+    if isinstance(refs, list) and refs and all(isinstance(ref, str) for ref in refs):
+        used["turn_refs"] = refs
+    if (usage := good_usage(line.get("usage"))) is not None:
+        used["usage"] = usage
+    return used
+
+
 @dataclass
 class InstanceLog(EventLog):
     """One gateway's instance streams, and the requests waiting on them.
@@ -316,6 +367,9 @@ class InstanceLog(EventLog):
 
     def _open_path(self, conversation_id: str) -> Path:
         return super()._open_path(_key(conversation_id))
+
+    def _used_path(self, key: str) -> Path:
+        return self._dir() / (_key(key) + _USED)
 
     def _believe(self, raw: Any, key: str, after: int) -> dict[str, Any]:
         return _checked(raw, after)
@@ -348,6 +402,93 @@ class InstanceLog(EventLog):
         live = live_grants()
         ended = {key for key in found if key != OWNER_STREAM and key not in live}
         return self.remove_without(lambda key: key not in ended) if ended else 0
+
+    # ── what a wake's turn used ─────────────────────────────────────────────
+
+    def keep_used(self, key: str, event_ids: list[str], used: dict[str, Any]) -> None:
+        """Keep what one turn *used* beside the stream *key*, for its events *event_ids*;
+        its ``usage`` is the first one's alone. Call it before they are announced, so none
+        is read without it. Never raises: they are then read without these fields."""
+        with RETENTION_LOCK:
+            try:
+                text = json.dumps({"event_ids": event_ids, **used}) + "\n"
+                path = self._used_path(key)
+                size = path.stat().st_size if path.exists() else 0
+                if size and size + len(text) < MAX_USED_BYTES:
+                    # Its own line even after one a power loss cut short.
+                    self._add(path, "\n" + text)
+                    return
+                kept: list[bytes] = []
+                room = MAX_USED_BYTES // 2 - len(text)
+                older = self._used_lines(key)
+                while older and (room := room - len(older[-1]) - 1) >= 0:
+                    line = older.pop()
+                    if _used_line(line)[0]:
+                        kept.append(line)
+                self._write_used(path, [*reversed(kept), text.encode("ascii").rstrip()])
+                if gone := [ids for ids in (_used_line(one)[0] for one in older) if ids]:
+                    logger.warning(
+                        "The file of what wakes used is full: %d old turns' figures were "
+                        "dropped, for the events %s to %s",
+                        len(gone),
+                        gone[0][0],
+                        gone[-1][-1],
+                    )
+            except (OSError, ValueError) as exc:
+                logger.warning("What a wake used was not kept: %s", type(exc).__name__)
+
+    def _used_lines(self, key: str) -> list[bytes]:
+        try:
+            raw = read_bytes_with_retry(self._used_path(key), max_bytes=MAX_USED_BYTES)
+        except FileNotFoundError:
+            return []
+        return [line for line in raw.split(b"\n") if line]
+
+    def _write_used(self, path: Path, lines: list[bytes]) -> None:
+        self._write(path, "".join(line.decode("utf-8", "replace") + "\n" for line in lines))
+
+    def _store(self, key: str, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The stream is written whole: when it starts in a process, at a gap and when it
+        is full. What turns without an event in it used goes then, but not at a gap alone:
+        the turn whose event finds the stream bad is kept already, and its event is next."""
+        kept = super()._store(key, lines)
+        held = {line["event_id"] for line in kept if _GAP not in line}
+        try:
+            if held and (used := self._used_lines(key)):
+                still = [one for one in used if not held.isdisjoint(_used_line(one)[0])]
+                if len(still) < len(used):
+                    self._write_used(self._used_path(key), still)
+        except OSError as exc:
+            logger.warning("What old wakes used was not removed: %s", type(exc).__name__)
+        return kept
+
+    def events_after(self, key: str, since: int | None, limit: int) -> dict[str, Any]:
+        # One hold of the lock, so no line goes between an event's read and its own.
+        with RETENTION_LOCK:
+            page = super().events_after(key, since, limit)
+            ends = {e["event_id"]: e for e in page["events"] if e["type"] == BOT_TURN_COMPLETED}
+            try:
+                lines = self._used_lines(key) if ends else []
+            except OSError as exc:
+                logger.warning("What a wake used cannot be read: %s", type(exc).__name__)
+                lines = []
+        # From the newest: a reader that keeps up finds its events in the last lines.
+        for text in reversed(lines):
+            if not ends:
+                break
+            ids, line = _used_line(text)
+            for index, event_id in enumerate(ids):
+                if (event := ends.pop(event_id, None)) is not None:
+                    used = _used_of(line)
+                    if index:
+                        used.pop("usage", None)
+                    event["data"] = {**event["data"], **used}
+        return page
+
+    def remove(self, key: str) -> None:
+        with RETENTION_LOCK:
+            self._used_path(key).unlink(missing_ok=True)
+            super().remove(key)
 
     def _write(self, path: Path, text: str) -> None:
         # The ``crew-api-events`` directory above ``instance/`` may not exist yet (the
@@ -446,13 +587,15 @@ class InstanceLog(EventLog):
         /,
         keys: tuple[str, ...] = (OWNER_STREAM,),
         response: str | None = None,
+        event_id: str | None = None,
         **data: Any,
     ) -> None:
-        """Write one event to each stream in *keys*, with one ``event_id``, then wake
-        their readers. Call it after the change it reports was written. Raises
+        """Write one event to each stream in *keys*, with one ``event_id`` (a new one
+        unless :meth:`keep_used` was given it), then wake their readers. Call it after
+        the change it reports was written. Raises
         ``ValueError`` for a key that names no stream, before anything is written, and
         nothing else: an event that cannot be written leaves its stream broken."""
-        self.announce_all([(kind, data)], conversation, keys, response)
+        self.announce_all([(kind, data)], conversation, keys, response, event_ids=(event_id,))
 
     def announce_all(
         self,
@@ -460,16 +603,20 @@ class InstanceLog(EventLog):
         conversation: str | None,
         keys: tuple[str, ...] = (OWNER_STREAM,),
         response: str | None = None,
+        *,
+        event_ids: Sequence[str | None] = (),
     ) -> None:
         """:meth:`announce` for the *events*, ``(kind, data)`` each, of one change: they
         go to each stream in this order, in one write with one sync, and its readers are
-        woken once. A write that fails leaves the stream broken, as one event's does."""
+        woken once. A write that fails leaves the stream broken, as one event's does.
+        *event_ids* are the ids of the first of them; the rest get new ones."""
         for key in keys:
             _key(key)
         now = int(self.clock())
+        ids = iter(event_ids)
         lines = [
             {
-                "event_id": "evt_" + uuid.uuid4().hex,
+                "event_id": next(ids, None) or new_event_id(),
                 "type": kind,
                 "conversation": conversation,
                 "response": response,
@@ -551,4 +698,5 @@ __all__ = [
     "InstanceLog",
     "gateway_instance_log",
     "is_stream_key",
+    "new_event_id",
 ]

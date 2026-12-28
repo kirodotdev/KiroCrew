@@ -64,13 +64,18 @@ def catalog(tmp_path):
     base = tmp_path / "sessions"
     base.mkdir()
     # 5 by Alice, 3 by Bob, 2 legacy (no attribution), 1 machine transcript.
-    t = 1_000_000.0
+    # In 2023, two seconds apart: FAT stores two-second stamps and no date before 1980.
+    t = 1_700_000_000.0
     for i in range(5):
-        _write_session(base, f"dashboard_a{i}", title=f"alpha {i}", creator=ALICE, mtime=t + i)
+        _write_session(base, f"dashboard_a{i}", title=f"alpha {i}", creator=ALICE, mtime=t + 2 * i)
     for i in range(3):
-        _write_session(base, f"dashboard_b{i}", title=f"bravo {i}", creator=BOB, mtime=t + 10 + i)
+        _write_session(
+            base, f"dashboard_b{i}", title=f"bravo {i}", creator=BOB, mtime=t + 10 + 2 * i
+        )
     for i in range(2):
-        _write_session(base, f"dashboard_l{i}", title=f"legacy {i}", creator=None, mtime=t + 20 + i)
+        _write_session(
+            base, f"dashboard_l{i}", title=f"legacy {i}", creator=None, mtime=t + 20 + 2 * i
+        )
     _write_session(base, "subagent_x", title="machine", creator=ALICE, mtime=t + 30)
     log = ConversationLog(base)
     return log
@@ -164,7 +169,7 @@ def test_a_session_updated_mid_walk_is_not_returned_twice(catalog, tmp_path):
     q1 = SessionQuery.from_query({"creator": "mine", "limit": "2"})
     first = query_sessions(rows, q1, ALICE, exclude=_machine)
     # a0 (oldest) is touched between pages and moves to the top.
-    os.utime(tmp_path / "sessions" / "dashboard_a0.jsonl", (2_000_000.0, 2_000_000.0))
+    os.utime(tmp_path / "sessions" / "dashboard_a0.jsonl", (1_700_001_000.0, 1_700_001_000.0))
     q2 = SessionQuery.from_query({"creator": "mine", "limit": "50", "cursor": first.next_cursor})
     second = query_sessions(_rows(catalog), q2, ALICE, exclude=_machine)
     seen = [i["key"] for i in first.items] + [i["key"] for i in second.items]
