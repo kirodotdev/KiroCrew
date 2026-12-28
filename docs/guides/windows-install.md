@@ -630,7 +630,7 @@ on native Windows.
 
 ## Per-feature status on Windows
 
-<!-- docs-lint: wrong-on-purpose compiler_sandbox_unavailable, git_sandbox_unavailable -->
+<!-- docs-lint: wrong-on-purpose compiler_sandbox_unavailable -->
 
 | Feature | Status on Windows |
 |---------|-------------------|
