@@ -18,6 +18,7 @@ const {
 } = require("../gateway-stop");
 
 const TEST_TOOLS = windowsSystemToolPaths("D:\\Windows");
+const EXEC_FILE_MAX_BUFFER = 16 * 1024 * 1024;
 
 test("windowsSystemToolPaths resolves every utility beneath the system root", () => {
   assert.deepStrictEqual(TEST_TOOLS, {
@@ -127,8 +128,26 @@ test("windowsListenPids queries both address families with a bounded timeout", a
   assert.deepStrictEqual(invocation, {
     command: TEST_TOOLS.netstat,
     args: ["-ano"],
-    options: { timeout: 1234, windowsHide: true },
+    options: { timeout: 1234, windowsHide: true, maxBuffer: EXEC_FILE_MAX_BUFFER },
   });
+});
+
+test("windowsListenPids accepts a netstat table larger than Node's default 1 MiB buffer", async () => {
+  let invocation;
+  const filler = "TCP 192.0.2.1:50000 198.51.100.1:443 ESTABLISHED 111\r\n".repeat(20000);
+  const execFileFn = (command, args, options, callback) => {
+    invocation = { command, args, options };
+    callback(
+      null,
+      filler + "TCP 127.0.0.1:5476 0.0.0.0:0 LISTENING 4242\r\n"
+    );
+  };
+
+  const pids = await windowsListenPids(5476, { execFileFn, tools: TEST_TOOLS });
+
+  assert.deepStrictEqual(pids, [4242]);
+  assert.ok(filler.length > 1024 * 1024);
+  assert.ok(invocation.options.maxBuffer >= 2 * 1024 * 1024);
 });
 
 test("windowsListenPids rejects netstat errors and timeouts", async () => {
@@ -417,7 +436,7 @@ test("windowsTaskkill revalidates identity before using force on the PID", async
   assert.deepStrictEqual(invocation, {
     command: TEST_TOOLS.taskkill,
     args: ["/T", "/F", "/PID", "4242"],
-    options: { timeout: 2345, windowsHide: true },
+    options: { timeout: 2345, windowsHide: true, maxBuffer: EXEC_FILE_MAX_BUFFER },
   });
 });
 
@@ -539,6 +558,6 @@ test("windowsTaskkillTree tree-kills the pid without an identity read", async ()
   assert.deepStrictEqual(invocations, [{
     command: TEST_TOOLS.taskkill,
     args: ["/T", "/F", "/PID", "4242"],
-    options: { timeout: 2345, windowsHide: true },
+    options: { timeout: 2345, windowsHide: true, maxBuffer: EXEC_FILE_MAX_BUFFER },
   }]);
 });

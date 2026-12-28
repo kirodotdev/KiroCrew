@@ -11,6 +11,7 @@ const fs = require("fs");
 const path = require("path");
 
 const FALLBACK_WINDOWS_ROOT = "C:\\Windows";
+const EXEC_FILE_MAX_BUFFER = 16 * 1024 * 1024;
 const CONFIGURED_WINDOWS_ROOT = process.platform === "win32"
   ? process.env.SystemRoot || process.env.WINDIR || FALLBACK_WINDOWS_ROOT
   : FALLBACK_WINDOWS_ROOT;
@@ -254,7 +255,11 @@ function parseNetstatListenPids(stdout, port) {
 // gets a new console of its own, which a terminal-run netstat never pays for.
 function execFileText(execFileFn, command, args, timeout) {
   return new Promise((resolve, reject) => {
-    execFileFn(command, args, { timeout, windowsHide: true }, (err, stdout) => {
+    execFileFn(
+      command,
+      args,
+      { timeout, windowsHide: true, maxBuffer: EXEC_FILE_MAX_BUFFER },
+      (err, stdout) => {
       if (err) return reject(err);
       resolve(String(stdout || ""));
     });
