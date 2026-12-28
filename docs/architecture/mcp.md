@@ -3466,6 +3466,8 @@ server at once (`http_front_probes._open_ahead`: register and `ensure_backend`, 
 the backend), and KAS's first `initialize` of that server takes it: the grant goes
 out before `session/new` and KAS asks for its servers only after that answers, so
 a backend that was not running starts during `session/new` instead of after it.
+A grant therefore names only what its session declares: `kirocrew-mate` leaves the list
+before it is sent where no tool of it answers the session (`placed_pooled_servers`).
 The backend is told which chat the connection speaks for before it attaches
 (`connection_fabric.name_caller`), so a `roots/list` sent before that `initialize` is
 answered as for any local chat.

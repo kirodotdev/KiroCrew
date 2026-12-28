@@ -9,8 +9,10 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.call_origin import stamp_session_origin
 from kiro_crew.mcp_gateway.crew_placement import crew_spec_side_of, drop_crew_spec_side
+from kiro_crew.member_mate_tools import without_idle_mate_elements
 from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
@@ -29,7 +31,13 @@ async def placed_pooled_servers(
     Both halves of the array take this one answer: the stubs dropped here and the names
     the projection then leaves to the spec. The stubs carry the start's priority and the
     conductor origin (``call_origin``).
+
+    On KAS the stub of ``kirocrew-mate`` goes too where no tool of it answers the session
+    (``session_uses_mate_tools``). The projection withdraws it by the same rule, but only
+    after the grant went out, and gatewayd starts each server a grant names.
     """
+    if runtime.acp_backend == ACP_BACKEND_KAS:
+        pooled = without_idle_mate_elements(pooled, agent, session_key)
     spec_side = await asyncio.to_thread(crew_spec_side_of, runtime)
     pooled = drop_crew_spec_side(pooled, spec_side)
     pooled = await stamp_session_origin(pooled, agent, start_priority, session_key)

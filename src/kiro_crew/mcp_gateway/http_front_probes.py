@@ -32,9 +32,10 @@ def _open_ahead(grant: _Grant) -> None:
     Crew server to connect. Opened here, the register and ``ensure_backend`` (which
     starts the backend) overlap ``session/new``, and the first ``initialize`` is
     answered by a backend already starting. A person's server waits here for the
-    session's verdict under the organization's rule, as its first request does. On a first grant KAS connects every
-    server its session declares, so nothing starts that would not have started
-    anyway.
+    session's verdict under the organization's rule, as its first request does.
+
+    Every server a grant names is opened, so the sender leaves out one its session will
+    not declare (``acp.fabric_runtime_session_create.placed_pooled_servers``).
 
     A re-grant (after a gatewayd restart) opens none: the engine connected the
     session's servers before the restart and may never initialize one again, so a
