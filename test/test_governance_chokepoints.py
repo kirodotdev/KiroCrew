@@ -1030,9 +1030,9 @@ class TestGovernanceDegradedIsObservable:
         import kiro_crew.sel as sel_mod
 
         monkeypatch.setattr(
-            sel_mod.sel(),
+            type(sel_mod.sel()),
             "log_governance_degraded",
-            lambda **kw: emitted.append(kw),
+            lambda _log, **kw: emitted.append(kw),
         )
 
         import logging
@@ -1055,7 +1055,7 @@ class TestGovernanceDegradedIsObservable:
         import kiro_crew.sel as sel_mod
 
         monkeypatch.setattr(
-            sel_mod.sel(), "log_governance_degraded", lambda **kw: emitted.append(kw)
+            type(sel_mod.sel()), "log_governance_degraded", lambda _log, **kw: emitted.append(kw)
         )
         import logging
 
@@ -1132,7 +1132,7 @@ class TestGovernanceDegradedIsObservable:
         import kiro_crew.sel as sel_mod
 
         monkeypatch.setattr(
-            sel_mod.sel(), "log_governance_degraded", lambda **kw: emitted.append(kw)
+            type(sel_mod.sel()), "log_governance_degraded", lambda _log, **kw: emitted.append(kw)
         )
         import logging
 
@@ -1162,7 +1162,7 @@ class TestGovernanceDegradedIsObservable:
         import kiro_crew.sel as sel_mod
 
         monkeypatch.setattr(
-            sel_mod.sel(), "log_governance_degraded", lambda **kw: emitted.append(kw)
+            type(sel_mod.sel()), "log_governance_degraded", lambda _log, **kw: emitted.append(kw)
         )
         import logging
 
