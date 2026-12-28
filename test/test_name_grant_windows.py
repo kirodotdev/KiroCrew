@@ -25,6 +25,7 @@ from named_cases_helpers import named_cases
 
 from kiro_crew import name_grant, platform_compat
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.trust_patterns import extract_base_command
 
 
 @pytest.fixture(autouse=True)
@@ -612,30 +613,41 @@ class TestGrantNeverHolds:
             "Add-Content a.txt x",
             "Set-Content",
             "cmd /c dir",
-            "Invoke-Expression $x",
-            "$tool run",
+            "Invoke-Expression x",
+            "tools/run.exe",
             # An approval pins `ping`, but none makes the later cmdlet hold.
             "ping localhost; Remove-Item a.txt",
         ],
     )
     def test_a_command_refused_by_its_own_text(self, win, command):
         assert name_grant.name_grant_refusal(command) is not None
-        assert name_grant.grant_never_holds(command) is True
+        assert name_grant.grant_never_holds(extract_base_command(command)) is True
 
-    def test_a_program_that_only_waits_for_an_approval_is_still_offered(self, win):
+    def test_a_program_an_approval_can_cover_is_still_offered(self, win):
         system_dir, user_dir, _ = win
         _file(system_dir, "ping.exe")
         _file(user_dir, "gh.exe")
         assert name_grant.name_grant_refusal("gh pr list").code == name_grant.UNWITNESSED
-        for command in ("ping localhost", "ping", "gh pr list", "Get-Content a.txt"):
-            assert name_grant.grant_never_holds(command) is False, command
+        for command in ("ping localhost", "gh pr list | ping x", "Get-Content a.txt", ""):
+            assert name_grant.grant_never_holds(extract_base_command(command)) is False, command
 
-    def test_a_failed_check_leaves_the_offer(self, win, monkeypatch):
-        def _broken(_command):
-            raise OSError("lookup failed")
+    def test_every_stage_is_judged_on_its_own(self, monkeypatch):
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        assert extract_base_command("grep x f | /usr/bin/sort") == "grep,/usr/bin/sort"
+        assert name_grant.grant_never_holds("grep,/usr/bin/sort") is False
+        assert name_grant.grant_never_holds("grep,xargs") is True
 
-        monkeypatch.setattr(name_grant, "program_names", _broken)
-        assert name_grant.grant_never_holds("ping") is False
+    def test_no_program_file_is_touched(self, win, monkeypatch):
+        """The agent writes this text, and nobody has answered the card yet."""
+
+        def _touched(*_args, **_kwargs):
+            raise AssertionError("a file was looked up before the card was answered")
+
+        for name in ("_windows_which", "_identity", "_content_digest", "_agent_search_path"):
+            monkeypatch.setattr(name_grant, name, _touched)
+        monkeypatch.setattr(os.path, "realpath", _touched)
+        for base in ("gh", "//server/share/tool.exe", "C:/tools/gh.exe,ping"):
+            assert name_grant.grant_never_holds(base) is False
 
 
 class TestResolutionOrder:

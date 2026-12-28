@@ -571,12 +571,8 @@ class TestRunChatAutoApproveRungs:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("never", "offered"),
-        [
-            (set(), (True, True)),
-            ({"tool", "tool --now"}, (False, False)),
-            ({"tool"}, (True, False)),
-        ],
-        ids=["can_hold", "never_holds", "only_the_base_never_holds"],
+        [(False, (True, True)), (True, (False, False))],
+        ids=["can_hold", "never_holds"],
     )
     async def test_a_shell_grant_that_can_never_hold_is_not_offered(
         self, tmp_path, monkeypatch, never, offered
@@ -584,7 +580,7 @@ class TestRunChatAutoApproveRungs:
         """A grant the name check refuses every time would be saved and then ask again."""
         from kiro_crew import name_grant
 
-        monkeypatch.setattr(name_grant, "grant_never_holds", lambda command: command in never)
+        monkeypatch.setattr(name_grant, "grant_never_holds", lambda base: never and base == "tool")
         state, client = _runner_state(tmp_path)
         slot = _slot()
         payload = json.dumps({"command": "tool --now"})

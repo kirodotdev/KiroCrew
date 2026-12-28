@@ -847,17 +847,11 @@ def _pin_refusal(name: str, found: str, real: str, witness: bool) -> Refusal | N
     return None
 
 
-def _program_refusal(
-    name: str, witness: bool = False, depth: int = 0, as_interpreter: bool = False
-) -> Refusal | None:
-    """Why a name-based grant must not be honoured for *name*, else ``None``.
+def _text_refusal(name: str, as_interpreter: bool = False) -> Refusal | None:
+    """The part of :func:`_program_refusal` that *name* alone decides.
 
-    ``as_interpreter`` marks the recursive step that judges a script's shebang
-    target, and it SKIPS the dispatcher rule. That rule exists because the
-    program to run is named in ARGUMENTS this check cannot identify; for a
-    shebang the program to run is the pinned script itself, whose bytes were
-    verified. So `sh -c 'head file'` on a command line is refused, while
-    `#!/bin/sh` atop a script whose identity is pinned is not.
+    It never opens or resolves the file *name* leads to, so a card may ask it before
+    anyone has answered. ``None`` means only that the text does not refuse.
     """
 
     windows = platform_compat.IS_WINDOWS
@@ -894,36 +888,6 @@ def _program_refusal(
                 RELATIVE_PATH,
                 f"{name} names a program by relative path, which the grant cannot identify",
             )
-        try:
-            real = os.path.realpath(name)
-        except (OSError, ValueError):
-            return Refusal(UNINSPECTABLE, f"{name} could not be resolved")
-        roots = _agent_writable_roots()
-        if is_project_local(name) or _within(name, roots) or _within(real, roots):
-            return Refusal(AGENT_TREE, f"{name} resolves inside a tree the agent can write")
-        if windows:
-            association = _windows_extension_refusal(name, real)
-            if association is not None:
-                return association
-        if _is_trusted_system_file(_model_basename(name), real):
-            # Spelling the system program's own path out is still the system
-            # program; it needs no witness.
-            if windows:
-                # Windows drops a trailing dot or space from the final name, so
-                # `...\cmd.exe.` runs the system cmd.exe while the name as written
-                # missed the dispatcher rule above. Ask it of the resolved file.
-                dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
-                if dispatched is not None:
-                    return dispatched
-            return _interpreter_refusal(name, real, witness, depth)
-        dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
-        if dispatched is not None:
-            return dispatched
-        pinned = _pin_refusal(name, name, real, witness)
-        if pinned is not None:
-            return pinned
-        return _interpreter_refusal(name, real, witness, depth)
-
     if windows:
         # PowerShell resolves aliases and session functions BEFORE `PATH`, so a
         # default alias runs its cmdlet whatever file shares the name. Judge the
@@ -955,6 +919,62 @@ def _program_refusal(
                 "the search path, depending on what the same command line has already "
                 "loaded, and it is not one this check treats as inert",
             )
+    return None
+
+
+def _program_refusal(
+    name: str, witness: bool = False, depth: int = 0, as_interpreter: bool = False
+) -> Refusal | None:
+    """Why a name-based grant must not be honoured for *name*, else ``None``.
+
+    ``as_interpreter`` marks the recursive step that judges a script's shebang
+    target, and it SKIPS the dispatcher rule. That rule exists because the
+    program to run is named in ARGUMENTS this check cannot identify; for a
+    shebang the program to run is the pinned script itself, whose bytes were
+    verified. So `sh -c 'head file'` on a command line is refused, while
+    `#!/bin/sh` atop a script whose identity is pinned is not.
+    """
+
+    refused = _text_refusal(name, as_interpreter)
+    if refused is not None:
+        return refused
+    windows = platform_compat.IS_WINDOWS
+    path_form = _model_sep_in(name) or (windows and ":" in name)
+    if path_form:
+        try:
+            real = os.path.realpath(name)
+        except (OSError, ValueError):
+            return Refusal(UNINSPECTABLE, f"{name} could not be resolved")
+        roots = _agent_writable_roots()
+        if is_project_local(name) or _within(name, roots) or _within(real, roots):
+            return Refusal(AGENT_TREE, f"{name} resolves inside a tree the agent can write")
+        if windows:
+            association = _windows_extension_refusal(name, real)
+            if association is not None:
+                return association
+        if _is_trusted_system_file(_model_basename(name), real):
+            # Spelling the system program's own path out is still the system
+            # program; it needs no witness.
+            if windows:
+                # Windows drops a trailing dot or space from the final name, so
+                # `...\cmd.exe.` runs the system cmd.exe while the name as written
+                # missed the dispatcher rule above. Ask it of the resolved file.
+                dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
+                if dispatched is not None:
+                    return dispatched
+            return _interpreter_refusal(name, real, witness, depth)
+        dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
+        if dispatched is not None:
+            return dispatched
+        pinned = _pin_refusal(name, name, real, witness)
+        if pinned is not None:
+            return pinned
+        return _interpreter_refusal(name, real, witness, depth)
+
+    if windows:
+        if name.lower() in _WINDOWS_INERT_BUILTINS:
+            # The built-in runs ahead of any file, and nothing on disk decides what it does.
+            return None
         found = _windows_which(name, _agent_search_path())
     else:
         found = shutil.which(name, path=_agent_search_path())
@@ -1274,30 +1294,16 @@ def name_grant_refusal(command: str, *, shell_loads_no_profile: bool = False) ->
     return None
 
 
-#: Refusals the command's own text decides: the same command is refused every time,
-#: whoever approves it. The others depend on the host's files or on an approval.
-_DECIDED_BY_TEXT = frozenset(
-    {BUILTIN_SHADOWS, DISPATCHER, EXPANDED, RELATIVE_PATH, UNENUMERABLE, UNTOKENIZABLE}
-)
+def grant_never_holds(base_command: str) -> bool:
+    """Whether a grant for these programs is refused every time, so no card should offer it.
 
-
-def grant_never_holds(command: str) -> bool:
-    """Whether a grant naming *command* is refused every time, so no card should offer it.
-
-    Every program name is judged: a name that only waits for an approval must not hide
-    a later one no approval helps. False when the question cannot be answered, which
-    leaves the offer as it was. CALL THIS OFF THE EVENT LOOP, as :func:`name_grant_refusal`.
+    *base_command* is what :func:`kiro_crew.trust_patterns.extract_base_command` returns:
+    every program of the command, joined by commas, or ``""`` when it names none. True when
+    the text of one of them is refused, for example a cmdlet or ``cmd``: whatever the owner
+    approves, the same command asks again. No program file is touched.
     """
 
-    try:
-        names = program_names(command)
-        if names is None or any(construct in command for construct in _UNENUMERABLE):
-            return True
-        refusals = (_program_refusal(name) for name in names)
-        return any(r is not None and r.code in _DECIDED_BY_TEXT for r in refusals)
-    except Exception:
-        logger.debug("could not judge whether a grant can hold", exc_info=True)
-        return False
+    return any(_text_refusal(base) is not None for base in base_command.split(",") if base)
 
 
 def shell_command_for_event(event: object) -> str | None:

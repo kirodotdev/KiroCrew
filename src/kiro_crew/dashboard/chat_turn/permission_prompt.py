@@ -398,9 +398,13 @@ async def _on_permission_prompt(
         and not event.tool_input_redacted
         and not refuses(_full, _shown)
     )
-    # Imported here: this body runs on the chat runner module's globals.
+    # A shell grant the name check refuses every time is not offered: the click would be
+    # recorded and the same command would ask again. Imported here: this body runs on the
+    # chat runner module's globals.
     from kiro_crew.name_grant import grant_never_holds
 
+    _base = _extract_base_command(_trust_key) if event.is_shell else ""
+    _never_holds = await asyncio.to_thread(grant_never_holds, _base)
     if _command_grantable:
         perm_meta["full_command"] = _safe_full
         # Authorization authority stays distinct from the
@@ -408,9 +412,7 @@ async def _on_permission_prompt(
         # both contain ``__``; the internal key component-encodes
         # them so two different pairs cannot share a durable grant.
         perm_meta["trust_command_key"] = _trust_key
-        # A shell grant the name check refuses every time is not offered: the click
-        # would be recorded and the same command would ask again.
-        if not (event.is_shell and await asyncio.to_thread(grant_never_holds, _full)):
+        if not _never_holds:
             perm_meta["trust_command_grantable"] = "1"
         if browser_host_trust.is_host_key(_trust_key):
             # The card words the row as a site grant, read or act, not a command.
@@ -455,15 +457,9 @@ async def _on_permission_prompt(
         # model. Not on a deny-rule override card, whose rejection is the rule's
         # own refusal (``_refuse_overridden_call``) and carries no reason.
         perm_meta["rejection_reason_accepted"] = "1"
-    _base = _extract_base_command(_trust_key) if event.is_shell else ""
     _safe_base, _ = redact_exfiltration_urls(_base)
     _safe_base, _ = redact_credentials(_safe_base)
-    if (
-        _command_grantable
-        and _base
-        and not refuses(_base, _shown)
-        and not await asyncio.to_thread(grant_never_holds, _base)
-    ):
+    if _command_grantable and _base and not _never_holds and not refuses(_base, _shown):
         perm_meta["base_command"] = _safe_base
         perm_meta["trust_base_grantable"] = "1"
     from kiro_crew import person_ask

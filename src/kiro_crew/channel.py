@@ -58,7 +58,7 @@ from kiro_crew.llm_helpers import (
 from kiro_crew.messaging.alternation_echo import drop_echo
 from kiro_crew.messaging.renderer import count_redaction_tags, redaction_notice
 from kiro_crew.safety_override import safety_override
-from kiro_crew.trust_patterns import extract_bash_command
+from kiro_crew.trust_patterns import extract_base_command, extract_bash_command
 
 logger = logging.getLogger(__name__)
 
@@ -1703,15 +1703,19 @@ async def _stream_task(
                     )
                     await client.reject_tool(event.request_id)
                     continue
-                # A host refusing every name grant records a per-command tier that never
-                # auto-approves, so the card must not promise it. Read before the Future
-                # exists (a cancel would leak it); a failed read must not wedge the turn: refused.
+                # A host refusing every name grant, or a command whose own text is refused
+                # every time, records a per-command tier that never auto-approves, so the card
+                # must not promise it. Read before the Future exists (a cancel would leak it);
+                # a failed read must not wedge the turn: refused.
                 try:
                     _grants_refused = _command_grantable and (
                         await asyncio.to_thread(
                             name_grant.environment_refusal, shell_loads_no_profile=_no_profile
                         )
                         is not None
+                        or await asyncio.to_thread(
+                            name_grant.grant_never_holds, extract_base_command(_cmd)
+                        )
                     )
                 except Exception:
                     logger.exception("name-grant environment check failed")
