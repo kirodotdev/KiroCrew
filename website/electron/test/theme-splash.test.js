@@ -159,8 +159,11 @@ test("loading.html holds a pack's splash art on one still frame under reduced mo
   s.art.onload();
   assert.equal(s.art.hidden, true);
   assert.equal(s.still.hidden, false);
-  // 400 / 50 = 8x: 800x400, 40 px cropped off each side of the 720 px canvas.
-  assert.deepEqual(s.draws[0].slice(1), [-40, 0, 800, 400]);
+  // 400 / 50 = 8x: the whole 100x50 art is kept at 800x400, uncropped, and the
+  // canvas takes the art's shape; CSS `object-fit: cover` crops it to the window,
+  // so a resize can show the edges again without a repaint.
+  assert.deepEqual(s.draws[0].slice(1), [0, 0, 800, 400]);
+  assert.deepEqual([s.still.width, s.still.height], [800, 400]);
 
   // Motion allowed: the art itself is shown and nothing is painted.
   s = make();

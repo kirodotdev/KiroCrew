@@ -499,17 +499,23 @@
       art.src = src;
       if (!reduce) art.hidden = false;
     }
-    // Paint `img` once into `canvas`, centred like `object-fit: contain`, or
-    // like `object-fit: cover` (filling the canvas, cropped) when `cover`.
+    // Paint `img` once into `canvas`, centred like `object-fit: contain`. For
+    // `cover` the whole art is painted, uncropped, into a canvas of the art's
+    // own shape, sized to cover the window now; the canvas's CSS
+    // `object-fit: cover` crops it, so a later resize can show its edges again.
     function paintStill(canvas, img, cover) {
       var ctx = canvas.getContext && canvas.getContext("2d");
       if (!ctx) return;
       var dpr = window.devicePixelRatio || 1;
       var w = Math.max(1, Math.round((canvas.clientWidth || 1) * dpr));
       var h = Math.max(1, Math.round((canvas.clientHeight || 1) * dpr));
-      canvas.width = w; canvas.height = h;
       var iw = img.naturalWidth, ih = img.naturalHeight;
-      var scale = iw > 0 && ih > 0 ? (cover ? Math.max : Math.min)(w / iw, h / ih) : 0;
+      if (cover && iw > 0 && ih > 0) {
+        var s = Math.max(w / iw, h / ih);
+        w = Math.max(1, Math.round(iw * s)); h = Math.max(1, Math.round(ih * s));
+      }
+      canvas.width = w; canvas.height = h;
+      var scale = iw > 0 && ih > 0 ? Math.min(w / iw, h / ih) : 0;
       var dw = scale ? iw * scale : w, dh = scale ? ih * scale : h;
       try { ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh); } catch (e) {}
     }
