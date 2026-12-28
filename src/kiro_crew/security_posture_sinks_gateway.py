@@ -1461,4 +1461,11 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "it is printed, as the installer's error paths already do, because a "
         "private mirror can carry a token in its userinfo, path or query.",
     ),
+    (
+        "A card's reading of a shell command",
+        "approval_reading/gateway.py",
+        "The command and each script it runs, on their way to the owner's approval card "
+        "through `GET /api/approvals/reading/{id}`. Both pass the credential and "
+        "exfiltration-URL redactors before they are read into the card.",
+    ),
 )

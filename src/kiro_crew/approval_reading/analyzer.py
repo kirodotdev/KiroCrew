@@ -22,7 +22,7 @@ from kiro_crew.security import soft_confirm
 from kiro_crew.security.shell_commands import SUBST, ShellCommand, ShellWord, read_commands
 
 from .python_code import Effect, read_python
-from .source import Numbering, Part, lines_of, python_comments, shell_comments
+from .source import Numbering, Part, lines_of, python_comments, read_in_full, shell_comments
 
 #: A longer command is shown raw: the bound keeps one hostile call from occupying a
 #: worker thread while its card waits to be raised.
@@ -78,6 +78,21 @@ _DELETE, _UNCHECKED, _SCRIPT, _WRITE, _CLOUD, _NETWORK, _PROGRAM, _READ = (
 )
 
 
+_FIND_ACTIONS = frozenset({"-delete", "-exec", "-execdir", "-ok", "-okdir"})
+_FIND_OPERANDS = frozenset({"-name", "-iname", "-path", "-ipath", "-regex", "-iregex"})
+#: Programs that leave every file's content as it was. After any other one, a
+#: script's text on disk may not be what will run.
+_KEEPS_FILES = frozenset(
+    {"cd", "ls", "cat", "grep", "find", "head", "tail", "wc", "uniq", "echo", "pwd", "date",
+     "which", "jq", "sleep", "test", "true", "export", "set", "exit", "wait", "read_input",
+     "mkdir", "touch", "chmod", "chown", "git_status", "git_log", "git_diff", "git_show",
+     "kill"}
+)  # fmt: skip
+_FILE_NAME = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
+#: Builtins after which a variable's earlier value may not hold.
+_REBINDS = frozenset({"read", "unset", "declare", "local", "readonly", "typeset", "for"})
+
+
 class Script(NamedTuple):
     """A script file the caller read: its text, or why there is none."""
 
@@ -129,6 +144,8 @@ class _Reading:
     aliases: set[str] = field(default_factory=set)
     path_changed: bool = False
     folder: str | None = ""
+    #: A command that may have changed files has been passed.
+    dirty: bool = False
     written: dict[str, str | None] = field(default_factory=dict)
     steps: int = 0
 
@@ -242,6 +259,9 @@ class _Shell:
         self.reading.steps += len(groups)
         if self.reading.steps > MAX_STEPS:
             raise _Too
+        if not read_in_full(self.source, top):
+            # Part of the text belongs to no command read here: show it all, claim nothing.
+            raise _Too
         self.skip = shell_comments(self.source, top)
         starts = [0] + [g[0].steps[0].start for g in groups[1:]]
         ends = starts[1:] + [len(self.source)]
@@ -303,6 +323,9 @@ class _Shell:
         argv = list(command.argv)
         while argv and argv[0].raw in _KEYWORDS:
             argv.pop(0)
+        if argv and argv[0].raw in _REBINDS:
+            for word in argv[1:2] if argv[0].raw == "for" else argv[1:]:
+                reading.variables.pop(word.raw.partition("=")[0], None)
         if argv and argv[0].raw in ("for", "case", "function", "select"):
             step.say("s.control", _READ)
             argv = []
@@ -397,17 +420,34 @@ class _Shell:
         args = argv[1:]
         if name is None:
             self.reading.unread(step, "u.dynamic", name=head.raw)
+            reading.dirty = True
             return
         if head.raw.startswith("$") and name:
             # A short name set earlier: read what it stands for.
             expanded = name.split()
             self.parts.append(_part(head, "", "w.short", value=name))
             values = [*expanded[1:], *(_shown(w, reading) for w in args)]
-            program = posixpath.basename(expanded[0]) if expanded else ""
-            self._known(command, program, values, args, step, offset=len(expanded) - 1)
+            real = expanded[0] if expanded else ""
+            doubt = self._unchecked_name(real) if real else None
+            if doubt and "/" in real and real.endswith((".sh", ".py")):
+                self._script(head, real, "python" if real.endswith(".py") else "shell", step)
+                return
+            if doubt:
+                reading.unread(step, doubt[0], name=doubt[1])
+            program = posixpath.basename(real)
+            self._known(
+                command,
+                program,
+                values,
+                args,
+                step,
+                offset=len(expanded) - 1,
+                doubted=bool(doubt),
+            )
             return
         if name in reading.functions:
             step.say("s.call_function", _PROGRAM, name=name)
+            reading.dirty = True
             return
         program = posixpath.basename(name)
         if program in _WRAPPERS and args:
@@ -513,7 +553,12 @@ class _Shell:
             )
         elif base == "export":
             for value in values:
-                variable = value.partition("=")[0]
+                variable, assigns, given = value.partition("=")
+                if assigns:
+                    if "$" in given or "`" in given or SUBST in given:
+                        reading.variables.pop(variable, None)
+                    else:
+                        reading.variables[variable] = given
                 if variable in ("PATH", "BASH_ENV", "LD_PRELOAD"):
                     reading.path_changed = True
                     step.say("s.path_changed", _PROGRAM, "warn", name=variable)
@@ -551,11 +596,9 @@ class _Shell:
             path = next(v[3:] for v in values if v.startswith("of="))
             step.say("s.overwrite", _DELETE, "bad", path=path)
             reading.lose(step, "files", 1)
-        elif base == "find" and (
-            "-delete" in values or any(posixpath.basename(v) in ("rm", "shred") for v in values)
-        ):
-            step.say("s.delete_found", _DELETE, "bad")
-            reading.lose(step, "files")
+        elif base == "find" and any(v in _FIND_ACTIONS for v in values):
+            self._find(values, step)
+            reading.dirty = True
         elif base == "git":
             self._git(values, step, ident)
         elif base == "ssh":
@@ -589,6 +632,32 @@ class _Shell:
                 step.say(f"p.{ident}", _PROGRAM if ident in _OPAQUE else rank)
         elif not doubted:
             reading.unread(step, "u.unknown", name=program)
+        keeps = ident in _KEEPS_FILES or base in _REBINDS or base == "cd"
+        if not keeps or (base == "sed" and any(v.startswith(("-i", "--in-place")) for v in values)):
+            reading.dirty = True
+
+    def _find(self, values: list[str], step: _Step) -> None:
+        """What ``find`` does to what it finds; a ``-name`` operand is not an action."""
+        reading = self.reading
+        index = 0
+        while index < len(values):
+            value = values[index]
+            if value in _FIND_OPERANDS:
+                index += 2
+                continue
+            if value == "-delete":
+                step.say("s.delete_found", _DELETE, "bad")
+                reading.lose(step, "files")
+            elif value in _FIND_ACTIONS:
+                run = values[index + 1] if index + 1 < len(values) else ""
+                if posixpath.basename(run) in ("rm", "rmdir", "shred", "unlink"):
+                    step.say("s.delete_found", _DELETE, "bad")
+                    reading.lose(step, "files")
+                else:
+                    reading.unread(step, "u.unknown", name=f"find {value} {run}".strip())
+                while index < len(values) and values[index] not in (";", "+"):
+                    index += 1
+            index += 1
 
     def _git(self, values: list[str], step: _Step, ident: str | None) -> None:
         reading = self.reading
@@ -604,7 +673,12 @@ class _Shell:
             or re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", f)
             for f in flags
         )
-        if sub == "push" and (
+        dry = sub in ("push", "clean") and any(
+            f == "--dry-run" or re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", f) for f in flags
+        )
+        if dry:
+            reading.unread(step, "u.unknown", name=f"git {sub} --dry-run")
+        elif sub == "push" and (
             force
             or "--delete" in flags
             or "--mirror" in flags
@@ -628,6 +702,13 @@ class _Shell:
         elif sub in ("stash",) and words[1:2] in (["drop"], ["clear"]):
             step.say("s.discard_changes", _DELETE, "bad")
             reading.lose(step, "local_changes")
+        elif sub == "checkout" and len(words) > 1 and not {"-b", "-B", "--orphan"} & set(flags):
+            # A branch and a file are written alike; only a file-like one is certain.
+            if any(w.startswith("./") or _FILE_NAME.search(w) for w in words[1:]):
+                step.say("s.discard_changes", _DELETE, "bad")
+                reading.lose(step, "local_changes")
+            else:
+                reading.unread(step, "u.unknown", name=f"git checkout {words[1]}")
         else:
             found = rules()["programs"].get(f"git {sub}")
             if found:
@@ -727,10 +808,15 @@ class _Shell:
             return
         for statement in statements:
             for effect in statement.effects:
-                if effect.rank >= _READ:
+                if effect.rank >= _READ or effect.unchecked:
                     self._effect(effect, step)
 
     def _effect(self, effect: Effect, step: _Step) -> None:
+        if effect.key == "unknown":
+            # Below the recognised effects, so a delete or a remote command keeps the heading.
+            self.reading.unchecked = True
+            step.say("u.unknown", _PROGRAM + 1, "warn", name=effect.args["name"])
+            return
         tone = "bad" if effect.noun else "warn" if effect.unchecked else ""
         step.say(f"c.{effect.key}", effect.rank, tone, **effect.args)
         if effect.noun:
@@ -749,16 +835,43 @@ class _Shell:
         reading = self.reading
         language = "python" if base == "python" else "shell"
         read = self._inline_python if language == "python" else self._inline_shell
-        flag = next(
-            (
-                i
-                for i, v in enumerate(values)
-                if v == "-c" or (language == "shell" and re.fullmatch(r"-[a-z]*c", v))
-            ),
-            None,
-        )
-        if flag is not None:
-            word = word_of.get(flag + 1)
+        # Only what comes before the script (or the code) is the interpreter's.
+        inline: int | None = None
+        module: int | None = None
+        script: tuple[int, str] | None = None
+        syntax_only = False
+        index = 0
+        while index < len(values):
+            value = values[index]
+            if value == "--":
+                index += 1
+                break
+            if value == "-" or not value.startswith(("-", "+")):
+                break
+            if language == "python":
+                if re.fullmatch(r"-[bBdEiIOPqRsSuvx]*c", value):
+                    inline = index
+                    break
+                if re.fullmatch(r"-[bBdEiIOPqRsSuvx]*m", value):
+                    module = index
+                    break
+                index += 2 if value in ("-W", "-X") else 1
+                continue
+            cluster = value[1:] if not value.startswith("--") else ""
+            takes = value in ("-o", "+o", "-O", "+O")
+            if takes and values[index + 1 : index + 2] == ["noexec"]:
+                syntax_only = True
+            if value.startswith("-") and "n" in cluster:
+                syntax_only = True
+            if value.startswith("-") and "c" in cluster:
+                inline = index
+                break
+            index += 2 if takes else 1
+        if syntax_only:
+            reading.unread(step, "u.unknown", name=f"{base} -n")
+            return
+        if inline is not None:
+            word = word_of.get(inline + 1)
             code = _value(word, reading) if word is not None else None
             step.say("s.inline", _PROGRAM)
             if code is None:
@@ -766,16 +879,17 @@ class _Shell:
             else:
                 read(code, step)
             return
-        if "-m" in values:
+        if module is not None:
             reading.unchecked = True
             step.say(
                 "u.project_code",
                 _PROGRAM + 1,
                 "warn",
-                name=" ".join(values[values.index("-m") : values.index("-m") + 2]),
+                name=" ".join(values[module : module + 2]),
             )
             return
-        script = next(((i, v) for i, v in enumerate(values) if not v.startswith("-")), None)
+        if index < len(values) and values[index] != "-":
+            script = (index, values[index])
         if script is not None:
             word = word_of.get(script[0])
             if word is not None:
@@ -816,6 +930,10 @@ class _Shell:
             reason = "nested"
         elif not joined:
             reason = "unresolved"
+        elif reading.dirty:
+            # Something since the start may have rewritten it: the text on disk, or
+            # written above, may not be what runs.
+            reason = "written_unknown"
         elif joined in reading.written:
             text = reading.written[joined]
             reason = "" if text is not None else "written_unknown"
@@ -826,6 +944,7 @@ class _Shell:
         if text is None:
             entry["reason"] = reason or "unresolved"
             reading.unread(step, f"u.script_{entry['reason']}", name=path)
+            reading.dirty = True
             return
         # The script runs in its own process: what it defines ends with it.
         saved = (
@@ -863,6 +982,8 @@ class _Shell:
         if reading.unchecked:
             step.say("u.in_script", _UNCHECKED - 30, "warn", name=path)
         reading.unchecked = reading.unchecked or unchecked_before
+        # A script that ran may have changed any file.
+        reading.dirty = True
 
     def _python_blocks(self, text: str, step: _Step) -> list[dict[str, Any]]:
         statements = read_python(text)

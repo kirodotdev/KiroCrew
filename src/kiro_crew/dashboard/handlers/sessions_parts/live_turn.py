@@ -34,6 +34,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (
     _sel,
 )
 from kiro_crew.dashboard.interaction_coordinator import _slot_decision, is_override_record
+from kiro_crew.dashboard.owner_identity import is_host_owner_dashboard_request
 from kiro_crew.dashboard.state import DashboardState, _displaying_slot
 from kiro_crew.validation_parts.core_agent_schemas import SPAWN_BATCH_MEMBERS_MAX
 
@@ -71,14 +72,18 @@ async def api_approval_reading(request: web.Request) -> web.Response:
     Read by the card of a native or a state-level approval. The owner's dashboard
     only, as the list above: the answer carries script text.
     """
+    missing = {"error": "not found", "code": "approval_reading_not_found"}
     if str(request.get("app") or ""):
-        return web.json_response({"error": "not found"}, status=404)
+        return web.json_response(missing, status=404)
     denied = await require_owner_for_dashboard_caller(request, "approval_reading")
     if denied is not None:
         return denied
+    # Script text comes from this host's files, so a Shared Crew teammate gets none.
+    if not is_host_owner_dashboard_request(request):
+        return web.json_response(missing, status=404)
     reading = kept_reading(request.match_info["id"])
     if reading is None:
-        return web.json_response({"error": "not found"}, status=404)
+        return web.json_response(missing, status=404)
     return web.json_response(reading)
 
 

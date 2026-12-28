@@ -23,6 +23,8 @@ const TONE_CLASS: Record<CardActionTone, string> = {
 export interface NotificationCardAction {
   /** An approval's command reading: its yes names what it destroys. */
   readingId?: string
+  /** The button also allows later calls, so its own words stay. */
+  scoped?: boolean
   id: string
   label: ReactNode
   tone?: CardActionTone
@@ -175,7 +177,7 @@ export default function NotificationCard({
               aria-expanded={a['aria-expanded']}
               className={`${MAC_ACTION_BTN_CLASS} ${TONE_CLASS[a.tone ?? 'text']} ${a.trailing ? 'ml-auto' : ''} ${a.readingId ? CONFIRM_DANGER_CLASS : ''}`}
               onClick={e => { e.stopPropagation(); a.onClick(e) }}
-            ><ConfirmLabel id={a.readingId}>{a.label}</ConfirmLabel></button>
+            ><ConfirmLabel id={a.readingId} scoped={a.scoped}>{a.label}</ConfirmLabel></button>
           ))}
         </div>
       )}

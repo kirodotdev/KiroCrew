@@ -728,8 +728,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                     {approvalReason && <p data-testid="approval-reason" className="text-warn break-words">{approvalReason}</p>}
                     <MessageErrorBoundary rawContent={bodyText}>
                       {/* The reading has its own buttons: a press in it never opens the row. */}
-                      {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- stops bubbling only. */}
-                      <div onClick={n.reading_id ? e => e.stopPropagation() : undefined} onKeyDown={n.reading_id ? e => e.stopPropagation() : undefined}>
+                      <div role="presentation" onClick={n.reading_id ? e => e.stopPropagation() : undefined} onKeyDown={n.reading_id ? e => e.stopPropagation() : undefined}>
                         <ReadingView id={n.reading_id} relayed foldSteps fallback={<MarkdownRenderer content={bodyText} readOnlyCode />} />
                       </div>
                     </MessageErrorBoundary>
@@ -819,7 +818,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // controls and the ghost/selected material.
                 const macActions: NotificationCardAction[] = [
                   ...(isApproval ? [
-                    { id: 'approve', label: approveLabel, readingId: n.reading_id, tone: 'ok' as const, onClick: () => resolveApprovalNote(n, 'approve') },
+                    { id: 'approve', label: approveLabel, readingId: n.reading_id, scoped: !!sessionAllowLabel(n.session_allow), tone: 'ok' as const, onClick: () => resolveApprovalNote(n, 'approve') },
                     { id: 'reject', label: rejectLabel, tone: 'danger' as const, onClick: () => resolveApprovalNote(n, 'reject') },
                   ] : []),
                   ...urlActions.map(a => ({ id: a.id, label: a.label, tone: 'text' as const, onClick: () => leave(() => openNoteLink(a.safeUrl!), a.safeUrl!) })),
@@ -973,7 +972,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                                 type="button"
                                 className={`${actionBtn} text-ok ${CONFIRM_DANGER_CLASS}`}
                                 onClick={e => { e.stopPropagation(); resolveApprovalNote(n, 'approve') }}
-                              ><ConfirmLabel id={n.reading_id}>{approveLabel}</ConfirmLabel></button>
+                              ><ConfirmLabel id={n.reading_id} scoped={!!sessionAllowLabel(n.session_allow)}>{approveLabel}</ConfirmLabel></button>
                               <button
                                 type="button"
                                 className={`${actionBtn} text-danger`}

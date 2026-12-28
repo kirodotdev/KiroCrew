@@ -150,7 +150,7 @@ export const MESSAGE_KEYS: Readonly<Record<string, string>> = {
   's.force_push': 'components.approvalReading.s_force_push',
   's.discard_changes': 'components.approvalReading.s_discard_changes',
   's.clean_untracked': 'components.approvalReading.s_clean_untracked',
-  's.delete.branch': 'components.approvalReading.s_delete_branch',
+  's.delete_branch': 'components.approvalReading.s_delete_branch',
   's.change_file': 'components.approvalReading.s_change_file',
   's.run_script': 'components.approvalReading.s_run_script',
   's.inline': 'components.approvalReading.s_inline',

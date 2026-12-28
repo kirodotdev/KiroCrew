@@ -26,34 +26,71 @@ class Part(NamedTuple):
     args: dict[str, str] | None = None
 
 
+def _starts_word(source: str, at: int) -> bool:
+    """Whether the character before *at* really ends a word (it is not escaped)."""
+    if at == 0:
+        return True
+    if source[at - 1] not in _WORD_BREAK:
+        return False
+    slashes = len(source[: at - 1]) - len(source[: at - 1].rstrip("\\"))
+    return slashes % 2 == 0
+
+
+def _scan(source: str, commands: "list[ShellCommand]") -> tuple[list[tuple[int, int]], bool]:
+    """The comment spans of *source*, and whether the shell reader accounted for the rest.
+
+    Every character must be in a word, a redirect or a here-document, be an operator or
+    space, or sit in a comment that starts a word. Anything else was read by nobody.
+    """
+    covered = bytearray(len(source))
+
+    def cover(start: int, end: int) -> None:
+        covered[start:end] = b"\1" * (end - start)
+
+    for command in commands:
+        for step in command.steps:
+            cover(step.start, step.end)
+        for operator, target in command.redirects:
+            for word in (operator, target):
+                if word is not None:
+                    cover(word.start, word.end)
+        for doc in command.heredocs:
+            cover(doc.start, max(doc.tail, doc.end))
+    spans: list[tuple[int, int]] = []
+    whole = True
+    at = 0
+    while at < len(source):
+        if covered[at]:
+            at += 1
+        elif source[at] == "#" and _starts_word(source, at):
+            newline = source.find("\n", at)
+            end = len(source) if newline < 0 else newline
+            if not (at == 0 and source.startswith("#!")):
+                spans.append((at, end))
+            at = end
+        elif source.startswith("\\\n", at):
+            at += 2
+        else:
+            whole = whole and (
+                source[at] in _OPERATORS or source[at] == "`" or source[at].isspace()
+            )
+            at += 1
+    return spans, whole
+
+
 def shell_comments(
     source: str, commands: "list[ShellCommand] | None" = None
 ) -> list[tuple[int, int]]:
-    """The spans of *source* the shell reader skips as comments."""
-    covered = bytearray(len(source))
-    for command in commands if commands is not None else read_commands(source, heredocs=True):
-        for step in command.steps:
-            covered[step.start : step.end] = b"\1" * (step.end - step.start)
-        for doc in command.heredocs:
-            end = max(doc.tail, doc.end)
-            covered[doc.start : end] = b"\1" * (end - doc.start)
-    spans: list[tuple[int, int]] = []
-    at = 0
-    while at < len(source):
-        opens = (
-            source[at] == "#"
-            and not covered[at]
-            and (at == 0 or source[at - 1] in _WORD_BREAK)
-            and not (at == 0 and source.startswith("#!"))
-        )
-        if opens:
-            newline = source.find("\n", at)
-            end = len(source) if newline < 0 else newline
-            spans.append((at, end))
-            at = end
-        else:
-            at += 1
-    return spans
+    """The spans of *source* to leave out as comments; none unless all of it was read."""
+    if commands is None:
+        commands = list(read_commands(source, heredocs=True, nested=False))
+    spans, whole = _scan(source, commands)
+    return spans if whole else []
+
+
+def read_in_full(source: str, commands: "list[ShellCommand]") -> bool:
+    """Whether the reader's *commands* account for all of *source*."""
+    return _scan(source, commands)[1]
 
 
 def python_comments(source: str) -> list[tuple[int, int]]:

@@ -20,7 +20,7 @@ import { Glass } from '../Glass'
 import { Btn } from '../ui'
 import { AskedBySubagent, ApprovalSpawnReason, ApprovalSubagentTask } from './ApprovalSubagent'
 import { SoftConfirmActions, SoftConfirmWarning } from './SoftConfirmCard'
-import { allowLabel } from './sessionAllow'
+import { allowLabel, sessionAllowLabel } from './sessionAllow'
 import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../../pages/chat/composerDockMetrics'
 import { CONFIRM_DANGER_CLASS, ConfirmLabel } from '../approval-reading/ConfirmLabel'
 import { ReadingView } from '../approval-reading/ReadingView'
@@ -401,7 +401,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
               key={approvalKey}
               id={approvalReadingId}
               relayed={approvalIsUnattended}
-              fallback={command ? <ApprovalCommand command={command} label={commandKey} id={commandBoxId} open={commandOpen} onCut={markCommandCut} rowRef={setCommandRowEl} /> : inputBox}
+              fallback={command ? <ApprovalCommand command={command} label={commandKey} id={commandBoxId} open={commandOpen} onCut={markCommandCut} rowRef={setCommandRowEl} /> : payload.startsWith('{') ? null : inputBox}
             />
           ) : null}
           {(command || !approvalReadingId || payload.startsWith('{')) && inputBox}
@@ -476,7 +476,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           {/* The one filled control, last in the row and so nearest the
               composer. `data-approval-primary` is where the focus-approval
               chord lands; a trust grant is never one keystroke from it. */}
-          <Btn data-approval-primary disabled={approvalSubmitting || cramped} aria-describedby={cramped ? crampedId : undefined} className={`${approvalPrimaryBtnClass} ${CONFIRM_DANGER_CLASS}`} onClick={() => handleApprovalAction('approved')}><ConfirmLabel id={approvalReadingId}>{allowLabel(approvalSessionAllow)}</ConfirmLabel></Btn>
+          <Btn data-approval-primary disabled={approvalSubmitting || cramped} aria-describedby={cramped ? crampedId : undefined} className={`${approvalPrimaryBtnClass} ${CONFIRM_DANGER_CLASS}`} onClick={() => handleApprovalAction('approved')}><ConfirmLabel id={approvalReadingId} scoped={!!sessionAllowLabel(approvalSessionAllow)}>{allowLabel(approvalSessionAllow)}</ConfirmLabel></Btn>
         </>}
       </div>
       {/* A held sub-agent start's reason (which guard does not run there), whole, under the controls (#53238). */}

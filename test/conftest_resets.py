@@ -1964,3 +1964,12 @@ def _published_redaction_verdict_on():
     seams = sys.modules.get("kiro_crew.redaction_seams")
     if seams is not None:
         seams.publish(False)
+
+
+@per_test_guard
+def _forget_approval_readings():
+    """The gateway keeps card readings in memory for the life of the process."""
+    gateway = sys.modules.get("kiro_crew.approval_reading.gateway")
+    if gateway is not None:
+        gateway._kept.clear()
+    yield

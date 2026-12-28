@@ -4593,18 +4593,27 @@ The in-turn accumulator (`_record_turn_snapshot`) holds every distinct path of t
 
 A shell approval carries `reading_id` on its permission row, coordinator record and
 slot card mark. The gateway keeps the reading in memory (newest 200) and serves it
-at `GET /api/approvals/reading/{id}`, to the owner's dashboard only; app callers get
-404. A reading is display only: it never affects allow or deny, and on any failure
-the card shows the command as before.
+at `GET /api/approvals/reading/{id}`, to the machine owner only; app callers and
+Shared Crew teammates get 404. A reading is display only: it never affects allow or
+deny, and on any failure the card shows the command as before.
 
 `analyzer.py` is pure: command, script texts and a program lookup in; steps,
 irreversible losses and an "unchecked" flag out, as message ids plus arguments that
-the web catalogs word. `rules.json` is the shipped table. `gateway.py` reads a
-script only when its path is literal, it is a regular file opened without following
-a link, it is not protected (checked before opening) and is under 256 KB; at most
-four per command, one script deep, redacted, off the event loop. Nothing is run to
-learn about a command, the card never says a command is safe, and the owner row
-always says ownership cannot be told.
+the web catalogs word. `rules.json` is the shipped table. It gives up rather than
+guess: when the shell reader leaves any text unaccounted for (not a word, redirect,
+here-document, operator or comment) the whole command is shown raw. An unrecognised
+Python call, a `find -exec`, a `git checkout` of a name that may be a branch, and a
+dry run are "not checked". A script's text is shown only while nothing earlier in
+the command may have rewritten it.
+
+`gateway.py` reads a script only when its path is literal, it is not a network share,
+it is not protected (checked before opening and again on the opened file), it is a
+regular file with one link opened without following a link, and it is under 256 KB;
+at most four per command, one script deep, redacted, off the event loop. A remote
+workspace's scripts are not read from this host. A command over 32,000 characters
+gets no reading. Nothing is run to learn about a command, the card never says a
+command is safe, and the owner row always says ownership cannot be told. An approve
+button that also allows later calls keeps its own words.
 
 Surfaces: the chat input card, background request cards, the notification feed and
 detail panel, and the inbox. Design: the readable approval card RFC (PR #60942).

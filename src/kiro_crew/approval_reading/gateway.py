@@ -10,14 +10,19 @@ from __future__ import annotations
 
 import asyncio
 import collections
-import errno
 import logging
 import os
 import secrets
 import shutil
 from typing import Any, TypedDict
 
-from kiro_crew.jsonl_util import open_regular_nofollow
+from kiro_crew.hooks import (
+    FileTooLargeError,
+    ToolCall,
+    is_unc_shape,
+    safe_read_file_bytes_nolink,
+    screen_windows_linked_ancestors,
+)
 from kiro_crew.security import (
     is_sensitive_path,
     redact_credentials,
@@ -37,6 +42,8 @@ MAX_SCRIPTS = 4
 MAX_KEPT = 200
 #: How long raising a card waits for its reading (a slow disk must not hold it).
 TIMEOUT_SECS = 3.0
+#: The folder of a command that runs on another machine: this host's files are not its.
+REMOTE_CWD = "\0remote"
 
 _kept: "collections.OrderedDict[str, dict[str, Any]]" = collections.OrderedDict()
 
@@ -47,27 +54,41 @@ def _redact(text: str) -> str:
 
 def read_script(path: str, cwd: str) -> Script:
     """The redacted text of the script *path* (from *cwd*), or why it is not shown."""
+    if cwd == REMOTE_CWD:
+        return Script(None, "unresolved")
     expanded = os.path.expanduser(path)
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return Script(None, "unresolved")
         expanded = os.path.join(cwd, expanded)
+    # A network share is refused before any call that would contact its host.
+    if is_unc_shape(expanded):
+        return Script(None, "not_regular")
+    if os.name == "nt":
+        screened = screen_windows_linked_ancestors(expanded)
+        if screened is None:
+            return Script(None, "not_regular")
+        expanded = str(screened)
     real = os.path.realpath(expanded)
     if is_sensitive_path(expanded) or is_sensitive_path(real):
         return Script(None, "protected")
     if os.path.islink(expanded):
         return Script(None, "not_regular")
-    try:
-        with open_regular_nofollow(real, max_bytes=MAX_SCRIPT_BYTES) as handle:
-            data = handle.read()
-        text = data.decode("utf-8")
-    except FileNotFoundError:
+    if not os.path.exists(real):
         return Script(None, "missing")
-    except OSError as exc:
-        return Script(None, "too_large" if exc.errno == errno.EFBIG else "not_regular")
-    except (UnicodeDecodeError, ValueError):
+    # The check that counts is made on the opened file, so a swap after the ones
+    # above reads nothing.
+    try:
+        data = safe_read_file_bytes_nolink(real, max_bytes=MAX_SCRIPT_BYTES)
+    except FileTooLargeError:
+        return Script(None, "too_large")
+    if data is None:
         return Script(None, "not_regular")
-    return Script(_redact(text))
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return Script(None, "not_regular")
+    return Script(_redact(text.replace("\r\n", "\n").replace("\r", "\n")))
 
 
 def build(command: str, cwd: str) -> dict[str, Any]:
@@ -84,7 +105,7 @@ def build(command: str, cwd: str) -> dict[str, Any]:
 async def keep_reading(command: str, *, cwd: str = "", why: str = "") -> str:
     """Read *command* and keep the reading for its card; its id, or "" when there is
     none. Never raises: the card is raised whether or not it can be read."""
-    if not command:
+    if not command or len(command) > MAX_COMMAND:
         return ""
     try:
         reading = await asyncio.wait_for(asyncio.to_thread(build, command, cwd), TIMEOUT_SECS)
@@ -105,13 +126,23 @@ class ReadingArgs(TypedDict, total=False):
 
 
 def reading_args(event: Any) -> ReadingArgs:
-    """``request_approval``'s reading arguments for a shell *event*, else none."""
-    if getattr(event, "is_shell", False) is not True:
+    """``request_approval``'s reading arguments for a command *event*, else none."""
+    try:
+        if getattr(event, "is_shell", False) is not True:
+            # Some harnesses send their shell tool under another kind. A call that
+            # names a file is a file tool whose ``command`` is not shell text.
+            params = ToolCall.from_event(event).raw_params
+            if isinstance(params, dict) and ("path" in params or "file_path" in params):
+                return {}
+        command = soft_confirm.event_command(event)
+    except Exception:  # noqa: BLE001 -- a reading aid never stands in the way of a card
+        logger.warning("approval reading: no command in the request", exc_info=True)
         return {}
-    command = soft_confirm.event_command(event)
     if not isinstance(command, str) or not command:
         return {}
     cwd = getattr(event, "session_cwd", "")
+    if getattr(event, "remote_workspace_server", None):
+        cwd = REMOTE_CWD
     return {"shell_command": command, "shell_cwd": cwd if isinstance(cwd, str) else ""}
 
 

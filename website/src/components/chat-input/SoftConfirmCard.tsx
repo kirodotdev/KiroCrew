@@ -109,7 +109,7 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, sessi
   return (
     <>
       <Btn type="button" disabled={disabled || saving} className={`text-left ${className} ${CONFIRM_DANGER_CLASS}`} onClick={onAllowOnce} data-testid="soft-confirm-allow-once">
-        <CheckCircle size={12} className="shrink-0" /><ConfirmLabel id={readingId}>{allowLabel(sessionAllow)}</ConfirmLabel>
+        <CheckCircle size={12} className="shrink-0" /><ConfirmLabel id={readingId} scoped={!!sessionAllowLabel(sessionAllow)}>{allowLabel(sessionAllow)}</ConfirmLabel>
       </Btn>
       {always && !ruleHeld && (
         <DropdownMenu modal={modal}>

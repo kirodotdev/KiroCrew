@@ -39,6 +39,28 @@ _RUN_CALLS = frozenset(
 )  # fmt: skip
 _NETWORK_ROOTS = frozenset({"requests", "httpx", "urllib", "aiohttp", "socket"})
 _CLOUD_DELETES = ("delete_", "terminate_", "deregister_", "purge_", "destroy_")
+#: Modules whose ``open`` takes the path first and the mode second.
+_PATH_FIRST_OPEN = frozenset({"open", "io.open", "builtins.open", "codecs.open", "gzip.open",
+                              "bz2.open", "lzma.open", "tarfile.open"})  # fmt: skip
+#: Calls that change nothing outside the process. Any other unrecognised call is
+#: reported as not checked.
+_HARMLESS = frozenset(
+    {"len", "str", "int", "float", "bool", "list", "dict", "set", "tuple", "range",
+     "enumerate", "zip", "sorted", "reversed", "min", "max", "sum", "abs", "round", "repr",
+     "format", "isinstance", "any", "all", "exit", "Path", "pathlib.Path", "json.loads",
+     "json.dumps", "json.load", "json.dump", "time.time", "time.sleep", "datetime.now",
+     "datetime.datetime.now", "re.compile", "re.match", "re.search", "re.sub",
+     "re.findall", "os.path.join", "os.path.exists", "os.path.basename",
+     "os.path.dirname", "os.path.isfile", "os.path.isdir", "os.path.expanduser",
+     "os.getenv", "os.environ.get", "sys.stdout.write", "sys.stderr.write"}
+)  # fmt: skip
+_HARMLESS_METHODS = frozenset(
+    {"strip", "lstrip", "rstrip", "split", "rsplit", "splitlines", "join", "format",
+     "startswith", "endswith", "lower", "upper", "get", "items", "keys", "values", "append",
+     "extend", "add", "count", "index", "isoformat", "decode", "encode", "read", "readline",
+     "readlines", "write", "writelines", "flush", "close", "exists", "is_file", "is_dir",
+     "get_paginator", "paginate", "get_waiter", "wait"}
+)  # fmt: skip
 
 
 def _name(node: ast.AST) -> str:
@@ -63,7 +85,9 @@ def _text(node: ast.AST | None, constants: dict[str, str]) -> str:
     return ""
 
 
-def _effect(call: ast.Call, constants: dict[str, str]) -> Effect | None:
+def _effect(
+    call: ast.Call, constants: dict[str, str], defined: frozenset[str] = frozenset()
+) -> Effect | None:
     name = _name(call.func)
     last = name.rsplit(".", 1)[-1]
     first = call.args[0] if call.args else None
@@ -93,12 +117,16 @@ def _effect(call: ast.Call, constants: dict[str, str]) -> Effect | None:
             "write_path" if receiver else "write_file", {"path": receiver} if receiver else {}, 60
         )
     if name == "open" or name.endswith(".open"):
-        mode_node = call.args[1] if len(call.args) > 1 else None
+        path_first = name in _PATH_FIRST_OPEN
+        at = 1 if path_first else 0
+        mode_node = call.args[at] if len(call.args) > at else None
         for keyword in call.keywords:
             if keyword.arg == "mode":
                 mode_node = keyword.value
         mode = _text(mode_node, constants)
-        path = target if name == "open" else receiver
+        if name == "os.open" or (mode_node is not None and not mode):
+            return Effect("unknown", {"name": name}, 4, unchecked=True)
+        path = target if path_first else receiver
         if set(mode) & set("wax+"):
             return Effect(
                 "write_path" if path else "write_file", {"path": path} if path else {}, 60
@@ -114,7 +142,32 @@ def _effect(call: ast.Call, constants: dict[str, str]) -> Effect | None:
         return Effect("print", {}, 5)
     if name == "sys.exit":
         return Effect("stop", {}, 6)
-    return None
+    if name in _HARMLESS or name in defined:
+        return None
+    if isinstance(call.func, ast.Attribute):
+        # ``Path.replace(target)`` overwrites a file; ``str.replace`` takes two.
+        if last in _HARMLESS_METHODS or (last == "replace" and len(call.args) >= 2):
+            return None
+        if last.startswith(("describe_", "list_")):
+            return None
+    return Effect("unknown", {"name": name or "?"}, 4, unchecked=True)
+
+
+def _stored(node: ast.AST) -> set[str]:
+    """Every name *node* may give a new value."""
+    names: set[str] = set()
+    for child in ast.walk(node):
+        if isinstance(child, ast.Name) and not isinstance(child.ctx, ast.Load):
+            names.add(child.id)
+        elif isinstance(child, ast.arg):
+            names.add(child.arg)
+        elif isinstance(child, ast.alias):
+            names.add(child.asname or child.name.split(".")[0])
+        elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(child.name)
+        elif isinstance(child, ast.ExceptHandler) and child.name:
+            names.add(child.name)
+    return names
 
 
 def read_python(source: str) -> list[Statement] | None:
@@ -124,22 +177,36 @@ def read_python(source: str) -> list[Statement] | None:
             warnings.simplefilter("ignore")
             tree = ast.parse(source)
         constants: dict[str, str] = {}
-        for node in tree.body:
-            if isinstance(node, ast.Assign) and len(node.targets) == 1:
-                target = node.targets[0]
-                value = _text(node.value, constants)
-                if isinstance(target, ast.Name) and value:
-                    constants[target.id] = value
+        defined = frozenset(
+            n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        )
         out: list[Statement] = []
         for node in tree.body:
             effects: list[Effect] = []
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 effects.append(Effect("import", {}, 1))
+            simple = isinstance(node, (ast.Assign, ast.AnnAssign, ast.Expr)) and not any(
+                isinstance(child, ast.NamedExpr) for child in ast.walk(node)
+            )
+            stored = _stored(node)
+            if not simple:
+                # Inside a loop or a function the earlier value may not hold.
+                for name in stored:
+                    constants.pop(name, None)
             for child in ast.walk(node):
                 if isinstance(child, ast.Call):
-                    effect = _effect(child, constants)
+                    effect = _effect(child, constants, defined)
                     if effect is not None and effect not in effects:
                         effects.append(effect)
+            value = (
+                _text(node.value, constants)
+                if isinstance(node, ast.Assign) and len(node.targets) == 1
+                else ""
+            )
+            for name in stored:
+                constants.pop(name, None)
+            if value and isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                constants[node.targets[0].id] = value
             effects.sort(key=lambda e: -e.rank)
             decorators: list[Any] = getattr(node, "decorator_list", [])
             first = min([node.lineno, *(d.lineno for d in decorators)])
