@@ -89,6 +89,34 @@ def test_an_unread_slot_sends_nothing_and_asks_again(wired: dict[str, Any]) -> N
     assert _ask() is None
 
 
+def test_a_row_is_judged_on_the_tab_it_sends_to(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.channel_host.deliver as deliver
+    from kiro_crew.scheduling.chat_wakes import Conversation
+
+    tabs = {
+        "own": SimpleNamespace(key="own", memory_mode="persistent"),
+        "temp": SimpleNamespace(key="temp", memory_mode="incognito"),
+    }
+
+    async def resolve_tab(state: Any, key: str) -> Any:
+        return tabs.get(key)
+
+    monkeypatch.setattr(deliver, "_resolve_tab", resolve_tab)
+    # The session's preferred tab is temporary; the row sends to its persistent own tab.
+    wired["slot"] = tabs["temp"]
+
+    def ask(to: str) -> Any:
+        return asyncio.run(
+            mcp_owned_watch.owned_watch_permitted(SimpleNamespace(), KEY, WATCH, "a", "", to=to)
+        )
+
+    assert ask(Conversation("own", "h", "b").inbox) is True
+    assert ask(Conversation("temp", "h", "b").inbox) is False
+    assert ask("not-an-inbox") is False
+
+
 def _found(calls: list[Any]) -> Any:
     async def sources(session_key: str, servers: frozenset[str], *a: Any, **kw: Any) -> Any:
         calls.append(("sources", sorted(servers)))

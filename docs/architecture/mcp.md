@@ -3900,7 +3900,8 @@ What holds:
 (`kirocrew-watch`, module `kirocrew_watch`). Nothing starts it at gateway start, and it
 is in no agent spec:
 
-- **The offer.** At broker start, with `mcp_gateway.event_subscriptions.enabled` on, the
+- **The offer.** At broker start, with `mcp_gateway.event_subscriptions.enabled` on and
+  backends shared (`mcp_gateway.enabled`: one owned backend serves every chat), the
   gateway lists the table's names no agent spec, crewmate spec or `mcp.json` of the user
   defines (`user_defined_names`, an unreadable file counts as defining every name) in
   the daemon's `KIROCREW_MCP_OWNED_TARGETS`, and fronts them beside its stubs. The daemon
@@ -3930,27 +3931,30 @@ is in no agent spec:
   offer in the daemon's spawn map (`target_replace.replace_targets`), so a respawned
   daemon still serves it.
 - **The way in.** A chat gets a row on it only by its own `monitor_watch` call with
-  `deliver: "events"` (`mcp_tools.control_parts.monitor._events_watch`, applied by
-  `session_directive_apply_monitor._monitor_watch_events`). The call has passed the
-  harness's own tool limits, core dispatch's `managedToolPolicy`
+  `deliver: "events"` on a GitHub pull request (`mcp_tools.control_parts.monitor._events_watch`,
+  applied by `session_directive_apply_monitor._monitor_watch_events`). The call has passed
+  the harness's own tool limits, core dispatch's `managedToolPolicy`
   (`mcp_shared_dispatch`) and the PreToolUse gate, and its directive applies only under
-  that call's recorded MCP identity or the record its tool parked
-  (`session_directive`). The applier then passes the arm authorization of a monitor loop
-  (`autonudge_authz.authorize_arm`: the binding checks `authorize_and_add_nudge` makes,
-  asked again just before the row lands) and subscribes the chat to
-  `pull_request.changed` with the pull request's `url`, its `interval_secs` and
-  `also_wake_on`, and `wake_instructions` as the wake text. No monitor loop is armed.
-  The tool refuses the budgets and `wake_on_terminal`, which a row has no use for, and
-  refuses while the switch is off. Without `deliver` the tool and the applier are as
+  that call's recorded MCP identity or the record its tool parked (`session_directive`).
+  The applier then passes what a monitor loop's arm passes: the binding checks
+  `authorize_and_add_nudge` makes (`autonudge_authz.authorize_arm`; its admission check is
+  asked again as the row is saved, `McpSource.subscribe(admit=)`), a stop on the session
+  retained as evidence, and the critical audit before anything is created
+  (`autonudge_authz.audit_arm`). It subscribes the chat to `pull_request.changed` with the
+  pull request's `url` and its `interval_secs` (the default spelled out, so one watch is
+  one row), and `wake_instructions` as the wake text. No monitor loop is armed. Its
+  answer says whether the row is live, waiting for its first read, or paused. The tool
+  refuses the budgets, `wake_on_terminal` and `also_wake_on`, which a row does not use,
+  and refuses while the switch is off. Without `deliver` the tool and the applier are as
   before. The generic `subscribe` and `list(kind=event)` refuse the name, and
-  `list(kind=sources)` leaves it out (`mcp_event_sink.gateway_owned`), for every chat.
-  A user's own server of that name keeps its own answer.
+  `list(kind=sources)` leaves it out (`mcp_event_sink.gateway_owned`), for every chat. A
+  user's own server of that name keeps its own answer.
 - **Rights of a row.** Before discovery and before each request a holder sends, for a
   name this gateway offers, `mcp_event_sink._permitted_for` asks, after the server's own
   `mcp` ceiling, `mcp_owned_watch.owned_watch_permitted`: which server it is (the
   chat's holder's Register, or with no holder yet the daemon's `describe-session`
   answer to the gateway; one that is not the owned constants is the user's own server,
-  which keeps the server's own answer), whether the chat may host a loop
+  which keeps the server's own answer), whether the tab the row sends to may host a loop
   (`autonudge_authz.loop_hosting_refusal`), and whether the governance ceiling permits
   `kirocrew-core/monitor_watch`, asked live every time as the PreToolUse gate asks it.
   Like a monitor loop armed today (`monitoring.controller.MonitorController.tick`), a

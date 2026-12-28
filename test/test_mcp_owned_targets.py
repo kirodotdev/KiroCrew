@@ -355,6 +355,28 @@ def test_the_child_takes_a_handoff_only_under_its_rule(
             provider_cli.resolve_provider_cli("gh")
 
 
+@pytest.mark.parametrize("rule, strict_now", [("strict", True), ("relaxed", False)])
+def test_a_held_handoff_is_checked_against_its_pin_at_every_read(
+    gh_file: Path, monkeypatch: pytest.MonkeyPatch, rule: str, strict_now: bool
+) -> None:
+    import kiro_crew.github_runner as runner
+    import kiro_crew.monitoring.provider_cli as provider_cli
+
+    caches: list[bool] = []
+
+    def resolve(*, cache: bool = True, **kw: Any) -> str:
+        caches.append(cache)
+        return "consumed"
+
+    monkeypatch.setenv(runner.GH_PREVALIDATED_ENV, f"{gh_file}|1:2")
+    monkeypatch.setenv(provider_cli.GH_PREVALIDATED_RULE_ENV, rule)
+    monkeypatch.setattr(provider_cli, "monitors_require_system_cli", lambda: strict_now)
+    monkeypatch.setattr(provider_cli, "resolve_gh", resolve)
+    provider_cli.resolve_provider_cli("gh")
+    provider_cli.resolve_provider_cli("gh")
+    assert caches == [False, False]
+
+
 # -- the offer across a target swap ------------------------------------------------------
 
 

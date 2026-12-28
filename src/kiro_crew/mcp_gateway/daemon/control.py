@@ -1178,7 +1178,8 @@ async def _serve_control_frame(
         # A server the gateway owns is described only to the owning gateway itself, the
         # one sender whose holder may register it (``owned_targets``).
         from_owner = False
-        if register.get("server") in owned_targets.offered_names():
+        server = register.get("server")
+        if isinstance(server, str) and server in owned_targets.offered_names():
             _peer, owner_refusal = await _owner_sender_refusal(writer)
             from_owner = not owner_refusal
         await _write_json_line(writer, describe_session_reply(register, from_owner=from_owner))

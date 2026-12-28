@@ -136,14 +136,13 @@ def resolve_provider_cli(executable: str) -> str:
     if executable not in _MONITOR_PROVIDER_CLIS:
         raise SetupError("unsupported provider CLI", reason="unsupported_provider")
     strict = executable not in _RELAXABLE_MONITOR_CLIS or monitors_require_system_cli()
+    # A parent handoff is checked against its identity pin at every read, never from
+    # the cache: the file at that path may be replaced while this process lives.
+    handoff = executable == "gh" and os.environ.get(GH_PREVALIDATED_ENV) is not None
     if executable == "gh" and not strict:
-        return resolve_gh()
-    if (
-        executable == "gh"
-        and os.environ.get(GH_PREVALIDATED_ENV) is not None
-        and os.environ.get(GH_PREVALIDATED_RULE_ENV) == _rule_name(True)
-    ):
-        return resolve_gh()
+        return resolve_gh(cache=False) if handoff else resolve_gh()
+    if handoff and os.environ.get(GH_PREVALIDATED_RULE_ENV) == _rule_name(True):
+        return resolve_gh(cache=False)
     override_name = PROVIDER_CLI_OVERRIDE_ENV[executable]
     override = os.environ.get(override_name)
     candidates = (override,) if override is not None else provider_executable_candidates(executable)

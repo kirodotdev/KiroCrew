@@ -236,7 +236,7 @@ def _user_server_maps() -> Iterable[Mapping[str, Any]]:
             if path.suffix not in (".json", ".md") or path.name.startswith("._"):
                 continue
             spec = read_agent_spec_strict(
-                path, operation="mcp_owned_target_names", source="mcp_gateway"
+                path, operation="mcp_owned_target_names", source="unknown"
             )
             servers = spec.get("mcpServers") if isinstance(spec, dict) else None
             if isinstance(servers, dict):

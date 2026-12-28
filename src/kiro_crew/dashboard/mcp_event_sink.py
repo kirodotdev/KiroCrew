@@ -85,6 +85,7 @@ def _permitted_for(
         binding: Any,
         *,
         audit: bool = False,
+        to: Optional[str] = None,
     ) -> Optional[bool]:
         """The ``mcp`` ceiling for *server* with the maker's own agent and app, the ones it
         subscribed under (*binding*), so a row is judged as its maker whatever tab is open
@@ -118,7 +119,9 @@ def _permitted_for(
         # (``mcp_owned_watch``).
         from kiro_crew.dashboard.mcp_owned_watch import owned_watch_permitted
 
-        return await owned_watch_permitted(state(), session_key, server, agent, app, audit=audit)
+        return await owned_watch_permitted(
+            state(), session_key, server, agent, app, audit=audit, to=to
+        )
 
     return permitted
 
@@ -321,8 +324,11 @@ async def answer(
         return "MCP event subscriptions are off on this Kiro Crew."
     op = body.get("op")
     # The generic calls never reach a server the gateway owns: its rows come from the
-    # chat's own monitor_watch call, which its tool limits have judged.
-    hidden = await gateway_owned(state, found, session_key) if found.owned else frozenset()
+    # chat's own monitor_watch call, which its tool limits have judged. Read only by the
+    # calls that name or list servers, so listing or cancelling rows waits on no daemon.
+    hidden: frozenset[str] = frozenset()
+    if found.owned and (op == "subscribe" or body.get("kind") in ("event", "sources")):
+        hidden = await gateway_owned(state, found, session_key)
     try:
         if op == "list" and body.get("kind") == "event":
             server = _text_arg(body, "server", 128)
@@ -377,7 +383,7 @@ async def answer(
                     "may still come once."
                 )
             return "No such subscription wakes this chat."
-        if body.get("server") in hidden:
+        if _text_arg(body, "server", 128) in hidden:
             return OWNED_REFUSAL.format(server=body.get("server"))
         return await _subscribe(found, session_key, chat, body, binding, state)
     except Refused as refused:

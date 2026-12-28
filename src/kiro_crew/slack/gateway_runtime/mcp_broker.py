@@ -620,12 +620,16 @@ async def _init_mcp_gateway(
     # memory there. The gate needs only the upper bound the cap can reach.
     subagent_ceiling = subagent_count_ceiling(self._cfg)
     # Servers the gateway owns (``owned_targets``), offered to the daemon only with MCP
-    # event subscriptions on and when no spec or mcp.json of the user takes the name.
-    # Nothing starts here: the daemon starts one at the first holder that asks for it.
+    # event subscriptions on, with backends shared (``mcp_gateway.enabled``: one owned
+    # backend serves every chat), and when no spec or mcp.json of the user takes the
+    # name. Nothing starts here: the daemon starts one at the first holder that asks.
     owned_offer: dict[str, str] = {}
     offered_names: frozenset[str] = frozenset()
     self._mcp_owned_servers = frozenset()
-    if getattr(getattr(cfg_gw, "event_subscriptions", None), "enabled", False) is True:
+    if (
+        getattr(getattr(cfg_gw, "event_subscriptions", None), "enabled", False) is True
+        and getattr(cfg_gw, "enabled", False) is True
+    ):
         from kiro_crew.mcp_gateway import owned_targets
 
         taken = await asyncio.to_thread(owned_targets.user_defined_names)

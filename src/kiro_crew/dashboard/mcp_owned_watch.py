@@ -14,7 +14,8 @@ only for a name this gateway offers:
    Register that is not the owned constants is the user's own server of that name, which
    reads with no sign-in of ours: the server's own answer stands.
 2. ``autonudge_authz.loop_hosting_refusal`` says nothing for the chat's slot (a chat with
-   memory that is not persistent, or a remote credential's turn, hosts no watch).
+   memory that is not persistent, or a remote credential's turn, hosts no watch). For a
+   row it is the tab the row sends to, never another tab of the same session.
 3. The governance ceiling (policy and profile) permits ``kirocrew-core/monitor_watch`` for
    the chat's agent and app, asked live every time, as the PreToolUse gate asks it.
 
@@ -46,13 +47,16 @@ async def owned_watch_permitted(
     app: str,
     *,
     audit: bool = False,
+    to: Optional[str] = None,
 ) -> Optional[bool]:
     """Whether the chat *session_key*, bound to *agent* and *app*, may use owned *server*.
 
-    Called only once the server's own ``mcp`` ceiling said yes."""
+    *to* is the address of the row asked about, whose tab is the one judged. Called only
+    once the server's own ``mcp`` ceiling said yes."""
     from kiro_crew.autonudge_authz import loop_hosting_refusal
     from kiro_crew.channel_host.auto_boot import mcp_server_permitted
-    from kiro_crew.channel_host.deliver import _resolve_slot
+    from kiro_crew.channel_host.deliver import _resolve_slot, _resolve_tab
+    from kiro_crew.scheduling.chat_wakes import conversation_in
 
     if state is None:
         return None
@@ -61,8 +65,15 @@ async def owned_watch_permitted(
         return None
     if not owned:
         return True  # The user's own server of that name: the server's own answer stands.
+    chat = conversation_in(to) if to is not None else None
+    if to is not None and chat is None:
+        return False  # An address that names no conversation of this build hosts nothing.
     try:
-        slot = await _resolve_slot(state, session_key)
+        slot = (
+            await _resolve_tab(state, chat.tab)
+            if chat is not None
+            else await _resolve_slot(state, session_key)
+        )
     except Exception:  # noqa: BLE001 - unread is not a yes
         logger.warning("owned watch: the chat's slot could not be read")
         return None

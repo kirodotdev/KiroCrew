@@ -913,17 +913,29 @@ def _call_declared_tool(session_id: str, server: str, tool: str, arguments: Any)
             "params": {"name": tool, "arguments": arguments},
         },
     ]
+    # The engine's own launch of a server the session declared: an argv the host sent,
+    # so it runs under the sandbox and resource limits every such spawn gets.
+    from kiro_crew.sandbox_rlimit import popen_limited
+    from kiro_crew.sandbox_spawn import sandboxed_spawn_argv
+
     try:
-        proc = subprocess.Popen(
-            [command, *args],
+        wrapped, spawn_env, cleanup = sandboxed_spawn_argv([command, *args], env=env)
+    except RuntimeError as exc:
+        return f"fake ACP backend: {server!r} has no sandbox to start in: {exc}"
+    try:
+        proc = popen_limited(
+            wrapped,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            env=env,
+            env=spawn_env,
             cwd=_SESSIONS.get(session_id, ([], ""))[1] or None,
             text=True,
+            encoding="utf-8",
         )
     except OSError as exc:
+        if cleanup:
+            os.unlink(cleanup)
         return f"fake ACP backend: {server!r} did not start: {exc}"
     try:
         assert proc.stdin is not None and proc.stdout is not None
@@ -952,6 +964,8 @@ def _call_declared_tool(session_id: str, server: str, tool: str, arguments: Any)
     finally:
         proc.kill()
         proc.wait()
+        if cleanup:
+            os.unlink(cleanup)
 
 
 def _emit_mcp_call(session_id: str, spec: str) -> None:

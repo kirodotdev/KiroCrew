@@ -1327,6 +1327,32 @@ def authorize_arm(
     return found.admission_check, "", 200
 
 
+async def audit_arm(
+    slot_key: str, *, source: str, caller: str, tool_name: str, metadata: dict[str, Any]
+) -> str:
+    """The critical ``invoked`` audit of an arm :func:`authorize_arm` admitted, written as
+    :func:`authorize_and_add_nudge` writes its own before anything is armed: synchronously,
+    off the event loop. ``""`` once written; the refusal when it cannot be (fail closed:
+    no audit, no arm)."""
+
+    def _critical_invoked_audit() -> None:
+        sel().log_tool_invocation(
+            session_key=slot_key,
+            source=source,
+            tool_name=tool_name,
+            outcome="invoked",
+            critical=True,
+            metadata={"slot_key": slot_key, "caller": caller, **metadata},
+        )
+
+    try:
+        await asyncio.get_running_loop().run_in_executor(None, _critical_invoked_audit)
+    except Exception:  # noqa: BLE001 - fail closed: no audit means no arm
+        logger.error("%s arm denied: SEL audit unavailable", tool_name, exc_info=True)
+        return "audit log unavailable — watch not set up"
+    return ""
+
+
 async def authorize_and_add_nudge(
     *,
     svc: Any,
