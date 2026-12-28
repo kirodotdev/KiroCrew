@@ -44,7 +44,7 @@ import { focusComposer } from './composerFocus'
 import { closedOutsideHere, sharedCrewInUse, slotLineage } from './closedOutsideHere'
 import { firstChatFallback, useSharedCrewLanding } from './sharedCrewLanding'
 import { addressedFirstPick, chatPathSegment, sessionAddressSlug } from './chatPathSegment'
-import type { ChatAddress } from './useChatAddress'
+import { landedNewChats, newChatAddress, type ChatAddress } from './useChatAddress'
 import { useLaunchedDraftDiscard } from './useLaunchedDraftDiscard'
 import { resumeClosedLink, type LinkJump } from './resumeClosedLink'
 import { useUrlSidCloseHolds } from './useUrlSidCloseHolds'
@@ -63,14 +63,6 @@ const SID_RECOVERY_WINDOW_MS = 30_000
 // inside the 10s a launch intent stays claimable.
 const APP_LAUNCH_LIST_WAIT_MS = 5_000
 export { PENDING_OPEN_LEASE_MS }
-
-/** The key of the history entry the browser stands on, which can be ahead of
- *  the rendered `location.key` while a router transition is uncommitted. The
- *  fallback mirrors react-router's own for an entry it never wrote state to. */
-function liveHistoryKey(): string {
-  const state = window.history.state as { key?: unknown } | null
-  return typeof state?.key === 'string' && state.key ? state.key : 'default'
-}
 
 interface UseChatPageSessionControllerArgs {
   activeSlot: string | null
@@ -116,7 +108,7 @@ interface UseChatPageSessionControllerArgs {
 export function useChatPageSessionController({
   activeSlot,
   activeSlotRef,
-  address: { ownsAddress, writeAddress, addressReturnTick },
+  address: { liveKey, ownsAddress, writeAddress, addressReturnTick },
   connected,
   dispatch,
   embedMode,
@@ -562,10 +554,7 @@ export function useChatPageSessionController({
       setSidError(conductorMsg)
       setConductorNotice(conductorMsg && slot?.key ? { slot: slot.key, msg: conductorMsg } : null)
       if (!slot?.key) return
-      writeAddress(
-        embedMode ? `/embed/chat/${slot.key}` : `/chat?sid=${encodeURIComponent(slot.key)}`,
-        { replace: true },
-      )
+      if (!writeAddress(newChatAddress(slot.key, embedMode), { replace: true })) landedNewChats.set(locationKey, slot.key)
     },
     onError: () => {
       // Keep the failed window on its blank-session surface. Clearing only the
@@ -587,6 +576,16 @@ export function useChatPageSessionController({
     // flight. The new=1 intent is spent once, not once per history key.
     newRequestConsumedRef.current = true
     initialNewRef.current = false
+    // Back to a link that already made its chat: open that chat.
+    const landed = landedNewChats.get(locationKey)
+    if (landed) {
+      initialPrefillRef.current = ''
+      if (writeAddress(newChatAddress(landed, embedMode), { replace: true })) landedNewChats.delete(locationKey)
+      if (activeSlotRef.current === landed) return
+      popInFlightRef.current = deepLinkPendingRef.current = true
+      void dispatch(switchSlot({ key: landed, announceOnMissing: true })).then(() => { popInFlightRef.current = false })
+      return
+    }
     initialPrefillRef.current = searchParams.get('prefill') ?? initialPrefillRef.current
     const launchWindow = window as Window & {
       __mc_chat_launch?: {
@@ -626,7 +625,7 @@ export function useChatPageSessionController({
     setSidError('')
     if (!embedMode) dispatch(setActiveSlot(null))
     newSlotMutation.mutate()
-  }, [locationKey, searchParams, embedded, embedMode, popout, dispatch, newSessionRef, newSlotMutation])
+  }, [locationKey, searchParams, embedded, embedMode, popout, dispatch, writeAddress, activeSlotRef, newSessionRef, newSlotMutation])
 
   // Choosing a real session explicitly abandons a failed blank-window intent;
   // its banner must not follow the user into the selected conversation.
@@ -764,7 +763,7 @@ export function useChatPageSessionController({
     const onPopState = () => {
       const write = inFlightWriteRef.current
       if (!write?.pushed) return
-      if (liveHistoryKey() !== write.fromKey) return
+      if (liveKey() !== write.fromKey) return
       inFlightWriteRef.current = null
       pushedEntryPending.current = false
       if (embedMode) return
@@ -773,7 +772,7 @@ export function useChatPageSessionController({
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
-  }, [embedMode, noUrlSync])
+  }, [embedMode, noUrlSync, liveKey])
   // Main dashboard: react ONLY to a genuine Back/Forward (navigationType POP).
   // Our own activeSlot→URL writes are PUSH/REPLACE, so they never re-enter here
   // — that is what avoids the activeSlot↔URL ping-pong. A session switch pushes
@@ -1053,6 +1052,9 @@ export function useChatPageSessionController({
   // A full key never takes this path.
   const [sidMatches, setSidMatches] = useState<{ name: string; opened: ShortNameMatch; others: ShortNameMatch[] } | null>(null)
   const shortSidLookupRef = useRef<string | null>(null)
+  /** A link whose answer came while the person was leaving; its own entry only. */
+  const heldShortSidRef = useRef<string | null>(null)
+  useEffect(() => { heldShortSidRef.current = null }, [locationKey])
   const unmountedRef = useRef(false)
   // Guard component lifetime, not lookup-effect reruns: the once-per-link lookup must keep its answer.
   useEffect(() => {
@@ -1070,6 +1072,14 @@ export function useChatPageSessionController({
   useEffect(() => {
     if (embedded && !embedMode) return
     if (!connected || !slotsLoaded || listWaiting) return
+    if (heldShortSidRef.current && ownsAddress()) {
+      if (store.getState().chat.requestBurst === mountRequestBurstRef.current) {
+        initialSidRef.current = heldShortSidRef.current
+        popInFlightRef.current = true
+        shortSidLookupRef.current = null
+      }
+      heldShortSidRef.current = null
+    }
     const urlSlot = initialSidRef.current
     const short = urlSlot ? sessionShortNameFrom(urlSlot) : null
     if (!urlSlot || !short || shortSidLookupRef.current === urlSlot) return
@@ -1089,9 +1099,12 @@ export function useChatPageSessionController({
       initialSidRef.current = null
       // A resume or fork they started since, such as an Older Sessions pick, is
       // a pick too before it lands: the link ends, opening nothing, saying nothing.
-      // So is a page they are leaving for while its code loads.
-      if (store.getState().chat.requestBurst !== mountRequestBurstRef.current || !ownsAddress()) {
+      // While they are leaving for another page it opens nothing either, but
+      // coming Back before that page rendered asks again.
+      const picked = store.getState().chat.requestBurst !== mountRequestBurstRef.current
+      if (picked || !ownsAddress()) {
         popInFlightRef.current = false
+        if (!picked) heldShortSidRef.current = urlSlot
         return
       }
       const matches = shortNameMatches(short, filteredSlotsRef.current, onDisk ?? [])
@@ -1148,7 +1161,7 @@ export function useChatPageSessionController({
       })
     })
     // Read once per link: the refs carry the live roster and URL into the answer.
-  }, [connected, slotsLoaded, listWaiting, embedded, embedMode, dispatch, writeAddress, ownsAddress, locationPathname, locationHash, filteredSlotsRef, queryClient, store])
+  }, [connected, slotsLoaded, listWaiting, embedded, embedMode, dispatch, writeAddress, ownsAddress, addressReturnTick, locationPathname, locationHash, filteredSlotsRef, queryClient, store])
 
   useEffect(() => {
     if (embedded && !embedMode) return
@@ -1225,6 +1238,8 @@ export function useChatPageSessionController({
     next.delete(PREFILL_HANDOFF_PARAM)
     next.delete('autoSend')
     next.delete('newSession')
+    // A `?new=1` link is spent once its chat exists: a reload must not make another.
+    if (!newSessionRef.current) for (const param of ['new', 'bot', 'conductor']) next.delete(param)
     next.delete('msg')
     // Never write the credential boot took off the address bar back
     // (session deep links arrive as `/chat?sid=…&token=…`).
@@ -1305,7 +1320,7 @@ export function useChatPageSessionController({
     // its live key is recorded too. `fromKey` stays the rendered key, because
     // only a commit off it ends the in-flight window.
     if (!replace) {
-      pushedSessionEntryKeys.current.add(inFlight ? liveHistoryKey() : locationKey)
+      pushedSessionEntryKeys.current.add((inFlight && liveKey()) || locationKey)
       pushedEntryPending.current = true
     }
     inFlightWriteRef.current = { fromKey: locationKey, url, sid: activeSlot, pushed: !replace }

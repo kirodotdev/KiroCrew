@@ -2,7 +2,20 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { useLocation, useNavigate, type NavigateOptions, type To } from 'react-router-dom'
 import { useLiveLocationKey } from '../../hooks/useRenderedLocationIsCurrent'
 
+/** `?new=1` entries whose chat was created while the person was leaving them, as
+ *  entry key -> chat key. The entry still says `new=1`, and this outlives the
+ *  page, so coming Back opens that chat instead of creating a second one. */
+export const landedNewChats = new Map<string, string>()
+
+/** The address of a chat a `?new=1` link just created. */
+export function newChatAddress(key: string, embedMode?: string): string {
+  return embedMode ? `/embed/chat/${key}` : `/chat?sid=${encodeURIComponent(key)}`
+}
+
 export interface ChatAddress {
+  /** The key of the history entry the browser stands on, which can be ahead of
+   *  the rendered `location.key`. Undefined for a navigator that cannot say. */
+  liveKey: () => string | undefined
   /** Whether the browser still stands on the chat page's own history entry. */
   ownsAddress: () => boolean
   /** Navigates only while `ownsAddress()`; answers whether it did. */
@@ -20,7 +33,8 @@ export interface ChatAddress {
  * the address they went to and brings them back to the chat. So the page writes
  * only on an entry that is its own: the one it last committed, or the one its
  * own last write made and the router has not committed yet (a second session
- * switch builds on the first).
+ * switch builds on the first). That last one counts only until it commits or the
+ * person goes Back or Forward: after that its entry is theirs, not the page's.
  *
  * A held write needs no retry of its own after a navigation inside the chat
  * page: the new entry's commit re-runs whatever depends on `location.key`. Back
@@ -37,6 +51,7 @@ export function useChatAddress(): ChatAddress {
   // In an effect, not in render: a render React throws away commits nothing.
   useLayoutEffect(() => {
     committedKeyRef.current = key
+    if (writtenKeyRef.current === key) writtenKeyRef.current = undefined
     heldRef.current = false
   }, [key])
 
@@ -56,6 +71,8 @@ export function useChatAddress(): ChatAddress {
 
   useEffect(() => {
     const onPopState = () => {
+      // Back or Forward took the browser off the uncommitted write.
+      writtenKeyRef.current = undefined
       if (!heldRef.current || !ownsAddress()) return
       heldRef.current = false
       setAddressReturnTick(n => n + 1)
@@ -64,5 +81,5 @@ export function useChatAddress(): ChatAddress {
     return () => window.removeEventListener('popstate', onPopState)
   }, [ownsAddress])
 
-  return { ownsAddress, writeAddress, addressReturnTick }
+  return { liveKey, ownsAddress, writeAddress, addressReturnTick }
 }

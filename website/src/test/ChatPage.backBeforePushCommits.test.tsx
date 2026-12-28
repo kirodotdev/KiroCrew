@@ -22,6 +22,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { Routes, Route, UNSAFE_createBrowserHistory, unstable_HistoryRouter as HistoryRouter, useLocation } from 'react-router-dom'
 import { createTestStore } from './helpers'
+import { captureMockDefaults } from './mockDefaults'
 import { switchSlot } from '../store/chatSlice'
 import { sseSlots } from '../store/dashboardSlice'
 import { api } from '../api/client'
@@ -78,6 +79,7 @@ Object.defineProperty(window, 'matchMedia', {
 globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) }) as unknown as typeof fetch
 
 import ChatPage from '../pages/ChatPage'
+import { landedNewChats } from '../pages/chat/useChatAddress'
 
 const slot = (key: string, title: string): ChatSlot => ({
   key, title, messages: 0, running: false, mode: '', created: '', last_ts: '',
@@ -191,8 +193,13 @@ async function openOrigin() {
   return env
 }
 
+const restoreApiDefaults = captureMockDefaults(api)
+
 beforeEach(() => {
+  restoreApiDefaults()
   localStorage.clear()
+  // Every test starts on the tab's first entry, whose key is always the same.
+  landedNewChats.clear()
   committedPath = ''
   window.history.replaceState(null, '', `/chat?sid=${ORIGIN.key}`)
 })
@@ -340,6 +347,72 @@ describe('leaving the chat page while the next page is still loading', () => {
     await arriveOnMembers(router)
   })
 
+  /** Leave a `?new=1` link while its chat is being created, and let it land. */
+  async function leaveWhileCreating() {
+    window.history.replaceState(null, '', '/chat?new=1')
+    let created: (row: ChatSlot) => void = () => {}
+    vi.mocked(api.createChatSlot).mockReturnValueOnce(new Promise(resolve => { created = resolve }) as never)
+    const env = renderOnBrowserHistory()
+    await waitFor(() => expect(api.createChatSlot).toHaveBeenCalled())
+    await leaveFor(env.router)
+    await act(async () => { created(THIRD) })
+    await waitFor(() => expect(env.store.getState().chat.activeSlot).toBe(THIRD.key))
+    return env
+  }
+  /** The entry names the created chat and no longer asks for a new one. */
+  async function expectCreatedOnce() {
+    await waitFor(() => expect(liveSid()).toBe(THIRD.key))
+    await waitFor(() => expect(committedPath).toBe('/chat/gamma'))
+    expect(new URLSearchParams(window.location.search).get('new')).toBeNull()
+    expect(api.createChatSlot).toHaveBeenCalledTimes(1)
+  }
+
+  it('Back from the other page opens the chat a new=1 link made, not a second one', async () => {
+    const { store, router } = await leaveWhileCreating()
+    await arriveOnMembers(router)
+    // Another chat became the open one meanwhile.
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await traverse('back')
+    await expectCreatedOnce()
+    expect(store.getState().chat.activeSlot).toBe(THIRD.key)
+  })
+
+  it('Back before the other page rendered spends the new=1 of the address', async () => {
+    const { router } = await leaveWhileCreating()
+    await traverse('back')
+    await act(async () => { router.release() })
+    await expectCreatedOnce()
+  })
+
+  it('leaves the Forward entry alone while a session switch is being walked', async () => {
+    const { store, router } = await openOrigin()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+    await traverseTo(store, 'back', ORIGIN.key)
+    await waitFor(() => expect(committedPath).toBe('/chat/alpha'))
+    router.hold()
+    await traverse('forward')
+    await act(async () => { store.dispatch(sseSlots([{ ...ORIGIN, title: 'Alpha Two' }, NEW, THIRD])) })
+    expect(liveSid()).toBe(NEW.key)
+    await act(async () => { router.release() })
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW.key))
+  })
+
+  it('opens a short-name link whose answer came while the person was away', async () => {
+    window.history.replaceState(null, '', '/chat?sid=chat-2')
+    let answer: (r: unknown) => void = () => {}
+    vi.mocked(api.sessionsNamed).mockReturnValueOnce(new Promise(resolve => { answer = resolve }) as never)
+    const { store, router } = renderOnBrowserHistory()
+    await waitFor(() => expect(api.sessionsNamed).toHaveBeenCalled())
+    await leaveFor(router)
+    await act(async () => { answer({ sessions: [] }) })
+    expect(window.location.pathname).toBe('/members')
+    await traverse('back')
+    await act(async () => { router.release() })
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW.key))
+    await waitFor(() => expect(liveSid()).toBe(NEW.key))
+  })
+
   it('leaves the entry of a link to another chat alone', async () => {
     const { store, router } = await openOrigin()
     await leaveFor(router, `/chat?sid=${NEW.key}`)
@@ -369,5 +442,38 @@ describe('leaving the chat page while the next page is still loading', () => {
     await act(async () => { await store.dispatch(switchSlot({ key: NEW.key, gesture: true })) })
     expect(go).not.toHaveBeenCalled()
     await arriveOnMembers(router)
+  })
+
+  it('settles the phone drawer entry once Back returns before the other page rendered', async () => {
+    viewport.isMobile = true
+    onTestFinished(() => { viewport.isMobile = false })
+    const { store, router } = await openOrigin()
+    const toggle = () => fireEvent.click(screen.getAllByLabelText('Toggle sessions')[0])
+    // Opened while leaving: the entry is pushed on return.
+    const push = vi.spyOn(window.history, 'pushState')
+    await leaveFor(router)
+    push.mockClear()
+    await act(async () => { toggle() })
+    expect(push).not.toHaveBeenCalled()
+    await traverse('back')
+    await act(async () => { router.release() })
+    expect(push).toHaveBeenCalledTimes(1)
+    // Closed and opened again while leaving: the entry is still there.
+    const go = vi.spyOn(window.history, 'go')
+    await leaveFor(router)
+    push.mockClear()
+    await act(async () => { await store.dispatch(switchSlot({ key: THIRD.key, gesture: true })) })
+    await act(async () => { toggle() })
+    await traverse('back')
+    await act(async () => { router.release() })
+    expect(push).not.toHaveBeenCalled()
+    expect(go).not.toHaveBeenCalled()
+    // Closed while leaving: the entry is spent on return.
+    await leaveFor(router)
+    await act(async () => { await store.dispatch(switchSlot({ key: NEW.key, gesture: true })) })
+    expect(go).not.toHaveBeenCalled()
+    await traverse('back')
+    await act(async () => { router.release() })
+    await waitFor(() => expect(go).toHaveBeenCalledTimes(1))
   })
 })

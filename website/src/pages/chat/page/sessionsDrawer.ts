@@ -100,7 +100,7 @@ export function workerHideRestore(prior: boolean | null, pinnedNow: boolean): bo
 }
 
 export function useSessionsDrawer({
-  embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, personSlots, slotsLoaded, activeSlot, address: { ownsAddress, writeAddress }, splitMode, crewWindow, activityOpen, showActionError, githubSourceHostsRef, hasBrowserTab,
+  embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, personSlots, slotsLoaded, activeSlot, address: { ownsAddress, writeAddress, addressReturnTick }, splitMode, crewWindow, activityOpen, showActionError, githubSourceHostsRef, hasBrowserTab,
   hasLiveAppTab, jiraSourceHostsRef, bitbucketServerSourceHostsRef, gerritSourceHostsRef, selectSource, setRevealedSources, setSourceDismissed, sourceHostsRef, tabsCtl, drawerPopRef, chatFolders, setSidebarPinned, sidebarPinned, sidebarPinnedRef, sidebarAutoHidden,
   toggleAct, openingSince,
 }: SessionsDrawerOptions) {
@@ -220,6 +220,8 @@ export function useSessionsDrawer({
    * marker would have the page consume an entry it never pushed.
    */
   const drawerEntryRef = useRef(false)
+  /** The drawer closed while the person was leaving, so its entry is unspent. */
+  const drawerPopOwedRef = useRef(false)
   const locationRef = useRef(location)
   locationRef.current = location
   const pushDrawerEntry = useCallback(() => {
@@ -235,8 +237,8 @@ export function useSessionsDrawer({
     if (!drawerEntryRef.current) return
     drawerEntryRef.current = false
     // The person is leaving for another page, whose entry is on top now: this pop
-    // would take that one and bring them back.
-    if (!ownsAddress()) return
+    // would take that one and bring them back. Spent once Back returns here.
+    if (!ownsAddress()) { drawerPopOwedRef.current = true; return }
     drawerPopRef.current = true
     navigate(-1)
   }, [navigate, ownsAddress, drawerPopRef])
@@ -345,6 +347,18 @@ export function useSessionsDrawer({
     runDrawerClose()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.key, navigationType])
+  useEffect(() => { drawerPopOwedRef.current = false }, [location.key])
+  // Back returned before the other page rendered: settle the entry of a drawer
+  // that opened or closed meanwhile.
+  useEffect(() => {
+    if (!addressReturnTick) return
+    // The unspent entry is still the one on top, so it is this drawer's again.
+    if (drawerPopOwedRef.current) drawerEntryRef.current = true
+    drawerPopOwedRef.current = false
+    if (drawerPhaseRef.current === 'open') pushDrawerEntry()
+    else consumeDrawerEntry()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addressReturnTick])
   // Close the drawer when a session is selected. Routed through closeSidebar so
   // it slides out — flipping straight to 'closed' would unmount it on the spot.
   //
