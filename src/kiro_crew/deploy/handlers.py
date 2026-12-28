@@ -70,6 +70,7 @@ from kiro_crew.deploy.handlers_guards import (
 from kiro_crew.deploy.handlers_sites import (
     _PROFILE_SPEC,
     _REGION_SPEC,
+    _SITE_ID_MAX,
     DEFAULT_REGION,
     _do_deploy,
     _do_destroy,
@@ -78,6 +79,7 @@ from kiro_crew.deploy.handlers_sites import (
     _load_config,
     _ProfileResolveError,
     _resolve_profile,
+    _safe_site_id,
     _save_config,
 )
 from kiro_crew.publish_governance import DEPLOY_WEB_PROVIDER_ID, publish_denied_reason
@@ -721,20 +723,30 @@ async def _expire_manifest_best_effort(art: Any) -> str:
     # (preserving unknown fields too), and fall back to a fresh write only if
     # no existing manifest can be read.
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # The deploy writes the manifest under the SITE id, which the dashboard
+    # derives from this slug with _safe_site_id. A slug past 64 characters gets a
+    # hashed id there, so the key is the site id, never the raw slug. The slug cut
+    # to 64 characters is read second, for a site whose manifest sits under that
+    # key; the distribution-id check below guards both keys alike.
     manifest_doc: dict[str, Any] = {}
-    try:
-        rc_m, out_m, _ = await asyncio.to_thread(
-            engine.run_aws,
-            ["s3", "cp", f"s3://{bucket}/{slug}/.kirocrew-deploy.json", "-",
-             "--region", region],
-            profile, 15,
-        )
-        if rc_m == 0 and out_m:
-            parsed = json.loads(out_m)
-            if isinstance(parsed, dict):
-                manifest_doc = parsed
-    except Exception as exc:  # noqa: BLE001 — read failure handled fail-closed below
-        logger.debug("teardown manifest read failed: %s", exc)
+    site_id = _safe_site_id(slug)
+    for key_id in dict.fromkeys((site_id, slug[:_SITE_ID_MAX])):
+        try:
+            rc_m, out_m, _ = await asyncio.to_thread(
+                engine.run_aws,
+                ["s3", "cp", f"s3://{bucket}/{key_id}/.kirocrew-deploy.json", "-",
+                 "--region", region],
+                profile, 15,
+            )
+            if rc_m == 0 and out_m:
+                parsed = json.loads(out_m)
+                if isinstance(parsed, dict):
+                    manifest_doc = parsed
+        except Exception as exc:  # noqa: BLE001 — read failure handled fail-closed below
+            logger.debug("teardown manifest read failed: %s", exc)
+        if manifest_doc:
+            site_id = key_id
+            break
 
     # Fail-closed: a forged webapp artifact whose
     # slug matches another deployment must NOT be able to expire it.
@@ -781,7 +793,7 @@ async def _expire_manifest_best_effort(art: Any) -> str:
         rc, _, err = await asyncio.to_thread(
             engine.run_aws,
             ["s3", "cp", tmp_path,
-             f"s3://{bucket}/{slug}/.kirocrew-deploy.json",
+             f"s3://{bucket}/{site_id}/.kirocrew-deploy.json",
              "--content-type", "application/json",
              "--region", region],
             profile, 15,
@@ -1488,9 +1500,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _base_remediation,
     )
     from kiro_crew.deploy.handlers_sites import (  # noqa: F401
-        _SITE_ID_MAX,
         _record_base_stack_host,
-        _safe_site_id,
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes

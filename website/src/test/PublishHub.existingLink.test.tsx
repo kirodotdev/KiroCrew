@@ -99,14 +99,23 @@ afterEach(() => {
   localStorage.clear()
 })
 
+const LONG_SITE_ID_A = 'northeast-region-quarterly-revenue-and-pipeline-das-2dcd4fc9b6bf'
+const LONG_SITE_ID_B = 'northeast-region-quarterly-revenue-and-pipeline-das-df396bce2ebb'
+
 describe('deploySiteIdFor', () => {
   it('keeps an ordinary slug as it is', () => {
     expect(deploySiteIdFor('launch-notes')).toBe('launch-notes')
   })
 
-  it('cuts a long slug to the 64 characters the deploy stores', () => {
-    const slug = 'a'.repeat(70)
-    expect(deploySiteIdFor(slug)).toBe('a'.repeat(64))
+  it('gives a long slug the hashed id the deploy stores, as _safe_site_id does', () => {
+    // The same two vectors test_long_slugs_get_distinct_site_ids pins on the backend.
+    const a = 'northeast-region-quarterly-revenue-and-pipeline-dashboard-for-leadership-v1'
+    const b = 'northeast-region-quarterly-revenue-and-pipeline-dashboard-for-leadership-v2'
+    expect(deploySiteIdFor(a)).toBe(LONG_SITE_ID_A)
+    expect(deploySiteIdFor(b)).toBe(LONG_SITE_ID_B)
+    expect(deploySiteIdFor(a)).not.toBe(deploySiteIdFor(b))
+    expect(Array.from(deploySiteIdFor('a'.repeat(80)))).toHaveLength(64)
+    expect(deploySiteIdFor(deploySiteIdFor(a))).toBe(deploySiteIdFor(a))
   })
 
   it('normalizes case and characters the deploy does not keep', () => {

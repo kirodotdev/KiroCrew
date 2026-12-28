@@ -152,9 +152,23 @@ async def _resolve_profile(params: dict[str, Any]) -> tuple[str, str]:
 
 
 def _safe_site_id(raw: str) -> str:
-    """Normalize a site id to a tag/label-safe slug."""
+    """Normalize a site id to a tag/label-safe slug of at most ``_SITE_ID_MAX`` characters.
+
+    An id that fits is returned as is. A longer one (artifact slugs run to 80
+    characters) keeps its first 51 characters and gets ``-`` plus the first 12 hex
+    digits of the SHA-256 of the whole normalized id, so two long slugs that share
+    a prefix get two sites. The result fits, so normalizing it again returns it
+    unchanged. ``deploySiteIdFor`` in
+    ``website/src/lib/publishHelpers.ts`` computes the same id for the dashboard.
+    """
     s = "".join(c if (c.isalnum() or c in "-_") else "-" for c in (raw or "").strip().lower())
-    return s.strip("-_")[:_SITE_ID_MAX]
+    s = s.strip("-_")
+    if len(s) <= _SITE_ID_MAX:
+        return s
+    import hashlib  # local: a module-level name in a facade owner changes what the facade serves
+
+    digest = hashlib.sha256(s.encode("utf-8")).hexdigest()[:12]
+    return f"{s[:_SITE_ID_MAX - 13].rstrip('-_')}-{digest}"
 
 
 # --- testable core (no aiohttp Request) ------------------------------------

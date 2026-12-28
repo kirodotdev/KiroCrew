@@ -1,0 +1,102 @@
+"""Long artifact slugs get their own public site, and teardown finds its manifest.
+
+Artifact slugs run to 80 characters and the site id is capped at 64, so a long
+slug's site id carries a hash of the whole slug, and teardown reads the manifest
+under that site id, which is where the deploy writes it.
+Everything is stubbed at ``engine.run_aws``: no AWS call, no network, and every
+config write lands under ``tmp_path``.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from kiro_crew.deploy import engine, handlers
+from kiro_crew.deploy import profiles as profiles_mod
+
+_LONG_SLUG_A = "northeast-region-quarterly-revenue-and-pipeline-dashboard-for-leadership-v1"
+_LONG_SLUG_B = "northeast-region-quarterly-revenue-and-pipeline-dashboard-for-leadership-v2"
+_BASE_OUTPUTS = json.dumps([{"OutputKey": "BucketName", "OutputValue": "base-bucket"}])
+
+
+@pytest.fixture(autouse=True)
+def _isolate_config(tmp_path: Path, monkeypatch):
+    """Redirect the deploy config and KIROCREW_HOME to tmp_path."""
+    import kiro_crew.deploy as _deploy_pkg
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setattr(handlers, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(profiles_mod, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(_deploy_pkg, "config_dir", lambda: tmp_path)
+    handlers._save_config("p", "us-west-2")
+
+
+def _art(slug: str) -> SimpleNamespace:
+    target = SimpleNamespace(profile="p", region="us-west-2", distribution_id="D1")
+    return SimpleNamespace(
+        slug=slug, kind="webapp", webapp_metadata=SimpleNamespace(deploy_target=target)
+    )
+
+
+def _fake_aws(manifest_key: str, reads: list[str], puts: list[str]):
+    """A run_aws stub: the base stack, one readable manifest key, and recorded writes."""
+    mine = json.dumps({"slug": "x", "distribution_id": "D1"})
+
+    def _run_aws(argv, *a, **kw):
+        if "describe-stacks" in argv:
+            return (0, _BASE_OUTPUTS, "")
+        if argv[:2] == ["s3", "cp"] and argv[3] == "-":
+            reads.append(argv[2])
+            return (0, mine, "") if argv[2] == manifest_key else (1, "", "NoSuchKey")
+        puts.append(argv[3])
+        return (0, "", "")
+
+    return _run_aws
+
+
+def test_long_slugs_get_distinct_site_ids():
+    # The two ids are the ones deploySiteIdFor is pinned to in
+    # website/src/test/PublishHub.existingLink.test.tsx.
+    a = handlers._safe_site_id(_LONG_SLUG_A)
+    b = handlers._safe_site_id(_LONG_SLUG_B)
+    assert a == "northeast-region-quarterly-revenue-and-pipeline-das-2dcd4fc9b6bf"
+    assert b == "northeast-region-quarterly-revenue-and-pipeline-das-df396bce2ebb"
+    assert len(handlers._safe_site_id("x" * 80)) == handlers._SITE_ID_MAX
+    assert handlers._safe_site_id(a) == a
+    assert handlers._safe_site_id("launch-notes") == "launch-notes"
+
+
+@pytest.mark.asyncio
+async def test_teardown_expires_the_manifest_under_the_site_id(monkeypatch):
+    key = f"s3://base-bucket/{handlers._safe_site_id(_LONG_SLUG_A)}/.kirocrew-deploy.json"
+    reads: list[str] = []
+    puts: list[str] = []
+    monkeypatch.setattr(engine, "run_aws", _fake_aws(key, reads, puts))
+    assert await handlers._expire_manifest_best_effort(_art(_LONG_SLUG_A)) == "expired-now"
+    assert reads == [key] and puts == [key]
+
+
+@pytest.mark.asyncio
+async def test_teardown_falls_back_to_the_old_cut_site_id(monkeypatch):
+    # A manifest under the slug cut to 64 characters is still found.
+    legacy = f"s3://base-bucket/{_LONG_SLUG_A[:64]}/.kirocrew-deploy.json"
+    reads: list[str] = []
+    puts: list[str] = []
+    monkeypatch.setattr(engine, "run_aws", _fake_aws(legacy, reads, puts))
+    assert await handlers._expire_manifest_best_effort(_art(_LONG_SLUG_A)) == "expired-now"
+    assert len(reads) == 2 and reads[1] == legacy
+    assert puts == [legacy]
+
+
+@pytest.mark.asyncio
+async def test_teardown_of_a_short_slug_reads_one_key(monkeypatch):
+    key = "s3://base-bucket/launch-notes/.kirocrew-deploy.json"
+    reads: list[str] = []
+    puts: list[str] = []
+    monkeypatch.setattr(engine, "run_aws", _fake_aws(key, reads, puts))
+    assert await handlers._expire_manifest_best_effort(_art("launch-notes")) == "expired-now"
+    assert reads == [key] and puts == [key]
