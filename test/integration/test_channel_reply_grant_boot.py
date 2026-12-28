@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -82,9 +83,10 @@ def test_a_reply_where_the_message_came_from_goes_out_and_a_post_elsewhere_asks(
     fake.base = f"http://127.0.0.1:{srv.server_address[1]}"
     probe_log = tmp_path / "agent.jsonl"
     launcher = Path(tempfile.mkdtemp(dir=tmp_path)) / "kiro-backend"
+    agent = HERE / "channel_reply_agent.py"
     launcher.write_text(
-        f"#!/bin/sh\nPROBE_LOG={probe_log} PROBE_OTHER={OTHER} "
-        f'exec {sys.executable} {HERE / "channel_reply_agent.py"} "$@"\n'
+        f"#!/bin/sh\nPROBE_LOG={shlex.quote(str(probe_log))} PROBE_OTHER={shlex.quote(OTHER)} "
+        f'exec {shlex.quote(sys.executable)} {shlex.quote(str(agent))} "$@"\n'
     )
     launcher.chmod(0o755)
 
