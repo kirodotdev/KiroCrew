@@ -402,6 +402,7 @@ SURFACE_KEYS: dict[str, str] = {
             "webex",
             "teams",
             "imessage",
+            "signal",
             "slack",
         )
     },

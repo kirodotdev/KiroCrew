@@ -39,7 +39,7 @@ pytestmark = pytest.mark.usefixtures("host_isolation")
 OWNER = "U0OWNER"
 OTHER_USER = "U0SOMEONEELSE"
 
-_CHANNELS = "slack|discord|telegram|webex|imessage|wecom|feishu|teams|whatsapp|weixin"
+_CHANNELS = "slack|discord|telegram|webex|imessage|signal|wecom|feishu|teams|whatsapp|weixin"
 _FAMILY = re.compile(rf"\A/api/(?:(?:{_CHANNELS})/|channels/(?:whatsapp|weixin)/)")
 
 #: Routes in the family this gate leaves alone: every Slack shared-access route asks
@@ -63,6 +63,7 @@ EXPECTED = frozenset(
         ("PUT", "/api/telegram/config"),
         ("PUT", "/api/webex/config"),
         ("PUT", "/api/imessage/config"),
+        ("PUT", "/api/signal/config"),
         ("PUT", "/api/wecom/config"),
         ("PUT", "/api/feishu/config"),
         ("PUT", "/api/teams/config"),

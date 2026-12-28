@@ -319,6 +319,7 @@ _CHANNEL_PAGES = frozenset(
         "webex",
         "teams",
         "imessage",
+        "signal",
     }
 )
 
