@@ -704,7 +704,8 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   seed would give it `trust` for a Bot that never chose one, and
   `deliver_to_session` holds every message for a trusted session. A channel
   message runs as an untrusted turn anyway, so this takes nothing away. A Trust
-  the owner presses on the session later stands and holds its messages.
+  the owner presses on the session later stands and holds its messages. A stricter
+  mode written by hand for the Bot lowers the session as it lowers the Bot's other workers.
 - **What a channel session reads.** A channel session runs on the Bot's worker
   agent but with none of the worker's protocol: `bot_messaging_session.channel_session_spec`,
   called from `mate_worker.worker_session_spec`, drops the worker's principles,

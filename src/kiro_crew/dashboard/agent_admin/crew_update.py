@@ -100,11 +100,16 @@ async def _apply_member_approval_to_live_thread(request: web.Request, name: str,
     from kiro_crew import members as members_mod
     from kiro_crew.dashboard import pending_modes
     from kiro_crew.dashboard.chat_handlers import apply_approval_mode
-    from kiro_crew.dashboard.crewmate_approval import apply_to_live_sessions
+    from kiro_crew.dashboard.crewmate_approval import (
+        apply_to_live_sessions,
+        note_taken,
+        taken_by_save,
+    )
 
     state = request.app.get("state")
     if state is None:
         return
+    taken = await asyncio.to_thread(taken_by_save, name, mode)
     # First what its sessions that are not back kept: one that comes back from here on
     # takes nothing, and one that came back before is live now.
     await pending_modes.end_for_bot(state, name)
@@ -141,7 +146,7 @@ async def _apply_member_approval_to_live_thread(request: web.Request, name: str,
     # The thread now holds the record's choice; the open-time seed must not redo it.
     # A refused apply leaves it unseeded, so a later open or turn seeds it.
     if resp.status < 400:
-        slot._member_approval_seeded = True
+        note_taken(slot, taken)
 
 
 async def api_kirocrew_agent_update(request: web.Request) -> web.Response:

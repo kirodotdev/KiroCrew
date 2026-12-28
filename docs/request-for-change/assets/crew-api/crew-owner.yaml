@@ -655,7 +655,11 @@ paths:
         instead, and no second event is sent, so check the state of the work before you send a cancelled ref again. An approval mode cleared while the turn runs does not stop that turn: a Bot
         without one runs the rest of its tools without asking. Stop in the Bot''s chat ends it. The turn uses the
         approval mode its chat has now: one set with PATCH /v1/crew/owner/bots/{slug} reaches an open chat at once, one
-        written into config.json by hand does not reach a chat that is already open.
+        written into config.json by hand (or into config.local.json, which wins where it names the mode) reaches it by
+        its next turn when it is stricter than the mode the chat runs on, counted from the owner''s Apply on a machine
+        that holds hand edits. A looser one, or a mode cleared by hand, leaves an open chat on the mode it has
+        (amendment, 2026-12-28, accepted by maintainer Bolin Chen
+        on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61900#issuecomment-8197125343).
         A wake has no spend cap. A restart loses the refs that wait and the owner''s stream
         then answers 410 resync_required; a kept Idempotency-Key still answers its first 202, so a wake sent again
         needs a new key. Amendment, 2026-12-24, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8047871783: when the gateway stopped after it recorded the key and
