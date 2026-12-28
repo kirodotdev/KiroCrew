@@ -454,6 +454,39 @@ class TestCapExhaustionReachability:
         assert caught.value.remedy == ""
 
 
+@pytest.mark.parametrize("floor", ["", "strict"], ids=["ungoverned", "governed"])
+def test_wsl_no_backend_refusal_keeps_conversion_guidance(
+    monkeypatch: pytest.MonkeyPatch, floor: str
+) -> None:
+    monkeypatch.setattr(sb.sys, "platform", "linux")
+    monkeypatch.setattr(sb, "detect_backend", lambda *_a, **_k: "none")
+    monkeypatch.setattr(sb, "_allow_unsandboxed_exec", lambda: False)
+    monkeypatch.setattr(sb, "_inside_macos_sandbox", lambda: False)
+    monkeypatch.setattr(sb, "is_docker_container", lambda: False)
+    monkeypatch.setattr(sb, "_apparmor_userns_restricted", lambda: False)
+    monkeypatch.setattr(sb, "_governance_sandbox_floor", lambda: floor)
+    _plant_failure(
+        False,
+        "unshare(CLONE_NEWUSER) failed with errno 22 (EINVAL)",
+        sb.REMEDY_WSL_NO_USER_NS,
+    )
+
+    with pytest.raises(sb.SandboxUnavailableError) as caught:
+        sb.wrap_argv(["/bin/true"])
+
+    message = str(caught.value)
+    assert caught.value.kind == "no_backend"
+    assert caught.value.remedy == sb.REMEDY_WSL_NO_USER_NS
+    assert "wsl --set-version <distribution name> 2" in message
+    assert (
+        sb._linux_remedy_guidance(sb.REMEDY_WSL_NO_USER_NS)
+        + sb._no_backend_guidance(include_optout=not floor)
+    ) in message
+    assert ("agent.sandbox_allow_unsandboxed_exec=true" in message) == (not floor)
+    if floor:
+        assert "This host is GOVERNED" in message
+
+
 class TestUsernsCapZeroWording:
     """A cap that read as 0 is named as disabled user namespaces, never as momentary.
 

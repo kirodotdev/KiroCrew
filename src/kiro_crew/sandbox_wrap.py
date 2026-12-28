@@ -44,6 +44,7 @@ from kiro_crew.sandbox_probe import (
     _WARM_JOIN_TIMEOUT_SECS,
     REMEDY_MOUNT_DENIED,
     REMEDY_USERNS_CAP_ZERO,
+    REMEDY_WSL_NO_USER_NS,
     _inside_kirocrew_sandbox,
     _inside_macos_sandbox,
     _linux_remedy_guidance,
@@ -1404,6 +1405,8 @@ def wrap_argv(
                 # Ubuntu, or the generic "install a backend" step) -- the floor
                 # forbids unsandboxed exec, not a working sandbox.
                 guidance = _no_backend_guidance(include_optout=not floor_mandates_sandbox)
+                if probe_remedy == REMEDY_WSL_NO_USER_NS:
+                    guidance = _linux_remedy_guidance(probe_remedy) + guidance
             # When a mandating floor is what refused, the guidance above may point
             # at a lever the floor makes powerless: agent.sandbox_allow_unsandboxed_exec
             # cannot relax the floor whatever its value, so the config-key options
