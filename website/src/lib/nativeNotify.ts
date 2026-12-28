@@ -58,6 +58,11 @@ export interface NativeNotifyOptions {
    * can be. Not relayed.
    */
   closeKey?: string
+  /**
+   * Which post under `closeKey` this banner is (a permission row's `mid`), for
+   * a subject that a later post can take over. Not relayed.
+   */
+  closeVersion?: string
 }
 
 /** Wire shape a pane posts to its parent. */
@@ -142,27 +147,27 @@ export function postNativeNotification(title: string, options: NativeNotifyOptio
     return
   }
   if (typeof Notification === 'undefined') return
-  const { closeKey, ...shown } = options
-  deliverNativeNotification(title, { ...shown, silent }, closeKey)
+  const { closeKey, closeVersion, ...shown } = options
+  deliverNativeNotification(title, { ...shown, silent }, closeKey, closeVersion)
 }
 
-// Constructor-made banners by `closeKey`. A banner leaves when it closes, by
-// `closeNativeNotifications`, a click or the OS.
-const openBanners = new Map<string, Set<Notification>>()
+// Constructor-made banners by `closeKey`, each with its `closeVersion`. A
+// banner leaves when it closes, by `closeNativeNotifications`, a click or the OS.
+const openBanners = new Map<string, Map<Notification, string | undefined>>()
 
 /** Stop tracking banners a new one with the same *tag* replaced: the OS already
  *  took them down without a `close` event, and closing one could take down
  *  the banner that replaced it. */
 function forgetReplacedBanners(tag: string): void {
   for (const [closeKey, banners] of openBanners) {
-    for (const banner of banners) if (banner.tag === tag) banners.delete(banner)
+    for (const banner of banners.keys()) if (banner.tag === tag) banners.delete(banner)
     if (banners.size === 0) openBanners.delete(closeKey)
   }
 }
 
-function keepBanner(banner: Notification, closeKey: string): void {
-  const banners = openBanners.get(closeKey) ?? new Set<Notification>()
-  openBanners.set(closeKey, banners.add(banner))
+function keepBanner(banner: Notification, closeKey: string, closeVersion: string | undefined): void {
+  const banners = openBanners.get(closeKey) ?? new Map<Notification, string | undefined>()
+  openBanners.set(closeKey, banners.set(banner, closeVersion))
   banner.addEventListener('close', () => {
     banners.delete(banner)
     if (banners.size === 0 && openBanners.get(closeKey) === banners) openBanners.delete(closeKey)
@@ -171,19 +176,23 @@ function keepBanner(banner: Notification, closeKey: string): void {
 
 /**
  * Close the banners posted under *closeKey*, so a settled subject (a decided
- * approval) does not stay in the OS notification list. Never throws.
+ * approval) does not stay in the OS notification list. Given a *closeVersion*,
+ * a banner posted with a different one stays: a later post took the subject
+ * over (a new request under a retired card's id). Never throws.
  */
-export function closeNativeNotifications(closeKey: string): void {
+export function closeNativeNotifications(closeKey: string, closeVersion?: string): void {
   const banners = openBanners.get(closeKey)
   if (!banners) return
-  openBanners.delete(closeKey)
-  for (const banner of banners) {
+  for (const [banner, bannerVersion] of banners) {
+    if (closeVersion && bannerVersion && closeVersion !== bannerVersion) continue
+    banners.delete(banner)
     try {
       banner.close()
     } catch {
       /* already gone */
     }
   }
+  if (banners.size === 0 && openBanners.get(closeKey) === banners) openBanners.delete(closeKey)
 }
 
 /**
@@ -201,12 +210,12 @@ export function closeNativeNotifications(closeKey: string): void {
  * errors: an uncaught throw on the WebSocket message path kills the rest of the
  * handler, and an unsupported platform is not the caller's problem.
  */
-function deliverNativeNotification(title: string, options: NotificationOptions, closeKey?: string): void {
+function deliverNativeNotification(title: string, options: NotificationOptions, closeKey?: string, closeVersion?: string): void {
   const withConstructor = () => {
     try {
       const banner = new Notification(title, options)
       if (options.tag) forgetReplacedBanners(options.tag)
-      if (closeKey) keepBanner(banner, closeKey)
+      if (closeKey) keepBanner(banner, closeKey, closeVersion)
     } catch {
       /* unsupported platform */
     }

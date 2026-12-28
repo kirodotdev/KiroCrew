@@ -120,6 +120,14 @@ describe('a decided approval closes its OS banner', () => {
     expect(banners.map(b => b.close.mock.calls.length)).toEqual([1, 0])
   })
 
+  it('a retired card\'s resolution leaves the banner of the request that reused its id', async () => {
+    const ws = await connect()
+    ws.frame('chat_message', permissionRow(SLOT, 'req-1', 'mid-1'))
+    ws.frame('chat_message', permissionRow(SLOT, 'req-1', 'mid-2'))
+    ws.frame('approval_resolved', { id: 'req-1', approved: false, slot: SLOT, mid: 'mid-1' })
+    expect(banners[1].close).not.toHaveBeenCalled()
+  })
+
   it('a coordinator approval\'s banner closes when the request is decided', async () => {
     const ws = await connect()
     ws.frame('approval', { id: 'ap-1', instance: 'inst-1', slot: SLOT, tool: 'shell', ts: 1767225600 })

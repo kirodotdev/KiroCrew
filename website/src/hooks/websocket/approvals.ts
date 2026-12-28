@@ -412,8 +412,12 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
         // A chat runner's resolution. It never touches a coordinator row or a
         // feed note (the runner raises none), whatever their id.
         if (!frameSlot) return
-        // The permission row's OS banner (chatStream) names a prompt nobody waits on.
-        closeNativeNotifications(approvalBannerKey({ origin: 'native', slot: frameSlot, id }))
+        // The permission row's OS banner (chatStream) names a prompt nobody
+        // waits on, unless the frame's mid is another row's that reused the id.
+        closeNativeNotifications(
+          approvalBannerKey({ origin: 'native', slot: frameSlot, id }),
+          typeof data.mid === 'string' ? data.mid : undefined,
+        )
         const decision = data.approved ? 'approved' : 'rejected'
         const named = nativeTarget(id, frameSlot, data.mid)
         if (named) {

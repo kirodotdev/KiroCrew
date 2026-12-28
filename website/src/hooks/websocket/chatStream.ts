@@ -98,6 +98,8 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
             silent: true,
             tag: `kirocrew-approval:${data.slot}:${requestId}`,
             closeKey: approvalBannerKey({ origin: 'native', slot: data.slot, id: requestId }),
+            // A new request can reuse a retired card's id (deferred_approvals.retire).
+            closeVersion: typeof data.meta?.mid === 'string' ? data.meta.mid : undefined,
           })
         }
       }
