@@ -1544,6 +1544,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _client_gone,
         _look_secs,
         _settled,
+        _stop_pressed,
         _stop_took_effect,
     )
 
