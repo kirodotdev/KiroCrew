@@ -475,7 +475,7 @@ async def api_session_control_create(request: web.Request) -> web.Response:
     _note_sender(request)
     mark_session_control_path(request, "unknown")
     # Read before any await: whose ask this create is (``yolo_lineage``).
-    yolo = yolo_lineage.ask(request.app["state"], _read_session_key(request))
+    yolo = yolo_lineage.ask(request.app.get("state"), _read_session_key(request))
     refused = await _require_internal(request)
     if refused is not None:
         return refused
@@ -694,7 +694,7 @@ async def api_session_control_fork(request: web.Request) -> web.Response:
     second fork (``session_control_replay``).
     """
     # Read before any await: whose ask this fork is (``yolo_lineage``).
-    yolo = yolo_lineage.ask(request.app["state"], _read_session_key(request))
+    yolo = yolo_lineage.ask(request.app.get("state"), _read_session_key(request))
     refused = await _require_internal(request)
     if refused is not None:
         return refused
