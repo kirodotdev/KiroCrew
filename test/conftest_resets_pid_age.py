@@ -21,4 +21,4 @@ def _fresh_pid_age_unknown_warning(_floor_monkeypatch):
     """
     tracking = sys.modules.get("kiro_crew.session_pid_tracking")
     if tracking is not None:
-        _floor_monkeypatch.setattr(tracking, "_pid_age_unknown_logged", False)
+        _floor_monkeypatch.setattr(tracking, "_pid_age_unknown_logged", False, raising=False)
