@@ -191,6 +191,28 @@ another question is open, your page left the screen, or it asked from a desktop 
 no `panel`), and rejects with the gateway's refusal when the chat was not deleted, so
 keep what you show until it resolves to `'deleted'`.
 
+`useChatActivity(slotKey)` (seam level 125, feature-detect it) says what a chat your
+`permissions.chatLaunch` covers is doing, as the dashboard's session list shows it, for a page or a [desktop window](manifest-reference.md) that shows it as a badge or a
+figure instead of the chat:
+
+```ts
+const activity = sdk.useChatActivity?.('notes') ?? 'idle'
+```
+
+| Value | The chat |
+|---|---|
+| `'running'` | works on a turn, or an agent it started works |
+| `'approval'` | waits until the person approves or rejects a tool, its own or one of an agent it started |
+| `'question'` | waits for another answer: a question, an MCP server's form, or a choice its last reply offers |
+| `'failed'` | its last turn ended without a reply, and nothing newer runs |
+| `'idle'` | none of these, also while a turn waits to be admitted or a loop sleeps between its turns |
+
+It carries no text and no tool name; show the chat with `ChatPanel` for those. A page that
+opens in the middle of a turn is right with the dashboard's first session list, and again
+after a reconnect. A key your declaration does not cover, one whose prefix another installed
+app's prefix overlaps, a chat that does not exist and one this person may not see all read
+`'idle'`.
+
 Level-1 additions to the SDK, each also re-exported by the vendor stub an app's bundle
 resolves through:
 
@@ -5438,6 +5460,7 @@ POST /api/member-records/{slug}
 
 **Ownership for app callers** (a dashboard caller is unrestricted). The rule follows the request's app claim: an app token, and also an agent running in one of your app's sessions, whose internal calls carry your app's identity.
 - `POST /api/approvals/{id}/{action}` needs `permissions.sessionApproval`, exactly like `POST /api/chat/slots/{slot}/approve`: without it both answer 403 `session_approval_not_granted` to an app-token caller, even for your own slots. An agent running in your app's sessions that calls over the internal secret is NOT exempt on these routes: a bare internal-secret caller is refused 403 like a non-owner on both `POST /api/approvals/{id}/{action}` and `POST /api/chat/slots/{slot}/approve`. The one internal path still admitted is a cron script's attested `cron:` key on `set_approval_mode`'s `POST /api/chat/mode`; see `docs/system-specs/modules/app-kit-platform.md`. With the grant, the id resolves a request on a slot you own or on a local user session, and with `permissions.memberThreads` declared beside it also on a Bot's pinned DM thread (`member-<slug>`), the one member-mode session the grant can reach ([manifest-reference](manifest-reference.md#permissionsmemberthreads--a-bots-own-thread)). Request ids can recur across sessions, so an id pending on more than one session you may control is refused; name the session with the slot route instead (`resolve_approval(id, action, slot_id)`). A background approval (cron, autonudge, subagent, task runner) is never resolvable by an app.
+- `POST /api/channels/{id}/agents/{aid}/approve`, the route that answers a channel agent's pending tool request, refuses an app-token caller without `permissions.sessionApproval` with the same 403 `session_approval_not_granted`.
 - `POST /api/autonudge`, `PATCH /api/autonudge/{id}`, `DELETE /api/autonudge/{id}` and `POST /api/autonudge/{id}/fire` need `permissions.chatSlots` and your app enabled, and reach only a loop on a slot you own: without the grant they answer 403 `dashboard_owner_required` with a `cause` (`chat_slots_not_declared`, `disabled`, `unavailable`), and a slot or loop you do not own answers the uniform 404 `slot_not_found`. They follow the same rules as `ctx.chat_slots.arm_nudge`: `gate` and `judge` answer 400 `unknown_field`, `max_runtime_secs` is 1 up to the owner's ceiling (the ceiling when left out on start), and disabling your app stops its loops. A stopped loop keeps its record, so `DELETE` it before you arm the same slot again (a second `POST` answers 409). Each decision is audited under `app:<your app>`. The read routes are unchanged.
 - `GET /api/approvals` lists only what the app could resolve. The list carries background approvals only, so for an app it is always empty. Read a slot's pending requests from its history instead.
 - `GET /api/sessions`, `GET /api/sessions/search`, `GET /api/sessions/{key}`, `GET /api/sessions/{key}/meta`, `DELETE /api/sessions/{key}` and `POST /api/sessions/summarize` reach only transcripts that record the calling app as their owner. `total` counts only those, search ranks only those, and summarize skips any other key as if it were missing (so `list_sessions` with `summarize` from your app's agent returns summaries for your transcripts only). A delete is also refused when a live slot holding the transcript belongs to someone else.

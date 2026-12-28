@@ -566,7 +566,8 @@ def install(
 def without_sudo_advice(exec_path: str, expected_uid: int) -> str:
     """What a user whom sudo refused is told where the profile is needed; "" if there is one.
 
-    The command, pasted maybe much later, runs no file of this user and replaces no file.
+    The command, pasted maybe much later, runs no file of this user, replaces no file, and
+    leaves none when it fails, so that it can be pasted again.
     """
     ours = any(map(os.path.lexists, (PROFILE_PATH, LAUNCHER_PROFILE_PATH)))
     if ours or conflicting_attachment(Path(os.path.realpath(exec_path))):
@@ -586,7 +587,8 @@ def without_sudo_advice(exec_path: str, expected_uid: int) -> str:
             # is an old one of ours. -a would refuse then, and leave this launcher without one.
             return (
                 f"{head}   An administrator must run this one command (copy all of it):\n\n"
-                """sudo /bin/sh -c 'umask 022; set -C; printf %s "$2" > "$0" && "$1" -r -W "$0"' """
+                """sudo /bin/sh -c 'umask 022; set -C; : > "$0" || exit; printf %s "$2" >| "$0" """
+                """&& "$1" -r -W "$0" || { /bin/rm "$0"; exit 1; }' """
                 f"{shlex.join([str(PROFILE_PATH), parser, text])}\n\n"
                 "   After that, restart the gateway. Without a service, keep it under tmux or screen."
             )

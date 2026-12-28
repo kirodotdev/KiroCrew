@@ -36,7 +36,6 @@ const KNOWN: Record<string, number> = {
   'components/InstancesViewport.tsx': 1,
   'components/IssuePanel.tsx': 2,
   'components/KasLoginGate.tsx': 2,
-  'components/McpBrowserModal.tsx': 1,
   'components/MobileConnectModal.tsx': 1,
   'components/ModelEffortDropdown.tsx': 1,
   'components/ProjectPicker.tsx': 1,

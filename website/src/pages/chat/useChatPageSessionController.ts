@@ -140,16 +140,19 @@ export function useChatPageSessionController({
 }: UseChatPageSessionControllerArgs) {
   // Persist active slot to localStorage for refresh recovery (per-mode)
   const slotStorageKey = `mc-active-slot-${mode || 'chat'}`
-  const slotStorageKeyRef = useRef(slotStorageKey); slotStorageKeyRef.current = slotStorageKey
+  // A popout, the artifact panel and an app's chat panel are given their chat. They share
+  // this storage with the chat page, which must not come back to a chat of theirs.
+  const isGivenItsChat = !!(popout || noUrlSync || (embedded && !embedMode))
+  const rememberKeyRef = useRef<string | null>(null); rememberKeyRef.current = isGivenItsChat ? null : slotStorageKey
   useEffect(() => {
     if (activeSlot && filteredSlots.some(s => s.key === activeSlot)) {
-      safeSetItem(slotStorageKey, activeSlot)
+      if (!isGivenItsChat) safeSetItem(slotStorageKey, activeSlot)
       // In a remote-crew pane this storage dies with the tunnel's port, so the
       // hub keeps a copy and hands it back as ?lastSid= (lib/paneLastSlot).
       if (!embedded) relayActiveSlotToParent(activeSlot)
     }
-  }, [activeSlot, slotStorageKey, filteredSlots, embedded])
-  useEffect(() => () => { if (activeSlotRef.current && filteredSlotsRef.current.find(s => s.key === activeSlotRef.current)) safeSetItem(slotStorageKeyRef.current, activeSlotRef.current) }, [activeSlotRef, filteredSlotsRef])
+  }, [activeSlot, slotStorageKey, filteredSlots, embedded, isGivenItsChat])
+  useEffect(() => () => { if (rememberKeyRef.current && activeSlotRef.current && filteredSlotsRef.current.find(s => s.key === activeSlotRef.current)) safeSetItem(rememberKeyRef.current, activeSlotRef.current) }, [activeSlotRef, filteredSlotsRef])
 
   /* ── Session tabs ───────────────────────────────────────────────────────
    *  The working set drawn by SessionTabStrip. The hook keeps the active
@@ -1484,8 +1487,8 @@ export function useChatPageSessionController({
     const eligibleKeys = new Set(eligible.map(s => s.key))
     if (eligible.length > 0 && isSafeReload() && !hadActiveSlotRef.current) return
     // The stored key is a refresh memory, read for the first pick only. Every
-    // tab and popout rewrites it on each slots frame, so once this window has
-    // shown a chat, its own recency stack decides where it lands.
+    // tab rewrites it on each slots frame, so once this window has shown a
+    // chat, its own recency stack decides where it lands.
     const recent = hadActiveSlotRef.current ? (slotHistoryRef.current ?? []).filter(k => eligibleKeys.has(k)).pop() : undefined
     const saved = hadActiveSlotRef.current ? null : safeGetItem(slotStorageKey)
     const hint = slotHintRef.current

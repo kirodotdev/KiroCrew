@@ -71,7 +71,7 @@ pull_request
   |-- pr-hygiene.yml    "PR Hygiene"   title, description sections
   |-- issue-gate.yml    "Issue Gate"   PR names a sized issue, blocking once enabled (paused)
   |-- pr-policy.yml     "PR Policy"    read-only policies as steps of one job, one check row:
-  |                                      PR Size: file count and hours open; owner approval at 80 files (shadow)
+  |                                      PR Size: file count and hours open; owner approval at 250 files (shadow)
   |                                      PR Scope: breadth across areas, advisory
   |                                      Cross-Platform Portability: added-line POSIX-only scan, blocking
   |                                      Spec Touch: code changed but not its owning spec, advisory
@@ -4074,12 +4074,15 @@ loops on rebases. Over 1,980 studied pull requests, `files >= 80 or open >= 168 
 flags 3.3% of them and holds 26.9% of the rebase loops. Lines are not used: of the
 106 pull requests with 5,000 or more lines that merged fast, 94 are splits. The
 numbers and the decision are in
-[the RFC](../request-for-change/rfc-review-loop-and-escaped-bug-reduction.md), D6.
+[the RFC](../request-for-change/rfc-review-loop-and-escaped-bug-reduction.md), D6. The
+levels below sit above that study's 80 because the maintainer lands one theme as one
+pull request rather than a chain of small ones that wait on each other; the hint stays
+at about three fifths of the stop, as 50 was of 80 (the RFC's D6 amendment).
 
 | Level | Rule | Effect |
 |---|---|---|
-| Hint | 50 or more files | a notice; locally `diff_signals.py` prints `! SIZE` |
-| Stop | 80 or more files | red once enforced, until an owner approves |
+| Hint | 150 or more files | a notice; locally `diff_signals.py` prints `! SIZE` |
+| Stop | 250 or more files | red once enforced, until an owner approves |
 | Age | 168 h open | a notice; never red, because a wait for review is not the author's fault |
 
 The numbers are named constants in `.github/scripts/pr_size.py`
@@ -4101,7 +4104,7 @@ An unreadable pull request is a warning in shadow and a red check when enforced.
 `pr-size-override.yml` runs from the default branch on `issue_comment`, reads the
 commenter's collaborator permission with the same three tries and fail-closed rule as
 `ai-review-human-override.yml`, and accepts `admin`, `maintain` or `write`. The
-author of the pull request may approve only as an `admin`. A pull request under 80
+author of the pull request may approve only as an `admin`. A pull request under 250
 files has nothing to approve. The handler posts a bot comment whose first line is a
 hidden marker, `<!-- pr-size-override actor=<login> files=<n> head=<sha> source=<id>
 at=<time> -->`, with the quoted reason, then re-runs the `PR Policy` run for that head.
@@ -4113,7 +4116,7 @@ the permission. The comment body reaches the script through the
 environment only, never inside a `run:` expression.
 
 An approval holds while the file count stays at or below the recorded count plus 25%
-plus 10 (approved at 90 covers 122). More than that needs a new decision. Every
+plus 10 (approved at 260 covers 335). More than that needs a new decision. Every
 approved run prints a warning naming who approved and at how many files, and the
 bot comment is the permanent record. A run of approvals means the limit needs
 retuning.

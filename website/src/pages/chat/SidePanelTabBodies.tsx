@@ -43,6 +43,7 @@ import McpAppFrame from '../../components/McpAppFrame'
 import { dashboardPreviewTargetFromRef } from '../../utils/dashboardPreview'
 import { DocumentPanelTabs } from './DocumentPanelTabs'
 import { openFilePopout } from '../../utils/filePopout'
+import { isHostedDesktopWindow } from '../../desktopWindow/desktopWindowTarget'
 import { i18nT } from '../../i18n/t'
 
 // A chunk that fails to load shows its notice in the tab, with Try Again, never
@@ -242,7 +243,7 @@ function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContent
       onFileOpen={onFileOpen ? (p, opts) => onFileOpen(p, opts?.line != null ? { line: opts.line, endLine: opts.endLine } : undefined) : undefined}
       // A working-tree diff tab is a view of the plain file tab's path; the pop-out
       // window shows that file, so only the file tab offers it.
-      onPopout={tab.kind === 'file' ? () => openFilePopout(tab.path || '', tab.slot || slot) : undefined}
+      onPopout={tab.kind === 'file' && !isHostedDesktopWindow() ? () => openFilePopout(tab.path || '', tab.slot || slot) : undefined}
       railOpen={railUsable && railOpen}
       onRailToggle={railUsable ? () => setRailOpen(v => !v) : undefined}
       browserRail={railUsable ? (

@@ -12,13 +12,14 @@ If you just want it working: **MCP Servers → Sharing → the server's Share sw
 
 ## Adding a server
 
-Open **MCP Servers** and click **Add Server**.
-Search for a server, select it, and review its install plan before installing.
-Every official-registry install lands disabled: installation alone does not
-start it. In the MCP Servers list, review the installed server's spec, set any
-required environment variables, and explicitly enable it there.
-An installed-but-disabled server stays listed, but its tools are not available
-until it is enabled.
+Open **MCP Servers** and press **Add**. Find a server, or press **Add your own** and
+paste its web address, command or JSON.
+The search covers the official MCP registry, GitHub's MCP registry, Docker's MCP
+catalog and any registry you added yourself.
+Before you add one, the dialog shows what it runs or connects to and asks for the
+keys it needs. Pressing **Add** there turns the server on; switch **Kiro Crew** off
+first to add it without starting it. If its publisher changed the entry after you
+opened it, nothing is added and the dialog shows the new launch.
 
 To use a vault credential, save it under **Settings > Secrets** and use
 `secret://KEY` as the environment value. Route the server through **MCP
