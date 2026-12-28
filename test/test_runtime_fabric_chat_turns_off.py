@@ -316,7 +316,6 @@ _TIMING_POINTS = [
     ("prep_window_close", (object(),)),
     ("fabric_start_step", ("session_new.rpc", 0.0)),
     ("note_runtime", (object(),)),
-    ("note_first_event", ()),
     ("begin", ("chat-a", "dashboard")),
     ("gate_acquired", ("cold-start", 5.0)),
 ]

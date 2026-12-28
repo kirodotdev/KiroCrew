@@ -216,6 +216,9 @@ _MAX_TOOLS = 16
 def tool_event(event: Any) -> None:
     """Time a tool call the turn's stream reports: first seen to its terminal status.
 
+    Called with every event of the stream, so its first call is the turn's first event
+    (:func:`note_first_event`).
+
     A result that streams while the call still runs (``in_progress``) ends nothing.
     Keyed by the call's id in its bounded form (``liveness_key``); named ``<server>/<tool>`` for an MCP tool, else the tool
     name. The line's ``tools`` field gives each as ``name@start_ms+dur_ms``. Past
@@ -224,6 +227,7 @@ def tool_event(event: Any) -> None:
     """
     if not _tt.ENABLED:
         return
+    note_first_event()
     from kiro_crew.agent_sdk.kas_subagent_runs import liveness_key
 
     call_id = liveness_key(getattr(event, "tool_call_id", ""))

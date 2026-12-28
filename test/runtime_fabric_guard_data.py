@@ -882,7 +882,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.turn_timing", "lap"),
         ("kiro_crew.turn_timing", "lap_start"),
         ("kiro_crew.turn_timing", "note_attended"),
-        ("kiro_crew.turn_timing", "note_first_event"),
         ("kiro_crew.turn_timing", "note_runtime"),
         ("kiro_crew.turn_timing", "own_first_ready"),
         ("kiro_crew.turn_timing", "pool_call"),

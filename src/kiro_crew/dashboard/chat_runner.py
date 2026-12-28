@@ -1396,7 +1396,6 @@ async def _run_chat(
         message = turn.message
         if _recorded:
             turn_timing.mark("prompt_built")
-        # Background work yields only while a person waits on the claim and the build.
         _person_wait_over(turn, build=True)
 
         # No await from here to the stream loop: begin_turn (in _turn_dispatch_gates) and the
@@ -1493,7 +1492,6 @@ async def _run_chat(
                 note_engine_end(turn, event)
             if _recorded:
                 turn_timing.mark("first_event")
-                turn_timing.note_first_event()
                 turn_timing.tool_event(event)
             turn._first_event.mark("event")
             _person_wait_over(turn, frame=True)

@@ -963,7 +963,10 @@ def _turn_chat_is_private(turn) -> bool:
 
 
 def _person_wait_over(turn, *, build: bool = False, frame: bool = False) -> None:
-    """Let background work go on: the person's wait for the *build* or first *frame* is over."""
+    """Let background work go on: the person's wait for the *build* or first *frame* is over.
+
+    It yields only while a person waits on the claim and the build.
+    """
     if runtime_fabric_on():
         from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
 

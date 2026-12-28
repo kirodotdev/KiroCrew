@@ -480,13 +480,6 @@ def note_runtime(client: object) -> None:
         turn_timing_fabric.note_runtime(client)
 
 
-def note_first_event() -> None:
-    if ENABLED and runtime_fabric_on():
-        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
-
-        turn_timing_fabric.note_first_event()
-
-
 def sse_first_frame(slot_key: str) -> None:
     """The handler wrote this turn's first SSE content frame."""
     if not ENABLED:

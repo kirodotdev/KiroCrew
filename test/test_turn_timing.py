@@ -595,7 +595,7 @@ def test_the_line_names_the_engine_process_its_co_tenants_and_its_cpu(
             _client=SimpleNamespace(_runtime=SimpleNamespace(pid=os.getpid()))
         )
         turn_timing.note_runtime(provider)
-        turn_timing.note_first_event()
+        turn_timing.tool_event(SimpleNamespace(kind="text_chunk"))  # any first event
         turn_timing.emit("visible")
 
     import asyncio
