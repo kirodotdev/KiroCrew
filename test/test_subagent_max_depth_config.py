@@ -25,7 +25,7 @@ from kiro_crew.config.sections_agent_capacity import (
 from kiro_crew.execution_context import execution_for_store
 from kiro_crew.subagent import _MAX_SPAWN_DEPTH, SubagentInfo, SubagentManager
 
-pytestmark = pytest.mark.usefixtures("healthy_host_memory")
+pytestmark = pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
 
 
 @pytest.fixture(autouse=True)
