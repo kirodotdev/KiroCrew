@@ -1,0 +1,2 @@
++7
+The Windows self-kill floor reads PowerShell's built-in `kill` and `ps` aliases, Stop-Process's `-ProcessName` alias, and `tskill`'s positional operand: one new branch plus the docstring lines that state what each program's target place is.

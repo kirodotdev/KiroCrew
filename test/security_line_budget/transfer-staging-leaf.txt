@@ -1,0 +1,5 @@
++3
+The gateway transfer staging leaf joins _CREW_SECRET_LEAVES in paths_lists.py under
+a generic name, transfer-staging, beside the aws-control-staging leaf it replaces for
+core, which stays fenced with the same disposition while a host may still hold data
+under it. One leaf and a two-line reason for the kept one.

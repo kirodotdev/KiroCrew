@@ -1,0 +1,13 @@
+{
+  "_comment": "One row set, two readers: the backend's prompt_id (src/kiro_crew/dashboard/chat_history_prompts.py) and the composer's metaId through promptHistoryFromMessages (website/src/components/composerPromptHistory.ts) must give each user row the same id, or a prompt read by history/prompts and the same row loaded later show as two entries. `id` null means the row has no id.",
+  "cases": [
+    {"name": "sendId outranks every other id", "ts": "t1", "meta": {"sendId": "s1", "clientTs": "c1", "mid": "m1"}, "id": "s1"},
+    {"name": "clientTs outranks mid", "ts": "t1", "meta": {"clientTs": "c1", "mid": "m1"}, "id": "c1"},
+    {"name": "clientTs copied from ts keeps the ts form", "ts": "t1", "meta": {"clientTs": "t1", "mid": "m1"}, "id": "ts:t1"},
+    {"name": "mid when no client id", "ts": "t1", "meta": {"mid": "m1"}, "id": "m1"},
+    {"name": "an empty mid falls back to ts", "ts": "t1", "meta": {"mid": ""}, "id": "ts:t1"},
+    {"name": "an empty sendId falls through", "ts": "t1", "meta": {"sendId": "", "mid": "m1"}, "id": "m1"},
+    {"name": "ts alone", "ts": "t1", "meta": {}, "id": "ts:t1"},
+    {"name": "no id at all", "meta": {}, "id": null}
+  ]
+}

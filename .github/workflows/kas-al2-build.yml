@@ -1,0 +1,270 @@
+# Builds the Amazon Linux 2 KAS pieces (packaging/kas-al2/: Node and
+# onnxruntime, each for linux-x64 and linux-arm64) on GitHub-hosted runners
+# and runs both scripts' `verify` checks on amazonlinux:2 and amazonlinux:2023.
+#
+# BUILD ONLY. Manual dispatch, no secrets, no cloud credentials, no upload
+# anywhere but this run's own artifacts, and no pin change. The outputs are
+# what scripts/kas_bundle_publish.py takes (packaging/kas-al2/README.md
+# "Publishing an AL2 release"), so a maintainer can publish from a run's
+# artifacts by hand.
+#
+# It also measures: every leg writes timing.txt (and a step-summary row) with
+# its build and verify wall time and whether its toolchain cache was restored,
+# so one cold and one warm run say whether a standard runner fits the 6-hour
+# job limit.
+#
+# Each script starts its own pinned amazonlinux containers with `docker run
+# --platform`, so the jobs run on the plain host, never in a job `container:`.
+# A container must match the host's architecture, so arm64 legs run on an arm64
+# runner.
+name: KAS AL2 Build
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+# One run per ref at a time, and a running one is never cancelled: a cold
+# onnxruntime leg can take hours, and its timing is the point of the run.
+concurrency:
+  group: kas-al2-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build ${{ matrix.piece }} (linux-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    # GitHub's ceiling for a hosted job. A leg that hits it is the answer to
+    # "does a standard runner fit".
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        piece: [node, onnxruntime]
+        arch: [x64, arm64]
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      PIECE: ${{ matrix.piece }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Check out the build scripts and the pin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packaging/kas-al2
+            src/kiro_crew/acp/kas_pin.py
+          sparse-checkout-cone-mode: false
+
+      # Only the toolchain and the verified downloads are kept: the source and
+      # build trees are rebuilt from scratch every run anyway. The key hashes
+      # the script, where the toolchain pins live; every download in dl/ is
+      # re-checked against its sha256 on use. No restore-keys: the scripts test
+      # a cached tool by its presence, not its version, so a cache from before
+      # a toolchain pin bump must never be reused.
+      - name: Restore the cached toolchain
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/kas-al2-work/tc
+            ${{ runner.temp }}/kas-al2-work/dl
+          key: kas-al2-${{ matrix.piece }}-${{ matrix.arch }}-${{ hashFiles(format('packaging/kas-al2/build-{0}.sh', matrix.piece)) }}
+
+      # Inside the job's 360 so a leg that runs out still records its time
+      # and uploads its build.log.
+      - name: Build
+        id: build
+        timeout-minutes: 340
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/kas-al2-work" OUT="$RUNNER_TEMP/kas-al2-out"
+          df -h "$RUNNER_TEMP"
+          start=$SECONDS
+          set +e
+          "packaging/kas-al2/build-$PIECE.sh" build --arch "$ARCH" --work "$WORK" --out "$OUT"
+          rc=$?
+          set -e
+          echo "seconds=$((SECONDS - start))" >> "$GITHUB_OUTPUT"
+          df -h "$RUNNER_TEMP"
+          exit "$rc"
+
+      # onnxruntime's verify needs this run's AL2 Node, so it runs in
+      # `verify-onnxruntime` below.
+      - name: Verify on amazonlinux:2 and amazonlinux:2023
+        id: verify
+        if: matrix.piece == 'node'
+        run: |
+          set -euo pipefail
+          start=$SECONDS
+          set +e
+          packaging/kas-al2/build-node.sh verify --arch "$ARCH" --out "$RUNNER_TEMP/kas-al2-out"
+          rc=$?
+          set -e
+          echo "seconds=$((SECONDS - start))" >> "$GITHUB_OUTPUT"
+          exit "$rc"
+
+      - name: Record the wall time
+        if: always()
+        env:
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit == 'true' }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          BUILD_SECONDS: ${{ steps.build.outputs.seconds }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+          VERIFY_SECONDS: ${{ steps.verify.outputs.seconds }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/kas-al2-out"
+          mkdir -p "$OUT"
+          {
+            echo "piece: $PIECE"
+            echo "arch: linux-$ARCH"
+            echo "runner: $RUNNER_LABEL ($(nproc) cpus, $(free -g | awk '/^Mem:/ {print $2}') GB)"
+            echo "toolchain cache restored: $CACHE_HIT"
+            echo "build: $BUILD_OUTCOME in ${BUILD_SECONDS:-?} s"
+            echo "verify: $VERIFY_OUTCOME in ${VERIFY_SECONDS:-?} s"
+          } | tee "$OUT/timing.txt"
+          {
+            echo "| piece | arch | runner | cache restored | build | build s | verify | verify s |"
+            echo "|---|---|---|---|---|---|---|---|"
+            echo "| $PIECE | linux-$ARCH | $RUNNER_LABEL | $CACHE_HIT | $BUILD_OUTCOME | ${BUILD_SECONDS:-?} | $VERIFY_OUTCOME | ${VERIFY_SECONDS:-?} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Uploaded on failure too: build.log and timing.txt are what a failed
+      # leg is read from.
+      - name: Upload the outputs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: kas-al2-${{ matrix.piece }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/kas-al2-out
+          if-no-files-found: error
+          retention-days: 30
+
+  verify-onnxruntime:
+    name: verify onnxruntime (linux-${{ matrix.arch }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Check out the build scripts, the pin and the default engine url
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packaging/kas-al2
+            src/kiro_crew/acp/kas_pin.py
+            src/kiro_crew/config/sections_agent_fields.py
+          sparse-checkout-cone-mode: false
+
+      - name: Download this run's AL2 Node
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kas-al2-node-${{ matrix.arch }}
+          path: ${{ runner.temp }}/kas-al2/kas-al2-node-${{ matrix.arch }}
+
+      - name: Download this run's onnxruntime
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kas-al2-onnxruntime-${{ matrix.arch }}
+          path: ${{ runner.temp }}/kas-al2/kas-al2-onnxruntime-${{ matrix.arch }}
+
+      # The verify overlays the new onnxruntime on the stock engine's
+      # onnxruntime-node and also runs the stock Node, so both come from the
+      # release this checkout pins, each checked against a pinned sha256: the
+      # manifest against KAS_PIN_MANIFEST_SHA256, each file against the manifest.
+      - name: Fetch the pinned stock engine and Node
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^KAS_PIN_VERSION = "\(.*\)"$/\1/p' src/kiro_crew/acp/kas_pin.py)"
+          manifest_sha="$(sed -n 's/^KAS_PIN_MANIFEST_SHA256 = "\([0-9a-f]\{64\}\)"$/\1/p' src/kiro_crew/acp/kas_pin.py)"
+          base="$(sed -n 's/^KAS_BUNDLE_DEFAULT_URL = "\(https:\/\/[^"]*\)"$/\1/p' src/kiro_crew/config/sections_agent_fields.py)"
+          [ -n "$version" ] && [ -n "$manifest_sha" ] && [ -n "$base" ] || { echo "cannot read the pin" >&2; exit 1; }
+          url="$base/kas/$version"
+          STOCK="$RUNNER_TEMP/kas-stock"
+          echo "STOCK=$STOCK" >> "$GITHUB_ENV"
+          mkdir -p "$STOCK/engine"
+          cd "$STOCK"
+          curl -fsSL --retry 3 -o manifest.json "$url/manifest.json"
+          echo "$manifest_sha  manifest.json" | sha256sum -c -
+          fetch() { # file sha256
+            case "$1" in */* | .* | "") echo "bad file name in manifest: $1" >&2; exit 1 ;; esac
+            curl -fsSL --retry 3 -o "$1" "$url/$1"
+            echo "$2  $1" | sha256sum -c -
+          }
+          read -r engine engine_sha node node_sha < <(python3 - "linux-$ARCH" <<'EOF'
+          import json, sys
+          m = json.load(open("manifest.json"))
+          key = sys.argv[1]
+          e, n = m["platforms"][key], m["node"]["builds"][key]
+          print(e["file"], e["sha256"], n["file"], n["sha256"])
+          EOF
+          )
+          fetch "$engine" "$engine_sha"
+          fetch "$node" "$node_sha"
+          tar -xJf "$engine" -C engine
+          tar -xJf "$node"
+          stock_node="$(ls -d "$STOCK"/node-v*-linux-"$ARCH")/bin/node"
+          echo "STOCK_NODE=$stock_node" >> "$GITHUB_ENV"
+
+      - name: Verify on amazonlinux:2 and amazonlinux:2023
+        id: verify
+        run: |
+          set -euo pipefail
+          PIECES="$RUNNER_TEMP/kas-al2"
+          node_out="$PIECES/kas-al2-node-$ARCH"
+          (cd "$node_out" && sha256sum -c node-v*-linux-"$ARCH".tar.xz.sha256)
+          mkdir -p "$RUNNER_TEMP/al2-node"
+          tar -xJf "$node_out"/node-v*-linux-"$ARCH".tar.xz -C "$RUNNER_TEMP/al2-node"
+          al2_node="$(ls -d "$RUNNER_TEMP"/al2-node/node-v*-linux-"$ARCH")/bin/node"
+          start=$SECONDS
+          set +e
+          packaging/kas-al2/build-onnxruntime.sh verify --arch "$ARCH" \
+            --out "$PIECES/kas-al2-onnxruntime-$ARCH" --bundle "$STOCK/engine" \
+            --stock-node "$STOCK_NODE" --al2-node "$al2_node"
+          rc=$?
+          set -e
+          echo "seconds=$((SECONDS - start))" >> "$GITHUB_OUTPUT"
+          exit "$rc"
+
+      - name: Record the wall time
+        if: always()
+        env:
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+          VERIFY_SECONDS: ${{ steps.verify.outputs.seconds }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/kas-al2/kas-al2-onnxruntime-$ARCH"
+          mkdir -p "$out"
+          echo "onnxruntime verify (linux-$ARCH, $RUNNER_LABEL): $VERIFY_OUTCOME in ${VERIFY_SECONDS:-?} s" \
+            | tee "$out/timing-verify.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the verify results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: kas-al2-onnxruntime-verify-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/kas-al2/kas-al2-onnxruntime-${{ matrix.arch }}/verify.txt
+            ${{ runner.temp }}/kas-al2/kas-al2-onnxruntime-${{ matrix.arch }}/timing-verify.txt
+          if-no-files-found: error
+          retention-days: 30

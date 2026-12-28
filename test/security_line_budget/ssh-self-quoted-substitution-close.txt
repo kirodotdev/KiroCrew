@@ -1,0 +1,9 @@
++70
+When the multi-line nested-payload pass of `_reaches_self_over_ssh` finds an ssh, it reads the
+command again with each unquoted `*` and `?` in the patterns of a case as a letter, and refuses only
+if that reading finds one too. The letters apply when every case in the command is plainly written: a new helper
+`_case_pattern_globs` in `argv_floor_ssh.py` finds their offsets on the words as written, and
+`_plain_case_patterns` reports each pattern's word range for it. The helper gives nothing for a
+command with an unquoted backslash escape or `#`, a pattern list of blank-separated words no
+`|` joins or that starts with `esac`, or a here-document the letters would move. `argv_floor.py`
+names the helper in its manifest.

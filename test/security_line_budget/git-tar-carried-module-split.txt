@@ -1,0 +1,13 @@
++55
+Line-cap split of `argv_floor_git_tar.py` under the 1,600-line working target: its reads
+of a command git or tar carries (the literal self-host read of a command value, the
+re-entry of the argv-floor dispatcher with its chain and carried-character budget, the
+config key and the environment variables that hand git a transport, editor or pager
+command, the environment cut a re-entered command is given, and the
+`GIT_CONFIG_PARAMETERS` entries git hands a child) moved into the new
+owner module `argv_floor_git_tar_carried.py`. The moved lines are net-neutral; this delta
+is the overhead the split adds: the module's docstring and imports, the import block
+`argv_floor_git_tar.py` reads the moved names back through and the sentences its docstring
+gains naming the module, and the facade registration in
+`argv_floor.py` (the `_OWNERS` entry, its comment and its `TYPE_CHECKING` manifest block).
+It is a pure move plus registration and changes no rule.

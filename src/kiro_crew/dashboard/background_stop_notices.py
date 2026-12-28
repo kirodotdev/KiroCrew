@@ -1,0 +1,159 @@
+"""Who hears that Kiro Crew stopped a background job, and in which chat.
+
+Two readers, both told by ``dashboard.background_tasks.crew_stop``:
+
+* **The person**, with a notice in the job's chat (:func:`stop_place`). A job of a cron run
+  or a sub-agent has no chat of its own: its notice goes to the chat that shows the run, for
+  a sub-agent the one its spawn tree started from.
+* **The model**, with a note on the job's own session (:func:`tell_model`). KAS names every
+  stop a client asks for ``stopReason="user"`` in the job's end notice, so without the note
+  the model tells the person that they cancelled the job.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from typing import Any
+
+from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.agent_sdk import held_job_notices
+
+logger = logging.getLogger(__name__)
+
+#: ``meta.kind`` of a notice that says a job was stopped or lost, or could not be stopped.
+#: The chat never folds such a row (``isAlwaysVisible`` in ``TurnBlock.tsx``).
+STOP_NOTICE_KIND = "background_job_stop"
+
+#: How long the note may hold up the stop itself, the time to send it included.
+_NOTE_TIMEOUT_SECS = 5.0
+
+#: Most characters of the person's notice in the note: a whole notice, job name included.
+_NOTICE_MAX = 600
+
+_STOP_NOTE = (
+    "{notice} No person asked for this stop. If the end notice of this job ({job}) gives "
+    '`stopReason="user"`, name Kiro Crew as the one that stopped the job when you report it, '
+    "and say why."
+)
+_STOP_FAILED_NOTE = (
+    'Kiro Crew could not stop the background job "{description}" ({job}): it still runs. Do '
+    "not report it as stopped."
+)
+
+
+# ── the person: which chat ──
+
+
+def _chat_key(state: Any, key: str) -> str:
+    """The chat session *key* belongs to: for a sub-agent's, the one its spawn tree started
+    from. ``""`` when the sub-agent's run is not on record."""
+    from kiro_crew.dashboard.computer_use_live_runs import run_session
+    from kiro_crew.subagent_persistence import SUBAGENT_CONVERSATION_PREFIX
+
+    if not key.startswith(SUBAGENT_CONVERSATION_PREFIX):
+        return key
+    # Another chat may continue a finished run's session: the run at work owns its jobs.
+    runs = [r for r in state.subagents.all_agents if run_session(r) == key]
+    if not runs:
+        return ""
+    run = next((r for r in runs if not r.done), runs[-1])
+    return str(run.root_session_key or run.parent_session_key or "")
+
+
+def stop_place(state: Any, session_id: str) -> tuple[str, str]:
+    """Where the notice of a stopped job of *session_id* goes, when no chat slot holds it.
+
+    ``(slot key, "")`` for an open tab, ``("", session key)`` for a chat on a messaging
+    channel, and ``("", "")`` when no chat shows the job. Never raises.
+    """
+    try:
+        from kiro_crew.agent_sdk.background_settle import run_key
+        from kiro_crew.constants import SLACK_NAMESPACE
+        from kiro_crew.dashboard.memory_guard_events import notice_tab
+        from kiro_crew.messaging.link import is_channel_session_key
+        from kiro_crew.slack.wake_turns import disconnected
+
+        key = _chat_key(state, run_key(session_id) or bt.STORE.session_key_of(session_id))
+        if not key:
+            return "", ""
+        # A native Slack thread is read in Slack, whether or not a tab shows it too, until
+        # the dashboard disconnects it: then only a tab shows it.
+        in_slack = key.startswith(f"{SLACK_NAMESPACE}:")
+        muted = in_slack and disconnected(state.sessions, key)
+        tab = None if in_slack and not muted else notice_tab(state, key)
+        if tab is not None:
+            return tab.key, ""
+        return "", key if is_channel_session_key(key) and not muted else ""
+    except Exception:  # noqa: BLE001 -- the stop goes on, and its caller logs that no chat heard
+        logger.warning("background job notice: no chat could be looked up", exc_info=True)
+        return "", ""
+
+
+async def post_to_channel(state: Any, key: str, text: str) -> None:
+    """Post *text* in the channel conversation of session *key*. Never raises."""
+    from kiro_crew.constants import SLACK_NAMESPACE
+    from kiro_crew.dashboard.background_thread_stop import post_notice
+    from kiro_crew.dashboard.chat_compaction_notice import deliver_channel_text
+
+    if key.startswith(f"{SLACK_NAMESPACE}:"):
+        await post_notice(state, key, text)
+        return
+    try:
+        await deliver_channel_text(state, key, text, tool_name="chat.background_job_notice")
+    except Exception:  # noqa: BLE001 -- the job's record still says why it stopped
+        logger.warning("background job notice not posted to %s", key, exc_info=True)
+
+
+# ── the model: a note on the job's session ──
+
+
+async def _tell(provider: Any, session_id: str, task: bt.BackgroundTask, text: str) -> None:
+    """Queue *text* as a system notification on *session_id*. Never raises.
+
+    KAS queues a ``[notification/...]`` steer whether or not a turn runs, starts no turn
+    for it, and the session's next model call reads it: in an idle chat, the one of the
+    turn the job's end starts. While a turn runs it is held as the job's end notice is
+    (``held_job_notices``), so a Stop or a failed turn does not lose it.
+    """
+    note_id = f"{bt.NOTE_ID_PREFIX}{uuid.uuid4().hex}"
+    held_job_notices.note_held(session_id, note_id, text, ends_wait=False)
+    queued = False
+    try:
+        call = bt.provider_job_call(
+            provider,
+            bt.METHOD_STEER,
+            {"message": f"[notification/warning] {text}", "messageId": note_id},
+            _NOTE_TIMEOUT_SECS,
+        )
+        # The call's own limit starts once the engine took the message.
+        answer = await asyncio.wait_for(call, _NOTE_TIMEOUT_SECS)
+        queued = isinstance(answer, dict) and answer.get("queued") is True
+        if not queued:
+            logger.warning("background job %s: the model was not told", task.id)
+    except Exception:  # noqa: BLE001 -- the stop matters more than its note
+        logger.warning("background job %s: the model was not told", task.id, exc_info=True)
+    if not queued:
+        held_job_notices.note_read(session_id, note_id)
+
+
+async def tell_model(provider: Any, session_id: str, task: bt.BackgroundTask, notice: str) -> None:
+    """Tell the model that Kiro Crew is stopping *task*, in the person's *notice*'s words."""
+    said = bt.one_line(notice.removeprefix("⚠ "), _NOTICE_MAX)
+    await _tell(provider, session_id, task, _STOP_NOTE.format(notice=said, job=task.id))
+
+
+async def tell_model_failed(provider: Any, session_id: str, task: bt.BackgroundTask) -> None:
+    """Tell the model that the stop it was told of did not happen."""
+    said = bt.one_line(task.description or task.id, bt.DESCRIPTION_MAX)
+    await _tell(provider, session_id, task, _STOP_FAILED_NOTE.format(description=said, job=task.id))
+
+
+__all__ = [
+    "STOP_NOTICE_KIND",
+    "post_to_channel",
+    "stop_place",
+    "tell_model",
+    "tell_model_failed",
+]

@@ -1,0 +1,131 @@
+{{- $ns := .Release.Namespace }}
+{{- $name := include "kiro-crew.name" . -}}
+Crew Hub {{ $name }} is deploying in namespace {{ $ns }}.
+
+The dashboard listens on 127.0.0.1:{{ .Values.port }} inside the pod and has no Service.
+Reach it from your machine only:
+
+  kubectl -n {{ $ns }} port-forward deploy/{{ $name }} {{ .Values.port }}:{{ .Values.port }}
+  kubectl -n {{ $ns }} exec deploy/{{ $name }} -c crew-hub -- kirocrew token --ttl 2h
+
+Workload identity: {{ if .Values.workloadIdentity.enabled }}on (crew identity: {{ .Values.workloadIdentity.crewIdentityId | default "not registered" }}); the svid-fetcher sidecar writes the JWT-SVID to a memory volume (mode 0440) that crew-hub reads at {{ include "kiro-crew.svidFile" . }}, inside the kas folder the inner sandbox masks from agent commands{{ else }}off{{ end }}
+Relay: {{ if .Values.relay.enabled }}on, credential from {{ .Values.relay.credential.source }}{{ if eq .Values.relay.credential.source "secret" }} at {{ include "kiro-crew.leaseCredentialRef" . }}{{ end }}{{ else }}off{{ end }}
+{{- with include "kiro-crew.kiro" . | fromJson }}
+Kiro: {{ .stage | default "prod" }}, Region {{ .region | default "not set" }}
+{{- with .audience }}
+  audience: {{ . }}
+{{- end }}
+{{- if .leaseUrl }}
+  relay lease: {{ .leaseUrl }}
+{{- else if .leaseRegion }}
+  relay lease: Kiro Crew's built-in lease service for {{ .leaseRegion }}
+{{- end }}
+{{- end }}
+
+Agent sandbox
+{{- if eq .Values.seccompProfile.type "Localhost" }}
+  crew-hub runs under seccomp profile Localhost {{ include "kiro-crew.localhostProfile" . }}
+  (node file /var/lib/kubelet/seccomp/{{ include "kiro-crew.localhostProfile" . }}).
+{{- if .Values.seccompProfile.install }}
+  Delivery: the chart's installer DaemonSet in namespace {{ include "kiro-crew.installerNamespace" . }}.
+
+  WARNING: the installer is PRIVILEGED. Its namespace is labeled
+  pod-security.kubernetes.io/enforce=privileged, and its pods run as root with
+  a writable hostPath mount of {{ include "kiro-crew.seccompNodeDir" . }} on every
+  node it runs on. It has no capabilities, no service account token and no
+  network, and it only writes {{ include "kiro-crew.seccompFileName" . }}. Once every node has the file,
+  you may set seccompProfile.install=false; the file stays on the nodes, but a
+  new node gets it only while the installer runs.
+
+  kubectl -n {{ include "kiro-crew.installerNamespace" . }} rollout status ds/{{ $name }}-seccomp-installer
+  kubectl -n {{ include "kiro-crew.installerNamespace" . }} logs ds/{{ $name }}-seccomp-installer
+{{- else if .Values.seccompProfile.operator }}
+  Delivery: Security Profiles Operator SeccompProfile {{ include "kiro-crew.operatorProfileName" . }}.
+
+  kubectl get seccompprofile {{ include "kiro-crew.operatorProfileName" . }}   # STATUS Installed
+{{- else }}
+  Delivery: node bootstrap. The cluster admin must write the chart's
+  files/kiro-crew-sandbox.json to /var/lib/kubelet/seccomp/{{ include "kiro-crew.localhostProfile" . }}
+  on every node that can run this pod (README.md: EKS AL2023 user data and
+  Bottlerocket). Or set seccompProfile.install=true or seccompProfile.operator=true.
+{{- end }}
+
+  If the profile is missing on the pod's node, the crew-hub container cannot
+  be created. Check:
+
+    kubectl -n {{ $ns }} get pods -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=crew-hub \
+      -o jsonpath='{range .items[*].status.containerStatuses[*]}{.name}{": "}{.state.waiting.reason}{" "}{.state.waiting.message}{"\n"}{end}'
+
+  "crew-hub: CreateContainerError ... seccomp ... no such file or directory"
+  means the node lacks the file: deliver it by one of the routes above. The
+  kubelet retries, so the pod starts once the file is there.
+{{- else }}
+  crew-hub runs under seccomp profile RuntimeDefault, which denies the user
+  namespace the inner sandbox needs.
+{{- end }}
+
+  While the sandbox runs, agent commands cannot read the JWT-SVID or the relay
+  lease Secret: crew-hub mounts both inside the data home's kas folder, which
+  the sandbox masks. They can read the rest of the data home.
+{{- if .Values.networkPolicy.podIdentityAgentCredentials }}
+
+  WARNING: networkPolicy.podIdentityAgentCredentials=true. crew-hub gets the
+  Pod Identity token and the Workload API socket, so an agent command can ask
+  the socket for the Crew's JWT-SVID and get the pod role's AWS credentials.
+{{- else }}
+  The pod annotation eks.amazonaws.com/skip-containers keeps the Workload API
+  socket and the Pod Identity token out of seed and crew-hub. On the first EKS
+  install, check that crew-hub has no /var/run/secrets/pods.eks.amazonaws.com/
+  mount:
+
+    kubectl -n {{ $ns }} get pod -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=crew-hub \
+      -o jsonpath='{range .items[*].spec.containers[*]}{.name}{": "}{.volumeMounts[*].mountPath}{"\n"}{end}'
+{{- end }}
+{{- if .Values.allowUnsandboxedAgentExec }}
+
+  WARNING: allowUnsandboxedAgentExec=true. Where the sandbox cannot start,
+  agent commands run anyway, as the Crew's user, with no masks: they can read
+  the whole data home, the JWT-SVID and the relay lease Secret. The container
+  is the only isolation boundary. Kiro Crew still refuses when an enterprise
+  policy sets crew_sandbox_min_level above standard.
+{{- else if ne .Values.seccompProfile.type "Localhost" }}
+  Agent commands are refused (fail-closed) until the sandbox can start.
+{{- end }}
+{{- if .Values.userNamespace.enabled }}
+  The pod runs with hostUsers: false (its own user namespace).
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+
+Network policy: ingress denied; egress {{ if .Values.networkPolicy.egressTcpPorts | compact }}to cluster DNS and TCP {{ join ", " (.Values.networkPolicy.egressTcpPorts | compact) }}, except the
+EC2 instance metadata service{{ with .Values.networkPolicy.extraDeniedCidrs }} and {{ join ", " . }}{{ end }}{{ else }}to cluster DNS only{{ end }}{{ if .Values.networkPolicy.podIdentityAgentCredentials }}; plus the EKS Pod Identity credentials endpoint{{ end }}.
+  WARNING: NetworkPolicy is enforced only when the cluster's network plugin
+  enforces it. On EKS that is the VPC CNI with network policy enabled
+  (enableNetworkPolicy "true" in the vpc-cni add-on configuration). Check:
+
+    kubectl -n kube-system get ds aws-node -o jsonpath='{.spec.template.spec.containers[?(@.name=="aws-eks-nodeagent")].args}'
+
+  "--enable-network-policy=true" means it is enforced; otherwise egress is
+  unrestricted. The Kubernetes API is not excluded: list its ClusterIPs and
+  endpoint addresses in networkPolicy.extraDeniedCidrs to exclude it.
+{{- else }}
+
+Network policy: off. Egress is unrestricted.
+{{- end }}
+{{- if eq .Values.seccompProfile.type "Localhost" }}
+
+Enforce the restricted pod security profile on the namespace, then check the release:
+
+  kubectl label namespace {{ $ns }} pod-security.kubernetes.io/enforce=restricted
+  helm test {{ .Release.Name }} -n {{ $ns }}
+
+The {{ $name }}-sandbox-test pod runs under the same seccomp profile and checks that
+the inner sandbox starts. It fails after 240 s when its node lacks the profile;
+see the check above.
+{{- else }}
+
+Enforce the restricted pod security profile on the namespace:
+
+  kubectl label namespace {{ $ns }} pod-security.kubernetes.io/enforce=restricted
+
+helm test has no test pod under seccompProfile.type {{ .Values.seccompProfile.type }}.
+{{- end }}

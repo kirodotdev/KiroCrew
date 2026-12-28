@@ -1,0 +1,2 @@
++2
+The read and write floor names the GnuPG home, which it already fences at its Linux and macOS location, at its Windows location under the roaming application-data folder too; one comment line says where that is.

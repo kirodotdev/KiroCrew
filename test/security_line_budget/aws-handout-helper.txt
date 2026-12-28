@@ -1,0 +1,9 @@
++34
+The AWS hand-out helper a session's AWS SDK runs (``aws_vend.helper``), from
+docs/request-for-change/rfc-aws-owner-granted-access.md (PR 2). Three lines put
+its ``aws-handout`` leaf on the read-gate floor in ``paths_lists``: readable and
+runnable in the sandbox, fenced from the agent's own file tools. Twelve lines
+are one catalog row, ``credential-exfil-aws-handout-helper``, that refuses
+running the helper by hand, because its output is the credential. Nineteen
+lines match that row on argv in ``argv_rules`` (any Python program, the script
+past one-letter options), so a command that only names the file is allowed.

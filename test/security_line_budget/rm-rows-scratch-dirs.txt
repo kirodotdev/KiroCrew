@@ -1,0 +1,5 @@
++3
+The rm rows' scratch view (`rm_floor.scratch_rm_view`) now also reads `/var/tmp/<name>`
+and `~/.cache/<name>`, and the home row reads it beside the root row (#19473): a set of
+three roots in place of one, one line that lets a leading `~/` count as literal, and the
+two rows collected in `deny_gate` where one was.

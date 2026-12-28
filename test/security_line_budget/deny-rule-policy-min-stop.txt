@@ -1,0 +1,6 @@
++32
+A security policy's `deny_rule_min_stop` raises a deny rule's scope stop: `deny_scope.py`
+gains `higher` (the higher of two stops) and `policy_min_stop` (the policy's minimum for one
+rule, read from the installed ceiling in memory, YOLO when it cannot be read), a paragraph in
+its module docstring, and `stop_in_state` raises each rule that is on to that minimum. A refusal key that is itself a rule id that is on always counts, so a custom
+rule whose pattern spells that id cannot hide its minimum.

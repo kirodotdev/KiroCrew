@@ -1,0 +1,2 @@
+#51470
+The backend SDK's hide_kiro_home=True beside hide_data_home on its spawn names, which hides kiro-cli's own folders from a sandboxed child as well.

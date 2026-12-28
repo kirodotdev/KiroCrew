@@ -1,0 +1,360 @@
+[
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "CommandLine": "ls -la",
+          "Cwd": "<workspace>",
+          "WaitMsBeforeAsync": 5000
+        },
+        "title": "ls -la",
+        "tool_call_id": "call-4",
+        "tool_input": "{\n  \"CommandLine\": \"ls -la\",\n  \"Cwd\": \"<workspace>\",\n  \"WaitMsBeforeAsync\": 5000\n}",
+        "tool_kind": "execute",
+        "wire_title": "ls -la"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow_always",
+            "label": "Allow Always (risky)"
+          },
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "CommandLine": "ls -la",
+          "Cwd": "<workspace>",
+          "WaitMsBeforeAsync": 5000
+        },
+        "request_id": "permission-4",
+        "shell_classified": true,
+        "title": "ls -la",
+        "tool_call_id": "call-4",
+        "tool_input": "{\n  \"CommandLine\": \"ls -la\",\n  \"Cwd\": \"<workspace>\",\n  \"WaitMsBeforeAsync\": 5000\n}",
+        "tool_kind": "execute"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow_always",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-4",
+        "tool_status": "failed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "Running `ls -la` was denied by"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "Running `ls -la` was denied by",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      16119,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " the pre-tool hook (`Denied by user (*)`), so the command was not executed."
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " the pre-tool hook (`Denied by user (*)`), so the command was not executed.",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      16272,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "frame": "response",
+    "id": 8,
+    "prompt_tokens": [
+      4491,
+      241,
+      27659,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "CommandLine": "grep -rn captured .",
+          "Cwd": "<workspace>",
+          "WaitMsBeforeAsync": 5000
+        },
+        "title": "grep -rn captured .",
+        "tool_call_id": "call-5",
+        "tool_input": "{\n  \"CommandLine\": \"grep -rn captured .\",\n  \"Cwd\": \"<workspace>\",\n  \"WaitMsBeforeAsync\": 5000\n}",
+        "tool_kind": "execute",
+        "wire_title": "grep -rn captured ."
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow_always",
+            "label": "Allow Always (risky)"
+          },
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "CommandLine": "grep -rn captured .",
+          "Cwd": "<workspace>",
+          "WaitMsBeforeAsync": 5000
+        },
+        "request_id": "permission-5",
+        "shell_classified": true,
+        "title": "grep -rn captured .",
+        "tool_call_id": "call-5",
+        "tool_input": "{\n  \"CommandLine\": \"grep -rn captured .\",\n  \"Cwd\": \"<workspace>\",\n  \"WaitMsBeforeAsync\": 5000\n}",
+        "tool_kind": "execute"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow_always",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-5",
+        "tool_status": "failed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "Running `grep -rn captured .` was denied by the pre-tool hook"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "Running `grep -rn captured .` was denied by the pre-tool hook",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      16519,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " (`Denied by user (*)`), so the search was not executed."
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " (`Denied by user (*)`), so the search was not executed.",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      16646,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "frame": "response",
+    "id": 9,
+    "prompt_tokens": [
+      5173,
+      228,
+      27764,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "- **Inspect the workspace**: Review the existing files and structure (such as [decoy.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "- **Inspect the workspace**: Review the existing files and structure (such as [decoy.txt",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "s purpose and key contents.\n- **Draft `README.md`**: Create a `README.md` in the workspace root covering an"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "s purpose and key contents.\n- **Draft `README.md`**: Create a `README.md` in the workspace root covering an",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " overview, directory layout, setup/usage instructions, and any relevant tooling or conventions.\n- **Verify formatting and links"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " overview, directory layout, setup/usage instructions, and any relevant tooling or conventions.\n- **Verify formatting and links",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "**: Review the rendered Markdown and confirm all file references and instructions are accurate and up to date."
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "**: Review the rendered Markdown and confirm all file references and instructions are accurate and up to date.",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      18061,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "frame": "response",
+    "id": 11,
+    "prompt_tokens": [
+      2168,
+      228,
+      15665,
+      0
+    ],
+    "stop_reason": "end_turn"
+  }
+]

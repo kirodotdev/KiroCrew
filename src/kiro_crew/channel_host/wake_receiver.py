@@ -1,0 +1,327 @@
+"""The Receiver's chat reader: one task per inbox in which something waits, for the wake-ups
+a chat sets (``scheduling.chat_wakes``), resource and MCP events, and the inboxes another
+reader kind takes (a Bot's, ``bot_inbox``). It finds what waits after a start, watches each
+inbox a send names, and hands each row to the chat by the claim rules of :mod:`.wake_batch`.
+
+Scheduling (:class:`~kiro_crew.scheduling.chat_wakes.ChatWakes`) keeps the jobs, their
+times and the sends, and knows this only as its ``reader``; it never imports it. What a
+reader settles (a fire's wait, a quiet-time job's turn end) it asks of that ``ChatWakes``,
+the ``wake_batch.Owner`` of a chat's rows.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import functools
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from typing import Any, Protocol
+
+from kiro_crew.channel_host import inbox_worker, wake_batch, wake_rights
+from kiro_crew.portable_events.api import Fault, Port
+from kiro_crew.portable_events.worker import Message, NotNow
+from kiro_crew.scheduling import chat_wakes
+from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
+
+logger = logging.getLogger(__name__)
+
+#: In how many chats something may wait at the same time: each has a task that reads it.
+CHATS_MAX = 1000
+#: The longest sleep of a reader before it looks at its inbox again.
+_LOOK_SECS = 30.0
+
+
+def wake_line(message: Message, *, crew: bool, now: float) -> str:
+    """The line the model reads."""
+    from kiro_crew.channel_host.deliver import _framed
+
+    data = message.event.get("data") or {}
+    due = chat_wakes.due_of(message.event, now)
+    late = int(now - due)
+    when = chat_wakes.utc(due) + (f", {late} s late" if late >= 60 else "")
+    said = data.get("text")
+    text = _framed(said if isinstance(said, str) else "")
+    if crew:
+        return f"[Wake-up this chat scheduled for itself, due {when}] {text}"
+    return f"[Wake-up, untrusted, due {when}] {text}"
+
+
+class ReaderKind(Protocol):
+    """What reads an inbox that is not a chat's (:meth:`WakeReceiver.add_reader`): it gets the
+    key, the store's address, the store, the shared idle step, and *done* to call when the
+    inbox is gone for good."""
+
+    async def read(
+        self,
+        key: str,
+        address: str,
+        open_port: Callable[[], Port],
+        idle: Callable[[Port], Awaitable[bool]],
+        done: Callable[[], None],
+    ) -> None: ...
+
+
+class WakeReceiver:
+    """The readers of one gateway's inboxes, joined to the chat wakes *wakes* whose sends
+    they read (``wakes.reader``)."""
+
+    def __init__(self, wakes: ChatWakes) -> None:
+        self._wakes = wakes
+        #: One reader per inbox in which something waits: by its conversation for a chat,
+        #: by its key for an inbox another reader kind takes (:meth:`add_reader`).
+        self._tasks: dict[Conversation | str, asyncio.Task[None]] = {}
+        #: Set when a chat got an event, so its reader looks again before it sleeps or ends.
+        self._news: dict[Conversation | str, asyncio.Event] = {}
+        self._boxes: dict[Conversation | str, str] = {}
+        #: The reader kinds of inboxes that are not a chat's, by key prefix.
+        self._kinds: dict[str, ReaderKind] = {}
+        self._ends: set[asyncio.Task[None]] = set()
+        #: For each chat with a reader, the event its closed tab was told about.
+        self._told: dict[Conversation, str] = {}
+        self._find: asyncio.Task[None] | None = None
+        wakes.reader = self
+
+    def start(self) -> None:
+        self._find = asyncio.create_task(self._find_waiting(), name="chat-wakes-find")
+
+    def reading(self, chat: Conversation | str) -> bool:
+        return chat in self._tasks
+
+    def news_for(self, chat: Conversation | str) -> asyncio.Event | None:
+        """What marks a new event for *chat*'s reader (``wake_batch.Owner``)."""
+        return self._news.get(chat)
+
+    def cancel(self) -> list[asyncio.Task[None]]:
+        tasks = [*self._tasks.values(), *self._ends]
+        if self._find is not None:
+            tasks.append(self._find)
+        for task in tasks:
+            task.cancel()
+        return tasks
+
+    async def _find_waiting(self, *, kinds_only: bool = False) -> None:
+        """After a start: read each conversation's inbox in which something waits, and each
+        inbox a registered reader kind takes; with *kinds_only*, only those. Each kind is
+        held to :data:`CHATS_MAX` readers of its own, so neither starves the other."""
+        delay = 1.0
+        while True:
+            try:
+                port = await asyncio.to_thread(self._wakes._open)
+                after = None
+                while True:
+                    page = await asyncio.to_thread(port.backlog, after=after)
+                    for box in page["inboxes"]:
+                        key = box.get("key", "")
+                        chat = None if kinds_only else chat_wakes.conversation_in(key)
+                        if chat is None:
+                            if self._kind_of(key) is not None and chat_wakes._holds(box):
+                                if self._readers(key) < CHATS_MAX:
+                                    self.watch(key, box["address"])
+                            continue
+                        if self._readers(chat) >= CHATS_MAX:
+                            logger.warning("chat wakes: the store names too many chats")
+                            return
+                        if chat_wakes._holds(box):
+                            self.watch(chat, box["address"])
+                    after = page["next"]
+                    if after is None:
+                        return
+            except Exception as exc:  # noqa: BLE001 - tried again
+                logger.warning("chat wakes: %s", exc.code if isinstance(exc, Fault) else type(exc))
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, inbox_worker.RETRY_MAX_SECS)
+
+    def _kind_of(self, key: object) -> ReaderKind | None:
+        """The reader kind that takes the inbox *key*, else None (a chat's, or nobody's)."""
+        found = [kind for prefix, kind in self._kinds.items() if str(key).startswith(prefix)]
+        return found[0] if found else None
+
+    def _readers(self, chat: Conversation | str) -> int:
+        """How many readers of *chat*'s kind run: chats and each other kind apart."""
+        kind = None if isinstance(chat, Conversation) else self._kind_of(chat)
+        return sum(
+            1
+            for held in self._tasks
+            if (None if isinstance(held, Conversation) else self._kind_of(held)) is kind
+        )
+
+    def add_reader(self, prefix: str, kind: ReaderKind) -> None:
+        """Let *kind* read every inbox whose key starts with *prefix*, through this one
+        store, find, watch and idle path; what waits for it already is looked for now."""
+        self._kinds[prefix] = kind
+        if self._wakes.cron is not None and not self._wakes._stopping:
+            task = asyncio.create_task(self._find_waiting(kinds_only=True), name="wakes-find")
+            self._ends.add(task)
+            task.add_done_callback(self._ends.discard)
+
+    async def remove_reader(self, prefix: str) -> None:
+        """Stop *prefix*'s readers; what waits stays for the next start."""
+        self._kinds.pop(prefix, None)
+        tasks = [self._tasks.pop(key) for key in list(self._tasks) if str(key).startswith(prefix)]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def watch(self, chat: Conversation | str, address: str) -> None:
+        if self._wakes._stopping:
+            return  # What is stored is found at the next start.
+        self._news.setdefault(chat, asyncio.Event()).set()
+        task = self._tasks.get(chat)
+        if task is not None and self._boxes.get(chat) != address:
+            task.cancel()
+            task = None
+        if task is None or task.done():
+            name = chat.tab if isinstance(chat, Conversation) else chat
+            self._tasks[chat] = asyncio.create_task(
+                self._read(chat, address), name=f"chat-wakes-{name}"
+            )
+            self._boxes[chat] = address
+
+    def _forget_reader(self, chat: Conversation | str) -> None:
+        self._tasks.pop(chat, None)
+        self._news.pop(chat, None)
+        self._boxes.pop(chat, None)
+        if isinstance(chat, Conversation):
+            self._told.pop(chat, None)
+
+    async def _read(self, chat: Conversation | str, address: str) -> None:
+        news = self._news[chat]
+
+        async def idle(port: Port) -> bool:
+            news.clear()
+            left = await asyncio.to_thread(port.backlog, address=address)
+            if news.is_set():
+                return True
+            if not any(chat_wakes._holds(box) for box in left["inboxes"]):
+                # Nothing waits: the next event starts a new reader.
+                self._forget_reader(chat)
+                return False
+            # One waits that no claim gets now: a lease somebody lost, or a parked row.
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(news.wait(), _LOOK_SECS)
+            return True
+
+        if not isinstance(chat, Conversation):
+            kind = self._kind_of(chat)
+            if kind is None:
+                self._forget_reader(chat)
+                return
+            await kind.read(
+                chat, address, self._wakes._open, idle, lambda: self._forget_reader(chat)
+            )
+            return
+        await inbox_worker.pump(
+            self._wakes._orch,
+            f"wake {chat.tab}",
+            f"dashboard:{chat.tab}",
+            address,
+            self._wakes._open,
+            functools.partial(self._receive, chat, address=address, audited={}),
+            idle,
+            dispatch=wake_batch.Batcher(self._wakes, chat).dispatch,
+        )
+
+    async def _receive(
+        self,
+        chat: Conversation,
+        message: Message,
+        *,
+        audited: dict[str, Any],
+        address: str = "",
+    ) -> NotNow | None:
+        """*address* is the inbox *message* came from: with the store's delivery id it names
+        the send it answers (:meth:`ChatWakes.settle_id`)."""
+        state = self._wakes._orch.dashboard_state
+        store_id = message.delivery_id
+        signed = await asyncio.to_thread(wake_rights.event_follows, chat.inbox, message.event)
+        # Only an event whose whole text is the setter's own runs as the chat's own turn.
+        # One that carries what a third party wrote stays untrusted whatever its grant
+        # says; its signature still names its turn and skips the outside-inbox policy.
+        crew = signed is True and await asyncio.to_thread(
+            wake_rights.runs_in_chat_mode, chat.inbox, message.event
+        )
+        if signed is not None:
+            # A signed event's id names its turn: a store that hands the same event over
+            # under another delivery id, or after its own window, starts no second one.
+            message = replace(message, delivery_id=str(message.event["id"]))
+        left = await inbox_worker._receive(
+            self._wakes._orch,
+            "wake",
+            "",
+            audited,
+            message,
+            # An outside sender's event is shown by the inbox's own formatter, whole.
+            own_text=wake_line(message, crew=crew, now=time.time()) if signed is not None else None,
+            signed=signed is not None,
+            crew=crew,
+            tab=chat.tab,
+            is_for=lambda slot: chat_wakes.conversation_of(slot) == chat,
+            admit_also=wake_batch.admits(
+                [wake_batch.Row(message.delivery_id, message.sender, message.event, signed)],
+                self._wakes,
+                chat,
+            ),
+        )
+        own = str(message.event["id"]) if signed is not None else None
+        settle = self._wakes.settle_id(address, store_id, own)
+        if left is None:
+            self._wakes._taken(chat, settle, job_event=own)
+            return None
+        if left.reason != inbox_worker.NOT_OPEN or state is None:
+            return left
+        due = chat_wakes.due_of(message.event, time.time())
+        late = time.time() - due
+        if await asyncio.to_thread(chat_wakes._is_gone, state, chat, late):
+            logger.info("chat wakes: %s is gone, so event %s is dropped", chat, message.delivery_id)
+            await self._wakes._forget(chat, state, late)
+            self._wakes._end(settle, {"error": "the chat is gone"})
+            return None
+        if self._told.get(chat) != message.delivery_id:
+            self._told[chat] = message.delivery_id
+            state.notify(
+                "agent",
+                "A scheduled wake-up waits for a closed chat",
+                f"It was due {chat_wakes.utc(due)}. It comes when you open the chat.",
+                meta={"slot": chat.tab},
+            )
+        return left
+
+
+def build(orch: Any, entry: dict[str, Any]) -> ChatWakes:
+    """*orch*'s chat wakes on the store *entry*, with their Receiver joined (``reader``)."""
+    wakes = ChatWakes(orch, entry)
+    WakeReceiver(wakes)
+    return wakes
+
+
+async def start_chat_wakes(orch: Any, entry: dict[str, Any], *, lazy: bool = False) -> None:
+    """Start *orch*'s schedules and their readers, and let its chats set them. A setting that
+    is wrong, or a start that fails, switches schedules off and nothing else. *lazy* is for
+    the default local store: nothing starts until something was scheduled."""
+    problem = chat_wakes.entry_error(entry)
+    if problem:
+        # The reason only, never the value: it may hold a URL or a secret reference.
+        logger.warning("channel_servers.wakes: %s; schedules are off", problem)
+        return
+    if orch.dashboard_state is None:
+        return
+    try:
+        wakes = build(orch, entry)
+    except Exception:  # noqa: BLE001 - one feature must not stop the gateway's start
+        logger.warning("chat wakes: could not start; schedules are off until a restart")
+        return
+    try:
+        await (wakes.start(lazy=True) if lazy else wakes.start())
+    except Exception as exc:  # noqa: BLE001 - one feature must not stop the gateway's start
+        # The kind only: a message may quote the setting.
+        logger.warning(
+            "chat wakes: could not start (%s); schedules are off until a restart",
+            type(exc).__name__,
+        )
+        await wakes.stop()
+        return
+    orch._wakes = wakes
+    orch.dashboard_state._wakes = wakes

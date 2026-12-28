@@ -1,0 +1,3 @@
++63
+Read the editor, pager and external-diff commands git takes from the environment on every
+git verb, and the command a git grep -O option opens matches with.

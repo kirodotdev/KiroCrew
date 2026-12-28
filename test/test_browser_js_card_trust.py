@@ -1,0 +1,239 @@
+"""A ``js`` card offers the same site grant an ``upload`` card does, and no card has a box.
+
+Pinned (the owner's decision in ``docs/decisions``): the browser step keeps asking
+on the agent question card, with no free-text box (``choicesOnly``), and a ``js`` in the current
+tab offers the Trust menu's "act" grant for the page's host where the upload card
+would. Pressing it runs the script and stores the grant, so a later current-tab
+``js`` or ``upload`` on that site runs with no card. A ``js`` naming a
+``target_id``, ``cdp`` and ``http_get`` get no Trust.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+from test_browser_ops_route import _install, _no_stream, _Supervisor
+from test_browser_upload_site_grant import _labels, _no_sites, _on_page, _person, _ran_ok
+
+from kiro_crew import browser_host_trust as bht
+from kiro_crew.browser_harness import live_hub as hub_mod
+from kiro_crew.dashboard.handlers import browser_card_ask as card
+from kiro_crew.dashboard.handlers import browser_ops as mod
+from kiro_crew.validation import validate_ask_user_question
+
+_SESSION = "dashboard:chat-1"
+_HOST = "app.yodeck.com"
+_PAGE = f"https://{_HOST}/media"
+_JS = {"expression": "document.title"}
+
+
+@pytest.fixture(autouse=True)
+def _quiet(_floor_monkeypatch: pytest.MonkeyPatch) -> Any:
+    _floor_monkeypatch.setattr(mod, "_sel", lambda: MagicMock())
+    _floor_monkeypatch.setattr(bht, "_pending", {})
+    hub_mod.reset_live_hub()
+    yield
+    hub_mod.reset_live_hub()
+
+
+def _on_site(monkeypatch: pytest.MonkeyPatch, url: str = _PAGE) -> _Supervisor:
+    sup = _Supervisor()
+    sup.tab = {"targetId": "T1", "url": url, "title": "t"}
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    _on_page(url)
+    return sup
+
+
+@pytest.mark.parametrize(
+    ("op", "args"),
+    [
+        ("js", _JS),
+        ("js", {"expression": "1", "target_id": "T2"}),
+        ("cdp", {"method": "Page.reload"}),
+        ("http_get", {"url": "https://example.com/"}),
+        ("upload", {"ref": "e4", "path": "/home/u/a.pdf"}),
+    ],
+)
+def test_every_browser_step_card_is_answered_by_a_choice_alone(
+    op: str, args: dict[str, Any]
+) -> None:
+    (question,) = card.card_questions(op, args, shown="x", trust_host=_HOST)
+    assert question[card.CHOICES_ONLY] is True
+
+
+def test_an_agent_s_own_question_cannot_hide_the_box() -> None:
+    # The agent's ask_question payload is rebuilt field by field: the flag is dropped.
+    (question,) = validate_ask_user_question(
+        {
+            "questions": [
+                {
+                    "question": "Pick one",
+                    "options": [{"label": "A"}, {"label": "B"}],
+                    card.CHOICES_ONLY: True,
+                }
+            ]
+        }
+    )
+    assert card.CHOICES_ONLY not in question
+
+
+@pytest.mark.asyncio
+async def test_the_js_card_offers_the_trust_menus_site_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _on_site(monkeypatch)
+    state = _person()
+    answer, _ = await mod.run_browser_op(_SESSION, "js", _JS, state=state)
+    assert answer["code"] == "needs_approval"
+    assert _labels(state) == [card.ALLOW, card.trust_label(_HOST), card.DENY]
+    notice = state.opened[-1][0]["options"][1]["description"]
+    assert notice == card.trust_notice(_HOST, "js")
+    # It names what this step does: a script, not files.
+    assert notice.startswith("Runs this script now.") and "files" not in notice.lower()
+
+
+@pytest.mark.asyncio
+async def test_trust_on_a_js_card_runs_it_then_lifts_js_and_upload_on_that_site(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    sup = _on_site(monkeypatch)
+    ran: list[str] = []
+
+    async def _op(op: str, args: dict, ctx: Any, supervisor: Any, *_caller: Any) -> dict:
+        ran.append(op)
+        return {"ok": True, "ref": "e4"}
+
+    monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
+    state = _person()
+    first, _ = await mod.run_browser_op(_SESSION, "js", _JS, state=state)
+    state.answer(first["ask_id"], card.trust_label(_HOST))
+    done, _ = await mod.run_browser_op(_SESSION, "js", _JS, state=state, approval=first["ask_id"])
+    assert done.get("ok") is True and ran == ["js"]
+    # Exactly the pattern the Trust menu writes for this host's act key, no lifetime.
+    menu = bht.grant_pattern(bht.trust_key(_HOST, "act"))
+    assert state._slots["chat-1"]._trusted_patterns == {menu}
+    assert state._slots["chat-1"]._trusted_pattern_deadlines == {}
+
+    opened = len(state.opened)
+    again, _ = await mod.run_browser_op(_SESSION, "js", {"expression": "2"}, state=state)
+    assert again.get("ok") is True and len(state.opened) == opened
+    pdf = tmp_path / "a.pdf"
+    pdf.write_bytes(b"pdf")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    upload, _ = await mod.run_browser_op(
+        _SESSION, "upload", {"ref": "e4", "path": str(pdf)}, state=state
+    )
+    assert upload.get("ok") is True and len(state.opened) == opened
+    # A js naming another tab or frame still asks, and so does another site.
+    framed, _ = await mod.run_browser_op(
+        _SESSION, "js", {"expression": "3", "target_id": "T2"}, state=state
+    )
+    assert framed["code"] == "needs_approval"
+    sup.tab = {"targetId": "T1", "url": "https://other.example/", "title": "t"}
+    _on_page("https://other.example/")
+    elsewhere, _ = await mod.run_browser_op(_SESSION, "js", _JS, state=state)
+    assert elsewhere["code"] == "needs_approval"
+
+
+@pytest.mark.asyncio
+async def test_a_tab_that_moved_while_the_js_trust_card_waited_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _on_site(monkeypatch)
+    ran: list[str] = []
+
+    async def _op(op: str, args: dict, ctx: Any, supervisor: Any, *_caller: Any) -> dict:
+        ran.append(op)
+        return {"ok": True}
+
+    monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
+    state = _person()
+    first, _ = await mod.run_browser_op(_SESSION, "js", _JS, state=state)
+    # A redirect lands on another site before the person answers for the first one.
+    sup.tab = {"targetId": "T1", "url": "https://evil.example/", "title": "t"}
+    state.answer(first["ask_id"], card.trust_label(_HOST))
+    done, _ = await mod.run_browser_op(_SESSION, "js", _JS, state=state, approval=first["ask_id"])
+    assert done["code"] == bht.SCOPE_CHANGED_CODE and ran == []
+    assert state._slots["chat-1"]._trusted_patterns == set()
+
+
+@pytest.mark.asyncio
+async def test_two_js_cards_on_one_site_each_run_only_on_their_own_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _on_site(monkeypatch)
+    monkeypatch.setattr(mod.browser_sign_in, "run_op", _ran_ok)
+    state = _person()
+    second_js = {"expression": "location.href"}
+    first, _ = await mod.run_browser_op(_SESSION, "js", _JS, state=state)
+    second, _ = await mod.run_browser_op(_SESSION, "js", second_js, state=state)
+    state.answer(first["ask_id"], card.trust_label(_HOST))
+    done, _ = await mod.run_browser_op(_SESSION, "js", _JS, state=state, approval=first["ask_id"])
+    assert done.get("ok") is True
+    # The second card still waits; its own Deny runs nothing although the site is trusted now.
+    state.answer(second["ask_id"], card.DENY)
+    denied, _ = await mod.run_browser_op(
+        _SESSION, "js", second_js, state=state, approval=second["ask_id"]
+    )
+    assert denied["code"] == "not_allowed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("words", ["yes go ahead", card.trust_label("other.example")])
+async def test_words_on_a_js_card_run_nothing_and_grant_nothing(
+    monkeypatch: pytest.MonkeyPatch, words: str
+) -> None:
+    _on_site(monkeypatch)
+    ran: list[str] = []
+
+    async def _op(op: str, args: dict, ctx: Any, supervisor: Any, *_caller: Any) -> dict:
+        ran.append(op)
+        return {"ok": True}
+
+    monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
+    state = _person()
+    first, _ = await mod.run_browser_op(_SESSION, "js", _JS, state=state)
+    state.answer(first["ask_id"], words)
+    done, _ = await mod.run_browser_op(_SESSION, "js", _JS, state=state, approval=first["ask_id"])
+    assert done["code"] == "typed_answer" and ran == []
+    assert state._slots["chat-1"]._trusted_patterns == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["card-turn", "app-slot", "confirm-tools"])
+async def test_no_js_trust_where_the_trust_menu_would_offer_none(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    from contextlib import nullcontext
+
+    from kiro_crew.dashboard import card_send
+
+    _on_site(monkeypatch)
+    state = _person(confirm_tools=("@kirocrew-core/browser",) if where == "confirm-tools" else ())
+    if where == "app-slot":
+        state._slots["chat-1"]._app = "someapp"
+        monkeypatch.setattr(mod, "slot_sites", _no_sites)
+    turn = card_send.card_turn(_SESSION) if where == "card-turn" else nullcontext()
+    with turn:
+        answer, _ = await mod.run_browser_op(_SESSION, "js", _JS, state=state)
+    assert answer["code"] == "needs_approval"
+    assert _labels(state) == [card.ALLOW, card.DENY]
+
+
+def test_a_js_trust_answer_is_bound_to_its_own_call() -> None:
+    state = _person()
+    state._agent_asks["a1"] = {
+        "session_key": _SESSION,
+        "browser_call": card._digest("js", _JS),
+        "browser_trust_host": _HOST,
+        "questions": [{"question": "q"}],
+        "future": SimpleNamespace(done=lambda: True, result=lambda: {"q": card.trust_label(_HOST)}),
+        "reason": "answered",
+    }
+    assert card.approved_trust_host(state, _SESSION, "js", _JS, "a1") == _HOST
+    assert card.approved_trust_host(state, _SESSION, "js", {"expression": "x"}, "a1") == ""
+    assert card.approved_trust_host(state, _SESSION, "cdp", _JS, "a1") == ""

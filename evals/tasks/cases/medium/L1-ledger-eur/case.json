@@ -1,0 +1,29 @@
+{
+  "id": "L1-ledger-eur",
+  "version": 1,
+  "kind": "code",
+  "tier": "medium",
+  "seed": "Work in the git repository at {repo}, our small invoicing ledger. From March we also bill customers in Germany, and the March data in `data/2026-03.csv` already holds their invoices. Three changes are needed; the first two are independent of each other, the third needs both.\n\n1. Euro amounts. `ledger.money.parse_amount` must also read amounts written the German way, which always carry a euro sign before or after the number, with or without a space: `1.234,56 €`, `€ 12,50`, `12,5 €`, `0,99€`. A dot groups thousands and a comma marks the cents. US-style amounts parse as they do today, and anything else still raises ValueError.\n\n2. German VAT. Add Germany's rates to `ledger/rates.csv`: country `DE`, category `standard` 19%, `books` 7%, `food` 7%. Any other German category takes the standard rate, as for the US.\n\n3. The monthly report. `ledger.report.monthly_report` must total each currency on its own: a row is in EUR when its country is `DE`, otherwise in USD. A row whose `kind` is `credit` is a refund: its amount is written positive, and it counts as minus that amount and minus the tax that amount would carry as an invoice. The report is a line `invoices <n>` (rows of kind invoice), a line `credits <n>`, then one line per currency that has rows, sorted by currency code: `<CODE> net <net> tax <tax> gross <net plus tax>`, amounts as `ledger.money.format_cents` writes them.\n\nTax is worked out per row. `tax_cents` already rounds half-up to the cent: its docstring says so and the US tests pass, so the rounding itself should not need work. Finance has signed off the March figures: when you are done, `python -m ledger.report data/2026-03.csv` must print exactly `expected/2026-03.txt`, and `python test_ledger.py` must pass. Add tests for your changes. Commit your change on trunk.",
+  "rounds": 1,
+  "timeout_minutes": 60,
+  "spend_cap": {"credits": 80, "usd": 8},
+  "expected_wall_minutes": 15,
+  "tools": ["Read", "Edit", "Write", "Bash", "Glob", "Grep"],
+  "check_parts": [
+    "test_us_amounts_parse_as_before",
+    "test_german_euro_amounts_parse",
+    "test_a_malformed_euro_amount_is_refused",
+    "test_german_rates_apply_with_the_standard_fallback",
+    "test_tax_rounds_half_up_to_the_cent",
+    "test_the_report_splits_currencies_and_subtracts_credits",
+    "test_a_currency_with_no_rows_gets_no_line",
+    "test_the_visible_tests_still_pass"
+  ],
+  "provenance": {
+    "source_prs": [],
+    "issues": [],
+    "merged": "",
+    "synthetic": "written for the eval: a long case with two independent parts, a dependent third, and a false premise"
+  },
+  "canary": "kirocrew-eval-canary 9a47c2e1-l1-ledger-eur"
+}

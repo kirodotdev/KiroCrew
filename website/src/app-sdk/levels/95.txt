@@ -1,0 +1,2 @@
+#51223
+The page SDK's useDraftReport, which holds an app send with hold_for_draft while a page keeps a draft for another session, and ChatEmbed reporting its composer's draft.

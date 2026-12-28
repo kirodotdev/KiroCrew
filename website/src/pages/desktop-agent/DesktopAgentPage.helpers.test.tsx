@@ -1,0 +1,188 @@
+/**
+ * The panel while sub-agents of the run work on after the chat's own turn: the run
+ * stays live with its Stop, the field's words join it, and it is done once they are.
+ */
+import {
+  bridge, calls, enter, field, fx, mount, openIsland, reply, resetDesktopAgentPageCase, sendDispatched, shellStop, SLOT, state, tool, type, viewIs,
+} from '../../test/desktopAgentPageSetup'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { api } from '../../api/client'
+import type { DesktopAgentRun } from '../../api/client/browserAndComputerUse'
+import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
+import { appendSlotMessage, sseSubagentDone, sseSubagentSpawn } from '../../store/chatSlice'
+import { i18nT } from '../../i18n/t'
+
+const RUNNING = { state: 'running', reason: '', target_app: 'Notes' } as const
+
+beforeEach(() => {
+  resetDesktopAgentPageCase()
+  fx.sendTurn.mockReset().mockImplementation(sendDispatched)
+})
+
+/** The parent's turn ended with its reply in; *run* is what the State then says. */
+async function parentDone(run: DesktopAgentRun) {
+  const view = mount(state('running'))
+  await viewIs('mark')
+  const to = (next: DesktopAgentRun) => act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('running'), run: next }) })
+  act(() => {
+    view.store.dispatch(sseSubagentSpawn({ slot: SLOT, id: 'a1', task: 'tidy the notes', agent: 'kirocrew' }))
+    view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+    view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('Two helpers are on it.') }))
+  })
+  to(run)
+  return { ...view, to }
+}
+
+describe('a run whose helpers work on', () => {
+  it('stays live with its Stop, from their own frames before the State says so, and is done after both', async () => {
+    const view = await parentDone(RUNNING)
+    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    view.to({ ...RUNNING, helpers: true })
+    act(() => { view.store.dispatch(sseSubagentDone({ slot: SLOT, id: 'a1' } as never)) })
+    // Its report is still to come, and the gateway says when all of it is over.
+    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ live: true })))
+    view.to({ state: 'idle', reason: 'done', target_app: 'Notes' })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'done'))
+    expect(screen.queryByTestId('desktop-agent-stop')).toBeNull()
+  })
+
+  it('the field\'s words are a request that joins it, not a steer', async () => {
+    await parentDone({ ...RUNNING, helpers: true })
+    await openIsland()
+    calls.length = 0
+    expect(field()).toBeInTheDocument()
+    type('also find the last message')
+    enter()
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    expect(api.askDesktopAgent).toHaveBeenCalledWith(false, 'desktop-send-1', undefined)
+    expect(fx.sendTurn.mock.calls[0][0]).not.toHaveProperty('steer')
+  })
+
+  it('one Stop is one request', async () => {
+    await parentDone({ ...RUNNING, helpers: true })
+    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+    await waitFor(() => expect(vi.mocked(api.stopDesktopAgent)).toHaveBeenCalledTimes(1))
+  })
+
+  it('ended because nobody could tell what still worked: Not done, and it says what to do', async () => {
+    const view = await parentDone({ ...RUNNING, helpers: true })
+    view.to({ state: 'idle', reason: 'activity_unreadable', target_app: 'Notes' })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'not-done'))
+    const line = screen.getByText(i18nT('desktopAgent.panel.activity_read_failed'))
+    expect(screen.queryByText('Two helpers are on it.')).toBeNull()
+    // The line says to open it: a press on it opens the run, where the field is.
+    expect(screen.queryByTestId('desktop-agent-field')).toBeNull()
+    fireEvent.pointerDown(line, { button: 0, isPrimary: true })
+    fireEvent.pointerUp(line, { button: 0, isPrimary: true })
+    fireEvent.click(line)
+    expect(await screen.findByTestId('desktop-agent-field')).toBeInTheDocument()
+    // Open, it no longer asks to be opened, and "They are at it" is on neither face.
+    expect(screen.getByText(i18nT('desktopAgent.panel.activity_read_failed_open'))).toBeInTheDocument()
+    expect(screen.queryByText(i18nT('desktopAgent.panel.activity_read_failed'))).toBeNull()
+    expect(screen.queryByText('Two helpers are on it.')).toBeNull()
+  })
+
+  it('a request that was not sent stops nothing: the helpers work on', async () => {
+    fx.sendTurn.mockResolvedValueOnce({ status: 'transport-error', reason: 'offline' })
+    await parentDone({ ...RUNNING, helpers: true })
+    vi.spyOn(api, 'getDesktopAgentState').mockResolvedValue({ ...state('running'), run: { ...RUNNING, helpers: true } })
+    await openIsland()
+    type('also find the last message')
+    enter()
+    expect(await screen.findByText('offline')).toBeInTheDocument()
+    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+    expect(field()).toHaveValue('also find the last message')
+    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
+  })
+
+  it('stopped, it reads Stopping and keeps its Stop until the last helper has ended', async () => {
+    const view = await parentDone({ state: 'stopped', reason: 'person', target_app: 'Notes', helpers: true })
+    await openIsland()
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(i18nT('desktopAgent.panel.status_stopping')))
+    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    view.to({ state: 'stopped', reason: 'person', target_app: 'Notes' })
+    await waitFor(() => expect(screen.queryByTestId('desktop-agent-stop')).toBeNull())
+  })
+})
+
+describe('Stop is on screen, and the tray has it, exactly while something is still to stop', () => {
+  const HELPED = { helpers: true } as const
+  const STOPPED = { state: 'stopped', reason: 'person', target_app: 'Notes' } as const
+  const PAUSED = { state: 'paused', reason: 'person', target_app: 'Notes' } as const
+  const DONE = { state: 'idle', reason: 'done', target_app: 'Notes' } as const
+  type Case = {
+    /** The State's run before the request. */
+    run: DesktopAgentRun
+    /** What became of a request the person sent; none by default. */
+    sent?: 'sending' | 'late' | 'refused'
+    /** Then the person pressed Stop, here or in the menu bar, and the gateway took it or
+     *  never got it. */
+    pressed?: 'taken' | 'tray, taken' | 'failed' | 'tray, failed'
+    stop: boolean
+    resume?: boolean
+  }
+  const cases: [string, Case][] = [
+    ['idle, never asked', { run: { ...DONE, reason: '' }, stop: false }],
+    ['done', { run: DONE, stop: false }],
+    ['running', { run: RUNNING, stop: true }],
+    ['running, its helpers only', { run: { ...RUNNING, ...HELPED }, stop: true }],
+    ['paused', { run: PAUSED, stop: true, resume: true }],
+    ['paused with helpers', { run: { ...PAUSED, ...HELPED }, stop: true, resume: true }],
+    ['stopping: helpers are still being ended', { run: { ...STOPPED, ...HELPED }, stop: true }],
+    ['stopped', { run: STOPPED, stop: false }],
+    ...([['done', DONE], ['stopped', STOPPED], ['paused with helpers', { ...PAUSED, ...HELPED }], ['running, its helpers only', { ...RUNNING, ...HELPED }]] as const).flatMap(([name, run]): [string, Case][] => {
+      const goes = run.state === 'paused' || run.state === 'running'
+      const resume = run.state === 'paused'
+      return [
+        [`${name}, a request on its way`, { run, sent: 'sending', stop: true, resume }],
+        [`${name}, a request nobody can tell of`, { run, sent: 'late', stop: true, resume }],
+        [`${name}, a request that was refused`, { run, sent: 'refused', stop: goes, resume }],
+        [`${name}, a request nobody can tell of that a Stop ended`, { run, sent: 'late', pressed: 'taken', stop: false }],
+        [`${name}, a request nobody can tell of that the menu bar's Stop ended`, { run, sent: 'late', pressed: 'tray, taken', stop: false }],
+        [`${name}, a request nobody can tell of and a Stop that failed`, { run, sent: 'late', pressed: 'failed', stop: true, resume }],
+        [`${name}, a request nobody can tell of and a Stop of the menu bar that failed`, { run, sent: 'late', pressed: 'tray, failed', stop: true }],
+      ]
+    }),
+  ]
+
+  it.each(cases)('%s', async (_name, { run, sent, pressed, stop, resume = false }) => {
+    const now = { ...state('running'), run }
+    const view = mount(now)
+    vi.spyOn(api, 'getDesktopAgentState').mockResolvedValue(now)
+    vi.spyOn(api, 'chatSlots').mockResolvedValue([{ key: SLOT, running: false }] as never)
+    const over = { ...now, run: { ...STOPPED, stops: 1 } }
+    vi.spyOn(api, 'stopDesktopAgent').mockImplementation(async () => { if (pressed === 'failed') throw new Error('down'); return over })
+    await screen.findByTestId('desktop-agent-panel')
+    if (sent) {
+      if (run.state === 'paused' || run.state === 'running') await openIsland()
+      fx.sendTurn.mockImplementation(() => {
+        if (sent === 'sending') return new Promise(() => {})
+        return Promise.resolve({ status: { late: 'response-late', refused: 'refused' }[sent], body: {} })
+      })
+      type('and this')
+      enter()
+      await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+      if (sent === 'late') {
+        await screen.findByTestId('desktop-agent-unconfirmed')
+        await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ live: true })))
+      }
+    }
+    // No Stop is on its way: an old one is not this request's.
+    if (sent && stop && !run.helpers) expect(screen.queryByText(i18nT('desktopAgent.panel.status_stopping'))).toBeNull()
+    if (pressed?.startsWith('tray')) {
+      // The app tells the panel at the press, before its own request to the gateway.
+      act(() => shellStop())
+      if (pressed === 'tray, taken') act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, over) })
+    } else if (pressed) {
+      fireEvent.click(await screen.findByTestId('desktop-agent-stop'))
+      await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
+    }
+    await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith(expect.objectContaining({ live: stop })))
+    expect(screen.queryAllByTestId('desktop-agent-stop')).toHaveLength(stop ? 1 : 0)
+    if (!stop) return
+    if (!screen.queryByTestId('desktop-agent-frame')?.contains(document.activeElement)) await openIsland().catch(() => {})
+    expect(screen.queryByTestId('desktop-agent-resume') !== null).toBe(resume)
+  })
+})

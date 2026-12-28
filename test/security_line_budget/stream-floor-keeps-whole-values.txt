@@ -1,0 +1,6 @@
++4
+The live stream redactor's forced cut now keeps every value the batch plan masks
+whole, with the closer it is read through: the cut moves past a span it crosses
+for every buffer, not only one holding an AWS key name or a private-key block.
+Each committed window is read with the raw text after it, held or dropped, so a secret
+whose key ID comes later is masked in its own window.

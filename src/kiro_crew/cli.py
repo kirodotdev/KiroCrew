@@ -1,0 +1,1096 @@
+"""Kiro Crew CLI — personal AI agent.
+
+Commands:
+    kirocrew chat -m "message"    Send a single message
+    kirocrew chat                 Interactive chat mode
+    kirocrew gateway              Start the Kiro Crew server (dashboard + messaging channels)
+    kirocrew gateway --seed NAME  Populate $KIROCREW_HOME from fixture NAME, then start the gateway
+    kirocrew status               Show runtime stats
+    kirocrew run TASK.md          Run an autonomous task from a spec file
+    kirocrew update               Update Kiro Crew via git fetch + rebuild
+    kirocrew cron list|add|remove Manage scheduled jobs
+    kirocrew spawn run "task"     Spawn a background subagent
+    kirocrew spawn list           List subagents that no session started
+    kirocrew learn add|list|remove Save and manage learned corrections
+    kirocrew skills list|show        Inspect skills without changing them
+    kirocrew setup                Interactive setup wizard
+    kirocrew doctor               Verify setup
+"""
+
+from __future__ import annotations
+
+# Ensure SSL certs are found before any library caches its SSL context.
+# The ``kirocrew`` entry-point (console_scripts) bypasses ``__main__.py``,
+# so we must run this here as well. The inherited llama.cpp path is removed
+# before any thread or child process exists because a concurrent environment
+# snapshot can observe a removal between enumerating and reading the key.
+from kiro_crew._llama_lib_path import drop_inherited_lib_path
+from kiro_crew._ssl_compat import _ensure_ssl_certs
+
+_ensure_ssl_certs()
+drop_inherited_lib_path()
+
+import argparse
+import asyncio
+import importlib
+import logging
+import os
+import sys
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+# An import marked ``noqa: F401`` binds names only the modules split out of this one read
+# (other names on it may still be read here). The facade keeps binding them, so
+# ``kiro_crew.cli.<name>`` stays the object callers import, type checkers see and patches
+# replace (the mirror at the end of this file sends such a patch to every owner holding it).
+from kiro_crew import _facade_mirror, cli_help, platform_compat, version_line
+from kiro_crew.cli_log_files import (  # noqa: F401 -- re-exported for existing callers
+    BOOT_LOG_GENERATIONS,
+    BOOT_LOG_GENERATIONS_MAX_BYTES,
+    _AppendOnlyLogFileHandler,
+    _open_owner_only,
+    _OwnerOnlyRotatingFileHandler,
+    boot_log_dir,
+    boot_log_dir_is_linked,
+    older_boot_logs,
+)
+from kiro_crew.cli_prologue import (
+    _exit_on_pending_save,
+    after_arguments,
+    before_arguments,
+    refuse_failed_composition,
+)
+from kiro_crew.config import KiroCrewConfig, ensure_data_home
+from kiro_crew.config.loader import DASHBOARD_PORT, build_provider_factory  # noqa: F401
+from kiro_crew.config.paths import _default_home, _legacy_home  # noqa: F401
+from kiro_crew.config.superseded_defaults import hold_auto_adoption
+from kiro_crew.constants import BANNER, env_flag_enabled  # noqa: F401
+from kiro_crew.log_redaction import install_log_redaction  # noqa: F401
+from kiro_crew.platform import (  # noqa: F401
+    PlatformCompositionError,
+    boot_platform,
+    current_context,
+)
+from kiro_crew.project_dir import PROJECT_MARKERS
+
+# The owners bind this same logger by name; ``__name__`` is ``__main__`` under
+# ``python -m kiro_crew.cli``, where one object per name must still hold.
+logger = logging.getLogger("kiro_crew.cli")
+
+# The project-root signature lives in kiro_crew.project_dir; kept here by name.
+_PROJECT_MARKERS = PROJECT_MARKERS
+
+#: The flag a pod passes its gateway. An installed Kiro Crew from before
+#: ``cli_gateway_arguments`` looks for it in this file's text when it boots a pod on a newer
+#: checkout (``pod.runtime_boot.target_supports_flag``), and drops it when it is not here.
+_POD_GATEWAY_FLAG = "--no-tunnel"
+
+
+#: The ``kas`` verbs that only read or write the Kiro sign-in in Crew's vault, plus
+#: ``route``, the read-only config lookup a remote sign-in runs before ``login``.
+_SIGN_IN_ACTIONS = frozenset({"login", "whoami", "logout", "route"})
+
+
+def _is_sign_in_command(args: argparse.Namespace) -> bool:
+    """Is *args* an LTS build's sign-in verb, which must run before policy loads?
+
+    An LTS build's policy fetch authenticates as the vault's sign-in, so with no
+    sign-in the fetch fails; the verb that creates one must not need it. An oss build
+    keeps the fail-closed rule for every command.
+    """
+    from kiro_crew import edition
+
+    return (
+        edition.is_lts()
+        and args.command == "kas"
+        and getattr(args, "kas_action", None) in _SIGN_IN_ACTIONS
+    )
+
+
+@_exit_on_pending_save
+def main() -> None:
+    """Entry point — parse args and dispatch to the appropriate subcommand."""
+    before_arguments()
+
+    parser = argparse.ArgumentParser(
+        prog="kirocrew",
+        description="Kiro Crew — personal AI agent",
+        usage=cli_help.TOP_USAGE,
+        epilog=cli_help.render_epilog(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--version", action="version", version=version_line())
+    parser.add_argument(
+        "--verbose",
+        "-v",
+        action="count",
+        default=0,
+        help="Increase log verbosity (-v INFO, -vv DEBUG)",
+    )
+    # ``--no-jail`` is shared between the top-level parser and the jailed
+    # subparsers (every command in ``_JAILED_COMMANDS`` —
+    # chat/run/consolidate/eval — gets ``parents=[_jail_opts]``) via a parent
+    # parser, so BOTH ``kirocrew --no-jail <cmd>`` and ``kirocrew <cmd> --no-jail``
+    # are accepted (argparse only matches a flag on the parser that declares it).
+    # The PARENT copy uses ``default=argparse.SUPPRESS`` so that when the flag is
+    # given only at the top level, the subparser does not reset ``no_jail`` back to
+    # False (the classic argparse parent/subparser default-override trap).
+    _jail_opts = argparse.ArgumentParser(add_help=False)
+    _jail_opts.add_argument(
+        "--no-jail",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Disable the process-isolation jail for this invocation (no-op on "
+        "the public edition, which has no jail backend).",
+    )
+    parser.add_argument(
+        "--no-jail",
+        action="store_true",
+        help="Disable the process-isolation jail for this invocation (no-op on "
+        "the public edition, which has no jail backend).",
+    )
+
+    # ``help=SUPPRESS`` drops argparse's own flat subcommand block — ~40 commands
+    # in registration order, with the three anybody needs first buried in the
+    # middle — in favour of the grouped listing rendered into ``epilog`` above.
+    # It also drops the placeholder from the usage line, hence the explicit
+    # ``usage=``. ``metavar`` is what an "invalid choice" error names, and
+    # ``prog`` must be pinned because argparse otherwise derives each
+    # subcommand's prog from the parent's ``usage=`` string, which would prefix
+    # every ``kirocrew <cmd> --help`` with the whole top-level usage line.
+    sub = parser.add_subparsers(
+        dest="command",
+        metavar="<command>",
+        help=argparse.SUPPRESS,
+        prog="kirocrew",
+    )
+
+    # Each command's arguments come from a registrar, called here in registration order: a
+    # ``cli_parser_*`` module's, or for ``perf``, ``bench`` and ``desktop`` their own module's.
+    # The ``gateway`` arguments are in ``cli_gateway_arguments``, and the internal ``mcp-*``
+    # servers here.
+    cli_parser_agent.register_chat_parser(sub, _jail_opts)
+    cli_parser_gateway.register_doctor_parser(sub)
+    cli_parser_gateway.register_ledger_sweep_parser(sub)
+    cli_parser_gateway.register_slack_posts_parser(sub)
+    cli_parser_gateway.register_tmp_parser(sub)
+
+    # gateway
+    add_gateway_arguments(cli_help.add_command(sub, "gateway"))
+
+    cli_parser_gateway.register_setup_parser(sub)
+    cli_parser_gateway.register_manifest_parser(sub)
+    cli_parser_agent.register_cron_parser(sub)
+    cli_parser_agent.register_resource_subs_parser(sub)
+    cli_parser_agent.register_spawn_parser(sub)
+    cli_parser_agent.register_models_parser(sub)
+    cli_parser_agent.register_run_parser(sub, _jail_opts)
+    cli_parser_admin.register_snapshot_parser(sub)
+    cli_parser_admin.register_restore_parser(sub)
+    cli_parser_admin.register_security_parser(sub)
+    cli_parser_admin.register_eval_parser(sub, _jail_opts)
+    cli_parser_admin.register_tailnet_parser(sub)
+    from kiro_crew.remote_control.cli import register_parser as _register_remote_control
+
+    _register_remote_control(sub)
+    cli_parser_admin.register_telemetry_parser(sub)
+    from kiro_crew.project_settings_cli import register_parser as _register_project_settings
+
+    _register_project_settings(sub)
+    cli_parser_admin.register_policy_parser(sub)
+
+    register_perf_parser(sub)
+    register_bench_parser(sub)
+    register_desktop_parser(sub)
+
+    cli_parser_agent.register_knowledge_parser(sub)
+    cli_parser_admin.register_secrets_parser(sub)
+    from kiro_crew.connected_computers.cli import register_parser as register_connected_computer
+
+    register_connected_computer(sub)
+    cli_parser_admin.register_pod_parser(sub)
+    cli_parser_gateway.register_update_parser(sub)
+    cli_parser_gateway.register_stop_parser(sub)
+    cli_parser_gateway.register_restart_parser(sub)
+    cli_parser_gateway.register_resume_parser(sub)
+    cli_parser_gateway.register_gateway_pid_parser(sub)
+    cli_parser_gateway.register_mcp_parser(sub)
+    cli_parser_gateway.register_service_parser(sub)
+    cli_parser_gateway.register_sandbox_parser(sub)
+    cli_parser_gateway.register_kas_parser(sub)
+    cli_parser_admin.register_cloud_parser(sub)
+    cli_parser_admin.register_crew_bundle_parser(sub)
+    cli_parser_gateway.register_logs_parser(sub)
+    cli_parser_gateway.register_token_parser(sub)
+    cli_parser_gateway.register_grants_parser(sub)
+    cli_parser_gateway.register_open_parser(sub)
+    cli_parser_gateway.register_logout_parser(sub)
+    cli_parser_gateway.register_status_parser(sub)
+    cli_parser_gateway.register_usage_parser(sub)
+
+    # mcp-cron (MCP server — spawned by the agent backend, not user-facing)
+    sub.add_parser("mcp-cron")
+
+    cli_parser_agent.register_consolidate_parser(sub, _jail_opts)
+
+    # mcp-core (MCP server — spawned by the agent backend, not user-facing)
+    sub.add_parser("mcp-core")
+
+    # mcp-computer (MCP server — spawned by the agent backend, not user-facing).
+    # A THIN SHIM: it forwards to the gateway over loopback, where the
+    # fail-closed governance gate and all accessibility work live.
+    sub.add_parser("mcp-computer")
+
+    # mcp-dashboard (MCP server — spawned by the agent backend, not user-facing).
+    # Mounted only for an agent whose spec grants it, so an unassigned set costs
+    # a session nothing: kiro-cli loads a server only when `tools` names it.
+    sub.add_parser("mcp-dashboard")
+    # mcp-work (MCP server — the conductor work ledger's four tools). Opt-in
+    # like mcp-dashboard: mounted only for an agent whose spec grants it, so a
+    # session that is neither a conductor nor a worker spends nothing on it.
+    sub.add_parser("mcp-work")
+    # mcp-crew-log (MCP server — the three read-only crew-log tools). Opt-in like
+    # the two above: the crew log is an optional subsystem behind a flag, so a
+    # session that never verifies or audits it spends nothing on the set.
+    sub.add_parser("mcp-crew-log")
+    # mcp-debug (MCP server — the five read-only debug tools). Opt-in for the same
+    # reason: debugging a gateway is something a person asks for on purpose, so a
+    # session that never does it should not carry the schemas.
+    sub.add_parser("mcp-debug")
+    # mcp-panel (MCP server -- an agent publishes its own dashboard panel).
+    # Mounted only for an agent whose spec grants the opt-in set.
+    sub.add_parser("mcp-panel")
+    # mcp-guide (MCP server -- the always-on platform guide server).
+    sub.add_parser("mcp-guide")
+    # mcp-mate (MCP server -- a crewmate changing its own record from its own
+    # chat: ``update_self`` and the card-backed asks).
+    sub.add_parser("mcp-mate")
+
+    # mcp-secrets (MCP server -- the opt-in mediated-secret request tool: an agent
+    # granted ``@kirocrew-secrets`` may send a write to an owner-authorized origin
+    # with a Custom secret whose value never reaches the model).
+    sub.add_parser("mcp-secrets")
+
+    cli_parser_agent.register_computer_parser(sub)
+    cli_parser_agent.register_trace_parser(sub)
+    cli_parser_agent.register_learn_parser(sub)
+    cli_parser_agent.register_skills_parser(sub)
+    cli_parser_agent.register_artifact_parser(sub)
+    cli_parser_agent.register_memory_parser(sub)
+    cli_parser_agent.register_agent_parser(sub)
+    cli_parser_agent.register_workspace_parser(sub)
+    cli_parser_agent.register_app_parser(sub)
+    cli_parser_agent.register_acceptance_check_parser(sub)
+    cli_parser_gateway.register_config_parser(sub)
+
+    # Last registration done: stop argparse from answering an unknown command
+    # with the internal mcp-* server names. Must come after every add_parser,
+    # and before parse_args.
+    cli_help.hide_internal_commands(sub)
+
+    args = parser.parse_args()
+    after_arguments(args)
+
+    # Every step of a gateway start is in ``gateway_entry``, and only there: the entry
+    # points run it without this module when the command line is a plain one.
+    if args.command == "gateway":
+        gateway_entry.start(args)
+        return
+
+    # The mcp-* stdio servers run one per agent session, so a gateway hosts
+    # dozens. If any import reaches numpy, OpenBLAS/OpenMP start one spinning
+    # thread per core. Cap both at one before anything below imports the
+    # server; an operator's own value wins. Set in-process rather than in the
+    # managed MCP spec env so every spec writer and builtin app server gets it.
+    #
+    # The gateway's own servers (bare ``kirocrew mcp-<name>``, valid port,
+    # stderr not gateway.log) start through kiro_crew.mcp_entry.slim_server,
+    # not here. A start-up step added to this function for mcp-* commands must
+    # be added there too. test_mcp_slim_entry compares the two paths' steps it
+    # spies on and the environment each leaves; a new step that is neither of
+    # those needs a spy added there.
+    if (args.command or "").startswith("mcp-"):
+        for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+            os.environ.setdefault(_var, "1")
+
+    # MCP servers and CLI commands hold their managed-venv tree for the process
+    # lifetime, so another process's update cannot prune it underneath them.
+    # (The gateway takes the same hold off-loop AFTER readiness, before updates.)
+    from kiro_crew.platform.tree_liveness import hold_running_tree_lock
+
+    hold_running_tree_lock()
+
+    # Direct agent-bearing CLI commands do not construct the long-lived
+    # prerequisite service. Pin an explicit override before the jail gate or
+    # provider factory can launch it, preserving the same process-start trust
+    # boundary as the gateway.
+    if args.command in _JAILED_COMMANDS:
+        from kiro_crew.kiro_prerequisite import register_process_start_override_attestation
+
+        register_process_start_override_attestation()
+
+    # Resolve (and on an upgraded install, MIGRATE) the data home now, on the main
+    # thread before any asyncio loop: the legacy→~/.kiro/crew migration blocks
+    # (copytree under a file lock) and would stall the loop if a lazy first
+    # config_dir() ran it there. Process-cached, so later calls are cheap.
+    ensure_data_home()
+    # Registry discovery reads installed app files and distribution metadata.
+    # Prime it before the first config load. (Gateway startup keeps this growing
+    # work off its socket-readiness path and refreshes apps on the dashboard
+    # executor plus plugins from companion admission.)
+    from kiro_crew.config.validation import prime_extension_config_keys
+
+    prime_extension_config_keys()
+    if args.command == "config" and args.config_action == "defaults" and not args.adopt:
+        # Where the auto-adopting superseded defaults are answered by name: no load
+        # before ``--keep`` or the listing may adopt one, or restamp the file
+        # (released by ``run``). ``--adopt`` writes, and its write restamps the file,
+        # so its boot load adopts every row first, as any other command's does.
+        hold_auto_adoption()
+    _setup_cli_logging(args.command, args.verbose)
+
+    # No subcommand: show banner + help. Later ``args.command.startswith`` calls
+    # would raise on None.
+    if args.command is None:
+        print(BANNER)
+        parser.print_help()
+        return
+
+    # ── Platform context boot (CPP seam) ──
+    # Resolve + install the PlatformContext ONCE, before any subcommand spins up
+    # services. Standalone (no companion, no KIROCREW_PROFILE) composes the
+    # all-defaults context; ``boot_platform`` is idempotent so a later
+    # ``run_gateway`` boot is a no-op. A non-standalone profile that fails to
+    # compose is fail-closed (raises); a standalone boot must not break the CLI
+    # on a corrupt config.
+    #
+    # ``doctor`` is exempt from the fail-closed re-raise: it is the read-only
+    # triage command whose whole job is to diagnose a broken setup (including a
+    # failed composition), so it must RUN rather than abort with a traceback —
+    # otherwise the one command that could explain the failure is also bricked
+    # by it.  It does no agent/credential work, so running it without an
+    # installed context is safe; _doctor() reports the composition failure.
+    try:
+        boot_platform(KiroCrewConfig.load())
+    except Exception as exc:
+        # Fail-closed: a non-standalone profile that cannot compose (companion
+        # missing/rejected/version-mismatched) MUST NOT silently downgrade to
+        # open-source defaults — re-raise so the CLI aborts instead of running
+        # mcp-core/mcp-cron/etc. with no security overlay or credential
+        # redaction. PluginAdmissionError subclasses PlatformCompositionError.
+        if isinstance(exc, PlatformCompositionError):
+            if args.command != "doctor" and not _is_sign_in_command(args):
+                refuse_failed_composition(exc)
+            # The sign-in verbs are what an LTS build's policy fetch needs
+            # first, so a missing sign-in must not lock them out. They touch only
+            # the Kiro sign-in in Crew's vault and run no agent.
+            logging.getLogger("kiro_crew").debug(
+                "platform composition failed; %s runs without it", args.command, exc_info=True
+            )
+            _platform_boot_error = exc
+        else:
+            # Standalone boot never raises; only genuinely-unexpected errors
+            # reach here, and the standalone edition must not break on a corrupt
+            # config.
+            logging.getLogger("kiro_crew").debug("platform boot deferred", exc_info=True)
+            _platform_boot_error = None
+    else:
+        _platform_boot_error = None
+
+    # ── Member memory upgrade (CLI commands only) ──
+    # A member store written before member identities existed cannot be resolved
+    # until its identity is published, and no command can do it later: the
+    # resolvers refuse the store outright. So every CLI command runs it here, in
+    # the sync prologue, BEFORE it resolves a member. (The gateway runs the same
+    # repair in its post-readiness memory worker: its boot path admits no new work.)
+    # Four commands are exempt: `doctor`, the read-only triage command, which
+    # reports the same stores; `slack-posts`, which only lists the Slack post
+    # record and resolves no member; `security report`, which writes only its own
+    # evidence file and so must not rewrite the config first; and the mcp-*
+    # stdio servers, children of a gateway that already ran it. A no-op scan of
+    # the loaded config when there is nothing to repair; never raises.
+    is_security_report = args.command == "security" and args.sec_action == "report"
+    if args.command not in ("doctor", "slack-posts") and not (
+        args.command.startswith("mcp-") or is_security_report
+    ):
+        from kiro_crew.memory_stores import repair_legacy_member_stores
+
+        repair_legacy_member_stores()
+
+    # ── Process-isolation jail gate (CPP JailProvider seam) ──
+    # For agent-bearing commands, give the active edition a chance to re-exec this
+    # process into an isolation jail BEFORE any agent/credential work starts.  The
+    # public DefaultJailProvider has no backend → pure fall-through (the command
+    # runs in-process exactly as today).  See ``_jail_reexec_gate``.
+    if args.command in _JAILED_COMMANDS:
+        _jail_reexec_gate(args.command, getattr(args, "no_jail", False))
+
+    if args.command == "chat":
+        from kiro_crew import cli_chat_runs
+        from kiro_crew.cli_chat_headless import EXIT_USAGE as _headless_usage
+        from kiro_crew.cli_chat_headless import main as _headless_main
+        from kiro_crew.cli_chat_headless import (
+            refuse_headless_flags_without_headless as _headless_stray,
+        )
+
+        reopen = args.continue_chat or args.resume is not None
+        if getattr(args, "headless", False):
+            if args.list_chats or reopen or args.or_new:
+                print(
+                    "Error: --list, --continue, --resume and --or-new are not --headless flags",
+                    file=sys.stderr,
+                )
+                sys.exit(_headless_usage)
+            sys.exit(_headless_main(args))
+        if args.json and not args.message:
+            print("Error: --json needs -m with a message (or --headless)", file=sys.stderr)
+            sys.exit(_headless_usage)
+        stray = _headless_stray(argparse.Namespace(**{**vars(args), "json": False}))
+        if stray:
+            print(f"Error: {stray} needs --headless", file=sys.stderr)
+            sys.exit(_headless_usage)
+        if args.or_new and not reopen:
+            print("Error: --or-new needs --continue or --resume", file=sys.stderr)
+            sys.exit(_headless_usage)
+        if args.list_chats:
+            cli_chat_runs.print_runs()
+            return
+        try:
+            message = resolve_chat_message(args.message)
+        except StdinMessageError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        run = cli_chat_runs.ChatRun(agent=args.agent or "", or_new=args.or_new)
+        try:
+            if reopen:
+                cli_chat_runs.pick_resume(run, args.resume)
+            # The runner keeps its own name at its call: the source scans that list
+            # every turn start find this one by that name.
+            _run_chat = _lazy_command("_run_chat")
+            json_kw = {"json_result": True} if args.json else {}
+            _run_chat(message, args.model, agent=args.agent, run=run, **json_kw)
+        except cli_chat_runs.CannotContinue as exc:
+            print(f"\nError: {exc}", file=sys.stderr)
+            sys.exit(1)
+    elif args.command == "setup":
+        _lazy_command("_setup")(
+            agent_only=getattr(args, "agent_only", False),
+            electron_only=getattr(args, "electron_only", False),
+            clean=getattr(args, "clean", False),
+            slack=getattr(args, "slack", False),
+            whatsapp=getattr(args, "whatsapp", False),
+        )
+    elif args.command == "doctor":
+        # Doctor's rows are print() calls and its probes log WARNING records to
+        # stderr, which CPython writes at once. Captured (a pipe or a file),
+        # stdout is block-buffered, so a record lands inside a half-written
+        # row; written line by line, a record can fall only between rows.
+        platform_compat.ensure_line_buffered_stdout()
+        try:
+            _lazy_command("_doctor")(
+                platform_boot_error=_platform_boot_error,
+                bundle=getattr(args, "bundle", False),
+                reconcile_memory=getattr(args, "reconcile_memory", False),
+            )
+        finally:  # doctor ends in sys.exit(1) when it found an issue
+            print_doctor_held_back_line()
+    elif args.command == "ledger-sweep":
+        # Lazy on purpose, through ``importlib``: the store modules behind the
+        # sweep are not part of the CLI's start-up cost.
+        importlib.import_module("kiro_crew.ledger_sweep").run_command(
+            purge=args.purge,
+            older_than_days=args.older_than_days,
+            purge_unreadable=args.purge_unreadable,
+        )
+    elif args.command == "slack-posts":
+        importlib.import_module("kiro_crew.slack.sent_log").run_command(
+            days=args.days, channel=args.channel, sender=args.sender, as_json=args.json
+        )
+    elif args.command == "tmp":
+        importlib.import_module("kiro_crew.temp_reclaim").run_command(
+            args.paths, dry_run=args.dry_run
+        )
+    elif args.command == "manifest":
+        _lazy_command("_manifest")(
+            alias=getattr(args, "alias", None),
+            output=getattr(args, "output", None),
+            url=getattr(args, "url", False),
+        )
+    elif args.command == "cron":
+        from kiro_crew.cli_commands_cron import _cron
+
+        _cron(args)
+    elif args.command == "resource-subs":
+        from kiro_crew.cli_resource_subs import resource_subs
+
+        resource_subs(args)
+    elif args.command == "spawn":
+        from kiro_crew.cli_commands_gateway_api import _spawn
+
+        _spawn(args)
+    elif args.command == "models":
+        from kiro_crew.cli_models import _models
+
+        sys.exit(_models(args))
+    elif args.command == "run":
+        from kiro_crew.cli_server import _run_task
+
+        asyncio.run(_run_task(args))
+    elif args.command == "learn":
+        from kiro_crew.cli_commands_learn import _learn
+
+        _learn(args)
+    elif args.command == "trace":
+        if args.trace_action == "list":
+            from kiro_crew.tracing.render import trace_list
+
+            trace_list(args)
+        else:
+            from kiro_crew.tracing.render import trace_show
+
+            trace_show(args)
+    elif args.command == "skills":
+        from kiro_crew.cli_skills import _skills
+
+        _skills(args)
+    elif args.command == "artifact":
+        from kiro_crew.cli_commands_gateway_api import _artifact
+
+        _artifact(args)
+    elif args.command == "memory":
+        from kiro_crew.cli_commands_memory import _memory_cmd
+
+        _memory_cmd(args)
+    elif args.command == "mcp-cron":
+        from kiro_crew.mcp_cron import run_mcp_server as run_mcp_cron_server
+
+        run_mcp_cron_server()
+    elif args.command == "mcp-core":
+        from kiro_crew.mcp_core import run_mcp_core_server
+
+        run_mcp_core_server()
+    elif args.command == "mcp-computer":
+        from kiro_crew.mcp_computer import run_mcp_server as run_mcp_computer_server
+
+        run_mcp_computer_server()
+    elif args.command == "mcp-dashboard":
+        # This and the opt-in servers below load through importlib in the branch:
+        # `kirocrew gateway` boots through this module, and a default-off
+        # optional subsystem must not be imported to start it.
+        importlib.import_module("kiro_crew.mcp_dashboard").run_mcp_server()
+    elif args.command == "mcp-work":
+        importlib.import_module("kiro_crew.mcp_work").run_mcp_server()
+    elif args.command == "mcp-crew-log":
+        importlib.import_module("kiro_crew.mcp_crew_log").run_mcp_server()
+    elif args.command == "mcp-debug":
+        # Matters most here: kiro_crew.diag may be absent from the build, so an
+        # eager import would let a diagnostics gap break `kirocrew gateway`.
+        importlib.import_module("kiro_crew.mcp_debug").run_mcp_server()
+    elif args.command == "mcp-panel":
+        importlib.import_module("kiro_crew.mcp_panel").run_mcp_server()
+    elif args.command == "mcp-guide":
+        importlib.import_module("kiro_crew.mcp_guide").run_mcp_server()
+    elif args.command == "mcp-mate":
+        importlib.import_module("kiro_crew.mcp_mate").run_mcp_server()
+    elif args.command == "mcp-secrets":
+        # Lazily imported like the other opt-in servers, so the gateway boot path
+        # never loads the sandboxed forwarder just to exist. It does NOT import
+        # the vault -- the vault read happens host-side in the dashboard handler.
+        importlib.import_module("kiro_crew.mcp_secrets").run_mcp_server()
+    elif args.command == "computer":
+        # Deferred import: ``computer_use.cli`` reaches the driver seam, and the
+        # macOS driver loads native frameworks on first use. Keeping it out of
+        # cli.py's module imports means every OTHER command — and the whole CI
+        # fleet — pays nothing for it.
+        from kiro_crew.computer_use.cli import run_computer
+
+        run_computer(getattr(args, "computer_args", []))
+    elif args.command == "eval":
+        from kiro_crew.agent_sdk.drivers.acp_vocab import AcpError, AcpRuntimeError
+        from kiro_crew.agent_sdk.host_auth import for_terminal
+        from kiro_crew.cli_commands_eval import _eval_run_flag_refusal, _run_eval, _run_eval_tasks
+        from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
+        from kiro_crew.terminal_safe import safe_terminal_line
+
+        _eval_refusal = _eval_run_flag_refusal(args)
+        if _eval_refusal:
+            print(f"Error: {_eval_refusal}", file=sys.stderr)
+            sys.exit(2)
+        if args.scenarios[:1] == ["run"]:
+            sys.exit(_run_eval_tasks(args))
+        try:
+            asyncio.run(_run_eval(args))
+        except (
+            AcpError,
+            AcpRuntimeError,
+            SandboxCeilingUnsealable,
+            SandboxUnavailableError,
+        ) as exc:
+            # A scenario or judge session could not start: the backend refused it (a
+            # signed-out kiro-cli, a KAS engine that cannot be installed) or the host
+            # cannot sandbox it. Its text names what failed, so that one line is the
+            # output; the traceback is logged at DEBUG.
+            logger.debug("eval: a session could not start", exc_info=True)
+            print(f"Error: {safe_terminal_line(for_terminal(str(exc)))}", file=sys.stderr)
+            sys.exit(1)
+    elif args.command == "security":
+        from kiro_crew.cli_commands_security import _security
+
+        _security(args)
+    elif args.command == "tailnet":
+        from kiro_crew.cli_commands_tailnet import _tailnet
+
+        _tailnet(args)
+    elif args.command == "project-settings":
+        from kiro_crew.project_settings_cli import run as _project_settings
+
+        _project_settings(args)
+    elif args.command == "remote-control":
+        from kiro_crew.remote_control.cli import run as _remote_control
+
+        _remote_control(args)
+    elif args.command == "telemetry":
+        from kiro_crew.cli_commands_telemetry import _telemetry
+
+        _telemetry(args)
+    elif args.command == "policy":
+        from kiro_crew.cli_commands_security import _policy
+
+        _policy(args)
+    elif args.command == "knowledge":
+        from kiro_crew.cli_knowledge import _knowledge as knowledge_command
+
+        sys.exit(knowledge_command(args))
+    elif args.command == "secrets":
+        from kiro_crew.cli_commands_secrets import _handle_secrets
+
+        _handle_secrets(args)
+    elif args.command == "pod":
+        from kiro_crew.cli_commands_pod import _pod
+
+        _pod(args)
+    elif args.command == "update":
+        if getattr(args, "action", None) == "approve":
+            from kiro_crew.cli_server_requests import _update_approve
+
+            _update_approve()
+        else:
+            # Before the update, which may remove the folder this command runs from.
+            from kiro_crew import update_next_start
+            from kiro_crew.cli_server_update import _update
+
+            _update(force=args.force, release=args.release)
+            # A manual update that finished is the fix for a failed boot apply.
+            try:
+                update_next_start.clear_error()
+            except OSError:
+                pass  # the notice stays; the update itself succeeded
+    elif args.command == "stop":
+        from kiro_crew import kept_grants
+        from kiro_crew.cli_server_stop import _stop
+
+        if args.expect_pid is not None or getattr(args, "keeps_grants", False):
+            # The desktop app's pid-pinned stop, which it runs before an update and to
+            # restart a stuck gateway, and its "Stop and restart" of an older gateway
+            # (``--keeps-grants``): not a stop the user chose, so grants are kept.
+            keeps = bool(getattr(args, "keeps_grants", False))
+            _stop(args.port, expect_pid=args.expect_pid, keeps_grants=keeps)
+        else:
+            # The mark always lands in this data home: a spurious one ends only this
+            # home's kept grants, the safe direction. A --port gateway this home
+            # cannot prove is its own may use another home, so the user is told.
+            if args.port is not None and not kept_grants.port_in_this_home(args.port):
+                print(
+                    f"Note: could not confirm the gateway on port {args.port} uses this "
+                    "data home. If it uses another one, its kept YOLO and chat trust stay "
+                    "on: run kirocrew stop with its KIROCREW_HOME set to end them."
+                )
+            kept_grants.run_user_stop(
+                lambda: _stop(args.port, expect_pid=args.expect_pid), via="cli"
+            )
+            # A headless Windows desktop install installs an update armed for it
+            # once a person stops the gateway; on every other install this is a no-op.
+            from kiro_crew.cli_desktop_update import apply_after_stop
+
+            apply_after_stop()
+    elif args.command == "restart":
+        if args.max_wait is not None and not args.when_idle:
+            print("❌ --max-wait applies only with --when-idle.", file=sys.stderr)
+            sys.exit(2)
+        if args.when_idle:
+            from kiro_crew.cli_restart_idle import _restart_when_idle
+
+            _restart_when_idle(args.port, max_wait_secs=args.max_wait)
+        else:
+            from kiro_crew.cli_server_restart import _restart
+
+            _restart(args.port)
+    elif args.command == "resume":
+        from kiro_crew.cli_resume import resume_cmd
+
+        resume_cmd(args)
+    elif args.command == "gateway-pid":
+        from kiro_crew.cli_server_stop import _gateway_pid
+
+        _gateway_pid(args.port)
+    elif args.command == "mcp":
+        from kiro_crew.cli_commands_mcp import mcp_cmd
+
+        rc = mcp_cmd(args)
+        if rc:
+            raise SystemExit(rc)
+    elif args.command == "service":
+        from kiro_crew.cli_server_service import _service_cmd
+
+        sys.exit(_service_cmd(args))
+    elif args.command == "sandbox":
+        from kiro_crew.cli_server_service import _sandbox_cmd
+
+        sys.exit(_sandbox_cmd(args))
+    elif args.command == "kas":
+        from kiro_crew.cli_kas import kas_cmd
+
+        sys.exit(kas_cmd(args))
+    elif args.command == "cloud":
+        try:
+            sys.exit(handle_cloud(args))
+        finally:  # a verb can also end in sys.exit(1)
+            print_cloud_held_back_line()
+    elif args.command == "crew-bundle":
+        from kiro_crew.crew_packaging.build import main as crew_bundle_main
+
+        sys.exit(crew_bundle_main(args.crew_bundle_args, prog="kirocrew crew-bundle"))
+    elif args.command == "logs":
+        from kiro_crew.cli_server_service import _logs_cmd
+
+        _logs_cmd(args)
+    elif args.command == "token":
+        # From the owner, not the ``cli_server`` facade: the facade's own imports
+        # (session, context, vector memory) cost ~1,200 modules ``token`` never uses.
+        from kiro_crew.cli_server_requests import _token
+
+        _token(args)
+    elif args.command == "grants":
+        from kiro_crew.cli_server_requests import _grants
+
+        _grants(args)
+    elif args.command == "connected-computer":
+        from kiro_crew.connected_computers.cli import run as connected_computer_cmd
+
+        sys.exit(connected_computer_cmd(args))
+    elif args.command == "open":
+        from kiro_crew.cli_open import cmd_open
+
+        sys.exit(cmd_open(args))
+    elif args.command == "logout":
+        from kiro_crew.cli_server_requests import _logout, resolve_client_port
+
+        # An omitted --link (None) revokes everything and a given one, blank
+        # included, is passed on for `_logout` to judge, so the two stay apart.
+        link = getattr(args, "link", None)
+        port = resolve_client_port(args.port)
+        if link is None:
+            _logout(port)
+        else:
+            _logout(port, link)
+    elif args.command == "status":
+        # From the owner, as ``token`` above.
+        from kiro_crew.cli_server_status import _status
+
+        _status(args)
+    elif args.command == "usage":
+        from kiro_crew.cli_commands_usage import _usage_report
+
+        _usage_report(args)
+    elif args.command == "consolidate":
+        from kiro_crew.cli_knowledge import _consolidate_cmd as consolidate_command
+
+        consolidate_command(args)
+    elif args.command == "config":
+        _config_cmd(args)
+    elif args.command == "perf":
+        rc = perf_cmd(args)
+        if rc:
+            raise SystemExit(rc)
+    elif args.command == "bench":
+        rc = bench_cmd(args)
+        if rc:
+            raise SystemExit(rc)
+    elif args.command == "desktop":
+        rc = desktop_cmd(args)
+        if rc:
+            raise SystemExit(rc)
+    elif args.command == "snapshot":
+        from kiro_crew.snapshot import snapshot_main
+
+        rc = snapshot_main(parsed=args)
+        if rc:
+            raise SystemExit(rc)
+    elif args.command == "restore":
+        from kiro_crew.snapshot import restore_main
+
+        rc = restore_main(parsed=args)
+        if rc:
+            raise SystemExit(rc)
+    elif args.command == "agent":
+        from kiro_crew.cli_commands_agent import _handle_agent
+
+        _handle_agent(args)
+    elif args.command == "workspace":
+        from kiro_crew.cli_commands_workspace import _handle_workspace
+
+        _handle_workspace(args)
+    elif args.command == "app":
+        from kiro_crew.cli_commands_app import _handle_app
+
+        _handle_app(args)
+    elif args.command == "acceptance-check":
+        sys.exit(current_context().acceptance_checks.run_acceptance_check(args.check, args.ref))
+    else:
+        print(BANNER)
+        parser.print_help()
+
+
+# NOTE: ``cli_commands`` and ``cli_server`` are deliberately NOT
+# imported at module scope. ``cli_commands`` costs ~556 ms and ``cli_server``
+# ~549 ms (it pulls ``slack.gateway``), and the MCP stdio servers
+# (``kirocrew mcp-core`` / ``mcp-cron`` / ``mcp-computer``) — which dispatch
+# through this module and hold its imports RESIDENT for their whole lifetime —
+# need neither. Every name from ``cli_server`` or a ``cli_commands_*`` owner is
+# imported inside the one ``main()`` dispatch branch that uses it, and no branch
+# imports the ``cli_commands`` facade. ``test_cli_lazy_imports.py`` ratchets
+# this: a new module-scope import that reaches them fails the suite.
+from kiro_crew import (  # noqa: E402
+    cli_parser_admin,
+    cli_parser_agent,
+    cli_parser_gateway,
+    gateway_entry,
+)
+from kiro_crew.cli_bench import bench_cmd, register_bench_parser  # noqa: E402
+from kiro_crew.cli_chat_stdin import StdinMessageError, resolve_chat_message  # noqa: E402
+from kiro_crew.cli_cloud import add_size_choices as _cloud_size_choices  # noqa: E402, F401
+from kiro_crew.cli_cloud import handle_cloud  # noqa: E402
+from kiro_crew.cli_config import _config_cmd  # noqa: E402
+from kiro_crew.cli_desktop import desktop_cmd, register_desktop_parser  # noqa: E402
+from kiro_crew.cli_gateway_arguments import add_gateway_arguments  # noqa: E402
+from kiro_crew.cli_jail import _JAILED_COMMANDS, _jail_reexec_gate  # noqa: E402
+from kiro_crew.cli_logging import (  # noqa: E402
+    _setup_cli_logging,
+    print_cloud_held_back_line,
+    print_doctor_held_back_line,
+)
+from kiro_crew.cli_perf import perf_cmd, register_perf_parser  # noqa: E402
+
+# ── The split-out owners ──
+# This module is the ``kirocrew`` entry point and the facade of the code split out of it:
+# ``main`` keeps the top-level parser with the internal ``mcp-*`` servers, the boot steps of
+# every command but ``gateway`` (``gateway_entry``) and the dispatch chain; every other command's
+# arguments come from a registrar (a ``cli_parser_*`` module's, or ``perf``, ``bench`` and
+# ``desktop`` from their own modules), and the helpers live in the owners
+# below. Every name this module held still resolves as ``kiro_crew.cli.<name>``: an owner's
+# name is served from the owner that binds it, and a write through this module
+# (``monkeypatch.setattr``, ``mock.patch``) reaches every owner holding the name
+# (``kiro_crew._facade_mirror``). Owners never import this module, and ``gateway_entry``
+# alone imports others, all listed before it.
+#: Owner modules, lowest layer first: the first holder of a name answers its reads.
+_OWNERS = (
+    "kiro_crew.cli_logging",
+    "kiro_crew.cli_jail",
+    "kiro_crew.cli_gateway_boot",
+    "kiro_crew.cli_prologue",
+    "kiro_crew.gateway_entry",
+    "kiro_crew.cli_knowledge",
+)
+#: Lazy owner -> every name it binds. Only ``knowledge`` and ``consolidate`` run its code,
+#: and its imports (history, session, memory, the knowledge store) cost about 240 ms, so
+#: it loads on the first read or write of one of these names instead of on every start.
+_LAZY_OWNERS = {
+    "kiro_crew.cli_knowledge": (
+        "ConversationLog HistoryConsolidator KiroCrewConfig KnowledgeStore MemoryStore"
+        " SessionManager SkillsLoader _PEER_LEASE_POLL_SECS _consolidate_cmd _knowledge"
+        " _knowledge_stats _lease_holder_is_live asyncio build_provider_factory config_dir"
+        " dedup_sweep display_width json knowledge_store logger logging sel sys time"
+    ).split(),
+}
+for _owner in _OWNERS:
+    if _owner not in _LAZY_OWNERS:
+        importlib.import_module(_owner)
+#: Name the facade serves but does not bind -> the owner that answers a read of it.
+_EXPORTS: dict[str, str] = {}
+#: Command function -> the module that defines it. This module runs those modules only
+#: for ``chat``, ``setup``, ``doctor`` and ``manifest``, so each one loads on the first
+#: read of one of its names (``__getattr__`` below) instead of on every start, and
+#: ``main()`` reads each function through this module, so a patch set on it is what runs.
+_LAZY_COMMANDS = {
+    "_run_chat": "kiro_crew.cli_chat",
+    "_doctor": "kiro_crew.cli_doctor",
+    "_setup": "kiro_crew.cli_setup",
+    "_manifest": "kiro_crew.cli_setup",
+    "_fix_shell_profiles": "kiro_crew.cli_setup",
+}
+
+
+def __getattr__(name: str) -> object:
+    """Load a function of :data:`_LAZY_COMMANDS` from its module on its first read.
+
+    The function is then bound here, as an import at module scope binds it, so a later
+    write (a patch) stays on this module. Every other name is declined, and the mirror
+    answers the ones it holds; the install below refuses a resolver that answers one.
+    """
+    module = _LAZY_COMMANDS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    """This module's names, the functions of :data:`_LAZY_COMMANDS` not read yet included."""
+    return sorted(set(globals()) | set(_LAZY_COMMANDS))
+
+
+def _lazy_command(name: str) -> Callable[..., object]:
+    """Command function *name*, read through this module: a patch set on it wins."""
+    return getattr(sys.modules[__name__], name)
+
+
+_EXPORTS.update(
+    _facade_mirror.install(sys.modules[__name__], _OWNERS, excluded=(), lazy=_LAZY_OWNERS).served
+)
+sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
+#: What a star import binds: every public name of the unsplit module's namespace.
+__all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
+
+if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    import functools  # noqa: F401
+    import json  # noqa: F401
+    import shutil  # noqa: F401
+    import signal  # noqa: F401
+    import subprocess  # noqa: F401
+    import threading  # noqa: F401
+
+    from kiro_crew import (  # noqa: F401
+        _llama_lib_path,
+        _ssl_compat,
+        console_ascii,
+        console_streams,
+        sandbox_launch_mark,
+    )
+    from kiro_crew.cli_gateway_arguments import NotAGatewayStart, gateway_parser  # noqa: F401
+    from kiro_crew.cli_gateway_boot import (  # noqa: F401
+        _diagnostic_bind_address,
+        _diagnostic_port,
+        _drop_backend_identity,
+        _ensure_node,
+        _install_child_watcher,
+        _isolate_test_mode_kiro_home,
+        _node_ok,
+        _refuse_unpersistable_data_home,
+        _resolve_gateway_args,
+    )
+    from kiro_crew.cli_jail import (  # noqa: F401
+        _JAILED_ENV_MARKER,
+        _already_jailed,
+        _child_argv,
+        _refuse_unjailed,
+    )
+    from kiro_crew.cli_knowledge import (  # noqa: F401
+        _PEER_LEASE_POLL_SECS,
+        _consolidate_cmd,
+        _knowledge,
+        _knowledge_stats,
+    )
+    from kiro_crew.cli_logging import (  # noqa: F401
+        _CONSOLE_DRAIN_TIMEOUT,
+        _CONSOLE_FORMAT,
+        _CONSOLE_OFF_LOOP_COMMANDS,
+        _CONSOLE_QUEUE_LISTENER,
+        _CONSOLE_QUEUE_MAX,
+        _GATEWAY_LOG_DETACHED,
+        _GATEWAY_LOG_HANDLER,
+        _GATEWAY_LOG_MAX_BYTES,
+        _LOG_ERROR_STREAK_LIMIT,
+        _LOG_FATAL_ERRNOS,
+        _LOG_QUEUE_LISTENER,
+        _LONG_LIVED_COMMANDS,
+        _OWN_STREAM_ATTR,
+        _chat_console_filter,
+        _CliLogQueueHandler,
+        _ConsoleQueueHandler,
+        _ConsoleQueueListener,
+        _CountingConsoleFilter,
+        _fd_is_regular_file,
+        _fd_targets_file,
+        _FdTrackingRotatingFileHandler,
+        _FileLogQueueListener,
+        _flush_file_log_queue,
+        _forget_at_shutdown,
+        _GatewayConsoleFormatter,
+        _held_back_by,
+        _kept_on_console,
+        _move_console_echo_off_loop,
+        _not_a_terminal_notice,
+        _own_stream,
+        _prune_older_boot_logs,
+        _redirect_fds_to,
+        _release_own_streams,
+        _rotate_boot_logs,
+        _start_gateway_log_after_lock,
+        _stop_console_queue_listener,
+        _stop_file_log_listener,
+        _stop_log_queue_listener,
+        _under_kiro_crew,
+        drain_log_queue_before_hard_exit,
+        flush_log_queue_before_exec,
+    )
+    from kiro_crew.cli_prologue import _detect_project_dir, _project_dir_file  # noqa: F401
+    from kiro_crew.config import config_dir  # noqa: F401
+    from kiro_crew.config.loader import PendingEditBlocksSave  # noqa: F401
+    from kiro_crew.config.migration import GATEWAY_LOG_ONLY  # noqa: F401
+    from kiro_crew.config.paths import peek_data_home  # noqa: F401
+    from kiro_crew.config.resolution import NOT_UTF8_AT, NOT_UTF8_NOTICE  # noqa: F401
+    from kiro_crew.console_streams import move_console_off_loop, restore_console  # noqa: F401
+    from kiro_crew.constants import (  # noqa: F401
+        MIN_NODE_VERSION,
+        node_too_old_message,
+        node_version_meets_floor,
+        parse_node_version,
+    )
+    from kiro_crew.crash_guard import enable_faulthandler  # noqa: F401
+    from kiro_crew.crash_guard import install as _install_crash_guard  # noqa: F401
+    from kiro_crew.env import git_build_info  # noqa: F401
+    from kiro_crew.executors import size_path_resolver_for_gateway  # noqa: F401
+    from kiro_crew.gateway_entry import (  # noqa: F401
+        _LIVE_TARGET_FILE,
+        _LIVE_TARGET_HANDED_OVER,
+        _NO_LIVE_TARGET,
+        _restart_args,
+        _serve_sign_in_first,
+        _sign_in_after_refusal,
+        disarm_inherited_alarm,
+        maybe_reexec,
+        slim_gateway,
+        start,
+    )
+    from kiro_crew.gateway_lock import (  # noqa: F401
+        LIVE_HOLDER_EXIT_CODE,
+        GatewayLock,
+        GatewayLockError,
+    )
+    from kiro_crew.history import ConversationLog, HistoryConsolidator  # noqa: F401
+    from kiro_crew.history_consolidation import _lease_holder_is_live  # noqa: F401
+    from kiro_crew.knowledge import store as knowledge_store  # noqa: F401
+    from kiro_crew.knowledge.dedup import dedup_sweep  # noqa: F401
+    from kiro_crew.knowledge.store import KnowledgeStore  # noqa: F401
+    from kiro_crew.memory import MemoryStore  # noqa: F401
+    from kiro_crew.messaging.tables import display_width  # noqa: F401
+    from kiro_crew.platform_compat_offloop_spawn import gateway_loop_factory  # noqa: F401
+    from kiro_crew.port_env import refuse_unusable_port  # noqa: F401
+    from kiro_crew.preflight import run_preflight_checks  # noqa: F401
+    from kiro_crew.project_dir import detect_project_dir  # noqa: F401
+    from kiro_crew.seed import seed_cmd  # noqa: F401
+    from kiro_crew.sel import sel  # noqa: F401
+    from kiro_crew.session import SessionManager  # noqa: F401
+    from kiro_crew.skills import SkillsLoader  # noqa: F401
+    from kiro_crew.subprocess_utf8 import UTF8_TEXT  # noqa: F401

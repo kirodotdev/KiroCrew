@@ -1,0 +1,2 @@
++32
+The facade serves its 14 gate submodules on first use instead of importing them all at package import: the _ON_FIRST_USE set and its comment, the submodule branch in __getattr__ and its docstring, __dir__ and __all__ reading the set, and the TYPE_CHECKING import that keeps the submodule attributes visible to type checkers. Each helper server holds the package for life and most never run a command gate (about 1 MB RSS each). No rule, pattern or pass changed.
