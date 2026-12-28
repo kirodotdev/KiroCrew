@@ -10857,9 +10857,18 @@ at the gate, or that started under an open menu, keeps its panel.
 **When the panel goes away.** When the panel's document goes away during a run (its
 renderer died, it closed, or its main frame navigated), or the app quits, the
 Electron shell stops the run itself (`runtime/desktop-agent/run-stop.js`) with `POST
-/api/computer-use/desktop-agent/stop`, signed in with a freshly minted local token,
-and reads `GET /api/computer-use/desktop-agent` when that does not return a stopped
-run. The tray keeps Stop until one of those answers says the run is `idle` or
+/api/computer-use/desktop-agent/stop`, and reads `GET /api/computer-use/desktop-agent`
+when that does not return a stopped run. The shortcut and the tray's Stop take the same
+way. The stop is signed in with the session that the shell keeps for its read of the
+preview (`preview` in the `State`). Before each request with it the shell makes sure of
+what a mint makes sure of: the gateway it started still runs and is what listens on the
+port (`ownsLocalListener`), and holds every loopback family the URL can reach. Without
+that proof or a session, or when the gateway refuses it (401 or 403), a freshly minted local
+token signs the stop in: each such request mints its own, which on a new connection waits for
+the gateway to look up the process (`GET /api/token/local`). Only a refused stop is sent
+again. One with no answer, or with any other, is not: a second stop counts as the person's
+second press and ends a turn the hard way (`desktop_run_end.RunStop.press_again`), so the
+shell only reads the state. The tray keeps Stop until one of those answers says the run is `idle` or
 `stopped`; any other answer, a failure or no token keeps it. The tray's Stop always
 reaches the stop route itself, and stays while a run is live even with the agent
 turned off.
