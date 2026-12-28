@@ -567,12 +567,12 @@ class Batcher:
         for row in repeats:
             if await self._drop(port, address, row):
                 held.pop(row.delivery_id)
-                self._wakes._end(row.id, {})
+                self._wakes._end(self._wakes.settle_key(address, row.delivery_id), {})
                 left = True
         for row in todo.replaced:
             if await self._drop(port, address, row):
                 held.pop(row.delivery_id)
-                self._wakes._end(row.id, {})
+                self._wakes._end(self._wakes.settle_key(address, row.delivery_id), {})
                 left = True
         if more and left:
             return True  # What waits behind may hold newer ones: look again first.
@@ -613,7 +613,7 @@ class Batcher:
             if len(turn) == 1:
                 answer = await receive(message)
             else:
-                answer, took = await self._receive_turn(turn, receive, message)
+                answer, took = await self._receive_turn(turn, receive, message, address)
         except Exception as exc:  # noqa: BLE001 - one bad row must not hold the rest for ever
             reason = f"failed: {type(exc).__name__}"
             tries = self._tries[first.delivery_id] = self._tries.get(first.delivery_id, 0) + 1
@@ -659,7 +659,7 @@ class Batcher:
         return True, None
 
     async def _receive_turn(
-        self, turn: list[Row], receive: Receiver, first: Message
+        self, turn: list[Row], receive: Receiver, first: Message, address: str
     ) -> tuple[NotNow | None, list[Row]]:
         """Start one turn with every event of *turn*: signed, one trust class, no job's.
         The answer, and the rows it covers."""
@@ -691,5 +691,9 @@ class Batcher:
             return await receive(first), turn[:1]
         if answer is None:
             for row in turn:
-                self._wakes._taken(chat, row.id, signed=row.signed is not None)
+                self._wakes._taken(
+                    chat,
+                    self._wakes.settle_key(address, row.delivery_id),
+                    job_event=row.id if row.signed is not None else None,
+                )
         return answer, turn

@@ -378,7 +378,7 @@ async def test_its_own_turn_ends_before_the_next_quiet_time_starts(
     slot.turn_running, slot.task = True, turn
     wakes, rows = _wakes(home, slot, {"j1": EVERY})
     monkeypatch.setattr(wakes, "_created", lambda _job: chat_wakes.time.time())
-    wakes._taken(CHAT, "schq_j1_1800000000", signed=True)
+    wakes._taken(CHAT, "schq_j1_1800000000", job_event="schq_j1_1800000000")
     await asyncio.sleep(0)
     assert rows.wakes("j1") == 0  # its turn still runs
     ended_after = chat_wakes.time.time()
@@ -398,7 +398,7 @@ async def test_the_24th_wake_ends_the_loop(home: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(wakes, "_created", lambda _job: chat_wakes.time.time())
     retired: list[str] = []
     monkeypatch.setattr(wakes, "_retire", lambda _chat, job: retired.append(job))
-    wakes._taken(CHAT, "schq_j1_1800000000", signed=True)
+    wakes._taken(CHAT, "schq_j1_1800000000", job_event="schq_j1_1800000000")
     await async_wait_until(lambda: "schq_j1_1800000000" in wakes._done)
     assert retired == ["j1"]
 
@@ -504,7 +504,7 @@ async def test_a_cancel_during_its_own_wake_leaves_no_row(
     rows.save()
     monkeypatch.setattr(wakes, "_created", lambda _job: chat_wakes.time.time())
     done = _running(slot)
-    wakes._taken(CHAT, "schq_j1_1800000000", signed=True)
+    wakes._taken(CHAT, "schq_j1_1800000000", job_event="schq_j1_1800000000")
     await asyncio.sleep(0)
     setattr(wakes, "quiet_state", lambda _chat, _event_id: "gone")  # cancel removed the job
     rows.forget("j1")
@@ -520,7 +520,7 @@ async def test_a_cancel_during_its_own_wake_leaves_no_row(
 async def test_an_unsigned_event_naming_a_job_counts_for_nothing(home: Path) -> None:
     """An outside sender picks its own id; only a signed wake moves the loop."""
     wakes, rows = _wakes(home, _slot(), {"j1": EVERY})
-    wakes._taken(CHAT, "schq_j1_1800000000", signed=False)
+    wakes._taken(CHAT, "schq_j1_1800000000")
     await asyncio.sleep(0)
     assert rows.wakes("j1") == 0 and rows.end("j1") == 0.0
     assert "schq_j1_1800000000" in wakes._done
@@ -531,7 +531,7 @@ async def test_a_stop_while_its_turn_runs_counts_no_wake(home: Path) -> None:
     slot = _slot()
     wakes, rows = _wakes(home, slot, {"j1": EVERY})
     _running(slot)
-    wakes._taken(CHAT, "schq_j1_1800000000", signed=True)
+    wakes._taken(CHAT, "schq_j1_1800000000", job_event="schq_j1_1800000000")
     await asyncio.sleep(0)
     (watcher,) = wakes._ends
     watcher.cancel()
@@ -793,3 +793,28 @@ async def test_an_outside_event_with_a_wakes_id_does_not_stop_that_wake(
     outside = Message("d-store-1", "someone", {"id": upcoming, "type": "other", "data": {}})
     assert await wakes._receive(CHAT, outside, audited={}) is None
     assert upcoming not in wakes._done and "d-store-1" in wakes._done
+
+
+@pytest.mark.asyncio
+async def test_an_unsigned_event_of_another_chat_with_a_wakes_id_leaves_that_wait(
+    key: None, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fire's wait ends only by the delivery id the store gave its own send, on its own
+    inbox: another chat's row with the same event id ends nothing."""
+    state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
+    wakes = ChatWakes(SimpleNamespace(dashboard_state=state), ENTRY)
+
+    async def taken(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(inbox_worker, "_receive", taken)
+    one_shot = "sch_j1_1800000060"
+    waiter = wakes._waiter(one_shot)
+    wakes._sent[("addr-1", "d-own")] = one_shot  # what the store answered its send
+    other = Conversation("tab-2", "dashboard_tab-2", "2026-12-26T00:00:00")
+    outside = Message("d-other", "someone", {"id": one_shot, "type": "other", "data": {}})
+    assert await wakes._receive(other, outside, audited={}, address="addr-2") is None
+    assert not waiter.done() and one_shot not in wakes._done
+    own = Message("d-own", "crew", {"id": one_shot, "type": "other", "data": {}})
+    assert await wakes._receive(CHAT, own, audited={}, address="addr-1") is None
+    assert waiter.done() and one_shot in wakes._done
