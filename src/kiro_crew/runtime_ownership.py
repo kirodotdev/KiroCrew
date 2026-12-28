@@ -560,6 +560,21 @@ class RuntimeTenancy:
             c.session_key for c in claims if c.pid == pid and c.session_key and self._alive(c)
         )
 
+    def claimed_session_runtimes(self) -> list[tuple[object, int]]:
+        """``(target, pid)`` of each live claim a session took, one per process.
+
+        A sub-agent keeps its principal's process alive through a claim here after the
+        principal's own session has gone, so this table is the only place that still
+        names the process. Claims with no session (the OAuth mint child) are left out.
+        """
+        with self._lock:
+            claims = list(self._claims.values())
+        found: dict[int, object] = {}
+        for c in claims:
+            if c.session_key and c.pid is not None and self._alive(c):
+                found.setdefault(c.pid, c.target)
+        return [(target, pid) for pid, target in found.items()]
+
     def claims_on_runtime(self, runtime: object) -> int:
         """How many live claims name this exact OBJECT, for the kill gate.
 

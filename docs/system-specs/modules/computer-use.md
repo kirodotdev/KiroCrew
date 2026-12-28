@@ -1954,6 +1954,57 @@ A lost click or key is answered as a success, so the driver never sends one ther
 Not covered: a window of a kind that was not measured (Catalyst, full screen and hidden); a
 gateway that ends while a window is shown leaves it there. `test_computer_use_window_state_macos.py` pins the rest.
 
+### One window of several (macOS)
+
+`computer_list_apps` lists an app once, and under it each of its titled windows when there
+are several, or when two copies of the app run, on the screen, on another Space, hidden or minimized. Each has a name that the
+`app` argument of every tool that works in an open window takes: the app's name, `#`, and the
+window's id (`window_name_macos`, `AppRef.named`). `computer_launch_app` takes the name of an
+installed app, as before. No tool and no argument is added for it, and a name
+is taken only when *app* is no app's full name or bundle id. With the full name of an app that
+runs before the `#`, it means that window and is never a part of another app's name: once the
+window is closed, `Slides#31` does not reach an app called `Slides#31 Viewer`. An app that has any window in
+the window list runs, a menu-bar item or a hidden one included. Anything else means what it did, a part of an app's name among it. A line about a window that an action opened
+gives the name that the list gives it (`with_windows` for both), or none.
+
+- **A name means its window.** It is looked up at each call among the windows of the app it
+  names, and no other one is used in its place. One answer (`_ERR_NONE`) stands for each window that
+  cannot be used: closed, refused, with a title that did not come or is not whole, beyond those that are
+  read, or of an app that did not answer. A second answer would tell that a refused one is there. A read of a window goes by
+  its id only, never by its title (`_frontmost_window`, *exact*). The snapshot
+  cache is keyed by window already, so the indices of two windows never mix. The app's selected
+  text is shown only when it is in that window, and a wheel event is not sent when another window
+  of the app covers the place.
+- **What accessibility says counts**, for a window on the screen too
+  (`window_state_macos.by_accessibility`, the read that finds hidden and minimized windows).
+  A window whose title did not come has no name and is not in the list. One that the window list
+  still has on this Space, and that the app does not name when it lists all its windows
+  (`window_state_macos.all_listed`), was closed and costs the others nothing. An app that did not
+  answer in time is listed without its windows, and its line says that not all of them could be
+  looked at (`AppRef.windows_cut`). All apps of a list are asked at once
+  (`apps_macos.ask_at_once`, 1 s), and only for `computer_list_apps` (`backend.with_windows`):
+  the setup check and the look for the app in front do not wait for it.
+- **On another Space** many apps hand out only their focused and their main window. That one has
+  a name. Another one there cannot be read or used, so it has none: the app's line says how many
+  there are (`AppRef.more_away`), and a request for one says that it is on another desktop
+  (`_ERR_AWAY`). One whose title is missing or shortened in the window list can be a refused one: it is
+  not counted, and a request for it gets the one answer. The windows on this desktop keep their names. Which window has the focus in the
+  app decides this: text typed into the one here takes the focus, and the one there is out of
+  reach until the person uses it again or goes to that desktop (measured with TextEdit). For work
+  in both, the one on the other desktop comes first.
+- **Policy.** The window list's title and the app's own are both judged. A refused one on the
+  screen, or one that neither gives in full, names none of the app's windows; one off the screen is left out by itself. An app that is refused as a
+  whole is not asked for its windows.
+- **Keys** go to a process, which gives them to its focused window. When that is another one,
+  the named window is borrowed as the key window, for a web page and a chord too, and
+  nothing is sent unless it then has the keys (`other_space_macos.has_keys`). That refusal
+  names `computer_set_value`, which needs no keys. It is the way in when the app is in front
+  with another window focused, and for the second window of a hidden app.
+
+A window beyond the 16 that are read of an app (`other_space_macos.MAX_AX_WINDOWS`) has no
+name, and the app's line says that there can be such windows. A minimized window counts also when macOS puts it on no Space, in the list of hidden and
+minimized apps too. `test_computer_use_window_name_macos.py` pins these.
+
 ### A macOS launch does not ask to come forward
 
 `launch_macos.spawn_detached` passes `-g` to `/usr/bin/open`, which starts the app
@@ -12569,7 +12620,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/macos_ffi_ax.py` | The one send gate (the two root-element creators read `accessibility_trusted` and, without the grant, hand out `AX_NOT_GRANTED`, which every function here answers `kAXErrorAPIDisabled` with no call; `ax_setup_click`, the Run check's exception), accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
 | `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, the process facts the responsible-app reading needs (`all_pids`, `process_parent_and_flags`, `responsible_pid`), in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
 | `computer_use/session_macos.py` | The macOS desktop-session facts (the console owner, the window server's session dictionary, the screen lock), their closed cause codes and sentences, the setup and dispatch readings of them, and the locked-screen sentence an empty window read gives |
-| `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`_is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
+| `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
 | `computer_use/macos_keyboard_layout.py` | The current macOS keyboard layout as a `LayoutTable` (`current_table()`, read through Carbon's Text Input Sources and `UCKeyTranslate` under one lock, cached per input source id), and the key a character goes on: `parse_key()` for `press_key`, `shortcut_key()` for a menu item's character; `secure_entry()`, whether secure keyboard entry is on, for the drawing rule; fails closed with `ComputerUseError` |
 | `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), which item a background native app's chord is the shortcut of (`background_item`), which ones are never sent there (`leaves`), and the refusal (`refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
 | `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its look past the identified Dock and Notification Center backing windows and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; and, for `app_post`, whether another window of the app covers a point above the target (`window_above_target`) |

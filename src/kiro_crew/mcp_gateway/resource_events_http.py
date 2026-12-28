@@ -226,6 +226,9 @@ class EventStreams:
                     owed.append(uri)
                 continue
             self.state[uri] = restored
+            if restored.delivered:
+                # Behind, but its own last wake may have gone with the restart too.
+                owed.append(uri)
             if self.running(uri):
                 self._reopen(uri)
         return owed
