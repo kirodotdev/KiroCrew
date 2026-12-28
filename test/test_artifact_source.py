@@ -77,7 +77,7 @@ class TestRedirectedKnownFolders:
         monkeypatch.setattr(
             artifact_source,
             "windows_known_folder",
-            lambda fid: str(moved) if fid == wanted else None,
+            lambda fid, verify=True: str(moved) if fid == wanted else None,
         )
         (moved / "Makefile").parent.mkdir(parents=True)
         (moved / "Makefile").write_text("all:\n", encoding="utf-8")
@@ -87,7 +87,7 @@ class TestRedirectedKnownFolders:
     def test_no_answer_from_windows_keeps_the_home_paths(
         self, narrow_tempdir, fake_home: Path, monkeypatch
     ) -> None:
-        monkeypatch.setattr(artifact_source, "windows_known_folder", lambda fid: None)
+        monkeypatch.setattr(artifact_source, "windows_known_folder", lambda fid, verify=True: None)
         assert len(disposable_roots()) == 3
         assert classify_source(_file(fake_home / "Desktop" / "n.md")) == (COPY, "")
 
@@ -160,7 +160,7 @@ class TestClassifySourceDisposableFirst:
     def test_disposable_roots_are_canonical(
         self, narrow_tempdir, fake_home: Path, monkeypatch
     ) -> None:
-        monkeypatch.setattr(artifact_source, "windows_known_folder", lambda fid: None)
+        monkeypatch.setattr(artifact_source, "windows_known_folder", lambda fid, verify=True: None)
         roots = disposable_roots()
         assert len(roots) == 3
         assert all(os.path.isabs(r) for r in roots)

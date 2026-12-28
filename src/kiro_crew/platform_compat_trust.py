@@ -156,16 +156,19 @@ _POWERSHELL_USER_PROFILES = (
 )
 
 
+_KF_FLAG_DONT_VERIFY = 0x00004000
 _FOLDERID_DESKTOP = "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"
 _FOLDERID_DOWNLOADS = "{374DE290-123F-4565-9164-39C4925E467B}"
 
 
-def windows_known_folder(folder_id: str) -> str | None:
+def windows_known_folder(folder_id: str, *, verify: bool = True) -> str | None:
     """A Known Folder's current path, or ``None`` when Windows cannot say.
 
     ``None`` is the fail-closed answer for every caller: a check that needs to
     know what is in the folder cannot proceed on a guess. The folder may have been
     moved (OneDrive backup, folder redirection), so it need not sit under the profile.
+    ``verify=False`` passes ``KF_FLAG_DONT_VERIFY``, so a folder on an offline share is
+    answered without waiting on the network.
     """
 
     if not IS_WINDOWS:
@@ -191,7 +194,9 @@ def windows_known_folder(folder_id: str) -> str | None:
         out = ctypes.c_wchar_p()
         shell32 = ctypes.windll.shell32  # type: ignore[attr-defined]
         ole32 = ctypes.windll.ole32  # type: ignore[attr-defined]
-        result = shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(out))
+        result = shell32.SHGetKnownFolderPath(
+            ctypes.byref(guid), 0 if verify else _KF_FLAG_DONT_VERIFY, None, ctypes.byref(out)
+        )
         if result != 0 or not out.value:
             return None
         try:

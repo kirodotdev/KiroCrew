@@ -15,7 +15,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import hooks
-from kiro_crew.artifact_source import LINK, classify_source
+from kiro_crew.artifact_source import LINK, classify_source, redirected_folder_roots
 from kiro_crew.artifacts import (
     MAX_CONTENT_BYTES,
     ArtifactNotFoundError,
@@ -142,6 +142,12 @@ async def _promote_verdict(
             # Comparison kept INLINE (not factored into a helper): CodeQL's taint
             # tracker only recognises the containment guard in this shape.
             if p == r or p.is_relative_to(r):
+                return True
+        # A Windows Desktop or Downloads moved off the profile is the user's own
+        # folder: a copy of a file in it is read once, never linked.
+        for moved in redirected_folder_roots():
+            m = strip_extended_length_prefix(Path(moved))
+            if p == m or p.is_relative_to(m):
                 return True
         return False
 

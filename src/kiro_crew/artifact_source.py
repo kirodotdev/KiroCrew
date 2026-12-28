@@ -212,16 +212,28 @@ def disposable_roots() -> list[str]:
     artifact that quietly empties itself when that happens is worse than no
     artifact.
     """
+    return _home_disposable_roots() + redirected_folder_roots()
+
+
+def _home_disposable_roots() -> list[str]:
     home = _home()
-    roots = [
+    return [
         canonical_path(_tempdir()),
         canonical_path(os.path.join(home, "Downloads")),
         canonical_path(os.path.join(home, "Desktop")),
     ]
-    # On Windows either folder can be moved (OneDrive backup, folder redirection),
-    # so ask the shell as well. No answer adds nothing: the two ~ paths still stand.
+
+
+def redirected_folder_roots() -> list[str]:
+    """Windows Downloads and Desktop where the shell says they are, when moved.
+
+    Asked after the home-based roots in :func:`classify_source`, so a save from a
+    local folder never waits on this lookup. No answer adds nothing. The path is
+    read without verifying it exists, so an offline share does not stall the call.
+    """
+    roots = []
     for folder_id in (_FOLDERID_DOWNLOADS, _FOLDERID_DESKTOP):
-        moved = windows_known_folder(folder_id)
+        moved = windows_known_folder(folder_id, verify=False)
         if moved:
             roots.append(canonical_path(moved))
     return roots
@@ -281,7 +293,10 @@ def classify_source(path: str) -> tuple[str, str]:
         return COPY, ""
 
     # (1) Disposable first — before any repo detection.
-    for root in disposable_roots():
+    for root in _home_disposable_roots():
+        if _contains(root, resolved):
+            return COPY, ""
+    for root in redirected_folder_roots():
         if _contains(root, resolved):
             return COPY, ""
 
