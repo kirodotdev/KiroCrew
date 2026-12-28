@@ -93,7 +93,7 @@ The third reader may read nothing else, so the button carries the loss. It adds 
 
 For scripts and code, "every step" means every recognised action.
 
-**Buttons in the code.** Each program, subcommand, flag, path and call that the rule table knows is drawn as a small button inside its line: light fill, thin rounded border, space around the text. A button never wraps inside itself. Hover, focus and press change how it looks, and open a popover beside it with the plain meaning. A short name or function defined earlier in the command is described by what it stands for. A phone uses a tap. Operators, heredoc end markers, language keywords, argument names and literals stay plain text, and so does anything with no known meaning. Line numbers share the text baseline of their line. One hint line above the view says to hover, or on a phone to tap. The buttons use the product's existing chip styling and popover.
+**Buttons in the code.** Each program, subcommand, flag, path and call that the rule table knows is drawn as a small button inside its line: light fill, thin rounded border, space around the text. A button never wraps inside itself. Hover, focus and press change how it looks, and open a popover beside it with the plain meaning. A variable or other substituted value is shown as written and is never worked out, so a delete target is named only when the command writes it literally. A phone uses a tap. Operators, heredoc end markers, language keywords, argument names and literals stay plain text, and so does anything with no known meaning. Line numbers share the text baseline of their line. One hint line above the view says to hover, or on a phone to tap. The buttons use the product's existing chip styling and popover.
 
 ![Phone, a script opened and a popover showing](assets/approval-card-readable/phone-step-open.png)
 
@@ -150,7 +150,7 @@ Kinds: `read`, `write`, `delete`, `network`, `cloud`, `program` and `unknown`.
 
 - programs and their subcommands, such as `grep`, `cd`, `git commit`, `aws ec2 terminate-instances`;
 - their common flags, and what each target position means;
-- shell forms: pipes, redirects, `&&`, loops, variables assigned in the command, short functions;
+- shell forms: pipes, redirects, `&&`, loops, variable assignments, short functions;
 - line descriptions for script languages: imports, file, network, cloud and program-start calls, with their arguments;
 - the recognised delete, write, network, cloud and program-start calls of Python and other script languages.
 

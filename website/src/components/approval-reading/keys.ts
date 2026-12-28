@@ -120,7 +120,6 @@ export const MESSAGE_KEYS: Readonly<Record<string, string>> = {
   'f.stack_name': 'components.approvalReading.f_stack_name',
   'f.query': 'components.approvalReading.f_query',
   'f.output_format': 'components.approvalReading.f_output_format',
-  'w.short': 'components.approvalReading.w_short',
   'w.wrapper_sudo': 'components.approvalReading.w_wrapper_sudo',
   'w.wrapper_xargs': 'components.approvalReading.w_wrapper_xargs',
   'w.folder': 'components.approvalReading.w_folder',
@@ -227,6 +226,7 @@ export const LOSS_KEYS: Readonly<Record<string, string>> = {
   'container': 'components.approvalReading.loss_container',
   'cluster_resource': 'components.approvalReading.loss_cluster_resource',
   'branch': 'components.approvalReading.loss_branch',
+  'overwrite': 'components.approvalReading.loss_overwrite',
 }
 export const LOSS_ANY_KEYS: Readonly<Record<string, string>> = {
   'server': 'components.approvalReading.loss_any_server',
@@ -246,6 +246,7 @@ export const LOSS_ANY_KEYS: Readonly<Record<string, string>> = {
   'container': 'components.approvalReading.loss_any_container',
   'cluster_resource': 'components.approvalReading.loss_any_cluster_resource',
   'branch': 'components.approvalReading.loss_any_branch',
+  'overwrite': 'components.approvalReading.loss_any_overwrite',
   'remote_history': 'components.approvalReading.loss_any_remote_history',
   'local_changes': 'components.approvalReading.loss_any_local_changes',
   'untracked_files': 'components.approvalReading.loss_any_untracked_files',

@@ -7,28 +7,8 @@ is reported as not recognised, never as harmless.
 from __future__ import annotations
 
 import ast
-import collections
 import warnings
 from typing import Any, NamedTuple
-
-#: Names and attributes that can rebind a name without spelling a store of it.
-_REBINDERS = frozenset(
-    {
-        "globals",
-        "locals",
-        "vars",
-        "exec",
-        "eval",
-        "setattr",
-        "__setattr__",
-        "getattr",
-        "__import__",
-        "__builtins__",
-        "builtins",
-        "__dict__",
-        "modules",
-    }
-)
 
 
 class Effect(NamedTuple):
@@ -94,35 +74,32 @@ def _name(node: ast.AST) -> str:
     return ""
 
 
-def _text(node: ast.AST | None, constants: dict[str, str]) -> str:
-    """A literal string, or one a module-level name was given; else ""."""
+def _text(node: ast.AST | None) -> str:
+    """A string written where it is used, a ``Path`` of one included; else ""."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
-    if isinstance(node, ast.Name):
-        return constants.get(node.id, "")
     if (
         isinstance(node, ast.Call)
         and _name(node.func).split(".")[-1] == "Path"
         and len(node.args) == 1
     ):
-        return _text(node.args[0], constants)
+        return _text(node.args[0])
     return ""
 
 
 def _effect(
     call: ast.Call,
-    constants: dict[str, str],
     defined: frozenset[str] = frozenset(),
     imported: frozenset[str] = frozenset(),
 ) -> Effect | None:
     name = _name(call.func)
     last = name.rsplit(".", 1)[-1]
     first = call.args[0] if call.args else None
-    target = _text(first, constants)
-    receiver = _text(call.func.value, constants) if isinstance(call.func, ast.Attribute) else ""
+    target = _text(first)
+    receiver = _text(call.func.value) if isinstance(call.func, ast.Attribute) else ""
     if name in _RUN_CALLS:
         if isinstance(first, ast.List) and first.elts:
-            words = [_text(item, constants) for item in first.elts]
+            words = [_text(item) for item in first.elts]
             shown = " ".join(word or "…" for word in words)
         else:
             shown = target
@@ -150,7 +127,7 @@ def _effect(
         for keyword in call.keywords:
             if keyword.arg == "mode":
                 mode_node = keyword.value
-        mode = _text(mode_node, constants)
+        mode = _text(mode_node)
         # An imported name's ``open`` may take its arguments in another order.
         other = not path_first and name.split(".")[0] in imported
         if name == "os.open" or other or (mode_node is not None and not mode):
@@ -182,55 +159,12 @@ def _effect(
     return Effect("unknown", {"name": name or "?"}, 4, unchecked=True)
 
 
-def _constants(tree: ast.Module) -> dict[str, tuple[int, str]]:
-    """Names given a value exactly once, by a top-level assignment: its end line and text.
-
-    Such a name cannot hold anything else later, inside a function included.
-    """
-    stores: collections.Counter[str] = collections.Counter()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name):
-            if node.id in _REBINDERS:
-                return {}
-            stores[node.id] += not isinstance(node.ctx, ast.Load)
-        elif isinstance(node, ast.Attribute):
-            # A frame's or a function's own namespace can store any name.
-            if node.attr in _REBINDERS or node.attr.startswith(("__", "f_")):
-                return {}
-            # ``__main__.name = ...`` stores a module name too.
-            stores[node.attr] += not isinstance(node.ctx, ast.Load)
-        elif isinstance(node, ast.arg):
-            stores[node.arg] += 1
-        elif isinstance(node, ast.alias):
-            if node.name == "*":
-                return {}
-            stores[node.asname or node.name.split(".")[0]] += 1
-        elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            stores.update(node.names)
-        else:
-            # A def, a class, an ``except ... as`` or a match capture.
-            name = getattr(node, "name", None) or getattr(node, "rest", None)
-            if isinstance(name, str):
-                stores[name] += 1
-    out: dict[str, tuple[int, str]] = {}
-    texts: dict[str, str] = {}
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
-            value = _text(node.value, texts)
-            if value and isinstance(target, ast.Name) and stores[target.id] == 1:
-                out[target.id] = (node.end_lineno or node.lineno, value)
-                texts[target.id] = value
-    return out
-
-
 def read_python(source: str) -> list[Statement] | None:
     """Each top-level statement of *source* with its recognised calls; None if unreadable."""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             tree = ast.parse(source)
-        fixed = _constants(tree)
         defined = frozenset(
             n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
         )
@@ -243,20 +177,13 @@ def read_python(source: str) -> list[Statement] | None:
             "Path"
         }  # ``Path(x).open`` and its methods are known
         out: list[Statement] = []
-        # ``fixed`` is in source order, so each name is taken up once.
-        pending = collections.deque(fixed.items())
-        known: dict[str, str] = {}
         for node in tree.body:
             effects: list[Effect] = []
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 effects.append(Effect("import", {}, 1))
-            # A value counts only after its assignment has run.
-            while pending and pending[0][1][0] < node.lineno:
-                name, (_, text) = pending.popleft()
-                known[name] = text
             for child in ast.walk(node):
                 if isinstance(child, ast.Call):
-                    effect = _effect(child, known, defined, imported)
+                    effect = _effect(child, defined, imported)
                     if effect is not None and effect not in effects:
                         effects.append(effect)
             effects.sort(key=lambda e: -e.rank)

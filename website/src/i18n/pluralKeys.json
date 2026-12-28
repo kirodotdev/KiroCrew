@@ -546,6 +546,7 @@
   "components.approvalReading.loss_container",
   "components.approvalReading.loss_cluster_resource",
   "components.approvalReading.loss_branch",
+  "components.approvalReading.loss_overwrite",
   "components.approvalReading.run_steps",
   "components.approvalReading.allow_many"
 ]

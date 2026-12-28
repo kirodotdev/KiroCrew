@@ -15,7 +15,7 @@ export function say({ k, a }: Pick<ReadingMessage, 'k' | 'a'>): string {
   return key ? i18nT(key, shown(a)) : i18nT('components.approvalReading.u_line_unknown')
 }
 
-const KEEPS_VERB = new Set(['remote_history', 'local_changes'])
+const KEEPS_VERB = new Set(['remote_history', 'local_changes', 'overwrite'])
 
 function lossPhrase({ noun, count }: ReadingLoss): string {
   if (count > 0 && LOSS_KEYS[noun]) return i18nT(LOSS_KEYS[noun], { count })

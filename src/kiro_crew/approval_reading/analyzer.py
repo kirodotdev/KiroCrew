@@ -9,7 +9,6 @@ be trusted to mean, and anything not understood is "not checked", never harmless
 
 from __future__ import annotations
 
-import collections
 import functools
 import json
 import posixpath
@@ -55,13 +54,6 @@ _ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$", re.DOTALL)
 _PYTHON = re.compile(r"^python(\d(\.\d+)?)?$")
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 _SPLIT = frozenset({";", "&&", "||", "\n", "&", ""})
-#: Lower-case variables a shell rewrites itself. The upper-case ones are too many to
-#: list, so a name with no lower-case letter is never taken as known.
-_SHELL_SET = frozenset(
-    "status pipestatus match argv dirstack path cdpath fpath manpath mailpath "
-    "module_path psvar reply".split()
-)
-
 #: How much a step's heading deserves an effect over the others of the same step.
 _DELETE, _UNCHECKED, _SCRIPT, _WRITE, _CLOUD, _NETWORK, _PROGRAM, _READ = (
     100,
@@ -95,19 +87,8 @@ _PYTHON_FLAGS = re.compile(r"-[bBdEiIOPqRsSuv]*[cm]?")
 #: Short flags of ``git clean`` and ``git push`` that take no value of their own.
 _DRY_RUN = re.compile(r"-[dfiqvuxX]*n[dfiqvuxXn]*")
 _FILE_NAME = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
-#: Builtins after which a variable's earlier value may not hold.
+#: Builtins that set variables and leave files alone.
 _REBINDS = frozenset({"read", "unset", "declare", "local", "readonly", "typeset", "for"})
-#: With any of these, no variable's value is taken as certain.
-_UNFOLLOWED = re.compile(
-    r"[`(|&]|(?<!\S)\.(?!\S)|\b(?:declare|eval|export|for|getopts|let|local|mapfile|printf"
-    r"|popd|pushd|read|readarray|readonly|select|set|shift|source|typeset|unset|wait)\b"
-)
-#: One literal assignment, ended by ``;`` or a new line.
-_LEADING = re.compile(
-    r"""\s*([A-Za-z_][A-Za-z0-9_]*)=(?:"([\w ./:=@,+-]*)"|'([\w ./:=@,+-]*)'|([\w./:=@,+-]*))"""
-    r"""[ \t]*(?:;|\n)"""
-)
-_USE = re.compile(r'"?\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})"?')
 #: One backtick substitution. Matching left to right pairs the ticks.
 _BACKTICKS = re.compile(r"`[^`]*`")
 #: ``git push`` / ``git clean`` flags that take no value, so none can swallow a ``-n``.
@@ -162,7 +143,6 @@ class _Reading:
     losses: dict[str, int] = field(default_factory=dict)
     unchecked: bool = False
     wanted: list[str] = field(default_factory=list)
-    variables: dict[str, str] = field(default_factory=dict)
     functions: set[str] = field(default_factory=set)
     aliases: set[str] = field(default_factory=set)
     path_changed: bool = False
@@ -199,7 +179,7 @@ class _Too(Exception):
     """The command is past a bound; it is shown raw."""
 
 
-def _value(word: ShellWord, reading: _Reading) -> str | None:
+def _value(word: ShellWord) -> str | None:
     """The word's text after quoting, or None when it is decided at run time."""
     raw = word.raw
     if SUBST in raw or "`" in raw or "$(" in raw:
@@ -210,11 +190,8 @@ def _value(word: ShellWord, reading: _Reading) -> str | None:
         return None
     if len(tokens) != 1:
         return "" if not tokens else None
-    text = tokens[0]
-    if "$" in text and "'" not in raw:
-        use = _USE.fullmatch(raw)
-        return reading.variables.get(use.group(1) or use.group(2)) if use else None
-    return text
+    # A substituted value is never worked out: the card names only what is written.
+    return None if "$" in tokens[0] and "'" not in raw else tokens[0]
 
 
 def _glued_backtick(source: str) -> bool:
@@ -228,40 +205,10 @@ def _glued_backtick(source: str) -> bool:
     )
 
 
-def _leading_values(source: str) -> dict[str, str]:
-    """The variables whose value is certain: one shape, and nothing outside it.
-
-    Plain literal assignments at the very start of a command that holds no subshell,
-    pipe, background job, backtick or builtin that writes a variable, each name then
-    mentioned only as ``$name`` or ``${name}``. Anything else is shown as written.
-    """
-    if _UNFOLLOWED.search(source) or re.search(r"\bIFS\b", source):
-        # A changed IFS splits a plain use in places this reader does not see.
-        return {}
-    # Each name's mentions that are not a plain use, counted in one pass.
-    mentions: collections.Counter[str] = collections.Counter()
-    for word in re.finditer(r"[A-Za-z0-9_]+", source):
-        start, end = word.span()
-        dollar = source.startswith("$", start - 1) if start else False
-        twice = start > 1 and source.startswith("$$", start - 2)
-        braced = start > 1 and source.startswith("${", start - 2) and source.startswith("}", end)
-        if not (dollar and not twice or braced):
-            mentions[word.group()] += 1
-    values: dict[str, str] = {}
-    at = 0
-    while match := _LEADING.match(source, at):
-        name = match.group(1)
-        if mentions[name] == 1 and name.upper() != name and name not in _SHELL_SET:
-            values[name] = next(v for v in match.group(2, 3, 4) if v is not None)
-        at = match.end()
-    return values
-
-
-def _shown(word: ShellWord, reading: _Reading) -> str:
-    value = _value(word, reading)
-    # An unquoted variable holding spaces is several words: keep it as written.
-    split = value is not None and word.raw.startswith("$") and any(c.isspace() for c in value)
-    return word.raw if value is None or split else value
+def _shown(word: ShellWord) -> str:
+    """The word without its quoting, or as written when something stands in it."""
+    value = _value(word)
+    return word.raw if value is None else value
 
 
 def _is_python(name: str) -> bool:
@@ -418,7 +365,7 @@ class _Shell:
             if "<<" in op:
                 continue
             word = target or operator
-            path = _value(word, reading) if target else op.lstrip("0123456789&<>|")
+            path = _value(word) if target else op.lstrip("0123456789&<>|")
             if not target and re.search(r"""["'$\\`]""", path or ""):
                 # A name typed against ``>`` is not unquoted here, so it is not known.
                 path = None
@@ -497,34 +444,11 @@ class _Shell:
     ) -> None:
         reading = self.reading
         head = argv[0]
-        name = _value(head, reading)
+        name = _value(head)
         args = argv[1:]
         if name is None:
             self.reading.unread(step, "u.dynamic", name=head.raw)
             reading.dirty = True
-            return
-        if head.raw.startswith("$") and name:
-            # A short name set earlier: read what it stands for.
-            expanded = name.split()
-            self.parts.append(_part(head, "", "w.short", value=name))
-            values = [*expanded[1:], *(_shown(w, reading) for w in args)]
-            real = expanded[0] if expanded else ""
-            doubt = self._unchecked_name(real) if real else None
-            if doubt and "/" in real and real.endswith((".sh", ".py")):
-                self._script(head, real, "python" if real.endswith(".py") else "shell", step)
-                return
-            if doubt:
-                reading.unread(step, doubt[0], name=doubt[1])
-            program = posixpath.basename(real)
-            self._known(
-                command,
-                program,
-                values,
-                args,
-                step,
-                offset=len(expanded) - 1,
-                doubted=bool(doubt),
-            )
             return
         if name in reading.functions:
             step.say("s.call_function", _PROGRAM, name=name)
@@ -548,7 +472,7 @@ class _Shell:
             return
         if doubt:
             reading.unread(step, doubt[0], name=doubt[1])
-        values = [_shown(w, reading) for w in args]
+        values = [_shown(w) for w in args]
         self._known(
             command,
             program,
@@ -556,7 +480,6 @@ class _Shell:
             args,
             step,
             head=None if doubt else head,
-            offset=0,
             doubted=bool(doubt),
         )
 
@@ -595,11 +518,9 @@ class _Shell:
         step: _Step,
         *,
         head: ShellWord | None = None,
-        offset: int,
         doubted: bool = False,
     ) -> None:
-        """Read *program* run with *values*; *args* are the words to mark, *offset*
-        the number of values that have no word here (a short name's own)."""
+        """Read *program* run with *values*; *args* are their words, to mark."""
         reading = self.reading
         table = rules()["programs"]
         base = "python" if _is_python(program) else program
@@ -607,9 +528,7 @@ class _Shell:
         sub = positional[0][1] if positional else ""
         key = f"{base} {sub}" if f"{base} {sub}" in table else base
         ident = table.get(key)
-        word_of = {
-            i: args[i - offset] for i in range(offset, len(values)) if i - offset < len(args)
-        }
+        word_of = dict(enumerate(args))
         if not doubted:
             if ident and head is not None:
                 self.parts.append(_part(head, "kw", f"p.{ident}"))
@@ -634,7 +553,6 @@ class _Shell:
             step.say("s.define_alias", _PROGRAM, "warn")
         elif base in ("source", ".", "eval"):
             reading.path_changed = True
-            reading.variables.clear()
             reading.unread(
                 step, "u.eval" if base == "eval" else "u.source", name=_names(values[:1])
             )
@@ -684,7 +602,7 @@ class _Shell:
         elif base == "dd" and any(v.startswith("of=") for v in values):
             path = next(v[3:] for v in values if v.startswith("of="))
             step.say("s.overwrite", _DELETE, "bad", path=path)
-            reading.lose(step, "files", 1)
+            reading.lose(step, "overwrite", 1)
         elif base == "find" and any(v in _FIND_ACTIONS | _FIND_OUTPUTS for v in values):
             self._find(values, step)
             reading.dirty = True
@@ -894,12 +812,10 @@ class _Shell:
         if self.depth >= 2:
             self.reading.unread(step, "u.nested")
             return
-        # A child does not see the parent's unexported variables.
-        saved = self.reading.variables, self.reading.folder
-        self.reading.variables = {}
+        saved = self.reading.folder
         inner = _Shell(code, self.reading, self.depth + 1, Numbering())
         entries = inner.steps()
-        self.reading.variables, self.reading.folder = saved
+        self.reading.folder = saved
         for entry in entries:
             step.bad = step.bad or bool(entry.get("bad"))
             for message in (entry["title"], *entry.get("notes", [])):
@@ -981,7 +897,7 @@ class _Shell:
                 return
         if inline is not None:
             word = word_of.get(inline + 1)
-            code = _value(word, reading) if word is not None else None
+            code = _value(word) if word is not None else None
             step.say("s.inline", _PROGRAM)
             if code is None:
                 reading.unread(step, "u.dynamic", name=word.raw if word else base)
@@ -1058,13 +974,11 @@ class _Shell:
             return
         # The script runs in its own process: what it defines ends with it.
         saved = (
-            reading.variables,
             set(reading.functions),
             set(reading.aliases),
             reading.path_changed,
             reading.folder,
         )
-        reading.variables = {}
         losses_before = dict(reading.losses)
         unchecked_before = reading.unchecked
         reading.unchecked = False
@@ -1083,7 +997,6 @@ class _Shell:
                 for e in inner.steps()
             ]
         (
-            reading.variables,
             reading.functions,
             reading.aliases,
             reading.path_changed,
@@ -1162,7 +1075,6 @@ def _walk(
     if len(command) > MAX_COMMAND:
         raise _Too
     reading = _Reading(files=files, locate=locate)
-    reading.variables = _leading_values(command)
     return reading, _Shell(command, reading, 0, Numbering()).steps()
 
 

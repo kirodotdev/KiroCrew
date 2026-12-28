@@ -1,3 +1,4 @@
+import { lossList } from './words'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
@@ -23,5 +24,11 @@ describe('the approve button words', () => {
     const { container } = show(<SoftConfirmActions rule="r" readingId="a" onAllowOnce={noop} onAlwaysSaved={noop} onError={noop} />)
     await vi.waitFor(() => expect(container.querySelector('[data-loss]')).toBeTruthy())
     expect(screen.getByTestId('soft-confirm-allow-once').textContent).toBe('Allow once')
+  })
+})
+
+describe('an overwrite', () => {
+  it('is worded as one, not as a delete', () => {
+    expect(lossList([{ noun: 'overwrite', count: 1 }])).toBe('Overwrite 1 file')
   })
 })

@@ -459,3 +459,23 @@ def test_a_quoted_name_typed_against_the_redirect_is_not_previewed() -> None:
         "cat <<'E' >'x.sh'\necho hi\nE\nbash x.sh", {"x.sh": analyzer.Script("echo old")}
     )
     assert "echo old" not in str(reading["steps"])
+
+
+@pytest.mark.parametrize(
+    ("command", "written"),
+    [("d=build; rm -r $d", "$d"), ('d=build; rm "${d}/x"', '"${d}/x"')],
+)
+def test_a_substituted_delete_target_shows_as_written(command: str, written: str) -> None:
+    reading = analyzer.analyze(command)
+    assert reading["steps"][-1]["title"]["a"]["path"] == written
+
+
+def test_a_python_name_is_not_resolved_to_a_delete_target() -> None:
+    reading = analyzer.analyze("python3 -c 'import os; p = \"x\"; os.remove(p)'")
+    assert "c.delete_files" in str(reading["steps"])
+    assert "c.delete_path" not in str(reading["steps"])
+
+
+def test_dd_over_a_file_is_an_overwrite_not_a_delete() -> None:
+    reading = analyzer.analyze("dd if=a of=b")
+    assert reading["losses"] == [{"noun": "overwrite", "count": 1}]
