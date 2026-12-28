@@ -143,6 +143,29 @@ async def test_a_finished_turn_is_not_restored_after_a_failed_continue(tmp_path,
     assert not any("[INTERRUPTED TURN" in prompt for prompt in kas.history)
 
 
+@pytest.mark.parametrize("answered", [False, True])
+def test_a_resume_goes_on_with_the_newest_request_that_got_no_answer(answered):
+    """A later request that failed is the one to finish; one that was answered is not."""
+    from kiro_crew.dashboard.cut_turn import cut_turn_preamble
+
+    slot = MagicMock(_owed_cut_turn=("", ""))
+    rows = [{"role": "user", "content": _CUT, "ts": "1"}]
+    assert _CUT in cut_turn_preamble(slot, rows, resume_row=None, resumed=True)
+
+    rows += [
+        {"role": "inject", "content": _MANUAL_RESUME_MSG, "meta": {"injectKind": "recovery"}},
+        {"role": "error", "content": "throttled"},
+        {"role": "user", "content": "Reply with exactly MSG-3", "ts": "2"},
+        {"role": "assistant" if answered else "error", "content": "MSG-3 or throttled"},
+    ]
+    for resumed in (False, True):
+        block = cut_turn_preamble(slot, rows, resume_row=None, resumed=resumed)
+        assert (_CUT in block, "MSG-3" in block) == (answered, not answered)
+
+    # The window dropped every request: the text stays.
+    assert block == cut_turn_preamble(slot, rows[-1:], resume_row=None, resumed=True)
+
+
 @pytest.mark.parametrize(
     ("carried", "landed", "retry_waits", "kept"),
     [
@@ -156,9 +179,9 @@ async def test_a_finished_turn_is_not_restored_after_a_failed_continue(tmp_path,
 def test_what_drops_the_owed_turn(carried, landed, retry_waits, kept):
     from kiro_crew.dashboard.cut_turn import settle_cut_turn
 
-    slot = MagicMock(_owed_cut_turn="the cut turn")
+    slot = MagicMock(_owed_cut_turn=("the row", "the cut turn"))
     slot._queue = [{"kind": SYNTHETIC_RECOVERY_KIND}] if retry_waits else [{"content": "hi"}]
 
     settle_cut_turn(slot, carried=carried, landed=landed)
 
-    assert bool(slot._owed_cut_turn) is kept
+    assert bool(slot._owed_cut_turn[1]) is kept

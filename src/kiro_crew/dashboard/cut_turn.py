@@ -17,6 +17,36 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def rows_above(rows: list[dict[str, Any]], row: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """*rows* above *row*, the Resume's own, found by identity; all of them without one."""
+    for i in range(len(rows) - 1, -1, -1):
+        if rows[i] is row:
+            return rows[:i]
+    return rows
+
+
+def _unanswered_turn(rows: list[dict[str, Any]]) -> tuple[int, int] | None:
+    """The newest turn in *rows* that ended with no answer: its opener, and its end."""
+    # circular import: the dashboard state and the context builder import the turn code.
+    from kiro_crew.context_assembly.replay import opens_turn
+    from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
+
+    end, last = len(rows), ""
+    for i in range(len(rows) - 1, -1, -1):
+        row = rows[i]
+        if opens_turn(row, TURN_OPENING_INJECT_KINDS):
+            if last != "assistant":
+                return i, end
+            end, last = i, ""
+        elif not last and row.get("role") in ("assistant", "error") and row.get("content"):
+            last = str(row["role"])
+    return None
+
+
+def _row_key(row: dict[str, Any]) -> str:
+    return f"{row.get('ts')} {row.get('content')}"
+
+
 def cut_turn_preamble(
     slot: _ChatSlot,
     rows: list[dict[str, Any]],
@@ -28,22 +58,34 @@ def cut_turn_preamble(
 
     Built when this turn *resumed* the session natively. It is owed until a prompt that
     carried it lands (:func:`settle_cut_turn`): an attempt the model refused (a throttle, a
-    dropped connection) is rewound with it, so the next attempt gets the same text. The
-    caller puts it in front of the finished prompt, after the egress scrub, which would
-    otherwise neutralize the block's own (registered) frame.
+    dropped connection) is rewound with it, so the next attempt gets the same text. A
+    request that came later and failed too is the one the next Resume goes on with, so
+    the block is then built from that one. The caller puts it in front of the finished
+    prompt, after the egress scrub, which would otherwise neutralize the block's own
+    (registered) frame.
     """
+    above = rows_above(rows, resume_row)
+    owed_by, owed = slot._owed_cut_turn
+    if owed:
+        newest = _unanswered_turn(above)
+        # Not in the window any more: keep the text.
+        resumed = newest is not None and (resumed or _row_key(above[newest[0]]) != owed_by)
+        above = above[: newest[1]] if newest else above
     if resumed:
         # circular import: the dashboard state and the context builder import the turn code.
         from kiro_crew.context import build_interrupted_turn_preamble
+        from kiro_crew.context_assembly.replay import opens_turn
         from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
 
         built = build_interrupted_turn_preamble(
-            rows, current=resume_row, opener_inject_kinds=TURN_OPENING_INJECT_KINDS
+            above, opener_inject_kinds=TURN_OPENING_INJECT_KINDS
         )
-        slot._owed_cut_turn = built or slot._owed_cut_turn
-    if slot._owed_cut_turn:
+        if built:
+            opener = next(r for r in reversed(above) if opens_turn(r, TURN_OPENING_INJECT_KINDS))
+            owed_by, owed = slot._owed_cut_turn = (_row_key(opener), built)
+    if owed:
         logger.info("Restoring the interrupted turn of slot %s", slot.key)
-    return slot._owed_cut_turn
+    return owed
 
 
 def settle_cut_turn(slot: _ChatSlot, *, carried: bool, landed: bool) -> None:
@@ -55,4 +97,4 @@ def settle_cut_turn(slot: _ChatSlot, *, carried: bool, landed: bool) -> None:
     from kiro_crew.dashboard.chat_utils_injected_rows import is_synthetic_recovery_item
 
     if landed and (carried or not any(map(is_synthetic_recovery_item, slot._queue))):
-        slot._owed_cut_turn = ""
+        slot._owed_cut_turn = ("", "")
