@@ -5353,6 +5353,7 @@
       "search": "Buscar",
       "search_everywhere": "Buscar en todo",
       "show_or_focus_the_kiro_crew_window": "Mostrar o enfocar la ventana de {{productName}}",
+      "split_view_read_failed": "El atajo de Vista dividida no aparece aquí porque no se pudo leer el ajuste de Vista dividida.",
       "use_ctrl_not_option_for_chat_1_9": "Usar ⌃ Ctrl (no ⌥ Option) para los chats 1–9",
       "use_ctrl_not_option_for_chat_1_to_9": "Usar Ctrl (no Option) para los chats 1 a 9",
       "browser_reserved_hint": "En una pestaña del navegador, el navegador captura estos atajos antes de que la página los reciba — las alternativas funcionan en todas partes; la aplicación de escritorio admite ambas.",

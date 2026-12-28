@@ -1,8 +1,7 @@
 import { savePrefExplicitly } from '../lib/uiPrefs'
 import { safeGetItem } from '../utils/safeStorage'
 import { Fragment, useEffect, useRef, useState, useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { fetchDashboardConfig } from '../api/dashboardConfigQuery'
+import { useSplitChordWorks } from '../hooks/splitChord'
 import { X, Keyboard } from 'lucide-react'
 import { DEFAULT_SHORTCUTS, formatShortcut, formatChordCaps, isMacPlatform, resolveShortcutDef, SHORTCUT_GROUPS, shortcutGroupLabel, shortcutLabel, SHORTCUTS_ENABLED_KEY, SHORTCUTS_ENABLED_EVENT, IS_MAC, MAC_CTRL_DIGITS_KEY, type ShortcutDef } from '../hooks/useKeyboardShortcuts'
 import { useQuickSearchShortcut } from '../hooks/useQuickSearchShortcut'
@@ -14,7 +13,7 @@ import { formatAcceleratorKeys, type GlobalHotkeyInfo } from '../lib/globalHotke
 import { isElectron } from '../lib/electron'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
 import { useTerminalEnabled } from '../utils/terminalRegistry'
-import { Toggle, SearchInput, FilteredEmpty } from './ui'
+import { Btn, Toggle, SearchInput, FilteredEmpty } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
@@ -86,16 +85,6 @@ export function useShortcutPrefs() {
   const toggleMacCtrl = (v: boolean) => save(MAC_CTRL_DIGITS_KEY, v, setMacCtrl)
 
   return { enabled, macCtrl, toggle, toggleMacCtrl, saveError }
-}
-
-/** Whether Settings → Chat → Split View (`dashboard.session_grid`) is enabled. */
-export function useSplitViewEnabled(): boolean {
-  const { data } = useQuery<{ session_grid?: boolean }>({
-    queryKey: ['dashboardConfig'],
-    queryFn: fetchDashboardConfig,
-    staleTime: 30_000,
-  })
-  return data?.session_grid === true
 }
 
 /**
@@ -502,12 +491,12 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
   }
 
   const submitCommentsTaken = useSubmitCommentsChordTaken()
-  const splitViewEnabled = useSplitViewEnabled()
+  const { works: splitWorks, unread: splitUnread, query: splitQuery } = useSplitChordWorks()
   const filteredGroups = useMemo(() => {
     void layout // chord glyphs follow the keyboard layout
     void submitCommentsTaken // `groupShortcuts` leaves the row out while it is taken
     return SHORTCUT_GROUPS.map(group => {
-      const entries = groupShortcuts(group, macCtrl, { splitViewEnabled })
+      const entries = groupShortcuts(group, macCtrl, { splitViewEnabled: splitWorks })
       const groupName = shortcutGroupLabel(group).toLowerCase()
       const matchingEntries = entries.filter(s => {
         if (!normalizedQuery) return true
@@ -524,7 +513,7 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
       })
       return { group, entries: matchingEntries }
     }).filter(g => g.entries.length > 0)
-  }, [layout, macCtrl, normalizedQuery, queryWithoutPlus, submitCommentsTaken, splitViewEnabled])
+  }, [layout, macCtrl, normalizedQuery, queryWithoutPlus, submitCommentsTaken, splitWorks])
 
   const showSearchEverywhere = useMemo(() => {
     void layout
@@ -680,6 +669,12 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
               <span>{i18nT('components.shortcutsModal.use_ctrl_not_option_for_chat_1_9')}</span>
             </span>
           </div>
+        )}
+        {/* No hand-off: this window opens over any page, and leaving that page would discard an
+            unsaved draft on it (the allowed handles in IMessagePanel). */}
+        {splitUnread && (
+          <ErrorNotice impact="partial" message={i18nT('components.shortcutsModal.split_view_read_failed')} read testId="split-view-read-error" className="mt-3"
+            actions={<Btn type="button" busy={splitQuery.isFetching} onClick={() => { void splitQuery.refetch() }}>{i18nT('components.mobileConnect.try_again')}</Btn>} />
         )}
         {saveError && (
           <ErrorNotice variant="inline" message={saveError} askAgent testId="shortcut-pref-save-error" className="mt-2" />
