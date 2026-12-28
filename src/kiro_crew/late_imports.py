@@ -147,6 +147,7 @@ HELD_JOBS = (
     "kiro_crew.apps.hosts_sdk",
     "kiro_crew.history_index_worker",
     "kiro_crew.history_vectors_fill",
+    "kiro_crew.memory_cloud_sync.service",
     "kiro_crew.memory_self_repair",
     "kiro_crew.memory_startup_prebuild",
     "kiro_crew.notifications.config_history_note",
