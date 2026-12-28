@@ -205,10 +205,12 @@ How it behaves:
   messages were dropped because they are not on the list, by ID only (never their
   text). **Add** puts one on the list.
 - **Strangers** (anyone not on the list by their own ID) are dropped.
-- **Tools always ask.** A WeCom message never runs a tool without your approval on
-  the dashboard, whatever the Bot chat's approval setting. That includes the Bot's
-  reply: each one waits for your yes on the dashboard, and "Always allow this
-  tool" does not change that for a WeCom message.
+- **Tools ask; the text reply does not.** A WeCom message never runs a tool without
+  your approval on the dashboard, whatever the Bot chat's approval setting. The one
+  exception is the Bot's text reply into the chat or group the message came from,
+  from someone on the list: it goes out with no approval. A file, a reply anywhere
+  else and every other tool wait for your yes, and "Always allow this tool" does
+  not change that for a WeCom message.
 - **Files.** A file someone on the list sends is kept in memory as the message
   arrives, so the Bot can open it later even though WeCom's link dies after about 5
   minutes. It is gone 24 hours later, after a restart, or when newer files need the

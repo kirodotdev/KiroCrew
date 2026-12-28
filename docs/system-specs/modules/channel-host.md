@@ -69,8 +69,11 @@ go to the Bot's own chat, and each group the Bot lists to a session of its own
   it uploads from, the file the gate read included; `download_file` takes the
   group as `conversation`, as the scoped facade requires), and it is put on normal
   (`settle_channel_seat`, again when restored), so the Bot's Trust never reaches it;
-  every WeCom turn is untrusted anyway. A queued group event is data
-  (`ChannelHost` drops the shim's live proof), and is judged again as it drains: a
+  every WeCom turn is untrusted anyway. Its text reply into its group goes free
+  under the reply rule (`reply_grant`, through its scoped facade), in that group
+  alone. A queued group event is data (`ChannelHost` drops the shim's live proof;
+  the page's origin proof the reply rule reads is kept in this process by event id,
+  never on disk, so after a restart the reply asks), and is judged again as it drains: a
   group delisted or a sender removed since starts nothing, and an entry that now
   names another Bot gets a new session under that Bot, the queue moved to it. Its spec
   (`group_session_spec`, through `channel_session_spec`) has the group brief, the
@@ -1223,7 +1226,8 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   client was sent; an entry KAS starts through Crew's launcher counts only when it is
   exactly the launcher entry Crew wrote and is read from its launch snapshot
   (`kas_env_launch.launched_from`); `bot_grant.facade_of` reads `(server, bot)` from
-  the entry's own arguments and only for this gateway's data home), so a server of the chat's own under that alias never
+  the entry's own arguments, alone or with `--only-conversation <id>` (a WeCom group's
+  session, whose facade refuses every other conversation), and only for this gateway's data home), so a server of the chat's own under that alias never
   inherits it; pi's handoff gives none, so its replies ask. It then asks the
   operator's `confirm_tools` off the loop and runs the gate once more, uncounted, with
   governance failing closed: a refusal there is the call's and takes the refusal

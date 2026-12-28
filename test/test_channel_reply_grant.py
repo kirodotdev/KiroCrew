@@ -118,6 +118,22 @@ def test_a_server_of_the_chat_s_own_under_the_alias_gets_nothing() -> None:
     assert not reply_grant.allows({HOME}, _call(), reply_grant.mounted_facades(own))
 
 
+def test_a_wecom_group_s_facade_grants_its_reply_in_that_group_alone() -> None:
+    # A group's session mounts the facade scoped to its group (``--only-conversation``,
+    # ``group_sessions.group_session_spec``): its turn's text reply into the group goes
+    # out; one anywhere else has no mark of that turn, and the facade refuses it.
+    group = _element("wecom", "wecom-momo")
+    group["args"] = [*group["args"], "--only-conversation", "wrA"]
+    mounted = reply_grant.mounted_facades(SimpleNamespace(_session_mcp_cache=[group]))
+    assert mounted == {"wecom": ("wecom-momo", "momo")}
+    mark = {("wecom-momo", "momo", "wrA")}
+    assert reply_grant.allows(mark, _call(conversation="wrA", server="wecom"), mounted)
+    assert not reply_grant.allows(mark, _call(conversation="wrB", server="wecom"), mounted)
+    # Any other extra argument is no facade this gateway built.
+    group["args"] = [*group["args"][:-2], "--other", "wrA"]
+    assert reply_grant.mounted_facades(SimpleNamespace(_session_mcp_cache=[group])) == {}
+
+
 def test_the_facades_are_read_from_the_asking_client() -> None:
     from kiro_crew.channel_host import bot_grant
 

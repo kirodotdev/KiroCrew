@@ -79,9 +79,11 @@ async def _host(
             return None
 
     delivered: list[tuple[str, bool, str]] = []
+    replies: list[Any] = []
 
     async def deliver_to_session(get_state: Any, session_key: str, text: str, **kw: Any) -> bool:
         delivered.append((session_key, bool(kw.get("trusted")), text))
+        replies.append(kw.get("replies_to"))
         return True
 
     cfg = KiroCrewConfig()
@@ -107,7 +109,11 @@ async def _host(
     await boot.start_channel_host(orch, lambda member: True)
     try:
         yield SimpleNamespace(
-            deliver=captured["args"][2], delivered=delivered, routing=captured["kwargs"], orch=orch
+            deliver=captured["args"][2],
+            delivered=delivered,
+            replies=replies,
+            routing=captured["kwargs"],
+            orch=orch,
         )
     finally:
         release.set()
@@ -229,7 +235,12 @@ async def group_routed(run: Run) -> None:
     run.host.orch.dashboard_state = SimpleNamespace()
     await run.fake.callback(text_body("g1", "大家好", chattype="group", chatid="wrA"))
     [event] = await run.poll(wait_ms=10_000)
-    event = {**event, "data": {**event["data"], "live": "true"}, "vouched": lambda: True}
+    event = {
+        **event,
+        "data": {**event["data"], "live": "true"},
+        "vouched": lambda: True,
+        "page_vouched": lambda: True,
+    }
     # A group is routed, past the policy and the Bot's list, to a session of its own.
     assert not routing["direct"](SERVER, event)
     assert await routing["pre_route"](SERVER, "momo", event) is True
@@ -238,6 +249,8 @@ async def group_routed(run: Run) -> None:
     assert await run.host.deliver(SERVER, "momo", group_key, event) is True
     # Its turn is untrusted, whatever the Bot's chat holds.
     assert run.host.delivered[-1] == (group_key, False, "大家好")
+    # Its text reply into the group goes free (``reply_grant``), in that group alone.
+    assert run.host.replies[-1] == frozenset({(SERVER, "momo", "wrA")})
     # A group the Bot does not list opens nothing; a one-to-one chat is not routed.
     other = {**event, "data": {**event["data"], "conversation_id": "wrZ"}}
     assert await routing["pre_route"](SERVER, "momo", other) == DROPPED

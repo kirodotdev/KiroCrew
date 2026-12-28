@@ -828,6 +828,9 @@ class ChannelHost:
         #: ``{server: its run task}``, so one server can be stopped (:meth:`apply_server`).
         self._server_tasks: dict[str, asyncio.Task[None]] = {}
         self.routed = dict(routed or {})
+        #: ``(server, event id)`` of the queued events whose page this process saw
+        #: vouched for (``_shim``), until each is taken.
+        self._page_vouched: set[tuple[str, str]] = set()
         self.pre_route = pre_route
         self.direct = direct
         self.deliveries = {
@@ -853,7 +856,12 @@ class ChannelHost:
                 # A respawned server refuses the bot's tools until its posting is
                 # pushed; a turn started now would fail and be taken all the same.
                 return False
-            return await self.deliver(server, bot, session_key, event)
+            if (server, str(event.get("eventId") or "")) in self._page_vouched:
+                event = {**event, "page_vouched": lambda: True}
+            taken = await self.deliver(server, bot, session_key, event)
+            if taken:
+                self._page_vouched.discard((server, str(event.get("eventId") or "")))
+            return taken
 
         return deliver
 
@@ -919,9 +927,19 @@ class ChannelHost:
                     # (nor takes a seat of the Bot's session cap).
                     return True
                 delivery = self.deliveries[server.spec.name]
-                # Queued on disk as data: the shim's live proof is a callable for this
-                # process only, so a queued event is no live one.
-                event = {**event, "data": {**event["data"], "live": "false"}, "vouched": None}
+                # Queued on disk as data: the shim's proofs are callables for this
+                # process only, so a queued event is no live one. Its page's origin
+                # proof (``boot.heard``, the reply grant) is kept in this process
+                # alone, by event id, never on disk: after a restart the reply asks.
+                page = event.get("page_vouched")
+                if callable(page) and page() is True and event.get("eventId"):
+                    self._page_vouched.add((server.spec.name, str(event["eventId"])))
+                event = {
+                    **event,
+                    "data": {**event["data"], "live": "false"},
+                    "vouched": None,
+                    "page_vouched": None,
+                }
                 try:
                     if self.pre_route is not None:
                         # Asked before routing: a conversation the policy refuses

@@ -768,10 +768,27 @@ class TestServerProcess:
         (tmp_path / "queues").mkdir()
         shim = channel_host._shim(server, "momo", "")
         data = {"kind": "message", "conversation_id": "c", "live": "true"}
-        assert await shim.deliver({"eventId": "e1", "data": data, "vouched": lambda: True})
+        event = {"eventId": "e1", "data": data, "vouched": lambda: True}
+        assert await shim.deliver({**event, "page_vouched": lambda: True})
         [queued] = channel_host.deliveries[spec.name].queues["dashboard:c"]
         assert queued["event"]["vouched"] is None and queued["event"]["data"]["live"] == "false"
+        assert queued["event"]["page_vouched"] is None
         await channel_host.deliveries[spec.name].stop()
+        # The page's origin proof reaches the delivery from this process's memory (the
+        # reply grant reads it), and only for an event whose page carried it.
+        got: list[Any] = []
+
+        async def taken(_server: str, _bot: str, _key: str, ev: dict[str, Any]) -> bool:
+            got.append(ev.get("page_vouched"))
+            return True
+
+        channel_host.deliver = taken
+        server.event_keys["momo"] = "k"
+        server.posted_now = lambda _bot: True  # type: ignore[method-assign]
+        deliver_queued = channel_host._deliver_for(spec.name)
+        assert await deliver_queued("momo", "dashboard:c", queued["event"])
+        assert await deliver_queued("momo", "dashboard:c", {**queued["event"], "eventId": "e2"})
+        assert callable(got[0]) and got[0]() is True and got[1] is None
 
     @pytest.mark.asyncio
     async def test_a_server_that_never_listens_is_reaped_and_gives_up_its_port(
