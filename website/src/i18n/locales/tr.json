@@ -155,6 +155,7 @@
     "resets": "Sıfırlanma",
     "resource_critical": "Kritik",
     "resource_posture_tooltip_critical": "Bu bilgisayarda bellek çok az ({{gb}} GB boş). Yoğun paralel işlerden kaçının.",
+    "resource_posture_tooltip_critical_no_figure": "Bu bilgisayarda bellek çok az. Yoğun paralel işlerden kaçının.",
     "resource_posture_tooltip_tight": "Bu bilgisayarda bellek az ({{gb}} GB boş). Yoğun işler daha yavaş çalışabilir.",
     "resource_posture_tooltip_tight_no_figure": "Bu bilgisayarda bellek az. Yoğun işler daha yavaş çalışabilir.",
     "resource_tight": "Kısıtlı",

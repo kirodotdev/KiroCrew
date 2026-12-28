@@ -485,8 +485,11 @@ outside the mount being walked, every level counts as before.
 **On macOS the advice follows the kernel's pressure level.** Available memory reads low on a
 small Mac that is not short of memory, so `resource_status_advice.advised_level` takes the
 level the dashboard's memory pill shows (`resource_status_memory_pill.memory_pill`): NORMAL
-and WARN advise nothing, CRITICAL advises the lighter path, and the posture decides only when
-the level cannot be read. The `[RESOURCES]` line, the `resource_status` tool's guidance and
+and WARN advise nothing, CRITICAL advises the lighter path while swap can grow and against any
+heavy work once it cannot (`ResourceStatus.swap_headroom_bytes`, read by the probe at CRITICAL, under
+`MACOS_SWAP_GROWTH_MARGIN_BYTES`; the critical bell note then rings at once), and the posture
+decides only when the level cannot be read. With `resource_critical_gb` 0 the advice stays at
+the lighter path. The `[RESOURCES]` line, the `resource_status` tool's guidance and
 the tight, critical and recovery bell notes read it (`bell_posture` for the notes, where a
 tier whose GB line is 0 stays off), and name the level with no GB figure. At WARN the
 `[RESOURCES]` line says only that new subagents may queue. Advice only: `posture`, admission,

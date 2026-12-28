@@ -322,6 +322,7 @@
     "notification_count_other": "{{count}} уведомления",
     "resource_critical": "Память на исходе",
     "resource_posture_tooltip_critical": "На этом компьютере очень мало памяти (свободно {{gb}} ГБ). Избегай тяжёлых параллельных задач.",
+    "resource_posture_tooltip_critical_no_figure": "На этом компьютере очень мало памяти. Избегай тяжёлых параллельных задач.",
     "resource_posture_tooltip_tight": "На этом компьютере мало памяти (свободно {{gb}} ГБ). Тяжёлые задачи могут работать медленнее.",
     "resource_posture_tooltip_tight_no_figure": "На этом компьютере мало памяти. Тяжёлые задачи могут работать медленнее.",
     "resource_tight": "Мало памяти",
