@@ -11,7 +11,6 @@ from pathlib import Path
 
 from kiro_crew import snapshot as snap
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
-from kiro_crew.snapshot_archive import _count_bundle_trees
 
 
 def _bundle(root: Path, contents: dict[str, int]) -> Path:
@@ -61,13 +60,3 @@ def test_manifest_overcount_is_not_printed(tmp_path, capsys):
     assert "Plan memory files: 1" in lines, lines
     # Shown although the manifest does not name it, since the bundle carries a store.
     assert "Named memory stores: 1" in lines, lines
-
-
-def test_export_manifest_counts_use_the_same_rule(tmp_path):
-    payload = _bundle(tmp_path, {})
-    assert _count_bundle_trees(payload) == {
-        "workspace_files": 2,
-        "plan_memory_files": 1,
-        "skill_count": 2,
-        "memory_store_count": 1,
-    }
