@@ -1682,13 +1682,20 @@ async def _acquire_backend(
         configured_folders = await asyncio.to_thread(
             _scope_hooks.launch_folders, list(args), fresh_target[3]
         )
-        governed_as = await asyncio.to_thread(
-            shared_server,
-            pool_key.server_name,
-            *launch_declared,
-            judged_env,
-        )
+        from kiro_crew.platform.context import PlatformCompositionError
+
         try:
+            try:
+                governed_as = await asyncio.to_thread(
+                    shared_server,
+                    pool_key.server_name,
+                    *launch_declared,
+                    judged_env,
+                )
+            except PlatformCompositionError as exc:
+                # The judgement composes the same policy the sandbox wrap does
+                # (``backend._sandboxed_backend_argv``), so its refusal is the wrap's.
+                raise BackendSandboxRefused(f"no sandbox for a shared backend: {exc}") from exc
             backend = await spawn_backend(
                 pool_key=pool_key,
                 command=command,
