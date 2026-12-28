@@ -609,6 +609,10 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.channel_host.boot", "host_denied"): "rebuilt by each boot",
     ("kiro_crew.channel_host.boot", "host_grants"): "rebuilt by each boot",
     ("kiro_crew.channel_host.boot", "host_shared"): "rebuilt by each boot",
+    # The entries the boot's host held back (a chat app's preview off, a WeCom AI bot
+    # in use), replaced whole by each boot that starts a host.
+    ("kiro_crew.channel_host.boot", "host_held"): "rebuilt by each boot",
+    ("kiro_crew.channel_host.boot", "host_held_by"): "rebuilt by each boot",
     # The apps this start vets and spawns: each boot arms a new start from its own
     # installed apps before it accepts, so no earlier boot's apps carry over.
     ("kiro_crew.apps.boot_start", "_current"): "rebuilt by each boot",
