@@ -17,6 +17,7 @@ import re
 
 from kiro_crew import platform_compat
 
+from . import hash_readings as _hash_readings
 from .denied_rules import (
     _INERT_SEARCH_VERBS,
     _SHELL_TITLE_PREFIX,
@@ -359,6 +360,7 @@ def _file_body_line_is_inert(command: str) -> bool:
     return _data_at_carveout_allows(command) or _inert_line_allows(command)
 
 
+@_hash_readings.also_refused
 def audit_bash_exfiltration(
     command: str, *, enabled_ids: "frozenset[str] | None" = None, posix_shell_only: bool = False
 ) -> str | None:

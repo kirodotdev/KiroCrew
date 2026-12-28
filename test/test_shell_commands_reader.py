@@ -13,7 +13,7 @@ import re
 
 import pytest
 
-from kiro_crew.security import deny_gate_nesting, exfil_bash, rm_floor
+from kiro_crew.security import exfil_bash, rm_floor
 from kiro_crew.security import shell_normalizer as _shell
 from kiro_crew.security import shell_normalizer_walk as _walk
 from kiro_crew.security.deny_gate import is_denied
@@ -407,25 +407,3 @@ class TestParity:
     def test_the_wipes_in_the_corpus_stay_refused(self):
         for command in _HAND_CORPUS[:12]:
             assert is_denied(command) is not None, repr(command)
-
-
-@pytest.mark.parametrize("escaped", [r"\ ", "\\\t", r"\;", r"\&", r"\|", r"\(", r"\>"])
-def test_a_hash_after_an_escaped_break_stays_in_its_word(escaped):
-    commands = read_commands(f"echo a{escaped}#b; echo next")
-    assert [word.raw for word in commands[-1].argv] == ["echo", "next"]
-
-
-@pytest.mark.parametrize("head", ["echo a #b", r"echo a\\ #b", "#b", "echo a \\\n#b"])
-def test_a_hash_at_a_word_start_still_opens_a_comment(head):
-    words = [word.raw for cmd in read_commands(f"{head}; echo next") for word in cmd.argv]
-    assert "next" not in words
-
-
-def test_nesting_is_counted_past_a_hash_after_an_escaped_space():
-    nested = "echo x"
-    for _ in range(deny_gate_nesting._MAX_SUBSTITUTION_DEPTH + 1):
-        nested = f"echo $({nested})"
-    assert deny_gate_nesting._nested_past_cap(rf"echo a\ #b; {nested}")
-    assert not deny_gate_nesting._nested_past_cap(f"echo a #b; {nested}")
-    # a continuation in front of the ``#`` leaves a real comment, its quote included
-    assert deny_gate_nesting._nested_past_cap(f": \\\n# '\n{nested}\n# '")

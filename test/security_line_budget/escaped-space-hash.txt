@@ -1,2 +1,0 @@
-+10
-a hash behind an escaped space, tab or operator stays part of its word

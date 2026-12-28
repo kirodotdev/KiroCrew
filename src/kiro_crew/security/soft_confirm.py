@@ -51,6 +51,7 @@ from dataclasses import dataclass
 from importlib import resources
 from typing import Any
 
+from .hash_readings import extra_readings
 from .soft_confirm_names import LineNames
 
 logger = logging.getLogger(__name__)
@@ -185,6 +186,8 @@ class Hit:
     row: Row
     root: tuple[str, ...]
     exact: tuple[str, ...]
+    #: False for a hit only an extra reading finds: it asks, and allows nothing.
+    grants: bool = True
 
     def words(self, scope: str) -> tuple[str, ...]:
         return self.exact if scope == SCOPE_EXACT else self.root
@@ -588,10 +591,26 @@ def _read_rows(command: str) -> tuple[Hit, ...]:
     if cat.prefilter is None or not cat.prefilter.search(command):
         return ()
     try:
-        return tuple(_match(command, 0))
+        rows = tuple(_match(command, 0))
     except Exception:  # noqa: BLE001 -- a soft card, never a refusal: run as before
         logger.warning("soft confirm: a command could not be read; it is not held")
-        return ()
+        rows = ()
+    return rows + _extra_rows(command, rows)
+
+
+def _extra_rows(command: str, rows: tuple[Hit, ...]) -> tuple[Hit, ...]:
+    """The hits ``hash_readings`` texts add to *rows*. A failed text adds nothing."""
+    seen = {(hit.row.id, hit.root) for hit in rows}
+    added: dict[tuple[str, tuple[str, ...]], Hit] = {}
+    for text in extra_readings(command):
+        try:
+            found = _match(text, 0)
+        except Exception:  # noqa: BLE001 -- the hits read so far still hold
+            continue
+        for hit in found:
+            if (hit.row.id, hit.root) not in seen:
+                added.setdefault((hit.row.id, hit.root), Hit(hit.row, hit.root, (), grants=False))
+    return tuple(added.values())
 
 
 def matching_row(command: str) -> Row | None:
@@ -649,7 +668,7 @@ def allow_for(scope: str, rule_id: str, command: str) -> dict[str, Any] | None:
         return _root_allow(rule_id, command)
     if scope not in SCOPES:
         return None
-    hit = next((h for h in matching_hits(command) if h.row.id == rule_id), None)
+    hit = next((h for h in matching_hits(command) if h.grants and h.row.id == rule_id), None)
     words = hit.words(scope) if hit else ()
     return {"scope": scope, "rule": rule_id, "words": list(words)} if words else None
 
@@ -744,7 +763,7 @@ def held_hits(event: Any, allowed: frozenset[str] = frozenset()) -> list[Hit]:
 async def held_services(event: Any, allowed: frozenset[str] = frozenset()) -> tuple[str, ...]:
     """The services a yes to held *event* covers under Trust, in command order. Off the loop."""
     hits = await asyncio.to_thread(held_hits, event, allowed)
-    return tuple(dict.fromkeys(service_label(hit.row) for hit in hits))
+    return tuple(dict.fromkeys(service_label(hit.row) for hit in hits if hit.grants))
 
 
 def held_hit(event: Any, allowed: frozenset[str] = frozenset()) -> Hit | None:
@@ -794,7 +813,7 @@ async def tier_labels(event: Any, allowed: frozenset[str] = frozenset()) -> dict
     offered; the exact tier is left out unless the line pins it (:func:`_pinnable`).
     """
     hit = await _held_hit(event, allowed)
-    if hit is None:
+    if hit is None or not hit.grants:
         return {}
     # The row id lets the caller check these labels name the row its card holds.
     labels = {

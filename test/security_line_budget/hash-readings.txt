@@ -1,0 +1,2 @@
++129
+decisions also judge a command with a doubtful hash read as text

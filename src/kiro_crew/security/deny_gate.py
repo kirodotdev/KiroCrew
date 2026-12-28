@@ -817,6 +817,35 @@ def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
     return run
 
 
+def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
+    """Also refuse a command that one of its ``hash_readings`` texts is refused for.
+
+    The extra texts are judged silently and with no waiver, each as a whole call. The
+    command as written is judged as before; the added refusal carries no rule key, so
+    no card can waive it.
+    """
+
+    @functools.wraps(judge)
+    def run(tool_name: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+        hashes = _submodule("hash_readings")
+        extras = hashes.extra_readings(tool_name)
+        muted = _AUDIT_MUTED.set(True)
+        try:
+            added = any(
+                judge(text, *args, **{**kwargs, "waived": frozenset()}) for text in extras
+            ) and (judge(tool_name, *args, **kwargs) is None)
+        finally:
+            _AUDIT_MUTED.reset(muted)
+        if not added:
+            return judge(tool_name, *args, **kwargs)
+        key = "comment-or-text-reading"
+        _emit_deny_event(tool_name, key, tool_name, rule=key, component="deny-gate")
+        return hashes.REFUSAL
+
+    return run
+
+
+@_reading_hashes_as_text
 @_reading_script_blocks
 @sharing_views
 @_refusing_uncheckable_characters
