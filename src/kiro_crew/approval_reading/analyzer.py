@@ -248,13 +248,12 @@ def _stdin_heredoc(command: ShellCommand) -> HereDoc | None:
     words = [posixpath.basename(_value(word) or "") for word in command.argv]
     if "xargs" in words or (
         # The wrapper takes input first: arguments for xargs, a password for sudo.
-        "sudo" in words and any(re.fullmatch(r"--stdin|-[A-Za-z]*S[A-Za-z]*", w) for w in words)
+        "sudo" in words
+        and any(re.fullmatch(r"--stdin|-[A-Za-z]*S[A-Za-z]*", w) for w in words)
     ):
         return None
     feeds = [
-        op.raw
-        for op, _ in command.redirects
-        if "<" in op.raw or re.match(r"0+(?![0-9])", op.raw)
+        op.raw for op, _ in command.redirects if "<" in op.raw or re.match(r"0+(?![0-9])", op.raw)
     ]
     if len(command.heredocs) == len(feeds) == 1 and re.match(r"0?<<(?!<)", feeds[0]):
         return command.heredocs[0]
