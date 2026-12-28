@@ -54,10 +54,10 @@ FAILED_WAKE_SETTLE_SECS = 2.0
 #: turn is in the session's history, so the prompt names no job.
 FAILED_WAKE_PROMPT = (
     "[Background job turn failed]\n"
-    "Kiro Crew started this turn, not the user. A background job ended and the turn that "
-    "followed failed before you finished it, for example on a rate limit or a lost "
-    "connection. Read each job notification in this conversation that you have not acted on "
-    "yet, tell its result and go on with the task. Do not start a job again that ended or "
+    "Kiro Crew started this turn, not the user. A turn that began for a background job "
+    "failed before you finished it, for example on a rate limit or a lost connection. Read "
+    "each job notification in this conversation that you have not acted on yet, tell the "
+    "result of each job that ended and go on with the task. Do not start a job again that ended or "
     "still runs, and do not repeat a step you finished. If nothing is left to do, say so in "
     "one line."
 )

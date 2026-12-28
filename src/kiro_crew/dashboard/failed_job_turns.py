@@ -31,8 +31,8 @@ from kiro_crew.dashboard import background_tasks as dash_bt
 logger = logging.getLogger(__name__)
 
 _NOTICE = (
-    "⚠ A background job ended, but the turn the agent took for it failed, and Kiro Crew "
-    "does not try again. Send a message to go on: the agent can still read the job's result."
+    "⚠ The turn the agent took for a background job failed, and Kiro Crew does not try "
+    "again. Send a message to go on: the agent can still look at the job."
 )
 
 
@@ -42,11 +42,19 @@ def _waiting(state: Any) -> dict[str, Any]:
     return waiting
 
 
+def drop(state: Any, slot_key: str) -> None:
+    """Start no hidden turn in *slot_key* for a turn that ended before now: a person pressed
+    Stop in the idle chat, or gave it a fresh conversation."""
+    _waiting(state).pop(slot_key, None)
+
+
 def note_turn_end(state: Any, slot: Any, turn: Any) -> None:
     """*turn* ended on *slot*: start the hidden turn when a job's news was lost with it.
 
     Called once each turn is over, its queue handed off. Never raises.
     """
+    from kiro_crew.shared_crew.turn_gate import independent_turn
+
     try:
         if turn._prompt_depth != 0:
             return
@@ -58,7 +66,10 @@ def note_turn_end(state: Any, slot: Any, turn: Any) -> None:
         elif _lost_news(turn) or (before is not None and turn.is_slash):
             # A command's prompt carries no notice, so what waited before it still does.
             _waiting(state)[slot.key] = turn
-            dash_bt._spawn(state, _go_on(state, slot, turn))
+            # Without ``independent_turn`` the hidden turn would run as this ended turn's
+            # admitted work instead of being admitted itself.
+            with independent_turn():
+                dash_bt._spawn(state, _go_on(state, slot, turn))
     except Exception:  # noqa: BLE001 -- on the turn's exit path
         logger.warning("failed job turn: the end of a turn was not read", exc_info=True)
 
@@ -96,7 +107,7 @@ async def _go_on(state: Any, slot: Any, turn: Any) -> None:
         # No await from here to the dispatch: a message sent meanwhile holds the chat already.
         waiting = _waiting(state)
         if waiting.get(slot.key) is not turn:
-            return  # a later turn's end took it over
+            return  # a later turn's end took it over, or it was dropped
         if state._slots.get(slot.key) is not slot or slot.is_closing or _stopped(turn):
             del waiting[slot.key]
             return
@@ -118,4 +129,4 @@ async def _go_on(state: Any, slot: Any, turn: Any) -> None:
         logger.warning("failed job turn: no turn in %s", slot.key, exc_info=True)
 
 
-__all__ = ["note_turn_end"]
+__all__ = ["drop", "note_turn_end"]

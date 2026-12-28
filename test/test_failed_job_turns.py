@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -131,6 +132,36 @@ async def test_a_stop_starts_nothing_also_while_the_chat_settles(chat):
     chat.stopped.add(id(late))
     await asyncio.gather(*list(chat.state._background_tasks))
     assert chat.turns == chat.notices == []
+
+
+@pytest.mark.asyncio
+async def test_a_stop_pressed_in_the_idle_chat_before_the_turn_starts_none(chat, monkeypatch):
+    from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.sel", lambda: MagicMock())
+    chat.state.sessions = MagicMock()
+    await _end(chat, _turn(), settle=False)
+    assert (await stop_slot_turn(chat.state, chat.slot))["info"] == "not running"
+    await asyncio.gather(*list(chat.state._background_tasks))
+    assert chat.turns == chat.notices == []
+
+
+@pytest.mark.asyncio
+async def test_the_hidden_turn_is_admitted_as_its_own_work(chat, monkeypatch):
+    from kiro_crew.shared_crew import turn_gate
+
+    seen: list[str] = []
+    monkeypatch.setattr(
+        mate_welcome,
+        "dispatch_hidden_turn",
+        lambda *_a, **_k: seen.append(turn_gate._ADMITTED_WORK.get()) or True,
+    )
+    mark = turn_gate._ADMITTED_WORK.set("work-1")  # the failed turn's own admission
+    try:
+        await _end(chat, _turn())
+    finally:
+        turn_gate._ADMITTED_WORK.reset(mark)
+    assert seen == [""]
 
 
 @pytest.mark.asyncio

@@ -5245,7 +5245,8 @@ with background jobs on read such a turn. Design record:
   models of any other turn apply to it, and each such retry stays a job's wake
   (`_JOB_WAKE_RETRY_KEY` on its queue entry). A job's turn that ends well while an earlier
   failed one's notice is still owed gets the same turn, since a turn KAS starts carries
-  none. A person's Stop, also in those 2 s, starts nothing. A turn or a queued message that
+  none. A person's Stop, also in those 2 s, starts nothing, and so does a fresh conversation
+  (`failed_job_turns.drop`). A turn or a queued message that
   is there first runs, and its own prompt carries the news; a command carries none, so the
   hidden turn still comes after it. The wake caps count it. One notice row tells the person
   to send a message to go on when its retries are spent, and when it may not start: the
