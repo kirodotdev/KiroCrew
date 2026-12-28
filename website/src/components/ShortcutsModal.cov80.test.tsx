@@ -16,6 +16,7 @@ import { api } from '../api/client'
 import { loadKeyboardLayout } from '../lib/shortcutRegistry'
 import { ShortcutsPanel } from '../pages/settings/ShortcutsPanel'
 import { renderWithProviders } from '../test/helpers'
+import { attachReport, buildErrorReport, consumeChatHandoff, installSoftNavigate, __resetNavSeamForTests } from '../utils/errorReport'
 
 function renderWithQuery(ui: React.ReactElement) {
   const client = new QueryClient({
@@ -256,6 +257,37 @@ describe('ShortcutsModal & subcomponents', () => {
       expect(screen.queryByTestId('split-view-read-error')).toBeNull()
       unmount()
     }
+  })
+
+  it('keeps the failed read status and message for Ask the agent while Try again reads', async () => {
+    installSoftNavigate(vi.fn())
+    onTestFinished(() => {
+      consumeChatHandoff()
+      __resetNavSeamForTests()
+    })
+    const err = attachReport(new Error('config read failed'), buildErrorReport({
+      source: 'api',
+      status: 503,
+      message: 'config read failed',
+      endpoint: '/api/config',
+    }))
+    const read = vi.spyOn(api, 'dashboardConfig').mockRejectedValueOnce(err)
+    onTestFinished(() => read.mockRestore())
+    const { queryClient } = renderWithProviders(<ShortcutsPanel />)
+    await screen.findByTestId('split-view-read-error')
+
+    let resolveRetry!: (value: { session_grid?: boolean }) => void
+    read.mockImplementationOnce(() => new Promise((resolve) => { resolveRetry = resolve }))
+    fireEvent.click(screen.getByText('Try again'))
+    // While the retry runs with no cached data, React Query has cleared `error`.
+    expect(queryClient.getQueryState(['dashboardConfig'])?.error).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask the agent' }))
+    const staged = consumeChatHandoff()
+    expect(staged).toContain('config read failed')
+    expect(staged).toContain('503')
+
+    resolveRetry({ session_grid: true })
+    expect(await screen.findByText('Enter split view')).toBeInTheDocument()
   })
 
   it('handles Escape key: clears search input first, then closes modal', () => {

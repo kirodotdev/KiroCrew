@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { fetchDashboardConfig } from '../api/dashboardConfigQuery'
 import { failedWithNoData } from '../api/queryState'
+import { useHeldReadError } from '../utils/queryReadFailed'
 import { isMacPlatform } from './useKeyboardShortcuts'
 import { useKeyboardLayout } from './useNavShortcutHint'
 import { typesLetter } from './useTipShortcutCaps'
@@ -24,5 +25,5 @@ export function isSplitChord(e: KeyboardEvent): boolean {
 export function useSplitChordWorks() {
   const typesD = typesLetter(useKeyboardLayout(), 'd')
   const query = useQuery<{ session_grid?: boolean }>({ queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, staleTime: 30_000 })
-  return { works: typesD && query.data?.session_grid === true, unread: typesD && failedWithNoData(query), query }
+  return { works: typesD && query.data?.session_grid === true, unread: typesD && failedWithNoData(query), query, error: useHeldReadError(query).error }
 }

@@ -175,7 +175,7 @@ export function ShortcutsPanel() {
   const { enabled, macCtrl, toggle, toggleMacCtrl, saveError } = useShortcutPrefs()
   const globalHotkey = useGlobalHotkey()
   const desktopAgentOffered = useDesktopAgentOffered()
-  const { works: splitWorks, unread: splitUnread, query: splitQuery } = useSplitChordWorks()
+  const { works: splitWorks, unread: splitUnread, query: splitQuery, error: splitError } = useSplitChordWorks()
 
   return (
     <div>
@@ -196,7 +196,7 @@ export function ShortcutsPanel() {
           />
         )}
         {splitUnread && (
-          <ErrorNotice impact="partial" message={i18nT('components.shortcutsModal.split_view_read_failed')} report={reportForError(splitQuery.error)} read askAgent testId="split-view-read-error"
+          <ErrorNotice impact="partial" message={i18nT('components.shortcutsModal.split_view_read_failed')} report={reportForError(splitError)} read askAgent testId="split-view-read-error"
             actions={<Btn type="button" busy={splitQuery.isFetching} onClick={() => { void splitQuery.refetch() }}>{i18nT('components.mobileConnect.try_again')}</Btn>} />
         )}
         {saveError && (
