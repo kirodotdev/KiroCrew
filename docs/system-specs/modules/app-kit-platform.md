@@ -7977,6 +7977,7 @@ and dispatches the row; no app markup or code runs in the menu.
   and with it `session_create_item: { app, id }`, the row it ran, for the title
   notice below (`createChatSlot` sends the field only when a row is named). The server judges
   it as the project route judges a pick (`probe_project_dir`: real path, a directory,
+  where a failed lookup counts as no directory,
   not sensitive; then not inside the data home), the overlap judged for the backend
   the new chat will launch on (`slot_birth_project._birth_spawn_backend`), so a
   directory a Claude chat's launch accepts is not refused on the create, and applies
