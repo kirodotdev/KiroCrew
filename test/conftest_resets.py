@@ -1973,3 +1973,6 @@ def _forget_approval_readings():
     if gateway is not None:
         gateway._kept.clear()
     yield
+    gateway = sys.modules.get("kiro_crew.approval_reading.gateway")
+    if gateway is not None:
+        gateway._kept.clear()

@@ -10,6 +10,8 @@ import ast
 import warnings
 from typing import Any, NamedTuple
 
+_DEFERRED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
 
 class Effect(NamedTuple):
     """One recognised call: a message id, its arguments, and what it destroys."""
@@ -86,7 +88,10 @@ def _text(node: ast.AST | None, constants: dict[str, str]) -> str:
 
 
 def _effect(
-    call: ast.Call, constants: dict[str, str], defined: frozenset[str] = frozenset()
+    call: ast.Call,
+    constants: dict[str, str],
+    defined: frozenset[str] = frozenset(),
+    imported: frozenset[str] = frozenset(),
 ) -> Effect | None:
     name = _name(call.func)
     last = name.rsplit(".", 1)[-1]
@@ -124,7 +129,9 @@ def _effect(
             if keyword.arg == "mode":
                 mode_node = keyword.value
         mode = _text(mode_node, constants)
-        if name == "os.open" or (mode_node is not None and not mode):
+        # An imported name's ``open`` may take its arguments in another order.
+        other = not path_first and name.split(".")[0] in imported
+        if name == "os.open" or other or (mode_node is not None and not mode):
             return Effect("unknown", {"name": name}, 4, unchecked=True)
         path = target if path_first else receiver
         if set(mode) & set("wax+"):
@@ -144,7 +151,7 @@ def _effect(
         return Effect("stop", {}, 6)
     if name in _HARMLESS or name in defined:
         return None
-    if isinstance(call.func, ast.Attribute):
+    if isinstance(call.func, ast.Attribute) and name.split(".")[0] not in imported:
         # ``Path.replace(target)`` overwrites a file; ``str.replace`` takes two.
         if last in _HARMLESS_METHODS or (last == "replace" and len(call.args) >= 2):
             return None
@@ -180,6 +187,14 @@ def read_python(source: str) -> list[Statement] | None:
         defined = frozenset(
             n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
         )
+        imported = frozenset(
+            (alias.asname or alias.name).split(".")[0]
+            for n in ast.walk(tree)
+            if isinstance(n, (ast.Import, ast.ImportFrom))
+            for alias in n.names
+        ) - {
+            "Path"
+        }  # ``Path(x).open`` and its methods are known
         out: list[Statement] = []
         for node in tree.body:
             effects: list[Effect] = []
@@ -195,7 +210,9 @@ def read_python(source: str) -> list[Statement] | None:
                     constants.pop(name, None)
             for child in ast.walk(node):
                 if isinstance(child, ast.Call):
-                    effect = _effect(child, constants, defined)
+                    # A function runs later, when a name may hold something else.
+                    known = {} if isinstance(node, _DEFERRED) else constants
+                    effect = _effect(child, known, defined, imported)
                     if effect is not None and effect not in effects:
                         effects.append(effect)
             value = (

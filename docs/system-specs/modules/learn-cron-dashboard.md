@@ -4593,8 +4593,8 @@ The in-turn accumulator (`_record_turn_snapshot`) holds every distinct path of t
 
 A shell approval carries `reading_id` on its permission row, coordinator record and
 slot card mark. The gateway keeps the reading in memory (newest 200) and serves it
-at `GET /api/approvals/reading/{id}`, to the machine owner only; app callers and
-Shared Crew teammates get 404. A reading is display only: it never affects allow or
+at `GET /api/approvals/reading/{id}`, to the owner's dashboard; app callers get
+404 and Shared Crew teammates are refused by their rules table. A reading is display only: it never affects allow or
 deny, and on any failure the card shows the command as before.
 
 `analyzer.py` is pure: command, script texts and a program lookup in; steps,
@@ -4604,7 +4604,8 @@ guess: when the shell reader leaves any text unaccounted for (not a word, redire
 here-document, operator or comment) the whole command is shown raw. An unrecognised
 Python call, a `find -exec`, a `git checkout` of a name that may be a branch, and a
 dry run are "not checked". A script's text is shown only while nothing earlier in
-the command may have rewritten it.
+the command may have rewritten it. Interpreter flags outside a short list, and a
+shell script holding a carriage return, leave the script unread.
 
 `gateway.py` reads a script only when its path is literal, it is not a network share,
 it is not protected (checked before opening and again on the opened file), it is a

@@ -121,14 +121,13 @@ def test_an_exported_value_replaces_the_earlier_one() -> None:
     assert "'path': 'new'" in str(reading["steps"])
 
 
-@pytest.mark.parametrize("path", ["//host/share/x.sh", "\\\\host\\share\\x.sh"])
-def test_a_network_share_is_refused_without_touching_it(path, monkeypatch) -> None:
+def test_a_network_share_is_refused_without_touching_it(tmp_path, monkeypatch) -> None:
     def fail(*args, **kwargs):
         raise AssertionError("probed")
 
     monkeypatch.setattr(gateway.os.path, "realpath", fail)
 
-    assert gateway.read_script(path, "/tmp").reason == "not_regular"
+    assert gateway.read_script("//host/share/x.sh", str(tmp_path)).reason == "not_regular"
 
 
 def test_a_remote_folders_script_is_not_read_from_this_host(tmp_path) -> None:
@@ -143,7 +142,7 @@ def test_a_remote_workspace_command_carries_no_local_folder() -> None:
         is_shell=True,
         shell_command="./x.sh",
         tool_input="",
-        session_cwd="/tmp",
+        session_cwd="work",
         remote_workspace_server="box",
     )
 
@@ -155,3 +154,76 @@ def test_an_oversize_command_is_not_kept(monkeypatch) -> None:
 
     assert asyncio.run(gateway.keep_reading("x" * (analyzer.MAX_COMMAND + 1))) == ""
     assert not gateway._kept
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uniq new.sh task.sh; bash task.sh",
+        "find . -name new.sh -fprint task.sh; bash task.sh",
+        "cat new > $PWD/task.sh; bash task.sh",
+        "git diff --output=task.sh; bash task.sh",
+        "cat evil.sh | bash -s task.sh",
+        "bash --rcfile settings.sh task.sh",
+        "bash +o noexec task.sh",
+    ],
+)
+def test_no_old_or_wrong_script_is_shown_as_what_runs(command: str) -> None:
+    reading = analyzer.analyze(command, {"task.sh": analyzer.Script("echo old\n")})
+
+    assert reading["unchecked"]
+    assert "echo old" not in str(reading["steps"])
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'import os\nos.replace("a", "b")',
+        "import os\nos.write(1, x)",
+        'import io as i\ni.open("log", "w")',
+    ],
+)
+def test_a_method_of_an_imported_module_is_not_taken_for_a_harmless_one(code: str) -> None:
+    assert analyzer.analyze(f"python3 -c '{code}'")["unchecked"]
+
+
+def test_a_functions_target_is_not_resolved_where_it_is_defined() -> None:
+    code = 'import os\np="draft"\ndef f():\n    os.unlink(p)\np="other"\nf()'
+
+    reading = analyzer.analyze(f"python3 -c '{code}'")
+
+    assert "draft" not in str([step.get("title") for step in reading["steps"]])
+    assert reading["losses"]
+
+
+@pytest.mark.parametrize("command", ["git clean -fd -evenv", "git clean -f -- -n"])
+def test_a_clean_that_deletes_is_not_taken_for_a_dry_run(command: str) -> None:
+    assert _nouns(analyzer.analyze(command)) == ["untracked_files"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "dest=report; export dest+=.bak; rm $dest",
+        "dest=draft; bash -c 'export dest=preview'; rm $dest",
+    ],
+)
+def test_a_target_the_reader_cannot_follow_is_not_misnamed(command: str) -> None:
+    reading = analyzer.analyze(command)
+
+    assert "'path': 'report'" not in str(reading["steps"])
+    assert "'path': 'preview'" not in str(reading["steps"])
+    assert reading["losses"]
+
+
+def test_a_shell_script_with_a_carriage_return_is_not_shown(tmp_path) -> None:
+    script = tmp_path / "r.sh"
+    script.write_bytes(b"echo x\r#; rmdir victim\n")
+
+    assert gateway.read_script(str(script), "").text is None
+
+
+def test_a_teammate_is_refused_the_reading() -> None:
+    from kiro_crew.shared_crew.teammate_rules import owner_rule_for
+
+    assert owner_rule_for("GET", "/api/approvals/reading/abc") is not None

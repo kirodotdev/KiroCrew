@@ -56,6 +56,7 @@ pytestmark = pytest.mark.usefixtures("host_isolation")
 
 #: One request per action the gate itself refuses.
 REFUSED = {
+    "approval_readings.read": ("GET", "/api/approvals/reading/abc"),
     "remote_control.write": ("PUT", "/api/remote-control"),
     "slack_access.write": ("POST", "/api/slack/owner-claim/start"),
     "connected_computers.write": ("POST", "/api/connected-computers/local/off"),

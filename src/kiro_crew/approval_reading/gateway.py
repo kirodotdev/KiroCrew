@@ -88,7 +88,11 @@ def read_script(path: str, cwd: str) -> Script:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return Script(None, "not_regular")
-    return Script(_redact(text.replace("\r\n", "\n").replace("\r", "\n")))
+    # A shell takes a carriage return as part of a word; splitting lines on it would
+    # show other code than what runs.
+    if "\r" in text:
+        return Script(None, "unresolved")
+    return Script(_redact(text))
 
 
 def build(command: str, cwd: str) -> dict[str, Any]:

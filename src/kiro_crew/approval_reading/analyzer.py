@@ -79,15 +79,24 @@ _DELETE, _UNCHECKED, _SCRIPT, _WRITE, _CLOUD, _NETWORK, _PROGRAM, _READ = (
 
 
 _FIND_ACTIONS = frozenset({"-delete", "-exec", "-execdir", "-ok", "-okdir"})
-_FIND_OPERANDS = frozenset({"-name", "-iname", "-path", "-ipath", "-regex", "-iregex"})
+_FIND_OPERANDS = frozenset(
+    {"-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-lname", "-ilname"}
+)
+_FIND_OUTPUTS = frozenset({"-fprint", "-fprint0", "-fprintf", "-fls"})
 #: Programs that leave every file's content as it was. After any other one, a
 #: script's text on disk may not be what will run.
 _KEEPS_FILES = frozenset(
-    {"cd", "ls", "cat", "grep", "find", "head", "tail", "wc", "uniq", "echo", "pwd", "date",
-     "which", "jq", "sleep", "test", "true", "export", "set", "exit", "wait", "read_input",
-     "mkdir", "touch", "chmod", "chown", "git_status", "git_log", "git_diff", "git_show",
-     "kill"}
+    {"cd", "ls", "cat", "grep", "find", "head", "tail", "wc", "echo", "pwd", "date", "which",
+     "sleep", "test", "true", "export", "set", "exit", "wait", "read_input", "mkdir", "touch",
+     "chmod"}
 )  # fmt: skip
+#: The flags that may stand before a script or inline code. With any other one, which
+#: text runs is not worked out.
+_SHELL_FLAGS = re.compile(r"-[euxvlc]+")
+_SHELL_OPTIONS = frozenset({"pipefail", "errexit", "nounset", "xtrace"})
+_PYTHON_FLAGS = re.compile(r"-[bBdEiIOPqRsSuv]*[cm]?")
+#: Short flags of ``git clean`` and ``git push`` that take no value of their own.
+_DRY_RUN = re.compile(r"-[dfiqvuxX]*n[dfiqvuxXn]*")
 _FILE_NAME = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
 #: Builtins after which a variable's earlier value may not hold.
 _REBINDS = frozenset({"read", "unset", "declare", "local", "readonly", "typeset", "for"})
@@ -338,6 +347,8 @@ class _Shell:
                 reading.path_changed = True
                 step.say("s.path_changed", _PROGRAM, "warn", name=name)
             value = _value(word, reading)
+            if name.endswith("+"):
+                reading.variables.pop(name[:-1], None)
             if not argv and value is not None:
                 reading.variables[name] = value.partition("=")[2]
                 step.say("s.define", 10, name=name)
@@ -360,6 +371,7 @@ class _Shell:
                 continue
             if path is None:
                 step.say("s.write_unknown", _WRITE)
+                reading.dirty = True
                 continue
             if (
                 not path
@@ -383,7 +395,9 @@ class _Shell:
                 self.skip += [(body.start + a, body.start + b) for a, b in find(body.body)]
                 self.bodies.append((body.start, body.end))
             joined = reading.join(path)
-            if joined:
+            if not joined:
+                reading.dirty = True
+            else:
                 program = argv[0].raw if argv else ""
                 literal = (
                     body is not None and program == "cat" and (body.quoted or "$" not in body.body)
@@ -554,7 +568,9 @@ class _Shell:
         elif base == "export":
             for value in values:
                 variable, assigns, given = value.partition("=")
-                if assigns:
+                if variable.endswith("+"):
+                    reading.variables.pop(variable[:-1], None)
+                elif assigns:
                     if "$" in given or "`" in given or SUBST in given:
                         reading.variables.pop(variable, None)
                     else:
@@ -596,7 +612,7 @@ class _Shell:
             path = next(v[3:] for v in values if v.startswith("of="))
             step.say("s.overwrite", _DELETE, "bad", path=path)
             reading.lose(step, "files", 1)
-        elif base == "find" and any(v in _FIND_ACTIONS for v in values):
+        elif base == "find" and any(v in _FIND_ACTIONS | _FIND_OUTPUTS for v in values):
             self._find(values, step)
             reading.dirty = True
         elif base == "git":
@@ -645,6 +661,11 @@ class _Shell:
             if value in _FIND_OPERANDS:
                 index += 2
                 continue
+            if value in _FIND_OUTPUTS:
+                path = values[index + 1] if index + 1 < len(values) else "?"
+                step.say("s.write_file", _WRITE, path=path)
+                index += 2
+                continue
             if value == "-delete":
                 step.say("s.delete_found", _DELETE, "bad")
                 reading.lose(step, "files")
@@ -673,8 +694,9 @@ class _Shell:
             or re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", f)
             for f in flags
         )
+        own = values[: values.index("--")] if "--" in values else values
         dry = sub in ("push", "clean") and any(
-            f == "--dry-run" or re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", f) for f in flags
+            f == "--dry-run" or _DRY_RUN.fullmatch(f) for f in own
         )
         if dry:
             reading.unread(step, "u.unknown", name=f"git {sub} --dry-run")
@@ -789,8 +811,11 @@ class _Shell:
         if self.depth >= 2:
             self.reading.unread(step, "u.nested")
             return
+        saved = dict(self.reading.variables), self.reading.folder
         inner = _Shell(code, self.reading, self.depth + 1, Numbering())
-        for entry in inner.steps():
+        entries = inner.steps()
+        self.reading.variables, self.reading.folder = saved
+        for entry in entries:
             step.bad = step.bad or bool(entry.get("bad"))
             for message in (entry["title"], *entry.get("notes", [])):
                 rank = _DELETE if entry.get("bad") else _PROGRAM
@@ -839,37 +864,36 @@ class _Shell:
         inline: int | None = None
         module: int | None = None
         script: tuple[int, str] | None = None
-        syntax_only = False
         index = 0
         while index < len(values):
             value = values[index]
-            if value == "--":
-                index += 1
-                break
             if value == "-" or not value.startswith(("-", "+")):
                 break
-            if language == "python":
-                if re.fullmatch(r"-[bBdEiIOPqRsSuvx]*c", value):
+            if language == "python" and _PYTHON_FLAGS.fullmatch(value):
+                if value.endswith("c"):
                     inline = index
                     break
-                if re.fullmatch(r"-[bBdEiIOPqRsSuvx]*m", value):
+                if value.endswith("m"):
                     module = index
                     break
-                index += 2 if value in ("-W", "-X") else 1
-                continue
-            cluster = value[1:] if not value.startswith("--") else ""
-            takes = value in ("-o", "+o", "-O", "+O")
-            if takes and values[index + 1 : index + 2] == ["noexec"]:
-                syntax_only = True
-            if value.startswith("-") and "n" in cluster:
-                syntax_only = True
-            if value.startswith("-") and "c" in cluster:
-                inline = index
-                break
-            index += 2 if takes else 1
-        if syntax_only:
-            reading.unread(step, "u.unknown", name=f"{base} -n")
-            return
+                index += 1
+            elif language == "python" and value in ("-W", "-X"):
+                index += 2
+            elif language == "shell" and _SHELL_FLAGS.fullmatch(value):
+                if "c" in value:
+                    inline = index
+                    break
+                index += 1
+            elif (
+                language == "shell"
+                and value in ("-o", "-euo", "-eo")
+                and values[index + 1 : index + 2]
+                and values[index + 1] in _SHELL_OPTIONS
+            ):
+                index += 2
+            else:
+                reading.unread(step, "u.unknown", name=f"{base} {value}")
+                return
         if inline is not None:
             word = word_of.get(inline + 1)
             code = _value(word, reading) if word is not None else None
