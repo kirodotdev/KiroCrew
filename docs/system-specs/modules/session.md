@@ -4378,8 +4378,8 @@ request it cannot see. When either runs on a session that THIS turn resumed
 natively (`is_new` and the provider has history), or on that session after an
 attempt that carried the restore did not land (the model refused it, so the engine
 dropped the prompt with the restore in it; `slot._owed_cut_turn` keeps the block until
-`cut_turn.settle_cut_turn` drops it, and a retry names its turn in `meta.cutTurn`, and
-a new Resume takes a later request that failed too), `_run_chat` prepends
+`cut_turn.settle_cut_turn` drops it: when a prompt lands, or when a newer request ran;
+a retry names its turn in `meta.cutTurn` and builds its block again), `_run_chat` prepends
 `context.build_interrupted_turn_preamble(slot.messages, current=...)` to the
 final prompt AFTER the egress scrub (its markers are registered in
 `_STRUCTURAL_MARKER_RES`, so a copy planted in transcript or tool text is

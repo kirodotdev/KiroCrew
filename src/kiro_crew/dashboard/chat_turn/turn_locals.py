@@ -709,8 +709,8 @@ class _ChatTurn:
         self._refused_segment = None
         self._queued_entries = _queued_entries
         self._carries_others_words = False
-        # Read when the turn settles, also after a failure before its prompt was built.
-        self._interrupted_turn_preamble = ""
+        # Read when the turn settles, also after a failure before the entry bound it.
+        self._current_replay_message = _current_message
         self._desktop_run_told = ()
         self._desktop_began = None
         self._router_marker = _router_marker

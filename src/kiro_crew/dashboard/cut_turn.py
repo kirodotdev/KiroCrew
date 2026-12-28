@@ -16,14 +16,41 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: On a retry's queue entry, and so on its row: the opener of the turn the refused prompt
-#: carried (:func:`retry_meta`).
+#: On the queue entry of a retry, and so on its row: the opener of the turn it goes on with.
 RETRY_META_KEY = "cutTurn"
 
 
-def retry_meta(slot: _ChatSlot, *, carried: bool) -> dict[str, str]:
-    """What the retry of a prompt that *carried* the owed block takes along."""
-    return {RETRY_META_KEY: slot._owed_cut_turn[0]} if carried and slot._owed_cut_turn[0] else {}
+def _row_key(row: dict[str, Any]) -> str:
+    # circular import: the dashboard state imports the turn code.
+    from kiro_crew.dashboard.state import row_mid
+
+    return row_mid(row) or str(row.get("ts") or "")
+
+
+def _goes_on_with(slot: _ChatSlot, row: dict[str, Any] | None) -> str:
+    """The key of the owed turn the continuation *row* goes on with, or ``""``.
+
+    A retry goes on with the turn it is marked with. The retry of another request carries
+    no mark and owes nothing here. A Resume a person or a restart sent goes on with the
+    turn the slot still owes.
+    """
+    # circular import: the runner imports this module.
+    from kiro_crew.dashboard import chat_runner
+
+    runner: Any = chat_runner  # it binds its owners' names at runtime
+    meta = (row or {}).get("meta")
+    meta = meta if isinstance(meta, dict) else {}
+    if isinstance(marked := meta.get(RETRY_META_KEY), str) and marked:
+        return marked
+    return "" if runner._RECOVERY_TURN_META_KEY in meta else slot._owed_cut_turn[0]
+
+
+def retry_meta(
+    slot: _ChatSlot, row: dict[str, Any] | None, *, continuation: bool
+) -> dict[str, str]:
+    """The mark the retry of a *continuation* turn takes along; nothing for another turn."""
+    key = _goes_on_with(slot, row) if continuation else ""
+    return {RETRY_META_KEY: key} if key else {}
 
 
 def rows_above(rows: list[dict[str, Any]], row: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -34,37 +61,22 @@ def rows_above(rows: list[dict[str, Any]], row: dict[str, Any] | None) -> list[d
     return rows
 
 
-def _owed_turn(rows: list[dict[str, Any]], retry_of: object) -> tuple[int, int] | None:
-    """The turn a continuation owes, as its opener and its end in *rows*.
+def _through_turn(rows: list[dict[str, Any]], key: str) -> tuple[str, list[dict[str, Any]]]:
+    """*rows* up to the end of the turn *key* opened, or of the newest turn for no *key*.
 
-    The turn *retry_of* names when a retry asks: other turns can have run in front of it.
-    Else the newest one that got no answer. What a later recovery row wrote is that
-    recovery's own, so it says nothing about the turn right above it.
+    With the key of that turn's opener; ``("", [])`` when the window does not hold it.
     """
     # circular import: the dashboard state and the context builder import the turn code.
     from kiro_crew.context_assembly.replay import opens_turn
     from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
 
-    end, last = len(rows), ""
+    end = len(rows)
     for i in range(len(rows) - 1, -1, -1):
-        row = rows[i]
-        role = row.get("role")
-        if opens_turn(row, TURN_OPENING_INJECT_KINDS):
-            if _row_key(row) == retry_of if retry_of else last != "assistant":
-                return i, end
-            end, last = i, ""
-        elif role == "inject":
-            last = ""
-        elif not last and role in ("assistant", "error") and row.get("content"):
-            last = str(role)
-    return None
-
-
-def _row_key(row: dict[str, Any]) -> str:
-    # circular import: as above.
-    from kiro_crew.dashboard.state import row_mid
-
-    return row_mid(row) or str(row.get("ts") or "")
+        if opens_turn(rows[i], TURN_OPENING_INJECT_KINDS):
+            if not key or _row_key(rows[i]) == key:
+                return _row_key(rows[i]), rows[:end]
+            end = i
+    return "", []
 
 
 def cut_turn_preamble(
@@ -74,48 +86,40 @@ def cut_turn_preamble(
     resume_row: dict[str, Any] | None,
     resumed: bool,
 ) -> str:
-    """The ``[INTERRUPTED TURN]`` block of the turn above *resume_row* in *rows*, or ``""``.
+    """The ``[INTERRUPTED TURN]`` block of the turn *resume_row* goes on with, or ``""``.
 
-    Built when this turn *resumed* the session natively. It is owed until a prompt that
+    Built when this turn *resumed* the session natively, and owed until a prompt that
     carried it lands (:func:`settle_cut_turn`): an attempt the model refused (a throttle, a
-    dropped connection) is rewound with it, so the next attempt gets the same text. A
-    request that came later and failed too is the one the next Resume goes on with, so
-    the block is then built from that one. The caller puts it in front of the finished
-    prompt, after the egress scrub, which would otherwise neutralize the block's own
-    (registered) frame.
+    dropped connection) is rewound with it, so the next attempt needs it again. The caller
+    puts it in front of the finished prompt, after the egress scrub, which would otherwise
+    neutralize the block's own (registered) frame.
     """
-    above = rows_above(rows, resume_row)
-    owed_by, owed = slot._owed_cut_turn
-    if owed:
-        meta = (resume_row or {}).get("meta")
-        turn = _owed_turn(above, meta.get(RETRY_META_KEY) if isinstance(meta, dict) else None)
-        # Not in the window any more: keep the text.
-        resumed = turn is not None and (resumed or _row_key(above[turn[0]]) != owed_by)
-        above = above[: turn[1]] if turn else above
-    if resumed:
-        # circular import: the dashboard state and the context builder import the turn code.
+    key = _goes_on_with(slot, resume_row)
+    if not key and not resumed:
+        return ""
+    if resumed or key != slot._owed_cut_turn[0]:
+        # circular import: as above.
         from kiro_crew.context import build_interrupted_turn_preamble
-        from kiro_crew.context_assembly.replay import opens_turn
         from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
 
-        built = build_interrupted_turn_preamble(
-            above, opener_inject_kinds=TURN_OPENING_INJECT_KINDS
-        )
+        opener, turn = _through_turn(rows_above(rows, resume_row), key)
+        built = build_interrupted_turn_preamble(turn, opener_inject_kinds=TURN_OPENING_INJECT_KINDS)
         if built:
-            opener = next(r for r in reversed(above) if opens_turn(r, TURN_OPENING_INJECT_KINDS))
-            owed_by, owed = slot._owed_cut_turn = (_row_key(opener), built)
-    if owed:
+            slot._owed_cut_turn = (opener, built)
+        elif key != slot._owed_cut_turn[0]:
+            return ""
+    if slot._owed_cut_turn[1]:
         logger.info("Restoring the interrupted turn of slot %s", slot.key)
-    return owed
+    return slot._owed_cut_turn[1]
 
 
-def settle_cut_turn(slot: _ChatSlot, *, carried: bool, landed: bool) -> None:
-    """Drop the owed block once a prompt that *carried* it *landed*.
+def settle_cut_turn(
+    slot: _ChatSlot, row: dict[str, Any] | None, *, continuation: bool, landed: bool
+) -> None:
+    """Drop what the slot owes, unless the turn that ended goes on with it and did not land.
 
-    A newer turn that landed drops it too, unless a retry still waits behind it: a
-    message sent into the refused turn runs before that turn's retry.
+    A newer request drops it whatever its own end: the next Resume is about that one. A
+    retry that still waits behind it is marked, and builds its block again.
     """
-    from kiro_crew.dashboard.chat_utils_injected_rows import is_synthetic_recovery_item
-
-    if landed and (carried or not any(map(is_synthetic_recovery_item, slot._queue))):
+    if landed or not continuation or _goes_on_with(slot, row) != slot._owed_cut_turn[0]:
         slot._owed_cut_turn = ("", "")

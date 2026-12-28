@@ -1760,9 +1760,14 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
     )
     from kiro_crew.dashboard.cut_turn import settle_cut_turn
 
-    settle_cut_turn(
-        turn.slot, carried=bool(turn._interrupted_turn_preamble), landed=_copy_landed(turn)
-    )
+    # A slash command sends no request of its own, so it changes nothing here.
+    if not turn.message.startswith("/"):
+        settle_cut_turn(
+            turn.slot,
+            turn._current_replay_message,
+            continuation=turn._synthetic_recovery_turn,
+            landed=_copy_landed(turn),
+        )
     rollback_skill_bodies(state.context_builder, session_key, landed=turn._turn_landed)
     # An observe turn sent no prompt, so the interrupted work stays for the next one.
     if (

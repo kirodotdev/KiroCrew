@@ -19,7 +19,6 @@ from test_dashboard_chat import TestRunChatTransientRetry as _TransientSuite
 from test_dashboard_chat_transient_throttle import _THROTTLE_FRAME, _KasHistory
 
 from kiro_crew.dashboard.chat_utils import _MANUAL_CONTINUE_MSG, _MANUAL_RESUME_MSG
-from kiro_crew.dashboard.chat_utils_injected_rows import SYNTHETIC_RECOVERY_KIND
 
 _CUT = "Reply with exactly MSG-2"
 
@@ -170,58 +169,74 @@ async def test_a_finished_turn_is_not_restored_after_a_failed_continue(tmp_path,
     assert not any("[INTERRUPTED TURN" in prompt for prompt in kas.history)
 
 
-@pytest.mark.parametrize("answered", [False, True])
-def test_a_resume_goes_on_with_the_newest_request_that_got_no_answer(answered):
-    """A later request that failed is the one to finish; one that was answered is not."""
-    from kiro_crew.dashboard.cut_turn import RETRY_META_KEY, cut_turn_preamble
+def _rows(*rows):
+    return [
+        {"role": role, "content": content, "ts": str(i), "meta": meta}
+        for i, (role, content, meta) in enumerate(rows)
+    ]
+
+
+_RESUME = ("inject", _MANUAL_RESUME_MSG, {"injectKind": "recovery"})
+_ERROR = ("error", "throttled", {})
+_LATER = ("user", "Reply with exactly MSG-3", {})
+
+
+def _slot_that_owes_the_cut_turn(rows):
+    from kiro_crew.dashboard.cut_turn import cut_turn_preamble
 
     slot = MagicMock(_owed_cut_turn=("", ""))
-    rows = [{"role": "user", "content": _CUT, "ts": "1"}]
-    assert _CUT in cut_turn_preamble(slot, rows, resume_row=None, resumed=True)
-
-    rows += [
-        {"role": "inject", "content": _MANUAL_RESUME_MSG, "meta": {"injectKind": "recovery"}},
-        {"role": "error", "content": "throttled"},
-        {"role": "user", "content": "Reply with exactly MSG-3", "ts": "2"},
-        {"role": "assistant" if answered else "error", "content": "MSG-3 or throttled"},
-    ]
-    for resumed in (False, True):
-        block = cut_turn_preamble(slot, rows, resume_row=None, resumed=resumed)
-        assert (_CUT in block, "MSG-3" in block) == (answered, not answered)
-
-    # The first request's own retry waited behind the later one: it goes on with the first.
-    retry = {
-        "role": "inject",
-        "content": _MANUAL_RESUME_MSG,
-        "meta": {"injectKind": "recovery", RETRY_META_KEY: "1"},
-    }
-    rows += [retry, {"role": "error", "content": "throttled"}, dict(retry)]
-    again = cut_turn_preamble(slot, rows, resume_row=rows[-1], resumed=False)
-    assert _CUT in again and "MSG-3" not in again
-    # And so does a new Resume after that retry failed, unless the later one failed too.
-    block = cut_turn_preamble(slot, rows, resume_row=None, resumed=False)
-    assert (_CUT in block, "MSG-3" in block) == (answered, not answered)
-
-    # The window dropped every request: the text stays.
-    assert block == cut_turn_preamble(slot, rows[-1:], resume_row=None, resumed=True)
+    assert _CUT in cut_turn_preamble(slot, rows, resume_row=rows[1], resumed=True)
+    return slot
 
 
-@pytest.mark.parametrize(
-    ("carried", "landed", "retry_waits", "kept"),
-    [
-        (True, True, True, False),
-        (True, False, False, True),
-        # A message sent into the refused turn runs before that turn's retry.
-        (False, True, True, True),
-        (False, True, False, False),
-    ],
-)
-def test_what_drops_the_owed_turn(carried, landed, retry_waits, kept):
-    from kiro_crew.dashboard.cut_turn import settle_cut_turn
+@pytest.mark.parametrize("resumed", [False, True])
+@pytest.mark.parametrize("later_landed", [False, True])
+def test_a_waiting_retry_goes_on_with_its_own_turn(later_landed, resumed):
+    """Whatever a request that ran in front of it did, and what rows that one left."""
+    from kiro_crew.dashboard import cut_turn
 
-    slot = MagicMock(_owed_cut_turn=("the row", "the cut turn"))
-    slot._queue = [{"kind": SYNTHETIC_RECOVERY_KIND}] if retry_waits else [{"content": "hi"}]
+    rows = _rows(("user", _CUT, {}), _RESUME, _ERROR, _LATER, ("assistant", "MSG-3", {}))
+    slot = _slot_that_owes_the_cut_turn(rows)
+    mark = cut_turn.retry_meta(slot, rows[1], continuation=True)
+    cut_turn.settle_cut_turn(slot, rows[1], continuation=True, landed=False)
+    cut_turn.settle_cut_turn(slot, rows[3], continuation=False, landed=later_landed)
 
-    settle_cut_turn(slot, carried=carried, landed=landed)
+    for _attempt in range(2):
+        rows += _rows((*_RESUME[:2], {"recoveryTurnId": "t", **mark}), _ERROR)
+        block = cut_turn.cut_turn_preamble(slot, rows, resume_row=rows[-2], resumed=resumed)
+        assert _CUT in block and "MSG-3" not in block
+        assert cut_turn.retry_meta(slot, rows[-2], continuation=True) == mark
+        cut_turn.settle_cut_turn(slot, rows[-2], continuation=True, landed=False)
 
-    assert bool(slot._owed_cut_turn[1]) is kept
+    # A new Resume after the retries are spent goes on with the same turn.
+    rows += _rows(_RESUME)
+    assert block == cut_turn.cut_turn_preamble(slot, rows, resume_row=rows[-1], resumed=False)
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_a_later_request_that_failed_is_not_answered_with_the_older_one(resumed):
+    from kiro_crew.dashboard import cut_turn
+
+    rows = _rows(("user", _CUT, {}), _RESUME, _ERROR, _LATER, _ERROR)
+    slot = _slot_that_owes_the_cut_turn(rows)
+    cut_turn.settle_cut_turn(slot, rows[1], continuation=True, landed=False)
+    assert cut_turn.retry_meta(slot, rows[3], continuation=False) == {}
+    cut_turn.settle_cut_turn(slot, rows[3], continuation=False, landed=False)
+
+    for meta in ({"recoveryTurnId": "t"}, {}):
+        rows += _rows((*_RESUME[:2], meta))
+        block = cut_turn.cut_turn_preamble(slot, rows, resume_row=rows[-1], resumed=resumed)
+        assert _CUT not in block and ("MSG-3" in block) is resumed
+        slot._owed_cut_turn = ("", "")
+
+
+def test_a_trimmed_window_keeps_the_text_and_a_landed_prompt_drops_it():
+    from kiro_crew.dashboard import cut_turn
+
+    rows = _rows(("user", _CUT, {}), _RESUME)
+    slot = _slot_that_owes_the_cut_turn(rows)
+    again = _rows(_RESUME)
+
+    assert _CUT in cut_turn.cut_turn_preamble(slot, again, resume_row=again[0], resumed=True)
+    cut_turn.settle_cut_turn(slot, again[0], continuation=True, landed=True)
+    assert not cut_turn.cut_turn_preamble(slot, again, resume_row=again[0], resumed=False)

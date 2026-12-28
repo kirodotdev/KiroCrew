@@ -363,9 +363,12 @@ def _queue_recovery(
         # The next attempt is a replay for its prompt hooks only when one of this
         # prompt's attempts ran them; the stamp rides the requeue chain until then.
         _recovery_meta[PROMPT_HOOKS_RAN_META] = True
-    from kiro_crew.dashboard.cut_turn import retry_meta
+    from kiro_crew.dashboard.cut_turn import RETRY_META_KEY, retry_meta
 
-    _recovery_meta.update(retry_meta(slot, carried=bool(turn._interrupted_turn_preamble)))
+    _recovery_meta.pop(RETRY_META_KEY, None)
+    _recovery_meta.update(
+        retry_meta(slot, _current_replay_message, continuation=turn._synthetic_recovery_turn)
+    )
     if payload == RecoveryPayload.ORIGINAL and _mirror_echo_owed(turn):
         # The person's own words, replayed because the turn died before its
         # mirror echo point: the replay owes that echo (``_prompt_typed_in_dashboard``).
