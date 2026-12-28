@@ -5031,7 +5031,8 @@
       "run": "Ausführen",
       "run_anyway": "Trotzdem ausführen",
       "title": "Im Terminal ausführen",
-      "title_copy": "Ins Terminal kopieren"
+      "title_copy": "Ins Terminal kopieren",
+      "written_for_shell": "Dieser Block ist für {{shell}} geschrieben. Ein Windows-Terminal führt ihn möglicherweise anders aus."
     },
     "scheduleTemplateGallery": {
       "subtitle": "Beginne mit einem vorgefertigten Zeitplan — du prüfst und speicherst, bevor etwas läuft.",

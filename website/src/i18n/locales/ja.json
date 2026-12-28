@@ -4930,7 +4930,8 @@
       "run": "実行",
       "run_anyway": "それでも実行",
       "title": "ターミナルで実行",
-      "title_copy": "ターミナルにコピー"
+      "title_copy": "ターミナルにコピー",
+      "written_for_shell": "このブロックは {{shell}} 用です。Windows のターミナルでは動作が異なる場合があります。"
     },
     "scheduleTemplateGallery": {
       "subtitle": "既成スケジュールから開始します — 実行される前に、内容を確認して保存できます。",

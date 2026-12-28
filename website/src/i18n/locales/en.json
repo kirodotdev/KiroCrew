@@ -2261,7 +2261,8 @@
       "run": "Run",
       "run_anyway": "Run anyway",
       "title": "Run in terminal",
-      "title_copy": "Copy to terminal"
+      "title_copy": "Copy to terminal",
+      "written_for_shell": "This block is written for {{shell}}. A Windows terminal may run it differently."
     },
     "secretField": {
       "cancel": "Cancel",

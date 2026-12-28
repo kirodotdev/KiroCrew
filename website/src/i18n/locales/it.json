@@ -5132,7 +5132,8 @@
       "run": "Esegui",
       "run_anyway": "Esegui comunque",
       "title": "Esegui nel terminale",
-      "title_copy": "Copia nel terminale"
+      "title_copy": "Copia nel terminale",
+      "written_for_shell": "Questo blocco è scritto per {{shell}}. Un terminale Windows potrebbe eseguirlo in modo diverso."
     },
     "scheduleTemplateGallery": {
       "subtitle": "Parti da una pianificazione predefinita — la esamini e la salvi prima che venga eseguito qualcosa.",

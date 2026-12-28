@@ -5132,7 +5132,8 @@
       "run": "Executar",
       "run_anyway": "Executar mesmo assim",
       "title": "Executar no terminal",
-      "title_copy": "Copiar para o terminal"
+      "title_copy": "Copiar para o terminal",
+      "written_for_shell": "Este bloco foi escrito para {{shell}}. Um terminal do Windows pode executá-lo de outra forma."
     },
     "scheduleTemplateGallery": {
       "subtitle": "Comece a partir de um agendamento pronto — você revisa e salva antes de qualquer execução.",

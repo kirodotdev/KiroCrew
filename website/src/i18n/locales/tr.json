@@ -6629,7 +6629,8 @@
       "run": "Çalıştır",
       "run_anyway": "Yine de çalıştır",
       "title": "Terminalde çalıştır",
-      "title_copy": "Terminale kopyala"
+      "title_copy": "Terminale kopyala",
+      "written_for_shell": "Bu blok {{shell}} için yazıldı. Windows terminali bunu farklı çalıştırabilir."
     },
     "runYourselfCard": {
       "copy_failed": "Kopyalanamadı; komutu seçip elle kopyalayın.",
