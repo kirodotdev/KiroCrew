@@ -1889,7 +1889,9 @@ channel-first ladder above and keep Slack as the fallback:
 
 - `_alert_cron_failure` — the script/command arms, which signal failure by mutating
   the job and returning normally, plus fire-time policy denials and a run that
-  never got a cron worker (`CronQueueTimeout`, `queued Ns, never ran`). That run
+  never got a cron worker (`CronQueueTimeout`, `queued Ns, never ran`). Its job is
+  looked up first, as at a worker (`_withdraw_at_worker`), and a run withdrawn there is
+  told to nobody. Any other such run
   counts no failure, so its streak is the job's counter floored at 1 (a held bell
   row reads `failure 1 of N` when no run before it failed): on the default
   `alert_after_failures` it alerts, and a raised threshold holds it on the bell,
