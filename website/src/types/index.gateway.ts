@@ -237,7 +237,7 @@ export interface StatusData {
   yolo_migration_kept_normal?: boolean
   /** HTTP reply only: whether this account owns the data home's key entries,
    *  and the gateway's repair line when it does not. Absent on an older gateway. */
-  data_home_access?: { ok: boolean; home: string; foreign: string[]; owner: string; help_url: string }
+  data_home_access?: { ok: boolean; home: string; foreign: string[]; owner: string; read_only_disk?: boolean; help_url: string }
   /** Why new messages are not being saved (the persistence watchdog's confirmed
    *  failure), or null while saving works. Absent on an older gateway. */
   data_home_not_saving?: 'disk_full' | 'quota' | 'read_only' | null

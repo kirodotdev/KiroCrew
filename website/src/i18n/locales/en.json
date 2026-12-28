@@ -785,6 +785,7 @@
       "check_failed": "Couldn't check who owns the {{productName}} files.",
       "help_link": "How to give the files back",
       "owned_by": "Some {{productName}} files in {{home}} belong to {{owner}}, so {{productName}} can't read them.",
+      "read_only_disk": "The disk that holds {{home}} is read-only, so {{productName}} can't save anything. Make the disk writable again, then restart {{productName}}.",
       "unusable": "Some {{productName}} files in {{home}} can't be used by this account, so {{productName}} can't read them."
     },
     "dataHomeNotSavingNotice": {

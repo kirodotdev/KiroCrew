@@ -1248,6 +1248,7 @@
       "check_failed": "{{productName}}-এর ফাইলগুলোর মালিক কে, তা দেখা গেল না।",
       "help_link": "ফাইলগুলো ফিরিয়ে দেওয়ার উপায়",
       "owned_by": "{{home}}-এ কিছু {{productName}} ফাইল {{owner}}-এর, তাই {{productName}} সেগুলো পড়তে পারছে না।",
+      "read_only_disk": "যে ডিস্কে {{home}} আছে সেটি শুধু পড়া যায়, তাই {{productName}} কিছুই সেভ করতে পারছে না। ডিস্কে আবার লেখার সুযোগ দাও, তারপর {{productName}} রিস্টার্ট করো।",
       "unusable": "{{home}}-এ কিছু {{productName}} ফাইল এই অ্যাকাউন্ট ব্যবহার করতে পারছে না, তাই {{productName}} সেগুলো পড়তে পারছে না।"
     },
     "dataHomeNotSavingNotice": {

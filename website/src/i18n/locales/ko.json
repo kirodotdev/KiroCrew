@@ -1215,6 +1215,7 @@
       "check_failed": "{{productName}} 파일의 소유자를 확인하지 못했습니다.",
       "help_link": "파일을 되돌리는 방법",
       "owned_by": "{{home}}에 있는 일부 {{productName}} 파일이 {{owner}} 소유라서 {{productName}}이(가) 읽을 수 없습니다.",
+      "read_only_disk": "{{home}}이(가) 있는 디스크가 읽기 전용이라서 {{productName}}이(가) 아무것도 저장할 수 없습니다. 디스크를 다시 쓸 수 있게 한 다음 {{productName}}을(를) 다시 시작하세요.",
       "unusable": "{{home}}에 있는 일부 {{productName}} 파일을 이 계정에서 사용할 수 없어서 {{productName}}이(가) 읽을 수 없습니다."
     },
     "dataHomeNotSavingNotice": {

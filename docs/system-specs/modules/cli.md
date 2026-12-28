@@ -2108,6 +2108,9 @@ both halves:
   symlink is not followed. It names the account that owns them (`owner`, empty
   when they are this account's own but unusable) and `HELP_URL`, the
   troubleshooting section "Kiro Crew files belong to another account".
+  When the unusable entries are this account's own and the file system is mounted
+  read-only, `read_only_disk` is true and every text says that instead (the disk is
+  read-only, make it writable, restart), with no word about owners or root.
   `DataHomeAccess.explain()` says it in plain words: which folder and owner,
   that Kiro Crew was probably started as root once, to stop running it as root,
   and the docs link. The gateway logs that sentence once after it reports ready,
@@ -2123,9 +2126,9 @@ both halves:
   so the row is a `⏭  skipped — <paths> is not readable from this shell` skip
   that is never an issue, while files another account owns, or whose owner
   cannot be read, still fail there. `/api/status` carries `data_home_access` (`ok`, `home`,
-  `foreign`, `owner`, `help_url`), and
-  `POST /api/agents` refuses with 409 `data_home_not_owned`, `home`, `owner` and
-  `help_url` before it touches the config.
+  `foreign`, `owner`, `read_only_disk`, `help_url`), and
+  `POST /api/agents` refuses with 409 `data_home_not_owned` (`data_home_read_only` on a
+  read-only disk), `home`, `owner` and `help_url` before it touches the config.
 - **No repair as root.** Kiro Crew never changes the owner of these files
   itself and offers no command that does. Re-owning files as root inside a
   folder an agent can write is a privilege boundary: a copyable repair line was

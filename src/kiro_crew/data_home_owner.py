@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 #: The ``code`` the Bot create route answers with when this check fails.
 DATA_HOME_NOT_OWNED = "data_home_not_owned"
+#: The same answer when the files are fine and the disk they are on is read-only.
+DATA_HOME_READ_ONLY = "data_home_read_only"
 
 #: Commands that are meant to run as root and handle the invoking person
 #: themselves: ``service`` installs the system unit for ``SUDO_USER``, and
@@ -64,6 +66,8 @@ class DataHomeAccess:
     foreign: tuple[str, ...] = ()
     #: The account that owns them, or ``""`` when they are this account's own.
     owner: str = ""
+    #: The files are this account's own, and the disk they are on is read-only.
+    read_only_disk: bool = False
 
     @property
     def ok(self) -> bool:
@@ -75,6 +79,7 @@ class DataHomeAccess:
             "home": self.home,
             "foreign": list(self.foreign),
             "owner": self.owner,
+            "read_only_disk": self.read_only_disk,
             "help_url": HELP_URL,
         }
 
@@ -82,6 +87,11 @@ class DataHomeAccess:
         """What is wrong and what to do, in plain words; ``""`` when nothing is."""
         if self.ok:
             return ""
+        if self.read_only_disk:
+            return (
+                f"The disk that holds {self.home} is read-only, so Kiro Crew can't save "
+                "anything. Make the disk writable again, then restart Kiro Crew."
+            )
         whose = f"belong to {self.owner}" if self.owner else "can't be used by this account"
         return (
             f"Some Kiro Crew files in {self.home} {whose}, so Kiro Crew can't read them: "
@@ -89,6 +99,14 @@ class DataHomeAccess:
             "for example with sudo. Stop running it as root, then give the files back "
             f"to your own account: {HELP_URL}"
         )
+
+
+def on_read_only_disk(path: Path) -> bool:
+    """Whether *path* is on a file system mounted read-only; False when that is unknown."""
+    try:
+        return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+    except (AttributeError, OSError):
+        return False
 
 
 def _account_name(uid: int) -> str:
@@ -157,8 +175,12 @@ def check_data_home(home: Path) -> DataHomeAccess:
     # A linked home is checked, and reported, at the folder it points to.
     real = home.resolve()
     bad = [p for p in _checked_paths(real) if not _usable(p, uid)]
+    owner = _other_owner(bad, uid)
     return DataHomeAccess(
-        home=str(real), foreign=tuple(str(p) for p in bad), owner=_other_owner(bad, uid)
+        home=str(real),
+        foreign=tuple(str(p) for p in bad),
+        owner=owner,
+        read_only_disk=bool(bad) and not owner and on_read_only_disk(real),
     )
 
 

@@ -3546,6 +3546,7 @@
       "check_failed": "{{productName}} dosyalarının sahibi denetlenemedi.",
       "help_link": "Dosyalar nasıl geri verilir",
       "owned_by": "{{home}} içindeki bazı {{productName}} dosyaları {{owner}} kullanıcısına ait olduğundan {{productName}} bunları okuyamıyor.",
+      "read_only_disk": "{{home}} klasörünün bulunduğu disk salt okunur olduğundan {{productName}} hiçbir şeyi kaydedemiyor. Diski yeniden yazılabilir yapın, ardından {{productName}} uygulamasını yeniden başlatın.",
       "unusable": "{{home}} içindeki bazı {{productName}} dosyaları bu hesap tarafından kullanılamadığından {{productName}} bunları okuyamıyor."
     },
     "dataHomeNotSavingNotice": {

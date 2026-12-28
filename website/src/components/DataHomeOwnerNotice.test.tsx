@@ -41,6 +41,16 @@ describe('DataHomeOwnerStatusNotice', () => {
       .toHaveTextContent("Some Kiro Crew files in /srv/crew-data can't be used by this account, so Kiro Crew can't read them.")
   })
 
+  it('says the disk is read-only and blames no account', async () => {
+    const { data_home_access } = access('')
+    vi.mocked(api.status).mockResolvedValue({ data_home_access: { ...data_home_access, read_only_disk: true } })
+    renderWithProviders(<DataHomeOwnerStatusNotice />)
+    const notice = await screen.findByTestId('settings-data-home-owner')
+    expect(notice).toHaveTextContent("The disk that holds /srv/crew-data is read-only, so Kiro Crew can't save anything. Make the disk writable again, then restart Kiro Crew.")
+    expect(notice).not.toHaveTextContent('root')
+    expect(screen.queryByTestId('data-home-owner-help-link')).toBeNull()
+  })
+
   it.each([
     ['this account owns them', { data_home_access: { ok: true, home: '/h', foreign: [], owner: '', help_url: HELP } }],
     ['an older gateway sends nothing', {}],

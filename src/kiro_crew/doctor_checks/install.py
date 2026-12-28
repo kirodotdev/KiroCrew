@@ -123,6 +123,12 @@ def _doctor_data_home_owner(issues: list[str]) -> None:
                 "your own terminal to check this row."
             )
             return
+    if access.read_only_disk:
+        print("  owner:       ❌ the disk is read-only, so Kiro Crew can't save anything:")
+        print(f"               {access.home}")
+        print("               Make the disk writable again, then restart Kiro Crew.")
+        issues.append(f"the disk that holds {access.home} is read-only")
+        return
     whose = f"belong to {access.owner}" if access.owner else "can't be used by this account"
     print(f"  owner:       ❌ some files {whose}, so Kiro Crew can't read them:")
     for path in access.foreign:
