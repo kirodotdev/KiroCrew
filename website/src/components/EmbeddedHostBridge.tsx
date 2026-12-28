@@ -22,6 +22,8 @@ import { setHostModel, type HostModel } from '../store/instancesSlice'
 import { isEmbeddedPane } from '../lib/embedded'
 import { setFocusModeEnabled } from '../hooks/useFocusMode'
 import { noteChatCompleteChanged, setChatCompleteHostReader } from '../hooks/chatCompleteNotify'
+import { setHostDndReader } from '../hooks/hostDnd'
+import { parseNotificationDnd } from '../hooks/useNotificationDnd'
 import { noteClipboardRelayHost, PANE_CLIPBOARD_VERSION } from '../lib/paneClipboardRelay'
 import { noteHostCrewPopout, noteHostOrigin, setHostElectronReader } from '../lib/hostRelay'
 import { CREW_POPOUT_VERSION } from '../lib/crewPopout'
@@ -142,6 +144,8 @@ export function parseHostModel(data: unknown): HostModel | null {
     // Absence -> false, like `winInset`: an older host relays no opt-in, and
     // the pane's own storage then decides, as it always did.
     chatCompleteNotify: d.chatCompleteNotify === true,
+    // Absent -> no opinion: only the pane's own Do Not Disturb applies.
+    dnd: d.dnd && typeof d.dnd === 'object' ? parseNotificationDnd(d.dnd) : undefined,
     // Absence -> false: an older host would drop the pane's request.
     crewActions: d.crewActions === true,
   }
@@ -159,6 +163,8 @@ export default function EmbeddedHostBridge() {
     setHostElectronReader(() => store.getState().instances.host?.electron === true)
     // Same for the hub's "a background chat finished" toast opt-in.
     setChatCompleteHostReader(() => store.getState().instances.host?.chatCompleteNotify === true)
+    // And for its Do Not Disturb.
+    setHostDndReader(() => store.getState().instances.host?.dnd)
 
     // Stop re-announcing ONLY on the parent's distinct `mc-embedded-ack`, not on
     // a host model. The parent broadcasts its model to every warm pane on any
@@ -186,9 +192,11 @@ export default function EmbeddedHostBridge() {
 
     const announceReady = () => {
       try {
+        // `offlineReading`: this page keeps its content while offline
+        // (lib/offlineReading), so the host may leave it on screen then.
         // `lease: 1`: this document answers `mc-embedded-ping` (lib/paneLeaseAnswer.ts).
         // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
-        window.parent?.postMessage({ type: 'mc-embedded-ready', v: 1, lease: 1 }, '*')
+        window.parent?.postMessage({ type: 'mc-embedded-ready', v: 1, lease: 1, offlineReading: true }, '*')
       } catch {
         /* no parent / cross-origin restriction — a later retry covers it */
       }
@@ -271,6 +279,7 @@ export default function EmbeddedHostBridge() {
       noteHostCrewPopout(false)
       setHostElectronReader(null)
       setChatCompleteHostReader(null)
+      setHostDndReader(null)
       dispatch(setHostModel(null))
     }
   }, [dispatch, store])

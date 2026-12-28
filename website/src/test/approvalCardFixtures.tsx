@@ -62,10 +62,10 @@ export function chooseDuration(label: '1 hour' | 'Today' | 'This chat') {
 
 /** Click the open Trust menu's row with exactly this text. */
 /** A Trust row's label, without the exact command the row prints in its box
- *  or the All tools row's caption. */
+ *  or the All tools and Always allow rows' captions. */
 export function rowLabel(row: Element): string {
   const copy = row.cloneNode(true) as Element
-  copy.querySelectorAll('[data-testid="trust-command-full"], [data-testid="trust-all-caption"]').forEach(n => n.remove())
+  copy.querySelectorAll('[data-testid="trust-command-full"], [data-testid="trust-all-caption"], [data-testid="trust-always-undo"]').forEach(n => n.remove())
   return copy.textContent ?? ''
 }
 

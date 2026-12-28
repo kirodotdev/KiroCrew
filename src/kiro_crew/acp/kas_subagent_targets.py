@@ -95,6 +95,7 @@ from kiro_crew.acp.kas_target_hooks import (
     OwnHooks,
     declared_hooks,
     hooks_left_out,
+    one_profile_snapshot,
     session_cover,
     session_hooks,
     unfired_under,
@@ -107,7 +108,7 @@ from kiro_crew.agent_files import (
     kas_wire_agent_id,
 )
 from kiro_crew.mcp_cleanup import NOT_LAUNCH_KEYS
-from kiro_crew.mcp_provenance import COPIED_KEY
+from kiro_crew.mcp_provenance import COPIED_KEY, MOUNT_ONLY_KEY
 from kiro_crew.platform.tool_names import KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME
 from kiro_crew.sel import sel
 
@@ -247,7 +248,7 @@ _RECORD_REFUSES_NOTHING: dict[str, Any] = {
 }
 
 #: Server-entry keys that never change which process a server launches or which
-#: endpoint it reaches (the shared ``mcp_cleanup.NOT_LAUNCH_KEYS`` plus the copy stamp). Here
+#: endpoint it reaches (the shared ``mcp_cleanup.NOT_LAUNCH_KEYS`` plus two stamps). Here
 #: ``disabledTools`` is carried in the target's own ``excludedTools`` whichever copy
 #: it reaches, and ``disabled`` as the whole ``@server`` there
 #: (:func:`_excluding_switched_off`), so the stub still serves the session's own
@@ -255,9 +256,10 @@ _RECORD_REFUSES_NOTHING: dict[str, Any] = {
 #: the wire, and ``timeout`` and its ``timeoutMs`` alias are a start budget
 #: (``kas_settings_mcp._with_timeout``). ``poolable`` is a hint the pooling
 #: rewriter reads, not a launch input (``rewriter_launch.py``), and
-#: :data:`~kiro_crew.mcp_provenance.COPIED_KEY` records who copied the entry.
+#: :data:`~kiro_crew.mcp_provenance.COPIED_KEY` records who copied the entry, and
+#: :data:`~kiro_crew.mcp_provenance.MOUNT_ONLY_KEY` that a change card added it.
 #: Every other key counts, so a key not named here refuses rather than shares.
-_NOT_LAUNCH_KEYS = NOT_LAUNCH_KEYS | {COPIED_KEY}
+_NOT_LAUNCH_KEYS = NOT_LAUNCH_KEYS | {COPIED_KEY, MOUNT_ONLY_KEY}
 
 #: The transport a command entry launches when it names none.
 _DEFAULT_TRANSPORT = "stdio"
@@ -480,6 +482,7 @@ def audit_subagent_policy(operation: str, agent_id: str, what: str) -> None:
         logger.debug("SEL audit unavailable for a KAS sub-agent rule", exc_info=True)
 
 
+@one_profile_snapshot
 def project_subagent_targets(
     parent: str,
     parent_spec: dict[str, Any],
@@ -607,7 +610,11 @@ def project_subagent_targets(
     # The entries the turn fires from the session agent's own spec: a target's own
     # preToolUse hooks are no loss when each is one of these. Only a registered
     # target is read again at each claim, so with no mount nothing covers one.
-    cover = session_cover(parent, session_key) if names and mounted else []
+    from kiro_crew.acp.harness import kas as kas_harness
+
+    projects = bool(work_dir) and kas_harness.session_projects_folder_hooks(session_key)
+    checkout = str(work_dir) if projects else None
+    cover = session_cover(parent, session_key, checkout) if names and mounted else []
     target_hooks: dict[str, OwnHooks | None] = {}
     for i, name in enumerate(names):
         if len(entries) >= room:
@@ -655,7 +662,7 @@ def project_subagent_targets(
     hook_reasons = (_OWN_HOOKS.format(parent=parent), _OTHER_HOOKS)
     hooked = {name for name, own in target_hooks.items() if own and own[0]}
     left_out = [name for name, why in missed.items() if why in hook_reasons or name in hooked]
-    entries = _deny_unfired(parent, entries, target_hooks, left_out, session_key)
+    entries = _deny_unfired(parent, entries, target_hooks, left_out, session_key, checkout)
     # A person's whole agents folder is counted, not listed.
     untried = () if every_agent else pattern_only[MAX_SUBAGENT_TARGETS:]
     if refused_out is not None:
@@ -670,6 +677,7 @@ def _deny_unfired(
     declared: dict[str, OwnHooks | None],
     left_out: Sequence[str],
     session_key: str,
+    checkout: str | None = None,
 ) -> list[dict[str, Any]]:
     """Registered target *entries*, each denied the agents whose own PreToolUse
     hooks its turn would not fire.
@@ -684,7 +692,7 @@ def _deny_unfired(
     """
     registered = {str(e.get("id")) for e in entries}
     batch: dict[str, OwnHooks | None] = {
-        parent: session_hooks(parent, session_key),
+        parent: session_hooks(parent, session_key, checkout),
         **{n: h for n, h in declared.items() if n in registered},
         **{n: None for n in left_out},
     }
@@ -692,7 +700,7 @@ def _deny_unfired(
     for entry in entries:
         name = str(entry.get("id"))
         # The engine checks the id an agent is registered under (*parent*'s may differ).
-        unfired = [kas_wire_agent_id(n) for n in unfired_under(name, batch, session_key)]
+        unfired = [kas_wire_agent_id(n) for n in unfired_under(name, batch, session_key, checkout)]
         [entry] = deny_refused_targets([entry], name, unfired)
         out.append(entry)
     return out
@@ -990,6 +998,7 @@ def _project_target(
         return _SERVICE
     agents_dir = paths_mod.kiro_agents_dir()
     project_hooks = kas_harness.session_projects_folder_hooks(session_key)
+    read_from: list[Path] = []
     try:
         agent_mod.require_fork_governance(name, work_dir)
         if agent_mod.require_fresh_derived_spec(name, work_dir) is not None:
@@ -1005,6 +1014,7 @@ def _project_target(
             work_dir,
             own_notices,
             project_hooks=project_hooks,
+            read_from=read_from,
         )
     except kas_agents_mod.KasAgentSpecAbsent:
         return _NOT_FOUND
@@ -1015,7 +1025,16 @@ def _project_target(
     ) as exc:
         logger.warning("sub-agent %r is not registered for this session: %s", name, exc)
         return _UNUSABLE
-    own = declared_hooks(name, spec, folder=prompt_dir, session_key=session_key)
+    checkout = str(work_dir) if work_dir and project_hooks else None
+    spec_file = read_from[0] if read_from else None
+    own = declared_hooks(
+        name,
+        spec,
+        folder=prompt_dir,
+        session_key=session_key,
+        checkout=checkout,
+        spec_file=spec_file,
+    )
     left_out = hooks_left_out(own, cover)
     if declared_out is not None and not left_out:
         declared_out[name] = own

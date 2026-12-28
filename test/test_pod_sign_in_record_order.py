@@ -126,14 +126,17 @@ def _answers_after(route: ast.AsyncFunctionDef, line: int) -> list[int]:
 def test_the_save_routes_write_to_completion_and_refuse_before_it() -> None:
     path = _ROOT / "dashboard" / "handlers" / "pod_sign_in.py"
     reach = _writers(path, {"update_config_locked", "_write_env_or_roll_back"})
-    # The routes reach a write through the helpers; the helpers are the writers.
-    writers = {name for name in reach if not name.startswith("api_")}
+    # The routes hand their request to an owner action, which runs the route's decision
+    # (``save_choice``, ``remove_key``); a decision reaches a write through the helpers,
+    # and the helpers are the writers.
+    decisions = {"save_choice", "remove_key"}
+    writers = {name for name in reach if not name.startswith("api_") and name not in decisions}
     tree = ast.parse(path.read_text(encoding="utf-8"))
     routes = [
         n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name in reach - writers
     ]
     writing = [r for r in routes if _calls(r, writers)]
-    assert {r.name for r in writing} >= {"api_pod_sign_in_save", "api_pod_sign_in_remove"}
+    assert {r.name for r in writing} >= decisions
     for route in writing:
         # run_to_completion, not a bare shield: a cancelled caller must not leave the
         # config lock while the write still runs.

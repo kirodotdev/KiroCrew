@@ -128,6 +128,7 @@ from kiro_crew.history_files import (  # noqa: F401 - facade re-exports
     transcript_stems,
 )
 from kiro_crew.history_listing_index import SessionListingIndex
+from kiro_crew.history_listing_store import forget as forget_saved_heads
 from kiro_crew.history_locks import (  # noqa: F401 - facade re-exports
     _FLOCK_ACQUIRE_TIMEOUT_S,
     _FLOCK_POLL_INTERVAL_S,
@@ -160,7 +161,7 @@ from kiro_crew.history_projection import (  # noqa: F401 - facade re-exports
     TranscriptPage,
     TranscriptReadProjection,
 )
-from kiro_crew.history_rewrite import HistoryRewriteCoordinator
+from kiro_crew.history_rewrite import HistoryRewriteCoordinator, _is_header  # noqa: F401
 from kiro_crew.history_schema import (  # noqa: F401 - facade re-exports
     _COMPACT_OWNED_META_KEYS,
     HUMAN_TURN_META_KEY,
@@ -584,6 +585,8 @@ class ConversationLog:
         #: the row count that ends the wait early, and the chat's ``rotation_generation``
         #: (``HistoryRewriteCoordinator._waits_for_expiry``).
         self.rotation_waits: dict[str, tuple[Path, str, int | None, int]] = {}
+        #: File stems whose last rotation could not write; a slot save tries again later.
+        self.rotation_failed: set[str] = set()
 
     @staticmethod
     def _cache_identity(stat: os.stat_result) -> CacheIdentity:  # noqa: F811
@@ -719,6 +722,17 @@ class ConversationLog:
         """
         return _safe_mtime(self._path(key))
 
+    def file_identity(self, key: str) -> CacheIdentity | None:
+        """*key*'s transcript as its cache identity, or None if it can't be stat'd.
+
+        Unlike :meth:`session_mtime` it moves on every write, metadata-only ones
+        included: equal identities mean the file, its first line too, is unchanged.
+        """
+        try:
+            return self._cache_identity(os.stat(self._path(key)))
+        except OSError:
+            return None
+
     def recent(
         self,
         key: str,
@@ -793,6 +807,15 @@ class ConversationLog:
         build (``SessionListingIndex.warm``).
         """
         return self._listing_index.warm(should_stop)
+
+    def save_listing_index(self) -> bool:
+        """Keep the listing index's rows on disk for the next start; True when written.
+
+        Blocking; the gateway calls it after the boot build and at shutdown, and from
+        the first call on the index also saves with a reconcile
+        (``SessionListingIndex.save``).
+        """
+        return self._listing_index.save()
 
     def list_sessions_status(self) -> tuple[list[dict], bool]:
         """:meth:`list_sessions_indexed` plus whether the listing is complete.
@@ -1017,6 +1040,9 @@ class ConversationLog:
             forget_durable_vouch(key)
             # And its persisted page index, so the sidecars track live transcripts.
             self._read_projection.forget_page_index(transcript)
+            # And its row in the saved heads, which holds its title. After the unlink:
+            # a save that took the row before it is then cut, and a later one has none.
+            forget_saved_heads(self._dir, (transcript.stem,))
         return deleted
 
     def delete_if_metadata_only(self, key: str, guard: Callable[[dict], bool]) -> bool:
@@ -1254,8 +1280,17 @@ class ConversationLog:
     def _rewrite_session_locked(self, key: str, messages: list[dict]) -> None:
         self._rewrite_coordinator._rewrite_session_locked(key, messages)
 
-    def _maybe_rotate(self, path: Path, key: str, *, drop_at_most: int | None = None) -> int:
-        return self._rewrite_coordinator._maybe_rotate(path, key, drop_at_most=drop_at_most)
+    def _maybe_rotate(
+        self,
+        path: Path,
+        key: str,
+        *,
+        drop_at_most: int | None = None,
+        may_drop: Callable[[list[str]], int] | None = None,
+    ) -> int:
+        return self._rewrite_coordinator._maybe_rotate(
+            path, key, drop_at_most=drop_at_most, may_drop=may_drop
+        )
 
     # -- Transcript locks and delete-in-flight marks (``history_locks``).
     _file_lock = _history_locks._file_lock

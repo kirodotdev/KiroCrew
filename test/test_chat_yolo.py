@@ -1217,17 +1217,17 @@ class TestAllChatsYieldsToANewerPick:
         async def _body(request):
             return request.body, None
 
-        async def _noop(_mode):
+        async def _noop(_mode, **_kw):
             return True
 
-        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a: None)
+        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
         monkeypatch.setattr(chat_handlers, "read_bounded_json", _body)
         monkeypatch.setattr(mode_scope, "_write_default", _noop)
         monkeypatch.setattr(mode_scope, "apply_all_chats", _apply_all)
         monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
 
         def _req(mode: str) -> SimpleNamespace:
-            return SimpleNamespace(app={"state": state}, body={"mode": mode})
+            return SimpleNamespace(app={"state": state}, body={"mode": mode}, get={}.get)
 
         older = asyncio.ensure_future(mode_scope.api_all_chats_mode(_req("trust")))
         while "trust:start" not in order:
@@ -1323,7 +1323,7 @@ class TestAnArmYieldsToANewerEnd:
         chat_yolo.set_available(True)
         real = chat_yolo._audit
 
-        def _audit_then_end(operation, outcome, resources, *, critical=False):
+        def _audit_then_end(operation, outcome, resources, *, critical=False, **_kw):
             real(operation, outcome, resources, critical=critical)
             if outcome == "enabled":
                 chat_yolo.end(SESSION)  # Normal picked while the arm audits
@@ -1339,7 +1339,7 @@ class TestAnArmYieldsToANewerEnd:
         chat_yolo.set_available(True)
         real = chat_yolo._audit
 
-        def _audit_then_end_other(operation, outcome, resources, *, critical=False):
+        def _audit_then_end_other(operation, outcome, resources, *, critical=False, **_kw):
             real(operation, outcome, resources, critical=critical)
             if outcome == "enabled":
                 chat_yolo.end(OTHER)

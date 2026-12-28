@@ -39,6 +39,7 @@ import atexit
 import contextlib
 import importlib
 import logging
+import signal
 import subprocess
 import threading
 import types
@@ -283,6 +284,11 @@ def _posix_popen(args: Any, **kwargs: Any) -> Any:
     ``subprocess.Popen`` is looked up per call, as the stock ``_start`` looks it up.
     """
     return subprocess.Popen(args, universal_newlines=False, **kwargs)
+
+
+def sigchld_ignored() -> bool:
+    """Whether SIGCHLD is ignored (POSIX only): the kernel then discards exit codes."""
+    return signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN
 
 
 def _posix_child_watcher(loop: asyncio.AbstractEventLoop) -> Any:

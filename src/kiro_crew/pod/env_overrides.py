@@ -219,7 +219,8 @@ def engine_root_refusal(
             f"{prefix} would not run: the pod's gateway picks engine {version} at {picked} "
             "first (remove it, or use a fresh pod)"
         )
-    # The resolver takes any executable file; an empty one cannot start a chat.
+    # A checkout from before its resolver refused an empty engine file takes any
+    # executable one; an empty one cannot start a chat.
     launcher = answer.get("launcher")
     try:
         unusable = not isinstance(launcher, str) or os.path.getsize(launcher) == 0

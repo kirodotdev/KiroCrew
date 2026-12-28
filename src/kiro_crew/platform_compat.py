@@ -123,6 +123,7 @@ from kiro_crew import _facade_mirror  # noqa: E402
 #: name answers a forwarded read of it. They are imported here, before the mirror
 #: indexes them, so no reader can find one half-built.
 _CARVED_OWNERS: tuple[str, ...] = (
+    "kiro_crew.platform_compat_bundle",
     "kiro_crew.platform_compat_native",
     "kiro_crew.platform_compat_proctable",
     "kiro_crew.platform_compat_runtime",
@@ -136,6 +137,7 @@ _CARVED_OWNERS: tuple[str, ...] = (
     "kiro_crew.platform_compat_winproc",
     "kiro_crew.platform_compat_wintree",
     "kiro_crew.platform_compat_kill",
+    "kiro_crew.platform_compat_swap",
     "kiro_crew.platform_compat_metrics",
 )
 
@@ -247,6 +249,10 @@ __all__ = sorted(
 )
 
 if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
+    from kiro_crew.platform_compat_bundle import (  # noqa: F401
+        BUNDLED_BACKEND_DIST_DIRNAME,
+        is_bundled_interpreter,
+    )
     from kiro_crew.platform_compat_descendants import (  # noqa: F401
         _WINDOWS_CLEANUP_IDENTITY_LIMIT,
         _WINDOWS_CLEANUP_ROOT_LIMIT,
@@ -464,6 +470,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         PINNED_TREE_MAX_DEPTH,
         PinnedDirectory,
         _is_junction_fallback,
+        _one_lstat_link_or_junction,
         _StrOrPath,
         _win_check_within,
         _win_final_path,
@@ -578,6 +585,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _windows_ac_line_status,
         _windows_handle_count,
         _windows_memory_counters,
+        _windows_memory_counters_of,
         _windows_power_source,
         count_open_fds,
         engine_malloc_arena_env,
@@ -586,6 +594,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         limit_malloc_arenas,
         linux_memory_psi_full_avg10,
         log_malloc_arena_cap,
+        macos_available_pages,
         macos_vm_statistics,
         macos_volume_available_bytes,
         memory_pressure_level,
@@ -604,6 +613,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         system_memory,
         thread_cpu_seconds,
         trim_heap_if_needed,
+        windows_held_bytes_for_pid,
     )
     from kiro_crew.platform_compat_native import (  # noqa: F401
         _OWN_PGID,
@@ -696,6 +706,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _DARWIN_MAXPATHLEN,
         _DARWIN_OFF_START_TVSEC,
         _DARWIN_OFF_START_TVUSEC,
+        _DARWIN_PBI_PGID_OFFSET,
         _DARWIN_PBI_PPID_OFFSET,
         _DARWIN_PBI_START_TVSEC_OFFSET,
         _DARWIN_PBI_START_TVUSEC_OFFSET,
@@ -824,7 +835,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _VT_OUTPUT_MODE,
         _WHEEL_APPLY_MODULE,
         _WINDOWS_ARM_MACHINES,
-        BUNDLED_BACKEND_DIST_DIRNAME,
+        DESKTOP_RESTART_EXIT_CODE,
+        DESKTOP_RESTARTS_ENV,
         REEXEC_CHILDREN_ENV,
         _deadline_clock_id,
         _disarm_process_alarm_before_exec,
@@ -833,6 +845,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _enable_console_vt,
         _ensure_utf8_process_environment,
         _is_windows_store_python_stub,
+        _leave_restart_to_desktop,
         _publish_children_for_successor,
         _rearm_process_alarm_after_failed_exec,
         _restore_workspace_fallback,
@@ -851,7 +864,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         exit_after_failed_restart_exec,
         find_python_interpreter,
         hard_exit,
-        is_bundled_interpreter,
         is_windows_on_arm,
         isolated_python_argv,
         keep_for_reexec,
@@ -867,6 +879,16 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         startfile_with_user_lookup,
         stdout_renders_escapes,
         strftime,
+    )
+    from kiro_crew.platform_compat_swap import (  # noqa: F401
+        _DEFAULT_SWAP_DIR,
+        _SWAP_USAGE_SYSCTL,
+        _SWAPFILE_PREFIX_MAX,
+        _SWAPFILE_PREFIX_SYSCTL,
+        MACOS_SWAP_GROWTH_MARGIN_BYTES,
+        _swap_dir,
+        _XswUsage,
+        macos_swap_headroom_bytes,
     )
     from kiro_crew.platform_compat_trust import (  # noqa: F401
         _ACL_GROUP,

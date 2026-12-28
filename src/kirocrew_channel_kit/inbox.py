@@ -69,6 +69,32 @@ def _hears(allowed: frozenset[str], data: dict[str, Any]) -> bool:
     return data.get("user_id") in allowed or "*" in allowed
 
 
+def _check_pending(events: list[Any], fetched: int) -> None:
+    """Raise ``ValueError`` unless *events* is a queue this inbox could have written:
+    each a record with a string id and sender, its cursor a whole number above the one
+    before and not above *fetched*. Anything else is not read, so the caller's hold
+    stays: a poll would fail on it, or number new messages below a cursor it saved."""
+    last = 0
+    for event in events:
+        data = event.get("data") if isinstance(event, dict) else None
+        if (
+            not isinstance(data, dict)
+            or not isinstance(event.get("eventId"), str)
+            or not isinstance(data.get("user_id", ""), str)
+        ):
+            raise ValueError("a queued event without its record or ids")
+        cursor = event.get("cursor")
+        if isinstance(cursor, bool) or not isinstance(cursor, (int, str)):
+            raise ValueError("a queued event without its cursor")
+        try:
+            number = int(cursor)
+        except ValueError:
+            raise ValueError("a queued event without its cursor") from None
+        if not last < number <= fetched:
+            raise ValueError("queued cursors out of order or above the highest id")
+        last = number
+
+
 class Inbox:
     def __init__(
         self,
@@ -82,7 +108,10 @@ class Inbox:
         on_event: Callable[[dict[str, Any]], None] = lambda event: None,
         held: bool = False,
         conversations: dict[str, list[str]] | None = None,
+        defer_load: bool = False,
     ):
+        """*defer_load* leaves the state file unread, and unwritten, until :meth:`load`:
+        a caller that must hold while the file cannot be read retries that call."""
         self.channel, self.account, self.fetch = channel, account, fetch
         #: While True no bot is shown an event, restored or new (``visible``,
         #: ``stops``). The relay feed lifts and sets it (``admit``).
@@ -94,18 +123,35 @@ class Inbox:
         self.log = log
         self.on_event = on_event
         self.changed = anyio.Event()
-        st: dict[str, Any] = {}
-        if state_file and state_file.exists():
-            st = json.loads(read_state(state_file).decode("utf-8"))
-        self.acked: dict[str, int] = {b: int(c) for b, c in (st.get("acked") or {}).items()}
-        self.events: list[dict[str, Any]] = list(st.get("pending") or [])
-        self.fetched = int(st.get("fetched", 0))
+        self.acked: dict[str, int] = {}
+        self.events: list[dict[str, Any]] = []
+        self.fetched = 0
+        #: The last cursor the cap dropped unacked (``MAX_PENDING``), 0 for none, in
+        #: this process: a client whose cursor is behind it was skipped past events.
+        self.overflowed = 0
         #: The queued events this process built from a message the feed says it
         #: received itself: each event object, with its text as it was built. Kept
         #: here only and never saved, so an event read back from the state file,
         #: whatever it holds, is not one; nor is one whose record changed since.
         self._live: list[tuple[dict[str, Any], str]] = []
-        # A restored message grants what a fresh one does (reply, react, download).
+        #: Whether the state file was read: until then nothing is written over it.
+        self.loaded = False
+        if not defer_load:
+            self.load()
+
+    def load(self) -> None:
+        """Read the state file (raises when it cannot be read); a restored message
+        grants what a fresh one does (reply, react, download)."""
+        st: dict[str, Any] = {}
+        if self.state_file and self.state_file.exists():
+            st = json.loads(read_state(self.state_file).decode("utf-8"))
+        events = list(st.get("pending") or [])
+        fetched = int(st.get("fetched", 0))
+        # An ack saved ahead of the feed (an older build, a hand edit) is dropped: what
+        # is queued is delivered again rather than taken as seen.
+        acked = {b: int(c) for b, c in (st.get("acked") or {}).items() if int(c) <= fetched}
+        _check_pending(events, fetched)
+        self.acked, self.events, self.fetched, self.loaded = acked, events, fetched, True
         for event in self.events:
             self.on_event(event)
 
@@ -124,7 +170,7 @@ class Inbox:
         self.log("inbox_start", fetched=self.fetched, pending=len(self.events))
         while True:
             ups = await self.fetch(self.fetched + 1)
-            before = (self.fetched, list(self.events), list(self._live))
+            before = (self.fetched, list(self.events), list(self._live), self.overflowed)
             added = False
             for u in ups:
                 uid = int(u["update_id"])
@@ -161,6 +207,7 @@ class Inbox:
             if len(self.events) > MAX_PENDING:
                 # A bot that never polls must not grow the queue without end.
                 dropped = len(self.events) - MAX_PENDING
+                self.overflowed = max(self.overflowed, int(self.events[dropped - 1]["cursor"]))
                 self.events = self.events[dropped:]
                 self.log("queue_overflow", dropped=dropped)
             if ups:
@@ -171,7 +218,7 @@ class Inbox:
                 except OSError as exc:
                     # Not committed: undo the page and ask for it again, so no event
                     # is shown, and the feed keeps its rows past the old cursor.
-                    self.fetched, self.events, self._live = before
+                    self.fetched, self.events, self._live, self.overflowed = before
                     self.log("inbox_save_failed", error=type(exc).__name__)
                     await anyio.sleep(1.0)
                     continue
@@ -225,8 +272,13 @@ class Inbox:
         }
 
     def ack(self, bot: str, cursor: int) -> None:
-        """*bot* has every event up to *cursor*; drop what no bot still needs."""
-        if cursor <= self.acked.get(bot, 0):
+        """*bot* has every event up to *cursor*; drop what no bot still needs.
+
+        Not while held: nothing was shown, so a cursor from before the hold (another
+        range of ids, say) must not drop what is parked. Nor a cursor past what was
+        fetched: it names no event this inbox gave out, and taking it (or the head in
+        its place) would drop events the host never saw."""
+        if self.held or cursor > self.fetched or cursor <= self.acked.get(bot, 0):
             return
         self.acked[bot] = cursor
         floor = min(self.acked.get(b, 0) for b in self.allow) if self.allow else cursor
@@ -237,7 +289,7 @@ class Inbox:
         # Every change to the queue ends here: an event that left it gives up its mark.
         queued = {id(e) for e in self.events}
         self._live = [kept for kept in self._live if id(kept[0]) in queued]
-        if not self.state_file:
+        if not self.state_file or not self.loaded:
             return
         st = {"fetched": self.fetched, "acked": self.acked, "pending": self.events}
         # A random O_EXCL temp renamed over the file: a link planted at the path or
@@ -253,8 +305,9 @@ class Inbox:
         message, its record unchanged since."""
         return any(kept is event and _frozen(event) == text for kept, text in self._live)
 
-    def visible(self, bot: str, after: int) -> tuple[list[dict[str, Any]], int]:
-        """Events after *after* this bot may see, and the cursor of the last one looked at."""
+    def visible(self, bot: str, after: int, limit: int = PAGE) -> tuple[list[dict[str, Any]], int]:
+        """Up to *limit* events after *after* this bot may see, and the cursor of the
+        last one looked at."""
         allowed = self.allow.get(bot, frozenset())
         out: list[dict[str, Any]] = []
         last = after
@@ -265,7 +318,7 @@ class Inbox:
             if c <= after:
                 continue
             if _hears(allowed, e["data"]):
-                if len(out) == PAGE:
+                if len(out) == limit:
                     break  # the cursor must stop at the last event returned
                 out.append(e)
             else:

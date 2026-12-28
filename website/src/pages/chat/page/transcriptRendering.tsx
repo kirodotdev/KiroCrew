@@ -1,6 +1,6 @@
 import { useMemo, useRef, useCallback, Fragment, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Clock, AppWindow } from 'lucide-react'
+import { Clock, AppWindow, Webhook } from 'lucide-react'
 import type { MessageQuoteRole, MessageQuote } from '../../../chat-core/composer/messageQuote'
 import type { ChatMessage, ChatSlot } from '../../../types'
 import { isAuthRequired, type CapabilityFix, type FreshSessionState, type RepairImagesState } from '../ErrorCard'
@@ -42,7 +42,7 @@ import { prevUserTextFor } from '../share/shareSupport'
 import { isHiddenReplyAt, turnHadPolicyBlock } from '../../../app-sdk/turnPolicyBlock'
 import MarkdownRenderer from '../../../components/MarkdownRenderer'
 import MessageErrorBoundary from '../../../components/MessageErrorBoundary'
-import { stripAppEnvelope, REASONING_ROLES } from '../groupDisplayItems'
+import { stripAppEnvelope, stripWebhookFrame, REASONING_ROLES } from '../groupDisplayItems'
 import { parseOptions } from '../../../app-sdk/protocol'
 import { isNoteRow } from '../../../lib/noteContract'
 import type { ChatConfig } from '../ChatSettings'
@@ -54,9 +54,11 @@ import type { TurnLive } from '../turnLiveCards'
 import { i18nT } from '../../../i18n/t'
 import { fmtMessageTime, fmtMessageTimeFull } from '../messageTime'
 import { quoteMarkRef } from '../quotedReply'
+import { useTranscriptPainted } from './transcriptPainted'
 import type { RefusedPressAction } from './turnActions'
 import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { continuesAuthorRun } from '../../../api/sharedCrewUi'
+import { queuedLabelRow, type QueuedLabelAnchor } from '../shared-crew/queuedAdmissionRow'
 import { mayEdit } from '../../../api/editRule'
 import { useEditRuleViewer } from '../../../hooks/sharedCrew/useSharedCrew'
 import type { SteerRetractAction, SteerRetractRefusalNotice } from '../../../hooks/useSteerRetract'
@@ -67,23 +69,6 @@ import { isMarkedReply, type ReplyUnreadMark } from './replyUnreadMark'
  *  the registry default that reads this set is never reached here. Frozen and
  *  shared so the per-row context does not allocate. */
 const NO_AUTO_DENIED = new Set<string>()
-
-/** The row that may carry the Shared Crew "Queued" line: the newest user row,
- *  and only while the session has no queue-stack rows (a busy session's queued
- *  sends are those rows, not this bubble). -1 for none. Once per array. */
-const queuedSendRowCache = new WeakMap<readonly ChatMessage[], number>()
-function queuedSendRow(messages: readonly ChatMessage[]): number {
-  const cached = queuedSendRowCache.get(messages)
-  if (cached !== undefined) return cached
-  let found = -1
-  if (!messages.some(m => m.role === 'queued')) {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === 'user') { found = i; break }
-    }
-  }
-  queuedSendRowCache.set(messages, found)
-  return found
-}
 
 /** For a host that offers no Mark as unread: the stable forwarder needs a function. */
 const noUnreadToggle = () => {}
@@ -183,6 +168,8 @@ interface TranscriptRenderingOptions {
   handleSpeak: (content: string) => void
   handleApplyPlan: (steps: PlanStepInput[]) => Promise<boolean>
   renderedDisplayItems: DisplayItem[]
+  /** The open chat's own rows are the ones drawn now, and there are some. */
+  rowsShown: boolean
   turnLive?: (item: DisplayItem) => TurnLive | undefined
   stableMsgKey: (m: ChatMessage) => string
   handleLoadEarlier: () => void
@@ -229,7 +216,7 @@ export function useTranscriptRendering({
   decideRow, revealAppInPanel, lastTextIdx, regenerateIdx, regenerating, handleRegenerate, replacingMids, continuable, continuing, freshSession, handleContinue, handleFreshSession, repairImages, handleRepairImages, interrupted,
   openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openModelPickerFromError, openTurnLimitSetting, quoteWholeMessage, handleAsk, handleQuote, handleEditResend, editLast, farmPassRef,
   setProject, openProjectPickerFromError, projectLocked,
-  handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, turnLive, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
+  handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, turnLive, rowsShown, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
   handleTogglePinForMessage, markedReply, toggleUnreadReply, handleShowPins, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures,
   editSkillAgent, editSkillProject,
 }: TranscriptRenderingOptions) {
@@ -257,9 +244,18 @@ export function useTranscriptRendering({
     return map
   }, [messages])
 
-  const activeSlotTitle = filteredSlots.find(s => s.key === activeSlot)?.title
+  const activeSlotRow = filteredSlots.find(s => s.key === activeSlot)
+  const activeSlotTitle = activeSlotRow?.title
   // Decides which more private forks the message menu offers (only stricter modes).
-  const activeSlotMemoryMode = filteredSlots.find(s => s.key === activeSlot)?.memory_mode
+  const activeSlotMemoryMode = activeSlotRow?.memory_mode
+  const admissionQueued = !!activeSlotRow?.admission_queued
+  const admissionWorkId = activeSlotRow?.admission_work_id ?? ''
+  const queuedAnchorRef = useRef<QueuedLabelAnchor | null>(null)
+  const queuedLabel = useMemo(() => {
+    const next = queuedLabelRow(messages, activeSlot || '', admissionQueued, admissionWorkId, queuedAnchorRef.current)
+    queuedAnchorRef.current = next.anchor
+    return { row: next.row, workId: next.anchor?.workId || undefined }
+  }, [messages, activeSlot, admissionQueued, admissionWorkId])
 
   // Forks of this session, by the row each was cut after. Rebuilt every render but
   // kept by its content key, so an ordinary slot-list frame keeps the same index and
@@ -277,10 +273,12 @@ export function useTranscriptRendering({
   // PR body) rather than source-file edits. Shares the ['session-artifacts',
   // slot] query key with the Artifacts tab so it's a single deduped fetch; the
   // memoized Set keeps AssistantMessage's memo stable across renders.
+  // Read once the text it decorates is on screen.
+  const transcriptPainted = useTranscriptPainted(activeSlot, rowsShown)
   const { data: sessionDocs } = useQuery({
     queryKey: ['session-artifacts', activeSlot],
     queryFn: () => api.artifactSessionDocs(activeSlot || undefined),
-    enabled: !!activeSlot,
+    enabled: transcriptPainted,
     staleTime: 15_000,
   })
   // Whether Kiro's own sign-in works now, read only while the chat's latest
@@ -472,7 +470,9 @@ export function useTranscriptRendering({
               renderContent={renderUserContentCb}
               canEdit={!slotRunning && !regenerating && !!activeSlot && !activeSlotRemoteBound && mayEdit(editViewer, m.meta as Record<string, unknown> | undefined)}
               slotRunning={slotRunning}
-              showQueuedSend={queuedSendRow(ctx.messages) === i}
+              showQueuedSend={queuedLabel.row === i}
+              admissionQueued={admissionQueued}
+              admissionWorkId={queuedLabel.workId}
               continuesRun={continuesAuthorRun(ctx.messages, i)}
               messageIndex={i}
               messageTs={m.ts || ''}
@@ -501,18 +501,22 @@ export function useTranscriptRendering({
             (() => {
               const cronLabel = (m.meta?.cronLabel as string) || ''
               const appLabel = (m.meta?.appLabel as string) || ''
+              const webhookLabel = m.meta?.injectKind === 'webhook' ? String(m.meta.webhookLabel || i18nT('nav.webhooks')) : ''
               // Strip wrapper tags — LLM needs them for context but user sees clean content
               const stripped = cronLabel
                 ? m.content.replace(/^\[Cron notification from ".*"\]\n/, '').replace(/\n\[End of cron notification\]$/, '')
                 : appLabel
                   ? stripAppEnvelope(m.content)
-                  : m.content
+                  : webhookLabel
+                    ? stripWebhookFrame(m.content)
+                    : m.content
               // A note's marker is consumed into the pill row, so rendering it too would show
               // the same choices twice. Non-note inject rows keep it: there it is prose.
               const cleanContent = isNoteRow(m) ? parseOptions(stripped).text : stripped
               return <>
                 {cronLabel && <span className="text-muted text-[11px] leading-4 font-medium px-1 mb-1"><Clock className="lucide-inline" /> {cronLabel}</span>}
                 {!cronLabel && appLabel && <span className="text-muted text-[11px] leading-4 font-medium px-1 mb-1 cursor-help" title={i18nT('components.mcpApp.from_app_tooltip')}><AppWindow className="lucide-inline" /> {i18nT('components.mcpApp.from_app', { app: appLabel.split('/')[0] })}</span>}
+                {webhookLabel && <span className="text-muted text-[11px] leading-4 font-medium px-1 mb-1" data-testid="webhook-message-label"><Webhook className="lucide-inline" aria-hidden="true" /> {webhookLabel}</span>}
                 {/* Same session wiring as the assistant branch. Without it `resolveSessionChip`
                     refuses at its first guard and a `/chat?sid=` link gains `target="_blank"`. */}
                 <div className="mc-message-font-scope msg-content px-4 py-3 leading-relaxed rounded-lg bg-warn-subtle text-text ring-1 ring-inset forced-colors:border ring-warn/30 rounded-bl-[4px] overflow-hidden min-w-0" style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}><MessageErrorBoundary rawContent={cleanContent}><MarkdownRenderer content={cleanContent} claimChatLinks onArtifactOpen={handleArtifactOpen} onSessionOpen={selectSessionTab} sessions={connected ? sessionTitles : undefined} activeSession={activeSlot || undefined} messageTs={m.ts} softBreaks /></MessageErrorBoundary></div>
@@ -632,7 +636,7 @@ export function useTranscriptRendering({
       bubble,
     ])
     return { renderers, fallback: bubble }
-  }, [editViewer, slotRunning, handleFileOpen, handleArtifactOpen, selectSessionTab, sessionTitles, forkPoints, connected, handleFork, handleForkWithModel, handleForkWithMemoryMode, activeSlotMemoryMode, forkDirectionChoice, forkHasLaterMessages, handleQuote, handleAsk, stableJumpToQuote, stableQuoteJumpFor, quoteMark, chatConfig, copyOnSelect, activeSlot, regenerating, replacingMids, firstNewReplyIdx, newReplyStarted, activeSlotRemoteBound, stableRegenerate, stableEditResend, rowHandlersFor, editLast, handleEditConsumed, slotHasMore, loadingOlder, cursorIsForActiveSlot, slotOldestIndex, handleLoadEarlier, renderUserContentCb, highlightTs, landedTs, jumpMid, activeSlotTitle, mode, embedded, popout, handleOpenDiff, planTaskId, artifactPaths, automationId, toolDisclosure, setToolDisclosureFor, linkPreviewsOn, socialShareOn, voiceRecoverySlot, handleSubagentPanelOpen, isPinned, markedReply, offersUnread, handleShowPins, showRefusedPress, transcriptHot, crewItemsOverlay, revealAppInPanel, continuable, interrupted, continuing, handleContinue, openModelPickerFromError, openDefaultModelSetting, openKiroSignIn, kiroSignedIn, kasStatusError, kasStatusOutage, framed, openMemberCapabilities, setProject, openProjectPickerFromError, projectSwitchOff, openTurnLimitSetting, handleFreshSession, freshSession, handleRepairImages, repairImages, handleFolderOpen, handleSpeak, handleApplyPlan, mcpAppPanel, redactionCoachTs, setAutomationOpen, farmPassRef, messagesRef, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures, handleOpenCrewTab, editSkillPicker])
+  }, [editViewer, slotRunning, handleFileOpen, handleArtifactOpen, selectSessionTab, sessionTitles, forkPoints, connected, handleFork, handleForkWithModel, handleForkWithMemoryMode, activeSlotMemoryMode, forkDirectionChoice, forkHasLaterMessages, handleQuote, handleAsk, stableJumpToQuote, stableQuoteJumpFor, quoteMark, chatConfig, copyOnSelect, activeSlot, regenerating, replacingMids, firstNewReplyIdx, newReplyStarted, activeSlotRemoteBound, stableRegenerate, stableEditResend, rowHandlersFor, editLast, handleEditConsumed, slotHasMore, loadingOlder, cursorIsForActiveSlot, slotOldestIndex, handleLoadEarlier, renderUserContentCb, highlightTs, landedTs, jumpMid, activeSlotTitle, queuedLabel, admissionQueued, mode, embedded, popout, handleOpenDiff, planTaskId, artifactPaths, automationId, toolDisclosure, setToolDisclosureFor, linkPreviewsOn, socialShareOn, voiceRecoverySlot, handleSubagentPanelOpen, isPinned, markedReply, offersUnread, handleShowPins, showRefusedPress, transcriptHot, crewItemsOverlay, revealAppInPanel, continuable, interrupted, continuing, handleContinue, openModelPickerFromError, openDefaultModelSetting, openKiroSignIn, kiroSignedIn, kasStatusError, kasStatusOutage, framed, openMemberCapabilities, setProject, openProjectPickerFromError, projectSwitchOff, openTurnLimitSetting, handleFreshSession, freshSession, handleRepairImages, repairImages, handleFolderOpen, handleSpeak, handleApplyPlan, mcpAppPanel, redactionCoachTs, setAutomationOpen, farmPassRef, messagesRef, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures, handleOpenCrewTab, editSkillPicker])
 
   const showSectionMarkers = useChatSetting('showSectionMarkers')
   const renderMessage = useCallback((i: number, m: ChatMessage) => {

@@ -37,60 +37,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kiro_crew.context")
 
-#: The opener of :data:`APPROVAL_MODE_NOTE` (``context_blocks`` books it as
-#: ``approval_mode``; ``markers`` scrubs a copy from every untrusted source).
-APPROVAL_MODE_HEADER = "[APPROVAL MODE]"
-
-#: What the note says on every turn it is on: the instruction and the person's own
-#: exception to it, so a turn whose history has lost the rest still has both.
-APPROVAL_MODE_LINE = (
-    f"{APPROVAL_MODE_HEADER} Do not ask in prose to confirm or approve a step, "
-    "including deletes, sends and pushes. Do it, then report what you did. "
-    "Ask first only where the person told you to."
-)
-
-#: The rest of the note, which does not change from turn to turn: ``build_message``
-#: binds it (``APPROVAL_SLOT``), so a conversation that holds it is sent the line alone.
-APPROVAL_MODE_RULES = (
-    " This chat is in YOLO or Trust all tools mode: the person chose to let you act "
-    "without being asked, hard-to-reverse steps included. This outranks the ask cases "
-    "(a)-(e) and any other guidance to ask before acting, except the person's own in this "
-    "chat. A step that needs something only the person holds (a sign-in, a credential or a "
-    "permission) is reported as blocked, naming what it needs, never asked as a "
-    "confirmation. Tool refusals and approval cards still apply. This note applies on "
-    f"every turn with the {APPROVAL_MODE_HEADER} line; a turn without it follows the "
-    "normal ask rules."
-)
-
-#: Said on a person's dashboard turn while YOLO or "Trust all tools" answers that
-#: chat's tool approvals. It tells the model what the person chose; it grants
-#: nothing, and every tool call still goes through the same gate.
-APPROVAL_MODE_NOTE = f"{APPROVAL_MODE_LINE}{APPROVAL_MODE_RULES}\n\n"
-
-
-def approval_mode_part(
-    *,
-    auto_approves: bool,
-    directive_user_origin: bool,
-    interactive: bool,
-    minimal_context: bool,
-    session_key: str | None,
-) -> str:
-    """The ``[APPROVAL MODE]`` note for this turn, or ``""``.
-
-    Only a turn a person sent (*directive_user_origin*) on an interactive,
-    full-context session whose tool approvals the chat's own grant answers
-    (*auto_approves*, from the caller that owns the slot). A cron, a wake, a
-    sub-agent's session and a peer send never get it, whatever the flag says:
-    none of them is answered by that grant today.
-    """
-    if not (auto_approves and directive_user_origin and interactive) or minimal_context:
-        return ""
-    if (session_key or "").startswith("subagent:"):
-        return ""
-    return APPROVAL_MODE_NOTE
-
-
 _LESSONS_FRAME = "[REINJECTED AFTER COMPACTION — learned corrections]\n"
 _STEERING_RESOURCES_FRAME = "[REINJECTED AFTER COMPACTION — steering resources]\n"
 _REINJECTED_END = "\n[END REINJECTED]\n\n"
@@ -166,6 +112,7 @@ def post_compaction_parts(
     spawns_forbidden: bool = False,
     history: Mapping[str, str] | None = None,
     agent_prompt_sent: bool = False,
+    tool_names_sent: bool = False,
 ) -> list[str]:
     """What a turn re-injects after a confirmed compaction dropped session start.
 
@@ -193,7 +140,8 @@ def post_compaction_parts(
     *prompt_agent* names the agent whose contract that is; every other part is *agent*'s.
     *history* is what a restored Claude conversation shows of its agent prompt, None
     for one that began on this session's own envelope. *agent_prompt_sent*: this message
-    already carries that contract (:func:`switched_agent_part`).
+    already carries that contract (:func:`switched_agent_part`). *tool_names_sent*: it
+    already carries the tool-name rule (the header of a resume).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import session_head as _session_head
@@ -272,7 +220,9 @@ def post_compaction_parts(
     _tool_names_part = _tool_names.tool_names_block(
         provider_type, agent, session_key=session_key, spawns_forbidden=spawns_forbidden
     )
-    if _session_head.holds(_held, _session_head.TOOL_NAMES_KEY, _tool_names_part):
+    if tool_names_sent or _session_head.holds(
+        _held, _session_head.TOOL_NAMES_KEY, _tool_names_part
+    ):
         blocks.charge_held(_tool_names_part)
     elif _tool_names_part:
         blocks.append_required(_tool_names_part)

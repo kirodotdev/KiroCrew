@@ -124,6 +124,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "set_child_teardown_handler": ("function", False, "fdd1c8c5bbb9", "parent_end"),
     "set_recycle_callback": ("function", False, "eb879633e29d", "session_lifecycle"),
     "stop_generation": ("function", False, "028659ce42ac", "turn_stop"),
+    "start_in_flight": ("function", False, "1eda252b53bd", "turn_stop"),
     "stop_turn": ("function", True, "7ca4a9822b29", "turn_stop"),
     "swap_conversation": ("function", True, "f1d40e624ae4", "teardown"),
     "teardown_scope": ("function", False, "2b51a9463afa", "session_lifecycle"),

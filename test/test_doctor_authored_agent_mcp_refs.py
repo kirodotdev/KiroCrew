@@ -247,6 +247,16 @@ def test_the_sdk_probe_counts_crews_default_servers_where_a_spawn_adds_them(back
     assert unresolved == ["@kc-repro-absent"]
 
 
+def test_a_server_pi_takes_only_through_crews_relay_is_not_reported() -> None:
+    """pi speaks no SSE. A session start puts the relay in front, and pi mounts that."""
+    from kiro_crew.agent_sdk.drivers import acp as acp_driver
+
+    docs = {"type": "sse", "url": "https://docs.example.com/sse"}
+    _write("reader", {"mcpServers": {"docs": docs}, "tools": ["@docs", "@kc-repro-absent"]})
+    _found, rows = acp_driver.agent_spec_mcp_refs("reader", backends=("pi",))
+    assert rows == [("pi", ["@kc-repro-absent"], False)]
+
+
 def test_modelling_the_default_servers_records_no_permission_decision(monkeypatch) -> None:
     """Doctor only reads. A spawn under a governance ceiling withholds an
     ``allowedTools`` entry that would auto-approve Crew's added servers and records
@@ -437,3 +447,27 @@ def test_the_spawn_decision_the_doctor_reads_answers_each_fallback_and_acts_on_n
     assert skill_projection.next_spawn_projects_skill_view() is False
     assert tree() == before
     assert acted == []
+
+
+def test_pi_is_judged_on_the_servers_its_handoff_carries(monkeypatch, capsys) -> None:
+    """Pi has no mirror, but every pi session is handed the spec's own servers."""
+    from kiro_crew.acp_backends import ACP_BACKEND_PI
+
+    spec = {
+        "name": "reprobot",
+        "tools": ["@review", "@narrowed", "@unspelled", "@ghost", "@dotted.name", "@secret"],
+        "mcpServers": {
+            "review": {"command": "/bin/true"},
+            "narrowed": {"command": "/bin/true", "disabledTools": ["drop"]},
+            # Pi matches only ``*``, so this server is left out whole.
+            "unspelled": {"command": "/bin/true", "disabledTools": ["dro?"]},
+            # Pi takes no dot in a server name, and runs an env value that starts with ``!``.
+            "dotted.name": {"command": "/bin/true"},
+            "secret": {"command": "/bin/true", "env": {"KEY": "!cat key"}},
+        },
+    }
+    _write("reprobot", spec)
+    mcp._doctor_authored_agent_mcp_refs(_cfg(ACP_BACKEND_PI))
+    out = capsys.readouterr().out
+    assert "delivers none of '@dotted.name', '@ghost', '@secret', '@unspelled'" in out
+    assert "@review" not in out and "@narrowed" not in out

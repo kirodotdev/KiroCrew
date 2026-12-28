@@ -1347,6 +1347,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "session.idle_compaction"
   },
   {
+    "id": "chat.compact-long-chats-in-the-background",
+    "label": "Compact long chats in the background",
+    "labelKey": "pages.settings.chatPanel.background_compaction",
+    "description": "Each summary is one extra request on the chat's model, which uses credits.",
+    "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "session.background_compaction"
+  },
+  {
     "id": "chat.compaction-method",
     "label": "Compaction Method",
     "labelKey": "pages.settings.chatPanel.compaction_method",
@@ -1449,7 +1463,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.default-approval-mode",
     "label": "Default Approval Mode",
     "labelKey": "settings.chat.defaultApprovalMode.label",
-    "hint": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.",
+    "hint": "New chats start on this mode. Apply to open chats changes them all, even ones you or other people set by hand. Bots' own, app, scheduled and Slack chats don't change. Chats that can't use Approve for me get Normal.",
     "tab": "chat",
     "type": "select",
     "occurrence": 1,
@@ -2723,10 +2737,38 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1
   },
   {
+    "id": "connections.connections",
+    "labelKey": "pages.connectionsPage.connections",
+    "tab": "connections",
+    "params": {
+      "sub": "connections"
+    },
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "settingId": "connections.connections",
+    "label": "Connections"
+  },
+  {
+    "id": "connections.mcp-servers",
+    "labelKey": "nav.mcp_servers",
+    "tab": "connections",
+    "params": {
+      "sub": "mcp-servers"
+    },
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "settingId": "connections.mcp-servers",
+    "label": "MCP Servers",
+    "description": "Tool servers your agent connects to, and how they are shared across chats"
+  },
+  {
     "id": "connections.oauth-client-github",
     "labelKey": "pages.settings.connectionsPanel.oauth_app",
     "labelSuffix": "GitHub",
     "tab": "connections",
+    "params": {
+      "sub": "connections"
+    },
     "type": "input",
     "occurrence": 1,
     "settingId": "connections-oauth-client-github",
@@ -2738,6 +2780,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.connectionsPanel.oauth_app",
     "labelSuffix": "Asana",
     "tab": "connections",
+    "params": {
+      "sub": "connections"
+    },
     "type": "input",
     "occurrence": 1,
     "settingId": "connections-oauth-client-asana",
@@ -2749,6 +2794,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.connectionsPanel.oauth_app",
     "labelSuffix": "Slack",
     "tab": "connections",
+    "params": {
+      "sub": "connections"
+    },
     "type": "input",
     "occurrence": 1,
     "settingId": "connections-oauth-client-slack",
@@ -2760,6 +2808,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.connectionsPanel.oauth_app",
     "labelSuffix": "Google",
     "tab": "connections",
+    "params": {
+      "sub": "connections"
+    },
     "type": "input",
     "occurrence": 1,
     "settingId": "connections-oauth-client-google",
@@ -2774,6 +2825,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "connections",
     "type": "toggle",
     "occurrence": 1,
+    "params": {
+      "sub": "connections"
+    },
     "configKey": "agent.kas_persist_mcp_sign_in",
     "settingId": "connections.remember-mcp-sign-ins-across-sessions"
   },
@@ -3048,6 +3102,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools",
+    "label": "Give each Bot its own WeCom Bot ID and full WeCom tools",
+    "labelKey": "pages.developer.featurePreviewsTab.wecom_v2",
+    "hint": "WeCom under Messaging Channels is one connection all Bots share; this gives each Bot its own Bot ID.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.jev-api-key",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_api_key_label",
     "tab": "developer",
@@ -3249,23 +3315,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.summarize-long-kiro-agent-chats-ahead-of-time",
-    "label": "Summarize long Kiro Agent chats ahead of time",
-    "labelKey": "pages.developer.featurePreviewsTab.background_compaction",
-    "description": "Each summary is one extra request on the chat's model, which uses credits.",
-    "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.three-starter-cards-on-a-new-chat",
     "label": "Three starter cards on a new chat",
     "labelKey": "pages.developer.featurePreviewsTab.first_run_cards",
-    "hint": "A click on a card sends its text at once.",
+    "hint": "A click on a card sends its text at once. Also shows page guides, which say what a page is for.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3278,18 +3331,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Visual refresh",
     "labelKey": "pages.developer.featurePreviewsTab.visual_refresh",
     "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
-    "id": "developer.webhooks",
-    "label": "Webhooks",
-    "labelKey": "pages.developer.featurePreviewsTab.webhooks",
-    "hint": "Inbound webhook tokens, registered contexts, and run history. The API works; the page is not finished.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3856,6 +3897,15 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Enable remote crew management"
   },
   {
+    "id": "instances.phone-access",
+    "labelKey": "components.tailnetMobile.card_title",
+    "tab": "instances",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "settingId": "instances.phone-access",
+    "label": "Phone access"
+  },
+  {
     "id": "instances.remote-control",
     "labelKey": "pages.settings.remoteControlCard.title",
     "tab": "instances",
@@ -3985,6 +4035,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "label": "Heartbeat",
     "description": "Heartbeat task results"
+  },
+  {
+    "id": "notifications.include-remote-crews",
+    "label": "Include remote crews",
+    "labelKey": "pages.settings.notificationsPanel.smart_notification_remote",
+    "hint": "Each crew needs its own Smart notification on.",
+    "tab": "notifications",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sources"
+    },
+    "configKey": "dashboard.smart_notification_remote_crews"
   },
   {
     "id": "notifications.sound-category-dictation",
@@ -4251,6 +4314,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "mcp.honour_auto_approve",
     "label": "Ask me before running tools set to auto-approve in a tool server's settings",
     "description": "Tools you set to Always allow, on an approval card or in MCP Servers, still run without asking."
+  },
+  {
+    "id": "security.bots-missing",
+    "labelKey": "components.notifications.systemNote.bots_missing_title",
+    "tab": "security",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "params": {
+      "section": "posture"
+    },
+    "settingId": "security.bots-missing",
+    "label": "Bots are missing from your settings",
+    "description": "When Bots go missing from your settings, put the earlier settings back or keep the change."
   },
   {
     "id": "security.denied-commands",
@@ -4833,5 +4909,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "select",
     "occurrence": 2
+  },
+  {
+    "id": "webhooks.accept-webhooks",
+    "label": "Accept webhooks",
+    "labelKey": "pages.settings.webhooksPanel.accept_webhooks",
+    "hint": "When off, every webhook is refused. Connections and tokens are kept.",
+    "tab": "webhooks",
+    "type": "toggle",
+    "occurrence": 1
   }
 ]

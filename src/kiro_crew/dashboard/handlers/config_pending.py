@@ -17,8 +17,8 @@ Discard checks only that version, so an edit that is not valid JSON, or a file t
 deleted (signature ``removed``), can always be discarded; Apply of a deleted file is
 ``409 pending_removed``.
 Both go through the leaf's own endorsing writer (``update_config_locked``, the
-denied-command saver, ``enable_state.save_state``), never a hand-rolled write, and are
-the only callers that pass ``resolving_pending=True``: every other save of a pending
+denied-command saver, ``enable_state.save_state``), never a hand-rolled write, and with
+``kirocrew config restore`` are the only callers that pass ``resolving_pending=True``: every other save of a pending
 file is refused (``loosening_provenance.refuse_save_if_pending``). Apply first runs
 the validation that leaf's normal save runs: the config publish
 floor (inside ``update_config_locked``), the denied-command routes' rules
@@ -33,11 +33,12 @@ other Settings > Security writes, and the POSTs sit behind the dashboard's CSRF
 barrier (they are not in ``token_auth.CSRF_EXEMPT_EXACT_METHODS``). An app token or
 an ``X-Internal-Secret`` caller (an agent's MCP tools) is not the owner, and no
 agent or MCP tool names these routes, so a sandboxed process cannot approve its own
-edit. An Apply of a ``denied_commands.json`` edit that changes the loopback tunnel-port
-list (``ssh_self_forwarded_ports``) also needs the machine owner itself
-(``ssh_forwarded_ports.may_change_ports``): a Shared Crew teammate or a
-request the instance pane relayed gets ``403 owner_only`` and the file stays pending.
-Every other edit keeps the owner gate alone. Where there is no dashboard, the owner's
+edit. A Shared Crew teammate reads the list and resolves nothing
+(``teammate_rules``, ``config_pending.resolve``): a held edit can carry any key, an
+allow-list or a sandbox setting included. An Apply of a ``denied_commands.json`` edit
+that changes the loopback tunnel-port list (``ssh_self_forwarded_ports``) is also
+refused ``403 owner_only`` on a request the instance pane relayed
+(``ssh_forwarded_ports.may_change_ports``), and the file stays pending. Where there is no dashboard, the owner's
 terminal runs the same writer
 (:func:`resolve_pending`) through ``kirocrew config pending`` (``cli_config_pending.py``),
 which refuses inside a Kiro Crew sandbox.
@@ -86,9 +87,9 @@ _SYNC_TIMEOUT_SECS = 2.0
 _NEXT_SYNC_ATTR = "_config_pending_next_sync"
 _SYNC_TASK_ATTR = "_config_pending_sync_task"
 _PUBLISHED_ATTR = "_config_pending_published"
-#: Set while a ``resolved`` mark is only in memory: its log rewrite failed, so the
-#: next sync writes again rather than leave a restart to read the old record.
-_RESOLVED_UNSAVED_ATTR = "_config_pending_resolved_unsaved"
+#: Set while a new note's record or a ``resolved`` mark is only in memory: its log rewrite
+#: failed, so the next sync writes again rather than leave a restart to read the old record.
+_UNSAVED_ATTR = "_config_pending_unsaved"
 _LAST_SCAN_ATTR = "_config_pending_last_scan"
 
 
@@ -410,7 +411,7 @@ async def _publish(state: Any, pending: list[dict]) -> None:
     if added:
         # The delivery already queued its row; persist the record so a restart
         # does not notify the same version again.
-        await state._rewrite_notifications_async()
+        await _save(state)
     resolved = False
     for note, record in notes:
         if current.get(record.get("leaf")) == record.get("signature"):
@@ -425,12 +426,18 @@ async def _publish(state: Any, pending: list[dict]) -> None:
         ts = note.get("ts")
         if isinstance(ts, str):
             await state.ack_notification(ts)
-    if resolved or getattr(state, _RESOLVED_UNSAVED_ATTR, False):
-        saved = await state._rewrite_notifications_async()
-        setattr(state, _RESOLVED_UNSAVED_ATTR, saved is False)
+    if resolved or getattr(state, _UNSAVED_ATTR, False):
+        await _save(state)
     if getattr(state, _PUBLISHED_ATTR, None) != current:
         setattr(state, _PUBLISHED_ATTR, current)
         state.broadcast_ws_owners(WS_EVENT, {"count": len(current)})
+
+
+async def _save(state: Any) -> None:
+    # Unsaved until the rewrite says otherwise, so one that raises is written again too.
+    setattr(state, _UNSAVED_ATTR, True)
+    saved = await state._rewrite_notifications_async()
+    setattr(state, _UNSAVED_ATTR, saved is False)
 
 
 def _settled(state: Any, pending: list[dict]) -> list[dict]:
@@ -452,6 +459,10 @@ def _settled(state: Any, pending: list[dict]) -> list[dict]:
 
 
 async def _sync(state: Any) -> None:
+    from kiro_crew.notifications import config_history_note, config_loss_notes
+
+    await config_history_note.publish(state)
+    await config_loss_notes.publish(state)
     await _publish(state, _settled(state, await asyncio.to_thread(lp.pending_changes)))
 
 

@@ -205,9 +205,10 @@ pure addition whose removal leaves the PR's stated purpose intact; for a hunk th
 PR needs, revert abandons the change, and pricing the remedy as a revert makes
 every fix look free.
 
-At most 5 BLOCKING per review. If you have more, merge those that share a root
-cause and re-examine the weakest. Past that, keep the ones whose consequence chain
-is most concrete and drop the rest silently rather than padding the list.
+Merge BLOCKING items that share a root cause, and re-examine the weakest. Then
+report EVERY item that is left, however many there are. A later review of this pull
+request reads only what the author changed after this one, so an item you leave out
+now is lost.
 
 ## Step 4 — merge and recheck
 

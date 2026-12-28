@@ -12,14 +12,13 @@ a snapshot: an added key still passes, a RENAMED key fails here.
 from __future__ import annotations
 
 import json
-import shutil
 from configparser import ConfigParser
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Iterator
 
 import pytest
-from node_vm_child import NodeVmChild
+from node_vm_child import NodeVmChild, require_node
 
 from kiro_crew.crew_log.projection import PROJECTION_NAMES, SLOT_PROJECTION_NAMES
 from kiro_crew.dashboard_templates import instance
@@ -647,11 +646,7 @@ def _flow_item(state: str) -> dict[str, Any]:
 
 def _flow_tiles(html: str, fields: dict[str, Any]) -> list[dict[str, Any]]:
     """Run the page's own script over *fields* and return the tiles it drew."""
-    node = shutil.which("node")
-    if node is None:  # pragma: no cover - CI builds the website, so node is present
-        pytest.fail(
-            "node is required to run the flow page's script; the tile assertions cannot be skipped"
-        )
+    require_node()
     script = html.split("<script>")[1].split("</script>")[0]
     program = "\n".join(
         (

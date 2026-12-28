@@ -22,6 +22,7 @@ from kiro_crew.crew_log.emit_runtime import (
     _forget_session,
     _hand_over,
     _handle,
+    _queue_predecessor_walk,
     _queue_tail_repair,
     _release_landed_handle,
     _remember,
@@ -41,6 +42,7 @@ from kiro_crew.crew_log.emit_state import (
     _last_class,
     _lock,
     _note_eager,
+    _repair_walked,
     _session_key_probe,
     enabled,
     logger,
@@ -649,7 +651,7 @@ def on_session_opened(
             needs_seed = bool(resumed) or not _tracker().knows_attempts(session_id)
             if needs_seed:
                 _seed_attempts(session_id, log)
-            if slot:
+            if slot and resumed:
                 # CRASH RECOVERY. The edge is DURABLE and the repair job is not: the
                 # opening entry carrying ``previous.sid`` is an append, while the
                 # repair rides the in-memory buffer, so a crash between the two loses
@@ -669,23 +671,13 @@ def on_session_opened(
                 # that slot and refuses without one, and nothing is lost by the gate:
                 # an edge is only ever written for two crew logs KNOWN to be one
                 # slot's, so a session with no slot has no durable edge to recover.
+                # On ``resumed`` because a warm turn owes no opening entry and returns
+                # below before any repair is queued.
                 #
                 # Latched like every other decision in this job, so a retry acts on
                 # the first attempt's reading rather than re-deriving from a file the
                 # attempt before it may have changed.
-                recovered = announce.setdefault(
-                    "recovered_previous",
-                    _durable_previous(session_id),
-                )
-                if recovered:
-                    logger.info(
-                        "session log %s: recovered the superseded crew log %s from "
-                        "this log's own session/opened entry, so its interrupted "
-                        "tail is repaired even though the queued repair did not "
-                        "survive",
-                        session_id,
-                        recovered,
-                    )
+                announce.setdefault("recovered_previous", _durable_previous(session_id))
         else:
             log = _crew_log().CrewLog.create(
                 _KIND,
@@ -894,7 +886,23 @@ def on_session_opened(
             # AFTER the append, so the repair is queued exactly once: a failed
             # ``session/opened`` is retained and this job runs again, and queueing
             # above would queue one repair per attempt.
-            _queue_tail_repair(repair_target, slot)
+            with _lock:
+                repaired_here = not superseded and _repair_walked.get(repair_target) is True
+            if repaired_here:
+                # A recovery of a log THIS process already repaired successfully: no
+                # repair was lost, so only the walk on from it is queued, never a rescan
+                # of a closed tail, and a lost hop further back is still retried.
+                _queue_predecessor_walk(repair_target, slot)
+            else:
+                if not superseded:
+                    logger.info(
+                        "session log %s: recovered the superseded crew log %s from this "
+                        "log's own session/opened entry, so its tail is rechecked in case "
+                        "the queued repair did not survive",
+                        session_id,
+                        repair_target,
+                    )
+                _queue_tail_repair(repair_target, slot)
         # After every opening append, retried or not: entries held while this unit had
         # no crew log go in behind its ``session/opened``.
         _drain_pending(session_id, log)

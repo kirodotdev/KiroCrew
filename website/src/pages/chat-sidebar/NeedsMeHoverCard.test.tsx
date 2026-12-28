@@ -312,7 +312,7 @@ describe('NeedsMeHoverCard', () => {
   it('shows no card for a session that is only blocked by a safety rule', async () => {
     mount()
     hover('blocked')
-    await waitFor(() => expect(api.chatSlotDetail).toHaveBeenCalledWith('blocked', 80))
+    await waitFor(() => expect(api.chatSlotDetail).toHaveBeenCalledWith('blocked', 80, undefined, expect.any(AbortSignal)))
     await act(async () => { await Promise.resolve() })
     expect(screen.queryByTestId('needs-me-card')).toBeNull()
   })
@@ -432,7 +432,7 @@ describe('NeedsMeHoverCard', () => {
     mount()
     hover('ask')
     await screen.findByText('Which tone should the notes use for the release?')
-    await waitFor(() => expect(api.sessionSummary).toHaveBeenCalledWith('ask'))
+    await waitFor(() => expect(api.sessionSummary).toHaveBeenCalledWith('ask', expect.any(AbortSignal)))
     // No approval is pending, so the transcript is never fetched.
     expect(api.chatSlotDetail).not.toHaveBeenCalled()
     const q = screen.getAllByTestId('needs-me-ask').find(el => el.dataset.kind === 'question')!
@@ -566,7 +566,7 @@ describe('NeedsMeHoverCard', () => {
     container.firstElementChild!.dispatchEvent(new PointerEvent('pointerleave', { relatedTarget: card }))
     await act(async () => { vi.advanceTimersByTime(OPEN_DELAY_MS + CLOSE_GRACE_MS) })
     expect(screen.getByTestId('needs-me-card')).toBe(card)
-    expect(api.chatSlotDetail).not.toHaveBeenCalledWith('ask', expect.anything())
+    expect(api.chatSlotDetail).not.toHaveBeenCalledWith('ask', 80, undefined, expect.any(AbortSignal))
   })
 
   describe('closing leaves nothing on screen', () => {

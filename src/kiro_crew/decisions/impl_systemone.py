@@ -272,6 +272,12 @@ class ProviderProtocolError(RuntimeError):
     """The provider answered, but not in a shape this module can read."""
 
 
+class ProviderKeyMissingError(ProviderProtocolError):
+    """There is no key to send, so nothing was."""
+
+    failure = "no_key"  # ``pause.NO_KEY``
+
+
 class ProviderHttpError(RuntimeError):
     """The provider answered with a non-2xx status, kept on :attr:`status`."""
 
@@ -315,14 +321,24 @@ def error_word(exc: BaseException) -> str | None:
     return None
 
 
+def names_vault_key(raw: str) -> bool:
+    """Whether ``provider.api_key`` = *raw* is the one reference this module reads."""
+    value = (raw or "").strip()
+    return (
+        value.startswith(_SECRET_PREFIX)
+        and value[len(_SECRET_PREFIX) :].strip() == VAULT_SECRET_NAME
+    )
+
+
 def resolve_api_key(raw: str) -> str:
     """Resolve the ONE vault reference this module honours; nothing else is a key.
 
     ``provider.api_key`` lives in the agent-writable ``config.json``, so a literal
     there would let a prompt-injected shell send any secret it can read as the
     bearer token. Only ``secret://TYPESAFE_API_KEY`` resolves, from the dashboard
-    vault the agent cannot read. Anything else, or a vault failure, returns empty
-    and the caller refuses the request.
+    vault the agent cannot read. Anything else, or an absent entry, returns empty
+    and the caller refuses the request. A vault that cannot be read raises: the key
+    may be there.
 
     WHERE the key goes is decided by the gate: it sends only while consent
     (``decisions.consent.permits``) holds for the configured endpoint.
@@ -356,7 +372,7 @@ def resolve_api_key(raw: str) -> str:
     except Exception as exc:
         # Exception class only: neither vault paths nor entry names belong here.
         logger.warning("decisions: vault lookup for the provider failed: %s", type(exc).__name__)
-        return ""
+        raise ProviderProtocolError("the vault could not be read") from None
 
 
 def _to_wire(
@@ -476,11 +492,17 @@ def _answer_from_wire(q: Question, raw: dict) -> Answer:
     )
     if probability is None or not 0.0 <= probability <= 1.0:
         raise ProviderProtocolError("answer has no valid chosen probability")
+    assert isinstance(probabilities, dict)
+    others = [_as_float_or_none(probabilities.get(o)) for o in q.options if o != chosen]
+    known = [p for p in others if p is not None]
+    # An option the answer leaves out can hold everything that is not accounted for.
+    left = 0.0 if len(known) == len(others) else max(0.0, 1.0 - probability - sum(known))
     return Answer(
         id=q.id,
         value=chosen,
         p=probability,
         confidence=_as_float_or_none(raw.get("confidence")),
+        next_p=max([left, *known], default=0.0),
     )
 
 
@@ -655,7 +677,11 @@ class SystemOneProvider:
         if not is_loopback_endpoint(self._endpoint):
             api_key = await asyncio.to_thread(resolve_api_key, self._api_key_setting)
             if not api_key:
-                raise ProviderProtocolError("no api key configured")
+                setting = str(self._api_key_setting or "").strip()
+                if setting and not names_vault_key(setting):
+                    # Another value than the reference: a saved key would not be read.
+                    raise ProviderProtocolError("no api key: the reference is not supported")
+                raise ProviderKeyMissingError("no api key configured")
             headers["Authorization"] = f"Bearer {api_key}"
         else:
             _warn_keyless_custom_loopback(self._endpoint, self._model)

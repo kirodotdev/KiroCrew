@@ -85,7 +85,7 @@ def test_every_operation_name_is_a_listed_verb_then_a_noun() -> None:
     assert len(NAMES) == len(set(NAMES.values()))
     assert {op.spec_id: op.id for op in api.OPERATIONS.values()} == NAMES
     for new in NAMES.values():
-        assert re.match(r"^(list|get|create|update|delete|decide|revoke|cancel|resume|run|search)[A-Z][A-Za-z]+$", new), new
+        assert re.match(r"^(list|get|create|update|delete|decide|answer|renew|revoke|cancel|resume|run|search|rotate|close|reopen)[A-Z][A-Za-z]+$", new), new
 
 
 @pytest.mark.parametrize(("where", "name", "example"), _examples(), ids=lambda v: v if isinstance(v, str) else "")
@@ -281,6 +281,21 @@ def test_a_request_model_goes_out_under_the_spec_field_names() -> None:
         assert json.loads(request.content)["text"]["format"]["schema"] == {"type": "object"}
 
 
+def test_the_entry_grant_model_reads_and_sends_its_own_fields() -> None:
+    """Code that builds an entry grant works on the model's named fields and passes it as it is."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(201, json={})
+
+    body = models.CreateEntryGrantRequest(kind="entry", client_name="CI", scopes=["responses:write"])
+    assert (body.client_name, body.scopes) == ("CI", ["responses:write"])
+    with pytest.raises(CrewResponseError):
+        api.create_owner_entry_grant(_crew(handler, token="tok-1"), body)
+    assert json.loads(seen[0].content) == {"kind": "entry", "client_name": "CI", "scopes": ["responses:write"]}
+
+
 def test_a_chat_is_created_with_the_key_and_no_body_and_the_201_is_its_row() -> None:
     seen: list[httpx.Request] = []
     row = {
@@ -346,6 +361,45 @@ def test_a_chat_message_sends_the_text_and_the_key_and_reads_the_202() -> None:
     assert (request.method, request.url.path) == ("POST", "/v1/crew/chats/chat_1/messages")
     assert request.headers["idempotency-key"] == "key-1"
     assert json.loads(request.content) == {"text": "hello"}
+
+
+def test_an_inbound_webhook_is_created_and_rotated_and_the_secrets_are_read() -> None:
+    seen: list[httpx.Request] = []
+    webhook = {
+        "id": "wht_1",
+        "object": "inbound_webhook",
+        "label": "CI",
+        "url": "http://127.0.0.1:5476/api/hooks/send",
+        "target": {"kind": "new", "id": None, "label": None},
+        "instruction": "",
+        "enabled": True,
+        "require_signature": False,
+        "created_by": "owner",
+        "created_at": 1,
+        "last_used_at": None,
+        "expires_at": None,
+        "rotated_at": None,
+        "previous_token_expires_at": None,
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        status = 200 if request.url.path.endswith("/rotate") else 201
+        body = {"webhook": webhook, "token": f"tok-{status}", "signing_secret": None}
+        return httpx.Response(status, json=body)
+
+    crew = _crew(handler, token="tok-1")
+    sent = {"label": "CI", "target": {"kind": "new"}}
+    made = api.create_inbound_webhook(crew, sent, idempotency_key="key-1")
+    assert (made.token, made.webhook.id, made.webhook.target.kind) == ("tok-201", "wht_1", "new")
+    rotated = api.rotate_inbound_webhook(crew, "wht_1", {"overlap_seconds": 60})
+    assert rotated.token == "tok-200"
+    assert [(r.method, r.url.path) for r in seen] == [
+        ("POST", "/v1/crew/inbound-webhooks"),
+        ("POST", "/v1/crew/inbound-webhooks/wht_1/rotate"),
+    ]
+    assert seen[0].headers["idempotency-key"] == "key-1"
+    assert json.loads(seen[0].content) == sent
 
 
 def test_a_file_upload_goes_out_as_multipart_with_its_name() -> None:
@@ -427,6 +481,26 @@ def test_a_nullable_enum_and_a_new_field_in_a_response_are_kept_not_refused() ->
     page = {"object": "list", "data": [chat], "has_more": False, "instances": []}
     crew = _crew(lambda request: httpx.Response(200, json=page))
     assert api.list_chats(crew).data[0].last_speaker == "tool"
+
+
+def test_a_chat_closes_and_reopens() -> None:
+    chat, worker = "chat_" + "1" * 32, "chat_" + "2" * 32
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(f"{request.method} {request.url.raw_path.decode()}")
+        if request.url.path.endswith("/close"):
+            body: dict[str, Any] = {"object": "chat.closed", "id": chat, "already_closed": False, "closed_workers": [worker]}
+            return httpx.Response(200, json=body | {"failed_workers": []})
+        return httpx.Response(200, json={"object": "chat.reopened", "id": chat, "already_open": False})
+
+    crew = _crew(answer)
+    assert api.close_chat(crew, chat).closed_workers == [worker]
+    assert api.reopen_chat(crew, chat).already_open is False
+    assert sent == [
+        f"POST /v1/crew/chats/{chat}/close",
+        f"POST /v1/crew/chats/{chat}/reopen",
+    ]
 
 
 def test_an_event_stream_that_ends_in_an_error_frame_raises_resync_required() -> None:
@@ -588,6 +662,21 @@ def test_the_app_kit_modules_are_still_attributes_of_the_package() -> None:
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stderr[-600:]
     assert done.stdout.split() == ["KiroCrewClient", "KiroCrewError", "WsClient"]
+
+
+def test_a_bot_health_with_values_added_later_is_read() -> None:
+    health = {
+        "object": "bot.health",
+        "bot": "scout",
+        "status": "later_status",
+        "engine": "later_engine",
+        "queued": 0,
+        "stall_after_seconds": 600,
+        "turn": {"started_at": 1, "last_activity_at": 2, "waiting_for": "later_wait", "stalled": False},
+    }
+    read = models.OwnerBotHealth.model_validate(health)
+    assert read.status == "later_status"
+    assert read.model_dump(mode="json") == health
 
 
 def test_an_unknown_name_is_an_attribute_error() -> None:
@@ -842,6 +931,301 @@ def test_astream_chat_raises_a_404_before_any_event_without_retrying() -> None:
 
     asyncio.run(run())
     assert len(seen) == 1
+
+
+BOTH_CLIENTS = pytest.mark.parametrize("mode", ["sync", "async"])
+QUESTION_ID = "que_" + "0" * 32
+QUESTION: dict[str, Any] = {
+    "id": QUESTION_ID,
+    "object": "question",
+    "kind": "choice",
+    "state": "pending",
+    "ended_reason": None,
+    "chat": "chat_1",
+    "created_at": 1,
+    "expires_at": 2,
+    "ended_at": None,
+}
+CHOICE = {
+    **QUESTION,
+    "background": "What led here",
+    "why_you": "Only you know",
+    "questions": [
+        {
+            "id": "q1",
+            "question": "Which one?",
+            "header": "Pick",
+            "options": [
+                {"label": "A", "description": "the first", "consequence": "It stays"},
+                {"label": "B", "description": "the second"},
+            ],
+            "multi_select": True,
+            "recommended": "A",
+            "recommended_reason": "It is safe",
+        }
+    ],
+}
+ASKED_BY = {"message": "From the server", "mcp_server": "files", "tool_name": "open", "tool_call_id": "call_1"}
+FORM = {
+    **QUESTION,
+    **ASKED_BY,
+    "kind": "form",
+    "fields": [
+        {
+            "name": "size",
+            "kind": "number",
+            "required": True,
+            "title": "Size",
+            "description": "How big",
+            "default": 1.5,
+            "minimum": 0.5,
+            "maximum": 9.5,
+        },
+        {"name": "mail", "kind": "string", "required": False, "min_length": 3, "max_length": 40, "format": "email"},
+        {
+            "name": "tags",
+            "kind": "multi_enum",
+            "required": False,
+            "options": [{"value": "a", "label": "Tag A"}],
+            "default": ["a"],
+            "min_items": 1,
+            "max_items": 2,
+        },
+    ],
+}
+LINK = {**QUESTION, **ASKED_BY, "kind": "link", "url": "https://example.invalid/sign-in"}
+UNKNOWN = {**QUESTION, "kind": "some_future_kind", "state": "some_future_state", "ended_reason": "some_future_reason", "ended_at": 2}
+
+
+def _collect_events(mode: str, handler: Any, **chosen: Any) -> list[models.Event]:
+    """Every event of ``stream_events`` or of its asyncio twin."""
+    if mode == "sync":
+        with _crew(handler, token="t") as crew:
+            return list(stream_events(crew, **chosen))
+
+    async def run() -> list[models.Event]:
+        async with _acrew(handler, token="t") as crew:
+            return [event async for event in astream_events(crew, **chosen)]
+
+    return asyncio.run(run())
+
+
+def _call(mode: str, handler: Any, operation: str, *args: Any, **kw: Any) -> Any:
+    """One generated operation, through ``api`` or ``aio``."""
+    if mode == "sync":
+        with _crew(handler, token="t") as crew:
+            return getattr(api, operation)(crew, *args, **kw)
+
+    async def run() -> Any:
+        async with _acrew(handler, token="t") as crew:
+            return await getattr(aio, operation)(crew, *args, **kw)
+
+    return asyncio.run(run())
+
+
+@BOTH_CLIENTS
+@pytest.mark.parametrize(
+    ("chosen", "query"),
+    [
+        ({}, ""),
+        ({"since": 42}, "?since=42"),
+        ({"chat": "chat_1", "bot": ["bot_1", "bot_2"], "since": 42}, "?chat=chat_1&bot=bot_1&bot=bot_2&since=42"),
+    ],
+    ids=["no-options", "resumed", "resumed-chat-and-bots"],
+)
+def test_an_event_stream_sends_since_only_when_given(mode: str, chosen: dict[str, Any], query: str) -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.raw_path.decode())
+        return _sse(b"")
+
+    assert _collect_events(mode, handler, **chosen) == []
+    assert seen == ["/v1/crew/events" + query]
+
+
+@BOTH_CLIENTS
+@pytest.mark.parametrize(
+    ("chosen", "place"),
+    [({}, {"chat": "chat_1"}), ({"chat": "chat_1"}, {"turn": 3})],
+    ids=["owner-stream", "chat-stream"],
+)
+def test_an_event_stream_yields_question_events_and_a_type_it_does_not_know(
+    mode: str, chosen: dict[str, Any], place: dict[str, Any]
+) -> None:
+    sent = [
+        ("question.requested", {**place, "question_id": QUESTION_ID, "kind": "choice"}),
+        ("some.future_event", {"new": [1]}),
+        ("question.resolved", {**place, "question_id": QUESTION_ID, "state": "expired", "ended_reason": "timeout"}),
+    ]
+    frames = [
+        json.dumps({"seq": seq, "event_id": f"evt_{seq}", "type": kind, "created_at": 1, "data": data})
+        for seq, (kind, data) in enumerate(sent, 1)
+    ]
+    body = "".join(f"event: {kind}\ndata: {frame}\n\n" for (kind, _), frame in zip(sent, frames)).encode()
+    events = _collect_events(mode, lambda request: _sse(body), **chosen)
+    assert [(event.type, event.data) for event in events] == sent
+
+
+@BOTH_CLIENTS
+@pytest.mark.parametrize(
+    ("status", "code", "ended"),
+    [
+        (409, "question_already_resolved", {"state": "expired", "ended_reason": "timeout"}),
+        (409, "some_future_code", {}),
+        (422, "some_future_code", {}),
+    ],
+)
+def test_a_refused_answer_is_a_typed_error_that_says_how_the_question_ended(
+    mode: str, status: int, code: str, ended: dict[str, str]
+) -> None:
+    error = {"type": "conflict_error", "code": code, "message": "no", "param": None, "request_id": "req_1", **ended}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"error": error})
+
+    with pytest.raises(CrewApiError) as caught:
+        _call(mode, handler, "answer_owner_question", QUESTION_ID, {"action": "decline"})
+    assert (caught.value.status, caught.value.code, caught.value.raw["error"]) == (status, code, error)
+    if status == 409:  # the operation documents this status, so the body is parsed too
+        assert isinstance(caught.value.body, models.Error)
+        inner = caught.value.body.error
+        assert (inner.state, inner.ended_reason) == (ended.get("state"), ended.get("ended_reason"))
+
+
+@BOTH_CLIENTS
+@pytest.mark.parametrize(
+    ("operation", "args", "kw", "method", "target", "sent"),
+    [
+        ("list_owner_questions", (), {}, "GET", "", None),
+        (
+            "list_owner_questions",
+            (),
+            {"state": "expired", "chat": "chat_1", "after": QUESTION_ID, "limit": 5},
+            "GET",
+            f"?state=expired&chat=chat_1&after={QUESTION_ID}&limit=5",
+            None,
+        ),
+        ("get_owner_question", (QUESTION_ID,), {}, "GET", f"/{QUESTION_ID}", None),
+        *(
+            ("answer_owner_question", (QUESTION_ID, body), {}, "POST", f"/{QUESTION_ID}/answer", body)
+            for body in (
+                {"action": "accept", "answers": {"q1": "A, B"}},
+                {"action": "accept", "content": {"size": 2.5, "tags": ["a"]}},
+                {"action": "cancel"},
+            )
+        ),
+    ],
+    ids=["list", "list-filtered", "get", "answer-choice", "answer-form", "answer-cancel"],
+)
+def test_an_owner_question_operation_sends_its_method_path_query_and_body(
+    mode: str, operation: str, args: tuple[Any, ...], kw: dict[str, Any], method: str, target: str, sent: Any
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        page = {"object": "list", "data": [CHOICE], "has_more": False, "first_id": QUESTION_ID, "last_id": QUESTION_ID}
+        return httpx.Response(200, json=page if operation == "list_owner_questions" else CHOICE)
+
+    answer = _call(mode, handler, operation, *args, **kw)
+    assert (answer.data[0] if operation == "list_owner_questions" else answer).id == QUESTION_ID
+    [request] = seen
+    assert (request.method, request.url.raw_path.decode()) == (method, "/v1/crew/owner/questions" + target)
+    assert (json.loads(request.content) if request.content else None) == sent
+
+
+def _waiting_questions(mode: str, handler: Any) -> list[models.OwnerQuestion]:
+    """The loop of the README's "Waiting questions"."""
+    found: list[models.OwnerQuestion] = []
+    after = None
+    while True:
+        try:
+            page = _call(mode, handler, "list_owner_questions", after=after, limit=100)
+        except CrewApiError as err:
+            if after is None or err.code != "invalid_request":
+                raise
+            found, after = [], None  # the question in `after` ended: start again
+            continue
+        found += page.data
+        if not page.has_more:
+            return found
+        after = page.data[-1].id
+
+
+@BOTH_CLIENTS
+def test_a_question_that_ends_between_two_pages_starts_the_read_again(mode: str) -> None:
+    second = {**CHOICE, "id": "que_" + "1" * 32}
+    more = httpx.Response(200, json={"object": "list", "data": [CHOICE], "has_more": True})
+    last = httpx.Response(200, json={"object": "list", "data": [second], "has_more": False})
+
+    def refused(code: str) -> httpx.Response:
+        error = {"type": "invalid_request_error", "code": code, "message": "no"}
+        return httpx.Response(400, json={"error": error})
+
+    def reading(*replies: httpx.Response) -> tuple[list[str], Any]:
+        targets: list[str] = []
+        waiting = list(replies)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            targets.append(request.url.raw_path.decode())
+            return waiting.pop(0)
+
+        return targets, handler
+
+    targets, handler = reading(more, refused("invalid_request"), last)
+    assert [question.id for question in _waiting_questions(mode, handler)] == [second["id"]]
+    root = "/v1/crew/owner/questions"
+    assert targets == [f"{root}?limit=100", f"{root}?after={QUESTION_ID}&limit=100", f"{root}?limit=100"]
+
+    # Any other refusal, and one of the first page, ends the read.
+    for replies in ([more, refused("some_future_code")], [refused("invalid_request")]):
+        with pytest.raises(CrewApiError):
+            _waiting_questions(mode, reading(*replies)[1])
+
+
+@BOTH_CLIENTS
+def test_every_page_of_the_waiting_questions_is_read_and_one_is_answered(mode: str) -> None:
+    second = {**CHOICE, "id": "que_" + "1" * 32}
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "POST":
+            return httpx.Response(200, json=second)
+        last = "after" in request.url.params
+        return httpx.Response(200, json={"object": "list", "data": [second if last else CHOICE], "has_more": not last})
+
+    found = _waiting_questions(mode, handler)
+    assert [question.id for question in found] == [QUESTION_ID, second["id"]]
+    body = {"action": "accept", "answers": {"q1": "A"}}
+    _call(mode, handler, "answer_owner_question", found[1].id, body)
+
+    # Whole targets, so a chat filter on any request fails here.
+    root = "/v1/crew/owner/questions"
+    assert [(request.method, request.url.raw_path.decode()) for request in seen] == [
+        ("GET", f"{root}?limit=100"),
+        ("GET", f"{root}?after={QUESTION_ID}&limit=100"),
+        ("POST", f"{root}/{second['id']}/answer"),
+    ]
+    assert json.loads(seen[2].content) == body
+
+
+@BOTH_CLIENTS
+@pytest.mark.parametrize("question", [CHOICE, FORM, LINK, UNKNOWN], ids=["choice", "form", "link", "unknown-kind-and-state"])
+def test_an_owner_question_parses_with_every_field_of_its_kind(mode: str, question: dict[str, Any]) -> None:
+    parsed = _call(mode, lambda request: httpx.Response(200, json=question), "get_owner_question", QUESTION_ID)
+    # A field the generated model does not declare would be missing here.
+    assert parsed.model_dump(mode="json", exclude_unset=True, by_alias=True) == question
+
+
+@BOTH_CLIENTS
+@pytest.mark.parametrize("offered", [True, False, None])
+def test_the_capabilities_say_whether_questions_can_be_answered(mode: str, offered: bool | None) -> None:
+    features = {} if offered is None else {"mid_turn_question": offered}
+    body = {"api_version": {"current": "1.0"}, "features": features}
+    found = _call(mode, lambda request: httpx.Response(200, json=body), "get_capabilities")
+    assert found.features.mid_turn_question is offered
 
 
 def test_a_schedule_update_offers_only_what_the_gateway_takes() -> None:

@@ -4,6 +4,7 @@ import { Download, Upload, FileArchive, AlertCircle, CheckCircle, Loader2 } from
 import { Card, CardTitle } from '../../components/ui'
 import SimpleSelect from '../../components/SimpleSelect'
 import ErrorNotice from '../../components/ErrorNotice'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
 import { useConfirm } from '../../components/ConfirmDialog'
 import InfoTip from '../../components/InfoTip'
 import { escapeInvisibleChars } from '../../components/redactionPrimitives'
@@ -386,7 +387,9 @@ function WarnLine({ msg, testId }: { msg: ImportWarning; testId: string }) {
   )
 }
 
-export default function PortabilityTab() {
+/** *held*: this tab is a teammate's. The archive leaves with the Crew's raw settings and an
+ *  import replaces them, so both are off; opening an archive to see what it holds is not. */
+export default function PortabilityTab({ held = false }: { held?: boolean }) {
   const [exportStatus, setExportStatus] = useState<{ type: 'idle' | 'loading' | 'ok' | 'error'; msg: string }>({ type: 'idle', msg: '' })
   // Read during render without side effects; the key is dropped by the effect
   // below, so a later mount does not show the same result again.
@@ -729,6 +732,8 @@ export default function PortabilityTab() {
 
   return (
     <div className="space-y-4">
+      {held && <OwnerOnlyNotice />}
+      <fieldset role="presentation" disabled={held} className="contents">
       <Card>
         <CardTitle>
           {memoryOnly
@@ -741,11 +746,11 @@ export default function PortabilityTab() {
             : i18nT('pages.overview.portabilityTab.download_all_settings_memory_skills_crons_and_le')}
         </p>
         <div className="flex items-center gap-1.5">
-          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]">
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px] has-[:disabled]:cursor-not-allowed has-[:disabled]:text-muted">
             <input
               type="checkbox"
               aria-label={i18nT('pages.overview.portabilityTab.export_memory_only')}
-              className="h-4 w-4 shrink-0 accent-accent"
+              className="h-4 w-4 shrink-0 accent-accent disabled:opacity-40"
               checked={memoryOnly}
               disabled={exportStatus.type === 'loading'}
               onChange={event => {
@@ -760,11 +765,11 @@ export default function PortabilityTab() {
         {/* A memory export never carries chats: the box stays visible but off,
             and says why, so it does not vanish or come back ticked on its own. */}
         <div className="flex items-center gap-1.5">
-          <label className={`flex min-h-11 items-center gap-2 text-[13px] ${memoryOnly ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px] has-[:disabled]:cursor-not-allowed has-[:disabled]:text-muted">
             <input
               type="checkbox"
               aria-label={i18nT('pages.overview.portabilityTab.include_chat_history')}
-              className="h-4 w-4 shrink-0 accent-accent"
+              className="h-4 w-4 shrink-0 accent-accent disabled:opacity-40"
               checked={includeChats && !memoryOnly}
               disabled={memoryOnly || exportStatus.type === 'loading'}
               aria-describedby={memoryOnly ? undefined : 'portability-include-chats-hint'}
@@ -784,12 +789,12 @@ export default function PortabilityTab() {
         )}
         {/* Off by default, and never part of a memory export. */}
         <div className="flex items-center gap-1.5">
-          <label className={`flex min-h-11 items-center gap-2 text-[13px] ${memoryOnly ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px] has-[:disabled]:cursor-not-allowed has-[:disabled]:text-muted">
             <input
               type="checkbox"
               data-testid="portability-include-agent-templates"
               aria-label={i18nT('pages.overview.portabilityTab.include_agent_templates')}
-              className="h-4 w-4 shrink-0 accent-accent"
+              className="h-4 w-4 shrink-0 accent-accent disabled:opacity-40"
               checked={includeTemplates && !memoryOnly}
               disabled={memoryOnly || exportStatus.type === 'loading'}
               aria-describedby={memoryOnly ? undefined : 'portability-include-templates-hint'}
@@ -838,6 +843,7 @@ export default function PortabilityTab() {
         <WarnLine msg={exportAppsWarning} testId="portability-export-apps-warning" />
         <WarnLine msg={exportChatsSkipped} testId="portability-export-chats-skipped" />
       </Card>
+      </fieldset>
 
       <Card>
         <CardTitle>
@@ -859,7 +865,7 @@ export default function PortabilityTab() {
             <input
               type="checkbox"
               aria-label={i18nT('pages.overview.portabilityTab.import_memory_only')}
-              className="h-4 w-4 shrink-0 accent-accent"
+              className="h-4 w-4 shrink-0 accent-accent disabled:opacity-40"
               checked={memoryImport && effectiveMode === 'merge'}
               disabled={previewMemoryOnly || mode === 'replace' || importStatus.type === 'loading'}
               onChange={event => setImportMemoryOnly(event.target.checked)}
@@ -875,11 +881,11 @@ export default function PortabilityTab() {
             {/* Off by default: a Replace keeps this install's config.json, config.local.json
                 and hooks.json unless this is ticked. */}
             <div className="flex items-center gap-1.5 mb-3">
-              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]">
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px] has-[:disabled]:cursor-not-allowed has-[:disabled]:text-muted">
                 <input
                   type="checkbox"
                   aria-label={i18nT('pages.overview.portabilityTab.import_include_settings')}
-                  className="h-4 w-4 shrink-0 accent-accent"
+                  className="h-4 w-4 shrink-0 accent-accent disabled:opacity-40"
                   checked={includeSettings}
                   disabled={importStatus.type === 'loading'}
                   onChange={event => setIncludeSettings(event.target.checked)}
@@ -923,7 +929,7 @@ export default function PortabilityTab() {
           />
           <button
             onClick={handleImport}
-            disabled={!preview || importStatus.type === 'loading'}
+            disabled={held || !preview || importStatus.type === 'loading'}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[13px] font-semibold font-body cursor-pointer bg-accent text-accent-fg border-none hover:bg-accent-hover transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <FileArchive size={14} />
@@ -987,7 +993,7 @@ export default function PortabilityTab() {
                       type="checkbox"
                       aria-label={row.name}
                       aria-describedby={row.declares || row.declares_omitted || !row.exists ? `portability-template-declares-${row.name}` : undefined}
-                      className="h-4 w-4 shrink-0 accent-accent"
+                      className="h-4 w-4 shrink-0 accent-accent disabled:opacity-40"
                       checked={!row.exists && pickedTemplates.includes(row.name)}
                       disabled={row.exists || importStatus.type === 'loading'}
                       onChange={event => setPickedTemplates(current => event.target.checked

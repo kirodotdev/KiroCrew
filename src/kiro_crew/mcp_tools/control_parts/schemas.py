@@ -373,7 +373,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             "description": (
                 "Register a webhook listener so an external system can inject a message "
                 "into a dedicated agent session later. Returns the webhook URL and session "
-                "key. Use this when you need to hand off to an external process (e.g. "
+                "key. To wake THIS chat instead, use webhook_connection. Use this when you need to hand off to an external process (e.g. "
                 "submit a code review, then wait for the review bot to call back with results). "
                 "The external system POSTs to the returned URL with the results. "
                 "Call it before ending a session whose ongoing workflow another "
@@ -396,6 +396,52 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                 },
                 "required": ["hook_id", "context_summary"],
+            },
+        },
+        {
+            "name": "webhook_connection",
+            "description": (
+                "Let a script, a long job or another program on this computer wake THIS chat: "
+                "create returns a url and token, and text POSTed there arrives here as a "
+                "message. Prefer it to register_hook, which starts a separate session. A "
+                "session keeps at most 5 and sees only its own."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["create", "list", "rotate", "remove"],
+                        "description": "rotate replaces the token; remove ends the connection.",
+                    },
+                    "label": {
+                        "type": "string",
+                        "maxLength": 64,
+                        "description": "create: who will call, e.g. 'nightly build'.",
+                    },
+                    "instruction": {
+                        "type": "string",
+                        "maxLength": 2000,
+                        "description": "create: what to do when a message arrives.",
+                    },
+                    "expires_in_hours": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 720,
+                        "description": "create: lifetime, 168 by default.",
+                    },
+                    "id": {
+                        "type": "string",
+                        "description": "rotate, remove: the connection's id.",
+                    },
+                    "overlap_seconds": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 3600,
+                        "description": "rotate: how long the old token still works, 0 by default.",
+                    },
+                },
+                "required": ["action"],
             },
         },
         {

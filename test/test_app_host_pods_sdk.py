@@ -17,6 +17,7 @@ Run Command verbs, and the forward is replaced where a test does not run it on l
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import base64
 import gzip
@@ -35,6 +36,7 @@ from typing import Any
 
 import pytest
 from host_pod_git_helpers import git as _git
+from host_pod_port_helpers import PortTaken, on_a_free_port
 
 from kiro_crew.apps import host_pods_sdk as hp
 from kiro_crew.apps import hosts_sdk as hosts
@@ -133,9 +135,10 @@ class _Host:
             param = args[args.index("--parameters") + 1]
             self.parameters.append(param)
             wrapped = json.loads(param[len("commands=") :])[0]
-            inner = re.match(r"echo (\S+) \| base64 -d", wrapped)
+            inner = re.match(r"echo (\S+) \| base64 -d( \| gunzip)?", wrapped)
             assert inner is not None
-            text = base64.b64decode(inner.group(1)).decode()
+            data = base64.b64decode(inner.group(1))
+            text = (gzip.decompress(data) if inner.group(2) else data).decode()
             self.scripts.append(text)
             argv = shlex.split(text.strip().splitlines()[-1])
             assert argv[:3] == ["exec", "$KCHO_PY", "$J"]
@@ -164,9 +167,10 @@ class _Host:
 class _Proc:
     """A forward child stand-in, and the open forward it stands for."""
 
-    def __init__(self, local_port: int = 50123) -> None:
+    def __init__(self, local_port: int = 50123, host: str = "") -> None:
         self.killed = False
         self.local_port = local_port
+        self.host = host
 
     def poll(self) -> Any:
         return None
@@ -176,6 +180,9 @@ class _Proc:
 
     def close(self) -> None:
         self.killed = True
+
+    def link_url(self, token: str) -> str:
+        return f"http://{self.host}/?token={token}"
 
 
 @pytest.fixture(autouse=True)
@@ -236,7 +243,7 @@ def forwards(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
     def _open_browser(transport: Any, port: int, link_host: str) -> tuple[_Proc, int]:
         seen["open"].append((transport.instance_id, port))
-        return _Proc(port), port
+        return _Proc(port, link_host), port
 
     monkeypatch.setattr(tr, "open_forward", _open)
     monkeypatch.setattr(tr, "open_browser_forward", _open_browser)
@@ -501,7 +508,12 @@ def test_the_script_runs_the_fixed_job_with_quoted_arguments() -> None:
     for name, data in packed.items():
         source = gzip.decompress(base64.b64decode(data))
         assert source == Path(job_mod.__file__).with_name(name).read_bytes()
-        assert "import kiro_crew" not in source.decode() and "from kiro_crew" not in source.decode()
+        # No import of the product in the job itself; a probe string it hands to the pod
+        # driver's own Python may name it.
+        nodes = list(ast.walk(ast.parse(source)))
+        imported = [a.name for n in nodes if isinstance(n, ast.Import) for a in n.names]
+        imported += [n.module or "" for n in nodes if isinstance(n, ast.ImportFrom)]
+        assert not [m for m in imported if m.split(".")[0] == "kiro_crew"], name
 
 
 # ── up: the bundle, and no secret in a parameter ──
@@ -577,11 +589,16 @@ def test_up_sends_the_bundle_over_the_forward_and_records_the_pod(
 @pytest.mark.parametrize(
     "remote, headers, here",
     [
-        ("127.0.0.1", {}, True),
-        ("::1", {}, True),
-        ("127.0.0.1", {"X-Forwarded-For": "203.0.113.7"}, False),
-        ("127.0.0.1", {"Forwarded": "for=203.0.113.7"}, False),
-        ("192.0.2.10", {}, False),
+        ("127.0.0.1", {"Host": "localhost:5476"}, True),
+        ("::1", {"Host": "[::1]:5476"}, True),
+        ("127.0.0.1", {"Host": "localhost:5476", "X-Forwarded-For": "203.0.113.7"}, False),
+        ("127.0.0.1", {"Host": "localhost:5476", "Forwarded": "for=203.0.113.7"}, False),
+        ("192.0.2.10", {"Host": "localhost:5476"}, False),
+        # A relay from another computer (``cloud connect``'s 5599, an ``ssh -L`` from
+        # another port) delivers the browser's own port, not the one the gateway serves.
+        ("127.0.0.1", {"Host": "localhost:5599"}, False),
+        ("127.0.0.1", {"Host": "localhost"}, False),
+        ("127.0.0.1", {}, False),
     ],
 )
 def test_a_browser_is_here_only_on_a_direct_loopback_request(remote, headers, here) -> None:
@@ -589,7 +606,11 @@ def test_a_browser_is_here_only_on_a_direct_loopback_request(remote, headers, he
 
     from aiohttp.test_utils import make_mocked_request
 
-    request = make_mocked_request("POST", "/api/apps/x/pod", headers=headers)
+    transport = mock.Mock()
+    transport.get_extra_info.side_effect = lambda key, default=None: (
+        ("127.0.0.1", 5476) if key == "sockname" else default
+    )
+    request = make_mocked_request("POST", "/api/apps/x/pod", headers=headers, transport=transport)
     with mock.patch.object(type(request), "remote", new=mock.PropertyMock(return_value=remote)):
         assert _REAL_BROWSER_HERE(request) is here
     assert _REAL_BROWSER_HERE({"owner": True}) is False
@@ -1218,25 +1239,44 @@ def test_the_host_view_and_limits_name_the_pods(granted, rows, host, state) -> N
     assert _run(_sdk(state).status(job.id))["pods"] == [POD]
     assert hosts.host_view(job)["pods"] == [POD]
     assert hosts.host_view(job)["pods_offered"] == {"send": True, "open": True}
-    lane, attach = _run(_sdk(state).providers())
+    lane, lightsail_lane, attach = _run(_sdk(state).providers())
     assert attach["id"] == "ssh_attach" and attach["bills"] is False
     sizes = _run(_sdk(state).limits())["sizes"]
+    assert sizes == ["light", "light-x86"]
+    ec2_shapes = {
+        "light": {"machine": "t4g.xlarge", "vcpu": 4, "memory_gb": 16},
+        "light-x86": {"machine": "t3.xlarge", "vcpu": 4, "memory_gb": 16},
+    }
     assert lane == {
         "id": "aws_ec2",
         "kind": "aws_ec2",
         "label": "AWS EC2 in your own account",
         "short_label": "EC2",
         "pods": {"send": True, "open": True},
-        "carries_pods": True,
         "bills": True,
         "sizes": sizes,
-        "default_size": sizes[0],
         "attach": False,
         "removal": "delete",
         "profile": {"kind": "aws_profile"},
         "api_key_sign_in": True,
+        "billing": ["instance"],
+        "shapes": ec2_shapes,
+    }
+    # Two size keys launch one Lightsail bundle: the app is offered it once, with its shape.
+    assert lightsail_lane == {
+        **lane,
+        "id": "aws_lightsail",
+        "kind": "aws_lightsail",
+        "label": "Amazon Lightsail in your own account",
+        "short_label": "Lightsail",
+        "sizes": ["light"],
+        "billing": ["instance", "run_command", "session"],
+        "shapes": {"light": {"machine": "xlarge_3_0", "vcpu": 4, "memory_gb": 16}},
+        "status_cache_secs": 600.0,
     }
     assert attach["attach"] and attach["removal"] == "detach" and attach["sizes"] == []
+    job.provider_id = "aws_lightsail"
+    assert hosts.host_view(job)["pods_offered"] == {"send": True, "open": True}
     job.provider_id = "aws_fargate"
     assert hosts.host_view(job)["pods_offered"] is False
 
@@ -1495,7 +1535,9 @@ def test_an_up_of_another_commit_says_it_rebuilds(
     assert len(forwards["send"]) == 1
 
 
-@pytest.mark.parametrize(("outcome", "kept"), [("already_running", True), ("rebuilding", False)])
+@pytest.mark.parametrize(
+    ("outcome", "kept"), [("already_running", True), ("rebuilding", False), ("lost", False)]
+)
 def test_an_up_that_leaves_the_pod_running_keeps_the_owners_open_link(
     granted, rows, host, forwards, state, checkout, monkeypatch, outcome, kept
 ) -> None:
@@ -1512,7 +1554,20 @@ def test_an_up_that_leaves_the_pod_running_keeps_the_owners_open_link(
     async def flow() -> dict:
         await sdk.pod_open(job.id, POD, request={"owner": True})
         host.answers["start"] = answer
-        return await sdk.pod(job.id, "up", POD, checkout=str(work), commit=head)
+        if outcome != "lost":
+            return await sdk.pod(job.id, "up", POD, checkout=str(work), commit=head)
+        # The start's answer is lost on the way back: the pod may have been rebuilt.
+        run = tr.run_verb
+
+        def lose(lane: Any, verb: str, *args: Any, **kwargs: Any) -> Any:
+            if verb == "start":
+                raise tr.TransportFailed("the answer was lost")
+            return run(lane, verb, *args, **kwargs)
+
+        monkeypatch.setattr(tr, "run_verb", lose)
+        with pytest.raises(hosts.AppHostFailed):
+            await sdk.pod(job.id, "up", POD, checkout=str(work), commit=head)
+        return {"outcome": outcome}
 
     view = _run(flow())
     assert view["outcome"] == outcome
@@ -1593,6 +1648,7 @@ def test_a_whole_packs_command_reaches_the_app_as_data_with_real_ids(
         "head": _HEAD40,
         "boundary": [_BASE40],
         "remote": "origin",
+        "remotes": ["origin"],
     }
     # The free text still goes through the redactor alone, whatever it masks there.
     note = f"sent whole: run this in that same clone: git -C /w {_BASE40}"
@@ -1839,37 +1895,72 @@ def _bindable(family: int, host: str, port: int) -> bool:
     return True
 
 
-def test_a_browser_forward_is_on_the_pods_port_and_holds_its_ipv6_loopback() -> None:
+def test_a_browser_forward_is_on_the_pods_port_and_holds_its_ipv6_loopback(monkeypatch) -> None:
     """The link's name reaches both families, so no other program may take ``[::1]``."""
-    port = tr.free_loopback_port()
+    from kiro_crew.cloud import host_pod_link_relay as relay
+
+    listeners: list[socket.socket] = []
+    real_listen = relay.listen
+
+    def _listen(family: int, host: str, port: int) -> socket.socket:
+        listeners.append(real_listen(family, host, port))
+        return listeners[-1]
+
+    monkeypatch.setattr(relay, "listen", _listen)
     lane = _LoopbackLane()
-    forward, local = tr.open_browser_forward(lane, port, f"kc-pod-{port}-a1.localhost:{port}")
+
+    def _open(port: int) -> tuple[Any, int, int]:
+        listeners.clear()
+        return (*tr.open_browser_forward(lane, port, f"kc-pod-{port}-a1.localhost:{port}"), port)
+
+    forward, local, port = on_a_free_port(_open)
     try:
         # The relay is on the pod's port; the lane's forward behind it on another one.
         assert local == port and len(lane.calls) == 1 and lane.calls[0] != port
         assert not _bindable(socket.AF_INET, tr.LOOPBACK, port)
         if _ipv6_loopback():
             assert not _bindable(socket.AF_INET6, "::1", port)
+        assert len(listeners) == (2 if _ipv6_loopback() else 1)
     finally:
         tr.close_forward(forward)
-    assert _bindable(socket.AF_INET, tr.LOOPBACK, port)
-    if _ipv6_loopback():
-        assert _bindable(socket.AF_INET6, "::1", port)
+    # The relay's own listeners are closed. Re-binding the port instead would also fail when
+    # another program takes the freed port first, which says nothing about the forward.
+    assert all(sock.fileno() == -1 for sock in listeners)
+
+
+def _held_by_another_program(family: int, host: str, port: int) -> socket.socket:
+    """A listener at *host*:*port*, as another program's; ``PortTaken`` when one is there."""
+    other = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        if family == socket.AF_INET6:
+            other.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        other.bind((host, port))
+        other.listen(1)
+    except OSError as exc:
+        other.close()
+        raise PortTaken(str(exc)) from None
+    return other
 
 
 def test_a_browser_forward_whose_port_another_program_holds_opens_nothing() -> None:
-    port = tr.free_loopback_port()
     lane = _LoopbackLane()
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other:
-        other.bind((tr.LOOPBACK, port))
-        other.listen(1)
-        with pytest.raises(tr.TransportFailed, match="in use on this computer"):
-            tr.open_browser_forward(lane, port, f"kc-pod-{port}.localhost:{port}")
-    if _ipv6_loopback():
-        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as other:
-            other.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-            other.bind(("::1", port))
-            other.listen(1)
-            with pytest.raises(tr.TransportFailed, match=r"\[::1\] could not be held"):
+
+    def _case(port: int) -> None:
+        with _held_by_another_program(socket.AF_INET, tr.LOOPBACK, port):
+            with pytest.raises(tr.TransportFailed, match="in use on this computer"):
                 tr.open_browser_forward(lane, port, f"kc-pod-{port}.localhost:{port}")
+        if _ipv6_loopback():
+            with _held_by_another_program(socket.AF_INET6, "::1", port):
+                with pytest.raises(tr.TransportFailed, match=r"\[::1\] could not be held"):
+                    tr.open_browser_forward(lane, port, f"kc-pod-{port}.localhost:{port}")
+
+    on_a_free_port(_case)
     assert lane.calls == []
+
+
+def test_every_phase_the_host_job_times_reaches_the_app_by_its_name() -> None:
+    from kiro_crew.cloud import host_pod_job
+
+    for phase in host_pod_job.PHASE_SECS:
+        assert hp._status_view("j", "p", {"phase": phase})["phase"] == phase
+    assert hp._status_view("j", "p", {"phase": "key_wait"})["phase"] == "key_wait"

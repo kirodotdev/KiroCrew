@@ -40,17 +40,21 @@ The boot records the mode it applied in the pod's home (:data:`RECORD_NAME`), an
 ``pod status --json`` / ``pod ls --json`` report it as ``sign_in``, and the problem
 code a ``host_login`` boot met as ``sign_in_problem`` (:func:`applied_mode`,
 :func:`applied_problem`). The record holds no secret, and goes with the home at
-``pod down``. A pod booted before the record existed reports ``null``.
+``pod down``. A pod booted before the record existed reports ``null``. The lend reads
+a second record the boot writes in the HOST's data home (:func:`record_boot`), bound
+to the process that becomes the pod's gateway, because code in the pod can rewrite
+the first.
 
 The key is never printed, logged or put in an exception.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import stat
-from collections.abc import Callable, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -108,6 +112,12 @@ _KEY_FORBIDDEN = frozenset("#\"'`\\")
 RECORD_NAME = "pod-sign-in"
 #: Longest record :func:`applied_mode` reads; a mode is a few bytes.
 _RECORD_MAX_BYTES = 64
+#: The HOST-side record of the mode a pod's running gateway booted in, which the lend
+#: reads: ``run/<prefix><name>`` in the host's data home. ``run`` is read-only to the
+#: host's sandboxed code and masked in a pod's (``sandbox_tiers``), so code running in
+#: the pod cannot rewrite it, as it can the record in the pod's own home.
+BOOT_RECORD_PREFIX = "pod-sign-in-"
+_BOOT_RECORD_MAX_BYTES = 128
 
 
 @dataclass(frozen=True)
@@ -342,9 +352,16 @@ def write_pod_config_flags(home_dir: Path) -> bool:
     else raises :class:`~kiro_crew.pod.runtime.PodError` and the file is left as it
     is. Published through the no-follow writer at 0600. What each setting this turned
     on held before is kept in :data:`FLAGS_RECORD_NAME`, so
-    :func:`clear_pod_config_flags` puts exactly that back. Blocking.
+    :func:`clear_pod_config_flags` puts exactly that back. Held under the pod config's
+    write lock from the first read to the publish, so a ``kirocrew config set`` on the
+    same pod home lands before or after it, never inside. Blocking.
     """
     _refuse_local_key_off(home_dir)
+    with _pod_config_lock(home_dir):
+        return _write_pod_config_flags_locked(home_dir)
+
+
+def _write_pod_config_flags_locked(home_dir: Path) -> bool:
     from kiro_crew.pod.runtime import PodError
 
     before = _flags_record(home_dir)
@@ -446,9 +463,23 @@ def clear_pod_config_flags(home_dir: Path) -> bool:
     For a boot in another mode: each setting :func:`write_pod_config_flags` turned on,
     and only those, gets the value it held before (taken out when it had none), so a key
     the boot inherits ranks as it did before the pod ever signed in with the saved key.
-    The same checks and writer as :func:`write_pod_config_flags`. True when it wrote.
-    Blocking.
+    The same checks, writer and lock as :func:`write_pod_config_flags`. True when it
+    wrote. Blocking.
     """
+    with _pod_config_lock(home_dir):
+        return _clear_pod_config_flags_locked(home_dir)
+
+
+@contextlib.contextmanager
+def _pod_config_lock(home_dir: Path) -> Iterator[None]:
+    """Hold the sidecar lock ``kirocrew config set`` takes on the pod's ``config.json``."""
+    from kiro_crew.config.loader_document import _config_write_lock
+
+    with _config_write_lock(home_dir / "config.json"):
+        yield
+
+
+def _clear_pod_config_flags_locked(home_dir: Path) -> bool:
     from kiro_crew.pod.runtime import PodError
 
     before = _flags_record(home_dir)
@@ -680,3 +711,78 @@ def applied_mode(home_dir: Path) -> str | None:
 def applied_problem(home_dir: Path) -> str | None:
     """The :data:`PROBLEMS` code the pod's last boot recorded, or ``None``. Never raises."""
     return _read_record(home_dir)[1]
+
+
+def boot_record_path(host_home: Path, name: str) -> Path:
+    """Where the boot of pod *name* records its mode in the host's data home *host_home*."""
+    from kiro_crew.pod import runtime
+
+    return Path(host_home) / "run" / f"{BOOT_RECORD_PREFIX}{runtime.validate_name(name)}"
+
+
+def record_boot(host_home: str, name: str, mode: str) -> None:
+    """Record in the host's data home that this process, pod *name*'s boot, applied *mode*.
+
+    The boot ``exec``s the pod's gateway, so the pid and start identity written here are
+    the gateway's (``pod.runtime.main_pid``). Only :func:`booted_mode` asked with that
+    same process reads the mode back, so a record an earlier boot left speaks for no pod.
+    Raises :class:`~kiro_crew.pod.runtime.PodError` when it cannot record. Blocking.
+    """
+    from kiro_crew import pinned_fs, platform_compat
+    from kiro_crew.pod.runtime import PodError
+
+    if mode not in MODES:
+        raise ValueError(f"not a pod sign-in mode: {mode!r}")
+    if not os.path.isabs(host_home):
+        raise PodError("no host data home to record the pod's sign-in in")
+    pid = os.getpid()
+    started = platform_compat.get_process_start_id(pid)
+    if not started:
+        raise PodError("this process's start identity cannot be read")
+    target = boot_record_path(Path(host_home), name)
+    try:
+        target.parent.mkdir(mode=0o700, exist_ok=True)
+    except OSError as exc:
+        raise PodError(f"cannot create {target.parent}: {type(exc).__name__}") from exc
+    pinned_fs.write_file_pinned(
+        target,
+        f"{mode} {pid} {started}\n",
+        what="pod boot sign-in record",
+        mode=0o600,
+        refusal=PodError,
+    )
+
+
+def withdraw_boot(host_home: str, name: str) -> None:
+    """Remove the host-side record of pod *name*'s boot, if any. Never raises."""
+    from kiro_crew import pinned_fs
+
+    if not os.path.isabs(host_home):
+        return
+    with contextlib.suppress(Exception):
+        pinned_fs.unlink_pinned(
+            boot_record_path(Path(host_home), name), what="pod boot sign-in record"
+        )
+
+
+def booted_mode(host_home: Path, name: str, pid: int) -> str | None:
+    """The mode pod *name*'s running gateway *pid* booted in, from :func:`record_boot`.
+
+    ``None`` when there is no record, it names another process (an earlier boot, or a
+    reused pid), or it cannot be read as one. Blocking. Never raises.
+    """
+    from kiro_crew import pinned_fs, platform_compat
+
+    try:
+        text = pinned_fs.read_file_pinned(
+            boot_record_path(host_home, name),
+            what="pod boot sign-in record",
+            max_bytes=_BOOT_RECORD_MAX_BYTES,
+        )
+    except Exception:  # noqa: BLE001 -- an unread record speaks for no pod
+        return None
+    words = text.split()
+    if len(words) != 3 or words[0] not in MODES or words[1] != str(pid):
+        return None
+    started = platform_compat.get_process_start_id(pid)
+    return words[0] if started and words[2] == started else None

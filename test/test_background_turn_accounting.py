@@ -73,6 +73,13 @@ class _Sessions:
         self.order.append("recycle")
 
 
+def _lite_start() -> dict:
+    """The keywords a ``kirocrew-lite`` background turn starts its session with."""
+    from kiro_crew.llm_helpers import background_session_model
+
+    return {"agent": "kirocrew-lite", "model": background_session_model()}
+
+
 class TestBackgroundTurnAccounting(unittest.IsolatedAsyncioTestCase):
     async def test_extraction_and_cheap_judge_use_separate_keys(self):
         from kiro_crew.history_consolidation import HistoryConsolidator
@@ -99,10 +106,7 @@ class TestBackgroundTurnAccounting(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await consolidator._dedupe_judge("judge"), "DUP")
         self.assertEqual(
             sessions.acquire_calls,
-            [
-                ("_consolidate", {"agent": "kirocrew-lite"}),
-                ("_bg", {"agent": "kirocrew-lite"}),
-            ],
+            [("_consolidate", _lite_start()), ("_bg", _lite_start())],
         )
         self.assertEqual(sessions.released_keys, ["_consolidate", "_bg"])
 
@@ -249,7 +253,7 @@ class TestBackgroundTurnAccounting(unittest.IsolatedAsyncioTestCase):
                 pass
 
         self.assertEqual(sessions.acquire_calls[0][1], {})
-        self.assertEqual(sessions.acquire_calls[1][1], {"agent": "kirocrew-lite"})
+        self.assertEqual(sessions.acquire_calls[1][1], _lite_start())
 
     async def test_dedicated_key_owns_its_session_and_recycle(self):
         sessions = _Sessions(_Client())
@@ -267,7 +271,7 @@ class TestBackgroundTurnAccounting(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(persist.await_args.kwargs["surface"], "bg:consolidation")
         self.assertEqual(
             sessions.acquire_calls,
-            [("_consolidate", {"agent": "kirocrew-lite"})],
+            [("_consolidate", _lite_start())],
         )
         self.assertEqual(sessions.released_keys, ["_consolidate"])
         self.assertEqual(

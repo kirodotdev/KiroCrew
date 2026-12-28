@@ -162,6 +162,16 @@ def _register_config_watch(
                 "refused, or the existing spec could not be read)"
             )
         logger.info("agent.role_models.background changed -- background agent specs rebuilt")
+        # The open background sessions keep the model they started on, across
+        # conversations: reset each once no turn holds it, so no running turn is
+        # cut. Best-effort: the specs are written, so a failed reset must not make
+        # the watcher rebuild them again.
+        from kiro_crew.session import BACKGROUND_KEY, CONSOLIDATE_KEY
+
+        try:
+            await state.sessions.reset_after_turns((BACKGROUND_KEY, CONSOLIDATE_KEY))
+        except Exception:
+            logger.warning("background sessions not reset for the new model", exc_info=True)
 
     default_model_failure_notified = False
 
@@ -352,10 +362,21 @@ def _register_config_watch(
         # go stale on their own, and the sampled share, the judge and the provider under
         # ``decisions`` decide them. A change from the CLI, $EDITOR, an agent's shell or
         # another dashboard reaches every open one only through this frame.
+        if change.touched(
+            *(f"decisions.provider.{key}" for key in ("endpoint", "model", "api_key"))
+        ):
+            # Another address, model or key reference may put a failure right.
+            from kiro_crew.decisions import pause
+
+            pause.clear()
         if change.touched("decisions"):
             state.push_refresh("decisions")
 
-    smart_notification_keys = ("dashboard.smart_notification", "session_summary.enabled")
+    smart_notification_keys = (
+        "dashboard.smart_notification",
+        "dashboard.smart_notification_remote_crews",
+        "session_summary.enabled",
+    )
 
     def _push_smart_notification(change: ConfigChange) -> None:
         # The bell, its badge, the banner and the sounds read the saved value off the
@@ -782,6 +803,10 @@ def _kick_config_watch(app: web.Application, state: DashboardState) -> None:
         from kiro_crew.connected_computers.disable import start_if_enabled
 
         start_if_enabled()
+        # The owner's event watches: a deferred task that ends when there are none.
+        from kiro_crew.event_watch.service import start_if_needed
+
+        start_if_needed(state)
 
     task = asyncio.create_task(_start())
     state._background_tasks.add(task)

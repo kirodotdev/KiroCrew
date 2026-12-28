@@ -2,7 +2,7 @@
 // Regenerate with `npm run gen:ui`; the plans themselves are in guidePlans.gen.ts.
 
 /** The `build_digest` of the packaged index this bundle was built with (see `guideBuildDigest`). */
-export const GUIDE_BUILD_DIGEST = "sha256:f77f62f9d5a64c770595f21353d278bce3290c9d0380c6d31a52f7d30f2fc05f"
+export const GUIDE_BUILD_DIGEST = "sha256:dd745c6e8842fd736a3bd509692fe4c6d1d21eff0424a184eb818cad60e039a8"
 
 /** Curated location ids: the only ids a live observation may name. */
 export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
@@ -112,6 +112,7 @@ export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
   "memory.test-recall",
   "notifications.clear-all",
   "notifications.detail.mark-unread",
+  "notifications.inbox.clear-all",
   "notifications.inbox.list",
   "notifications.mark-all-read",
   "notifications.mute-channel",
@@ -305,6 +306,10 @@ export const GUIDE_REVEAL_SCOPES = {
     "kind": "open",
     "revealer": "mcp.servers-view"
   },
+  "open:mcp.sharing-view": {
+    "kind": "open",
+    "revealer": "mcp.sharing-view"
+  },
   "shell.nav-rail": {
     "kind": "state",
     "revealer": "shell.nav-toggle",
@@ -340,6 +345,7 @@ export const GUIDE_CAUTION_LOCATIONS: readonly string[] = [
   "backup.import-file",
   "composer.automation.stop-monitor",
   "notifications.clear-all",
+  "notifications.inbox.clear-all",
   "notifications.page-clear-all",
   "schedule.cancel-run",
   "schedule.delete",

@@ -300,11 +300,11 @@ async def _apply_as(leaf: str, path: Path, user: str):
 
 @pytest.fixture
 def teammate(monkeypatch: pytest.MonkeyPatch) -> str:
-    """A Shared Crew teammate, who passes the owner gate but is not the machine owner."""
+    """A Shared Crew teammate, who has the owner's rights but for the owner-only rules."""
     from kiro_crew.shared_crew import teammate_access
 
     monkeypatch.setattr(
-        teammate_access, "teammate_passes_owner_gate", lambda r: r.get("user") == "U_TEAMMATE"
+        teammate_access, "is_shared_crew_teammate", lambda r: r.get("user") == "U_TEAMMATE"
     )
     return "U_TEAMMATE"
 
@@ -326,16 +326,46 @@ async def test_a_teammate_cannot_apply_a_tunnel_port_edit(teammate, before, afte
     assert [p["leaf"] for p in lp.pending_changes()] == ["denied_commands.json"]
 
 
-async def test_a_teammate_still_applies_an_edit_that_keeps_the_tunnel_ports(teammate) -> None:
-    keep = {"ssh_self_forwarded_ports": [1053]}
-    path = _seal(
-        "denied_commands.json",
-        _doc(disable_all=False, **keep),
-        _doc(disable_all=True, **keep),
-    )
-    status, body = await _apply_as("denied_commands.json", path, teammate)
-    assert status == 200, body
-    assert json.loads(path.read_bytes())["disable_all"] is True
+@pytest.mark.parametrize(
+    "leaf,before,after",
+    [
+        ("denied_commands.json", {"disable_all": False}, {"disable_all": True}),
+        ("config.json", {}, {"slack": {"allowed_users": ["U_FRIEND"]}}),
+    ],
+    ids=["deny_rules", "allow_list"],
+)
+async def test_a_teammate_applies_no_held_edit(teammate, leaf, before, after) -> None:
+    """A held edit can carry a security setting, an allow-list included."""
+    endorsed = _doc(**before)
+    path = _seal(leaf, endorsed, _doc(**after))
+    status, body = await _apply_as(leaf, path, teammate)
+    assert (status, body["code"]) == (403, "owner_only")
+    assert lp.endorsed_bytes(leaf) == endorsed
+
+
+@pytest.mark.parametrize("ports,status", [([2222], 403), ([1053], 200)], ids=["changes", "keeps"])
+async def test_a_relayed_owner_applies_only_an_edit_that_keeps_the_tunnel_ports(
+    ports, status
+) -> None:
+    """The owner's own request, forwarded by the instance pane, may not change the list."""
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+
+    leaf = "denied_commands.json"
+    endorsed = _doc(disable_all=False, ssh_self_forwarded_ports=[1053])
+    path = _seal(leaf, endorsed, _doc(disable_all=True, ssh_self_forwarded_ports=ports))
+    async with TestClient(TestServer(_app(_State()))) as client:
+        resp = await client.post(
+            f"/api/security/config-pending/{leaf}/apply",
+            json={"signature": lp.disk_signature(path.read_bytes())},
+            headers={PANE_RELAY_MARKER: "1"},
+        )
+        body = await resp.json()
+    assert resp.status == status, body
+    if status == 403:
+        assert body["code"] == "owner_only"
+        assert lp.endorsed_bytes(leaf) == endorsed
+    else:
+        assert json.loads(path.read_bytes())["disable_all"] is True
 
 
 async def test_the_owner_applies_a_tunnel_port_edit() -> None:
@@ -500,6 +530,8 @@ async def test_no_agent_or_mcp_tool_names_these_routes() -> None:
         # The owner's terminal (``kirocrew config pending``), refused inside a sandbox.
         "cli_config.py",
         "cli_config_pending.py",
+        # The row that keeps a Shared Crew teammate off these routes.
+        "shared_crew/teammate_rules.py",
     }
     referencing = set()
     for file in src.rglob("*.py"):

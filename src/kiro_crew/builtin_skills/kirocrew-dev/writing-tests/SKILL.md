@@ -273,6 +273,12 @@ At 100k+ tests, per-test setup cost dominates. Read
 `references/suite-speed.md` before you add a fixture, a conftest hook or a
 slow setup step.
 
+A test that walks `src/kiro_crew` for a name parses only the files that spell it:
+`source_corpus.parsed_candidates(require_any=...)`, never `rglob` plus `ast.parse`
+of every module (testing-conventions.md, "Filter the source tree before parsing it").
+A source scan whose call takes over 30 s in CI's `linux-pytest-progress` artifacts
+and cannot filter takes a `tree_scan_<module>` group on that test.
+
 ## Rule 6 — MEMORY is the other budget, and collection is most of it
 
 A worker costs about 2 GiB, and collection is most of it. Read

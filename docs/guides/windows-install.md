@@ -63,7 +63,12 @@ Current status:
   `perMachine` is false, so the installer offers an install-mode page whose
   default is a per-user install into a directory named from the product name,
   with no UAC prompt. Choosing "for all users" on that page opts into an
-  elevated install under Program Files instead. The restored native flow does
+  elevated install under Program Files instead, which takes the place of your own
+  install: that one is uninstalled, its shortcuts included. This is done without
+  administrator rights, because any program of yours can write into that folder. A Setup
+  that you start as an administrator has no way to do that. It leaves your own install
+  where it is, and says so, as it does when the uninstall did not work. Each of the two
+  then updates itself. The restored native flow does
   not expose the former custom destination, desktop-shortcut, or start-with-
   Windows controls. The per-user default is what
   keeps a nightly install (`KiroCrew Nightly`) side by side with a stable one
@@ -79,16 +84,77 @@ Current status:
   missing even though its `.exe` is untouched. Either mode leaves
   the Kiro Crew home alone (`deleteAppDataOnUninstall` stays false, and
   `~/.kiro/crew` is outside the install directory).
-- **Auto-updates stay visible without becoming interactive** — after the app
-  stops its local gateway and closes, the update path skips Welcome, install
-  scope, and Finish, but leaves the native NSIS extraction page on screen with
-  real progress. At 100% it closes automatically. After a plain quit the app
-  stays closed; after a restart (Restart now, or a scheduled overnight update)
-  the installer reopens it. A persistent message on that progress page warns
-  that the handoff can take several minutes. New clients call `quitAndInstall`
-  with `isSilent=false` so NSIS is visible; the installer also converts a legacy
-  `/S --updated` launch back to this same visible path, which covers the first
-  upgrade from clients that predate the change.
+- **An update is unpacked beside the running app and switched in when you quit.**
+  After the download the app starts the same installer in the background with
+  `--prepare`. It unpacks the new version into a folder of its own inside the
+  install folder (`.0` to `.9`), has Windows write all of it to the disk, counts the
+  files, checks that the app, the gateway's Python and its launcher are among them, and
+  lets the new version's own programs open what its first start needs, so that Windows
+  Defender is done with them. Settings → About says "Preparing the update." meanwhile, and
+  only then offers the restart. Restart now, or your next quit, runs the installer a
+  second time: it renames the old version out of the way and the new one into place, which
+  takes about a tenth of a second, and shows no window. On a 4-processor machine with
+  Defender on,
+  the first session row is back about 10 seconds after Restart now. Five minutes after
+  its start the new version deletes the old one. If you shut Windows down with the app
+  open, the update is not installed, and what was unpacked serves the next day.
+- **What still shows the installer's progress window.** An install for all users, the
+  first update from a release that could not prepare one, and a quit while an update
+  is still being unpacked: the installer then unpacks first, or waits for the rest,
+  which takes about a minute, while the old version stays in place. It waits at most five
+  minutes. After that you keep the old version, and a box says that it was not updated.
+  The window asks nothing and closes by itself. After a plain quit the app stays closed; after a
+  restart (Restart now, or the update at night) the installer opens it. A folder of your own choice, outside `Programs` and
+  `Program Files`, takes longer, because Defender scans there while the files are
+  written.
+- **An update downloads only what differs from the installer before it**, which is kept
+  as `%LOCALAPPDATA%\<package-name>-updater\installer.exe`. The installer puts itself
+  there, except for all users: with administrator rights it writes nothing into a folder
+  that a person can fill with links, and the app keeps the file after each download. So
+  only the first update after an install for all users is downloaded whole (about 420 MB).
+- **You can open the app again while an update is unpacked.** The version you had
+  opens, and the installer leaves it alone. The new one goes in at your next quit,
+  within a second or two. An install for all users is unpacked again then.
+- **An update that cannot go in leaves the version you have.** If another program
+  holds a file of the install open, the installer tries for 10 seconds, puts
+  everything back each time, and starts the old version again if you asked for a
+  restart; About then says that the update did not install. A shell that works inside
+  the install folder does not stop it. After a plain quit, and in an update with a
+  progress window, a box also says for half a minute why it did not go in and what you
+  can do. If the installer is ended half way, or the power
+  fails within half a minute of an update that was not unpacked beforehand, run it
+  again: it always puts a whole version in place. What it did is in
+  `%LOCALAPPDATA%\kirocrew-desktop-updater\install.log` (an install for all users
+  writes no log).
+- **An update needs about 2 GB of free disk space**, because the old and the new
+  version are both there for a while. Leftovers of an interrupted update are deleted
+  first when it is short. With less, About says so while the app runs, and nothing is
+  installed. The first update from a release that cannot prepare one finds out only
+  after the quit: the installer then says how much is needed and how much is free. The
+  version you have stays, and after a restart it opens again.
+- **An install folder can be at most 81 characters long.** That is
+  `%LOCALAPPDATA%\Programs\KiroCrew Nightly` with a profile folder name of 32
+  characters. In a longer one the installer unpacks nothing, because Windows would
+  refuse the longest file names. It says so when you run it, and after the quit when
+  it is an update. The way out is to uninstall Kiro Crew and install it again, which puts
+  it into the default folder and keeps your sessions and settings. Where the default
+  folder is the one that is too long, install it for all users. The build keeps every packed path within what is left
+  (`packaging/check_windows_path_budget.py`).
+- **The installer takes over only a folder that is its own.** An update moves
+  everything in the install folder out and deletes it. So when the folder you name
+  with `/D=` holds something else, the app goes into a `KiroCrew` folder below it,
+  for one person and for all users. What makes a folder the app's own is the file
+  `LICENSE.electron.txt` together with the folder `resources\backend-dist\kirocrew-backend`,
+  in it or in one of `.0` to `.9`. Another app made with Electron has only the first. The
+  files that stay when you delete or uninstall the app while its gateway runs do not make it
+  one, nor does an uninstaller. A
+  registered install stays where it is, unless you have deleted the app from its folder
+  and keep files of your own there.
+- **The app does not update an install that something else manages.** That is one with
+  an `EXTERNALLY-MANAGED` marker in its `resources` folder. The installer changes nothing
+  there when the app starts it: `--updated` ends with exit code 2, `--prepare` with 3.
+  When you or your packager runs Setup, also with `/S`, it installs there. The marker
+  goes with the version it lies in, so a packager puts it back afterwards.
 - **Guided Kiro Crew artwork** — the welcome and finish pages use the existing
   Kiro Crew logo and ghost family in the native NSIS sidebar, and intermediate
   pages retain a compact branded header. Buttons, progress, install-mode copy,
@@ -100,58 +166,19 @@ Current status:
   Windows' client-area animation setting. The fade contains no timer-driven
   bitmap swap or UI-thread sleep, so extraction keeps the native progress path;
   CI performs a real silent first install, records its duration, and fails if
-  it exceeds 2 minutes. The auto-update path remains visible.
-- **Single-pass payload publication** — the differential-aware updater still
-  verifies and fully extracts its 7z payload into a staging directory before it
-  changes the installation. On the normal same-volume per-user Windows layout,
-  the installer then renames Electron's large `resources` and `locales`
-  directories into place instead of asking Defender and the filesystem to
-  process thousands of Python files in a second copy pass. Per-machine installs
-  retain electron-builder's original `CopyFiles` path so the payload inherits
-  the Program Files ACL. A cross-volume temporary directory, occupied
-  destination, or failed rename also falls back to that copy path and its
-  bounded retry prompts. The build-time patch is
-  pinned to the installed app-builder-lib version and fails closed if its NSIS
-  template changes, so an upgrade cannot silently remove that fallback.
-- **An update never meets a file the old uninstaller cannot move** — an update
-  runs the previous version's uninstaller, which moves every installed file into
-  `%TEMP%\nsXXXX.tmp\old-install`, a path about 11 characters longer than the
-  installed one; it also cannot move a file whose installed path passes 259
-  characters, which in an install folder nested a few levels deep
-  (`...\Programs\KiroCrew\KiroCrew\...`) is the longer of the two. Before it
-  runs, `KiroClearUnmovableFiles` in `website/electron/build/installer.nsh`
-  measures every installed file by the longer of the two, and tests and deletes
-  it through the extended-length (`\\?\`) form, which reaches past that
-  limit. A too-deep bytecode cache (a `.pyc` in `__pycache__`) is deleted,
-  since Python compiles the module from its source, and so is a too-deep file of
-  the bundled engine's Node distribution (`resources\backend-dist\kas\<version>\node`),
-  since the engine runs only its `node.exe` (never deleted, nor the `LICENSE`
-  beside it). Any other too-deep file stops
-  the installer with exit code 2 before anything moves, naming the file: the
-  installed version keeps working, and uninstalling then installing again (which
-  keeps your sessions and settings) gets the update, except in a folder nested
-  five or more levels deep (see below). The release build also drops
-  over-budget caches and fails on any other over-budget file
-  (`packaging/check_windows_path_budget.py --prune-caches`), and measures the
-  staged engine the same way; a file also counts as over budget when its
-  directory is. The budget leaves room for a profile folder name of up to 32
-  characters in `%TEMP%`. An install of an earlier release that ships the
-  sketch-pad fonts keeps them deeper, so its first update with a name of 27
-  characters or more still stops as above, and so does one installed five or
-  more folders deep. There, uninstalling leaves those long-path files behind and
-  the next install would go one folder deeper, so after uninstalling delete what
-  is left of `%LOCALAPPDATA%\Programs\KiroCrew` (`rd /s /q
-  "\\?\%LOCALAPPDATA%\Programs\KiroCrew"` reaches the long paths), then install.
+  it exceeds 200 seconds.
 - **Uninstall removes the app and its caches, and keeps your data.** Removed:
   the install directory, the Start Menu shortcut, the uninstall registry key,
   and any “start with Windows” Run entry left by an earlier custom installer,
   and — via the `customUnInstall` macro in `website/electron/build/installer.nsh`
   — this channel's electron-updater cache under
   `%LOCALAPPDATA%\<package-name>-updater`, which holds a full installer payload
-  (~200MB) that nothing else would ever reclaim. Two things scope that removal.
-  It is guarded on `isUpdated`, because an auto-update runs the same uninstaller
-  and the cache is what the next update diffs against to avoid re-downloading the
-  whole installer. And the path is **per channel**: stable resolves
+  (about 420 MB) that nothing else would ever reclaim. An install for all users keeps that
+  cache, because its uninstaller runs with administrator rights and deletes nothing in
+  a folder that a person can fill with links. Two things scope the removal.
+  It is guarded on `isUpdated`, because an installer of an earlier release runs the
+  same uninstaller during an update, and the cache is what the next update diffs
+  against to avoid re-downloading the whole installer. And the path is **per channel**: stable resolves
   `kirocrew-desktop-updater`, nightly `kirocrew-desktop-nightly-updater`
   (`build-desktop.sh` overrides `extraMetadata.name`), so uninstalling one
   channel cannot touch the other's pending download or window state. An install
@@ -179,6 +206,8 @@ Current status:
   that import closure beside its sources. It also traces the MCP stub
   (`kiro_crew.mcp_gateway.stub`), whose modules the gateway never imports, so a
   stub start on a per-machine install the user cannot write to compiles nothing.
+  The gateway itself reads its modules from one file, the boot image the build
+  puts beside them, so a start does not open thousands of small files.
   Windows consumes those caches directly,
   avoiding the thousand-file cache-population burst that otherwise overlaps
   Defender's post-install scanning. Linux consumes the checked-hash caches it
@@ -214,7 +243,7 @@ Current status:
   wrote, that the bundled CLI runs, that the staged KAS engine root is in the
   installed tree and the installed `kirocrew kas status` reports it `(built
   into the app)` when `KIROCREW_BUNDLED_KAS_DIR` names it, that the installed
-  gateway answers `/api/health`, and that a silent uninstall removes the
+  gateway answers `/api/ready`, and that a silent uninstall removes the
   registration, the install-info key and the tree. `build-windows.yml` is `workflow_call`-only from `nightly.yml` and
   `release.yml` plus a `workflow_dispatch` packaging probe, so this leg costs a
   PR nothing and a packaging change that only breaks a real install is caught by
@@ -516,6 +545,11 @@ What to know before you rely on it:
   and a project folder that is, or sits in, its `agents`, `hooks` or `settings`
   folder. Kiro runs what it loads from there outside the mask. Use another folder;
   its `skills` folder opened on its own works.
+- A project folder that holds the hooks folder `agent.kiro_hooks_dir` names starts.
+  The harness can read the hooks in it but not write them, in that project or any
+  other. It can still rename or
+  replace that folder from the project around it, as it can a default `.kiro/hooks`
+  folder in a project, so keep the setting pointed outside your projects.
 - Kiro Crew's own tools that call the gateway (schedules, messages to other
   sessions) are refused inside these sessions: the channel that carries their
   credential into a masked child exists on Linux and macOS only. The harness's own

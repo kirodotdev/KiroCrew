@@ -385,7 +385,7 @@ class TestBuiltTurn:
         assert MCP_SERVERS_HEADER not in second
         assert "failed to start: broken" in fresh
 
-    def test_a_turn_with_nothing_to_say_is_what_it_was(self, tmp_path: Path):
+    def test_a_turn_with_nothing_to_say_is_what_it_was(self, tmp_path: Path, frozen_prompt_clock):
         quiet = _builder(tmp_path, {})
         bare = ContextBuilder(memory=MemoryStore(workspace=tmp_path / "ws"))
 

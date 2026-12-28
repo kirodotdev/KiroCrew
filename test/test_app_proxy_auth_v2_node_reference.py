@@ -8,11 +8,10 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
-import pytest
+from node_vm_child import require_node
 
 from kiro_crew.apps.proxy_auth import sign_proxy_request_v2
 
@@ -69,7 +68,6 @@ def test_the_reference_verifier_is_present_in_the_docs():
     assert "new Map()" in source
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="the reference verifier runs under node")
 def test_the_documented_node_verifier_agrees_with_the_gateway(tmp_path: Path):
     ts, _, mac = _sig().partition(":")
     cases = [
@@ -108,7 +106,7 @@ def test_the_documented_node_verifier_agrees_with_the_gateway(tmp_path: Path):
     (tmp_path / "verifier.mjs").write_text(_reference_verifier(), encoding="utf-8")
     (tmp_path / "driver.mjs").write_text(_DRIVER, encoding="utf-8")
     done = subprocess.run(
-        [shutil.which("node") or "node", "driver.mjs", json.dumps([c for c, _ in cases])],
+        [require_node(), "driver.mjs", json.dumps([c for c, _ in cases])],
         cwd=tmp_path,
         capture_output=True,
         text=True,

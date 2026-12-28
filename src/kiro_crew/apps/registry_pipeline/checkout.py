@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import os
 import re
@@ -77,6 +78,7 @@ from kiro_crew.apps.registry_pipeline.subprocess_env import (
     minimal_env,
     transfer_home,
 )
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.owner_only_files import ensure_directory as _ensure_directory
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
@@ -322,10 +324,13 @@ def _exists_sync(path: Path) -> bool:
     return path.exists()
 
 
-async def _probe_settled(probe: Callable[[Path], bool], path: Path) -> tuple[bool, bool]:
+async def _probe_settled(
+    probe: Callable[[Path], Any], path: Path, *, executor: Any = None
+) -> tuple[Any, bool]:
     """Run ``probe(path)`` off the loop; return ``(answer, cancelled)``.
 
-    For a cleanup that must finish: a cancel landing during the probe is held
+    For work that must finish, a probe, a restore or a registration: it runs in the
+    caller's context, as ``asyncio.to_thread`` would. A cancel landing meanwhile is held
     until the worker settles and reported as ``cancelled`` instead of raised, so
     the caller can finish its restore and re-raise afterwards. A probe error is
     re-raised as it is, or, when a cancel was held, as ``CancelledError`` chained
@@ -335,7 +340,8 @@ async def _probe_settled(probe: Callable[[Path], bool], path: Path) -> tuple[boo
     task (``asyncio.run`` teardown) would otherwise cancel it too, and the
     caller's restore would never run.
     """
-    worker = asyncio.get_running_loop().run_in_executor(None, probe, path)
+    context = contextvars.copy_context()
+    worker = asyncio.get_running_loop().run_in_executor(executor, context.run, probe, path)
     cancelled = False
     try:
         await asyncio.shield(worker)
@@ -352,6 +358,43 @@ async def _probe_settled(probe: Callable[[Path], bool], path: Path) -> tuple[boo
             raise asyncio.CancelledError() from error
         raise error
     return worker.result(), cancelled
+
+
+def _put_checkout_back(moved_aside: Path, dest: Path) -> list[str]:
+    """Remove a failed clone at *dest* and rename *moved_aside* back; the log lines.
+
+    Runs in a worker, which must not append to a streaming log itself.
+    """
+    _rmtree_force_waiting(dest)
+    messages: list[str] = []
+    # If dest still exists the removal genuinely could not finish: `rmtree_force`
+    # clears the read-only bit, but a file another process holds OPEN still refuses to
+    # unlink on Windows. Move IT aside so the restore rename cannot collide. Keep the
+    # path inside app-sources.
+    if _exists_sync(dest):
+        partial_aside = dest.with_name(f"{dest.name}.partial-{uuid.uuid4().hex[:8]}")
+        try:
+            rename_with_retry(dest, partial_aside)
+        except OSError as move_exc:
+            return [
+                f"Cannot remove or move partial clone at {dest}: "
+                f"{move_exc}; old checkout remains at {moved_aside}"
+            ]
+        messages.append(
+            f"Undeletable partial clone moved to {partial_aside}; "
+            "remove it manually when the lock is released"
+        )
+        # Refresh mtime so the retention clock starts now (best-effort).
+        with contextlib.suppress(OSError):
+            os.utime(partial_aside)
+    try:
+        rename_with_retry(moved_aside, dest)
+    except OSError as exc:
+        messages.append(
+            f"Cannot restore moved-aside checkout at {moved_aside}: {exc}; "
+            f"recover your files from {moved_aside}"
+        )
+    return messages
 
 
 async def _clone_origin_url(dest: Path) -> str | None:
@@ -1879,48 +1922,13 @@ async def _git_clone_or_pull(
                 if moved_aside_is_restorable and restorable_stale is not None:
                     restorable_stale.append(moved_aside)
             else:
-                # Clone did NOT succeed — remove any partial dest and restore
-                # the old checkout so the user's code is not stranded.
-                await _rmtree_force_settled(dest)
-                # If dest still exists the removal genuinely could not finish:
-                # `rmtree_force` clears the read-only bit, but a file another
-                # process holds OPEN still refuses to unlink on Windows. Move IT
-                # aside so the restore rename cannot collide. Keep the path inside
-                # app-sources. A cancel landing on this probe is held until the
-                # restore below has run.
-                still_there, cancel_owed = await _probe_settled(_exists_sync, dest)
-                if still_there:
-                    partial_name = f"{dest.name}.partial-{uuid.uuid4().hex[:8]}"
-                    partial_aside = dest.with_name(partial_name)
-                    try:
-                        await asyncio.to_thread(dest.rename, partial_aside)
-                        log_lines.append(
-                            f"Undeletable partial clone moved to {partial_aside}; "
-                            "remove it manually when the lock is released"
-                        )
-                    except OSError as move_exc:
-                        log_lines.append(
-                            f"Cannot remove or move partial clone at {dest}: "
-                            f"{move_exc}; old checkout remains at {moved_aside}"
-                        )
-                        # Cannot restore — bail out of the restore attempt.
-                        moved_aside = None  # skip the rename below
-                    else:
-                        # Refresh mtime so the retention clock starts now
-                        # (best-effort — harmless if it fails).
-                        try:
-                            await asyncio.to_thread(os.utime, partial_aside)
-                        except OSError:
-                            pass
-                if moved_aside is not None:
-                    try:
-                        await asyncio.to_thread(moved_aside.rename, dest)
-                    except OSError as exc:
-                        log_lines.append(
-                            f"Cannot restore moved-aside checkout at "
-                            f"{moved_aside}: {exc}; recover your files from "
-                            f"{moved_aside}"
-                        )
+                # Clone did NOT succeed: put the old checkout back, all of it in one
+                # worker, so a cancel (or a second one) cannot stop it halfway and
+                # leave the slot empty. The cancel is passed on once it has ended.
+                messages, cancel_owed = await _probe_settled(
+                    lambda slot: _put_checkout_back(moved_aside, slot), dest
+                )
+                log_lines.extend(messages)
                 if cancel_owed:
                     raise asyncio.CancelledError()
 

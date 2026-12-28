@@ -951,6 +951,15 @@ def offers_config_value(config_options: object, option_id: str, value: str) -> b
     return False
 
 
+def config_option_value(config_options: object, option_id: str) -> str:
+    """What a session's *config_options* say *option_id* is set to, ``""`` when they do not."""
+    for option in config_options if isinstance(config_options, list) else ():
+        if isinstance(option, dict) and option.get("id") == option_id:
+            value = option.get("currentValue")
+            return value if isinstance(value, str) else ""
+    return ""
+
+
 @dataclass(frozen=True)
 class KnownLimitation:
     """A harness problem a newer adapter release fixes, as plain data.

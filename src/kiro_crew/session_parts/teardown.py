@@ -360,6 +360,11 @@ async def stop_turn(
     )
 
 
+def start_in_flight(self: SessionManager, key: str) -> bool:
+    """Whether a successor or any other start is under way for *key*."""
+    return self._lifecycle_boundary().start_in_flight(key)
+
+
 def stop_generation(self: SessionManager, key: str) -> int:
     """Monotonic count of user Stop requests recorded for *key*."""
     return self._lifecycle_boundary().stop_generation(key)

@@ -9,14 +9,14 @@ import { EMBEDDABLE_LOOPBACK_HOSTS } from '../components/WebPreviewPanel'
 // A host the panel frames but the CSP drops is a blank frame with no refusal card.
 // Subset direction only: `frame-src` is legitimately wider (`0.0.0.0`, https).
 
-/** The space-separated sources of `_LOOPBACK_FRAME_SRC` in server.py. */
+/** The space-separated sources of `_LOOPBACK_FRAME_SRC` in server_response_headers.py. */
 function loopbackFrameSrc(): string[] {
   const server = readFileSync(
-    join(__dirname, '../../../src/kiro_crew/dashboard/server.py'),
+    join(__dirname, '../../../src/kiro_crew/dashboard/server_response_headers.py'),
     'utf8',
   )
   const block = /^_LOOPBACK_FRAME_SRC = \(([\s\S]*?)\n\)/m.exec(server)
-  expect(block, '_LOOPBACK_FRAME_SRC literal not found in server.py').not.toBeNull()
+  expect(block, '_LOOPBACK_FRAME_SRC literal not found in server_response_headers.py').not.toBeNull()
   const text = [...block![1].matchAll(/"([^"]*)"/g)].map(m => m[1]).join('')
   return text.split(/\s+/).filter(Boolean)
 }

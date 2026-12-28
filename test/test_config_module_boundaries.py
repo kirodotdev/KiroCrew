@@ -291,6 +291,7 @@ _OWNER_CONFIG_IMPORTS = {
     "kiro_crew.config.integration_sections": {
         "kiro_crew.config.fields",
         "kiro_crew.config.sections_computer_use",
+        "kiro_crew.config.sections_mcp_events",
     },
     "kiro_crew.config.sections_defaults": {"kiro_crew.config.fields"},
     "kiro_crew.config.sections_agent_capacity": {"kiro_crew.config.fields"},
@@ -346,6 +347,7 @@ _OWNER_CONFIG_IMPORTS = {
         "kiro_crew.config.sections_defaults",
     },
     "kiro_crew.config.sections_computer_use": {"kiro_crew.config.fields"},
+    "kiro_crew.config.sections_mcp_events": {"kiro_crew.config.fields"},
     "kiro_crew.config.sections_decisions": {
         "kiro_crew.config.fields",
         "kiro_crew.config.sections_agent_fields",
@@ -371,6 +373,13 @@ _OWNER_CONFIG_IMPORTS = {
     },
     "kiro_crew.config.write_provenance": {"kiro_crew.config.paths"},
     "kiro_crew.config.bot_loss": set(),
+    "kiro_crew.config.config_history": {"kiro_crew.config.paths"},
+    "kiro_crew.config.config_history_writes": {
+        "kiro_crew.config.config_history",
+        "kiro_crew.config.loosening_provenance",
+        "kiro_crew.config.paths",
+        "kiro_crew.config.write_provenance",
+    },
     "kiro_crew.config.loader_document": {
         "kiro_crew.config.loader_locations",
         "kiro_crew.config.loosening_provenance",
@@ -405,6 +414,7 @@ _OWNER_CONFIG_IMPORTS = {
         "kiro_crew.config.migration",
         "kiro_crew.config.paths",
         "kiro_crew.config.superseded_defaults",
+        "kiro_crew.config.write_provenance",
     },
     "kiro_crew.config.loader_config": {
         "kiro_crew.config.integration_sections",

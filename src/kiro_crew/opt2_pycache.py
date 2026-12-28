@@ -45,11 +45,11 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
 from kiro_crew.atomic_write import rename_with_retry
+from kiro_crew.background_compile import BackgroundCompile, log_tail
 
 logger = logging.getLogger(__name__)
 
@@ -72,12 +72,8 @@ _FILL_TIMEOUT_SECS = 240
 _STAGING = ".fill-"
 _COMPLETE = ".complete"
 
-#: The running compile, for :func:`stop_fill`, and whether a stop has closed this
-#: process to new fills. Both change only under ``_running_lock``, which also spans
-#: the spawn, so a compile is either refused or published before a stop reads it.
-_running: subprocess.Popen[bytes] | None = None  # process-cache-ok: cleared by each fill
-_stopping = False
-_running_lock = threading.Lock()
+#: The compile's child, one at a time.
+_compile = BackgroundCompile("opt-2 bytecode fill")
 
 #: This process's launch decision (:func:`ready_cache_dir`), made once.
 _UNDECIDED = object()
@@ -189,22 +185,8 @@ def refresh(python: str) -> None:
 
 
 def stop_fill() -> None:
-    """Kill a running compile's whole process group, and refuse any later one in this
-    process (the gateway is exiting or restarting). Safe to repeat; never raises."""
-    global _stopping
-    with _running_lock:
-        _stopping = True
-        proc = _running
-    if proc is not None:
-        _kill_group(proc)
-
-
-def _kill_group(proc: subprocess.Popen[bytes]) -> None:
-    """SIGKILL the compile's own group (``start_new_session``: its id is the pid)."""
-    from kiro_crew import platform_compat  # noqa: PLC0415  package init imports the launcher
-
-    with contextlib.suppress(OSError, ValueError):
-        platform_compat.kill_process_group(proc.pid, platform_compat.SIGKILL)
+    """Kill a running compile and refuse any later one (:meth:`BackgroundCompile.stop`)."""
+    _compile.stop()
 
 
 def _delete_other_entries(root: Path, keep: str) -> None:
@@ -246,75 +228,39 @@ def _fingerprint(python: str, target: Path) -> str:
 
 
 def _fill(python: str, target: Path, fingerprint: str) -> None:
-    global _running
     root = target.parent
     staging = root / f"{_STAGING}{os.getpid()}"
     log = root / f"{_STAGING}{os.getpid()}.log"
-    command = [python, "-s", "-P", str(_FILL_SCRIPT), _package_dir()]
-    from kiro_crew import platform_compat  # noqa: PLC0415  package init imports the launcher
-
-    # Never from PATH: it can lead with agent-writable dirs (a venv's bin).
-    ionice = (
-        platform_compat.trusted_system_bin_quiet("ionice")
-        if sys.platform.startswith("linux")
-        else None
-    )
-    if ionice:
-        command = [ionice, "-c", "3", *command]  # idle I/O class: never ahead of a chat
     try:
-        # stderr goes to a file, never a pipe: a pipe would keep this wait open
-        # for as long as any orphaned worker holds it.
-        with open(log, "wb") as err, _running_lock:
-            if _stopping:
-                logger.info("opt-2 bytecode fill not started: the gateway is stopping")
-                return
-            proc = subprocess.Popen(
-                command,
-                env={
-                    **os.environ,
-                    "PYTHONPYCACHEPREFIX": str(staging),
-                    _NO_DEBUG_RANGES_ENV: "1",
-                },
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=err,
-                cwd=str(root),  # anything it leaves (a core file) is in the cache root
-                start_new_session=True,  # its own group: killed whole, workers included
-            )
-            _running = proc
-        try:
-            returncode = proc.wait(timeout=_FILL_TIMEOUT_SECS)
-        except subprocess.TimeoutExpired:
-            returncode = None
-        finally:
-            if proc.returncode != 0:
-                _kill_group(proc)  # a timeout, or a parent that died before its workers
-                proc.wait()
-            with _running_lock:
-                _running = None
+        returncode = _compile.run(
+            [python, "-s", "-P", str(_FILL_SCRIPT), _package_dir()],
+            env={
+                **os.environ,
+                "PYTHONPYCACHEPREFIX": str(staging),
+                _NO_DEBUG_RANGES_ENV: "1",
+            },
+            cwd=str(root),  # anything it leaves (a core file) is in the cache root
+            log=log,
+            timeout=_FILL_TIMEOUT_SECS,
+        )
         if returncode != 0:
             # The script exits 0 even when a file does not compile, so this is a
-            # timeout, a signal or a crash: record nothing; the next start fills again.
-            logger.warning(
-                "opt-2 bytecode fill ended with %s; not recorded: %s",
-                "a timeout" if returncode is None else f"exit {returncode}",
-                _tail(log),
-            )
+            # timeout, a stop, a signal or a crash: record nothing; the next start
+            # fills again.
+            if not _compile.stopping:  # the gateway's own exit ended it
+                logger.warning(
+                    "opt-2 bytecode fill ended with %s; not recorded: %s",
+                    "a timeout" if returncode is None else f"exit {returncode}",
+                    log_tail(log),
+                )
             return
         staging.mkdir(exist_ok=True)
         (staging / _COMPLETE).write_text(json.dumps({"fingerprint": fingerprint}), encoding="utf-8")
         if target.exists():  # an outdated cache: swap it out
             rename_with_retry(target, root / f"{_STAGING}{os.getpid()}-old")
         rename_with_retry(staging, target)
-        logger.info("opt-2 bytecode ready at %s (%s)", target, _tail(log) or "nothing skipped")
+        logger.info("opt-2 bytecode ready at %s (%s)", target, log_tail(log) or "nothing skipped")
     finally:
         shutil.rmtree(staging, ignore_errors=True)
         with contextlib.suppress(OSError):
             os.unlink(log)
-
-
-def _tail(log: Path) -> str:
-    try:
-        return log.read_bytes()[-600:].decode("utf-8", errors="replace")
-    except OSError:
-        return ""

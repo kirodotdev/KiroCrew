@@ -222,11 +222,26 @@ async def reset_after_turns(
     in the running broker), with the same split: a session a turn holds is reset
     when that turn ends, and every other one, a channel member holding its
     lifetime lease included (``_turn_holds``), is retired now. Returns how many
-    sessions it reset or scheduled.
+    sessions it reset or scheduled. A retired session is out of the registry before
+    its shutdown starts, so that shutdown runs as an owned task, made before the next
+    await, which a cancel of the caller (a config applier past the watcher's bound, a
+    cancelled job) does not stop: nothing else could find the session's process to end
+    it.
     """
     owner = self._owner
     now: list[tuple[str, Any]] = []
     count = 0
+
+    async def _shutdown(key: str, sess: Any) -> None:
+        try:
+            await sess.provider.shutdown()
+        except Exception:
+            self._deps.logger.debug("Failed to shut down session %s on reset", key, exc_info=True)
+
+    async def _shutdown_all() -> None:
+        await asyncio.gather(*(_shutdown(key, sess) for key, sess in now))
+
+    task: asyncio.Task[None] | None = None
     async with owner._lock:
         for key in keys:
             session = owner._sessions.get(key)
@@ -239,15 +254,13 @@ async def reset_after_turns(
             owner._advance_session_generation(key)
             owner._sessions.pop(key, None)
             now.append((key, session))
+        if now:
+            task = asyncio.create_task(_shutdown_all())
+            owner._background_tasks.add(task)
+            task.add_done_callback(owner._background_tasks.discard)
         await record_sessions_ended([key for key, _ in now], end_reason=END_REASON_RETIRED)
-
-    async def _shutdown(key: str, sess: Any) -> None:
-        try:
-            await sess.provider.shutdown()
-        except Exception:
-            self._deps.logger.debug("Failed to shut down session %s on reset", key, exc_info=True)
-
-    await asyncio.gather(*(_shutdown(key, sess) for key, sess in now))
+    if task is not None:
+        await asyncio.shield(task)
     return count
 
 
