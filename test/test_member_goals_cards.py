@@ -337,6 +337,12 @@ def test_a_check_ins_card_applies_and_undoes_through_the_card_hook(
     member_goals.set_schedules(
         slug, ORDINARY, {"monthly": True, "month_day": 12, "timezone": "UTC"}
     )
+    # The monthly switch has its job, as a switch turned on through the route does.
+    asyncio.run(
+        goal_reminder.sync_schedule(
+            state.crons, slug, ORDINARY, member_goals.read_goals(slug, ORDINARY)["schedules"]
+        )
+    )
 
     def schedules() -> dict[str, Any]:
         return dict(member_goals.read_goals(slug, ORDINARY)["schedules"])
