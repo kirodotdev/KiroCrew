@@ -4203,7 +4203,7 @@
       "addition_from_registry": "It is installed from the MCP registry ({{id}}) for {{name}} only.",
       "addition_from_source": "It is installed from {{source}} ({{id}}) for {{name}} only.",
       "addition_from_card": "It is set up on this card for {{name}} only.",
-      "addition_runs_unasked": "Runs without asking you: {{tools}}.",
+      "addition_runs_unasked": "Runs without asking you: {{tools}}. Other tools follow your current approval settings.",
       "addition_no_new_grants": "Adds no new grant to run a tool without asking; your current approval settings still apply.",
       "addition_runs_all_unasked": "Every tool runs without asking you.",
       "addition_skill": "Give {{name}}’s worker the {{skill}} skill.",

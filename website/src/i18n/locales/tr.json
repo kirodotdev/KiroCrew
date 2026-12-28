@@ -2295,7 +2295,7 @@
       "addition_from_source": "{{source}} ({{id}}) kaynağından yalnızca {{name}} için yüklenir.",
       "addition_no_new_grants": "Bir aracı sormadan çalıştırmak için yeni bir yetki eklemez; geçerli onay ayarlarınız uygulanmaya devam eder.",
       "addition_runs_all_unasked": "Her araç size sorulmadan çalışır.",
-      "addition_runs_unasked": "Size sorulmadan çalışır: {{tools}}.",
+      "addition_runs_unasked": "Size sorulmadan çalışır: {{tools}}. Diğer araçlar geçerli onay ayarlarınıza uyar.",
       "addition_server": "{{name}} adlı botun çalışanına {{server}} verin.",
       "addition_skill": "{{name}} adlı botun çalışanına {{skill}} becerisini verin.",
       "answer_within": "{{when}} içinde yanıtlayın",

@@ -7189,7 +7189,7 @@
       "addition_from_registry": "Er wird aus der MCP-Registry ({{id}}) nur für {{name}} installiert.",
       "addition_from_source": "Er wird aus {{source}} ({{id}}) nur für {{name}} installiert.",
       "addition_from_card": "Er wird auf dieser Karte nur für {{name}} eingerichtet.",
-      "addition_runs_unasked": "Läuft, ohne dich zu fragen: {{tools}}.",
+      "addition_runs_unasked": "Läuft, ohne dich zu fragen: {{tools}}. Für andere Tools gelten deine bisherigen Freigabe-Einstellungen.",
       "addition_no_new_grants": "Fügt keine neue Freigabe hinzu, ein Tool ohne Nachfrage auszuführen; deine bisherigen Freigabe-Einstellungen gelten weiter.",
       "addition_runs_all_unasked": "Jedes Tool läuft, ohne dich zu fragen.",
       "addition_skill": "Gib dem Worker von {{name}} die Fähigkeit {{skill}}.",

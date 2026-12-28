@@ -7318,7 +7318,7 @@
       "addition_from_registry": "Ele é instalado do registro MCP ({{id}}) só para {{name}}.",
       "addition_from_source": "Ele é instalado de {{source}} ({{id}}) só para {{name}}.",
       "addition_from_card": "Ele é configurado neste cartão só para {{name}}.",
-      "addition_runs_unasked": "Roda sem perguntar a você: {{tools}}.",
+      "addition_runs_unasked": "Roda sem perguntar a você: {{tools}}. As outras ferramentas seguem suas configurações de aprovação atuais.",
       "addition_no_new_grants": "Não adiciona nenhuma permissão nova para executar uma ferramenta sem perguntar; suas configurações de aprovação atuais continuam valendo.",
       "addition_runs_all_unasked": "Cada ferramenta roda sem perguntar a você.",
       "addition_skill": "Dê a habilidade {{skill}} ao trabalhador de {{name}}.",

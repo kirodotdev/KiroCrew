@@ -7060,7 +7060,7 @@
       "addition_from_registry": "MCP 레지스트리({{id}})에서 {{name}} 전용으로 설치됩니다.",
       "addition_from_source": "{{source}}({{id}})에서 {{name}} 전용으로 설치됩니다.",
       "addition_from_card": "이 카드에서 {{name}} 전용으로 설정됩니다.",
-      "addition_runs_unasked": "묻지 않고 실행: {{tools}}.",
+      "addition_runs_unasked": "묻지 않고 실행: {{tools}}. 다른 도구에는 지금의 승인 설정이 적용됩니다.",
       "addition_no_new_grants": "묻지 않고 도구를 실행하는 새 권한은 추가하지 않습니다. 지금의 승인 설정은 그대로 적용됩니다.",
       "addition_runs_all_unasked": "모든 도구가 묻지 않고 실행됩니다.",
       "addition_skill": "{{name}}의 워커에 {{skill}} 스킬을 추가합니다.",

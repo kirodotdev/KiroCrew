@@ -7060,7 +7060,7 @@
       "addition_from_registry": "MCP レジストリ（{{id}}）から {{name}} 専用にインストールされます。",
       "addition_from_source": "{{source}}（{{id}}）から {{name}} 専用にインストールされます。",
       "addition_from_card": "このカードで {{name}} 専用に設定されます。",
-      "addition_runs_unasked": "確認なしで実行: {{tools}}。",
+      "addition_runs_unasked": "確認なしで実行: {{tools}}。ほかのツールには今の承認設定が適用されます。",
       "addition_no_new_grants": "確認なしでツールを実行する新しい許可は追加しません。今の承認設定はそのまま適用されます。",
       "addition_runs_all_unasked": "すべてのツールが確認なしで実行されます。",
       "addition_skill": "{{name}} のワーカーにスキル {{skill}} を追加します。",

@@ -7318,7 +7318,7 @@
       "addition_from_registry": "Viene installato dal registro MCP ({{id}}) solo per {{name}}.",
       "addition_from_source": "Viene installato da {{source}} ({{id}}) solo per {{name}}.",
       "addition_from_card": "Viene configurato su questa scheda solo per {{name}}.",
-      "addition_runs_unasked": "Si avvia senza chiederti: {{tools}}.",
+      "addition_runs_unasked": "Si avvia senza chiederti: {{tools}}. Gli altri strumenti seguono le tue impostazioni di approvazione attuali.",
       "addition_no_new_grants": "Non aggiunge alcun nuovo permesso per eseguire uno strumento senza chiedere; le tue impostazioni di approvazione attuali restano valide.",
       "addition_runs_all_unasked": "Ogni strumento viene eseguito senza chiederti.",
       "addition_skill": "Dai la competenza {{skill}} al worker di {{name}}.",
