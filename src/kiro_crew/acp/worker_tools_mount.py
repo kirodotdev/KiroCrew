@@ -306,7 +306,7 @@ def _permissions_with_grant(permissions: Any, refs: tuple[str, ...]) -> dict[str
     """*permissions* with an ``allow`` rule for *refs*, or ``None`` when KAS would not
     relay that rule: a block beside a ``policies`` bundle, or one KAS refuses whole
     (which must stay refused, never be repaired into an accepted one). Blocking."""
-    from kiro_crew.acp.kas_permissions import projection_accepts
+    from kiro_crew.acp.kas_permissions import projection_accepts, projection_dropped_rules
 
     if permissions is not None and not isinstance(permissions, dict):
         return None
@@ -318,7 +318,11 @@ def _permissions_with_grant(permissions: Any, refs: tuple[str, ...]) -> dict[str
         return None
     rule = {"capability": "mcp", "match": [r[1:] for r in refs], "effect": "allow"}
     candidate = {**block, "rules": [*rules, rule]}
-    return candidate if projection_accepts(candidate) else None
+    # The parser itself says whether the added rule travels: it names every rule it
+    # leaves out alone, so a new way to drop one cannot pass here unseen.
+    if not projection_accepts(candidate) or len(rules) in projection_dropped_rules(candidate):
+        return None
+    return candidate
 
 
 def with_worker_tools(

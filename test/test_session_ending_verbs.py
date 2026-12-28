@@ -446,6 +446,20 @@ class TestDestroy:
         assert worker_tools.mounted_tools("k1") is None
 
     @pytest.mark.asyncio
+    async def test_destroy_keeps_the_record_an_in_flight_start_wrote(self, cfg):
+        """A start holding the key's reservation may have recorded its own mount."""
+        from kiro_crew import worker_tools
+
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        await mgr.get_or_create("k1")
+        mgr.release("k1")
+        worker_tools.record_mount("k1", worker_tools.WORKER_TOOLS)
+        mgr._allocation_boundary()._allocation_reservations["k1"] = {object()}
+        await mgr.destroy("k1")
+        assert worker_tools.mounted_tools("k1") == worker_tools.WORKER_TOOLS
+        mgr._allocation_boundary()._allocation_reservations.clear()
+
+    @pytest.mark.asyncio
     async def test_conditional_destroy_refusal_leaves_session_and_map(self, cfg):
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
         provider, _, _ = await mgr.get_or_create("k1")

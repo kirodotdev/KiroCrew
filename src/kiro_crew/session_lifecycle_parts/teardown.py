@@ -861,9 +861,12 @@ async def destroy(
         owner._compact_timeout_backoff.pop(key, None)
         self._suppress_replay.discard(key)
         owner._compact_pending_verdict.pop(key, None)
-        # The conversation is gone, so is its worker-tools record; a start that
-        # reuses the key composes and records its own.
-        worker_tools.forget_mount(key)
+        # The conversation is gone, so is its worker-tools record. Not while a start
+        # holds the key's reservation: that start may already have recorded the mount
+        # of the session it is about to register, and dropping it would lift that
+        # worker's narrowing. Such a start replaces the record itself.
+        if not owner._has_allocation_reservation(key):
+            worker_tools.forget_mount(key)
         self.state.stop_requests.pop(key, None)
         self._discard_replay_gap(key)
         # As in ``remove``, and one already closed by a ``remove`` now destroys.
