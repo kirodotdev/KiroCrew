@@ -20,7 +20,7 @@ from pathlib import PurePosixPath
 from typing import Any, Callable, Mapping, NamedTuple
 
 from kiro_crew.security import soft_confirm
-from kiro_crew.security.shell_commands import SUBST, ShellCommand, ShellWord, read_commands
+from kiro_crew.security.shell_commands import SUBST, HereDoc, ShellCommand, ShellWord, read_commands
 
 from .python_code import Effect, read_python
 from .source import Numbering, Part, lines_of, python_comments, read_in_full, shell_comments
@@ -243,6 +243,36 @@ def _as_written(command: ShellCommand) -> bool:
     return body.quoted or not any(c in body.body for c in "$`\\")
 
 
+def _stdin_heredoc(command: ShellCommand) -> HereDoc | None:
+    """The here-document that is surely what *command* reads on stdin, else None."""
+    words = [posixpath.basename(_value(word) or "") for word in command.argv]
+    if "xargs" in words or (
+        # The wrapper takes input first: arguments for xargs, a password for sudo.
+        "sudo" in words and any(re.fullmatch(r"--stdin|-[A-Za-z]*S[A-Za-z]*", w) for w in words)
+    ):
+        return None
+    feeds = [
+        op.raw
+        for op, _ in command.redirects
+        if "<" in op.raw or re.match(r"0+(?![0-9])", op.raw)
+    ]
+    if len(command.heredocs) == len(feeds) == 1 and re.match(r"0?<<(?!<)", feeds[0]):
+        return command.heredocs[0]
+    return None
+
+
+def _lines_stand_alone(code: str) -> bool:
+    """Whether shell *code* reads the same after a command in it takes some of its lines.
+
+    A shell fed on stdin shares that input with what it runs, so a later line can
+    start the program afresh, out of a quote, continuation or here-document.
+    """
+    return "\\\n" not in code and not any(
+        command.heredocs or any("\n" in word.raw for word in command.words)
+        for command in read_commands(code, heredocs=True, nested=False)
+    )
+
+
 def _flag_tip(program: str, raw: str) -> str:
     tip = rules()["flags"].get(program, {}).get(raw.split("=", 1)[0])
     return f"f.{tip}" if tip else ""
@@ -404,8 +434,19 @@ class _Shell:
                 self.parts.append(
                     _part(target, "", "w.append_to" if append else "w.write_to", path=path)
                 )
-            body = command.heredocs[0] if command.heredocs else None
-            if body is not None and path.endswith((".sh", ".py")) and _as_written(command):
+            body = _stdin_heredoc(command)
+            if not (
+                body is not None
+                and [w.raw for w in argv] in (["cat"], ["cat", "-"])
+                and _as_written(command)
+                # Only this shape: the heredoc feeds stdin and stdout goes to this file.
+                and re.fullmatch(
+                    r"0?<<(?!<)[^ ]* 1?>\|?[\w./-]*|1?>\|?[\w./-]* 0?<<(?!<)[^ ]*",
+                    " ".join(w.raw for w, _ in command.redirects),
+                )
+            ):
+                body = None
+            if body is not None and path.endswith((".sh", ".py")):
                 # Written text that is code: its comments go, as in any other code.
                 find = python_comments if path.endswith(".py") else shell_comments
                 self.skip += [(body.start + a, body.start + b) for a, b in find(body.body)]
@@ -414,21 +455,7 @@ class _Shell:
             if not joined:
                 reading.dirty = True
             else:
-                program = argv[0].raw if argv else ""
-                literal = (
-                    body is not None
-                    and program == "cat"
-                    and [w.raw for w in argv[1:]] in ([], ["-"])
-                    and _as_written(command)
-                    # Only this shape: the heredoc feeds stdin and stdout goes to this file.
-                    and re.fullmatch(
-                        r"0?<<(?!<)[^ ]* 1?>\|?[\w./-]*|1?>\|?[\w./-]* 0?<<(?!<)[^ ]*",
-                        " ".join(w.raw for w, _ in command.redirects),
-                    )
-                )
-                reading.written[joined] = (
-                    body.body if body is not None and literal and not append else None
-                )
+                reading.written[joined] = body.body if body is not None and not append else None
 
     def _unchecked_name(self, name: str) -> tuple[str, str] | None:
         """Why *name* cannot be taken for the program the rule table describes."""
@@ -937,9 +964,8 @@ class _Shell:
             else:
                 reading.unread(step, "u.script_unresolved", name=script[1])
             return
-        stdin = [operator for operator, _ in command.redirects if "<" in operator.raw]
-        if command.heredocs and len(stdin) == 1:
-            body = command.heredocs[0]
+        body = _stdin_heredoc(command)
+        if body is not None:
             step.say("s.inline", _PROGRAM)
             step.fold = (body.start, body.end)
             if not _as_written(command):
@@ -947,6 +973,8 @@ class _Shell:
             else:
                 find = python_comments if language == "python" else shell_comments
                 self.skip += [(body.start + x, body.start + y) for x, y in find(body.body)]
+            if language == "shell" and not _lines_stand_alone(body.body):
+                reading.unread(step, "u.from_input", name=base)
             read(body.body, step)
             self.bodies.append((body.start, body.end))
         else:

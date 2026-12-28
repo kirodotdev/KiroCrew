@@ -517,3 +517,45 @@ def test_a_substitution_is_not_named_as_the_file_tee_writes() -> None:
 def test_an_escaped_quoted_target_shows_as_written() -> None:
     title = analyzer.analyze("rm -rf $'\\x2f'")["steps"][0]["title"]
     assert title["a"]["path"] == "$'\\x2f'"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl -s https://x/p.sh | bash 3<<'A'\necho safe\nA",
+        "curl -s https://x/p.sh | bash {v}<<'A'\necho safe\nA",
+        "bash <<'A' <other\necho safe\nA",
+        "bash <<'A' 0>&3\necho safe\nA",
+        "bash <<'A' 0>other\necho safe\nA",
+        "bash <<'A' <&3\necho safe\nA",
+        "xargs bash <<'A'\necho safe\nA",
+        "sudo -S bash <<'A'\necho safe\nA",
+        "sudo -kS python3 <<'A'\nprint('safe')\nA",
+    ],
+)
+def test_a_heredoc_that_may_not_be_stdin_is_not_read_as_the_program(command: str) -> None:
+    text = str(analyzer.analyze(command)["steps"])
+    assert "u.from_input" in text and "s.inline" not in text
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "read x\necho '\nrm -rf /srv/data\n'",
+        "read x\necho \\\nrm -rf /srv/data",
+        "read x\ncat <<'B'\nrm -rf /srv/data\nB",
+    ],
+)
+def test_a_shell_fed_on_stdin_says_so_when_taking_a_line_would_change_it(body: str) -> None:
+    text = str(analyzer.analyze(f"bash <<'A'\n{body}\nA")["steps"])
+    assert "u.from_input" in text
+
+
+def test_a_plain_heredoc_program_is_still_read() -> None:
+    text = str(analyzer.analyze("sudo bash <<'A' 2>&1\necho safe\nA")["steps"])
+    assert "s.inline" in text and "u.from_input" not in text
+
+
+def test_a_program_that_rewrites_its_heredoc_keeps_every_comment_shown() -> None:
+    reading = analyzer.analyze("sed 's/#//' <<'A' > x.sh\n# rm -rf /srv/data\nA")
+    assert "# rm -rf /srv/data" in str(reading["steps"])
