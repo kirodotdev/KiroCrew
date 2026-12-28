@@ -122,7 +122,7 @@ def _asks_already(server: str, patterns: list[str], listed_tools: list[str]) -> 
 def ask_refusal(server: str, patterns: list[str]) -> str:
     """Why no tool of *server* can be set to Ask, or ``""`` (blocking I/O)."""
     from kiro_crew.dashboard.always_allow_tool import server_is_crew_owned
-    from kiro_crew.dashboard.handlers.mcp_config_entries import _get_kirocrew_entry
+    from kiro_crew.dashboard.handlers.mcp import _get_kirocrew_entry
     from kiro_crew.mcp_cleanup import mcp_entry_installs_server
 
     if not patterns:
@@ -158,8 +158,8 @@ def _ask_in_spec(
     from kiro_crew.agent import AGENT_FILENAME, agents_spec_lock, kiro_agents_dir_path
     from kiro_crew.apps.bridges import _mcp_lock
     from kiro_crew.atomic_write import read_bytes_with_retry
-    from kiro_crew.dashboard.agent_admin.agent_config import _write_installed_config
     from kiro_crew.dashboard.always_allow_tool import AccessEnded, tool_ref
+    from kiro_crew.dashboard.handlers.agents import _write_installed_config
     from kiro_crew.mcp_utils import mcp_server_alias
     from kiro_crew.user_json import loads_mcp_config
 
@@ -204,7 +204,7 @@ def ask_first(server: str, tool: str, still: Callable[[], bool]) -> None:
     before the first write and raises ``always_allow_tool.AccessEnded``.
     """
     from kiro_crew.agent_sdk import cached_mcp_tool_names
-    from kiro_crew.dashboard.handlers.mcp_config_entries import (
+    from kiro_crew.dashboard.handlers.mcp import (
         _get_kirocrew_entry,
         _replace_kirocrew_spec,
     )

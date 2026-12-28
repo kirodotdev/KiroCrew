@@ -40,7 +40,7 @@ from kiro_crew.dashboard.handlers.mcp_config_files import (
     _global_mcp_json,
 )
 from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_sessions_for_mcp_change
-from kiro_crew.mcp_provenance import COPIED_KEY, WITHHELD_KEY, ask_tools
+from kiro_crew.mcp_provenance import COPIED_KEY, WITHHELD_KEY
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
 from kiro_crew.platform.governance import may_skip_gate_now
 from kiro_crew.sel import sel
@@ -427,6 +427,7 @@ async def _rebuild_for_ask_lists(names: Iterable[str]) -> None:
     config lock held; a failed one is logged, and those tools ask until the next.
     """
     from kiro_crew.dashboard.handlers._shared import rebuild_agent_spec
+    from kiro_crew.mcp_provenance import ask_tools
 
     def _rebuild() -> None:
         if any(ask_tools(_get_kirocrew_entry(name)) is not None for name in names):

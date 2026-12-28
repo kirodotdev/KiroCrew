@@ -205,11 +205,9 @@ async def test_a_tool_that_asked_before_still_asks(env, monkeypatch, denied):
 
 @pytest.mark.asyncio
 async def test_a_choice_that_could_not_be_saved_leaves_the_grant_in_place(env, monkeypatch):
-    from kiro_crew.dashboard.handlers import mcp_config_entries
-
     _add(env)
     before = env["spec"].read_bytes()
-    monkeypatch.setattr(mcp_config_entries, "_replace_kirocrew_spec", lambda *a: False)
+    monkeypatch.setattr(mcp, "_replace_kirocrew_spec", lambda *a: False)
     async with _client() as client:
         for _ in range(2):
             resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
@@ -407,17 +405,17 @@ async def test_ask_works_beside_a_deny_rule_on_another_tool(env):
 def test_the_spec_is_edited_under_the_lock_its_other_writers_take(env, monkeypatch):
     from kiro_crew.agent_parts import spec_files
     from kiro_crew.dashboard import agent_spec_grants
-    from kiro_crew.dashboard.agent_admin import agent_config
+    from kiro_crew.dashboard.handlers import agents
 
     _add(env)
     held: list[bool] = []
-    write = agent_config._write_installed_config
+    write = agents._write_installed_config
 
     def _write(path, cfg):
         held.append(bool(spec_files._HELD_SPEC_LOCKS.__dict__.get("paths")))
         write(path, cfg)
 
-    monkeypatch.setattr(agent_config, "_write_installed_config", _write)
+    monkeypatch.setattr(agents, "_write_installed_config", _write)
     agent_spec_grants._ask_in_spec("notes", "add", _TOOLS, lambda: True, lambda held: None)
     assert held == [True]
 
