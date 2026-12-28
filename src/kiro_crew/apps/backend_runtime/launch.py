@@ -11,11 +11,24 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 
 from kiro_crew import platform_compat
 from kiro_crew.apps.backend_runtime import _FACADE
 
 logger = logging.getLogger(_FACADE)
+
+
+def _scope_argv(scope: Callable[[list[str]], list[str]], argv: list[str]) -> list[str]:
+    """*argv* in *scope*, ``sandbox.cgroup_scope_argv``. With the runtime fabric on, which
+    lifts the automatic soft memory ceiling of a scope, an app's backend keeps it."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.limits_off import app_backend_scope  # noqa: PLC0415 -- on only
+
+        return app_backend_scope(scope, argv)
+    return scope(argv)
 
 
 class _LaunchGate:
