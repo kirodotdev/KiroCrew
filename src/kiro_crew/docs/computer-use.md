@@ -1019,7 +1019,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   delete or sign in, the agent does it as usual. If such a step comes up on the way, or the
   window asks for a password, it stops there, leaves the step to you, and reads Needs you. It never changes
   System Settings. A request it is not sure about goes to the agent as usual, about a second
-  later at most. If it gets stuck, the agent goes on from there.
+  later at most. If it gets stuck, the agent goes on from there. It looks at the
+  window once more right before each step: when that shows something else by then, such as the next song or another
+  chat, it does not act and decides anew.
 - **Its steps.** Each step it took is listed with a check once it did what it asked.
   A step whose approval was denied, that Kiro Crew refused, or that failed has a cross
   instead, read out as Not done. When you pause or stop the run, its last step says

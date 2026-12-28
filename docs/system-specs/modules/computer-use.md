@@ -10979,6 +10979,12 @@ looks an index up (`structured.require`). Another window ends the run with nothi
 each change the live window is read once more, in full (`structured.confirm`): a password field
 in it leaves the rest to the person, a read that was cut hands over, and with another title than
 the judged one (`Window.title_mark`) nothing is done and the window is judged again: it can show another document.
+The same holds when any row says something else than when the move was judged, or the window has
+other rows (`structured.changed`): the button or the field is the same, and what it is about can
+be another song or another chat by then. Letters count, and whether a switch is on. Digits and
+signs do not, so a time that runs on stops nothing. A row that changed once with no move made
+counts as one that changes by itself (`_Run.restless`) and stops no later move, and a run looks
+again at most `MAX_IDLE` times in a row before it hands over.
 
 **The gate.** The driver itself asks last, right before its native
 action: the press, the focus and the text it types, and the start of an app (`structured.gate`).
