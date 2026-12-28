@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.constants import STEER_NOTICE_BOUND_SECS
-from kiro_crew.dashboard.chat_turn.cron_fork_offer import _cron_hook_fork_offer_meta
 from kiro_crew.dashboard.state import (
     DENY_CAUSE_HOOK_ERROR,
     DENY_CAUSE_INVALID_NAME,
@@ -34,6 +33,7 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
         sel,
     )
+    from kiro_crew.dashboard.chat_turn.cron_fork_offer import _cron_hook_fork_offer_meta
     from kiro_crew.dashboard.chat_turn.tool_approval import _pre_tool_block_reason
     from kiro_crew.dashboard.chat_turn.tool_rows import _tool_meta
 

@@ -499,7 +499,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_reject_hook_blocked",
             "async function",
-            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None, refusal_causes: 'dict[tuple[str, str], str] | None' = None) -> 'None'",
+            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None, refusal_causes: 'dict[tuple[str, str], str] | None' = None, turn: 'Any' = None) -> 'None'",
         ),
         (
             "_reject_invalid_tool",

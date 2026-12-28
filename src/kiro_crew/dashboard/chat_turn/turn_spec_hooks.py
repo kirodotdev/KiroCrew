@@ -45,7 +45,6 @@ from kiro_crew.agent_sdk.spec_hooks import (
 )
 from kiro_crew.constants import HOOK_DENY_REASON_MAX_CHARS
 from kiro_crew.dashboard.agent_welcome import AGENT_WELCOME_KIND
-from kiro_crew.dashboard.chat_turn.cron_fork_offer import HookRefusalMarker
 from kiro_crew.dashboard.chat_utils import (
     SPEC_HOOKS_NOTICE_KIND,
     RecoveryPayload,
@@ -115,6 +114,7 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
     )
     from kiro_crew.dashboard.chat_turn.builtin_tools_notice import _notice_unapplied_builtin_tools
+    from kiro_crew.dashboard.chat_turn.cron_fork_offer import HookRefusalMarker
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import (
         _credential_tool_hint_for,
         _redact_display_text,

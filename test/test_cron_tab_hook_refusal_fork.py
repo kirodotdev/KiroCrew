@@ -40,16 +40,17 @@ _REFUSAL = "Blocked by governance policy: hook 'asme-probe' is not in " + SCOPE 
 
 
 def _refused_hook(layer: str = "profile", bind: str = "surface") -> ScriptHookResult:
-    return ScriptHookResult(
+    result = ScriptHookResult(
         hook_id="asme-probe",
         hook_name="asme-probe",
         event=HOOK_EVENT_PRE_TOOL_USE,
         error=_REFUSAL,
         exit_code=2,
         refused=True,
-        governance_layer=layer,
-        governance_bind=bind,
     )
+    # Set after construction: who refused is what ``run_script_hook`` stamps.
+    result.governance_layer, result.governance_bind = layer, bind
+    return result
 
 
 def _hook_denied() -> ScriptHookResult:
@@ -189,7 +190,8 @@ async def test_a_hook_the_cron_profile_refuses_names_the_cron_surface_profile(pr
     hook = ScriptHook(id="asme-probe", name="asme-probe", event="PreToolUse", command="echo hi")
     result = await run_script_hook(hook, "", {"session_key": JOB_KEY})
     assert result.refused and result.exit_code == 2
-    assert (result.governance_layer, result.governance_bind) == ("profile", "surface")
+    who = (getattr(result, "governance_layer", None), getattr(result, "governance_bind", None))
+    assert who == ("profile", "surface")
 
 
 # ── The job's key stays on the cron profile while the owner's turn runs ─────────
