@@ -179,7 +179,8 @@ GATEWAY_NOTICE_BACKGROUND_TURN_ABANDONED = "background_turn_abandoned"
 GATEWAY_NOTICE_CREW_TURN_NO_PERMIT = "crew_turn_no_permit"
 
 # Interruption rows a restart or a chat-close reconcile lands
-# (``slot_persistence/turn_marker``). Fixed text; no args.
+# (``slot_persistence/turn_marker``). Fixed text. The restart row carries ``partial: 0``
+# when no part of the reply is in the chat to look at; else no args.
 GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART = "turn_interrupted_restart"
 GATEWAY_NOTICE_TURN_INTERRUPTED_CLOSE = "turn_interrupted_close"
 

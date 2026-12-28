@@ -44,6 +44,11 @@ _RESTART_INTERRUPTION_MSG = (
     "This turn was interrupted when the app restarted. "
     "Review the partial output above, then resume to continue."
 )
+# The same turn with no reply in the chat to look at: the process died before any of it
+# was saved.
+_RESTART_INTERRUPTION_NO_REPLY_MSG = (
+    "This turn was interrupted when the app restarted. Resume to continue."
+)
 _CLOSE_INTERRUPTION_KIND = "chat_close_interruption"
 _CLOSE_INTERRUPTION_MSG = (
     "This turn was interrupted when its chat was closed. "
@@ -311,6 +316,17 @@ def _latest_turn_shows_an_error(messages: list[dict]) -> bool:
     return False
 
 
+def _latest_turn_left_output(messages: list[dict]) -> bool:
+    """Whether the newest turn has reply text or a tool call in the chat to review."""
+    for message in reversed(messages):
+        role = message.get("role")
+        if role == "tool" or (role == "assistant" and message.get("content")):
+            return True
+        if role in ("user", "nudge", "subagent", "inject"):
+            return False
+    return False
+
+
 def _latest_turn_settled_by_refused_model(messages: list[dict]) -> bool:
     """Whether the newest turn ends in the card a refused model's spent ladder leaves.
 
@@ -425,14 +441,17 @@ def _reconcile_local_turn_marker(
             gateway_notice_meta,
         )
 
+        partial = _latest_turn_left_output(slot.messages)
         slot.append(
             "error",
-            _RESTART_INTERRUPTION_MSG,
+            _RESTART_INTERRUPTION_MSG if partial else _RESTART_INTERRUPTION_NO_REPLY_MSG,
             "msg msg-err",
             broadcast=False,
             meta={
                 "kind": _RESTART_INTERRUPTION_KIND,
-                **gateway_notice_meta(GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART),
+                **gateway_notice_meta(
+                    GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART, **({} if partial else {"partial": 0})
+                ),
             },
         )
     slot._turn_in_flight_generation = 0

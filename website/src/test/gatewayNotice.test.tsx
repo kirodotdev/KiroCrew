@@ -338,6 +338,17 @@ describe('a red row whose turn already recovered', () => {
     expect(resolveGatewayNotice(legacy, [legacy, resumed, answer], 0)?.text).toBe(GN.turn_interrupted_restart_recovered)
   })
 
+  it('settles it after a resume nobody pressed too', () => {
+    const row = errorRow('turn_interrupted_restart')
+    const auto = msg('inject', { content: '[Continue — automatic]\nThe previous turn was interrupted' })
+    expect(resolveGatewayNotice(row, [row, auto, answer], 0)).toMatchObject({ card: 'notice', text: GN.turn_interrupted_restart_recovered })
+  })
+
+  it('names no partial output when the restart left none', () => {
+    const row = errorRow('turn_interrupted_restart', { partial: 0 })
+    expect(resolveGatewayNotice(row, [row], 0)).toMatchObject({ card: 'error', text: GN.turn_interrupted_restart_recovered })
+  })
+
   it('keeps the red ask until a Continue below it has answered', () => {
     const row = errorRow('turn_interrupted_restart')
     expect(resolveGatewayNotice(row, [row], 0)).toMatchObject({ card: 'error', text: GN.turn_interrupted_restart })

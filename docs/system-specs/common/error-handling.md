@@ -202,7 +202,7 @@ ONE card on the run's first row (`website/src/pages/chat/errorRuns.ts`), so the
 card keeps its place while later attempts land. It says how many times it
 happened and when the newest did; expanded, it lists every attempt's time. Two
 attempts are consecutive when nothing but the Resume press that re-ran the first
-(its `[Continue — requested by the user]` inject) lies between them; that press
+(its `[Continue — requested by the user]` inject, or the `[Continue — automatic]` one of a resume nobody pressed) lies between them; that press
 folds into the run, and any other row ends it. The card offers Resume only when
 the run's newest row is the chat's newest error, as that row would. A row whose
 `kind` or `code` marks it as a card of its own (a sign-in, a usage limit, a turn
@@ -619,15 +619,19 @@ such as a dead process's "Connection lost — retrying…") is read as recovery
 still running, so the scan continues past it. Provider answers keep the
 fixed count: a provider that answers with errors is not helped by a longer wait.
 
+A restart row whose turn left no reply text and no tool row carries
+`notice_args.partial: 0` (`slot_persistence/turn_marker`): there is no partial output
+above it to review, so neither its text nor its card asks for that.
+
 The red rows that report a cut turn and ask the person to resume it settle too,
 once the turn has resumed: "Connection lost — please retry.", the transient
 give-ups, and "This turn was interrupted when the app restarted / its chat was
 closed … then resume to continue." The busy, stalled and tools-not-ready
 give-ups draw the same Resume button but stay red until they have past-tense
 copy of their own (#60458). When the next turn below such a row is a
-Continue (`[Continue — requested by the user]`, which both Resume and the
-resume after a restart send) and the model has started answering it, the
-dashboard draws the row as a muted past-tense line with no ask ("Connection
+Continue (`[Continue — requested by the user]` from Resume, or
+`[Continue — automatic]` from the resume after a restart) and the model has started
+answering it, the dashboard draws the row as a muted past-tense line with no ask ("Connection
 interrupted", "Throttling cleared", "This turn was interrupted when the app
 restarted."), because
 there is nothing left to do (`resumedAfter` in `gatewayNotice.ts`). A run of

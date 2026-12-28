@@ -630,6 +630,36 @@ def test_partial_assistant_and_finished_tools_are_flagged_after_restart(tmp_path
     assert restored._disk_window_len == len(restored.messages) - 1
 
 
+@pytest.mark.parametrize(
+    ("rows", "output"),
+    [
+        ([("assistant", "I am inspecting it now")], True),
+        ([("tool", "read complete")], True),
+        ([], False),
+        ([("notice", "retrying")], False),
+    ],
+)
+def test_the_restart_row_points_at_output_only_when_there_is_some(tmp_path, rows, output):
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    slot.append("user", "hello", "msg msg-u")
+    slot.append("assistant", "an earlier answer", "msg msg-a")
+    slot.append("user", "inspect the page", "msg msg-u")
+    for role, content in rows:
+        slot.append(role, content, "msg msg-a")
+    slot._turn_in_flight_generation = 11
+    assert _save_slot_to_history(state, slot, force=True)
+    del state._slots["chat-1"]
+
+    restored = _rehydrate_slot_from_history(state, "chat-1")
+
+    assert restored is not None
+    (row,) = _restart_rows(restored.messages)
+    assert ("Review the partial output above" in row["content"]) is output
+    assert row["content"].lower().endswith("resume to continue.")
+    assert row["meta"].get("notice_args") == (None if output else {"partial": 0})
+
+
 def test_reconciliation_is_idempotent_once_the_row_is_saved(tmp_path):
     state = _make_state(tmp_path)
     slot = state.get_or_create_slot("chat-1")
