@@ -78,7 +78,9 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.acp.kas_endpoints import resolve_cloud_config_endpoint
 
 #: kiro-cli subcommand that speaks ACP on stdio.
@@ -170,6 +172,17 @@ KAS_BUNDLE_AUTH_ARG = "--auth=acp-callback"
 KAS_BUNDLE_CLOUD_CONFIG_FLAG = "--cloud-config-endpoint"
 
 
+#: Preload that makes the engine's PowerShell write UTF-8 (#61190).
+KAS_UTF8_SHELL_PRELOAD = Path(__file__).with_name("kas_utf8_shell.cjs")
+
+
+def _utf8_shell_preload_args(*, windows: bool | None = None) -> list[str]:
+    """``--require <preload>`` on Windows, where PowerShell 5.1 answers in the console page."""
+    if not (platform_compat.IS_WINDOWS if windows is None else windows):
+        return []
+    return ["--require", str(KAS_UTF8_SHELL_PRELOAD)]
+
+
 def build_kas_bundle_argv(
     node_bin: str, acp_server: str, *, environ: Mapping[str, str] | None = None
 ) -> list[str]:
@@ -194,6 +207,7 @@ def build_kas_bundle_argv(
     endpoint = resolve_cloud_config_endpoint(os.environ if environ is None else environ)
     return [
         node_bin,
+        *_utf8_shell_preload_args(),
         KAS_BUNDLE_NODE_FLAG,
         acp_server,
         KAS_BUNDLE_TRANSPORT_ARG,
