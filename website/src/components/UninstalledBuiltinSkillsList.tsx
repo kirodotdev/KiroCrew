@@ -59,6 +59,8 @@ export default function UninstalledBuiltinSkillsList({ askAgent = true }: Props 
       await api.restoreBuiltinSkill(name)
       await queryClient.invalidateQueries({ queryKey: ['skills-uninstalled'] })
       await queryClient.invalidateQueries({ queryKey: ['skills'] })
+      await queryClient.invalidateQueries({ queryKey: ['skill-tree'] })
+      await queryClient.invalidateQueries({ queryKey: ['skill-file'] })
     } catch {
       setError(name)
     } finally {

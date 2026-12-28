@@ -211,6 +211,13 @@ export default function SkillDirectoryBrowser({
   // Default selection: SKILL.md if present at root.
   const [selected, setSelected] = useState<string>('SKILL.md')
   const [expanded, setExpanded] = useState<Set<string>>(new Set(['']))  // root open by default
+  useEffect(() => {
+    if (treeLoading || treeErr || !tree) return
+    const entries: SkillTreeEntry[] = (tree as { entries?: SkillTreeEntry[] }).entries || []
+    if (selected !== 'SKILL.md' && !entries.some(e => e.path === selected)) {
+      setSelected('SKILL.md')
+    }
+  }, [tree, treeLoading, treeErr, selected])
   const isMobile = useIsMobile()
   const [attachTreeList, treeListEdges, remeasureTreeList] = useScrollEdgesY<HTMLDivElement>()
   // Loading, a new tree or opening a folder changes the rows, not the

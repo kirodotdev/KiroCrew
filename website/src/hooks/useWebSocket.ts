@@ -417,6 +417,8 @@ export function useWebSocket() {
             // related-skill hints and existing rows drop stale ones.
             queryClient.invalidateQueries({ queryKey: ['skills-pending'] })
             queryClient.invalidateQueries({ queryKey: ['skills'] })
+            queryClient.invalidateQueries({ queryKey: ['skill-tree'] })
+            queryClient.invalidateQueries({ queryKey: ['skill-file'] })
             queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
             break
           }
