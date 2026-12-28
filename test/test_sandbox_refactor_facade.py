@@ -296,7 +296,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _PROBE_MULTITHREADED_REASON _probe_reason_is_multithreaded_collapse
         _PROBE_CHILD_GONE_ERRNOS _PROBE_HANDSHAKE_TIMEOUT_SECS
         _SANDBOX_BACKEND_PROBE_TIMEOUT_SECS REMEDY_APPARMOR_USERNS
-        REMEDY_MAX_USER_NAMESPACES REMEDY_NO_USER_NS REMEDY_WSL1_NO_USER_NS REMEDY_USERNS_DENIED
+        REMEDY_MAX_USER_NAMESPACES REMEDY_NO_USER_NS REMEDY_WSL_NO_USER_NS REMEDY_USERNS_DENIED
         REMEDY_MOUNT_DENIED _remedy_for_step _LINUX_REMEDY_GUIDANCE _linux_remedy_guidance
         _close_probe_fds _PROBE_CHILD_FD_SWEEP_CAP _fd_sweep_ranges _close_fd_ranges
         _probe_failure _probe_harness_failure _probe_child_unshare _probe_child_make_private

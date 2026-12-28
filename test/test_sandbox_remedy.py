@@ -144,7 +144,7 @@ class TestRemedyForStep:
     ) -> None:
         monkeypatch.setattr("kiro_crew.sandbox_probe.is_wsl", lambda: True)
         remedy = sb._remedy_for_step(sb._PROBE_STEP_NEWUSER, err)
-        assert remedy == sb.REMEDY_WSL1_NO_USER_NS
+        assert remedy == sb.REMEDY_WSL_NO_USER_NS
         guidance = sb._linux_remedy_guidance(remedy)
         assert "WSL 1" in guidance
         assert "wsl --set-version <distribution name> 2" in guidance
@@ -341,7 +341,7 @@ class TestGuidanceProse:
             sb.REMEDY_APPARMOR_USERNS,
             sb.REMEDY_MAX_USER_NAMESPACES,
             sb.REMEDY_NO_USER_NS,
-            sb.REMEDY_WSL1_NO_USER_NS,
+            sb.REMEDY_WSL_NO_USER_NS,
             sb.REMEDY_USERNS_DENIED,
             sb.REMEDY_MOUNT_DENIED,
             sb.REMEDY_USERNS_CAP_ZERO,
