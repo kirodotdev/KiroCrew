@@ -287,7 +287,8 @@ Examples:
     cron_add.add_argument(
         "message",
         help="Message to send to the agent. For a --script job this is ctx.message; "
-        "for a --command job it is recorded but not used.",
+        "for a --command job it is recorded as typed but not used. Otherwise '-' reads "
+        "it from a piped stdin (keeps double quotes Windows PowerShell 5.1 drops).",
     )
     cron_add_schedule = cron_add.add_mutually_exclusive_group()
     cron_add_schedule.add_argument(
@@ -486,7 +487,9 @@ Examples:
     cron_update = cron_sub.add_parser("update", help="Update a cron job")
     cron_update.add_argument("job_id", help="Job ID to update")
     cron_update.add_argument("--name", help="New job name")
-    cron_update.add_argument("--message", help="New message")
+    cron_update.add_argument(
+        "--message", help="New message; '-' reads it from a piped stdin (keeps double quotes)"
+    )
     cron_update.add_argument(
         "--every",
         type=interval_secs,
@@ -695,7 +698,12 @@ Examples:
     cron_preview.add_argument(
         "script", help="Script file in file.py:function format (e.g. ~/.kiro/crew/crons/my.py:run)"
     )
-    cron_preview.add_argument("--message", "-m", default="", help="ctx.message value")
+    cron_preview.add_argument(
+        "--message",
+        "-m",
+        default="",
+        help="ctx.message value; '-' reads it from a piped stdin (keeps double quotes)",
+    )
     cron_preview.add_argument(
         "--env", "-e", action="append", metavar="K=V", help="Extra env vars (repeatable)"
     )
@@ -885,7 +893,11 @@ Examples:
     )
     learn_sub = learn_parser.add_subparsers(dest="learn_action")
     learn_add = learn_sub.add_parser("add", help="Save a lesson")
-    learn_add.add_argument("rule", help="The rule or correction to remember")
+    learn_add.add_argument(
+        "rule",
+        help="The rule or correction to remember; '-' reads it from a piped stdin "
+        "(keeps double quotes Windows PowerShell 5.1 drops from an argument)",
+    )
     learn_add.add_argument(
         "--category",
         choices=["tool", "preference", "knowledge"],

@@ -1447,6 +1447,15 @@ is `desktop-update.log` in the data home.
   handler. The web terminal itself works here on a
   ConPTY shell; only its tab title, completions and the live cwd handed to chat are POSIX-only (see
   the per-feature table).
+- **A lesson or cron message lost its double quotes** — Windows PowerShell 5.1
+  drops the embedded double quotes of a native command's argument before Kiro
+  Crew starts, so `kirocrew learn add 'say "hi" now'` stores `say hi now` and
+  nothing can tell. Pipe the text instead and pass `-` in its place:
+  `'say "hi" now' | kirocrew learn add -`. The same `-` works for the `cron add`
+  message (not for a `--command` job, which keeps `-` as typed), `cron update
+  --message`, `cron preview --message` and `chat -m`. A
+  pipe sends the text in `$OutputEncoding`, so for text beyond ASCII set
+  `$OutputEncoding = [System.Text.UTF8Encoding]::new()` first.
 
 ## Related
 
