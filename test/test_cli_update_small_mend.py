@@ -15,7 +15,7 @@ from kiro_crew import cli_server
 from kiro_crew.frontend import FrontendBuildResult
 from kiro_crew.git_divergence import UNREADABLE_UNPARSEABLE, DivergenceUnreadable
 from kiro_crew.node_modules_txn import BACKUP_SUFFIX
-from kiro_crew.platform import update_pending, update_stale_dashboard
+from kiro_crew.platform import update_governance, update_pending, update_stale_dashboard
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
@@ -231,7 +231,12 @@ def test_a_finish_refuses_a_build_input_git_does_not_track(crew, capsys, exclude
 
 @pytest.mark.parametrize(
     ("bit", "gone"),
-    [("--assume-unchanged", False), ("--skip-worktree", False), ("--assume-unchanged", True)],
+    [
+        ("--assume-unchanged", False),
+        ("--skip-worktree", False),
+        ("--assume-unchanged", True),
+        ("--skip-worktree", True),
+    ],
 )
 def test_a_finish_refuses_an_edit_git_is_told_to_skip(crew, capsys, bit, gone):
     marker = _pending_checkout(crew)
@@ -250,15 +255,41 @@ def test_a_finish_refuses_an_edit_git_is_told_to_skip(crew, capsys, bit, gone):
     assert marker.is_file()
 
 
-def test_a_finish_runs_in_a_sparse_checkout(crew):
+@pytest.mark.parametrize("old_git", [False, True])
+def test_a_finish_runs_in_a_sparse_checkout(crew, monkeypatch, old_git):
     marker = _pending_checkout(crew)
     _git(crew.proj, "sparse-checkout", "set", "--no-cone", "/website/")
     assert not (crew.proj / "a.txt").exists()
+    if old_git:
+        # git before 2.41 cannot say what the sparse rules keep.
+        probe = update_governance._git_probe
+        monkeypatch.setattr(
+            update_governance,
+            "_git_probe",
+            lambda proj, *args, **kw: None if "check-rules" in args else probe(proj, *args, **kw),
+        )
 
     cli_server._update()
 
     assert _counts(crew) == (1, 1, 1)
     assert not marker.exists()
+
+
+def test_a_finish_in_a_sparse_checkout_refuses_a_deletion_inside_its_rules(crew, capsys):
+    marker = _pending_checkout(crew)
+    _git(crew.proj, "sparse-checkout", "set", "--no-cone", "/website/")
+    _git(crew.proj, "update-index", "--skip-worktree", "website/app.txt")
+    (crew.proj / "website" / "app.txt").unlink()
+    assert _git(crew.proj, "status", "--porcelain") == ""
+
+    with pytest.raises(SystemExit) as stop:
+        cli_server._update()
+
+    out = capsys.readouterr().out
+    assert stop.value.code == 1
+    assert "      website/app.txt\n" in out and "a.txt\n" not in out
+    assert _counts(crew) == (0, 0, 0)
+    assert marker.is_file()
 
 
 @pytest.mark.parametrize(

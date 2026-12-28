@@ -1442,6 +1442,23 @@ def _own_scoped_config_keys(proj: str) -> list[str] | None:
     return keys
 
 
+def _left_out_by_sparse_checkout(proj: str, absent: list[str]) -> set[str]:
+    """Which of *absent*, ``skip-worktree`` paths not on disk, sparse checkout leaves out.
+
+    None of them unless git says that sparse checkout is on: the flag was then set by
+    hand. When it is on, git names those its rules keep, whose file was deleted. A git
+    before 2.41 has no ``check-rules``, and there each path counts as left out.
+    """
+    if not absent:
+        return set()
+    sparse = _git_probe(proj, "config", "--type=bool", "--get", "core.sparseCheckout")
+    if (sparse or "").strip() != "true":
+        return set()
+    stdin = "".join(f"{path}\0" for path in absent).encode("utf-8")
+    kept = _git_probe(proj, "sparse-checkout", "check-rules", "-z", stdin=stdin)
+    return set(absent) - set((kept or "").split("\0"))
+
+
 def hidden_worktree_edits(proj: str) -> list[str] | None:
     """Paths whose changes ``git status`` CANNOT see, and which differ from HEAD.
 
@@ -1478,8 +1495,8 @@ def hidden_worktree_edits(proj: str) -> list[str] | None:
     local config overrides, which is the silent no-op this whole change exists to
     remove.
 
-    A ``skip-worktree`` path that is not on disk is no edit: a sparse checkout leaves
-    it out. An ``assume-unchanged`` one is a deletion git hides, and is returned.
+    A flagged path that is not on disk is a deletion git hides, and is returned, unless
+    sparse checkout leaves it out (:func:`_left_out_by_sparse_checkout`).
 
     ``None`` means git could not answer, which the caller must treat as unsafe.
     """
@@ -1493,19 +1510,19 @@ def hidden_worktree_edits(proj: str) -> list[str] | None:
     from kiro_crew.crewmate_worktree import _in_folder
 
     flagged: list[str] = []
+    absent: list[str] = []
     for line in listing.split("\0"):
         # "<tag> <path>"; lowercase tag == assume-unchanged, "S" == skip-worktree.
         if len(line) < 3 or line[1] != " ":
             continue
         tag, path = line[0], line[2:]
         if tag in "sS" and not _in_folder(proj, path):
-            continue
-        if tag.islower() or tag == "S":
+            absent.append(path)
+        elif tag.islower() or tag == "S":
             flagged.append(path)
-    if not flagged:
-        return []
 
-    differing: list[str] = []
+    left_out = _left_out_by_sparse_checkout(proj, absent)
+    differing = [path for path in absent if path not in left_out]
     for path in flagged:
         recorded = _git_probe(proj, "rev-parse", f"HEAD:{path}")
         actual = _git_probe(proj, "hash-object", "--", path) if _in_folder(proj, path) else ""
