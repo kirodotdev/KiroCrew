@@ -1156,10 +1156,14 @@ async def _slot_detail(request: web.Request, state: DashboardState) -> web.Respo
         # A sidebar row whose window has not loaded holds no rows in memory, so
         # its page is read straight from disk and the window stays unloaded:
         # opening a restored tab reads the page it shows, not its whole window.
+        # A chat that owes the "not saved" row gets it with its window, so it loads.
+        from kiro_crew.dashboard import unsaved_notice
+
         if (
             state.conversation_log
             and not requires_full_reader
             and getattr(slot, "window_pending", False) is True
+            and not unsaved_notice.waits_for_rows(slot)
         ):
             from kiro_crew.dashboard import slot_window_tail as _window_tail
 

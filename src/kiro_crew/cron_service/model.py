@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from kiro_crew.cron_service.schedule import _ahead_of_clock, _job_tz
+from kiro_crew.cron_service.schedule import _ahead_of_clock, _cron_occurrence_ts, _job_tz
 
 # The cron subsystem logs on one channel whichever owner emits the record, so an
 # operator's logger filter and the tests' caplog targets keep matching.
@@ -31,7 +31,7 @@ _AUTO_PAUSE_MAX = 10000
 # A job that has not paused by the default limit, because its limit is 0 or
 # above the default, is not left firing at full rate while it keeps failing.
 # From the failure that would have paused it at the default limit, each further
-# run waits at least this long after the previous run, doubling per failure up
+# run waits this long from the previous run's start or slot, doubling per failure up
 # to the cap, so such a job runs at most about once an hour instead of on its
 # own schedule. A success resets the counter and with it the backoff.
 _NEVER_PAUSE_BACKOFF_BASE_SECS = 300
@@ -770,7 +770,9 @@ class CronJob:
 
         The delay counts from ``last_run_ts``. For an ``every`` job that is the
         start of the last run, because ``close_run`` restores the start time;
-        for a cron-expression job it is the last run's completion. Given *now*,
+        for a cron-expression job it is the last run's completion, so the delay
+        counts from the slot that run belongs to: from the completion, an hourly
+        job at the cap would miss every second slot. Given *now*,
         a ``last_run_ts`` more than one timer poll after it and after the clock
         counts no backoff: the host clock stepped back since the run, and the delay
         would add the step.
@@ -792,6 +794,8 @@ class CronJob:
             _NEVER_PAUSE_BACKOFF_BASE_SECS * 2 ** min(excess, 16),
             _NEVER_PAUSE_BACKOFF_MAX_SECS,
         )
+        if self.schedule.kind == "cron" and self.schedule.cron_expr:
+            last = _cron_occurrence_ts(self.schedule.cron_expr, last, _job_tz(self)) or last
         return float(last) + delay
 
     def audit_auto_pause_limit_change(self, previous: int | None, actor: str = "") -> None:

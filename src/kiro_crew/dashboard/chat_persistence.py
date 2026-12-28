@@ -841,6 +841,7 @@ _facade_compose(
 from kiro_crew.dashboard import restored_rows as _restored_rows  # noqa: E402,F401
 from kiro_crew.dashboard import rotated_edit as _rotated_edit  # noqa: E402
 from kiro_crew.dashboard import slot_window_tail as _window_tail  # noqa: E402
+from kiro_crew.dashboard import unsaved_notice as _unsaved_notice  # noqa: E402,F401
 
 # ── Composed owners ─────────────────────────────────────────────────────────────
 # Imported last, once every binding above exists, so loading them leaves the

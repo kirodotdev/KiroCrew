@@ -638,7 +638,10 @@ paths:
         wakes of one Bot in any 5 minutes, else 429 rate_limited with a Retry-After of 300 seconds. Both numbers are the
         App SDK''s wake limits, counted apart from every App''s. Each ref ends with one
         bot.turn.completed on the owner''s instance stream; one whose Bot, approval mode or chat is gone before its turn
-        ends cancelled. A turn''s end is not the end of the work: workers it started may still run. A failed wake is
+        ends cancelled. Amendment, 2026-12-27, accepted by maintainer buluoray
+        on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/60827#issuecomment-8132690549: the event also says what the turn used, once per turn, and
+        the model and the engine that ran it; workers the Bot started are not counted. A turn''s end is not the end of
+        the work: workers it started may still run. A failed wake is
         not tried again: send it again with a new Idempotency-Key, and check the state of the work first, because
         what the turn already did is not undone. A turn the gateway continues, for example after it compacted the
         context, ends when the continuation has run; one that a pause holds back does not run, and the ref ends

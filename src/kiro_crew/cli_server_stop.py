@@ -837,7 +837,17 @@ def _stop(
             source="cli",
             resources=f"port={port}",
         )
-        print(f"No Kiro Crew gateway currently running on port {port}.")
+        # The lookup above lists nothing of another account, so its empty answer can
+        # hide a listener. Linux names its socket to everybody; elsewhere this is None.
+        from pathlib import Path
+
+        if platform_compat._linux_loopback_listener_inodes(port, Path("/proc"), any_address=True):
+            print(
+                f"Port {port} is held by a program that this command cannot see, such as "
+                f"one of another account. Nothing was stopped."
+            )
+        else:
+            print(f"No Kiro Crew gateway currently running on port {port}.")
         sys.exit(1)
 
     # Only kill processes that are actually Kiro Crew gateways.
