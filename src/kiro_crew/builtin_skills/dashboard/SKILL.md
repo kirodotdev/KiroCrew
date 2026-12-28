@@ -297,17 +297,7 @@ calls `ctx.crew_log_append(type, data, max_age_s=2 * every_min * 60)`; bind
 page is applied and the person has turned it on in Schedule (a new or changed
 script waits for that; tell them it does): every `every_min` minutes, on each
 Heartbeat, and when the person presses **Refresh data** on the tab, all with no model turn. A rollback runs the older script. Leave `refresh` out of a save to keep the stored scripts; pass
-`[]` to remove them.
-
-**Summaries.** `summaries` takes up to four `{name, from, prompt}` entries over
-your refresh types; Crew writes a model-written text as
-`custom.latest.<name>.data.text` only when that data changed. Show its `at` as
-"as of" and keep the raw fields too. Each is off until the Crew's owner turns it
-on from the Dashboard tab's bar, and a changed prompt or source needs a new yes.
-They call the `background` model at most 24 times an hour (576 a day for this
-Bot): declare one only where a sentence says more than the numbers. On a backend
-whose background model runs in one shared session the field reads "Not
-summarized: this backend shares one background session.", so declare none there.
+`[]` to remove them. Summaries: read `references/summaries.md`.
 
 `custom` is what a script cron bound to you feeds without a model turn: each
 `ctx.crew_log_append(type, data)` call lands as the latest record under
