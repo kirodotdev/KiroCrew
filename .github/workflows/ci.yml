@@ -3400,7 +3400,8 @@ jobs:
     # Windows pass took about 32 minutes (about 18 of them collecting), and one
     # Ubuntu pass on a slow runner took 22-24 minutes (about 15 of them
     # collecting). On one modifying about 750, the whole Ubuntu leg takes 63 to
-    # 83 minutes, and over 90 on a slow runner. So each leg sets its own limit.
+    # 83 minutes, and over 90 on a slow runner; the Windows leg takes 103 to 133.
+    # So each leg sets its own limit.
     timeout-minutes: ${{ matrix.timeout_minutes || 60 }}
     strategy:
       fail-fast: false
@@ -3412,7 +3413,7 @@ jobs:
             timeout_minutes: 120
           - os: windows-latest
             pytest_timeout: "180"
-            timeout_minutes: 150
+            timeout_minutes: 180
     env:
       KIROCREW_TMP_RESIDUE_STRICT: "1"
       LEAF_REPEAT: "3"
