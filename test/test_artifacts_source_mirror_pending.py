@@ -602,11 +602,11 @@ def test_a_second_held_save_over_a_file_holding_the_first_keeps_the_link(linked,
 
 def test_a_hold_that_denies_reads_records_the_stamp_alone(linked, holder, monkeypatch):
     store, src = linked
-    monkeypatch.setattr(source_link, "_try_read_source_bytes", lambda *_a, **_k: None)
-    holder.held = True
-    pending = store.update("doc", content="# saved in Kiro\n").source_mirror_pending
+    with monkeypatch.context() as mp:
+        mp.setattr(source_link, "_try_read_source_bytes", lambda *_a, **_k: None)
+        holder.held = True
+        pending = store.update("doc", content="# saved in Kiro\n").source_mirror_pending
     assert pending and "#" not in pending
-    monkeypatch.undo()
     holder.held = False
     assert store.get("doc").source_copy_only is False
     assert src.read_text(encoding="utf-8") == "# saved in Kiro\n"
