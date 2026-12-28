@@ -584,6 +584,12 @@ permission -- `unreadable_entry` -- or a component tree a sandboxed run cannot s
 `masked_by_sandbox`) with its reason, so an incomplete archive says so in its own record
 instead of only in the console output of whoever ran the command.
 
+The `📋 Snapshot info:` lines a restore prints count `Workspace files`, `Skills`,
+`Plan memory files` and `Named memory stores` from the extracted bundle, never from
+its manifest's `contents`, so a hand-built or edited bundle shows what it holds. The
+export writes those manifest counts with the same rule
+(`snapshot_archive._count_bundle_trees`), so a bundle it wrote prints the same numbers.
+
 `masked_by_sandbox` is recorded when the snapshot runs inside Kiro Crew's own sandbox
 (`sandbox_launch_mark.launched_in_sandbox()`: a command cron, which always runs in the
 `cc` tier, or an agent's shell) and a selected tree is, or sits under, an entry of

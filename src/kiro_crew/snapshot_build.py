@@ -35,6 +35,7 @@ from kiro_crew.snapshot_archive import (
     MANIFEST_VERSION,
     SKIP_LINKED_TREE_ROOT,
     _copy_database_consistently,
+    _count_bundle_trees,
     _data_filter,
     _entries_refusal,
     _rebuildable_root,
@@ -532,12 +533,7 @@ def _build_snapshot(
                 facade._restage_databases(src_dir, dst_dir, bundle_root=stage, on_skip=_record_skip)
 
         # Manifest
-        ws_files = sum(1 for _ in (stage / "workspace").rglob("*") if _.is_file())
-        pm_files = sum(1 for _ in (stage / "plan_memory").rglob("*") if _.is_file())
-        sk_dir = stage / "skills"
-        sk_count = sum(1 for _ in sk_dir.iterdir() if _.is_dir()) if sk_dir.is_dir() else 0
-        ms_dir = stage / MEMORY_STORES_DIR_NAME
-        ms_count = sum(1 for _ in ms_dir.iterdir() if _.is_dir()) if ms_dir.is_dir() else 0
+        held = _count_bundle_trees(stage)
         # Recorded so a reader can tell how the archive was built. "unpinned" means
         # the trees were walked by name, which an ancestor swap during staging could
         # have redirected. Someone deciding whether to trust this archive needs that
@@ -562,10 +558,7 @@ def _build_snapshot(
                 "crons_json": _fsize(stage / "crons.json"),
                 "config_json": _fsize(stage / "config.json"),
                 "notifications_jsonl": _fsize(stage / "notifications.jsonl"),
-                "workspace_files": ws_files,
-                "plan_memory_files": pm_files,
-                "skill_count": sk_count,
-                "memory_store_count": ms_count,
+                **held,
             },
         }
         (stage / "MANIFEST.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
