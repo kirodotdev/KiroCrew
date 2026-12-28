@@ -732,8 +732,7 @@ only: that rewrite is not atomic, so a crash or a full disk mid-write can leave 
 through its `ATTACH`, and runs `PRAGMA src.integrity_check` on that attached database, so
 a database swapped in at the name after the check is not the one imported. SQLite takes
 only a path, so that open is by name: unlike the core-file installs it does not judge the
-file's type or link count, and it reads only the four allowlisted memory tables. An episode comes in only when no
-live episode here has the same text, since each home gives the same text its own id.
+file's type or link count, and it reads only the four allowlisted memory tables.
 
 The dashboard's import path (`portability.apply_import_zip`) is the **exception**, and
 deliberately: it has no flag and no consent surface, so refusing there would not mean

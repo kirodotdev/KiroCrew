@@ -46,7 +46,10 @@ from kiro_crew.apps.interpreter import app_deps_dir, path_command_is_abi_matched
 from kiro_crew.apps.manager import app_dir, get_app_manifest
 from kiro_crew.apps.manifest import file_entry_point_refusal, is_module_style_entry_point
 from kiro_crew.apps.registry import minimal_env
-from kiro_crew.apps.registry_pipeline.subprocess_env import isolated_user_config
+from kiro_crew.apps.registry_pipeline.subprocess_env import (
+    NPMRC_NOT_READ_HINT,
+    isolated_user_config,
+)
 from kiro_crew.apps.setup_mask import app_setup_mask_targets, sel_key_locations
 from kiro_crew.config.loader import config_dir
 from kiro_crew.constants import (
@@ -1106,10 +1109,8 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 continue
             if npm_run.returncode != 0:
                 logger.warning(
-                    "Failed to install npm deps for app %s in %s: npm exited %s. This install "
-                    "does not read ~/.npmrc: for a private registry, see \"Private package "
-                    "registries\" in the Apps guide",
-                    app_name, pkg_dir, npm_run.returncode,
+                    "Failed to install npm deps for app %s in %s: npm exited %s%s",
+                    app_name, pkg_dir, npm_run.returncode, NPMRC_NOT_READ_HINT if user_cfg else "",
                 )
 
     # --- Module-style Python builtin (e.g. kiro_crew.apps.builtins.<name>) ---

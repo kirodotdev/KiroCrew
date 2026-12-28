@@ -308,11 +308,6 @@ def register_app(
         result.mcp_servers = _register_mcp_servers(app_name, manifest, declined=declined)
     except Exception as exc:
         result.errors.append(f"MCP server registration failed: {exc}")
-    if declined:
-        result.errors.append(
-            f"the tools and agents of {app_name!r} were not added: another Kiro Crew data home "
-            "owns the agents folder of this account, so chats here do not have them"
-        )
 
     # Asked once for the agents and the skills, right before both are read.
     declares_files = manifest.agents or manifest.skills
@@ -328,9 +323,16 @@ def register_app(
             prior_configs=prior_agent_configs,
             left_out=result.left_out,
             screened_root=screened_root,
+            declined=declined,
         )
     except Exception as exc:
         result.errors.append(f"agent registration failed: {exc}")
+    if declined:
+        # Beside the entries the manifest got wrong: enable and update show these.
+        result.left_out.append(
+            f"the tools and agents of {app_name!r} were not added: another Kiro Crew data home "
+            "owns the agents folder of this account, so chats here do not have them"
+        )
     if retry_agents:
         result.errors.append(
             "agent(s) could not be read, written or checked yet, retry registration: "

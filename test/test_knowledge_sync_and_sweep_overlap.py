@@ -17,7 +17,7 @@ from kiro_crew.knowledge.ingestion import IngestionPipeline
 from kiro_crew.knowledge.readers import FileReader
 from kiro_crew.knowledge.store import KnowledgeStore
 from kiro_crew.knowledge.watcher import KnowledgeWatcher
-from kiro_crew.testing.wait import await_until, until_parked
+from kiro_crew.testing.wait import await_until, finished, until_parked
 
 
 class _ParkFirstExtraction:
@@ -72,11 +72,13 @@ async def test_the_sweep_leaves_a_file_that_is_being_read(store, tmp_path):
     first = asyncio.create_task(pipeline.ingest_file(doc, source_id=sid))
     await until_parked(extractor.release)
 
-    await watcher._scan()
-
-    assert extractor.calls == 1
-    extractor.release.set()
-    await await_until(first, what="the first read")
+    try:
+        # A sweep that reads the file waits for the first read, which waits here.
+        await finished(watcher._scan(), "the sweep beside the first read")
+        assert extractor.calls == 1
+    finally:
+        extractor.release.set()
+        await await_until(first, what="the first read")
     assert _count(store, sid) == 1
     # What the first read stored is what the next sweep compares with.
     await watcher._scan()

@@ -104,20 +104,26 @@ def test_a_foreign_owned_shared_spec_is_left_byte_identical_by_app_mcp_registrat
     assert "Not removing" not in caplog.text
 
 
+@pytest.mark.parametrize("servers", [True, False], ids=["with-tools", "agents-only"])
 def test_registration_says_that_a_foreign_home_kept_the_apps_tools_out(
-    tmp_path, app_env, monkeypatch
+    tmp_path, app_env, monkeypatch, servers
 ):
-    """The enable command and page show ``errors``; an empty list alone read as success."""
+    """Enable and update show ``left_out`` as a warning; an empty list alone read as success."""
     from kiro_crew.apps.bridges import register_app
 
     spec_path = _share(monkeypatch, tmp_path / "agents")
     spec_path.write_text(_spec_pinned_to(tmp_path / "someone-elses-home"), encoding="utf-8")
     _installed_manifest(tmp_path, app_env)
+    if not servers:
+        installed = app_env["home"] / "apps" / "test-app" / APP_MANIFEST_FILENAME
+        data = json.loads(installed.read_text(encoding="utf-8"))
+        data.pop("mcpServers", None)
+        installed.write_text(json.dumps(data), encoding="utf-8")
 
     result = register_app("test-app")
 
-    assert result.mcp_servers == []
-    told = [e for e in result.errors if "another Kiro Crew data home" in e]
+    assert (result.mcp_servers, result.agents) == ([], [])
+    told = [e for e in result.left_out if "another Kiro Crew data home" in e]
     assert len(told) == 1 and "'test-app'" in told[0]
     assert not any("missing or unreadable" in e for e in result.errors)
 

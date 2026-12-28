@@ -462,6 +462,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
     branch = branch_result.stdout.strip()
     if branch == "HEAD":
         branch = ""
+    detached = not branch
 
     # Source pin, checked before the fetch so a blocked update never touches the
     # tree. A human at a terminal is not the authorization: the fleet decides
@@ -696,7 +697,8 @@ def _update(force: bool = False, release: str | None = None) -> None:
         return
     if verdict == "diverged":
         if not force:
-            at_release = _release_tag_checkout(proj, _git_env)
+            # --release moves only a checkout on no branch.
+            at_release = _release_tag_checkout(proj, _git_env) if detached else None
             if at_release is not None:
                 # The commits ahead are the release's own, not work done here.
                 print(f"  ⚠️  This checkout is on release {', '.join(at_release[1])}, and")

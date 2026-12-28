@@ -374,3 +374,19 @@ def test_a_commit_made_on_top_of_a_release_tag_reads_as_local_work(origin, crew,
     assert "diverged from origin/main" in out
     assert "local commit(s) not on origin/main" in out
     assert _git(proj, "rev-parse", "HEAD") == head
+
+
+def test_a_named_branch_at_a_release_tag_is_not_sent_to_the_release_option(
+    origin, crew, capsys
+) -> None:
+    # --release moves only a checkout on no branch.
+    proj = crew(origin["url"], "v0.13.0-rc.5")
+    _git(proj, "checkout", "-q", "-B", "main")
+    _git(proj, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+
+    with pytest.raises(SystemExit):
+        cli_server._update()
+
+    out = capsys.readouterr().out
+    assert "local commit(s) not on origin/main" in out
+    assert "--release" not in out

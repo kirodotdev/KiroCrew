@@ -35,3 +35,10 @@ def test_a_disk_the_build_would_fill_is_refused_by_name(
 def test_a_disk_with_the_room_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _free(monkeypatch, 1801)
     wheel_engine._require_free_space(tmp_path)
+
+
+def test_the_downloaded_wheel_counts_as_room_the_update_has_taken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _free(monkeypatch, 1500)
+    wheel_engine._require_free_space(tmp_path, staged=300 * _MIB)
