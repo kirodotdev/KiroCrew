@@ -38,6 +38,22 @@ _LISTED_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 #: The IPv4-compatible form (``::a.b.c.d``): the low 32 bits are an IPv4 address too.
 _V4_COMPAT = ipaddress.IPv6Network("::/96")
+#: Cloud metadata services outside the link-local ranges: AWS over IPv6 (instance
+#: metadata and EKS Pod Identity), Alibaba Cloud (inside CGNAT), GCP over IPv6, the
+#: Azure wire server and OCI's. No ordinary name answers these. The Azure one is
+#: ``is_global``, so a literal of it is refused by this list, not by that flag.
+#: ``host_vet`` judges DNS answers by the same set.
+_METADATA = frozenset(
+    ipaddress.ip_address(a)
+    for a in (
+        "fd00:ec2::254",
+        "fd00:ec2::23",
+        "100.100.100.200",
+        "fd20:ce::254",
+        "168.63.129.16",
+        "192.0.0.192",
+    )
+)
 
 # Code points a browser refuses in a host once it is percent-decoded.
 _FORBIDDEN_DECODED_HOST_CHARS = frozenset("%/@?#[]:\\<>^| ")
@@ -100,7 +116,7 @@ def target_is_public(url: str) -> bool:
     ``is_global`` subsumes loopback/link-local/private/CGNAT/reserved in one
     predicate, applied to the address and any embedded IPv4 (``ipv4_mapped``,
     ``sixtofour``, and the low 32 bits of a NAT64 ``64:ff9b::/96`` or IPv4-compatible
-    ``::/96`` literal). The host is first run through ``security.canonicalize_ip`` so
+    ``::/96`` literal), plus the cloud metadata addresses in ``_METADATA``. The host is first run through ``security.canonicalize_ip`` so
     an alternate IPv4 encoding the browser would still normalize -- decimal
     (``2852039166``), hex (``0x...``), octal, short/mixed, IPv6-mapped -- is
     resolved to dotted-quad and caught rather than mistaken for a DNS name; a spelling
@@ -191,7 +207,7 @@ def _judge(url: str) -> tuple[bool, str | None, Any]:
             candidates.append(embedded)
     if addr in _NAT64 or addr in _V4_COMPAT:
         candidates.append(ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF))
-    public = all(c.is_global for c in candidates)
+    public = all(c.is_global and c not in _METADATA for c in candidates)
     if dotted_name is not None:
         return public, dotted_name if public else None, None
     return public, None, addr
