@@ -62,7 +62,23 @@ def granted_tools(spec: Any) -> frozenset[str]:
     if withheld_whole(spec, [WORK_SERVER]) or narrowed_per_tool(spec, WORK_SERVER):
         return frozenset()
     named = per_tool_grants(spec.get("tools"), WORK_SERVER)
-    return WORKER_TOOLS if named is None else WORKER_TOOLS & named
+    tools = WORKER_TOOLS if named is None else WORKER_TOOLS & named
+    return frozenset(t for t in tools if not _managed_excludes(spec, t))
+
+
+def _managed_excludes(spec: dict[str, Any], tool: str) -> bool:
+    """Whether the spec's ``managedToolPolicy.exclude`` withholds *tool* of the server,
+    by the dispatcher's own rule (``ToolPolicy.excludes``). An exclude list that is not
+    a list of names withholds every tool, as the dispatcher refuses calls on it."""
+    from kiro_crew.mcp_shared_policy import ToolPolicy
+
+    policy = spec.get("managedToolPolicy")
+    written = policy.get("exclude") if isinstance(policy, dict) else None
+    if written is None:
+        return False
+    if not isinstance(written, list) or not all(isinstance(e, str) for e in written):
+        return True
+    return ToolPolicy(frozenset(written), "").excludes(WORK_SERVER, tool)
 
 
 def _decide(session_key: str | None, spec: Any) -> frozenset[str]:
@@ -108,21 +124,28 @@ def append_worker_tools_server(
     spec: Any,
     restricted: Collection[str] = (),
     disabled: Collection[str] = (),
+    disabled_tools: Collection[tuple[str, str]] = (),
 ) -> list[dict[str, Any]]:
     """*servers* with ``kirocrew-work`` appended for a conductor-created chat, else *servers*.
 
     The client-composed sibling of :func:`mount_worker_tools`. *spec* is the agent
     spec the array was projected from. A per-tool restriction on the server
-    (*restricted*) withholds the whole mount here, as it does on the runtime and
-    KAS paths. Blocking: it may read a binding file.
+    (*restricted*, or a switched-off tool in *disabled_tools*, the projection's
+    pairs) withholds the whole mount here, as it does on the runtime and KAS paths.
+    A start on a backend outside the set records no mount. Blocking: it may read a
+    binding file.
     """
-    if client.backend not in ACP_BACKENDS_MEMBER_PANEL or client.backend == ACP_BACKEND_KAS:
-        return servers
     key = client._session_key or ""
+    if client.backend == ACP_BACKEND_KAS:
+        return servers
+    if client.backend not in ACP_BACKENDS_MEMBER_PANEL:
+        worker_tools.forget_mount(key)
+        return servers
     tools = _decide(key, spec)
     if (
         not tools
         or WORK_SERVER in restricted
+        or any(server == WORK_SERVER for server, _tool in disabled_tools)
         or client._member_mount_withheld(WORK_SERVER, _CAPABILITY, restricted, disabled)
     ):
         worker_tools.forget_mount(key)
@@ -168,6 +191,8 @@ async def mount_worker_tools(
     if not session_key or runtime.acp_backend == ACP_BACKEND_KAS:
         return mcp_servers
     if runtime.acp_backend not in ACP_BACKENDS_MEMBER_PANEL:
+        # This start mounts nothing, so an earlier start's record must not stand.
+        worker_tools.forget_mount(session_key)
         return mcp_servers
     from kiro_crew import acp_tool_gate
     from kiro_crew.acp.runtime_session_setup import _disable_check_scope
@@ -222,9 +247,12 @@ def with_worker_tools(spec: dict[str, Any], agent: str, session_key: str) -> dic
         return spec
     from kiro_crew.acp.session_mcp import session_mcp_disabled_tools, session_mcp_server_is_disabled
     from kiro_crew.agent import managed_mcp_spec_entry
+    from kiro_crew.mcp_cleanup import mcp_server_muted_in_any_store
 
-    if session_mcp_server_is_disabled(WORK_SERVER, agent) or any(
-        server == WORK_SERVER for server, _tool in session_mcp_disabled_tools(agent)
+    if (
+        session_mcp_server_is_disabled(WORK_SERVER, agent)
+        or mcp_server_muted_in_any_store(WORK_SERVER)
+        or any(server == WORK_SERVER for server, _tool in session_mcp_disabled_tools(agent))
     ):
         logger.warning(
             "session %s: %s is switched off, so %s are not mounted",

@@ -209,19 +209,19 @@ def _refuse_worker_tools_only(sk: str, operation: str) -> web.Response | None:
     dispatch on its own. A spec that declares ``kirocrew-work`` itself is not
     such a session and keeps every route its spec gives it.
     """
-    if operation in _WORKER_TOOL_OPERATIONS:
-        return None
     from kiro_crew.worker_tools import mounted_tools
 
     # The record the session's own mount wrote, so the refusal holds as long as the
-    # mount does, whatever the setting reads now.
-    if mounted_tools(sk) is None:
+    # mount does, whatever the setting reads now. A worker route is admitted only
+    # when the mount granted that tool.
+    granted = mounted_tools(sk)
+    if granted is None or (operation in _WORKER_TOOL_OPERATIONS and operation in granted):
         return None
     _audit(sk, operation, "denied", error="worker_tools_only")
     return _refuse_403(
         "worker_tools_only",
-        "This session was given only work_brief and work_report for its work item; "
-        "the conductor tools are not available to it.",
+        "This session was given only the worker tools its work item needs; this one "
+        "is not among them.",
     )
 
 

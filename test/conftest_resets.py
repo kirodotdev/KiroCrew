@@ -1330,15 +1330,18 @@ def _reset_worker_tools_records():
     ``worker_tools`` keys both by session; tests reuse slot keys, so a stamp or a
     mount one test left would select or narrow a later test's unrelated session.
     """
-    module = sys.modules.get("kiro_crew.worker_tools")
-    if module is not None:
-        module.reset_for_tests()
+
+    def clear():
+        module = sys.modules.get("kiro_crew.worker_tools")
+        if module is not None:
+            module._stamps.clear()
+            module._mounts.clear()
+
+    clear()
     try:
         yield
     finally:
-        module = sys.modules.get("kiro_crew.worker_tools")
-        if module is not None:
-            module.reset_for_tests()
+        clear()
 
 
 @per_test_guard

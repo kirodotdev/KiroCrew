@@ -36,27 +36,29 @@ logger = logging.getLogger(__name__)
 WORK_SERVER = "kirocrew-work"
 WORKER_TOOLS: frozenset[str] = frozenset({"work_brief", "work_report"})
 
-#: Sessions remembered, per record. In memory, oldest evicted: a stamp past the
-#: bound keeps the tools only once the session is bound (rule 1); a mount record
-#: past it is written again by that session's next start.
+#: Stamps remembered. In memory, oldest evicted: a stamp past the bound keeps the
+#: tools only once the session is bound (rule 1).
 _KEPT = 4096
 _lock = threading.Lock()
 _stamps: OrderedDict[str, None] = OrderedDict()
-_mounts: OrderedDict[str, frozenset[str]] = OrderedDict()
+#: Mount records, never evicted: an evicted record would lift a running worker's
+#: narrowing and refusal. Each session's next start replaces its own record.
+#: shortcut: not dropped when a session closes; one small entry per session that
+#: ever mounted, until the process restarts. Drop it on close if that grows.
+_mounts: dict[str, frozenset[str]] = {}
 
 #: The opener of the context note (``context_blocks`` books it as ``work_item``).
 WORK_ITEM_HEADER = "[WORK ITEM]"
 
-_WORK_ITEM_NOTE = (
-    f"{WORK_ITEM_HEADER}\n"
-    "A conductor bound this chat to one work item, and Kiro Crew gave it {tools} for it. "
-    "Call `work_brief` first: the title and acceptance it returns are your definition "
-    "of done. Report with `work_report` at each real milestone (`progress`), when "
-    "something outside the conductor stops you (`blocked`), when you need the "
-    "conductor's decision (`question`), and when the acceptance is met (`done`, with "
-    "the evidence in `artifacts`). Report before you stop: a turn that ends without a "
-    "report wakes nobody.\n"
-    "[End of work item]\n"
+_NOTE_BRIEF = (
+    "Call `work_brief` first: the title and acceptance it returns are your definition " "of done. "
+)
+_NOTE_REPORT = (
+    "Report with `work_report` at each real milestone (`progress`), when something "
+    "outside the conductor stops you (`blocked`), when you need the conductor's "
+    "decision (`question`), and when the acceptance is met (`done`, with the evidence "
+    "in `artifacts`). Report before you stop: a turn that ends without a report wakes "
+    "nobody. "
 )
 
 
@@ -163,7 +165,7 @@ def record_mount(session_key: str, tools: frozenset[str]) -> None:
     granted = frozenset(tools) & WORKER_TOOLS
     if key and granted:
         with _lock:
-            _remember(_mounts, key, granted)
+            _mounts[key] = granted
 
 
 def forget_mount(session_key: str | None) -> None:
@@ -206,12 +208,19 @@ def with_worker_tools_include(policy: dict | None, session_key: str) -> dict | N
 
 def work_item_note(session_key: str | None) -> str:
     """The ``[WORK ITEM]`` note for a session that holds the injected mount and is
-    bound, else ``""``. Blocking: it reads the binding."""
+    bound, else ``""``; it asks only for the tools the mount granted. Blocking: it
+    reads the binding."""
     tools = mounted_tools(session_key)
     if not tools or not session_key or not _bound(session_key):
         return ""
     names = " and ".join(f"`{t}`" for t in sorted(tools))
-    return _WORK_ITEM_NOTE.replace("{tools}", names)
+    body = (_NOTE_BRIEF if "work_brief" in tools else "") + (
+        _NOTE_REPORT if "work_report" in tools else ""
+    )
+    return (
+        f"{WORK_ITEM_HEADER}\nA conductor bound this chat to one work item, and Kiro Crew "
+        f"gave it {names} for it. {body.rstrip()}\n[End of work item]\n"
+    )
 
 
 def reset_for_tests() -> None:

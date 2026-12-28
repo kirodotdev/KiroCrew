@@ -141,6 +141,15 @@ class TestSpecGrant:
         assert mount.granted_tools({"tools": [], "mcpServers": {}}) == frozenset()
         assert mount.granted_tools(None) == frozenset()
 
+    @pytest.mark.parametrize("exclude", [["work_report"], ["@kirocrew-work/work_report"], ["@*"]])
+    def test_a_managed_exclude_removes_the_tool_it_matches(self, exclude):
+        spec = {"tools": ["*"], "managedToolPolicy": {"exclude": exclude}, "mcpServers": {}}
+        assert "work_report" not in mount.granted_tools(spec)
+
+    def test_an_unreadable_managed_exclude_withholds_every_tool(self):
+        spec = {"tools": ["*"], "managedToolPolicy": {"exclude": "work_report"}, "mcpServers": {}}
+        assert mount.granted_tools(spec) == frozenset()
+
     def test_a_spec_that_names_one_worker_tool_gets_only_that_one(self):
         spec = {"tools": ["@asana", "@kirocrew-work/work_brief"], "mcpServers": {}}
         assert mount.granted_tools(spec) == frozenset({"work_brief"})
@@ -176,6 +185,13 @@ class TestRecordedMount:
             worker_tools.with_worker_tools_include(None, CHAT_KEY)["include"]
         )
         assert include["kirocrew-work"] == BOTH
+
+    def test_a_mount_record_is_never_evicted_by_other_sessions(self, on):
+        on.setattr(worker_tools, "_KEPT", 3)
+        worker_tools.record_mount(CHAT_KEY, BOTH)
+        for n in range(10):
+            worker_tools.record_mount(f"chat-other-{n}", BOTH)
+        assert worker_tools.mounted_tools(CHAT_KEY) == BOTH
 
     def test_forget_clears_it(self, on):
         worker_tools.record_mount(CHAT_KEY, BOTH)
@@ -242,6 +258,20 @@ class TestClientAppend:
         )
         assert out == _base() and worker_tools.mounted_tools(CHAT_KEY) is None
 
+    def test_a_global_per_tool_switch_off_withholds_it_on_the_client(self, on):
+        worker_tools.note_conductor_created(CHAT_KEY)
+        out = mount.append_worker_tools_server(
+            _ClientStub(), _base(), SPEC, disabled_tools={("kirocrew-work", "work_report")}
+        )
+        assert out == _base() and worker_tools.mounted_tools(CHAT_KEY) is None
+
+    def test_a_start_outside_the_backend_set_clears_an_earlier_record(self, on):
+        worker_tools.record_mount(CHAT_KEY, BOTH)
+        stub = _ClientStub()
+        stub.backend = "copilot"
+        assert mount.append_worker_tools_server(stub, _base(), SPEC) == _base()
+        assert worker_tools.mounted_tools(CHAT_KEY) is None
+
     def test_an_ungoverned_claude_surface_is_never_mounted(self, on):
         worker_tools.note_conductor_created(CHAT_KEY)
         stub = _ClientStub()
@@ -290,6 +320,11 @@ class TestRuntimeMount:
         assert self._run(on, ACP_BACKEND_CLAUDE, owned=False) == _base()
         assert _names(self._run(on, ACP_BACKEND_CLAUDE, owned=True))[-1] == "kirocrew-work"
 
+    def test_a_runtime_start_outside_the_backend_set_clears_an_earlier_record(self, on):
+        worker_tools.record_mount(CHAT_KEY, BOTH)
+        assert self._run(on, "strands") == _base()
+        assert worker_tools.mounted_tools(CHAT_KEY) is None
+
     def test_kas_and_off_leave_the_array(self, on):
         worker_tools.note_conductor_created(CHAT_KEY)
         assert self._run(on, ACP_BACKEND_KAS) == _base()
@@ -321,6 +356,9 @@ class TestKasProjection:
 
         monkeypatch.setattr(session_mcp, "session_mcp_server_is_disabled", lambda *a, **k: disabled)
         monkeypatch.setattr(session_mcp, "session_mcp_disabled_tools", lambda *a, **k: narrowed)
+        from kiro_crew import mcp_cleanup
+
+        monkeypatch.setattr(mcp_cleanup, "mcp_server_muted_in_any_store", lambda *a, **k: False)
         monkeypatch.setattr(
             managed_mcp,
             "managed_mcp_spec_entry",
@@ -347,6 +385,16 @@ class TestKasProjection:
         worker_tools.note_conductor_created(CHAT_KEY)
         worker_tools.record_mount(CHAT_KEY, BOTH)
         spec = {"tools": ["*"], "allowedTools": [], "mcpServers": {}}
+        assert mount.with_worker_tools(spec, "specialist", CHAT_KEY) is spec
+        assert worker_tools.mounted_tools(CHAT_KEY) is None
+
+    def test_a_crew_store_mute_withholds_it_on_kas(self, on):
+        from kiro_crew import mcp_cleanup
+
+        self._patch(on)
+        on.setattr(mcp_cleanup, "mcp_server_muted_in_any_store", lambda *a, **k: True)
+        worker_tools.note_conductor_created(CHAT_KEY)
+        spec = {"tools": ["*"], "mcpServers": {}}
         assert mount.with_worker_tools(spec, "specialist", CHAT_KEY) is spec
         assert worker_tools.mounted_tools(CHAT_KEY) is None
 
@@ -378,6 +426,13 @@ class TestConductorRoutes:
         worker_tools.record_mount(CHAT_KEY, BOTH)
         assert ledger_routes._refuse_worker_tools_only(CHAT_KEY, operation) is None
 
+    def test_a_brief_only_grant_refuses_work_report(self, on):
+        on.setattr(ledger_routes, "_audit", lambda *a, **k: None)
+        worker_tools.record_mount(CHAT_KEY, frozenset({"work_brief"}))
+        assert ledger_routes._refuse_worker_tools_only(CHAT_KEY, "work_brief") is None
+        response = ledger_routes._refuse_worker_tools_only(CHAT_KEY, "work_report")
+        assert response is not None and response.status == 403
+
     def test_a_session_with_no_record_keeps_its_routes(self, on):
         assert ledger_routes._refuse_worker_tools_only(CHAT_KEY, "work_ledger_record") is None
 
@@ -395,6 +450,19 @@ class TestWorkItemNote:
         _bind(on)
         note = worker_tools.work_item_note(CHAT_KEY)
         assert note.startswith("[WORK ITEM]\n") and "`work_brief` first" in note
+
+    @pytest.mark.parametrize(
+        ("granted", "asks", "never"),
+        [
+            ({"work_brief"}, "`work_brief` first", "work_report"),
+            ({"work_report"}, "Report with `work_report`", "work_brief"),
+        ],
+    )
+    def test_the_note_asks_only_for_the_granted_tools(self, on, granted, asks, never):
+        worker_tools.record_mount(CHAT_KEY, frozenset(granted))
+        _bind(on)
+        note = worker_tools.work_item_note(CHAT_KEY)
+        assert asks in note and never not in note
 
     def test_a_bound_session_whose_mount_was_withheld_gets_none(self, on):
         _bind(on)

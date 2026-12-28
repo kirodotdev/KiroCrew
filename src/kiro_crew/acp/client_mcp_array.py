@@ -589,6 +589,7 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
         projection.agent_spec,
         projection.restricted_servers,
         projection.disabled_servers,
+        getattr(projection, "disabled_tools", ()),
     )
     if mounted and not self._member_dispatch_mounted:
         # A withhold above took away the mount this start decided on, so the spec this
@@ -831,7 +832,14 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
         narrowed,
         disabled,
     )
-    members = append_worker_tools_server(self, members, projection.agent_spec, narrowed, disabled)
+    members = append_worker_tools_server(
+        self,
+        members,
+        projection.agent_spec,
+        narrowed,
+        disabled,
+        getattr(projection, "disabled_tools", ()),
+    )
     if mounted and not self._member_dispatch_mounted and records_zero_tools:
         # A withhold above took away the mount this start decided on, so the spec this
         # session consumes is projected again with no conducting kit; the kit changes
