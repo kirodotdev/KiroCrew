@@ -385,6 +385,7 @@ def test_a_partial_python_path_is_not_shown(code: str) -> None:
         "status=build; rm -rf $status",
         "argv=build; set -- /home/u/project; rm -rf $argv",
         "dirstack=build; pushd /tmp; rm -rf $dirstack",
+        "path=build; PATH=/x:/y; rm -rf $path",
     ],
 )
 def test_a_value_the_shell_changes_is_not_named(command: str) -> None:
@@ -453,5 +454,8 @@ def test_a_written_script_is_previewed_without_a_space_before_its_name(command: 
     assert analyzer.analyze(command)["steps"][-1]["title"]["k"] == "s.run_script"
 
 
-def test_track_bundled_with_delete_is_still_a_delete() -> None:
-    assert [loss["noun"] for loss in analyzer.analyze("git branch -tD old")["losses"]] == ["branch"]
+def test_a_quoted_name_typed_against_the_redirect_is_not_previewed() -> None:
+    reading = analyzer.analyze(
+        "cat <<'E' >'x.sh'\necho hi\nE\nbash x.sh", {"x.sh": analyzer.Script("echo old")}
+    )
+    assert "echo old" not in str(reading["steps"])

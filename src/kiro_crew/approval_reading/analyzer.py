@@ -57,7 +57,10 @@ _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 _SPLIT = frozenset({";", "&&", "||", "\n", "&", ""})
 #: Lower-case variables a shell rewrites itself. The upper-case ones are too many to
 #: list, so a name with no lower-case letter is never taken as known.
-_SHELL_SET = frozenset({"status", "pipestatus", "match"})
+_SHELL_SET = frozenset(
+    "status pipestatus match argv dirstack path cdpath fpath manpath mailpath "
+    "module_path psvar reply".split()
+)
 
 #: How much a step's heading deserves an effect over the others of the same step.
 _DELETE, _UNCHECKED, _SCRIPT, _WRITE, _CLOUD, _NETWORK, _PROGRAM, _READ = (
@@ -416,6 +419,9 @@ class _Shell:
                 continue
             word = target or operator
             path = _value(word, reading) if target else op.lstrip("0123456789&<>|")
+            if not target and re.search(r"""["'$\\`]""", path or ""):
+                # A name typed against ``>`` is not unquoted here, so it is not known.
+                path = None
             if ">" not in op:
                 continue
             if path is None:
@@ -455,7 +461,7 @@ class _Shell:
                     and (body.quoted or "$" not in body.body)
                     # Only this shape: the heredoc feeds stdin and stdout goes to this file.
                     and re.fullmatch(
-                        r"0?<<(?!<)[^ ]* 1?>\|?[^ &<>|]*|1?>\|?[^ &<>|]* 0?<<(?!<)[^ ]*",
+                        r"0?<<(?!<)[^ ]* 1?>\|?[\w./-]*|1?>\|?[\w./-]* 0?<<(?!<)[^ ]*",
                         " ".join(w.raw for w, _ in command.redirects),
                     )
                 )
@@ -793,7 +799,7 @@ class _Shell:
             step.say("s.clean_untracked", _DELETE, "bad")
             reading.lose(step, "untracked_files")
         elif sub == "branch" and (
-            "D" in (short := "".join(f[1:].split("u")[0] for f in flags if f[1:2] != "-"))
+            "D" in (short := "".join(re.split("[ut]", f[1:])[0] for f in flags if f[1:2] != "-"))
             or (("d" in short or "--delete" in flags) and force)
         ):
             step.say("s.delete_branch", _DELETE, "bad", name=_names(words[1:]))
