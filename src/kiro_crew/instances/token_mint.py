@@ -40,7 +40,7 @@ from kiro_crew.instances.constants import (
 from kiro_crew.instances.ssh_tunnel_manager_child_text import _strip_benign_ssh_noise
 from kiro_crew.platform_compat import kill_and_reap
 from kiro_crew.program_resolution import path_via, resolution_record
-from kiro_crew.security import redact
+from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.ssh_auth_refusal import is_ssh_auth_refusal
 
 logger = logging.getLogger(__name__)
@@ -1100,15 +1100,16 @@ async def _redacted_stderr(
     its last (*keep_end*) or first *limit* characters.
 
     Redacting before the cut keeps a secret's label and context in view. A
-    stderr whose middle was dropped shows only its head plus a note: the tail's
-    left cut can separate a secret from its label, while the head's right cut
-    leaves every label before its value. The text is at most ``_KEPT_PIPE_BYTES``
+    stderr whose middle was dropped shows only the safe prefix of its head plus
+    a note. The missing bytes could identify a secret on either side of the
+    gap, so neither the pending suffix nor the tail is shown. The text is at most ``_KEPT_PIPE_BYTES``
     per side, and the scan runs off the event loop: the redactors cost ~1s per MB
     and ``re`` holds the GIL.
     """
     data = pipe.whole_head() if pipe.dropped else pipe.head + pipe.tail
     text = _strip_benign_ssh_noise(data.decode("utf-8", "replace"))
-    safe = await asyncio.to_thread(redact, text) if text else ""
+    redact_text = StreamRedactor().feed if pipe.dropped else redact
+    safe = await asyncio.to_thread(redact_text, text) if text else ""
     kept = safe[-limit:] if keep_end else safe[:limit]
     if pipe.dropped:
         return (kept + "\n<rest of stderr omitted>").lstrip("\n")

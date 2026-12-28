@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import random
+import string
 import sys
 import tracemalloc
 
@@ -181,6 +183,35 @@ def test_mint_failure_omits_stderr_after_the_gap(fake_ssh, redacted_sizes):
     assert len(message) < 4 * tm._OUTPUT_SCAN_CHARS
     assert max(redacted_sizes) <= 2 * tm._KEPT_PIPE_BYTES
     assert peak < 16 * _MB, peak
+
+
+@pytest.fixture
+def split_key_stderr():
+    rng = random.Random(47)
+    secret = "".join(rng.choices(string.ascii_letters + string.digits + "+/", k=40))
+    line = "diagnostic line\n"
+    room = tm._KEPT_PIPE_BYTES - len(secret) - 1
+    head = (line * (room // len(line) + 1))[:room] + " " + secret
+    return secret, head + "\nAKIA" + "7" * 16 + "\n" + line * (tm._KEPT_PIPE_BYTES // len(line) + 1)
+
+
+@pytest.mark.parametrize("keep_end", [True, False], ids=["tail", "head"])
+def test_dropped_stderr_withholds_secret_before_its_id(split_key_stderr, keep_end):
+    secret, text = split_key_stderr
+    pipe = _pipe(text)
+    assert pipe.dropped and pipe.whole_head().endswith(secret.encode())
+    shown = asyncio.run(tm._redacted_stderr(pipe, keep_end=keep_end, limit=tm._KEPT_PIPE_BYTES))
+    assert secret not in shown
+    assert shown.endswith("<rest of stderr omitted>")
+
+
+def test_mint_error_withholds_secret_before_its_id(fake_ssh, split_key_stderr):
+    secret, text = split_key_stderr
+    fake_ssh(0, 0, 1, err_start=text)
+    with pytest.raises(tm.TokenMintError) as error:
+        asyncio.run(tm.mint_remote_token("cd-1"))
+    assert secret not in str(error.value)
+    assert "<rest of stderr omitted>" in str(error.value)
 
 
 def test_a_key_block_whose_begin_fell_in_the_dropped_middle_is_not_shown():
