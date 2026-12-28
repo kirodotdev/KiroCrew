@@ -173,6 +173,8 @@ async def test_a_managed_runs_text_cut_inside_a_link_reaches_its_card_hidden(cut
 
 
 _CALL = LLMEvent(kind=EVENT_TOOL_CALL, tool_call_id="c1", title="Read file")
+_CHILDS = LLMEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id="child-1", tool_call_id="c1")
+_HALF = len(_REPLY) // 2
 
 
 @pytest.mark.asyncio
@@ -180,23 +182,16 @@ _CALL = LLMEvent(kind=EVENT_TOOL_CALL, tool_call_id="c1", title="Read file")
     ("first", "between", "second", "result"),
     [
         ("It runs.", [_CALL], "It ended.", "It runs.\n\nIt ended."),
+        ("Look at foo.py", [_CALL], "It ended.", "Look at foo.py\n\nIt ended."),
         ("It runs. ", [_CALL], "It ended.", "It runs. It ended."),
-        (
-            "It runs.",
-            [
-                LLMEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id="child-1", tool_call_id="c1"),
-                _CALL,
-            ],
-            "It ended.",
-            "It runs.It ended.",
-        ),
-        (_REPLY[: len(_REPLY) // 2], [_CALL], _REPLY[len(_REPLY) // 2 :], redact(_REPLY)),
+        ("It ru", [_CHILDS, _CALL], "ns.", "It runs."),
+        (_REPLY[:_HALF], [_CALL], _REPLY[_HALF:], redact(_REPLY)),
     ],
-    ids=["own-call", "own-space", "child-call", "inside-a-value"],
+    ids=["own-call", "held-word", "own-space", "child-call", "inside-a-value"],
 )
-async def test_only_the_runs_own_call_sets_two_parts_apart(first, between, second, result) -> None:
+async def test_a_report_sets_the_runs_own_parts_apart(first, between, second, result) -> None:
     # The last case: no blank line may hide a value from the redaction of the whole reply.
-    info, frames = await _run_managed(
+    info, _frames = await _run_managed(
         [
             LLMEvent(kind=EVENT_TEXT_CHUNK, text=first),
             *between,
@@ -204,8 +199,7 @@ async def test_only_the_runs_own_call_sets_two_parts_apart(first, between, secon
         ]
     )
 
-    sent = "".join(extra["text"] for etype, extra in frames if etype == "subagent_chunk")
-    assert info.result == sent == info.streaming_text == result
+    assert info.result == result
 
 
 @pytest.mark.parametrize("query", [{}, {"offset": "1", "limit": "1"}])

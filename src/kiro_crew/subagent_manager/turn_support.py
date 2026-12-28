@@ -84,37 +84,45 @@ async def counted(events: Any, seen: list[int], info: Any) -> AsyncIterator[Any]
 
 
 class Parts:
-    """Where a part of a run's reply ended, so that the next one starts after a blank line.
+    """Where the parts of a run's reply end, so that its report sets them apart.
 
     The run's own tool call, or a turn that a job's end starts, ends a part. A child's
-    call does not: it can land between two chunks of one value.
+    call does not: it can land in the middle of a sentence.
     """
 
-    end = -1  # the length the reply had there
-    _child_call = ""  # a child's call, whose own frame names no child
+    def __init__(self) -> None:
+        self.ends: list[int] = []  # the length of the reply at each
+        self._child_call = ""  # a child's call, whose own frame names no child
 
-    def note(self, event: Any, so_far: str) -> None:
-        """End the part *so_far* at the run's own tool call or approval request."""
+    def note(self, event: Any, length: int) -> None:
+        """End the part at *length* when *event* is the run's own call or request for one."""
         from kiro_crew.llm_helpers import EVENT_PERMISSION_REQUEST, EVENT_TOOL_CALL
 
-        if event.sub_session_id:
-            self._child_call = event.tool_call_id or ""
-        own = not (event.sub_session_id or event.native_child_call)
-        own = own and not (self._child_call and event.tool_call_id == self._child_call)
-        if own and event.kind in (EVENT_TOOL_CALL, EVENT_PERMISSION_REQUEST):
-            self.end = len(so_far)
+        call = getattr(event, "tool_call_id", "") or ""
+        if getattr(event, "sub_session_id", ""):
+            self._child_call = call
+        elif getattr(event, "native_child_call", False) or (call and call == self._child_call):
+            return
+        elif event.kind in (EVENT_TOOL_CALL, EVENT_PERMISSION_REQUEST):
+            self.ends.append(length)
 
-    def gap(self, so_far: str, text: str, redactor: Any) -> str:
-        """The blank line to put before *text*, or ``""``.
+    def apart(self, text: str) -> str:
+        """The whole reply *text* with a blank line where two parts meet without a space.
 
-        ``""`` too while *redactor* holds a value that *text* may go on with: a break in
-        the saved reply would hide that value from the redaction of the whole.
+        *text* as it is when that would change what redaction hides in it: a value the
+        model wrote around a call must still be read whole.
         """
-        if self.end != len(so_far) or redactor.held or redactor.discarding:
-            return ""
-        if not so_far or not text or so_far[-1].isspace() or text[0].isspace():
-            return ""
-        return "\n\n"
+        from kiro_crew.security import redact
+
+        cuts = [0]
+        for end in sorted(set(self.ends)):
+            if 0 < end < len(text) and not (text[end - 1].isspace() or text[end].isspace()):
+                cuts.append(end)
+        if len(cuts) == 1:
+            return text
+        parted = "\n\n".join(text[a:b] for a, b in zip(cuts, [*cuts[1:], len(text)]))
+        same = redact(parted).replace("\n\n", "") == redact(text).replace("\n\n", "")
+        return parted if same else text
 
 
 def shows_something(event: Any) -> bool:

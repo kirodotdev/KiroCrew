@@ -884,7 +884,7 @@ async def _run_inner_impl(
                 _wake_now, _read_wake = _read_wake, False
                 _own_calls.clear()
                 if _wake_now:
-                    _parts.end = len(result_text)
+                    _parts.ends.append(len(result_text))
                     _source = client.stream_unsolicited(prompt_timeout)
                 elif prompt_timeout is None:
                     _source = client.stream(_prompt)
@@ -1368,7 +1368,7 @@ async def _run_inner_impl(
             await _send_thinking(_thinking.release_at_boundary())
         if event.kind != EVENT_TEXT_CHUNK and _rts.shows_something(event):
             await _send_text(_text.release_at_boundary())
-            _parts.note(event, result_text)
+            _parts.note(event, len(result_text))
         if event.kind == EVENT_TEXT_CHUNK:
             # The CC/raw provider only learns its served model once the
             # backend answers the first turn, and a KAS start that went on
@@ -1397,8 +1397,7 @@ async def _run_inner_impl(
                         logger.debug(
                             "Failed to persist refined model for %s", info.id, exc_info=True
                         )
-            _gap = _parts.gap(result_text, event.text, _text)
-            result_text += (_chunk := _gap + event.text)
+            result_text += event.text
             _final_segment += event.text
             if event.text.strip():
                 _refused_text = ""  # a model answered after a refusal hop
@@ -1408,11 +1407,11 @@ async def _run_inner_impl(
                 _attempt_has_text = True
                 info.streaming_text = ""
             # Before the file starts off the loop: a Stop in that wait still delivers this text.
-            await _send_text(_gap + _text.feed(event.text) + _text.release_sentence_end())
+            await _send_text(_text.feed(event.text) + _text.release_sentence_end())
             if _result_file_started:
                 # A refused append starts the file over on the next
                 # chunk, so a lost chunk leaves no hole mid-file either.
-                _result_file_started = await self._manager._append_result_chunk(info, _chunk)
+                _result_file_started = await self._manager._append_result_chunk(info, event.text)
             else:
                 _result_file_started = await self._manager._start_result_file(info, result_text)
         elif event.kind == EVENT_THINKING_CHUNK:
@@ -1771,7 +1770,7 @@ async def _run_inner_impl(
             # The hop cut them from result.txt, which a refused ending never rewrites.
             # On the loop, like the warning below: no await before the ending.
             write_result_chunk(info.id, _refused_text)
-    result_text = strip_quoted_markers(strip_steering_markers(result_text))
+    result_text = strip_quoted_markers(strip_steering_markers(_parts.apart(result_text)))
     # Strip [OPTIONS: ...] tags and redact sensitive content
     cleaned, _ = extract_options(result_text) if result_text else (result_text, [])
     # Read before the fallback annotation, which is not a reply.
