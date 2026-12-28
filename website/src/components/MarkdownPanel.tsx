@@ -245,6 +245,13 @@ export interface MarkdownPanelHandle {
    *  disk first, the way the close does, so a file deleted under a live stream
    *  is found before the buffer -- then its only copy -- is replaced. */
   requestNavigate: (nav: (stillClean: () => boolean) => void) => void
+  /** Whether this panel holds comments nothing else has: an open comment draft,
+   *  or added comments a full localStorage refused to store. For a host that
+   *  closes the tab without `requestClose` (a batch close asks once for many). */
+  hasUnsavedComments: () => boolean
+  /** Drop what `hasUnsavedComments` reports, after the host's own confirmation:
+   *  the open draft's saved copy and the refused-save record. */
+  discardComments: () => void
 }
 
 export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPanel({ filePath, content, binary, partial, placeholder, onContentChange, onDiskContent, onSave, onClose, liveWatch, onSubmitComments, connected = true, connecting = false, onRefresh, reserveWidth, initialDiffMode, readOnly = false, onDiffModeChange, embedded, active = true, savedBaseline, revealLine, onRevealConsumed, browserRail, railOpen, onRailToggle, scrollMemoryKey, commentDraftKey, onFolderOpen, onFileOpen, onPopout, onLastCopyChange, commentStatus }: Props, ref) {
@@ -1307,7 +1314,15 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // received the promise could `act()` on it un-awaited and wedge React's act
   // scope in tests — the close outcome is observable via onClose only. The
   // same for `requestNavigate`: its outcome is the `nav` call.
-  useImperativeHandle(ref, () => ({ requestClose: (opts) => { void guardedClose(opts?.beforePrompt) }, requestNavigate: (nav) => { void guardedNavigate(nav) } }), [guardedClose, guardedNavigate])
+  useImperativeHandle(ref, () => ({
+    requestClose: (opts) => { void guardedClose(opts?.beforePrompt) },
+    requestNavigate: (nav) => { void guardedNavigate(nav) },
+    hasUnsavedComments: () => hasCommentDraft() || (!readOnly && commentsSaveFailed(commentsKey)),
+    discardComments: () => {
+      clearActiveDraftSlot()
+      if (!readOnly) forgetCommentsSaveFailure(commentsKey)
+    },
+  }), [guardedClose, guardedNavigate, hasCommentDraft, clearActiveDraftSlot, readOnly, commentsKey])
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {

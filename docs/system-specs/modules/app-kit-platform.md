@@ -4456,8 +4456,10 @@ than at one gate, so it is not folded into the approved set.
 held: `not_declared` (no `permissions.sessionApproval`), `consent_pending`,
 `disabled`, or `unavailable` (nothing readable, or the record and the enabled
 read disagree). Every `403 session_approval_not_granted`, from
-`deny_session_approval_caller` and from the question routes' post-body recheck,
-is built by `dashboard/session_approval_refusal.py`. It reads the cause again
+`deny_session_approval_caller`, from the question routes' post-body recheck and
+from the channel approve route's app-grant check and its re-read after the body
+(`handlers_channel._refuse_app_without_session_approval`), is built by
+`dashboard/session_approval_refusal.py`. It reads the cause again
 off the event loop, after the decision, and returns it as `cause`, with `error`
 saying who clears it: the developer adds
 `"sessionApproval": true` and updates the app (which disables it until the owner
@@ -7975,6 +7977,7 @@ and dispatches the row; no app markup or code runs in the menu.
   and with it `session_create_item: { app, id }`, the row it ran, for the title
   notice below (`createChatSlot` sends the field only when a row is named). The server judges
   it as the project route judges a pick (`probe_project_dir`: real path, a directory,
+  where a failed lookup counts as no directory,
   not sensitive; then not inside the data home), the overlap judged for the backend
   the new chat will launch on (`slot_birth_project._birth_spawn_backend`), so a
   directory a Claude chat's launch accepts is not refused on the create, and applies
@@ -17025,6 +17028,21 @@ or `kept`, and rejects with the gateway's refusal, `409 session_files_not_remove
 transcript that is still there included, so a page never reports a delete that did not
 happen. One exception: a chat whose record cannot be read answers as if there were none,
 and nothing is removed.
+
+**What such a chat is doing (level 125).** `useChatActivity(slotKey)`
+(`app-sdk/chatActivity.ts`, its rule in `chatActivityState.ts`) answers `idle`, `running`, `approval`, `question` or `failed`, with
+no text and no tool name. The rule is the session list's: `inferLane` on the chat's row, with
+the signals the list files it by (`laneExtrasFor`, the sub-agent, workflow and automation
+selectors, `crewLaneSets`). The hook reads `needs_full_chat` first, as
+`desktop_agent_sessions_state` does, so an MCP server's question, which holds an approval open
+too, is a `question`. It splits what the list files together: an interrupted turn that nothing
+newer overrides is `failed`, and a turn that waits in fair admission or an armed loop between its turns
+is `idle`. It asks the gateway nothing of its own: the socket's connect snapshot is the first
+read and the read after a reconnect, in a desktop window too, and a teammate's list has only the
+chats they may see. The page gets a state only for a chat its declaration covers (`coversChat`:
+the app is on in the shared `['apps']` list, no other installed app's prefix overlaps its own, and
+the key is under its prefix or, with `ownKey`, its own name) whose row is a plain chat no app owns. That is the scope of the call and not the
+gateway's admission of a create: a page's code runs in the dashboard's document.
 
 **Not a staged grant.** An app page's code runs in the dashboard's own document, so the
 declaration adds no reach its code lacks; as with `chatSlots` (§41) it names the seam

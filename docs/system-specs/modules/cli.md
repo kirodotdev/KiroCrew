@@ -3857,7 +3857,8 @@ pins the contract.
     AppArmor profile and has none on disk, neither ours nor one written by hand for
     this launcher, it instead says that agents cannot run in their sandbox without
     one, and prints one command for an administrator that writes and loads it, or why
-    there is none (`apparmor.without_sudo_advice`).
+    there is none (`apparmor.without_sudo_advice`). A write or a load that fails leaves no
+    file, so the command can be pasted again.
     `cli.sh`'s Next steps
     mark the `service install` line `asks for sudo on Linux` for the same reason
     (run without `sudo` in front: a root `HOME` would write the installer's venv
