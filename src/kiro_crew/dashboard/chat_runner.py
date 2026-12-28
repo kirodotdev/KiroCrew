@@ -133,7 +133,7 @@ from kiro_crew.dashboard import desktop_run, directive_queue
 from kiro_crew.dashboard import engine_fallback as _engine_fallback
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches
 from kiro_crew.dashboard import run_clock as _run_clock
-from kiro_crew.dashboard import trace_binding
+from kiro_crew.dashboard import trace_binding, turn_credit_cap
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import START_BACKGROUND_META_KEY  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY as _TURN_ACTOR_META_KEY
@@ -163,6 +163,7 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
     _overflow_recovered,
     _overflow_superseded,
     _pre_token_transient_step,
+    _settle_first_turn_history,
     _strippable_sid,
 )
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
@@ -415,7 +416,9 @@ from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_turn.turn_reply_seams import (  # noqa: F401
     _flush_thinking_stream,
+    _item_hears_error,
     _notify_turn_died,
+    _person_wait_over,
     _ring_turn_died,
 )
 from kiro_crew.dashboard.chat_turn.turn_settle import _turn_settle_answer
@@ -519,6 +522,7 @@ from kiro_crew.dashboard.steer_settle import (
     possibly_consumed_steers,
     settle_consumed_steers,
 )
+from kiro_crew.dashboard.turn_billed import _note_turn_billed  # noqa: F401
 from kiro_crew.dashboard.turn_dispatch import (
     claim_turn_limit,
     spawn_guarded_turn,
@@ -1225,6 +1229,8 @@ async def _run_chat(
     # marker on an idle chat (``handlers/kas_workflows.py``); a marker it queued says
     # so on its queue entry instead (``DRAINS_ALONE_META``).
     _router_marker: bool = False,
+    # A ``/v1/responses`` request started this turn, so its credit cap counts it.
+    _capped_request: bool = False,
 ) -> None:
     """Stream LLM response into *slot*.  Survives browser disconnect."""
     # An app wrote a grant's prompt, so nothing marks it as the person's words or act.
@@ -1289,6 +1295,7 @@ async def _run_chat(
         _router_marker=_router_marker,
         _message_is_typed=_message_is_typed and not _app_wrote,
     )
+    turn._counts_to_cap = turn_credit_cap.started(turn, _capped_request, _queued_entries)
     # Bench timing (KIROCREW_TURN_TIMING): top-level user prompts only, the
     # same population as the TTFT histogram.
     _timed = _prompt_depth == 0 and not _synthetic_payload and not _agent_started
@@ -1390,11 +1397,8 @@ async def _run_chat(
         message = turn.message
         if _recorded:
             turn_timing.mark("prompt_built")
-        if runtime_fabric_on():
-            # Background work yields only while a person waits on the claim and the build.
-            from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
-
-            cpu_lane.person_turn_end(turn)
+        # Background work yields only while a person waits on the claim and the build.
+        _person_wait_over(turn, build=True)
 
         # No await from here to the stream loop: begin_turn (in _turn_dispatch_gates) and the
         # stream's turn registration stay one yield-free span.
@@ -1490,10 +1494,7 @@ async def _run_chat(
                 turn_timing.note_first_event()
                 turn_timing.tool_event(event)
             turn._first_event.mark("event")
-            if runtime_fabric_on():
-                from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
-
-                cpu_lane.person_frame_close(turn)
+            _person_wait_over(turn, frame=True)
             if is_visible_output(event):
                 # Thinking excluded: the first text or tool call ends the wait
                 # the person sees (``first_visible_ms`` beside ``ttft_ms``).
@@ -1793,6 +1794,10 @@ async def _run_chat(
             )
         ):
             await _on_acp_image_unsupported(turn, exc, _image_replay_owed)
+        elif turn_credit_cap.ends_on_error(turn):
+            if turn._turn_emitted and turn._first_turn_history_assembled:
+                _settle_first_turn_history(state, session_key)
+            await _on_acp_error_card(turn, exc)
         elif await _pre_token_transient_step(turn, exc):
             pass
         elif turn._turn_emitted and acp_error_is_transient(exc) and not slot._posttoken_retry_used:
@@ -1828,7 +1833,9 @@ async def _run_chat(
             await _on_acp_error_card(turn, exc)
     except AcpRequestTimeout as exc:
         turn._msg = str(exc)
-        await _on_request_timeout(turn, exc, agent_started=_agent_started)
+        await _on_request_timeout(
+            turn, exc, single_attempt=_agent_started or turn_credit_cap.ends_on_error(turn)
+        )
     except _AppAgentNotLoaded as exc:
         await _on_app_agent_not_loaded(turn, exc)
     except SessionClosingError:
@@ -1840,11 +1847,7 @@ async def _run_chat(
         if _agent_started:
             # Before the queue hand-off below, which can skip chat_done; never raises.
             _wake_turn_ended(state, slot.key)
-        if runtime_fabric_on():
-            from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
-
-            cpu_lane.person_turn_end(turn)
-            cpu_lane.person_frame_close(turn)
+        _person_wait_over(turn, build=True, frame=True)
         _disarm_first_event_notice(turn)
         trace_turns.release_turn_root(_trace_root)
         state.release_turn_heartbeat(turn)
@@ -1887,11 +1890,7 @@ async def _run_chat(
         # The step-limit arm runs before the Stop hook, so its note rings unless the
         # person took the chat back after it (_step_limit_still_owed). A Stop or a close
         # while a give-up arm or the cleanup above awaits settles the error note too.
-        _bound_error = False
-        if turn.died_notice and runtime_fabric_on():
-            from kiro_crew.dashboard import worker_recovery  # noqa: PLC0415 -- on only
-
-            _bound_error = await worker_recovery.item_hears_error(turn)
+        _bound_error = bool(turn.died_notice) and await _item_hears_error(turn)
         if turn.died_notice and (
             turn.died_notice not in ("chat_stopped_step_limit", "chat_stopped_error")
             or _step_limit_still_owed(turn)

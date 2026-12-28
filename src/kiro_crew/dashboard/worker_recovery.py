@@ -49,7 +49,7 @@ from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
 
 from kiro_crew import session_ledger, work_ledger
-from kiro_crew.dashboard import owed_tabs
+from kiro_crew.dashboard import owed_tabs, turn_credit_cap
 from kiro_crew.dashboard.chat_utils_injected_rows import SESSION_START_FAILED_KIND
 from kiro_crew.remote_dispatch_mailbox import is_mailbox
 from kiro_crew.turn_class import binding_on_disk as is_bound
@@ -1182,9 +1182,12 @@ def takes_dead_turn(turn: Any, note: str) -> bool:
     Called at the dead-turn bell's one choke point. False leaves the bell to ring
     as today: an unbound session, or a note no resume would cure. A failed start
     :func:`retries_start` handed over only silences the bell; a turn that died
-    before it had a client and was handed over by nothing keeps the bell. Reads the
+    before it had a client and was handed over by nothing keeps the bell, and so does
+    a capped request's own turn, which is not retried. Reads the
     binding from the turn (:func:`read_bound`), never the disk: it runs on the loop.
     """
+    if turn_credit_cap.ends_on_error(turn):
+        return False
     if getattr(turn, "bound_unread", False):
         return False  # its item is unknown, and may wait for an answer
     if not getattr(turn, "worker_bound", False):
@@ -1223,9 +1226,12 @@ def retries_start(turn: Any, error_text: str) -> bool:
 
     Only a start whose turn rang the dead-turn bell (``died_notice``) is retried: a
     deterministic refusal (a capability or memory refusal) carries its own fix and
-    a retry repeats it, so it keeps today's ``blocked`` report at once. Reads the
+    a retry repeats it, so it keeps today's ``blocked`` report at once. A capped
+    request's own start is not retried either. Reads the
     binding from the turn (:func:`read_bound`), never the disk: it runs on the loop.
     """
+    if turn_credit_cap.ends_on_error(turn):
+        return False
     if not getattr(turn, "died_notice", None) or not getattr(turn, "worker_bound", False):
         return False
     if not auto_resume_on():  # off: reported blocked at once, as for an unbound session

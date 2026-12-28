@@ -1367,7 +1367,8 @@ async def _recent_by_name(
 ) -> dict[str, dict]:
     """The rows of *sessions* the recent-session restore builds (``recent_candidates``), in
     order, by the name of their slot. None of a chat the open-tab restore still reads, nor of
-    one that gave it no answer: that one is told and kept already."""
+    one that gave it no answer: that one is told and kept already. Of two such rows that
+    open as one slot, the one whose file the slot saves to wins."""
     candidates = await run.files.read(
         recent_candidates,
         run.conv_log,
@@ -1376,11 +1377,16 @@ async def _recent_by_name(
         cutoff=cutoff,
         skip=frozenset(run.files.unanswered | run.files.beside | run.being_deleted),
     )
+    from kiro_crew.history import transcript_stem
+
     found: dict[str, dict] = {}
     for candidate in candidates:
-        name = _recent_session_slot_name(candidate.get("key", ""))
-        if name is not None:
-            found.setdefault(name, candidate)
+        key = candidate.get("key", "")
+        name = _recent_session_slot_name(key)
+        if name is None:
+            continue
+        if name not in found or transcript_stem(slot_transcript_key(name)) == transcript_stem(key):
+            found[name] = candidate
     return found
 
 
@@ -1470,8 +1476,6 @@ async def _build_recent_session(
     :class:`_BeingDeleted`; a session that is to be left alone (closed, deleted or already
     open by now) is ``False``.
     """
-    from kiro_crew.dashboard.state import _normalize_slot_key
-
     state, conv_log, reads, files = run.state, run.conv_log, run.reads, run.files
     key = session.get("key", "")
     meta, messages, _member_id, agent, effort_marker, tail = await files.read(
@@ -1541,7 +1545,5 @@ async def _build_recent_session(
             pending_backfills=run.pending_backfills,
             lazy_tail=tail,
         )
-    # By the tab's own name: an old file name gives *slot_name* a prefix the tab lacks.
-    slot = state._slots.get(_normalize_slot_key(slot_name))
-    await _unsaved_notice.note(state, slot, key, read=files.read)
+    await _unsaved_notice.note(state, state._slots.get(slot_name), key, read=files.read)
     return slot_name in state._slots

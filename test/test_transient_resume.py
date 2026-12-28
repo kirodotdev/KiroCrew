@@ -419,6 +419,38 @@ def test_which_errors_count() -> None:
     assert tr.ended_on_transient(nested, _acp_error(**base | {"throttle": True}), None) == ""
 
 
+@pytest.mark.parametrize("bound", [False, True])
+@pytest.mark.parametrize("capped", [False, True])
+def test_a_capped_requests_own_turn_is_not_carried_on(monkeypatch, rung, bound, capped) -> None:
+    """``crew.max_credits``: its first error ends the request, so nothing sends it again."""
+    handed: list[str] = []
+
+    async def on_dead_turn(_self: Any, _turn: Any, reason: str, *_rest: Any) -> None:
+        handed.append(reason)
+
+    monkeypatch.setattr(wr._Recovery, "on_dead_turn", on_dead_turn)
+    slot = _died_slot()
+    turn = _turn(_state(slot), slot)
+    turn.worker_bound, turn._counts_to_cap, turn.died_notice = bound, capped, "chat_stopped_error"
+
+    async def main() -> tuple[bool, bool, int]:
+        took = wr.takes_dead_turn(turn, "chat_stopped_error")
+        start = wr.retries_start(turn, "MCP timeout")
+        rec = wr.recovery(turn.state)
+        waits = len(rec.chat_waits)
+        if rec.task:
+            rec.task.cancel()
+        await asyncio.sleep(0)
+        return took, start, waits
+
+    took, start, waits = asyncio.run(main())
+    if capped:
+        assert (took, start, waits, handed) == (False, False, 0, [])
+    else:
+        assert took is True and start is bound
+        assert (waits, handed) == ((0, ["error", "start_failed"]) if bound else (1, []))
+
+
 def test_a_persons_resume_is_not_paced_behind_workers(monkeypatch) -> None:
     monkeypatch.setattr(
         wr, "RESUMES_PER_SEC", 1000.0

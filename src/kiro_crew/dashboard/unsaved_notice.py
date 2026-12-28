@@ -1,9 +1,10 @@
 """Say so when a chat opened from an old file name cannot save new messages.
 
-An earlier version could store a dashboard chat as
-``dashboard_dashboard_<name>.jsonl``. Such a chat is read from that file, but every
-save goes to ``dashboard_<name>.jsonl``. The save guard finds no file there, takes the
-chat for a deleted one and drops the rows. Nothing here changes a file.
+A tab saves to ``dashboard_<tab name>.jsonl``. An earlier version could store a chat as
+``dashboard_dashboard_<name>.jsonl``, or under letters a tab name does not keep
+(``dashboard_café.jsonl`` opens as the tab ``caf-``). Such a chat is read from its file, but
+the save guard finds no file at the tab's own name, takes the chat for a deleted one and
+drops the rows. Nothing here changes a file.
 """
 
 from __future__ import annotations
@@ -24,12 +25,13 @@ logger = logging.getLogger(__name__)
 _REREAD_SECS = 0.05
 
 
-def has_old_name(key: str) -> bool:
-    """Whether *key* names a ``dashboard_dashboard_<name>`` transcript. String work only."""
-    from kiro_crew.history import ConversationLog, transcript_stem
+def saves_elsewhere(slot: _ChatSlot, history_key: str) -> bool:
+    """Whether *slot* saves to another file than the one *history_key* names. String work
+    only, so a chat under its own name costs no read."""
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.history import transcript_stem
 
-    stem = transcript_stem(key)
-    return ConversationLog._canonical_key(stem) != stem
+    return transcript_stem(slot_history_key(slot)) != transcript_stem(history_key)
 
 
 def _save_is_refused(log: ConversationLog, slot: _ChatSlot) -> bool:
@@ -131,9 +133,15 @@ async def note(
     them. Never raises: the chat opens without the row when the question has no answer.
     *read* runs the disk reads off the loop; the start passes its own, which has a time limit.
     """
+    from kiro_crew.dashboard.relay_archive import is_cron_run_read_only, is_relay_archive
+
     log = state.conversation_log
-    if slot is None or log is None or not has_old_name(history_key):
+    if slot is None or log is None or not history_key:
         return False
+    if not saves_elsewhere(slot, history_key):
+        return False
+    if is_cron_run_read_only(slot) or is_relay_archive(slot):
+        return False  # a read-only chat takes no new message, so it has none to lose
     if not slot._disk_meta_created_at and slot.memory_mode == "persistent":
         # The first turn writes the plain file's metadata line (``bind_session_execution``),
         # and the guard, with no creation time to compare, then lets every save through.
