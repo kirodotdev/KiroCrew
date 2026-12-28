@@ -321,9 +321,8 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   `@bot`. A subscription to `message.received`, the shim's, gets every kind
   under that name with `data.kind` telling them apart.
 - **Switches.** Kiro bot messaging has one Feature Preview, `bot_messaging`
-  (`dashboard.feature_previews.bot_messaging`, on by default through
-  `FEATURE_PREVIEW_DEFAULT_ON`; the owner's saved `false` turns it off), and it is the only
-  switch it needs: it has no `FEATURE_PREVIEW_REQUIRES` row, so neither
+  (`dashboard.feature_previews.bot_messaging`, default off), and it is the
+  only switch it needs: it has no `FEATURE_PREVIEW_REQUIRES` row, so neither
   `mcp_events` nor `slack_v2` is needed. Its own host streams its server's events
   (`events/stream`), so the events it needs start with it; `mcp_events` (the auto
   events shim for kit servers) and the `slack_v2` servers stay off until they are
@@ -340,37 +339,40 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   starts, every `/v1/crew/bot-messaging/*` route answers the owner 404 `not_found`
   (an app is refused first, 403 `owner_only`, on or off),
   the Bot list shows no Channels section, and no channel session mounts its tools.
+  Nothing under `<data home>/channel-host/builtin` is deleted, so the channels and
+  their messages are back when it is turned on again.
   On, the routes are the machine owner's alone: a Shared Crew teammate, whom the
   owner gate admits, gets 403 `owner_only` (`is_host_owner_dashboard_request`),
   since a post there leads as the owner's.
-- **Channels policy.** Kiro bot messaging is a built-in feature that supports
-  Bots, not a chat app, so the `channels` scope does not govern it: its start,
-  its events (no `boot.admit`), each Bot's posting (`bot_messaging_boot.bot_posts_permitted`,
-  the facade's `connect._serve` under `--builtin`) and its own server ask no
-  `channels` rule, its pinned conversation list (`allowed_channel_ids`)
-  included: the host that starts it (`ChannelHost(builtin=True)`) runs its
+- **Governance.** Kiro bot messaging is a built-in feature that supports
+  Bots, not a chat app, so neither the `channels` scope nor `capabilities.messaging`
+  governs it: its start, its events (no `boot.admit`), each Bot's tools
+  (`bot_messaging_boot.bot_posts_permitted`, the facade's `connect._serve` under
+  `--builtin`) and its own server ask neither, and a pinned conversation list
+  (`allowed_channel_ids`) does not hold it: the host that starts it (`ChannelHost(builtin=True)`) runs its
   posture gate as `posture --builtin`, which permits every conversation, so the
   exemption follows what the server is, never its name. The same server package
   run as a `channel_servers` entry gets the plain gate and keeps the list. Only its
-  Feature Preview turns it on or off (an LTS build reads every preview off), and
-  each Bot's posting still asks the Bot session's `capabilities.messaging` grant.
-  On by default, it starts on a fresh boot, so the host's state directories are
-  made owner-only (`owner_only_files.ensure_directory`) and the server process
+  Feature Preview turns it on or off (an LTS build reads every preview off). A Bot
+  with no chat session has no identity, so both places still refuse it. Membership,
+  the home-channel limit, redaction and tool approval are unchanged, and
+  `capabilities.messaging` still holds every other agent message, every
+  `channel_servers` entry's tools included.
+  The host's state directories are made owner-only
+  (`owner_only_files.ensure_directory`) and the server process
   runs under a `077` umask, keeping its database and logs owner-only too.
-  That grant is its only check, so both places ask it `fail_closed`: an error
-  evaluating it refuses the post (an outside server's facade keeps the default).
   When the `channels` policy (enterprise or local) or the host profile would have
   held `bot-messaging` as a chat app (it refuses the member: a matching deny, or an
   allow list, empty included, that does not list it), has an allow or deny entry
   that matches it (its name, `*`, `bot-*`), or pins a `posture` for it (its
   conversation list included), the start logs one warning, naming each, that the
   policy no longer limits bot messaging and that the `bot_messaging` setting turns
-  it on or off (`bot_messaging_boot.warn_if_channels_would_hold_it`). A `channel_servers` entry is
+  it on or off (`bot_messaging_boot.warn_if_channels_would_hold_it`); a denied
+  `capabilities.messaging` logs a warning of its own (`warn_if_messaging_would_hold_it`). A `channel_servers` entry is
   an outside chat app whatever it is named, so one whose name or `channel_type` is
   `bot-messaging` is still held by an allowlist that leaves it out, and its events
   by its pinned conversation list (`boot.admit`). A post a Bot's facade refuses
-  names the refusal's own reason (`ChannelBridge`'s `refusal`), so a
-  `capabilities.messaging` denial is never reported as a channels one. A channel
+  names the refusal's own reason (`ChannelBridge`'s `refusal`). A channel
   server granted to a Bot under the name `bot-messaging` keeps that name and its
   tools in the Bot's own chat, which then mounts no home-channel tools, and the
   chat's spec build logs a warning saying so (`bot_grant.granted_chat_spec`).
@@ -433,7 +435,7 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   moves it then. A queued event waits while its server is not ready
   (`ChannelHost._deliver_for`), so no Bot turn starts without it. The route and queue files are
   read off the event loop (`Routes.load`, `Delivery.resume`). Each
-  delivery asks Bot membership only, no `channels` rule (see *Channels policy*).
+  delivery asks Bot membership only, no `channels` rule (see *Governance*).
   A membership change reaches no session. The way out is the same: the server
   still asks `CHANNEL_POSTURE_GATE` (`kirocrew_channel_bot_messaging/posture.py`)
   about each conversation a Bot's tool call names and each one
@@ -557,10 +559,8 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   as the built-in channels scrub a Bot's post) both in what a Bot's session reads
   and in the owner's messages route, since a Bot can post with its own key past
   the facade's scrub and a stored sender name proves nothing. Each Bot's key file names the Bot's own chat session
-  (`bot_messaging.bot_sessions`): the facade's two gates and the host's
-  `set_posting` loop judge that session, the `dashboard` surface every channel
-  session of the Bot shares, and `boot.bot_permitted` answers no for an empty
-  session. The facade entry carries the env the host
+  (`bot_messaging.bot_sessions`): the facade and the host's
+  `set_posting` loop refuse a Bot whose key file names none. The facade entry carries the env the host
   gives its gate commands (`host._gate_env`: `PYTHONPATH`, the profile and policy
   inputs), since it imports `kiro_crew` and boots the same ceiling. When the Bot's own chat was never opened, the
   host opens it as the Bots page does (`members_thread.open_member_thread`).
@@ -616,7 +616,7 @@ session's MCP traffic to the server through `channel_host/facade_bridge.py`'s
 follows no redirect. On every `tools/call` it asks the two gates the core
 `send_message` tool asks, for the bot's own session (both written into the key
 file): its `capabilities.messaging` grant and its `channels` member for the entry's
-`channel_type`. It boots the platform first so the policy ceiling is read. It answers a denied call with an
+`channel_type`; Kiro bot messaging's own server asks neither (*Governance* above). It boots the platform first so the policy ceiling is read. It answers a denied call with an
 error and sending nothing, and it passes every string argument through
 `redact_exfiltration_urls_then_credentials`, the scrub the built-in channel posts
 get. A bot the entry does not name has no key: `connect` exits 2 with one line and
@@ -1550,7 +1550,7 @@ and the turn go on.
   model-tool calls until the host says that bot may post (`set_posting`, a
   `harness` tool the host calls with each bot's events key when the server starts
   and every 30 s, from the bot session's `capabilities.messaging` grant and its
-  `channels` member). The calls for one bot are sent one at a time, so a removed bot's
+  `channels` member; for Kiro bot messaging, only that the bot has a session). The calls for one bot are sent one at a time, so a removed bot's
   no is the last one sent: the removal waits for a yes in flight, at most `REVOKE_WAIT_SECS`
   (90 s) with its own call, and past that the restart alone takes the keys away. A yes
   the host gave up on may still land after the no; the same restart ends it. The

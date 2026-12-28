@@ -7,10 +7,9 @@ server's events itself. It needs no
 ``channel_servers.servers`` entry: the server is the packaged
 ``kirocrew_channel_bot_messaging``, and every Bot record is one of its bots.
 
-Bot messaging is a built-in feature that supports Bots, not a chat app: no
-``channels`` rule applies to its start, events or posting. Only the Feature
-Preview turns it on or off, and each Bot's posting still asks that Bot's
-``capabilities.messaging`` grant.
+Bot messaging is a built-in feature that supports Bots, not a chat app: neither a
+``channels`` rule nor ``capabilities.messaging`` applies to its start, events or
+tools. Only the Feature Preview turns it on or off.
 """
 
 from __future__ import annotations
@@ -40,6 +39,14 @@ CHANNELS_RULE_IGNORED = (
     "bot messaging: the channels policy no longer limits bot messaging (%s); "
     "it is a built-in feature: turn it on or off with the bot_messaging setting "
     "(Settings > Developer > Feature previews) instead"
+)
+
+#: Logged at start when ``capabilities.messaging`` is denied: it stops every other
+#: agent message, not these.
+MESSAGING_RULE_IGNORED = (
+    "bot messaging: capabilities.messaging does not limit bot messaging (%s); "
+    "Bots still post in Kiro Crew's own channels. Turn it off with the bot_messaging "
+    "setting (Settings > Developer > Feature previews) instead"
 )
 
 
@@ -106,18 +113,39 @@ def warn_if_channels_would_hold_it() -> bool:
     return True
 
 
-async def bot_posts_permitted(session: str, member: str) -> bool:
-    """Whether one Bot may post through bot messaging now: the Bot session's own
-    ``capabilities.messaging`` grant. With no session there is no identity to
-    judge, so the answer is no. It is the only check, so an error evaluating it
-    refuses."""
-    if not session:
-        return False
-    from kiro_crew.mcp_core_parts.governance import _vet_messaging_governance
+def warn_if_messaging_would_hold_it() -> bool:
+    """Log a warning when the policy, or the profile a Bot's chat runs under, denies
+    ``capabilities.messaging``: that does not limit bot messaging. Returns whether it
+    warned. Never raises.
+    """
+    from kiro_crew.channel_host import bot_messaging
 
-    return await asyncio.to_thread(
-        lambda: _vet_messaging_governance(session, "channel_server", fail_closed=True) is None
-    )
+    try:
+        from kiro_crew.platform.context import current_context
+        from kiro_crew.platform.governance import resolve
+        from kiro_crew.platform.governance_profiles import resolve_active_scope
+
+        # A Bot's chat is a dashboard session, so its surface profile is that one's.
+        decision = resolve(
+            getattr(current_context(), "governance", None),
+            resolve_active_scope(f"dashboard:{bot_messaging.SERVER}"),
+            "capabilities.messaging",
+            "",
+        )
+    except Exception:  # noqa: BLE001 - a warning only; nothing is gated on it
+        logger.debug("bot messaging: could not read capabilities.messaging", exc_info=True)
+        return False
+    if decision.permitted:
+        return False
+    logger.warning(MESSAGING_RULE_IGNORED, decision.reason)
+    return True
+
+
+async def bot_posts_permitted(session: str, member: str) -> bool:
+    """Whether one Bot may use bot messaging's tools now: any Bot with a chat session.
+    No governance rule is asked; with no session there is no identity, so the
+    answer is no."""
+    return bool(session)
 
 
 async def start_bot_messaging(orch: Any) -> None:
@@ -139,6 +167,7 @@ async def start_bot_messaging(orch: Any) -> None:
     if not started_with_preview:
         return
     await asyncio.to_thread(warn_if_channels_would_hold_it)
+    await asyncio.to_thread(warn_if_messaging_would_hold_it)
     chat = bot_messaging.BotMessaging(bot_messaging.state_root(), bot_messaging.Install())
     bot_messaging.set_running(chat)
 
