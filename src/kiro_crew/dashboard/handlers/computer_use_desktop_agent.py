@@ -1284,11 +1284,17 @@ def _seat_request(slot: Any, front: PromptFront, *, screenshots: bool) -> bool:
 async def _stop_turn(state: Any, slot: Any) -> None:
     """The slot stop path for the desktop chat's turn. Never raises."""
     try:
+        from kiro_crew import crew_pause
         from kiro_crew.dashboard.chat_handlers import _cancel_target, stop_slot_turn
 
         if not bool(getattr(slot, "turn_running", False)):
+            crew_pause.note_idle_stop(slot)
             return
-        await stop_slot_turn(state, slot, cancel_key=_cancel_target(slot), source="desktop_agent")
+        # A person's Stop: Resume all does not continue this turn.
+        await crew_pause.stop_for_person(
+            slot,
+            stop_slot_turn(state, slot, cancel_key=_cancel_target(slot), source="desktop_agent"),
+        )
     except Exception:
         logger.debug("desktop agent turn stop failed", exc_info=True)
 

@@ -634,7 +634,7 @@ async def deliver_to_session(
     # event, and the shim retries once the session can start a turn of its own.
     # shortcut: no mid-turn steer for an untrusted message; add one once a steer can
     # carry the untrusted mark.
-    if crew_pause.holds_slot(slot):
+    if crew_pause.holds_send(slot, person=owner):
         return False
     if slot.running:
         if not (steer and not untrusted):
@@ -795,13 +795,20 @@ async def stop_session(
     get_state: Callable[[], Optional["DashboardState"]], session_key: str
 ) -> None:
     """Cancel the turn running in *session_key*, as its Stop button does. No-op when idle."""
+    from kiro_crew import crew_pause
     from kiro_crew.dashboard.chat_handlers import stop_slot_turn
 
     state = get_state()
     if state is None:
         return
     slot = await _resolve_slot(state, session_key)
-    if slot is None or not slot.running:
+    if slot is None:
+        return
+    if not slot.running:
+        crew_pause.note_idle_stop(slot)
         return
     # Not escalated: a repeated press is one decision, never a hard kill.
-    await stop_slot_turn(state, slot, source="channel_server", escalate=False)
+    # A person's Stop: Resume all does not continue this turn.
+    await crew_pause.stop_for_person(
+        slot, stop_slot_turn(state, slot, source="channel_server", escalate=False)
+    )

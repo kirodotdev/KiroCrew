@@ -2024,6 +2024,18 @@ not retried for that fault: the conversation is already cleared and only the rec
 missing. A refused press shows a notice by cause:
 `slot_queue_pending` says to wait, `turn_in_flight` says to stop the turn first.
 
+**What Resume runs first.** Resume all owes each session the turn the pause stopped.
+Until that turn is handed back, whatever starts or queues without a person (a loop, a
+finished terminal command, another chat's or an app's message, a job's or a sub-agent's
+report) waits behind it and then runs once, in order. All of them ask one question,
+`crew_pause.holds_automatic` (`holds_queue` for a queue). A person's own words run first,
+and carry the thread on in place of a Continue. A person's Stop ends what is owed, before,
+during or after the pause (`crew_pause.stop_for_person`, `note_idle_stop` for a session
+already idle; in memory only). It names that one turn: Pause all still records a later one it
+stops. The debt ends with the
+Resume however that ends; a session whose Continue is refused (live sub-agents, say) stays
+paused with its queue kept.
+
 **Pause.** A Bot's pause IS conductor mode's Pause all with the Bot's own pinned
 thread as the root: one record in `crew_pause.py`, no store of its own
 (decision 2026-12-01). A quiet **Pause** pill sits beside Fresh start in the

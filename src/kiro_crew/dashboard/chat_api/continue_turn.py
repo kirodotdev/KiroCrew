@@ -235,6 +235,7 @@ async def continue_slot_turn(
     via: str = "",
     require_interrupted: bool = False,
     allow_restored_queue: bool = False,
+    past_automatic_queue: bool = False,
     before_dispatch: Callable[[], None] | None = None,
     prepare_dispatch: Callable[[], Awaitable[None]] | None = None,
     dispatch_guard: Callable[[], AbstractContextManager[Any]] | None = None,
@@ -257,7 +258,9 @@ async def continue_slot_turn(
     (``turn_not_failed``); Continue leaves it off. ``allow_restored_queue``
     allows Resume on an interrupted slot whose queue was fully restored from
     disk (``RESTORED_QUEUE_KEY=True``); agent tools leave it off to keep the
-    original refusal. ``before_dispatch`` runs
+    original refusal. ``past_automatic_queue`` (Resume all) goes ahead of a queue that
+    holds nothing a person sent (``crew_pause.only_automatic_queued``); those entries
+    follow this turn. ``before_dispatch`` runs
     synchronously under the slot lock immediately before the queue insert and
     may raise :class:`SlotContinueRefusal`. ``prepare_dispatch`` is awaited
     under the lock after the sub-agent probe, for a re-check that cannot run on
@@ -332,7 +335,10 @@ async def continue_slot_turn(
             # session_retry, session_continue): any queue is refused, matching
             # the pre-PR behavior. Restored cards must not be auto-dispatched
             # by an agent call without explicit human choice.
-            if (
+            # Imported here: this body runs on chat_handlers' globals.
+            from kiro_crew import crew_pause
+
+            if not (past_automatic_queue and crew_pause.only_automatic_queued(slot)) and (
                 not allow_restored_queue
                 or not _is_interrupted(slot)
                 or not (put_back or all(e.get(RESTORED_QUEUE_KEY) for e in slot._queue))
@@ -516,10 +522,13 @@ async def continue_slot_turn(
                 **_card_meta,
                 OUTSIDE_TEXT_META_KEY: _outside,
             }
+            from kiro_crew import crew_pause as _crew_pause
             from kiro_crew.dashboard import stop_report_hold
 
             # A Continue ends a Stop's hold: the reports it kept follow this turn.
             stop_report_hold.release(state, slot)
+            # And its mark: only a Stop pressed from here on ends this recovery.
+            _crew_pause.forget_stop(slot)
             if not put_back:
                 _queue_id = slot.queue_insert(
                     0,

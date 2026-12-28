@@ -792,7 +792,7 @@ async def _deliver_peer(
         from kiro_crew import crew_pause
 
         # Checked with no await before the run arm below, which then cannot queue.
-        if slot.running or crew_pause.holds_slot(slot):
+        if slot.running or crew_pause.holds_send(slot, person=origin.owner):
             return NOT_DELIVERED
     ids_before = {item["id"] for item in slot._queue}
     # The turn this starts, now or at its drain, links to the sender's (tracing/steps.py).
@@ -812,6 +812,7 @@ async def _deliver_peer(
             author=author,
             at_head=origin.at_head,
             behind_waiting=not origin.start_only,
+            person=origin.owner,
         )
     if not started and creator_vouches(state, slot, origin.caller_key):
         for queue_id in {item["id"] for item in slot._queue} - ids_before:

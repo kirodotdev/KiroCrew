@@ -251,7 +251,7 @@ def _busy_or_paused(slot: Any) -> bool:
     """
     from kiro_crew import crew_pause
 
-    return bool(getattr(slot, "running", False)) or crew_pause.holds_slot(slot)
+    return bool(getattr(slot, "running", False)) or crew_pause.holds_automatic(slot)
 
 
 def boot_recovery_enabled(config: Any) -> bool:

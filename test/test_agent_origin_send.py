@@ -129,6 +129,23 @@ class TestStartedTurn:
         assert nudge.notify_user_input.call_args.kwargs["human"] is person
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("body", "person"), [({"turn_origin": "agent"}, False), ({}, True)])
+async def test_only_the_persons_send_goes_before_the_turn_a_resume_owes(
+    tmp_path, monkeypatch, _sel, body, person
+):
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    monkeypatch.setattr("kiro_crew.crew_pause.resume_owes", lambda slot: True)
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+
+    seen, answer = await _send(state, body)
+
+    assert (seen is not None) is person
+    assert (answer is None) is person
+    assert [item["content"] for item in slot._queue] == ([] if person else ["hi"])
+
+
 # A GitHub token with a valid checksum; an AWS key ID and a bare 40-character run are
 # kept visible, so neither can stand in.
 _SECRET = github_classic(seed=52)

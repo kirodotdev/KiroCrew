@@ -204,9 +204,12 @@ async def _handle(
         if verdict == "idle":
             # Its turn has ended, but agents it started may still run: they are
             # swept as the channel's Stop sweeps an idle session's.
+            from kiro_crew import crew_pause
             from kiro_crew.slack.code_channels import stop_helpers
 
             idle = source.find_slot(state, worker)
+            if idle is not None:
+                crew_pause.note_idle_stop(idle)
             swept = await stop_helpers._cancel_subagents(state, idle) if idle else 0
             shown = "error" if swept is None else swept
             surface.audit(

@@ -590,6 +590,28 @@ def linked_session_busy(self: DashboardState, session_key: str) -> bool:
         return False
 
 
+def linked_session_provider(self: DashboardState, session_key: str) -> object | None:
+    """The engine *session_key*'s live session runs on, or None when it has none.
+
+    A session that replaced another has its own, so ``crew_pause`` tells a turn on it from
+    one on the session a Stop tore down. None too while a turn holds the key in a replay
+    gap, which it does until it ends: that turn changes engine and is still the same turn.
+    Read only; never raises.
+    """
+    sessions = getattr(self, "sessions", None)
+    read = getattr(sessions, "get_provider", None)
+    if not session_key or not callable(read):
+        return None
+    try:
+        gap_probe = getattr(sessions, "has_open_replay_gap", None)
+        if callable(gap_probe) and gap_probe(session_key) is True:
+            return None
+        return read(session_key)
+    except Exception:
+        logger.debug("linked_session_provider: probe failed for %s", session_key, exc_info=True)
+        return None
+
+
 def pending_coordinator_approvals(self: DashboardState, slot_key: str) -> list[dict]:
     """Live coordinator approvals owned by *slot_key*, oldest first.
 

@@ -300,7 +300,7 @@ def _may_continue(state: DashboardState, armed: _Armed, slot: Any) -> bool:
         and state._slots.get(armed.key) is slot
         and armed.holds(slot)
         and not is_relay_archive(slot)
-        and not crew_pause.holds_slot(slot)
+        and not crew_pause.holds_automatic(slot)
         and not gateway_stopping()
     )
 

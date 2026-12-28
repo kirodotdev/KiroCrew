@@ -907,6 +907,7 @@ def get_or_create_slot(
     slot._coordinator_approvals = self.pending_coordinator_approvals
     slot._full_chat_waits = functools.partial(needs_full_chat, self)
     slot._linked_session_busy = self.linked_session_busy
+    slot._linked_session_provider = self.linked_session_provider
     slot._app = app
     # ``origin`` must be declared by the layer that actually knows it, and
     # an undeclared non-app slot stays UNTAGGED ("") rather than being

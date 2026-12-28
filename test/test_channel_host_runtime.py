@@ -24,6 +24,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from kiro_crew import crew_pause
 from kiro_crew.channel_host import boot, deliver, host, settings, shim
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.config.loader_config import KiroCrewConfig
@@ -1482,7 +1483,13 @@ class TestDeliverLookups:
         async def stop_slot_turn(state: Any, slot: Any, **kw: Any) -> None:
             stopped.append((slot, kw))
 
-        slots = {"busy": SimpleNamespace(running=True), "idle": SimpleNamespace(running=False)}
+        slots = {
+            "busy": SimpleNamespace(running=True, _turn_generation=3),
+            "idle": SimpleNamespace(running=False, _turn_generation=3),
+            "elsewhere": SimpleNamespace(
+                running=False, linked_turn_running=True, _turn_generation=3
+            ),
+        }
 
         async def resolve(state: Any, key: str) -> Any:
             return slots.get(key)
@@ -1492,9 +1499,14 @@ class TestDeliverLookups:
         state = SimpleNamespace()
         await deliver.stop_session(lambda: None, "busy")
         await deliver.stop_session(lambda: state, "idle")
+        await deliver.stop_session(lambda: state, "elsewhere")
         await deliver.stop_session(lambda: state, "missing")
         await deliver.stop_session(lambda: state, "busy")
         assert stopped == [(slots["busy"], {"source": "channel_server", "escalate": False})]
+        # A person's Stop: Resume all continues neither the turn it ended nor the one a
+        # pause had stopped before it. A turn it did not reach is not marked.
+        marked = [crew_pause.stop_pressed(slot) for slot in slots.values()]
+        assert marked == [True, True, False]
 
     @pytest.mark.asyncio
     async def test_a_close_that_begins_during_a_failed_save_is_waited_out(

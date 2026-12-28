@@ -453,6 +453,7 @@ async def test_a_peer_delivery_carries_its_sender_on_both_arms(spans):
             author=None,
             at_head=False,
             behind_waiting=False,
+            person=False,
         ):
             calls.append(extra_meta)
             # The run arm: the turn's task copies the delivery's context.

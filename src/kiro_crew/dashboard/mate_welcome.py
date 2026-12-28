@@ -436,7 +436,8 @@ def dispatch_hidden_turn(
         return False
     from kiro_crew import crew_pause
 
-    if crew_pause.holds_slot(slot):
+    # A kickoff the person waits for (*human_seen*) is theirs: only a pause holds it.
+    if crew_pause.holds_send(slot, person=human_seen):
         # A paused Bot (or crew) starts nothing on its own until Resume.
         logger.info("hidden gateway turn on %s not started: it is paused", slot.key)
         return False
