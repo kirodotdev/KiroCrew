@@ -284,3 +284,23 @@ class TestEveryCommandDataHomeRefusal:
         assert f"(from HOME={sealed}; set KIROCREW_HOME to use another folder)" in err
         assert "Traceback" not in err
         assert list(sealed.iterdir()) == []
+
+    def test_symlink_loop_home_ends_on_the_refusal_line(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        if os.name != "posix":
+            pytest.skip("needs POSIX symlinks")
+        from kiro_crew import cli_gateway_boot
+
+        home = tmp_path / "crew"
+        home.symlink_to(home)
+        monkeypatch.setattr(cli_gateway_boot, "peek_data_home", lambda: home)
+        with pytest.raises(SystemExit) as excinfo:
+            cli_gateway_boot._refuse_uncreatable_data_home(OSError(errno.ELOOP, "loop"))
+        assert excinfo.value.code == 1
+        err = capsys.readouterr().err
+        assert f"❌ Cannot persist state: cannot create files in {home}: " in err
+        assert err.count("\n") == 1
