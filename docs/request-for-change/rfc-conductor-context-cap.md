@@ -116,7 +116,13 @@ Non-goals:
 - Any change to `reset_conversation`, its grant or its admission checks, and
   any new `reset_conversation` call by the conductor.
 - A timer. A trim only ever happens at the start of a turn that is about to
-  run anyway.
+  run anyway. (Amended 2026-12-28, #61058: a turn that ends over the line also
+  arms an idle check. Once the chat has been idle past the cache life plus
+  `CONTEXT_CAP_IDLE_BUFFER_SECS` (60 s), with no turn running or reserved,
+  nothing queued, no job or wake, no Kiro Workflows run and no background
+  compaction summary, the same check runs under the chat's switch lock, and a
+  trim starts the new session in the background. The next turn then pays no
+  trim.)
 - A context-size hint in the wake, and a longer cache life.
 
 ## 3. Design
@@ -479,7 +485,11 @@ transcript on disk or either ledger.
 - **A 1-hour cache.** KAS exposes no setting for it, and in Kiro credits a trim
   saves more per wake (6.32 vs 3.55).
 - **Rule A at turn end, Rule B on an idle timer.** Two trigger points and a
-  timer, for the same effect as one check at the next turn start.
+  timer, for the same effect as one check at the next turn start. Revisited
+  2026-12-28 (#61058): the effect is not the same, since a trim at the turn
+  start makes that turn wait for the trim and the new session (about 7 s on a
+  conductor wake). Rule B now also runs on an idle check, one per chat, armed
+  at a turn end over the line, and the turn start still checks as before.
 - **Keep today's 80,000-char tail.** The session would land near 80K with 63
   turns (35 hours) of text. That is a lower LOW than the one this RFC sets; it
   stays a later option if the before/after check shows 150K holds more than the
