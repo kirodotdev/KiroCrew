@@ -10174,6 +10174,7 @@
         "context_compacted": "Contexte compacté",
         "hook_asked_for_another_turn": "Un hook a demandé un autre tour",
         "continued_by_you": "Reprise à votre demande",
+        "continued_automatically": "Reprise automatique",
         "empty_output_continuing": "l’agent n’a renvoyé aucune sortie · reprise envoyée automatiquement",
         "fallback_model_continuing": "passage au modèle de repli · reprise envoyée automatiquement",
         "hook_loop_halted": "Boucle de hook arrêtée",

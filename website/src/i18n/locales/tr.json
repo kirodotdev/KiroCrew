@@ -11514,6 +11514,7 @@
         "content_filter_declined": "İçerik filtresi turu reddetti",
         "context_compacted": "Bağlam sıkıştırıldı",
         "continued_by_you": "İsteğiniz üzerine devam edildi",
+        "continued_automatically": "Otomatik olarak devam ettirildi",
         "empty_output_continuing": "ajan çıktı döndürmedi · devam iletisi otomatik gönderildi",
         "fallback_model_continuing": "yedek modele geçildi · devam iletisi otomatik gönderildi",
         "hook_asked_for_another_turn": "Kanca bir tur daha istedi",

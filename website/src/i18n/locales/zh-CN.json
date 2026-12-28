@@ -9786,6 +9786,7 @@
         "context_compacted": "上下文已压缩",
         "hook_asked_for_another_turn": "Hook 请求了新一轮次",
         "continued_by_you": "按你的要求继续",
+        "continued_automatically": "已自动继续",
         "empty_output_continuing": "代理未返回任何输出 · 已自动发送续接指令",
         "fallback_model_continuing": "已切换到回退模型 · 已自动发送续接指令",
         "hook_loop_halted": "Hook 循环已停止",

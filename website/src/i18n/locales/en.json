@@ -4375,6 +4375,7 @@
         "context_compacted": "Context compacted",
         "hook_asked_for_another_turn": "Hook asked for another turn",
         "continued_by_you": "Continued at your request",
+        "continued_automatically": "Continued automatically",
         "empty_output_continuing": "agent returned no output · continuation sent automatically",
         "fallback_model_continuing": "switched to the fallback model · continuation sent automatically",
         "hook_loop_halted": "Hook loop halted",

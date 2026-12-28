@@ -10368,6 +10368,7 @@
         "context_compacted": "Контекст сжат",
         "hook_asked_for_another_turn": "Хук запросил ещё один ход",
         "continued_by_you": "Продолжено по вашему запросу",
+        "continued_automatically": "Продолжено автоматически",
         "empty_output_continuing": "агент не вернул результат · продолжение отправлено автоматически",
         "fallback_model_continuing": "переключено на резервную модель · продолжение отправлено автоматически",
         "hook_loop_halted": "Цикл хука остановлен",

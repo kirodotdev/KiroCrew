@@ -12,6 +12,7 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import (
+        _AUTO_RESUME_MSG,
         _MANUAL_CONTINUE_MSG,
         _MANUAL_RESUME_MSG,
         _SESSION_START_REPEAT_REFUSAL_AT,
@@ -448,7 +449,9 @@ async def continue_slot_turn(
                 "the last turn did not fail; there is nothing to retry",
                 "turn_not_failed",
             )
-        resume = _MANUAL_RESUME_MSG if interrupted else _MANUAL_CONTINUE_MSG
+        resume = _MANUAL_CONTINUE_MSG
+        if interrupted:
+            resume = _MANUAL_RESUME_MSG if directive_user_origin else _AUTO_RESUME_MSG
         resume_payload = ""
         resend_meta: dict[str, Any] = {}
         unsent = unsent_resend(slot.messages, slot._unsent_resends) if interrupted else None

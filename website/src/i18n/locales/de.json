@@ -9980,6 +9980,7 @@
         "context_compacted": "Kontext komprimiert",
         "hook_asked_for_another_turn": "Hook hat einen weiteren Durchlauf angefordert",
         "continued_by_you": "Auf deine Anfrage fortgesetzt",
+        "continued_automatically": "Automatisch fortgesetzt",
         "empty_output_continuing": "Agent hat keine Ausgabe zurückgegeben · Fortsetzung automatisch gesendet",
         "fallback_model_continuing": "auf das Fallback-Modell gewechselt · Fortsetzung automatisch gesendet",
         "hook_loop_halted": "Hook-Schleife angehalten",

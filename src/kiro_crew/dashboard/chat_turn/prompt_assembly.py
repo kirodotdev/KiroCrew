@@ -30,6 +30,7 @@ from kiro_crew.dashboard.chat_folders import _resolve_folder_steering_dirs, slot
 from kiro_crew.dashboard.chat_tag_grants import refresh_cache as refresh_tag_grants_cache
 from kiro_crew.dashboard.chat_tags import resolve_board_tags
 from kiro_crew.dashboard.chat_utils import (
+    _AUTO_RESUME_MSG,
     _BUSY_RECOVER_MSG,
     _CONN_RECOVER_MSG,
     _MANUAL_RESUME_MSG,
@@ -1011,7 +1012,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             is_new
             and _provider_has_history
             and _synthetic_recovery_turn
-            and message in (_MANUAL_RESUME_MSG, _CONN_RECOVER_MSG, _BUSY_RECOVER_MSG)
+            and message
+            in (_MANUAL_RESUME_MSG, _AUTO_RESUME_MSG, _CONN_RECOVER_MSG, _BUSY_RECOVER_MSG)
         ):
             from kiro_crew.context import (  # circular: context -> chat
                 build_interrupted_turn_preamble,

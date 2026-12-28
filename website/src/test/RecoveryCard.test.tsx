@@ -195,6 +195,14 @@ describe('parseRecoveryMessage', () => {
     expect(detail).not.toMatch(/continu|resum|request/)
   })
 
+  it('does not say the reader asked for a resume nobody pressed', () => {
+    const auto = parseRecoveryMessage('[Continue — automatic]\nKeep going.')
+    const manual = parseRecoveryMessage('[Continue — requested by the user]\nKeep going.')
+    expect(auto).toMatchObject({ kind: 'auto_resume', body: 'Keep going.', detail: manual?.detail })
+    expect(auto?.title).not.toBe(manual?.title)
+    expect(auto?.title).not.toMatch(/you|request/i)
+  })
+
   it('does not attribute a hook continuation to the user', () => {
     // `manual` is the user-pressed Continue row and reads "Continued at your
     // request". A hook continuation is machine-driven, so it must not borrow it.

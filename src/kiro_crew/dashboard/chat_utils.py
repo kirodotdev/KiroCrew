@@ -899,6 +899,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         usage_transcript_keys,
     )
     from kiro_crew.dashboard.chat_utils_turn_recovery import (  # noqa: F401
+        _AUTO_RESUME_MSG,
         _CONTINUATION_BY_CAUSE,
         _FALSE_CURRENT_TOOL_BLOCKER_NEAR_MISS_RE,
         _FALSE_CURRENT_TOOL_BLOCKER_RE,
@@ -906,6 +907,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MANUAL_RESUME_MSG,
         _READ_ONLY_PREPARATION_TOOLS,
         _REFUSAL_FALLBACK_RESUME_MSG,
+        _RESUME_BODY,
         _STOP_CANCELLED_REASON,
         _STOP_END_TURN,
         _STOP_REFUSAL,
@@ -995,6 +997,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.dashboard.state import (  # noqa: F401
         _TRANSIENT_ROLES,
+        AUTO_RESUME_RECOVERY_PREFIX,
         BUSY_RECOVERY_PREFIX,
         COMPACTION_RECOVERY_PREFIX,
         CONN_RECOVERY_PREFIX,

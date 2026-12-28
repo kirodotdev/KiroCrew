@@ -9786,6 +9786,7 @@
         "context_compacted": "コンテキストを圧縮しました",
         "hook_asked_for_another_turn": "フックが次のターンを依頼しました",
         "continued_by_you": "リクエストにより続行しました",
+        "continued_automatically": "自動的に続行しました",
         "empty_output_continuing": "エージェントから出力がありませんでした・継続を自動送信しました",
         "fallback_model_continuing": "フォールバックモデルに切り替えました · 継続を自動送信しました",
         "hook_loop_halted": "フックループを停止しました",

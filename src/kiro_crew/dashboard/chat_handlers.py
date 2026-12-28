@@ -611,6 +611,7 @@ from kiro_crew.dashboard.chat_title_fork import (  # noqa: F401
     schedule_fork_title,
 )
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
+    _AUTO_RESUME_MSG,
     _MANUAL_CONTINUE_MSG,
     _MANUAL_RESUME_MSG,
     _UNOWED_WINDOW_ROLES,

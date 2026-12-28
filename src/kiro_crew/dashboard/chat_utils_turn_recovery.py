@@ -22,6 +22,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
 )
 from kiro_crew.dashboard.chat_utils_turn_text import is_promise_only_terminal
 from kiro_crew.dashboard.state import (
+    AUTO_RESUME_RECOVERY_PREFIX,
     MANUAL_RESUME_RECOVERY_PREFIX,
     REFUSAL_FALLBACK_RECOVERY_PREFIX,
 )
@@ -483,15 +484,26 @@ def should_continue_after_compaction(
 # _POSTTOKEN_RECOVER_MSG does ("The work already done above ... is preserved"),
 # and after a gateway restart mid-first-turn that is simply false, which would
 # point the model at progress it cannot find.
-_MANUAL_RESUME_MSG = (
-    f"{MANUAL_RESUME_RECOVERY_PREFIX}\n"
-    "The previous turn was interrupted before it finished (a dropped "
-    "connection, a restart, or a backend error) and the user has asked you to "
-    "carry on. Look at the conversation above, work out what was already "
+_RESUME_BODY = (
+    "Look at the conversation above, work out what was already "
     "completed, and finish the user's most recent request from there. Do NOT "
     "re-run steps or tools that already completed successfully, and do NOT "
     "assume any particular progress was made — if nothing was done yet, simply "
     "start the request now."
+)
+_MANUAL_RESUME_MSG = (
+    f"{MANUAL_RESUME_RECOVERY_PREFIX}\n"
+    "The previous turn was interrupted before it finished (a dropped "
+    "connection, a restart, or a backend error) and the user has asked you to "
+    f"carry on. {_RESUME_BODY}"
+)
+# The same for a resume no person asked for (after a restart, an agent's retry): it
+# must not tell the model that the user is there and asked.
+_AUTO_RESUME_MSG = (
+    f"{AUTO_RESUME_RECOVERY_PREFIX}\n"
+    "The previous turn was interrupted before it finished (a dropped "
+    "connection, a restart, or a backend error) and is now continued "
+    f"automatically. {_RESUME_BODY}"
 )
 # Injected when the user presses Continue on a slot whose last turn ended
 # NORMALLY. Continue is offered on any idle slot with a transcript (a killed

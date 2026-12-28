@@ -9785,6 +9785,7 @@
         "content_filter_declined": "콘텐츠 필터가 턴을 거부했습니다",
         "context_compacted": "컨텍스트가 압축됨",
         "continued_by_you": "요청에 따라 계속 진행했습니다",
+        "continued_automatically": "자동으로 계속됨",
         "empty_output_continuing": "에이전트가 출력을 반환하지 않음 · 자동으로 후속 요청 전송됨",
         "fallback_model_continuing": "대체 모델로 전환됨 · 자동으로 후속 요청 전송됨",
         "injected_by_the_gateway": "게이트웨이가 삽입함",
