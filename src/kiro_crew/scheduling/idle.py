@@ -55,7 +55,7 @@ _LATEST_EPOCH = 1e10
 
 def deadline(end: float, every: float, due: float) -> float:
     """When the next wake of a schedule with interval *every* is due: *every* after the
-    *end* of the last turn it started, else the engine's *due*."""
+    *end* of the last turn it started, else *due*, the time the engine fired it."""
     return end + every if end else due
 
 

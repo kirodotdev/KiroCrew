@@ -476,7 +476,9 @@ class Batcher:
         every = self._wakes.idle_every(job)
         if job is None or every is None:
             return 0.0
-        at = idle.deadline(rows.end(job), every, due_of(turn[0].event, now))
+        # Before its first wake the engine's fire is the deadline: one that came before the
+        # due time its event names (a run asked for early) is not held until then.
+        at = idle.deadline(rows.end(job), every, min(due_of(turn[0].event, now), now))
         return max(idle.release(at, self._quiet_since, now, every) - now, 0.0)
 
     def _older_runs(self, rows: list[Row]) -> list[Row]:

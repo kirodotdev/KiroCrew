@@ -1646,7 +1646,7 @@ it keeps; the time lives in cron instead of the inbox store.
   `every` job of the second engine, the only form that makes one. Its event waits in the inbox
   until its deadline: N after the end of the last turn it started (kept with
   its wake count in a file beside the schedules' store, written only after a first wake), or the
-  engine's due time before the first. Any turn of the chat, a person's above all, holds it; a
+  engine's fire before the first. Any turn of the chat, a person's above all, holds it; a
   deadline still ahead when that turn ends comes at its time, one that passed during it comes
   10 s after that turn ends, and no wait is longer than N from now. The reader sets it aside
   with the rows a look leaves, so other events still start, and looks again when the hold ends
