@@ -1299,7 +1299,7 @@ def test_a_governance_row_carries_its_app_in_metadata(monkeypatch: Any) -> None:
     import kiro_crew.sel as sel_module
 
     events: list[Any] = []
-    log = sel_module.SecurityEventLog.__new__(sel_module.SecurityEventLog)
+    log = object.__new__(sel_module.SecurityEventLog)
     monkeypatch.setattr(
         log, "log", lambda event, critical=False: events.append(event), raising=False
     )
