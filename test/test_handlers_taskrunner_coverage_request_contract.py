@@ -627,16 +627,15 @@ async def test_a_filed_stem_that_cannot_be_proved_is_refused(
     tmp_path, installed_apps, denials, handler, match_info, body, method, case, monkeypatch
 ):
     """The resolver must pick the filed file and the app's install must list it; a fault is a no."""
-    from kiro_crew.apps import manager_lookup
-    from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir
+    from kiro_crew.apps import manager
 
     if case == "owner-file-declares-the-stem":  # a declared name wins over a stem
         spec = json.dumps({"name": "exampleapp--helper"})
         (installed_apps / "mine.json").write_text(spec, encoding="utf-8")
     elif case == "no-install-record":
-        (app_dir("exampleapp") / INSTALLED_META_FILENAME).unlink()
-    else:
-        monkeypatch.setattr(manager_lookup, "_declared_agents", MagicMock(side_effect=OSError()))
+        (manager.app_dir("exampleapp") / manager.INSTALLED_META_FILENAME).unlink()
+    else:  # through the facade, as the handler reads it
+        monkeypatch.setattr(manager, "_declared_agents", MagicMock(side_effect=OSError()))
     req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": "exampleapp--helper"})
     resp = await handler(req)
     assert (resp.status, _body(resp)["code"]) == (403, "not_own_agent")

@@ -66,8 +66,7 @@ def _own_filed_stem(app: str, agent: str) -> bool:
     resolver picks ``<agent>.json`` in the user agents folder. Blocking; a fault is not own.
     """
     from kiro_crew.agent import session_agent_spec_path
-    from kiro_crew.apps.manager import app_dir
-    from kiro_crew.apps.manager_lookup import _declared_agents
+    from kiro_crew.apps.manager import _declared_agents, app_dir
     from kiro_crew.config.paths import kiro_agents_dir
 
     try:
