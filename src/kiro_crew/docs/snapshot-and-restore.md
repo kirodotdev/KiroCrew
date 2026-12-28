@@ -33,7 +33,7 @@ default, the guard also checks the default (5476, or `KIROCREW_PORT` as read whe
 the command started), so a gateway still on the default port is seen too. Pass
 `--force` only if you know the gateway on those ports is not this instance.
 
-Both commands refuse to run on a platform that cannot open a directory relative to a file descriptor, because every component would then be re-opened by name and an ancestor swapped mid-walk could redirect the copy into a credential store. `--allow-unpinned-staging` accepts that by-name traversal instead; a snapshot taken that way records the weaker staging mode in its `MANIFEST.json`.
+Both commands refuse to run on a platform that cannot open a directory relative to a file descriptor, Windows for one, because every component would then be re-opened by name and an ancestor swapped mid-walk could redirect the copy into a credential store. `--allow-unpinned-staging` accepts that by-name traversal instead; a snapshot taken that way records the weaker staging mode in its `MANIFEST.json`.
 
 ### Installs larger than 4 GiB
 
@@ -72,6 +72,7 @@ declares more than the free space where it extracts.
 | named-workspaces | named workspace folders at `workspace-<name>/` in the data home — **opt-in**: only when `--components` names it |
 | *(not included)* | the tools, MCP servers and skills each Bot was given, in `~/.kiro/mates/` — set them again for each Bot, see below |
 | *(not included)* | a named workspace folder placed anywhere else (an absolute `dir`, or a relative one not named `workspace-<name>`) — copy by hand, see below |
+| *(not included)* | chat history and the wake-ups set in chats — set the wake-ups again on the new machine |
 
 **Named workspace folders ride only when you ask.** A workspace made with `kirocrew
 workspace create <name>` keeps its files in `workspace-<name>/` under the data home. One
