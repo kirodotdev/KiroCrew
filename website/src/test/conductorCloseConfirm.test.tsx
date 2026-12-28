@@ -236,8 +236,11 @@ describe('what the conductor prompt says its workers lose (#57253)', () => {
     row('w1-b', { crew_root: COND }),
   ]
   const KEYS = ['w1', 'w1-a', 'w1-b']
-  const text = (slots: ChatSlot[], keys: readonly string[] | null, chat: Record<string, unknown> = {}) =>
-    confirmText(closeConfirmPrompt(stateWith(slots, chat), COND, { settingOn: false }, 3, keys)!)
+  /** `serverBusy` is the preview's `workers_busy`: the server's own read of the workers. */
+  const text = (
+    slots: ChatSlot[], keys: readonly string[] | null, chat: Record<string, unknown> = {},
+    serverBusy: boolean | null = false,
+  ) => confirmText(closeConfirmPrompt(stateWith(slots, chat), COND, { settingOn: false }, 3, keys, serverBusy)!)
   const busy = (key: string, patch: Partial<ChatSlot>) => DONE.map(s => (s.key === key ? { ...s, ...patch } : s))
 
   it('does not say finished workers stop what they are doing', () => {
@@ -287,6 +290,17 @@ describe('what the conductor prompt says its workers lose (#57253)', () => {
     expect(text(DONE, KEYS.slice(0, 2))).toContain(STOP)
   })
 
+  it('says they stop what they are doing when the server reads work this dashboard does not show', () => {
+    // A worker's background job, which no row carries; or a reloaded page, or a reconnect
+    // whose catch-up read failed, whose rows and loops do not show what runs now.
+    expect(text(DONE, KEYS, {}, true)).toContain(STOP)
+  })
+
+  it('keeps the cautious wording when the server could not read the workers', () => {
+    // An older gateway, or a probe of a worker's activity that failed.
+    expect(text(DONE, KEYS, {}, null)).toContain(STOP)
+  })
+
   it('keeps the cautious wording and no number when the preview fails', () => {
     const opts = closeConfirmPrompt(stateWith(DONE), COND, { settingOn: false }, null, null)!
     expect(opts.title).toBe('Close this session and its open workers?')
@@ -296,12 +310,22 @@ describe('what the conductor prompt says its workers lose (#57253)', () => {
   it('reads the keys from the close preview on the session close path', async () => {
     onTestFinished(() => { store.dispatch(sseSlots([])); vi.restoreAllMocks() })
     store.dispatch(sseSlots(DONE))
-    vi.spyOn(api, 'chatSlotClosePreview').mockResolvedValue({ workers: 3, worker_keys: KEYS })
+    const read = vi.spyOn(api, 'chatSlotClosePreview')
     const ask = stubAppConfirm(false)
-    decideClosePrompt(store.getState, COND, { settingOn: false }, opts => { if (opts) void ask(opts) })
-    await waitFor(() => expect(ask).toHaveBeenCalledTimes(1))
-    const body = confirmText(ask.mock.calls[0][0])
-    expect(body).toContain('Close this session and its 3 workers?')
-    expect(body).not.toContain(STOP)
+    const body = async () => {
+      ask.mockClear()
+      decideClosePrompt(store.getState, COND, { settingOn: false }, opts => { if (opts) void ask(opts) })
+      await waitFor(() => expect(ask).toHaveBeenCalledTimes(1))
+      return confirmText(ask.mock.calls[0][0])
+    }
+    read.mockResolvedValue({ workers: 3, worker_keys: KEYS, workers_busy: false })
+    const idle = await body()
+    expect(idle).toContain('Close this session and its 3 workers?')
+    expect(idle).not.toContain(STOP)
+    read.mockResolvedValue({ workers: 3, worker_keys: KEYS, workers_busy: true })
+    expect(await body()).toContain(STOP)
+    // An older gateway sends no answer.
+    read.mockResolvedValue({ workers: 3, worker_keys: KEYS })
+    expect(await body()).toContain(STOP)
   })
 })

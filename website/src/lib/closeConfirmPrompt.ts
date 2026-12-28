@@ -62,8 +62,9 @@ export function reasonLine(reason: CloseBusyReason): string {
  * viewer known, nothing is assumed about who started it.
  *
  * `workerKeys` are the keys of the sessions the close takes (the preview's
- * `worker_keys`): the conductor prompt says they stop what they are doing only
- * when one of them has live work (`workersLive`); `null` keeps that wording.
+ * `worker_keys`), `workersBusy` the server's answer whether any of them still owns
+ * work (`workers_busy`): the conductor prompt says they stop what they are doing
+ * unless they are known to be idle (`workersLive`); `null` keeps that wording.
  */
 export function closeConfirmPrompt(
   state: RootState,
@@ -71,6 +72,7 @@ export function closeConfirmPrompt(
   { settingOn, checkBusy = true, viewerIds = [] }: CloseConfirmOptions,
   workers: number | null = 0,
   workerKeys: readonly string[] | null = null,
+  workersBusy: boolean | null = null,
 ): ConfirmOptions | null {
   // Always read the live work for the TEXT: the alias that skips the busy
   // check still must not tell the user "nothing is running" over a live turn.
@@ -80,7 +82,7 @@ export function closeConfirmPrompt(
   const jobs = jobsLine(reportingJobNames(slotKey), 'close')
   // Taking workers always asks; `null` is a count that could not be read.
   if (workers === null || workers > 0) {
-    return conductorClosePrompt(reasons, workers, starter, [tasks, jobs], workersLive(state, workers, workerKeys))
+    return conductorClosePrompt(reasons, workers, starter, [tasks, jobs], workersLive(state, workers, workerKeys, workersBusy))
   }
   if (starter === null && !jobs && !settingOn && (!checkBusy || reasons.length === 0)) return null
   // The reasons share one paragraph however many there are.
@@ -106,30 +108,41 @@ export function closeConfirmPrompt(
 export interface CloseConfirmOptions { settingOn: boolean; checkBusy?: boolean; viewerIds?: readonly string[] }
 
 /**
- * Whether any of the `workers` sessions a conductor close takes has live work,
- * by the same rule the close gate reads for the conductor (`closeBusyReasons`).
- * True when that cannot be told: no keys, keys that do not match the count, or
- * a session this dashboard does not list.
+ * Whether any of the `workers` sessions a conductor close takes has live work:
+ * the server's own answer (`busy`, from each session's activity snapshot), or
+ * live work this dashboard already sees by the close gate's rule
+ * (`closeBusyReasons`), which can be newer than that answer. True when that
+ * cannot be told: no answer, no keys, keys that do not match the count, or a
+ * session this dashboard does not list.
  */
-function workersLive(state: RootState, workers: number | null, keys: readonly string[] | null): boolean {
-  if (keys === null || keys.length !== workers) return true
+function workersLive(state: RootState, workers: number | null, keys: readonly string[] | null, busy: boolean | null): boolean {
+  if (busy !== false || keys === null || keys.length !== workers) return true
   return keys.some(key => !slotRowByKey(state.dashboard.slots, key) || closeBusyReasons(state, key).length > 0)
 }
 
+/** What `closePreview` answers. */
+export interface ClosePreview { workers: number | null; keys: string[] | null; busy: boolean | null }
+
 /**
- * How many open sessions closing `slotKey` would close with it, and their keys,
- * as the server's own close selection answers (`GET .../close-preview`): only
- * the server knows which stamped sessions it still manages. `workers` is `null`
- * when that read fails, `keys` also when an older gateway sends none.
+ * How many open sessions closing `slotKey` would close with it, their keys and
+ * whether any of them still owns work, as the server's own close selection
+ * answers (`GET .../close-preview`): only the server knows which stamped sessions
+ * it still manages. `workers` is `null` when that read fails, `keys` and `busy`
+ * also when the gateway sends none.
  */
-export async function closePreview(slotKey: string): Promise<{ workers: number | null; keys: string[] | null }> {
+export async function closePreview(slotKey: string): Promise<ClosePreview> {
+  const unknown = { workers: null, keys: null, busy: null }
   try {
     // Asked once: the prompt can do without the count, and the press waits for it.
-    const { workers, worker_keys: keys } = await askedOnce(() => api.chatSlotClosePreview(slotKey))
-    if (typeof workers !== 'number' || workers < 0) return { workers: null, keys: null }
-    return { workers, keys: Array.isArray(keys) && keys.every(k => typeof k === 'string') ? keys : null }
+    const { workers, worker_keys: keys, workers_busy: busy } = await askedOnce(() => api.chatSlotClosePreview(slotKey))
+    if (typeof workers !== 'number' || workers < 0) return unknown
+    return {
+      workers,
+      keys: Array.isArray(keys) && keys.every(k => typeof k === 'string') ? keys : null,
+      busy: typeof busy === 'boolean' ? busy : null,
+    }
   } catch {
-    return { workers: null, keys: null }
+    return unknown
   }
 }
 
@@ -155,7 +168,7 @@ export function decideClosePrompt(
     decide(closeConfirmPrompt(getState(), slotKey, opts))
     return
   }
-  void closePreview(slotKey).then(({ workers, keys }) => decide(closeConfirmPrompt(getState(), slotKey, opts, workers, keys)))
+  void closePreview(slotKey).then(({ workers, keys, busy }) => decide(closeConfirmPrompt(getState(), slotKey, opts, workers, keys, busy)))
 }
 
 /**

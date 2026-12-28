@@ -397,8 +397,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/spawn/{agent_id}/background-jobs/{task_id}/stop"): RouteAccess(
         "spawn.background_jobs.stop", UNSTABLE
     ),
-    # The DELETE close's gates (chat_api/conductor_close.py); writes nothing, an app
-    # caller gets 0.
+    # The DELETE close's gates but not its close-only checks (chat_api/conductor_close.py);
+    # writes nothing, an app caller gets 0.
     ("GET", "/api/chat/slots/{slot}/close-preview"): RouteAccess(
         "chat.close_preview.read", UNSTABLE
     ),

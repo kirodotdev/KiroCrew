@@ -589,7 +589,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
      *  keys: the server's own selection, read before the close prompt asks.
      *  An older gateway answers no `worker_keys`. */
     chatSlotClosePreview: (slot: string) =>
-      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/close-preview').then(j) as Promise<{ workers: number; worker_keys?: string[] }>,
+      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/close-preview').then(j) as Promise<{ workers: number; worker_keys?: string[]; workers_busy?: boolean }>,
     /** Close a slot. `incarnation` NAMES the instance the caller meant: a key is
      * reusable, so a key-only close cannot tell the row the user dismissed from a
      * replacement that took the key before the request arrived. Optional on the

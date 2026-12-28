@@ -58,7 +58,7 @@ async function main() {
       extra: async (path, route) => {
         if (path === '/api/theme/boot') return json(route, { mode: 'dark', theme: '' }), true
         if (path.endsWith('/close-preview')) {
-          return json(route, { workers: WORKERS.length, worker_keys: WORKERS }), true
+          return json(route, { workers: WORKERS.length, worker_keys: WORKERS, workers_busy: scene === 'running' }), true
         }
         if (path.startsWith('/api/chat/slots/')) {
           return json(route, { running: false, has_more: false, total: 0, queue: [], messages: [] }), true

@@ -170,8 +170,10 @@ from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
     _close_managed,
     _close_preview,
     _conductor_line,
+    _live_task_keys,
     _managed_layer,
     _whole_conductor_line,
+    _workers_busy,
     api_chat_slot_close_preview,
     close_as_person,
 )
