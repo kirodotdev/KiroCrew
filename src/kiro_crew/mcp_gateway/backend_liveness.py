@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import json
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from kiro_crew import platform_compat
@@ -760,6 +761,31 @@ async def recycle_if_idle(self: Backend) -> bool:
     return False
 
 
+def _warn_wsl_survivor(self: Backend) -> None:
+    """Say that a forced stop of a ``wsl.exe`` backend ended the Windows side only.
+
+    The Linux server runs under the distribution's init, so ``taskkill /T`` and
+    ``TerminateProcess`` never reach it: a server that ignores stdin EOF and
+    SIGHUP keeps running. The gateway holds no Linux-side handle to end it.
+    """
+    argv = self.launch_argv
+    if not argv or Path(argv[0].replace("\\", "/")).name.lower() not in ("wsl", "wsl.exe"):
+        return
+    distro = ""
+    for flag, value in zip(argv[1:], argv[2:]):
+        if flag in ("-d", "--distribution"):
+            distro = value
+            break
+    logger.warning(
+        "backend pid=%s was a wsl.exe launch (distribution=%s, command=%s): the forced "
+        "stop ended the Windows side only; a Linux server that ignores stdin EOF and "
+        "SIGHUP may still be running inside the distribution",
+        self.process.pid,
+        distro or "default",
+        " ".join(argv),
+    )
+
+
 async def shutdown(self: Backend, timeout: float = 5.0) -> None:
     """Close stdin, wait for the process to exit, escalate to SIGKILL
     after ``timeout`` seconds. What an exited root left in its process group
@@ -861,6 +887,7 @@ async def shutdown(self: Backend, timeout: float = 5.0) -> None:
                     self.process.kill()
                 except ProcessLookupError:
                     pass
+            _warn_wsl_survivor(self)
             try:
                 await _wait_root_exit(self.process, 2.0)
             except asyncio.TimeoutError:

@@ -432,6 +432,33 @@ class TestBackgroundTasksAndShutdown:
         assert backend.dead_reason == "shutdown rc=None"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("argv", "warns"),
+        [
+            (("wsl.exe", "-d", "Ubuntu", "--", "python3", "s.py"), True),
+            (("C:\\Windows\\System32\\WSL.EXE", "--", "python3", "s.py"), True),
+            (("python3", "s.py"), False),
+            ((), False),
+        ],
+    )
+    async def test_forced_stop_of_wsl_launch_warns_linux_side_may_survive(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        argv: tuple[str, ...],
+        warns: bool,
+    ) -> None:
+        monkeypatch.setattr(
+            backend_mod.platform_compat, "kill_process_tree_async", AsyncMock(return_value=True)
+        )
+        backend = _make_backend()
+        backend.launch_argv = argv
+        await backend.shutdown(timeout=0)
+        assert ("Windows side only" in caplog.text) is warns
+        if warns and "-d" in argv:
+            assert "distribution=Ubuntu" in caplog.text
+
+    @pytest.mark.asyncio
     async def test_tree_kill_failure_falls_back_to_process_kill(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
