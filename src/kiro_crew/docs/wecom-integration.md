@@ -188,7 +188,9 @@ How it behaves:
   dropped before anything in it is read. Each listed group gets a session of its
   own under the Bot, in its own folder, with no memory kept, and in normal mode
   whatever the Bot chat's approval setting. WeCom hands the Bot only the messages
-  that @mention it, and only from people on the list.
+  that @mention it, and only from people on the list. A `*` in the list (written
+  in `config.json`; the Bots page does not take it) lets anyone in a listed group
+  talk to the Bot, never in a one-to-one chat.
 - **Listing a group.** The Bots page has no field for it yet: add the group's chat
   ID to the Bot's WeCom entry in `config.json`, under
   `channel_servers.servers.<entry>.bots.<bot>.allow_conversations`, then restart.

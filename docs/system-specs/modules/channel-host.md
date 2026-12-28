@@ -68,7 +68,10 @@ go to the Bot's own chat, and each group the Bot lists to a session of its own
   no pre-allow but `nothing_to_do`, and `mcp_shared_calls` refuses every other Kiro
   Crew tool (`group_sessions.tool_refusal`). An owner who closes it gets a new one
   on the group's next message, with the queue moved to it. A group sender must be
-  listed by id, as in a one-to-one chat (shortcut: `*` is not honored in a group).
+  listed by id, or the list holds `*`: everyone in a group the Bot lists, never in a
+  one-to-one chat, as on Slack. The server keeps `*` apart from the ids and hands the
+  inbox its own `hears` (`Inbox(hears=...)`), so a restored one-to-one chat is
+  judged by id too.
 - **Caps.** Group messages are capped per server in rolling windows
   (`kirocrew_channel_wecom.limits`, counts in `group-limits.json`): 6 a minute and 50
   a day per sender, 300 a day in all. One past a cap is dropped before it is

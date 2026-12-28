@@ -31,14 +31,14 @@ GROUP_A = SimpleNamespace(headers={"authorization": "Bearer act", wecom_server.O
 HARNESS = SimpleNamespace(headers={"authorization": "Bearer ev"})
 
 
-def _env(tmp: Path, url: str) -> dict[str, str]:
+def _env(tmp: Path, url: str, senders: tuple[str, ...] = ("alice", "bob")) -> dict[str, str]:
     return {
         "WECOM_BOT_ID": BOT_ID,
         "WECOM_BOT_SECRET": SECRET,
         "WECOM_WS_URL": url,
         "CHANNEL_ACTION_KEYS": json.dumps({"act": "momo"}),
         "CHANNEL_EVENT_KEYS": json.dumps({"ev": "momo"}),
-        "CHANNEL_ALLOW_SENDERS": json.dumps({"momo": ["alice", "bob"]}),
+        "CHANNEL_ALLOW_SENDERS": json.dumps({"momo": list(senders)}),
         "CHANNEL_GROUP_LISTS": json.dumps({"momo": ["wrA", "wrB"]}),
         "CHANNEL_GROUP_ROOT": str(tmp / "groups"),
         "CHANNEL_STATE_DIR": str(tmp / "state"),
@@ -54,12 +54,12 @@ async def _tool(mcp: Any, name: str, ctx: Any, **args: Any) -> Any:
     return await mcp._tool_manager.get_tool(name).fn(ctx, **args)
 
 
-def _run(tmp: Path, body: Any) -> None:
+def _run(tmp: Path, body: Any, senders: tuple[str, ...] = ("alice", "bob")) -> None:
     async def main() -> None:
         fake = FakeWeCom()
         await fake.start()
         try:
-            mcp = wecom_server.create_server(_env(tmp, fake.url))
+            mcp = wecom_server.create_server(_env(tmp, fake.url, senders))
             async with mcp.settings.lifespan(mcp):
                 await _tool(mcp, "set_posting", HARNESS, allowed=True)
                 with anyio.fail_after(default_timeout()):
@@ -101,6 +101,18 @@ def test_only_a_listed_group_and_a_listed_sender_get_through(tmp_path: Path, log
         assert [f for e, f in logged if e == "dropped_unlisted_group"] == [{"group": "wrZ"}]
 
     _run(tmp_path, body)
+
+
+def test_star_hears_anyone_in_a_listed_group_and_nobody_else(tmp_path: Path) -> None:
+    async def body(fake: FakeWeCom, mcp: Any) -> None:
+        await fake.callback(_group("z1", "wrZ", user="mallory"))
+        await fake.callback(text_body("d1", "hi", user="mallory"))
+        await fake.callback(_group("a1", "wrA", user="mallory"))
+        await fake.callback(text_body("d2", "hi"))
+        # Anyone in listed group wrA; not in unlisted wrZ, not in a one-to-one chat.
+        assert sorted(await _queued(mcp, "d2")) == ["a1", "d2"]
+
+    _run(tmp_path, body, senders=("*", "alice"))
 
 
 def test_a_sender_past_a_cap_is_dropped_with_one_log_line(

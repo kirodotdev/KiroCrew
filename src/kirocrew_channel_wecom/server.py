@@ -313,11 +313,11 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         ),
     )
     # Senders by id: "*" never admits a one-to-one chat, live or restored from the
-    # inbox after a restart, so it is not kept for anything here.
-    allow = {
-        str(b): [str(u) for u in users if str(u) != "*"]
-        for b, users in json_env(env, "CHANNEL_ALLOW_SENDERS").items()
-    }
+    # inbox after a restart, so it is kept apart (``everyone``) for listed groups.
+    raw_allow = json_env(env, "CHANNEL_ALLOW_SENDERS")
+    allow = {str(b): [str(u) for u in users if str(u) != "*"] for b, users in raw_allow.items()}
+    #: ``*`` in the list: everyone in a group the Bot lists, as on Slack.
+    everyone = any("*" in [str(u) for u in users] for users in raw_allow.values())
     if len(set(allow) | {str(b) for b in json_env(env, "CHANNEL_ACTION_KEYS").values()}) > 1:
         # One Bot per WeCom AI bot: with two, one Bot's named sender would reach the
         # other through its "*", and both would share one inbox and one file store.
@@ -328,12 +328,18 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         a sender here."""
         return any(user in users for users in allow.values())
 
-    # shortcut: a group sender must be listed by id, as in a one-to-one chat; ``*``
-    # for everyone in a listed group would need the inbox to keep it too.
     groups = {str(g) for ids in json_env(env, "CHANNEL_GROUP_LISTS").values() for g in ids}
 
     def listed(group: str) -> bool:
         return group in groups
+
+    def hears(allowed: frozenset[str], data: Mapping[str, Any]) -> bool:
+        """A sender listed by id; or, under ``*``, anyone in a listed group, never in a
+        one-to-one chat. Asked of each event the inbox keeps, a restored one too."""
+        conversation = str(data.get("conversation_id") or "")
+        return data.get("user_id") in allowed or (
+            everyone and not conversation.startswith(DM_PREFIX) and listed(conversation)
+        )
 
     state_dir = Path(env["CHANNEL_STATE_DIR"]) if env.get("CHANNEL_STATE_DIR") else None
     if state_dir:
@@ -382,6 +388,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         # be read is never taken for an empty inbox, nor written over.
         held=True,
         defer_load=True,
+        hears=hears,
     )
 
     def bind_account(folder: Path) -> None:
@@ -473,9 +480,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         msgid = m.msgid or (f"req-{m.req_id}" if m.req_id else "")
         if not m.userid or not msgid:
             return
-        # A one-to-one chat needs the sender listed by id. The client's redelivery
-        # window is kept free of traffic nobody reads.
-        if not named(m.userid):
+        # A one-to-one chat needs the sender listed by id; a listed group, that or
+        # ``*``. The client's redelivery window is kept free of traffic nobody reads.
+        if not (named(m.userid) or (group and everyone)):
             # Named once each: WeCom sends a coded id unless the bot's creator is the
             # super admin, and the log is where an owner finds the id to list.
             if m.userid not in unheard and len(unheard) < _UNHEARD_LOG_MAX:
