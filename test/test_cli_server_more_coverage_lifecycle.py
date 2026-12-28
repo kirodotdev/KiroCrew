@@ -22,6 +22,7 @@ import pytest
 from cli_server_more_coverage_helpers import (  # noqa: F401 -- the fixture is requested by name
     sel_rec_fixture,
 )
+from platform_compat_helpers import _fake_windows_bins
 
 from kiro_crew import cli_server, platform_compat, platform_compat_kill
 from kiro_crew.gateway_lock import LockHolder, LockProbeError
@@ -482,6 +483,7 @@ class TestStopOnWindows:
 
     def test_denied_row_carries_the_exit_code_taskkill_returned(self, monkeypatch, sel_rec) -> None:
         """The denied audit row names taskkill's code for each denied pid, as data."""
+        _fake_windows_bins(monkeypatch)
         with pytest.raises(PermissionError) as refused:
             platform_compat_kill._raise_taskkill_error(4242, 5, b"ERROR: Access is denied.")
 
