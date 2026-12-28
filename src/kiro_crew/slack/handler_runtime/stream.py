@@ -1465,8 +1465,8 @@ class _AnswerStream:
                 await self._redact_rotated()
             self.delivered = True
             return False
-        # Redaction overwrite is decoration on an already-delivered stream:
-        # it corrects the visible copy, it does not deliver the answer.
+        # Redaction overwrite corrects the visible copy and also delivers the
+        # answer when the rolling redactor withheld the entire reply until seal.
         if _redact_overwrite:
             fallback_text = _convert_tables(clean_text) if clean_text else _NO_RESPONSE
             complete = await _final_update_landed(
@@ -1479,6 +1479,7 @@ class _AnswerStream:
             )
             if complete:
                 await self._redact_rotated()
+                self.delivered = True
         return _folded
 
     async def _redact_rotated(self) -> None:

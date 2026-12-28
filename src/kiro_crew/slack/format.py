@@ -466,7 +466,8 @@ def extract_options(text: str) -> tuple[str, list[str]]:
     m = _OPTIONS_RE.search(text)
     if not m:
         return text, []
-    choices = option_labels(m.group("labels"))
+    labels_text, _ = redact_for_display(m.group("labels"), redact_via_context)
+    choices = option_labels(labels_text)
     before = text[: m.start()].rstrip()
     after = text[m.end() :].strip()
     cleaned = before + ("\n" + after if after else "") if before else after

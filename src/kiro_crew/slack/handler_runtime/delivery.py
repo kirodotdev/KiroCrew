@@ -281,6 +281,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         _body_text, options = extract_options(_untrimmed) if answer.accumulated else ("", [])
         _body_text = strip_control_comments(_body_text).strip()
         _options_present = bool(options)
+        _safe_accumulated = _display_redactor(answer.accumulated) if answer.accumulated else ""
 
         _render = render_one_for_slack(_body_text, keep_tables=actually_streamed)
         final_text = _render.text or _NO_RESPONSE
@@ -318,7 +319,10 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         # where Slack draws one. A reply the per-chunk redaction or the decorator
         # changed stays text, as one ``markdown_table_parts`` redacts does.
         _reply_markdown = (
-            _body_text if clean_text == _pre_decorate and not answer.had_redaction else ""
+            _body_text
+            if clean_text == _pre_decorate
+            and not (answer.had_redaction or _render_redacted or exfil_warnings or cred_warnings)
+            else ""
         )
         # Re-run the redaction passes on any text the decorator INTRODUCED. Redaction
         # above (3493-3498) ran before decoration, so a decorator that appends a URL or
@@ -388,7 +392,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                         conversation_log,
                         session_key,
                         text,
-                        answer.accumulated,
+                        _safe_accumulated,
                         source_thread=session_key,
                         source_user=user_id,
                         agent=_agent,
@@ -677,7 +681,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                 conversation_log,
                 session_key,
                 _row_text,
-                answer.accumulated,
+                _safe_accumulated,
                 source_thread=session_key,
                 source_user=user_id,
                 agent=_agent,
@@ -819,7 +823,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             reply_ts,
             user_id,
             session_key,
-            answer.accumulated,
+            _safe_accumulated,
             final_text,
             had_voice_input,
         )
@@ -832,16 +836,16 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                 consolidator.maybe_consolidate(session_key)
 
         # ── Bidirectional sync: mirror to dashboard if routed to a dashboard session ──
-        if linked_session_key and _dashboard_state and answer.accumulated and not _skip_writes:
-            await _mirror_to_dashboard(linked_session_key, _row_text, answer.accumulated)
+        if linked_session_key and _dashboard_state and _safe_accumulated and not _skip_writes:
+            await _mirror_to_dashboard(linked_session_key, _row_text, _safe_accumulated)
         # A Link click while this turn ran may have imported its answer unfinished.
-        if _dashboard_state and answer.accumulated and not _skip_writes:
+        if _dashboard_state and _safe_accumulated and not _skip_writes:
             _backfill_late_link(
                 reply_ts,
                 msg_ts,
                 linked_session_key,
                 answer.stream_ts,
-                answer.accumulated,
+                _safe_accumulated,
                 answer.rotated_ts,
             )
         # ── Auto-title Slack thread (fire-and-forget) ──
@@ -878,7 +882,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                             session_key,
                             conversation_log,
                             text,
-                            answer.accumulated,
+                            _safe_accumulated,
                             pin=_title_pin,
                         )
                     )
