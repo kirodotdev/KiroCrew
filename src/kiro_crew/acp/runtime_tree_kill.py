@@ -975,7 +975,7 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
             # survivor check would force-kill a process the SIGTERM already ended.
             await _wait_for_group_exit(pid, grace_ends)
         # An engine that died before this kill, or that died by SIGKILL (ours, or
-        # an OOM kill inside the grace), ran no cleanup of its own, so its shell commands are ended here (#61186);
+        # an OOM kill inside the grace), ran no cleanup of its own, so its shell commands are ended here;
         # the death path may have done it already, or been cancelled mid-way. One
         # that went down on its SIGTERM ended its own, so the record is dropped.
         commands_left: list[int] = []

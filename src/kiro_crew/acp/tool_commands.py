@@ -7,7 +7,7 @@ a signal to the root's group misses it, and the walk from the root stops
 finding it the moment the engine dies and the command is reparented. With a
 dead engine nothing is left to stop it, so the command keeps running while
 Stop reports the turn stopped, and a recovered turn can start the same work
-beside it (#61186).
+beside it.
 
 So the runtime records each such command while the engine is alive, and ends
 the ones still running once it sees the engine die. A command is a

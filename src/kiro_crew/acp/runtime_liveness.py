@@ -955,7 +955,7 @@ async def _retire_tracking_after_exit(self: AcpRuntime) -> None:
         return
     # A shell command leads its own session, so no group signal reaches it and
     # the sweep knows no line for it: end the ones the engine left running now,
-    # before a recovered turn can start the same work beside them (#61186).
+    # before a recovered turn can start the same work beside them.
     await tool_commands.end_tool_commands(self, pid, self._process_instance)
     if platform_compat.pid_exists(pid):
         return

@@ -1,4 +1,4 @@
-"""A shell command the engine ran ends with the engine, not after it (#61186).
+"""A shell command the engine ran ends with the engine, not after it.
 
 The engine runs each shell command in a session of its own, so when the engine
 dies no group signal reaches the command and it keeps running. These tests run
@@ -29,7 +29,7 @@ from kiro_crew.constants import (
     KIROCREW_SPAWNED_ENV,
     KIROCREW_SPAWNED_VALUE,
 )
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
 pytestmark = [
     pytest.mark.skipif(
@@ -155,12 +155,12 @@ async def _start_engine(tmp_path, instance: str, command: str = _TIMEOUT_JOB):
         )
     assert proc.stdout is not None
     try:
-        line = await asyncio.wait_for(proc.stdout.readline(), 20)
+        line = await finished(proc.stdout.readline(), "the engine handshake")
         cmd, runner = (int(p) for p in line.split())
     except BaseException:
         _reap_instance(instance)
         _reap_session(cmd)
-        await asyncio.wait_for(proc.wait(), 20)
+        await finished(proc.wait(), "the engine reap")
         raise
     return proc, cmd, runner
 
@@ -176,15 +176,15 @@ async def _recorded(rt, proc, instance: str, cmd: int) -> asyncio.Task:
     """Bind *rt* to the engine and let its reader record *cmd* from the tool frame."""
     _bind(rt, proc, instance)
     reader = await _start_reader(rt)
-    await async_wait_until(lambda: set(rt._tool_commands) == {cmd}, timeout=20)
+    await async_wait_until(lambda: set(rt._tool_commands) == {cmd})
     # The command's own job group exists before anything ends it.
-    await async_wait_until(lambda: len(_session_groups(cmd)) >= 2, timeout=20, off_loop=True)
+    await async_wait_until(lambda: len(_session_groups(cmd)) >= 2, off_loop=True)
     return reader
 
 
 @pytest.fixture
 def _quick(monkeypatch):
-    monkeypatch.setattr(tool_commands, "_FOLLOW_UPS_SECS", (0.0,))
+    monkeypatch.setattr(tool_commands, "_FOLLOW_UPS_SECS", (0.0,))  # flake-ok: no wait bound
     # The registry writes after the exit stay off the host's pid files.
     monkeypatch.setattr(runtime_liveness, "_untrack_root_by_identity", MagicMock(return_value=True))
 
@@ -202,8 +202,8 @@ async def test_a_dead_engines_shell_command_is_ended_and_a_detached_runner_kept(
 
         # The engine dies from outside, as an OOM kill ends it; the reader sees it.
         os.kill(proc.pid, signal.SIGKILL)
-        await async_wait_until(lambda: not _session_running(cmd), timeout=20, off_loop=True)
-        await async_wait_until(lambda: reader.done(), timeout=20)
+        await async_wait_until(lambda: not _session_running(cmd), off_loop=True)
+        await async_wait_until(lambda: reader.done())
         assert rt._dead
         assert _group_running(runner)
     finally:
@@ -211,7 +211,7 @@ async def test_a_dead_engines_shell_command_is_ended_and_a_detached_runner_kept(
             await _stop_reader(reader)
         _reap_instance(instance)
         _reap_session(cmd)
-        await asyncio.wait_for(proc.wait(), 20)
+        await finished(proc.wait(), "the engine reap")
 
 
 @pytest.mark.asyncio
@@ -227,10 +227,10 @@ async def test_a_kill_after_the_engine_died_ends_its_command(tmp_path):
         reader = await _recorded(rt, proc, instance, cmd)
         await _stop_reader(reader)
         os.kill(proc.pid, signal.SIGKILL)
-        await asyncio.wait_for(proc.wait(), 20)
+        await finished(proc.wait(), "the engine reap")
         assert _session_running(cmd)
 
-        await asyncio.wait_for(rt.kill(), 30)
+        await finished(rt.kill(), "the kill")
         assert not _session_running(cmd)
         assert _group_running(runner)
         assert rt._tool_commands == {}
@@ -239,7 +239,7 @@ async def test_a_kill_after_the_engine_died_ends_its_command(tmp_path):
             await _stop_reader(reader)
         _reap_instance(instance)
         _reap_session(cmd)
-        await asyncio.wait_for(proc.wait(), 20)
+        await finished(proc.wait(), "the engine reap")
 
 
 @pytest.mark.asyncio
@@ -255,9 +255,7 @@ async def test_a_finished_command_is_not_signalled(tmp_path, monkeypatch):
         reader = await _recorded(rt, proc, instance, cmd)
         recorded = dict(rt._tool_commands)
         os.kill(cmd, signal.SIGKILL)  # the leader only: its timeout job stays
-        await async_wait_until(
-            lambda: not tool_commands._still_running(recorded), timeout=10, off_loop=True
-        )
+        await async_wait_until(lambda: not tool_commands._still_running(recorded), off_loop=True)
         signalled = MagicMock()
         monkeypatch.setattr(tool_commands, "signal_orphaned_spawn_group", signalled)
         assert tool_commands.end_tool_commands_sync(recorded, instance) == (
@@ -270,7 +268,7 @@ async def test_a_finished_command_is_not_signalled(tmp_path, monkeypatch):
             await _stop_reader(reader)
         _reap_instance(instance)
         _reap_session(cmd)
-        await asyncio.wait_for(proc.wait(), 20)
+        await finished(proc.wait(), "the engine reap")
 
 
 @pytest.mark.asyncio
@@ -294,14 +292,14 @@ async def test_every_death_observer_shares_one_pass(tmp_path, monkeypatch):
         reader = await _recorded(rt, proc, instance, cmd)
         await _stop_reader(reader)
         os.kill(proc.pid, signal.SIGKILL)
-        await asyncio.wait_for(proc.wait(), 20)
+        await finished(proc.wait(), "the engine reap")
         monkeypatch.setattr(tool_commands, "signal_orphaned_spawn_group", counting)
-        first, second = await asyncio.wait_for(
+        first, second = await await_until(
             asyncio.gather(
                 tool_commands.end_tool_commands(rt, proc.pid, instance),
                 tool_commands.end_tool_commands(rt, proc.pid, instance),
             ),
-            30,
+            what="two concurrent ends",
         )
         assert first == second == []
         assert cmd in terms and len(terms) == len(set(terms)) == 2
@@ -311,7 +309,7 @@ async def test_every_death_observer_shares_one_pass(tmp_path, monkeypatch):
             await _stop_reader(reader)
         _reap_instance(instance)
         _reap_session(cmd)
-        await asyncio.wait_for(proc.wait(), 20)
+        await finished(proc.wait(), "the engine reap")
 
 
 @pytest.mark.asyncio
@@ -330,15 +328,15 @@ async def test_a_member_the_vouch_cannot_reach_is_reported_left(tmp_path):
         # The ``timeout`` process lives for the whole test; its ``sleep`` children churn.
         (job,) = (p for p in _session_groups(cmd) if p != cmd)
         os.kill(proc.pid, signal.SIGKILL)
-        await asyncio.wait_for(proc.wait(), 20)
-        left = await asyncio.wait_for(tool_commands.end_tool_commands(rt, proc.pid, instance), 30)
+        await finished(proc.wait(), "the engine reap")
+        left = await finished(tool_commands.end_tool_commands(rt, proc.pid, instance), "the end")
         assert job in left and cmd not in left
     finally:
         if reader is not None:
             await _stop_reader(reader)
         _reap_instance(instance)
         _reap_session(cmd)
-        await asyncio.wait_for(proc.wait(), 20)
+        await finished(proc.wait(), "the engine reap")
 
 
 def test_only_tool_call_updates_start_a_scan():
