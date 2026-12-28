@@ -33,7 +33,7 @@ from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp import kas_wire, raw_sdk_tasks, workflow_agent_calls
+from kiro_crew.acp import kas_wire, raw_sdk_tasks, tool_output_facts, workflow_agent_calls
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     classify_notification,
@@ -42,6 +42,7 @@ from kiro_crew.acp._dispatch import (
     parse_text_chunk,
     redact_text,
 )
+from kiro_crew.acp._dispatch_parts.tool_result_events import _output_parts
 from kiro_crew.acp.client import (
     _COMPACTION_FAILED_TURN_BUDGET,
     _is_tool_interrupted_marker,
@@ -1219,7 +1220,12 @@ async def _dispatch_events(
                         usage=self.last_prompt_stats.to_turn_usage(),
                     )
                     return
-                _frame_events = self._handle_update(msg)
+                # A large tool result's whole-output redaction runs off the loop
+                # first; awaiting it here keeps this session's frames in order.
+                with tool_output_facts.offered(
+                    await tool_output_facts.precompute_frame(msg, _output_parts)
+                ):
+                    _frame_events = self._handle_update(msg)
                 # A claude steer this frame proves read is reported ahead of the
                 # frame's own events, so its reply comes after the report.
                 for _read_steer in await read_steers(self):
