@@ -77,6 +77,13 @@ def _essential_part_cost(source: str, body: str) -> int:
     )
 
 
+def _held_natively(native: dict[str, str], execution_template: str, source: str, body: str) -> bool:
+    """Whether the engine's launch record *native* holds *body* for *source* verbatim."""
+    return (
+        native.get(source) == body or native.get(f"template://{execution_template}#prompt") == body
+    )
+
+
 def _fit_folder_steering_into_envelope(
     documents: list[tuple[str, str]],
     folder_docs: "SteeringCollection | list[tuple[str, str]]",
@@ -198,8 +205,14 @@ def _fit_member_guides_into_envelope(
     identity: str,
     owner: str,
     allowance: int = 0,
+    held: frozenset[str] = frozenset(),
 ) -> tuple[list[tuple[str, str]], int]:
     """``(documents, guides left out)`` so an over-budget envelope renders, not refuses.
+
+    First, guides the engine already loaded verbatim (*held*) give up their
+    bodies, from the tail of declaration order, until the envelope fits: such a
+    guide keeps its source header, is never left out and is not named in the
+    notice, since the model has it. Only then do the other guides leave.
 
     Guides (*guides*: every source but the member's core) leave WHOLE from the
     tail of declaration order until the rest plus ONE in-band notice fits; then
@@ -224,6 +237,18 @@ def _fit_member_guides_into_envelope(
     used += sum(costs)
     if used <= cap:
         return documents, 0
+    documents = list(documents)
+    for index in reversed(range(len(documents))):
+        source = documents[index][0]
+        if source not in guides or source not in held:
+            continue
+        documents[index] = (source, "")
+        header = _essential_part_cost(source, "")
+        used -= costs[index] - header
+        costs[index] = header
+        if used <= cap:
+            return documents, 0
+    guides = guides - held
 
     def _notice(out: list[int], used: int) -> tuple[str, str] | None:
         lead = (
@@ -961,6 +986,17 @@ def build_v2_essentials(
     # carries the documents the template did not. Same decision as
     # _render_folder_steering_section.
     guide_sources = frozenset(source for source, _ in documents) - core_sources
+    # The guides the engine already loaded, word for word (*native_documents*,
+    # the launch record). The fit below gives one its header only rather than
+    # leave it out, as the native form renders it. A body that differs from the
+    # record is complete text, and so is every guide when there is no record (a
+    # resume, a validation pass, a kiro-cli record past its byte gate).
+    native = native_documents or {}
+    held = frozenset(
+        source
+        for source, body in documents
+        if source in guide_sources and _held_natively(native, execution_template, source, body)
+    )
     folder_docs: SteeringCollection = ctx.SteeringCollection()
     folder_insert_at = len(documents)
     if steering_dirs and include_project:
@@ -1021,7 +1057,12 @@ def build_v2_essentials(
     # Measured from what the identity build inserted, never looked up again.
     allowance += sum(len(ctx._neutralize_structural_markers(text)) + 1 for text in crew_text)
     documents, left_out = _fit_member_guides_into_envelope(
-        documents, guide_sources, identity=identity, owner=owner, allowance=allowance
+        documents,
+        guide_sources,
+        identity=identity,
+        owner=owner,
+        allowance=allowance,
+        held=held,
     )
     folder_insert_at -= left_out
     if folder_docs:
@@ -1034,14 +1075,12 @@ def build_v2_essentials(
         # Neutralized as render_essentials neutralizes the identity around it.
         briefing_out.append(ctx._neutralize_structural_markers(briefing[0]))
     if native_envelope_out is not None:
-        native = native_documents or {}
         native_envelope_out.append(
             render_essentials(
                 [
                     (
                         (source, "")
-                        if native.get(source) == body
-                        or native.get(f"template://{execution_template}#prompt") == body
+                        if _held_natively(native, execution_template, source, body)
                         else (source, body)
                     )
                     for source, body in documents

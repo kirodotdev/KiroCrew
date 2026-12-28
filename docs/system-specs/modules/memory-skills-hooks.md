@@ -5137,9 +5137,13 @@ length, because the user cannot trim it and it would otherwise take the room the
 guides share. The same prompt in a project override, a fork or any other file that
 declares the name keeps counting. The guide fit, the folder-steering fit,
 `render_essentials`'s refusal and the profile-save validation below all use that
-one cap. An over-budget envelope drops whole guides from the
-tail of declaration order, gives back (in declaration order) each one that still
-fits, and names each one left out, with its size, in one in-band
+one cap. An over-budget envelope first gives a guide the engine already loaded
+word for word (the session's launch record, `native_context_documents`) its
+source header only, from the tail of declaration order, until it fits: the
+native form carries only that header anyway, so such a guide is never left out
+or named. Only then does it drop the other whole guides from the
+tail of declaration order, give back (in declaration order) each one that still
+fits, and name each one left out, with its size, in one in-band
 `essential-context#omitted` notice whose cost is reserved (a count-only notice
 when the names do not fit), logging a warning; folder steering is then fitted
 into what is left. Only a core that alone exceeds the envelope, or a refused

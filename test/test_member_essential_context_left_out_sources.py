@@ -249,6 +249,69 @@ def test_over_budget_declared_resources_leave_out_the_tail_and_the_turn_runs(env
     assert len(warned) == 1 and "g3.md" in warned[0].getMessage()
 
 
+def _over_budget_guides(env) -> dict[str, str]:
+    """Four declared guides that together overflow the envelope, by absolute path."""
+    names = [f"context/g{i}.md" for i in range(4)]
+    (env.project / "context").mkdir()
+    body = "y" * (ESSENTIAL_MAX_CHARS // 3)
+    guides = {}
+    for i, name in enumerate(names):
+        text = f"GUIDE_{i}_HEAD\n" + body
+        (env.project / name).write_text(text, encoding="utf-8")
+        guides[str(env.project / name)] = text
+    _declare_resources(env, names)
+    return guides
+
+
+def test_guides_the_engine_already_loaded_cost_only_their_header(env, caplog):
+    """A guide whose body equals its launch-record entry is kept, uncounted and unnamed.
+
+    The engine holds it in full, so past the cap it keeps its source header only,
+    from the tail, as the native form renders it; no guide is left out or logged.
+    """
+    guides = _over_budget_guides(env)
+    native_out: list[str] = []
+    with caplog.at_level("WARNING"):
+        envelope = env.builder._build_v2_essentials(
+            env.store,
+            member=env.member,
+            project=str(env.project),
+            native_documents=dict(guides),
+            native_envelope_out=native_out,
+        )
+    assert "essential-context#omitted" not in envelope
+    assert "ESSENTIAL CONTEXT INCOMPLETE" not in envelope
+    for path in guides:
+        assert f"[Essential source: {path}]" in envelope
+        assert f"[Essential source: {path}]" in native_out[0]
+    assert "GUIDE_0_HEAD" in envelope and "GUIDE_3_HEAD" not in envelope
+    assert "GUIDE_0_HEAD" not in native_out[0] and "GUIDE_3_HEAD" not in native_out[0]
+    assert len(envelope) <= ESSENTIAL_MAX_CHARS
+    assert not [r for r in caplog.records if "left out" in r.getMessage()]
+
+
+@pytest.mark.parametrize("record", ["none", "differs"])
+def test_guides_the_engine_does_not_hold_verbatim_are_still_left_out(env, record):
+    """No launch record, or one whose body differs, keeps full-body accounting.
+
+    A kiro-cli record past its byte gate reads as no record
+    (``native_context_documents``), so it lands in the first case.
+    """
+    guides = _over_budget_guides(env)
+    native = {} if record == "none" else {path: "an older body" for path in guides}
+    native_out: list[str] = []
+    envelope = env.builder._build_v2_essentials(
+        env.store,
+        member=env.member,
+        project=str(env.project),
+        native_documents=native,
+        native_envelope_out=native_out,
+    )
+    assert "GUIDE_0_HEAD" in envelope and "GUIDE_3_HEAD" not in envelope
+    assert "[Essential source: essential-context#omitted]" in envelope
+    assert list(guides)[3] in envelope
+
+
 def test_a_fitting_envelope_carries_no_omission_notice(env):
     assert "essential-context#omitted" not in _member_message(env)
 
