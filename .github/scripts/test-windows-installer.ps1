@@ -1154,6 +1154,9 @@ function Set-LinkHandler([string]$Executable) {
   $command = New-Item -Path "$linkHandler\shell\open\command" -Force
   Set-Item -LiteralPath $command.PSPath -Value ('"{0}" "--" "%1"' -f $Executable)
 }
+if (Test-Path -LiteralPath $linkHandler) {
+  throw "This account already has a kirocrew:// handler, which this check would replace."
+}
 Set-LinkHandler (Join-Path $installLocation "$productFilename.exe")
 
 $runningAtUninstall = @(Get-InstallTreeProcesses)

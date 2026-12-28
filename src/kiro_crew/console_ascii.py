@@ -41,11 +41,12 @@ _ASCII_SPELLINGS = {
     "•": "*",  # bullet
     "≥": ">=",
 }
-# Emoji that only decorate a line: dropped, with the space after them.
+# Emoji that only decorate a line: dropped, with the space after them. One that touches
+# the text before it (a folder ``C:\📁 Crew``) is a name, not a decoration, and stays.
 _DECORATIONS = "👻🛡🔄🔒🔓🔐🔑🔧🔨🔍🔗📋📦📄📂📁📡🌐💾💡🧹🗑"
 # A symbol's own emoji variation selector goes with it; another emoji keeps its own.
 _SYMBOL = re.compile(
-    "([" + "".join(_ASCII_SPELLINGS) + "])\\ufe0f?|[" + _DECORATIONS + "]\\ufe0f? ?"
+    "([" + "".join(_ASCII_SPELLINGS) + "])\\ufe0f?|(?<!\\S)[" + _DECORATIONS + "]\\ufe0f? ?"
 )
 # Commands whose stdout carries the CLI's own status report. Any other command can
 # print stored content there (``artifact show``, ``memory show``, a chat reply).

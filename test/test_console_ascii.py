@@ -66,6 +66,13 @@ def test_the_doctor_lines_a_capture_garbled_are_spelled_in_ascii() -> None:
     )
 
 
+def test_an_emoji_in_a_path_stays() -> None:
+    line = "  config dir:  📁 C:\\Users\\a\\📁 Crew (will be created)"
+    assert console_ascii.to_ascii_symbols(line) == (
+        "  config dir:  C:\\Users\\a\\📁 Crew (will be created)"
+    )
+
+
 def test_every_symbol_the_doctor_prints_has_an_ascii_spelling() -> None:
     package = Path(console_ascii.__file__).parent
     sources = [*package.glob("cli_doctor*.py"), *package.glob("cli_doctor_parts/*.py")]

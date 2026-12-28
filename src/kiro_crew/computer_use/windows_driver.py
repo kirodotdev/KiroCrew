@@ -643,7 +643,9 @@ class WindowsBackend(ComputerUseBackend):
 
         The catalog does not name every program: Notepad has no ``App Paths`` entry. A
         query it cannot resolve gets the same answer when a parked window's app has that
-        name, so the reply does not say that a minimized Notepad is not there.
+        name and none of its windows is on screen, so the reply does not say that a
+        minimized Notepad is not there. The policy is asked about the program and about
+        the window, whose title a deny rule can name.
         """
 
         def running_parked(who: LaunchIdentity) -> "str | None":
@@ -656,10 +658,13 @@ class WindowsBackend(ComputerUseBackend):
                 return launch_windows.resolve_target(name)
             except NoSuchLaunchTarget:
                 parked = apps_windows.find_parked_window_for(name)
-                if parked is None:
+                shown = apps_windows.find_window_for(name)
+                if parked is None or (shown and shown.bundle_id == parked.bundle_id):
                     raise
                 who = LaunchIdentity(display=parked.name, key=parked.bundle_id)
                 refusal = permit(who) if permit is not None else None
+                if not refusal and refuse_launched is not None:
+                    refusal = refuse_launched(parked)
                 raise ComputerUseError(
                     refusal
                     or ERR_LAUNCH_RUNNING_PARKED.format(app=parked.name, tool=TOOL_LIST_APPS)

@@ -339,3 +339,22 @@ class TestAnAppTheCatalogDoesNotName:
         assert result.ok is False
         assert result.text == "denied by the operator"
         assert [who.key for who in seen] == ["notepad.exe"]
+
+    def test_a_deny_rule_on_the_windows_title_refuses_it(self, monkeypatch) -> None:
+        self._no_catalog_entry(monkeypatch)
+        window = _info(hwnd=1, title="secret.txt - Notepad", parked=ffi.PARKED_MINIMIZED)
+        _windows(monkeypatch, window)
+        result = WindowsBackend().launch_app(
+            "notepad",
+            permit=lambda who: None,
+            refuse_launched=lambda app: f"denied: {app.window_title}",
+        )
+        assert result.ok is False
+        assert result.text == "denied: secret.txt - Notepad"
+
+    def test_a_window_on_screen_wins_over_a_minimized_one(self, monkeypatch) -> None:
+        self._no_catalog_entry(monkeypatch)
+        _windows(monkeypatch, _info(hwnd=1, parked=ffi.PARKED_MINIMIZED), _info(hwnd=2))
+        result = WindowsBackend().launch_app("notepad")
+        assert result.ok is False
+        assert "minimized" not in result.text and TOOL_LIST_APPS in result.text
