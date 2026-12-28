@@ -40,6 +40,11 @@ import os
 import tempfile
 from pathlib import Path
 
+from kiro_crew.platform_compat_trust import (
+    _FOLDERID_DESKTOP,
+    _FOLDERID_DOWNLOADS,
+    windows_known_folder,
+)
 from kiro_crew.security import is_sensitive_path
 
 logger = logging.getLogger(__name__)
@@ -199,19 +204,73 @@ def _contains(root: str, child: str) -> bool:
 
 
 def disposable_roots() -> list[str]:
-    """Roots whose contents are treated as throwaway: temp dir, Downloads, Desktop.
+    """Roots whose contents are treated as throwaway: temp dir, Downloads, Desktop
+    (including a Windows Desktop or Downloads moved away from the profile).
 
     A file here is snapshotted, never linked — these directories get cleared by
     the OS, by a browser, or by the user without a second thought, and an
     artifact that quietly empties itself when that happens is worse than no
     artifact.
     """
+    return _home_disposable_roots() + redirected_folder_roots()
+
+
+def _home_disposable_roots() -> list[str]:
     home = _home()
     return [
         canonical_path(_tempdir()),
         canonical_path(os.path.join(home, "Downloads")),
         canonical_path(os.path.join(home, "Desktop")),
     ]
+
+
+def redirected_folder_roots(near: str = "") -> list[str]:
+    """Windows Downloads and Desktop where the shell says they are, when moved.
+
+    Asked after the home-based roots in :func:`classify_source`, so a save from a
+    local folder never waits on this lookup. No answer adds nothing. The path is
+    read without verifying it exists, and a folder on another drive or share than
+    *near* is skipped before any filesystem call, so an offline share cannot stall
+    a save that lives elsewhere.
+    """
+    roots = []
+    for folder_id in (_FOLDERID_DOWNLOADS, _FOLDERID_DESKTOP):
+        moved = windows_known_folder(folder_id, verify=False)
+        if not moved:
+            continue
+        if near and _norm(os.path.splitdrive(moved)[0]) != _norm(os.path.splitdrive(near)[0]):
+            continue
+        roots.append(canonical_path(moved))
+    return roots
+
+
+def _project_root_above(resolved: str) -> str | None:
+    """The nearest project root above a file, within :data:`PROJECT_ROOT_WALK_LIMIT`."""
+    cur = os.path.dirname(resolved)
+    for _ in range(PROJECT_ROOT_WALK_LIMIT):
+        # NEAREST marker wins, so a package inside a monorepo links to the
+        # package rather than the whole tree.
+        if project_root_marker(cur) is not None:
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return None
+
+
+def is_marked_file_in_redirected_folder(path: str) -> bool:
+    """True for a file in a moved Desktop or Downloads that sits in a project.
+
+    Such a file is copied, and the one-time read of it is authorized by the project
+    root found above it, as it was before the folder counted as throwaway. A file
+    there with no project above it is not authorized by this.
+    """
+    resolved = canonical_path(path)
+    for root in redirected_folder_roots(resolved):
+        if _contains(root, resolved):
+            return _project_root_above(resolved) is not None
+    return False
 
 
 # ── The decision ──────────────────────────────────────────────────────────────
@@ -268,7 +327,10 @@ def classify_source(path: str) -> tuple[str, str]:
         return COPY, ""
 
     # (1) Disposable first — before any repo detection.
-    for root in disposable_roots():
+    for root in _home_disposable_roots():
+        if _contains(root, resolved):
+            return COPY, ""
+    for root in redirected_folder_roots(resolved):
         if _contains(root, resolved):
             return COPY, ""
 
@@ -283,16 +345,9 @@ def classify_source(path: str) -> tuple[str, str]:
     # a real capability, unlike a link that degrades to a stale snapshot.
     # Operator-configured publish.relocate_roots remains the escape hatch for a
     # shared tree that is not a git repository.
-    cur = os.path.dirname(resolved)
-    for _ in range(PROJECT_ROOT_WALK_LIMIT):
-        # NEAREST marker wins, so a package inside a monorepo links to the
-        # package rather than the whole tree.
-        if project_root_marker(cur) is not None:
-            return LINK, cur
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            break
-        cur = parent
+    project = _project_root_above(resolved)
+    if project is not None:
+        return LINK, project
 
     # (4) Nothing claims it.
     return COPY, ""

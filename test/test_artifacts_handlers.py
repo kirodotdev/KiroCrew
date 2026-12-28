@@ -976,6 +976,38 @@ class TestCreate:
         assert "outside the locations" in _json_body(resp).get("error", "")
 
     @pytest.mark.asyncio
+    async def test_a_marked_file_in_a_moved_downloads_is_copied_not_refused(
+        self, isolated_store, patch_restricted, linkable_project, tmp_path, monkeypatch
+    ) -> None:
+        """A moved Windows Downloads is the user's own folder: copy it, do not 400."""
+        from kiro_crew import artifact_source
+
+        moved = tmp_path / "moved" / "Downloads"
+        moved.mkdir(parents=True)
+        (moved / "Makefile").write_text("all:\n", encoding="utf-8")
+        note = moved / "notes.md"
+        note.write_text("# notes", encoding="utf-8")
+        monkeypatch.setattr(
+            type(isolated_store),
+            "allowed_source_roots",
+            lambda self, source_root="": [Path(isolated_store.root)],
+        )
+        monkeypatch.setattr(
+            artifact_source,
+            "windows_known_folder",
+            lambda fid, verify=True: str(moved) if fid == artifact_source._FOLDERID_DOWNLOADS else None,
+        )
+        body = {
+            "name": "moved",
+            "content": "# notes",
+            "kind": "markdown",
+            "source": "manual",
+            "source_path": str(note),
+        }
+        resp = await api_artifacts_create(_request(body=body))
+        assert resp.status == 201
+
+    @pytest.mark.asyncio
     async def test_promotion_of_a_vanished_source_keeps_no_pointer(
         self, isolated_store, patch_restricted, linkable_project
     ) -> None:
