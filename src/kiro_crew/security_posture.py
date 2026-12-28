@@ -738,6 +738,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "acp/_dispatch_parts/session_update_parser.py",
         "acp/_dispatch_parts/surfaced_text.py",
         "acp/_dispatch_parts/tool_result_events.py",
+        # The whole-output pass of those tool-result builders, run in a worker thread;
+        # it returns the facts to them and sends nothing.
+        "acp/tool_output_facts.py",
         # An approval's reason, redacted as it is read off the call; its callers are the sinks.
         "agent_sdk/tool_input.py",
         # The client's owners: code that was acp/client.py's own, scrubbing the
