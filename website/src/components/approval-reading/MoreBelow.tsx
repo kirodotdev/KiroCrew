@@ -28,15 +28,17 @@ export function MoreBelow() {
     if (!root) return
     const measure = () => setCut(cutAt(root))
     measure()
-    // Anything on the page can move the reading: a sibling, a disclosure, a wrapper
-    // with no box of its own. So watch the whole document, once per frame at most.
+    // A disclosure or a sibling card moves the reading inside the box that clips it.
+    // Watch that box alone, so changes elsewhere on the page cost nothing.
+    const boxes: HTMLElement[] = []
+    for (let box = root.parentElement; box; box = box.parentElement) boxes.push(box)
+    const own = boxes.find(box => box !== document.body && getComputedStyle(box).overflowY !== 'visible') ?? root
     let frame = 0
     const soon = () => { frame ||= requestAnimationFrame(() => { frame = 0; measure() }) }
     const mutations = new MutationObserver(soon)
-    mutations.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true })
+    mutations.observe(own, { subtree: true, childList: true, attributes: true, characterData: true })
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(soon)
-    sizes?.observe(root)
-    sizes?.observe(document.body)
+    for (const box of [root, ...boxes]) sizes?.observe(box)
     document.addEventListener('scroll', measure, { capture: true, passive: true })
     // Ends of loading and of motion change layout without touching the tree.
     const late = ['load', 'transitionend', 'animationend'] as const

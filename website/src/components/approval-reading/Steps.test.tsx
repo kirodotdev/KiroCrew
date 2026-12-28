@@ -52,19 +52,25 @@ describe('more below', () => {
     }
   })
 
-  it('measures again when content elsewhere changes', async () => {
+  it('measures again for a change in its own box, and not for one elsewhere', async () => {
     let edge = 600
     const spy = layout(() => edge)
+    const nextFrame = () => act(() => new Promise<void>(done => { requestAnimationFrame(() => done()) }))
+    const outside = document.body.appendChild(document.createElement('div'))
     try {
-      render(card)
-      expect(screen.queryByTestId('approval-more-below')).toBeNull()
+      const { container } = render(card)
       edge = 200
-      // Deep inside a neighbour, as a disclosure behind a boxless wrapper would be.
-      const neighbour = document.body.appendChild(document.createElement('div'))
-      neighbour.appendChild(document.createElement('div')).setAttribute('data-open', '')
+      spy.mockClear()
+      outside.appendChild(document.createElement('div'))
+      await nextFrame()
+      expect(spy).not.toHaveBeenCalled()
+      // Deep inside a sibling, as a disclosure behind a boxless wrapper would be.
+      const sibling = document.createElement('div')
+      sibling.appendChild(document.createElement('div'))
+      container.querySelector('[data-clip]')!.append(sibling)
       await waitFor(() => expect(screen.getByTestId('approval-more-below')).toBeTruthy())
-      neighbour.remove()
     } finally {
+      outside.remove()
       spy.mockRestore()
     }
   })
