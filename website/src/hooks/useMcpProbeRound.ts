@@ -40,11 +40,14 @@ export function useMcpProbeRound(queryClient: QueryClient) {
     },
     /** A one-server probe's answer replaces only its row. The row is fully annotated
      *  server-side, so it replaces the old one: a merge would keep a stale failing
-     *  badge or sign-in note the response no longer carries. */
+     *  badge or sign-in note the response no longer carries. Returns whether the
+     *  round running now keeps it, so the row has its answer already. */
     writeOne: (row: McpServer, startedIn: number | undefined) => {
-      if (startedIn === round.current) probedAlone.current.add(row.name)
+      const kept = startedIn === round.current
+      if (kept) probedAlone.current.add(row.name)
       queryClient.setQueryData<McpServer[]>(['mcp-servers'], prev =>
         prev?.map(x => (x.name === row.name ? row : x)))
+      return kept
     },
   }
 }

@@ -7,7 +7,12 @@ import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import ErrorNotice from './ErrorNotice'
 
-export default function RestartButton() {
+export default function RestartButton({ onRestarted, quiet = false }: {
+  /** Every open chat now runs the saved config. */
+  onRestarted?: () => void
+  /** A plain button, where nothing waits for a restart. */
+  quiet?: boolean
+} = {}) {
   const { confirm, confirmDialog, confirmOpen } = useConfirm()
   const [restarting, setRestarting] = useState(false)
   const [ok, setOk] = useState('')
@@ -56,6 +61,7 @@ export default function RestartButton() {
         setErr(failure)
       } else {
         setOk(i18nT('components.restartButton.sessions_restarted_config_applied'))
+        onRestarted?.()
         // Success is a passing confirmation, so it clears itself. A failure
         // stays until dismissed or the next attempt: an error that vanishes
         // after five seconds is one the reader may never have seen.
@@ -100,10 +106,10 @@ export default function RestartButton() {
         onClick={restart}
         disabled={restarting}
         title={i18nT('components.restartButton.apply_restart_hint')}
-        className={`group relative inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[13px] font-semibold font-body cursor-pointer transition-all duration-300 overflow-hidden border-none ${
-          restarting
-            ? 'bg-accent/60 text-accent-fg/80 cursor-wait'
-            : 'bg-gradient-to-r from-accent to-accent-hover text-accent-fg shadow-[0_2px_8px_var(--accent-glow)] hover:shadow-[0_4px_20px_var(--accent-glow)]'
+        className={`group relative inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[13px] font-semibold font-body cursor-pointer transition-all duration-300 overflow-hidden ${
+          quiet ? 'border border-border bg-transparent text-text hover:border-border-strong hover:bg-bg-hover disabled:cursor-wait disabled:opacity-60' : restarting
+            ? 'border-none bg-accent/60 text-accent-fg/80 cursor-wait'
+            : 'border-none bg-gradient-to-r from-accent to-accent-hover text-accent-fg shadow-[0_2px_8px_var(--accent-glow)] hover:shadow-[0_4px_20px_var(--accent-glow)]'
         }`}
       >
         {restarting && <span className="absolute inset-0 bg-gradient-to-r from-transparent via-white/20 to-transparent animate-shimmer" />}

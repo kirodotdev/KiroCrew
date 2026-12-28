@@ -445,5 +445,5 @@ def test_google_setup_script_covers_every_google_card(script):
 def test_google_setup_script_names_where_to_paste_the_client(script):
     """Its last step names the one Google entry on Settings → Connections, not the old tab."""
     text = (REPO_ROOT / "scripts" / script).read_text(encoding="utf-8")
-    assert "Settings -> Connections -> Google" in text, script
+    assert "Settings -> Connections & MCP -> Google" in text, script
     assert "OAuth Apps" not in text, script

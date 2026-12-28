@@ -45,10 +45,11 @@ from and who may resolve it.
 
 Every claim below was checked at `3d36b459fd`.
 
-- **Keys are named, not entered.** `McpBrowserModal` lists a discovered
-  server's required env names after install
-  (`website/src/components/McpBrowserModal.tsx`, `requiredEnv`). It has no
-  field to type a value, so the person edits a config file by hand.
+- **Keys are named, not entered.** The add dialog of that commit lists a
+  discovered server's required env names after install (`requiredEnv`). It has no
+  field to type a value, so the person edits a config file by hand. The dialog
+  that replaced it (`website/src/pages/overview/McpAddServerDialog.tsx`) asks for
+  the values.
 - **The vault and its write route exist.** `SecretVault`
   (`src/kiro_crew/secrets/vault.py`) is an encrypted per-entry store.
   `POST /api/secrets` writes it, and its handler `api_secrets_set` is
@@ -112,7 +113,7 @@ Every claim below was checked at `3d36b459fd`.
   hint.
 - **The popular list is eight bundled rows, in file order.** The Add Server modal shows the
   `mcp_servers` rows of `src/kiro_crew/data/discovery_featured.json` when the
-  search is empty (the `featured: true` query in `McpBrowserModal.tsx`, and
+  search is empty (the `featured: true` query, now in `McpBrowse.tsx`, and
   `_featured_results` in `src/kiro_crew/dashboard/handlers/mcp_discover.py`). The rows carry
   `id`, `name`, `provider`, `title`, `description`, `repo_url` and `methods`.
   `featured_entries` in `src/kiro_crew/discovery_featured.py` returns them in
