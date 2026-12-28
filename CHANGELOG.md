@@ -12,9 +12,9 @@ The desktop app now loads your chat list and your open chat first. In our test w
 
 ### The agent keeps working while you decide
 
-When the agent asks for your approval in a dashboard chat and you do not answer within 30 seconds, it can now usually go on with other work. The request then stays open, and the agent can try that step again when you approve it later. A request from a sub-agent stays open only for a limited time.
+When the agent asks for your approval in a dashboard chat and you do not answer within 30 seconds, it can now usually go on with other work. The request then stays open, and the agent can try that step again when you approve it later. A request from a helper agent (sub-agent) can expire sooner, some after 10 minutes.
 
-To wait two minutes in dashboard, Slack and Discord chats, run `kirocrew config set agent.tool_approval_timeout_secs 120` in a terminal on the Kiro Crew computer.
+To make the agent wait two minutes for you in dashboard, Slack and Discord chats, run `kirocrew config set agent.tool_approval_timeout_secs 120` in a terminal on the Kiro Crew computer.
 
 ### Ask the agent to come back later
 
@@ -50,7 +50,7 @@ Kiro Crew now keeps earlier versions of its main settings, your Bots included. I
 ### Start work from a script or a change
 
 - **From your script**: under Settings > Webhooks, press New connection, enter a name, choose a chat or a Bot, and press Create. Copy the token now, because you see it only once. A script on the Kiro Crew computer uses it as a password to send messages to that chat or Bot.
-- **From a change**: under Settings > Webhooks, press New watch and choose GitHub, GitLab, a file or another source. Enter the details, choose which chat or Bot to wake and what it should do, and press Create. If the project is not public, first run `gh auth login` (GitHub) or `glab auth login` (GitLab) on the Kiro Crew computer.
+- **From a change**: for GitLab or a private GitHub project, first run `glab auth login` or `gh auth login` on the Kiro Crew computer. Then, under Settings > Webhooks, press New watch and choose GitHub, GitLab, a file or another source. Enter the details, pick the chat or Bot that gets the message, and press Create.
 - **What a watch does**: the first check only notes what is already there. After that, the agent starts work when something is new or changed. The checks use no credits, but the agent's work does.
 
 ### Bots and scheduled jobs
@@ -92,9 +92,9 @@ When you reach a 5-hour or weekly limit, open Settings > Kiro account. You now s
 
 ### Notable fixes
 
-**MCP servers.** The tools of a server that you add on the MCP Servers page run without asking you, and the page now says so. To approve a tool each time, open the server there and choose Ask for that tool. Servers from a restored backup or an imported Crew now arrive switched off, so turn on the ones you trust.
+**MCP servers.** Kiro Agent can use the tools of a server you add without asking you, and the MCP Servers page now shows Always allow for them. To approve a tool each time in Normal mode, open the server there and choose Ask for that tool. When you restore a backup or import a Crew, new or changed servers on that page arrive switched off, so turn on only the ones you trust.
 
-**Settings to check after the update.** If you moved the sign-in files of Docker, gcloud, `gh`, kubectl or AWS with a setting such as `DOCKER_CONFIG`, these tools can now look signed out to the agent, depending on your sandbox level. If you use Decisions (Preview), the switches that send what a loop reads and snippets of recalled memories are off again. Read what each one sends, and turn it on again under Settings > Developer > Feature Previews.
+**Settings to check after the update.** The agent may now see Docker, gcloud, `gh`, kubectl or AWS as signed out if you moved that tool's sign-in files with a setting such as `DOCKER_CONFIG`. If you use Decisions (Preview), two of its sharing switches are off again: one for the chats and pull requests a loop watches, and one for pieces of your memories. Under Settings > Developer > Feature Previews, read what each one sends and turn on only what you want.
 
 **Apps.** If Auto-Improvement or Dev Fleet shows Permissions waiting for approval after you install 0.18.0, open the app's page and approve only if you agree to the list. Until then, the features that need these permissions do not work. If a later update gives an app new permissions that work right after the update, Update on the app's page first lists them and asks you.
 
