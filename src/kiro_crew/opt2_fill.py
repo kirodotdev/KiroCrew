@@ -17,6 +17,7 @@ compile is left uncached. The exit status is 0 unless the process is killed.
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import importlib.util
 import os
 import stat
@@ -118,8 +119,15 @@ def main(extra_roots: list[str]) -> int:
             found.setdefault(path, real_root)
     jobs = list(found.items())
     workers = max(1, (os.cpu_count() or 2) // 2)
-    with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
-        for reason in pool.map(_compile, jobs, chunksize=64):
+    pool: concurrent.futures.ProcessPoolExecutor | None = None
+    try:
+        pool = concurrent.futures.ProcessPoolExecutor(max_workers=workers)
+    except OSError as exc:
+        # On Linux its locks are files in /dev/shm, which can be read-only, full or missing.
+        print(f"opt2-fill: no worker processes, compiling in this one: {exc}", file=sys.stderr)
+    with pool or contextlib.nullcontext():
+        results = pool.map(_compile, jobs, chunksize=64) if pool else map(_compile, jobs)
+        for reason in results:
             if reason is not None:
                 print(f"opt2-fill: skipped {reason}", file=sys.stderr)
     return 0

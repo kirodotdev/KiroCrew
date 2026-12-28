@@ -5844,7 +5844,7 @@ export type ReopenChatErrors = {
      */
     404: Error;
     /**
-     * 409: chat_busy, the chat is being closed, reopened or deleted by another request; try again after Retry-After seconds. chat_not_reopenable, the dashboard refuses to open it, such as a Bot's chat whose Bot is gone; a retry gets the same answer.
+     * 409: chat_busy, the chat is being closed, reopened or deleted by another request, or an open workflow result tab shows it, until that tab is closed; try again after Retry-After seconds. chat_not_reopenable, the dashboard refuses to open it, such as a Bot's chat whose Bot is gone; a retry gets the same answer.
      */
     409: Error;
     /**

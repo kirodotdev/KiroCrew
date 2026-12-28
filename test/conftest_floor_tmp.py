@@ -12,6 +12,7 @@ are stdlib, pytest and the floor parts loaded before this one, and nothing here 
 from __future__ import annotations
 
 import bisect
+import contextlib
 import os
 import pathlib
 import posixpath
@@ -20,7 +21,8 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Callable, Mapping, Sequence
+import warnings
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from stat import S_ISDIR
 from time import gmtime, strftime
 from typing import NamedTuple
@@ -258,6 +260,73 @@ def _remove_tree(path: pathlib.Path) -> bool:
         shutil.rmtree(path, ignore_errors=True)
         return not path.exists()
     return _pc.rmtree_force(path)
+
+
+#: What removing a directory tree reads off ``os`` and ``os.path`` at call time, each with
+#: the function bound while this file loads, before any test can replace one.
+_TREE_REMOVAL_CALLS = tuple(
+    (module, name, getattr(module, name))
+    for module, names in (
+        (os, "close fsdecode fstat lstat open rmdir scandir unlink walk"),
+        (os.path, "islink join samestat"),
+    )
+    for name in names.split()
+)
+
+
+@contextlib.contextmanager
+def _real_tree_removal_calls() -> Iterator[None]:
+    """Hold the interpreter's own :data:`_TREE_REMOVAL_CALLS`, then put back what was there."""
+    stand_ins = [
+        (module, name, real, getattr(module, name))
+        for module, name, real in _TREE_REMOVAL_CALLS
+        if getattr(module, name) is not real
+    ]
+    for module, name, real, _stand_in in stand_ins:
+        setattr(module, name, real)
+    try:
+        yield
+    finally:
+        for module, name, _real, stand_in in stand_ins:
+            setattr(module, name, stand_in)
+
+
+def _delete_tmp_path_with_the_real_calls() -> None:
+    """Have pytest delete a test's ``tmp_path`` through the interpreter's own file functions.
+
+    pytest deletes a passing test's ``tmp_path`` in that fixture's teardown, and a
+    ``monkeypatch`` built earlier is undone later. ``test/conftest.py`` builds it before
+    every other fixture (``_a_shared_monkeypatch_first``), so there a test's stand-in for
+    ``os.fstat`` or ``os.open`` always holds during the deletion. One that raises becomes a
+    teardown error on an interpreter whose ``shutil.rmtree`` calls it outside its error
+    handling (Python 3.12.3, which Ubuntu 24.04 ships). On any other the directory stays
+    behind without a word, because pytest passes ``ignore_errors``.
+
+    The stand-ins are put back after the deletion: one a module-scoped fixture installed
+    must still hold for the next test.
+    """
+    import _pytest.tmpdir
+
+    remove = getattr(_pytest.tmpdir, "rmtree", None)
+    if getattr(remove, "with_the_real_calls", False):
+        return  # already installed (pytest_configure re-entered in-process)
+    if remove is None:
+        # The name is private to pytest, so a version that moved it costs the protection
+        # and a warning, never the run.
+        warnings.warn(
+            "tmp_path is deleted through whatever a test left on os: a private seam moved "
+            "(_pytest.tmpdir.rmtree)",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return
+
+    def rmtree(path, ignore_errors: bool = False) -> None:
+        with _real_tree_removal_calls():
+            remove(path, ignore_errors=ignore_errors)
+
+    rmtree.with_the_real_calls = True
+    _pytest.tmpdir.rmtree = rmtree
 
 
 def _stop_git_discovery_above_the_temp_roots(base, tmp_path_factory) -> None:

@@ -171,6 +171,7 @@ from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
     _close_preview,
     _conductor_line,
     _managed_layer,
+    _whole_conductor_line,
     api_chat_slot_close_preview,
     close_as_person,
 )
@@ -253,8 +254,6 @@ from kiro_crew.dashboard.chat_api.prompt_queue import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.resume import (  # noqa: F401
     _hydrate_slot_from_history,
     _materialise_slot_from_history,
-    _normalise_structured_content,
-    _redact_history_rows,
     _resume_refusal_response,
     _resume_slot_from_history_noted,
     api_chat_slot_resume,
@@ -269,7 +268,9 @@ from kiro_crew.dashboard.chat_api.resume_live import (  # noqa: F401
     _resume_session_identity,
 )
 from kiro_crew.dashboard.chat_api.resume_window import (  # noqa: F401
+    _normalise_structured_content,
     _reconcile_slot_window,
+    _redact_history_rows,
 )
 from kiro_crew.dashboard.chat_api.send_binding import _send_binds_agent  # noqa: F401
 from kiro_crew.dashboard.chat_api.send_decision import (  # noqa: F401
@@ -367,6 +368,7 @@ from kiro_crew.dashboard.chat_api.slot_detail import (  # noqa: F401
     _note_owner_focus,
     _oldest_over_byte_budget,
     _same_persisted_body,
+    _slot_detail,
     _snapshot_slot_window,
     api_chat_slot_detail,
     api_chat_slots,
@@ -608,6 +610,7 @@ from kiro_crew.dashboard.chat_title_fork import (  # noqa: F401
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     _MANUAL_CONTINUE_MSG,
     _MANUAL_RESUME_MSG,
+    _UNOWED_WINDOW_ROLES,
     REQUEUED_STEER_ROW_MID_META,
     SESSION_START_FAILED_KIND,
     SLOT_DETAIL_MAX_LIMIT,
@@ -994,23 +997,6 @@ STEER_AUTO = "auto"
 
 
 _source_link_unlink_tasks: set[asyncio.Task] = set()
-
-
-#: Window rows a bounded read must NOT hand back. ``_TRANSIENT_ROLES`` documents
-#: itself as being about a window-region DISK line
-#: (``chat_persistence.py:1320-1322``) and ``chat_persistence.py:1571`` uses it that
-#: way. A bounded read answers a different question — which WINDOW rows does the
-#: client still need — and three of those roles are still needed. ``permission``:
-#: a pending approval is actionable and the client reads it out of the transcript,
-#: so dropping it hides the approval bar while the server is still waiting.
-#: ``chunk``/``streaming``: ``_prepare_messages`` does not discard a chunk run, it
-#: collapses one into a single ``streaming`` row, and that is the only way in-flight
-#: assistant text reaches this endpoint — the client filters raw ``chunk`` itself.
-#: ``done`` is discarded by ``_prepare_messages`` regardless, and ``queued`` stays
-#: listed because the client rebuilds those bubbles from the payload's ``queue``.
-#: ``elicitation`` is carved out for the same reason as ``permission``: a pending
-#: ask is actionable and the client reads it out of the transcript.
-_UNOWED_WINDOW_ROLES = _TRANSIENT_ROLES - {"permission", "elicitation", "chunk", "streaming"}
 
 
 # Modes a slot may be CREATED with. A deliberate superset of the mode-SWITCH

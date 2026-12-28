@@ -1640,13 +1640,22 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
         child = root / entry.name  # name-composed: cannot escape the root
         if not _is_plain_dir(child):
             continue  # symlinks and stray files are never swept
+        marker = child / OWNER_FILENAME
+        try:
+            # A live owner keeps the tree whatever its files say, and the walk below
+            # reads every one of them. The owner is asked again after the walk.
+            if not platform_compat.is_link_or_junction(marker) and any(
+                _pgroup_alive(pid) for pid in _read_owner_pids(marker)
+            ):
+                continue
+        except (OSError, ValueError, ScratchBoundaryError):
+            pass  # no owner to ask here: the tree is judged after the walk
         try:
             idle = reference - _tree_newest_mtime(child, fallback=reference)
         except OSError:
             continue
         if idle < grace:
             continue  # recently active anywhere in the tree, whoever owns it
-        marker = child / OWNER_FILENAME
         if platform_compat.is_link_or_junction(marker):
             # A LINK where the marker belongs: ``read_text`` follows it, so the
             # process being judged could name a dead pid and have its own live

@@ -1897,8 +1897,18 @@ also read for some twenty apps on ordinary desktops.
   (`ERR_WINDOW_UNCONFIRMED`).
 - **Keys go to the window of the call, or nowhere.** They go to the process, which gives them
   to its focused window. `has_keys` asks which that is right before text, a key or a chord, and
-  before each character of a text (0.3 ms): `AXFocusedWindow` has to be the
-  named window, or a sheet on it whose own title may be driven too. The main window does not count, since it can stand behind a panel that has the
+  before each character of a text (0.4 ms): `AXFocusedWindow` has to be the
+  named window, or a sheet on it.
+  A sheet has an id of its own and mostly no title, so `title_now` gives it the title of the
+  window it is on, and its own when that is a refused one: a document with a refused title is
+  not reached through its sheet, in the list, a read, a picture or for keys.
+  An alert or a panel without a title belongs to the app and does not say to which document. It
+  counts as part of a window with a refused title when the app has one, by accessibility or by the
+  window list (`_refused_beside`). A title that cannot be read ends the look and is a no. So is a
+  list of the app's windows that failed or is longer than `MAX_AX_WINDOWS`, and a window whose title
+  nobody gives: the window list has none without the Screen Recording grant. For keys the window is
+  matched by its id first and judged after it, for a sheet the very window it is on, and
+  `AXFocusedWindow` is asked for once more at the end. The main window does not count, since it can stand behind a panel that has the
   keys. When another window has them, the named one is borrowed; when it is not confirmed after
   that, or the call names no element, nothing is sent (`ERR_KEYS_ELSEWHERE`), and a text ends
   there with the count of what went out. So does one that uses up the time of the call. A
@@ -5676,11 +5686,11 @@ key (`auto`, `native` or `upstream`) into the owner-only `computer_use.json`, an
 
 An older release could leave the downloaded driver's tree under
 `<data-home>/computer-use/`. `computer_use/driver_removal_migration.py` removes it.
-Every gateway start kicks one pass on a worker thread after the listener binds
-(`dashboard/server_runtime/maintenance.py`, `_kick_driver_removal`, called from
-`dashboard/server.py` and `dashboard/server_runtime/api_entrypoint.py`); `run`
-never raises an `OSError`, and the kick logs any other failure as a warning, so a
-leftover file never fails the gateway. There is no marker: a pass with nothing to
+Every gateway start kicks one pass on a worker thread, a dashboard's once its saved
+chats are back (`dashboard/server_runtime/maintenance.py`, `_kick_driver_removal`, called
+from `dashboard/server_runtime/start_around_tabs.py` and
+`dashboard/server_runtime/api_entrypoint.py`); `run` never raises an `OSError`, and the
+kick logs any other failure as a warning, so a leftover file never fails the gateway. There is no marker: a pass with nothing to
 remove costs a few `lstat` calls.
 
 - **A closed list.** Only what the installer wrote is removed, by exact name directly
@@ -9923,8 +9933,12 @@ the run's row with the keys still on its orb, and Stop is the next stop: the key
 status, each new step, a card's question, how a run ended, what a warning is about and an answer that did not land are read from live regions of the page
 that no face carries (`DesktopAgentPage.tsx`), and the icon is a button with a name, whose description says that the microphone is on, during a run too.
 
-The icon is alive (`DesktopAgentGhost.tsx`): at rest the ghost floats, blinks and now and then looks
-the other way over a light that breathes and goes around the edge; at work it leans into a quicker
+The icon is alive (`DesktopAgentGhost.tsx`): at rest it stirs for 1.5 s, then nothing moves and no
+frame is drawn for 6 to 8 s (`useStir`). In a stir the ghost leans to each side, lifts and blinks, every third time
+it looks the other way, and the light around the edge swells while a glint goes round once, all drawn in 20
+steps a second. Nothing loops at rest: one endless animation, even one that holds still, has the screen drawn at its full rate, which
+cost 8 % of a processor core. Under a mark of its own (a refused send, a run that stopped) the ghost stands still
+and only the light stirs. At work it leans into a quicker
 move behind which a light follows the arc; done, it jumps once. Every move is one
 `transform` or `opacity` of an HTML element, which the compositor plays, so the page's own thread
 rests. Nothing moves while the panel is hidden or behind a locked screen, and nothing moves under
@@ -11281,7 +11295,8 @@ With no speech model downloaded another try fails the same way, so `Open setting
 main window) stands in Retry's place, and the line says the same way out
 (`model_not_downloaded_open_settings`). It stands there too when a registered speech provider
 cannot run now, such as with no sign-in: the line is then that provider's own reason and what to
-sign in to (stt-streaming.md, "A provider that cannot run now"). When the panel knows it before
+sign in to (stt-streaming.md, "A provider that cannot run now"). It stands there as well when the
+user's own model file cannot be used (`stt_custom_model_unusable`), under the page's own sentence. When the panel knows it before
 it listens, the same words are a status line over the button to Settings > Voice, which is then
 `Open settings` (`voiceRefused`). A check that failed is no reason of the provider's: the line is
 an `ErrorNotice` with the page's own words (`unavailable_no_reason`). The cause is the stream's code, kept beside the error

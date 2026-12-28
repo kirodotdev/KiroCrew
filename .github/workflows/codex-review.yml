@@ -1502,7 +1502,9 @@ jobs:
             #     a-many-git-test-stubs-the-hook-scan,
             #     a-later-review-round-only-shrinks-the-list,
             #     reviews-read-recorded-decisions-from-the-base,
-            #     an-agent-record-quotes-the-persons-permission, and the
+            #     an-agent-record-quotes-the-persons-permission,
+            #     one-reaper-for-an-asyncio-child,
+            #     a-per-platform-list-runs-every-branch, and the
             #     website UI rules other than frontend-security --
             #     availability/hygiene classes with bounded harm.
             #   - fenced by the vocabulary above, not by name:

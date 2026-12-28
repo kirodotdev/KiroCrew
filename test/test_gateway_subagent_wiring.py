@@ -186,6 +186,7 @@ class _Done:
         orch.conv_log = None
         orch.slack = None
         orch.cron_svc = MagicMock(name="cron_svc")
+        orch.cron_svc.get_job.return_value = None
         orch._deliver_cron_response = AsyncMock()
         orch._cron_job_is_silent = MagicMock(return_value=False)
         self.orch = orch

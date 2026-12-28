@@ -1088,7 +1088,8 @@ async def test_what_the_child_took_down_is_never_sent_again(world, lost) -> None
 @pytest.mark.asyncio
 async def test_two_draws_at_once_are_drawn_one_after_the_other(world) -> None:
     answers = await asyncio.gather(world.draw(LINE), world.draw(TEXT))
-    assert [a["on_screen"] for a in answers] == [1, 2] and len(world.drawings.shown) == 2
+    # Each call reads on a worker thread before it waits its turn, so either may go first.
+    assert sorted(a["on_screen"] for a in answers) == [1, 2] and len(world.drawings.shown) == 2
 
 
 # ── an app's window and its elements ──

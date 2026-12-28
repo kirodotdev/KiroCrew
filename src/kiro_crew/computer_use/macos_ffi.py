@@ -1054,6 +1054,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_parent,
         ax_perform,
         ax_perform_bounded,
+        ax_pid,
         ax_read_scope,
         ax_read_timed_out,
         ax_retained_elements,
