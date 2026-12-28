@@ -2582,9 +2582,10 @@ measures, never above.
   `test_chat_rename_directive.py` tests failed only on the xdist worker that ran it
   first. Patch the class (`type(sel())`) or a private `object.__new__` instance. The
   rootdir floor `test/conftest_floor_monkeypatch.py` also makes `undo()` delete an
-  instance attribute that the patch created over a class attribute, so the leak cannot
-  outlive the test whatever the spelling; objects with their own
-  `__setattr__`/`__delattr__` (mocks) keep pytest's behaviour.
+  instance attribute that the patch created over a class attribute, so an object-form
+  patch (`setattr(obj, "name", ...)`) cannot leak past the test. A dotted-string
+  target, a property, and objects with their own `__setattr__`/`__delattr__` (mocks)
+  keep pytest's behaviour.
 
   The **lazy-resolving worker** is the second shape, and it writes into the operator's
   REAL home rather than a stray temp dir. `install_receipt.dispatch()` handed the

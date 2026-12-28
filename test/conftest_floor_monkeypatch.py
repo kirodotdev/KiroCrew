@@ -14,9 +14,17 @@ worker ran before.
 
 The wrapper below changes one case only. When the instance's ``__dict__`` did not hold
 *name* before the patch and does after it, the undo entry is recorded as "absent", so
-``undo()`` deletes the attribute and the class attribute shows through again. Objects
-with their own ``__setattr__`` or ``__delattr__`` (mocks, proxies) and every class,
-module and ``__slots__`` target keep pytest's behaviour.
+``undo()`` deletes the attribute and the class attribute shows through again. These
+targets keep pytest's behaviour: classes, modules, dotted-string targets, objects
+without a ``__dict__``, objects with their own ``__setattr__`` or ``__delattr__`` (mocks,
+proxies), and names the class defines as a data descriptor (a property).
+
+A test that deletes the attribute it patched before teardown now gets an
+``AttributeError`` from ``undo()``, which then has nothing to delete.
+
+shortcut: reads pytest 9.0.3's private ``MonkeyPatch._setattr`` list of
+``(target, name, oldval)`` and ``_pytest.monkeypatch.notset``; recheck both on a pytest
+upgrade (a changed layout fails every instance patch at the unpack, loudly).
 """
 
 from __future__ import annotations
@@ -32,12 +40,14 @@ from _pytest.monkeypatch import notset
 _PYTEST_SETATTR = getattr(pytest.MonkeyPatch.setattr, "__wrapped__", pytest.MonkeyPatch.setattr)
 
 
-def _plain_instance_dict(target: object) -> dict[str, Any] | None:
-    """The instance ``__dict__`` a plain ``setattr`` writes, or ``None`` for any other target."""
-    if inspect.isclass(target) or isinstance(target, types.ModuleType):
+def _plain_instance_dict(target: object, name: str) -> dict[str, Any] | None:
+    """The instance ``__dict__`` a plain ``setattr(target, name, ...)`` writes, else ``None``."""
+    if inspect.isclass(target) or isinstance(target, (types.ModuleType, str)):
         return None
     kind = type(target)
     if kind.__setattr__ is not object.__setattr__ or kind.__delattr__ is not object.__delattr__:
+        return None
+    if inspect.isdatadescriptor(inspect.getattr_static(kind, name, None)):
         return None
     try:
         return vars(target)
@@ -46,13 +56,21 @@ def _plain_instance_dict(target: object) -> dict[str, Any] | None:
 
 
 def _setattr_without_leaving_a_shadow(
-    self: pytest.MonkeyPatch, target: Any, name: Any = notset, value: Any = notset, raising: bool = True
+    self: pytest.MonkeyPatch,
+    target: Any,
+    name: Any = notset,
+    value: Any = notset,
+    raising: bool = True,
 ) -> None:
     __tracebackhide__ = True
-    instance_dict = _plain_instance_dict(target) if isinstance(name, str) else None
+    instance_dict = _plain_instance_dict(target, name) if isinstance(name, str) else None
+    if instance_dict is not None:
+        # The read pytest is about to make, made first: it fills a cached_property's
+        # entry, which then counts as held and is put back rather than dropped.
+        getattr(target, name, None)
     was_absent = instance_dict is not None and name not in instance_dict
     _PYTEST_SETATTR(self, target, name, value, raising=raising)
-    if not was_absent or instance_dict is None or name not in instance_dict:
+    if instance_dict is None or not was_absent or name not in instance_dict:
         return
     recorded_target, recorded_name, _ = self._setattr[-1]
     if recorded_target is target and recorded_name == name:
