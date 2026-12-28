@@ -9,7 +9,7 @@ host reports the run (``POST /api/chat/slots/{slot}/terminal-run`` with the tab'
 * **From the command on.** The tab records the output offset at its first
   submitted line (``_TerminalSession.run_output_from``), which in a fresh tab is
   the command itself; nothing the shell printed before it is read.
-* **Until it ends.** The run has ended when the tab's own Bash marks it
+* **Until it ends.** The run has ended when the tab's own Bash or zsh marks it
   (``handlers/terminal_bash_prompt.py``). Without that mark (another shell, a prompt
   hook lost on the way), it has when the shell holds the terminal's
   foreground again, reads a new line at its prompt, and the output has been
@@ -285,6 +285,7 @@ def clean_output(
     command: str = "",
     wrapped: bool = False,
     accepted: bool = False,
+    exact: bool = False,
 ) -> tuple[str, bool]:
     """(text, cut): *raw* PTY output as plain text, cut to the caps.
 
@@ -295,7 +296,8 @@ def clean_output(
     with bracketed paste, else *prompt* is the prompt before the run. When the run
     is *done*, the shell's next prompt is dropped from the end: whole trailing
     frames of that prompt (digits ignored). *wrapped*: the tab's scrollback had
-    already let the start of the output go, which counts as cut.
+    already let the start of the output go, which counts as cut. *exact*: *raw* is what the
+    command printed and nothing else, so paste marks in it are the command's own.
     """
     # *accepted*: *raw* already starts after the line editor took the command,
     # whose own mark the scrollback let go.
@@ -308,7 +310,7 @@ def clean_output(
         # The cut at the last "on" mark already left a prompt drawn after it out;
         # dropping a frame again would take real output that looks like it.
         frame_left = done and not _prompt_after_cut(accepted_raw, prompt or [])
-        raw = _between_reads(accepted_raw, done=done)
+        raw = raw if exact else _between_reads(accepted_raw, done=done)
         lines = _plain_lines(raw.decode("utf-8", errors="replace"))
     else:
         lines = _drop_echo(_plain_lines(raw.decode("utf-8", errors="replace")), command)
@@ -588,7 +590,7 @@ async def collect(
     ) -> bool:
         """Whether the run is over. The one place that decides it, by one of two rules.
 
-        1. This tab's own Bash marked it, which nothing a command prints can do. No mark is
+        1. This tab's own shell marked it, which nothing a command prints can do. No mark is
            counted for a command that may leave work behind (:func:`lines_to_mark`).
         2. Without that, *shown*: whether the shell's editor reads a line, and the
            output it reads it after. Also when the marks stop, as a lost hook leaves it.
@@ -715,6 +717,7 @@ async def collect(
         status=status if done else None,
         end=end,
         kept=kept,
+        exact=marked,
     )
 
 
@@ -732,20 +735,24 @@ def _read(
     status: int | None = None,
     end: int | None = None,
     kept: bytes = b"",
+    exact: bool = False,
 ) -> RunOutput:
     """What the run that began at offset *start* has printed, up to the first key
     typed after its command, or to *end*, where its shell marked its end and *kept* the
-    output before it."""
+    output before it. *exact*: *kept* is each command's output and no more (zsh)."""
     marked_end = end is not None
     typed = sess.run_output_next
     raw = _taken(sess, start) if typed is None else sess.run_output_typed_at
     upto = sess.output_bytes if typed is None else typed
+    exact = exact and end is not None and end <= upto
     if end is not None and end < upto:
         raw, upto = kept[-(end - start) :] if end > start else b"", end
     wrapped = upto - start > len(raw)
     # The scrollback may have let go of the mark that says the command was taken
     # (a long first line of a block): what is held is then all after it.
     taken = wrapped and bool(getattr(sess, "run_output_accepted", False))
+    if exact:
+        raw, wrapped, taken = kept, sess.run_cut, True
     text, cut = clean_output(
         raw,
         # A command that exited its shell left no prompt to drop, nor is one before a mark.
@@ -754,6 +761,7 @@ def _read(
         command=command,
         wrapped=wrapped,
         accepted=taken,
+        exact=exact,
     )
     # After more was typed, another tool's mark may be another command's, so no code is
     # claimed from it. This tab's own marks are counted.

@@ -28,7 +28,6 @@ import struct
 import subprocess
 import sys as _sys
 import time
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
@@ -38,7 +37,7 @@ from kiro_crew import _facade_mirror, platform_compat
 from kiro_crew.dashboard import terminal_commands, terminal_run_wake, ws_heartbeat
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.files import _PathProbeBusy, _run_path_probe
-from kiro_crew.dashboard.handlers.terminal_bash_prompt import _bash_ready_env, _give_back_held
+from kiro_crew.dashboard.handlers.terminal_bash_prompt import _give_back_held, _mark_ends
 from kiro_crew.dashboard.handlers.terminal_complete import (
     _COMPLETE_MAX_ENTRIES,
     _COMPLETE_TOKEN_MAX,
@@ -83,7 +82,6 @@ from kiro_crew.dashboard.handlers.terminal_session import (
 )
 from kiro_crew.dashboard.handlers.terminal_shell import (
     _cmd_cwd,
-    _is_bash_shell,
     _is_windows_powershell,
     _pty_child_env,
     _resolve_cwd,
@@ -794,12 +792,10 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                         # and the local bash ready-marker do not apply to it.
                         argv, cwd = remote_argv, os.path.expanduser("~")
                         env = _remote_pty_env({"TERM": "xterm-256color", "KIROCREW_TERMINAL": "1"})
-                    elif _is_bash_shell(shell):
-                        token = uuid.uuid4().hex
-                        ready_marker = (
-                            f"\x1b]697;KiroCrewReady;{token}\x07".encode("ascii")
+                    else:
+                        token, ready_marker = await asyncio.get_running_loop().run_in_executor(
+                            discovery_executor(), _mark_ends, shell, env
                         )
-                        env.update(_bash_ready_env(token))
 
                     # RLIMIT_PROFILE_NONE: the user's own interactive shell carries no
                     # rlimits and no OOM bias, and never did. The controlling terminal is
@@ -893,9 +889,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 resources=f"session={session_id},pid={proc.pid},shell={shell}",
             )
             if ready_marker is None:
-                # The reliable injection above intentionally targets Bash, the
-                # reported shell. Configured shells whose startup protocol we cannot
-                # control fall back to transport-ready.
+                # Only Bash says when it is ready. Any other shell, zsh too, is at once.
                 sess.shell_ready = True
                 try:
                     async with sess.send_lock:
@@ -1471,6 +1465,7 @@ async def poll_terminal_titles(app: web.Application) -> None:
 _OWNERS = (
     "kiro_crew.dashboard.handlers.terminal_session",
     "kiro_crew.dashboard.handlers.terminal_shell",
+    "kiro_crew.dashboard.handlers.terminal_zsh_prompt",
     "kiro_crew.dashboard.handlers.terminal_bash_prompt",
     "kiro_crew.dashboard.handlers.terminal_transport",
     "kiro_crew.dashboard.handlers.terminal_lifecycle",
@@ -1497,6 +1492,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PROMPT_LINE,
         _PROMPT_SETUP,
         _STOPPED,
+        _bash_ready_env,
         _hold_back,
         _note_end_mark,
         _settle_run_end,
@@ -1557,6 +1553,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.terminal_shell import (  # noqa: F401
         _CMD_UNC_NOTICE,
+        _is_bash_shell,
         _is_cmd_shell,
         _is_unc,
     )
@@ -1578,6 +1575,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _string_end,
         _strip_terminal_queries,
         _write_all,
+    )
+    from kiro_crew.dashboard.handlers.terminal_zsh_prompt import (  # noqa: F401
+        _DEBIAN_ZSHENV,
+        _ZSH_MARK,
+        _ZSH_START_DIR,
+        _ZSH_TERMINAL,
+        _knows_system_start,
+        _zsh_output,
+        _zsh_start_env,
+        is_zsh,
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes

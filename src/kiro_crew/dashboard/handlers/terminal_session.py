@@ -135,11 +135,12 @@ class _TerminalSession:
     # forwarded.
     ready_marker: bytes | None = None
     ready_probe: bytearray = field(default_factory=bytearray)
-    #: This tab's own Bash marks each command's end (``terminal_bash_prompt``): the token
-    #: it says its id with ("" for another shell), the id, once said, and the start of a
-    #: mark held back until the next read.
+    #: This tab's own Bash or zsh marks each command's end (``terminal_bash_prompt``): the
+    #: token it says its id with ("" for another shell), the id, once said, whether one was,
+    #: and the start of a mark held back until the next read.
     end_mark_token: str = ""
     end_mark_id: str = ""
+    end_mark_said: bool = False
     end_mark_held: bytes = b""
     # True for a shell in a remote Session Environment workspace (the provider
     # CLI's login shell). This gateway cannot see that shell's directory or
@@ -186,6 +187,10 @@ class _TerminalSession:
     #: output held up to it (a scrollback's worth and one read). None again once the run
     #: is read.
     run_end: tuple[int, int | None, bytes] | None = None
+    #: zsh only: where the running command's output starts, and whether some of the run's
+    #: was let go (``_zsh_output``).
+    run_said_from: int | None = None
+    run_cut: bool = False
     #: Whether the line editor has taken a line since the last end mark, and how many
     #: since the command was sent (a program's own paste marks, vim's, count too).
     run_took_line: bool = False
