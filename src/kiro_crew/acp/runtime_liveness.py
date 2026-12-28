@@ -18,7 +18,8 @@ Instance fields written: ``_dead``, ``_death_expected``, ``_death_label``,
 ``_stdin_stall_death``.
 
 Instance fields read: ``_acp_backend``, ``_first_session_ready``, ``_held_logs``, ``_last_activity``,
-``_max_age_secs``, ``_max_rss_depth``, ``_max_rss_mb``, ``_pid``, ``_process``, ``_session_inits_in_flight``,
+``_max_age_secs``, ``_max_rss_depth``, ``_max_rss_mb``, ``_pid``, ``_process``, ``_process_instance``,
+``_session_inits_in_flight``,
 ``_session_queues``, ``_spawn_monotonic``, ``_spawn_start_token``, ``_start_collectors``,
 ``_stderr_task``, ``_subagent_roster_overflow``, ``_subagent_sessions``,
 ``_turn_active_sessions``, ``recording_allowed``.
@@ -33,7 +34,12 @@ import time
 from typing import TYPE_CHECKING
 
 from kiro_crew import diagnostics_kiro_home_logs, platform_compat, runtime_death
-from kiro_crew.acp import kas_engine_refusal, kas_extract_repair, runtime_process_tree
+from kiro_crew.acp import (
+    kas_engine_refusal,
+    kas_extract_repair,
+    runtime_process_tree,
+    tool_commands,
+)
 from kiro_crew.acp.kas_engine_refusal import is_kas_engine_refusal_output
 from kiro_crew.acp.session_handle import AcpRuntimeDead
 from kiro_crew.acp.transport_errors import (
@@ -947,6 +953,10 @@ async def _retire_tracking_after_exit(self: AcpRuntime) -> None:
                 exc_info=True,
             )
         return
+    # A shell command leads its own session, so no group signal reaches it and
+    # the sweep knows no line for it: end the ones the engine left running now,
+    # before a recovered turn can start the same work beside them (#61186).
+    await tool_commands.end_tool_commands(self, pid, self._process_instance)
     if platform_compat.pid_exists(pid):
         return
     try:

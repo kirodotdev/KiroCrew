@@ -26,7 +26,7 @@ import logging
 from typing import TYPE_CHECKING, Awaitable, Callable
 
 from kiro_crew import agent_scratch, diagnostics_kiro_home_logs, platform_compat
-from kiro_crew.acp import runtime_process_tree
+from kiro_crew.acp import runtime_process_tree, tool_commands
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _capture_child_records, _get_child_pids
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.runtime_ownership import authorize_runtime_kill
@@ -971,6 +971,15 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
             # reaped. Pruning now would retain it as a survivor, and a reset's
             # survivor check would force-kill a process the SIGTERM already ended.
             await _wait_for_group_exit(pid, grace_ends)
+        if root_held:
+            # A live engine was asked to stop: what it does with its own commands
+            # is its own teardown, so the record is only dropped.
+            await tool_commands.drop_tool_commands(self)
+        else:
+            # The engine was gone before this kill. The death path ends its
+            # commands too, but this kill may have cancelled it mid-way (#61186).
+            await tool_commands.end_tool_commands(self, pid, instance)
+            await tool_commands.drop_tool_commands(self)
         # Before the handle is dropped, whatever the ladder reached: see
         # _release_stdin for the tree this is the whole teardown of.
         _release_stdin(self._process)

@@ -740,6 +740,12 @@ class AcpRuntime:
         # The one deferred scan a spawn schedules when its own saw no
         # descendant (_snapshot_descendants). Cancelled by the kill.
         self._descendant_rescan_task: asyncio.Task[None] | None = None
+        # The shell commands the engine runs in sessions of their own, as
+        # ``pid -> start id``, and the one scan that records them at a tool
+        # frame (``tool_commands``). An observed death ends the ones still running.
+        self._tool_commands: dict[int, str] = {}
+        self._tool_command_scan: asyncio.Task[None] | None = None
+        self._tool_command_rescan = False
         # The background descendant passes still running
         # (_record_tree_in_background). Every kill waits for them.
         self._start_tree_scans: set[asyncio.Task[None]] = set()

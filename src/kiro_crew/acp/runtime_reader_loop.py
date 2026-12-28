@@ -34,7 +34,7 @@ from kiro_crew import kas_registry_loopback
 from kiro_crew.acp import kas_agent_config_error, kas_background_jobs
 from kiro_crew.acp import kas_mcp_apps as _kas_mcp_apps
 from kiro_crew.acp import kas_mcp_lazy_sign_in as _lazy_sign_in
-from kiro_crew.acp import kas_secret_storage, kas_shared_model_picker
+from kiro_crew.acp import kas_secret_storage, kas_shared_model_picker, tool_commands
 from kiro_crew.acp._frame_record import record_frame
 from kiro_crew.acp.client import _loggable_request_id
 from kiro_crew.acp.elicitation import is_elicitation_request
@@ -609,6 +609,8 @@ async def _reader_loop(self: AcpRuntime) -> None:
             if self._launch_cwd_roots:
                 self._map_launch_cwd_paths(data)
             msg = JsonRpcMessage.from_dict(data)
+            if tool_commands.is_tool_call_frame(data):
+                tool_commands.note_tool_call(self)
 
             # Route responses
             if msg.id is not None and (msg.result is not None or msg.error is not None):

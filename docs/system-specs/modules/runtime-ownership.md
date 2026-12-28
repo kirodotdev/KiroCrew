@@ -639,6 +639,27 @@ Pinned by `test_runtime_death_is_a_process_event.py` —
 `test_a_failing_subscriber_breaks_nothing`,
 `test_an_unsubscribed_listener_hears_nothing`).
 
+### The shell commands of a dead engine
+
+An engine runs each shell command in a session of its own (KAS spawns it
+`detached`), so no signal to the root's group reaches it, and once the engine
+dies the walk from the root cannot find it either. `acp.tool_commands` closes
+that. At each `tool_call` or `tool_call_update` frame it records, as
+`pid -> start id`, every descendant of the root that leads its own session and
+whose parent writes to the root's own stdout, which is the engine's ACP pipe. A
+workflow runner an MCP server detaches has the server as its parent, and the
+server's stdout is its own pipe, so it is never recorded (rule 7 below). A job a
+command detached has the command's shell as its parent, so it is not recorded
+either.
+
+An observed death (`_retire_tracking_after_exit`), or a kill whose root was
+already gone, ends each recorded command whose leader is still the process
+recorded: SIGTERM, a grace, then SIGKILL to its group, each member vouched by the
+spawn's `KIROCREW_SPAWN_INSTANCE` and pinned by its start id
+(`session_pid.signal_orphaned_spawn_group`). A kill of a live engine only drops
+the record. Linux only, as the vouch is. Pinned by
+`test_acp_runtime_tool_commands.py` (#61186).
+
 ## Reconciliation: the kernel against the registry
 
 Every other sweep in the gateway asks "is this pid one I still need?" and asks it
