@@ -1403,14 +1403,14 @@ export function AgentBackendTab() {
             impact="partial"
             testId="default-harness-blocked"
             message={status(current).text}
-            askAgent
+            noHandoffReason="the chat the hand-off would open runs on this default, which cannot start"
           />
         )}
         {probeQ.data?.crewmate_harness && (
           <CrewmateHarnessLine readout={probeQ.data.crewmate_harness} nameOf={nameOf} />
         )}
       </DefaultHarnessSection>
-      <BotsHarnessList readout={probeQ.data?.crewmate_harness} nameOf={nameOf} accepts={accepts} />
+      <BotsHarnessList readout={probeQ.data?.crewmate_harness} nameOf={nameOf} blocked={cannotUse} accepts={accepts} />
       <div className="space-y-2 mb-8 max-w-[720px]">
         <HarnessSetupTitle />
         {setupRows.map(value => {

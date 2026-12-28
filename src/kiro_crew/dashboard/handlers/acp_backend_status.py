@@ -362,7 +362,8 @@ def _crewmate_harness() -> Dict[str, Any] | None:
     """BLOCKING. ``None`` on any failure: the readout is optional, the panel is not.
 
     Beside the harness and its source: the Bots with no pin that their own settings
-    keep on KAS (``kept_on_kas``), which the line names; each Bot's own pick
+    keep on KAS (``kept_on_kas``), which the line names; the same with the pinned Bots
+    in (``inherits_kas``), which says what no pick would give each; each Bot's own pick
     (``pins``) and the harnesses a Bot may be pinned to (``harnesses``), which the
     panel's Bot list shows and offers; and whether a Bot on KAS
     cannot start for want of Kiro Crew's sign-in (``bots_need_sign_in``): the stored
@@ -378,11 +379,17 @@ def _crewmate_harness() -> Dict[str, Any] | None:
             crewmate_pins,
             inherited_harness_source,
             kas_bot_route_pins,
+            worker_spec_forces_kas,
         )
 
         config = KiroCrewConfig.load()
         readout: Dict[str, Any] = inherited_harness_source(config).as_dict()
         readout["kept_on_kas"] = bots_kept_on_kas(config)
+        readout["inherits_kas"] = [
+            str(crew)
+            for crew in sorted(getattr(config, "agents", {}) or {})
+            if worker_spec_forces_kas(config, str(crew))
+        ]
         readout["pins"] = crewmate_pins(config)
         readout["harnesses"] = crewmate_harnesses(config)
         # Each Bot's start is routed by its own pin (``kas_route`` rule 2), so each

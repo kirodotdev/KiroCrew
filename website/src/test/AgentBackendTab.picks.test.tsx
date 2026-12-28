@@ -124,6 +124,17 @@ describe('Default harness', () => {
     expect(within(section()).queryByText('Saved.')).toBeNull()
   })
 
+  it("says why in the policy's words when a policy denies the default", async () => {
+    mockApi.acpBackends.mockImplementation(async () => ({
+      backends: [probeRow('kas', { policy_denied: true, policy_refusal: 'Your company allows no agent here.' })],
+      crewmate_harness: readout,
+    }))
+    wrap()
+    const warning = await screen.findByTestId('default-harness-blocked')
+    expect(warning).toHaveTextContent('Your company allows no agent here.')
+    expect(within(warning).queryByText('Ask the agent')).toBeNull()
+  })
+
   it('jumps to the setup list from the link and from the last menu row, with the focus', async () => {
     await ready()
     const title = screen.getByRole('heading', { name: 'Set up harnesses' })
@@ -228,6 +239,53 @@ describe('Bot harnesses', () => {
     await ready()
     expect(shows('atlas')).toBe('Use default (Kiro Agent)')
     expect(shows('nova')).toBe('goose (unavailable)')
+  })
+
+  it('offers a bot no harness that is not installed, and keeps a stored one by name', async () => {
+    mockApi.acpBackends.mockImplementation(async () => ({
+      backends: ['kas', 'claude', 'codex', 'pi'].map(id =>
+        probeRow(id, id === 'pi' || id === 'codex' ? { installed: 'missing' } : {})),
+      crewmate_harness: readout,
+    }))
+    await ready()
+    expect([...picker('atlas').options].map(o => o.textContent)).toEqual(['Use default (Kiro Agent)', 'Claude Code', 'Kiro Agent'])
+    expect(shows('nova')).toBe('OpenAI Codex (unavailable)')
+  })
+
+  it('says what "Use default" would give a bot that has a pick', async () => {
+    readout = { ...readout, harness: 'claude', settings_harness: 'claude', inherits_kas: ['nova'] }
+    await ready()
+    expect(picker('nova').options[0]).toHaveTextContent('Use default (Kiro Agent)')
+    expect(picker('atlas').options[0]).toHaveTextContent('Use default (Claude Code)')
+  })
+
+  it('reads a bot name that is also an object property as no pick', async () => {
+    mockApi.members.mockResolvedValue({ members: [bot('atlas'), bot('constructor')] })
+    await ready()
+    expect(shows('constructor')).toBe('Use default (Kiro Agent)')
+  })
+
+  it('saves with no model list to read when the bot has no model of its own', async () => {
+    mockApi.harnessModels.mockRejectedValue(new ApiError(503, 'signed out', '{}'))
+    await ready()
+    pickFor('atlas', 'pi')
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('atlas', { acp_backend: 'pi' }))
+  })
+
+  it('keeps a model while the new harness has not listed its own', async () => {
+    mockApi.members.mockResolvedValue({ members: [bot('atlas', { model: 'gpt-y' })] })
+    mockApi.harnessModels.mockResolvedValue([
+      { model_name: 'auto' }, { model_name: 'gpt-x', description: 'Configured default' },
+    ])
+    await ready()
+    pickFor('atlas', 'codex')
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('atlas', { acp_backend: 'codex' }))
+  })
+
+  it('still says the older setting decides on a gateway that sends no picks', async () => {
+    readout = { harness: 'claude', source: 'legacy', settings_harness: 'kas' }
+    wrap()
+    expect(await screen.findByTestId('bots-harness-legacy')).toHaveTextContent('Claude Code')
   })
 
   it('shows no list on a gateway that does not say what each bot picked', async () => {

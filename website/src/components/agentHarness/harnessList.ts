@@ -243,6 +243,8 @@ export function harnessList({ backends, selectable, current }: {
    */
   const status = (value: string): { text: string; named?: boolean } => {
     const row = probe(value)
+    if (row?.policy_denied === true)
+      return { text: row.policy_refusal || i18nT('components.kiroPrerequisiteGate.agent_policy_denied') }
     if (buildExcluded(value)) return { text: i18nT('pages.developer.agentBackendTab.not_offered_by_this_build') }
     if (row?.sandbox_refusal) return { text: sandboxRefusalLine(value), named: true }
     if (row?.installed === 'missing' && row.found_version)

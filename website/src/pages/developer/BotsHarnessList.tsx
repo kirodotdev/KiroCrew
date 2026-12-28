@@ -31,12 +31,14 @@ interface Save { bot: MemberRosterRow; harness: string }
 /**
  * Each Bot's own harness pick, one row per Bot: the Bot's Settings page writes the
  * same field. A pick saves at once. *readout* is the owner-only `crewmate_harness`
- * block; a gateway that sends no `pins` cannot say what a Bot picked, so nothing
+ * block; a gateway that sends no `pins` cannot say what a Bot picked, so no list
  * renders.
  */
-export function BotsHarnessList({ readout, nameOf, accepts }: {
+export function BotsHarnessList({ readout, nameOf, blocked, accepts }: {
   readout: CrewmateHarnessReadout | undefined
   nameOf: (value: string) => string
+  /** Whether the harness is known not to start here: not installed, or refused. */
+  blocked: (value: string) => boolean
   /** Asks first when the harness may run tools unasked; `false` keeps the old pick. */
   accepts: (pick: ToolUsePick) => Promise<boolean>
 }) {
@@ -80,19 +82,27 @@ export function BotsHarnessList({ readout, nameOf, accepts }: {
     },
   })
 
-  if (!readout || !pins) return null
+  if (!readout) return null
+  const legacy = readout.source === 'legacy'
+  const legacyNote = legacy && (
+    <div data-testid="bots-harness-legacy" className="flex items-start gap-1.5 text-[13px] leading-relaxed text-text">
+      <span>{i18nT('pages.developer.agentBackendTab.bots_legacy_note', { harness: nameOf(readout.harness) })}</span>
+      <InfoTip text={i18nT('pages.developer.agentBackendTab.bots_legacy_hint', { setting: 'agent.member_acp_backend' })} placement="top" />
+    </div>
+  )
+  if (!pins) return legacyNote ? <div className="mb-6"><SettingsCard>{legacyNote}</SettingsCard></div> : null
   const hadPick = (bot: MemberRosterRow) => Number(Object.hasOwn(firstPins ?? {}, bot.name))
   const bots = [...(rosterQ.data ?? [])].sort((a, b) =>
     hadPick(b) - hadPick(a) || compareText(crewDisplayName(a), crewDisplayName(b)))
   if (bots.length === 0 && !rosterQ.isError) return null
 
-  const offered = readout.harnesses ?? []
-  const legacy = readout.source === 'legacy'
-  /** What a Bot with no pick runs on: its own settings can keep it on Kiro Agent. */
+  const offered = (readout.harnesses ?? []).filter(id => !blocked(id))
+  const pinOf = (bot: MemberRosterRow) => (Object.hasOwn(pins, bot.name) ? pins[bot.name] : USE_DEFAULT)
+  /** What "Use default" gives a Bot, picked or not: its own settings can keep it on Kiro Agent. */
   const inherited = (bot: MemberRosterRow) =>
-    readout.kept_on_kas?.includes(bot.name) ? ACP_BACKEND_KAS : readout.harness
+    (readout.inherits_kas ?? readout.kept_on_kas)?.includes(bot.name) ? ACP_BACKEND_KAS : readout.harness
   const pick = async (bot: MemberRosterRow, harness: string, opener: string) => {
-    if (save.isPending || harness === (pins[bot.name] ?? USE_DEFAULT)) return
+    if (save.isPending || harness === pinOf(bot)) return
     // "Use default" never asks: that harness was accepted when it became the default.
     if (harness !== USE_DEFAULT && !await accepts({
       harness,
@@ -123,12 +133,7 @@ export function BotsHarnessList({ readout, nameOf, accepts }: {
             message={i18nT('pages.developer.agentBackendTab.bots_read_failed')}
           />
         )}
-        {legacy && (
-          <div data-testid="bots-harness-legacy" className="flex items-start gap-1.5 text-[13px] leading-relaxed text-text">
-            <span>{i18nT('pages.developer.agentBackendTab.bots_legacy_note', { harness: nameOf(readout.harness) })}</span>
-            <InfoTip text={i18nT('pages.developer.agentBackendTab.bots_legacy_hint', { setting: 'agent.member_acp_backend' })} placement="top" />
-          </div>
-        )}
+        {legacyNote}
         {long && all && (
           <div>
             <SearchInput
@@ -141,12 +146,12 @@ export function BotsHarnessList({ readout, nameOf, accepts }: {
         )}
         {shown.map(bot => {
           const label = crewDisplayName(bot)
-          const stored = pins[bot.name] ?? USE_DEFAULT
+          const stored = pinOf(bot)
           const mine = save.variables?.bot.name === bot.name
           const value = mine && save.isPending ? save.variables.harness : stored
           // A stored pick Bots cannot run on here stays named; it is never offered.
           const options = [USE_DEFAULT, ...offered, ...(value && !offered.includes(value) ? [value] : [])]
-          const selectId = `${listId}-${bot.slug}`
+          const selectId = `${listId}-${bot.name}`
           const cleared = mine && save.isSuccess ? save.data : undefined
           return (
             <div key={bot.name} data-testid={`bot-row-${bot.name}`}>

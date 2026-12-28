@@ -6,21 +6,26 @@ import { api } from '../../api/client'
  *  and lower-cased, so a stored case variant of a served id is kept. */
 export const modelKey = (m: string) => m.trim().toLowerCase()
 
+/** The description `/api/models` gives a configured default it adds itself (`cli_models.py` reads it too). */
+const ADDED_DEFAULT = 'Configured default'
+
 /**
  * The model names *harness* serves, read raw from that harness's own list. A list
  * that cannot be read throws, so a save stops and no pin is cleared on a guess.
  * Inherited (`''`) serves nothing here: the server judges an unpinned Bot's models
  * on a route the page cannot see, so its pins go back to Inherited, which the server
- * always accepts. `null` for an `auto`-only list: a cold catalog (no session has
- * advertised yet) is not proof the pins are gone.
+ * always accepts. `null` for a cold catalog (no session has advertised yet): it holds
+ * `auto` and the default model the server adds itself, so it is not proof the pins
+ * are gone.
  */
 async function harnessServes(qc: QueryClient, harness: string): Promise<Set<string> | null> {
   if (!harness) return new Set()
-  const names = (await qc.fetchQuery({
+  const rows = await qc.fetchQuery({
     queryKey: ['available-models', 'harness', harness],
     queryFn: () => api.harnessModels(harness),
-  })).map((m) => m.model_name).filter(Boolean)
-  if (!names.some((n) => n !== 'auto')) return null
+  })
+  if (!rows.some((m) => m.model_name && m.model_name !== 'auto' && m.description !== ADDED_DEFAULT)) return null
+  const names = rows.map((m) => m.model_name).filter(Boolean)
   return new Set(names.map(modelKey))
 }
 
@@ -35,10 +40,12 @@ export async function modelPinsToClear(
   harness: string,
   { model, workerModel }: { model: string; workerModel: string },
 ): Promise<{ model?: ''; worker_model?: '' }> {
+  const pinnedWorker = workerModel === 'auto' ? '' : workerModel
+  if (!model && !pinnedWorker) return {}
   const served = await harnessServes(qc, harness)
   if (served === null) return {}
   return {
     ...(model && !served.has(modelKey(model)) ? { model: '' as const } : {}),
-    ...(workerModel && workerModel !== 'auto' && !served.has(modelKey(workerModel)) ? { worker_model: '' as const } : {}),
+    ...(pinnedWorker && !served.has(modelKey(pinnedWorker)) ? { worker_model: '' as const } : {}),
   }
 }
