@@ -2239,7 +2239,10 @@ that indexes app skills through their trusted-provider root).
 **Consequence for every link test in this subsystem:** a junction reports
 `is_symlink() is False`, so link-ness must be asked with
 `platform_compat.is_link_or_junction` and removal done with
-`platform_compat.unlink_link_or_junction`. Two failure modes follow from getting this
+`platform_compat.unlink_link_or_junction`. On Windows `is_link_or_junction` also reads
+any name-surrogate reparse point as a link, such as the LX symlink (tag `0xA000001D`)
+a WSL process makes on `/mnt/c`: `Path.exists()` raises on it, so registration asks
+`is_link_or_junction` before `exists()`. Two failure modes follow from getting this
 wrong, and both are Windows-only and silent:
 
 - `is_symlink()` on re-registration classifies our own junction as a real

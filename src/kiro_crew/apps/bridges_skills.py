@@ -148,8 +148,9 @@ def _register_skills(
         # Namespaced link: ~/.kiro/crew/skills/{app_name}/{skill_name}
         link_path = app_skills_dir / skill_name
         link_stands = _links_to(link_path, skill_path)
+        # The link test runs first: exists() raises on a WSL-made LX link (WinError 1920).
         if not link_stands and (
-            link_path.exists() or platform_compat.is_link_or_junction(link_path)
+            platform_compat.is_link_or_junction(link_path) or link_path.exists()
         ):
             if platform_compat.is_link_or_junction(link_path):
                 # Symlink OR Windows junction — remove the link, not its target.
@@ -165,7 +166,7 @@ def _register_skills(
             flat_link = skills_root / skill_name
             if _links_to(flat_link, skill_path):
                 flat_link = None  # type: ignore[assignment]
-            elif flat_link.exists() or platform_compat.is_link_or_junction(flat_link):
+            elif platform_compat.is_link_or_junction(flat_link) or flat_link.exists():
                 if platform_compat.is_link_or_junction(flat_link):
                     platform_compat.unlink_link_or_junction(flat_link)
                 else:

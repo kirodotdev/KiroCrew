@@ -263,14 +263,17 @@ def is_link_or_junction(path: str | os.PathLike) -> bool:
 
 
 def _one_lstat_link_or_junction(path: str | os.PathLike) -> bool:
-    """``islink(path) or isjunction(path)`` from one ``lstat``, as each of the two reads it."""
+    """``islink(path) or isjunction(path)`` from one ``lstat``, plus any other Windows name link.
+
+    A symlink a WSL process makes on ``/mnt/c`` is an LX reparse point (tag
+    ``0xA000001D``): Windows reports neither ``islink`` nor ``isjunction`` for it, and
+    ``exists()`` raises on it. Its tag carries the name-surrogate bit, so it counts as a link.
+    """
     try:
         info = os.lstat(path)
     except (OSError, ValueError):
         return False
-    return stat.S_ISLNK(info.st_mode) or (
-        getattr(info, "st_reparse_tag", 0) == _IO_REPARSE_TAG_MOUNT_POINT
-    )
+    return stat.S_ISLNK(info.st_mode) or lstat_is_name_surrogate(info)
 
 
 def first_linked_ancestor(path: str | os.PathLike) -> str | None:
