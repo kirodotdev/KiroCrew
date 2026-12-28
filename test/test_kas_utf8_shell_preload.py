@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import shutil
 import subprocess
@@ -96,3 +97,6 @@ def test_real_windows_powershell_output_survives_as_utf8():
     print("with preload:", after.stdout.decode("utf-8", "replace").strip())
     print(after.stderr.decode("utf-8", "replace").strip())
     assert after.stdout.decode("utf-8").strip() == expected
+    if ctypes.windll.kernel32.GetOEMCP() != 65001:
+        # The base behaviour: without the preload the console page mangles the text.
+        assert before.stdout.decode("utf-8", "replace").strip() != expected

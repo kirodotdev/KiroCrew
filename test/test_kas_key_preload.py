@@ -53,8 +53,11 @@ async def test_a_key_signed_engine_starts_with_the_preload(monkeypatch, tmp_path
 
 @pytest.mark.asyncio
 async def test_a_crew_owned_engine_starts_without_it(monkeypatch, tmp_path):
+    preload = tmp_path / "data" / kas_key_preload.PRELOAD_NAME
+    monkeypatch.setattr(kas_key_preload, "preload_path", lambda: preload)
     plan = await _plan(monkeypatch, tmp_path, key_signs_in=False)
-    assert "--require" not in plan.argv
+    assert str(preload) not in plan.argv
+    assert not preload.exists()
 
 
 @pytest.mark.asyncio
