@@ -15,7 +15,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import hooks
-from kiro_crew.artifact_source import LINK, classify_source, is_marked_file_in_redirected_folder
+from kiro_crew.artifact_source import LINK, classify_source
 from kiro_crew.artifacts import (
     MAX_CONTENT_BYTES,
     ArtifactNotFoundError,
@@ -134,6 +134,7 @@ async def _promote_verdict(
     # allowed roots (home, data home, publish.relocate_roots); outside them the
     # path is dropped and the save proceeds as ordinary content with no pointer.
     def _within_allowed() -> bool:
+        from kiro_crew.artifact_source import is_marked_file_in_redirected_folder
         from kiro_crew.platform_compat import strip_extended_length_prefix
 
         # Folded like the roots it is compared to.
