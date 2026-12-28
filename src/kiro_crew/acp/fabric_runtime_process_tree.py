@@ -117,19 +117,23 @@ async def guarded_tree_pass_on(
     # targets filter read it, never the caller's live mapping, which the loop may
     # change while a call runs (AcpClient updates its record in place).
     recorded_then = dict(recorded)
-    if not await loop.run_in_executor(executor, root_holds):
-        return TreePass("refused")
 
-    def first_walk() -> "tuple[list[int], dict[int, str | None]]":
+    def first_walk() -> "tuple[list[int], dict[int, str | None]] | None":
         # Add-only mode compares each recorded child's start id with what reads back
         # now; the reads ride the walk's own executor call, after the walk, so a pass
-        # makes no per-child /proc read on the event loop.
+        # makes no per-child /proc read on the event loop. ``root_holds`` reads /proc
+        # too and rides it as well: None says the root is no longer ours.
+        if not root_holds():
+            return None
         found = probes.walk(pid)
         if replace or not found:
             return found, {}
         return found, {p: probes.start_id(p) for p in found if p in recorded_then}
 
-    descendants, read_back = await loop.run_in_executor(executor, first_walk)
+    walked = await loop.run_in_executor(executor, first_walk)
+    if walked is None:
+        return TreePass("refused")
+    descendants, read_back = walked
     if not descendants:
         return TreePass("empty")
     if replace:
@@ -177,9 +181,10 @@ async def guarded_tree_pass_on(
             return TreePass("unchanged")
         record = {**recorded, **confirmed}
         write = functools.partial(probes.write, confirmed, parent_pid=pid)
-    if not await loop.run_in_executor(executor, root_holds):
+    written = await loop.run_in_executor(executor, lambda: write() if root_holds() else None)
+    if written is None:
         return TreePass("refused")
-    if not await loop.run_in_executor(executor, write):
+    if not written:
         return TreePass("write_failed", confirmed=confirmed, kept=kept)
     if still_owner is not None and not still_owner():
         return TreePass("superseded")
