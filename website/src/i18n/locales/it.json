@@ -1915,6 +1915,19 @@
         "built_in": "Integrato",
         "kirocrew_registry": "Registry {{productName}}"
       },
+      "updateAsk": {
+        "title": "{{app}} {{version}} chiede nuove autorizzazioni",
+        "lead": "Novità di questa versione",
+        "confirm": "Consenti e aggiorna",
+        "spawn": "Può avviare subagenti che lavorano in background.",
+        "jobs": "Può eseguire attività lunghe in background.",
+        "agent_turns": "Può far lavorare un agente per sé in background.",
+        "propose_crewmate": "Può suggerirti un nuovo Bot.",
+        "expose_to_apps": "Mostra le sue chat e i suoi subagenti a queste app: {{apps}}.",
+        "mcp_tools_all": "I suoi agenti possono usare tutti gli strumenti di {{productName}}, non solo alcuni.",
+        "opens_by_itself": "Una finestra si apre da sola mentre l'app è attiva.",
+        "skipped_in_batch": "{{name}} non è stata aggiornata: la nuova versione chiede nuove autorizzazioni. Apri i dettagli per controllarle."
+      },
       "trustAppModal": {
         "title": "Vuoi autorizzare «{{app}}» a eseguire codice proprio?",
         "on_cancel_granted": "«Annulla» lascia «{{app}}» autorizzata e spenta; puoi accenderla più tardi dalla sua pagina.",
@@ -18530,7 +18543,7 @@
         "feature_observe_mode": "Isolamento della modalità di osservazione",
         "feature_observe_mode_description": "Nei canali condivisi registra solo i messaggi tuoi e delle persone consentite.",
         "feature_os_sandbox": "Sandbox a livello di sistema operativo",
-        "feature_os_sandbox_description": "Su Linux e macOS, nasconde le tue cartelle di credenziali ai programmi che gli agenti eseguono.",
+        "feature_os_sandbox_description": "Quando è attiva su Linux o macOS, nasconde i tuoi file delle credenziali Docker, GPG, gcloud e Azure ai programmi che gli agenti eseguono; il livello standard può lasciare leggibili i tuoi file delle credenziali AWS, SSH, kube e GitHub CLI, mentre il livello rigoroso li nasconde.",
         "feature_sel_audit": "Registrazione di audit SEL",
         "feature_sel_audit_description": "Tiene un registro a prova di manomissione degli eventi di sicurezza e maschera le credenziali prima di inoltrare gli eventi.",
         "feature_sensitive_paths": "Blocco dei percorsi sensibili",
@@ -24126,7 +24139,12 @@
       "live_voice_stopped": "Conversazione dal vivo interrotta. Riavvia l’ascolto per usare la trascrizione vocale di Impostazioni → Voce.",
       "listening_ended": "Ascolto interrotto",
       "status_speaking": "Lettura ad alta voce",
-      "voice_failed": "Input vocale non riuscito"
+      "voice_failed": "Input vocale non riuscito",
+      "context": "Va con la tua richiesta",
+      "context_selection": "Testo selezionato",
+      "context_selection_cut": "Inizio del testo selezionato",
+      "context_selection_too_long": "Selezione esclusa: troppo testo",
+      "context_leave_out": "Non includere {{name}}"
     },
     "step": {
       "an_app": "un’app",
@@ -24140,7 +24158,20 @@
       "press_a_key": "Premi un tasto in {{app}}",
       "set_value": "Compila un campo in {{app}}",
       "scroll": "Scorri in {{app}}",
-      "perform_action": "Usa un controllo in {{app}}"
+      "perform_action": "Usa un controllo in {{app}}",
+      "read_file": "Leggi un file",
+      "edit_file": "Modifica un file",
+      "run_command": "Esegui un comando",
+      "search_web": "Cerca sul web",
+      "read_page": "Leggi una pagina web",
+      "browser": "Usa il browser",
+      "helper": "Lavora con un aiutante",
+      "reminder": "Usa i promemoria",
+      "memory": "Usa la memoria",
+      "draw": "Disegna sullo schermo",
+      "own": "Usa {{productName}}",
+      "connector": "Usa {{app}}",
+      "tool": "Usa uno strumento"
     },
     "shortcut": {
       "error_reserved": "Un’altra scorciatoia usa già questa combinazione",

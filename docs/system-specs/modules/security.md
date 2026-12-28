@@ -1324,7 +1324,12 @@ equal to the plan's nonce -- lists that object as published under the name for t
 (each entry is `<replaced> -> <published>`, one per file of the run, each naming the run's latest
 file, so a save by another process in between, or an older gateway file put back, is not vouched
 for). One read answers,
-because the record is written before the file it vouches for is published. Everything else refuses
+because the record is written before the file it vouches for is published. A save can also land
+after the pin, while the seal is being placed: the bind then fails on a file no name reaches any
+more, or the name reaches another file than the one that was bound. `_seal_path` answers that by
+sealing again from the first look (`_SEAL_ATTEMPTS` tries in all), only for a name the plan vouches
+for and only when the name reached another file after the try than before it, so the new file
+passes every check above or the spawn refuses. Everything else refuses
 as before: a rewrite the gateway did not make, a swap after one of its writes (the swapped-in
 object is not listed), a record from another gateway process, and any other sealed name. The
 record directory is a no-follow read-only leaf in every tier (`_CREW_READONLY_LEAVES`,
@@ -5477,7 +5482,9 @@ service still asks, for that one. In Normal a yes covers the one call. Decisions
   outcome `soft_confirm_unattended` and the row id (`soft_confirm.audit_unattended`).
   A relayed dashboard card (a sub-agent's, through `request_approval`) carries
   `soft_confirm` and `soft_confirm_why` on its coordinator record and draws the
-  high-risk line. A Slack card (the transport `build_approval_blocks`, the native
+  high-risk line. Every dashboard card that offers an allow for such a call, in
+  Normal as in Trust, draws that line and never a filled allow button
+  (`sessionAllow.isIrreversible`). A Slack card (the transport `build_approval_blocks`, the native
   `_build_approval_blocks`, a relayed Slack prompt) and a channel card draw it as text
   with the row's reason (`person_ask.soft_card_text`, `person_ask.soft_card_line`). The
   Slack card a linked dashboard chat posts (`post_linked_approval`), a Slack Code channel

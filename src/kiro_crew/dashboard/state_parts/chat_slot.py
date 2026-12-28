@@ -64,6 +64,7 @@ class _ChatSlot:
         "_source_links_off_hydrated",
         "_closing",
         "_close_recorded",
+        "_handed_over_ids",
         "credential_evidence",
         "segment_raw_text",
         "segment_shown_sha",
@@ -168,6 +169,7 @@ class _ChatSlot:
         "_credit_stopped",
         "_request_credits",
         "_request_error",
+        "_request_unstarted_row",
         "_created_by",
         "_sandboxed_opener",
         "_attribution",
@@ -576,6 +578,7 @@ class _ChatSlot:
     _credit_stopped: bool
     _request_credits: float
     _request_error: str | None
+    _request_unstarted_row: str | None
     _created_by: str
     _sandboxed_opener: str
     _attribution: Any
@@ -658,6 +661,7 @@ class _ChatSlot:
     _queue_repository: SlotQueueRepository
     _closing: int
     _close_recorded: bool
+    _handed_over_ids: frozenset[str] | None
     credential_evidence: CredentialEvidence
     segment_raw_text: str | None
     segment_shown_sha: Any  # a ``hashlib.sha256()`` object

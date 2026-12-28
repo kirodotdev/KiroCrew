@@ -24,7 +24,7 @@ from kiro_crew import member_goals
 from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig, config_dir
 from kiro_crew.config.sections_session import DEFAULT_KIRO_TEMPLATE
-from kiro_crew.cron import CronStoreUnreadable
+from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable
 from kiro_crew.dashboard import bot_share
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 
@@ -249,14 +249,28 @@ async def api_member_export(request: web.Request) -> web.Response:
         return choices
     state = request.app.get("state")
     crons = getattr(state, "crons", None)
-    jobs = await crons.list_jobs_async(include_disabled=True) if crons is not None else []
     try:
+        # A file that carries schedules reads the store strictly: an unreadable or
+        # busy store refuses rather than export the Bot without a schedule it has.
         if crons is not None and choices.crons:
-            # An unreadable store loads as an empty list: refuse rather than
-            # export the Bot without its schedule.
+            jobs = await crons.list_jobs_async(include_disabled=True, strict=True)
+            # The strict read checks the latch under the store lock but copies after
+            # it: a refresh in between that could not read the store is refused here.
             crons.raise_if_store_unreadable()
+        else:
+            jobs = []  # nothing from the store goes in the file, so nothing is read
         sources = await asyncio.to_thread(_gather, cfg, slug, member, jobs)
         plan = await asyncio.to_thread(export_mod.plan_export, sources, slug, choices)
+    except CronStoreBusy:
+        # 503, not 409: the view reads a 409 on the file as "the plan changed".
+        return web.json_response(
+            {
+                "error": "cron store busy, please retry",
+                "retryable": True,
+                "code": "cron_store_busy",
+            },
+            status=503,
+        )
     except export_mod.ExportRefused as exc:
         return _deny(400, exc.code, exc.message)
     except (members_mod.MemberRulesUnreadable, member_goals.GoalsUnreadable, CronStoreUnreadable):

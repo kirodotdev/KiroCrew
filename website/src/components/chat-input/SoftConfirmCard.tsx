@@ -21,9 +21,9 @@ export const SOFT_CONFIRM_SETTINGS_URL = '/settings/security/soft_confirm'
 /** The lines under a soft-confirm card's buttons: the command cannot be undone,
  *  what the allow covers when that is this one call, the catalog's own reason, and
  *  the Settings link. `role="alert"` so a screen reader announces it with the card. */
-export function SoftConfirmWarning({ why, sessionAllow }: { why?: string; sessionAllow?: string }) {
+export function SoftConfirmWarning({ why, sessionAllow, className = 'px-3.5 pb-2.5 -mt-1 text-[12px]' }: { why?: string; sessionAllow?: string; className?: string }) {
   return (
-    <div role="alert" data-testid="soft-confirm-warning" className="px-3.5 pb-2.5 -mt-1 text-[12px] text-text select-text">
+    <div role="alert" data-testid="soft-confirm-warning" className={`${className} text-text select-text`}>
       <HighRiskLine why={why} session={!!sessionAllowLabel(sessionAllow)} />
       <a href={SOFT_CONFIRM_SETTINGS_URL} className="mt-0.5 inline-block text-accent hover:underline">{i18nT('components.softConfirm.manage_link')}</a>
     </div>
