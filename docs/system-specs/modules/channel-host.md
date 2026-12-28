@@ -1181,7 +1181,9 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   the servers), the KAS entry the session runs now, and the array a session-array
   client was sent; an entry KAS starts through Crew's launcher counts only when it is
   exactly the launcher entry Crew wrote and is read from its launch snapshot
-  (`kas_env_launch.launched_from`); `bot_grant.facade_of` reads `(server, bot)` from
+  (`kas_env_launch.launched_from`; with the runtime fabric on, the lazy launcher
+  around that entry is taken off first, and only when its command line is exactly the
+  one Crew writes, `kas_mcp_lazy_launch.unwrapped`); `bot_grant.facade_of` reads `(server, bot)` from
   the entry's own arguments and only for this gateway's data home), so a server of the chat's own under that alias never
   inherits it; pi's handoff gives none, so its replies ask. It then asks the
   operator's `confirm_tools` off the loop and runs the gate once more, uncounted, with

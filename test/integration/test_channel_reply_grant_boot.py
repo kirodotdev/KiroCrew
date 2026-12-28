@@ -67,8 +67,9 @@ def _lines(path: Path) -> list[dict[str, Any]]:
     return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
 
 
+@pytest.mark.parametrize("fabric", [False, True], ids=["fabric-off", "fabric-on"])
 def test_a_reply_where_the_message_came_from_goes_out_and_a_post_elsewhere_asks(
-    tmp_path: Path,
+    tmp_path: Path, fabric: bool
 ) -> None:
     if not _renames_when_not_dumpable(tmp_path):
         pytest.skip("a rename after PR_SET_DUMPABLE=0 is refused here (an agent sandbox)")
@@ -94,7 +95,7 @@ def test_a_reply_where_the_message_came_from_goes_out_and_a_post_elsewhere_asks(
         home = Path(env["KIROCREW_HOME"])
         cfg = json.loads((home / "config.json").read_text())
         cfg.setdefault("dashboard", {}).setdefault("feature_previews", {}).update(
-            {"slack_v2": True, "mcp_events": True}
+            {"slack_v2": True, "mcp_events": True, "runtime_fabric": fabric}
         )
         server_env = {
             "CHANNEL_REAL": "1",

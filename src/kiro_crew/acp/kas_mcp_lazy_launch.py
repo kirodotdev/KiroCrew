@@ -206,14 +206,19 @@ def wrapped(
     command = entry.get("command")
     raw_args = entry.get("args")
     args = [a for a in raw_args if isinstance(a, str)] if isinstance(raw_args, list) else []
-    argv = platform_compat.isolated_python_argv(
-        "-I", "-S", launcher_path(), executable=launcher_python()
-    )
     out = dict(entry)
     key = cache_key(entry, ignored_env)
-    out["command"] = argv[0]
-    out["args"] = [
-        *argv[1:],
+    out["command"], *head = _launcher_argv(mode, key, list_generation(key))
+    out["args"] = [*head, str(command), *args]
+    return out
+
+
+def _launcher_argv(mode: str, key: str, generation: str) -> list[str]:
+    """The launcher's own command line, up to and with the ``--`` its server follows."""
+    return [
+        *platform_compat.isolated_python_argv(
+            "-I", "-S", launcher_path(), executable=launcher_python()
+        ),
         "--mode",
         mode,
         "--cache",
@@ -221,10 +226,27 @@ def wrapped(
         "--key",
         key,
         "--gen",
-        list_generation(key),
+        generation,
         *_taskkill_option(),
         "--",
-        str(command),
-        *args,
     ]
-    return out
+
+
+def unwrapped(entry: Any) -> dict[str, Any] | None:
+    """A wrapped *entry* with its server's own command, or ``None`` for any other entry.
+
+    Only an entry whose launcher part is exactly what :func:`wrapped` writes: any other
+    command could name the server after ``--`` and start something else.
+    """
+    if not isinstance(entry, dict):
+        return None
+    key, generation = declared_key(entry), declared_generation(entry)
+    if key is None or generation is None:
+        return None
+    args = entry["args"]
+    server = args.index("--") + 1
+    if [entry.get("command"), *args[:server]] != _launcher_argv(MODE_SESSION, key, generation):
+        return None
+    if server == len(args):
+        return None
+    return {**entry, "command": args[server], "args": args[server + 1 :]}

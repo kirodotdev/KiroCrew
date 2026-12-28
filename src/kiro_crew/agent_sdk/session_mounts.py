@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 
 def mounted_mcp_entries(client: Any) -> list[tuple[Any, Any]]:
     """``(name, entry)`` for each MCP server *client*'s session was sent.
@@ -39,4 +41,9 @@ def mounted_mcp_entries(client: Any) -> list[tuple[Any, Any]]:
         )
         servers = entry.get("mcpServers") if isinstance(entry, dict) else None
         named.extend(servers.items() if isinstance(servers, dict) else ())
+    if runtime_fabric_on():
+        # Each session's own server starts through one more launcher, outside that one.
+        from kiro_crew.acp.kas_mcp_lazy_launch import unwrapped
+
+        named = [(name, unwrapped(raw) or raw) for name, raw in named]
     return [(name, launched_from(raw) or raw) for name, raw in named]
