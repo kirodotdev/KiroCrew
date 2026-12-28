@@ -864,7 +864,10 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      `crew_api_response_cancel`), and the output of a `gh` command, which also takes that
      the App may still make this very call (`crew_api_github_commands`), and the error text
      of a workflow run cancelled because its app lost access while it started
-     (`crew_api_workflows`). A workflow start whose grant record cannot be read
+     (`crew_api_workflows`). A workflow start is judged a last time right before its run
+     starts, after the context capture, the Shared Crew admission and the key's write: an app
+     that lost access by then starts nothing, gives the admitted slot back, is answered as its
+     next start would be and keeps nothing under its key. A workflow start whose grant record cannot be read
      starts nothing: it is `503 instance_unavailable`, or the credential's own
      `401 invalid_token` when the judgement that follows cannot read it either.
      Once the run is registered, a grant record that cannot be read or a start that

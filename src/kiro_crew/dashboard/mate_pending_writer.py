@@ -122,9 +122,12 @@ def _resolve(state: Any, through: int, landed: bool) -> None:
     state._mate_pending_write_waiters = kept
     state._mate_pending_write_result = (through, landed)
     if landed:
+        from kiro_crew.dashboard import mate_thread_wakes as wakes
+
         state._mate_pending_written_generation = max(
             through, getattr(state, "_mate_pending_written_generation", 0)
         )
+        wakes.forget_written_lifts(state, through)
 
 
 def _merge_loaded(state: Any, loaded: Pending) -> None:
