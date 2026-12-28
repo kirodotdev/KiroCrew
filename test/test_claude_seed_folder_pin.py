@@ -20,6 +20,7 @@ from acp_client_helpers import _native_projection_for_fake_processes  # noqa: F4
 from acp_client_helpers import _pin_the_installed_kiro_cli_version  # noqa: F401 - fixture
 from acp_seed_provenance_helpers import _empty_claude_settings_tiers  # noqa: F401 - fixture
 
+import kiro_crew.acp.client as acp_client
 from conftest import requires_symlinks
 from kiro_crew import platform_compat
 from kiro_crew.acp import client_claude_seed, seed_provenance
@@ -63,7 +64,7 @@ def _swap_for_a_link(folder: Path, outside: Path) -> Path:
     """
     moved = folder.with_name(".claude.moved")
     try:
-        folder.rename(moved)
+        folder.rename(moved)  # rename-ok: the swap under test; a refusal is handled here
     except OSError:
         return folder
     folder.symlink_to(outside, target_is_directory=True)
@@ -236,7 +237,7 @@ def test_without_dir_fd_one_pin_spans_the_move_aside_and_the_write(tmp_path, mon
     monkeypatch.setattr(
         ClaudeAcpClient, "_claim_pathname_if_ours", staticmethod(claim_noting_the_pin)
     )
-    monkeypatch.setattr(client_claude_seed, "atomic_write", write_under_the_same_pin)
+    monkeypatch.setattr(acp_client, "atomic_write", write_under_the_same_pin)
     client._permission_mode = "acceptEdits"
     client._write_claude_local_settings()
 
