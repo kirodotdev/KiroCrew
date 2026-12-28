@@ -1357,10 +1357,18 @@ _unfinished_stops_lock = threading.Lock()
 
 
 def _submit_stop(executor: Executor, name: str) -> concurrent.futures.Future[bool]:
-    # Submitted and recorded under one hold of the lock: the stop can drop the
-    # backend's tracking as soon as it runs, and a sweep that then finds it in
-    # neither place would leave it unwaited.
+    """Start *name*'s stop, or hand back the one another sweep already started.
+
+    A second stop of a backend finds it untracked and returns at once, so a sweep
+    waiting on that one would not wait for the stop that signalled it. Submitted
+    and recorded under one hold of the lock: the stop can drop the backend's
+    tracking as soon as it runs, and a sweep that then finds it in neither place
+    would leave it unwaited.
+    """
     with _unfinished_stops_lock:
+        for running, owner in _unfinished_stops.items():
+            if owner == name and not running.done():
+                return running
         future = executor.submit(stop_app_backend, name)
         _unfinished_stops[future] = name
     future.add_done_callback(_forget_stop)

@@ -350,10 +350,12 @@ def test_the_exit_sweep_waits_for_a_stop_another_sweep_starts_meanwhile(monkeypa
 
     from kiro_crew.apps import hooks_integration
 
+    entered = threading.Event()
     release = threading.Event()
     finished = threading.Event()
 
     def _stop(_name: str) -> bool:
+        entered.set()
         release.wait(FALLBACK_TIMEOUT_SECS)
         finished.set()
         return True
@@ -363,8 +365,10 @@ def test_the_exit_sweep_waits_for_a_stop_another_sweep_starts_meanwhile(monkeypa
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="test-graceful-sweep")
 
     def _tracked() -> list[str]:
-        # The other sweep starts the stop now; the backend has left tracking.
+        # The other sweep starts the stop now; once it runs, the backend has left
+        # tracking, and a stop that is running cannot be cancelled.
         hooks_integration._submit_stop(pool, "app")
+        assert entered.wait(FALLBACK_TIMEOUT_SECS), "the other sweep's stop never started"
         return []
 
     await_stops = hooks_integration._await_stops
@@ -381,6 +385,72 @@ def test_the_exit_sweep_waits_for_a_stop_another_sweep_starts_meanwhile(monkeypa
     finally:
         release.set()
         pool.shutdown(wait=True)
+
+
+def test_a_backend_another_sweep_is_stopping_is_waited_for_not_stopped_twice(
+    monkeypatch,
+) -> None:
+    """The other sweep can start a backend's stop after this one read it as tracked
+    and before it submits its own. A second stop would find it untracked and return
+    at once; this sweep waits for the first one instead."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kiro_crew.apps import hooks_integration
+
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    def _stop(name: str) -> bool:
+        calls.append(name)
+        entered.set()
+        return release.wait(FALLBACK_TIMEOUT_SECS)
+
+    monkeypatch.setattr(hooks_integration, "stop_app_backend", _stop)
+    monkeypatch.setattr(hooks_integration, "_unfinished_stops", {})
+    monkeypatch.setattr(hooks_integration, "_backends_to_stop", lambda: ["app"])
+    graceful = ThreadPoolExecutor(max_workers=1, thread_name_prefix="test-graceful-sweep")
+    real_pool = hooks_integration.ThreadPoolExecutor
+
+    def _pool(*args: Any, **kwargs: Any) -> Any:
+        # Built after this sweep read the tracked backends and the unfinished stops,
+        # before it submits: the other sweep starts its stop right here.
+        hooks_integration._submit_stop(graceful, "app")
+        assert entered.wait(FALLBACK_TIMEOUT_SECS), "the other sweep's stop never started"
+        return real_pool(*args, **kwargs)
+
+    await_stops = hooks_integration._await_stops
+
+    async def _awaiting(stops: Any) -> None:
+        release.set()
+        await await_stops(stops)
+
+    monkeypatch.setattr(hooks_integration, "ThreadPoolExecutor", _pool)
+    monkeypatch.setattr(hooks_integration, "_await_stops", _awaiting)
+    try:
+        hooks_integration.stop_spawned_backends_blocking()
+        assert calls == ["app"]
+    finally:
+        release.set()
+        graceful.shutdown(wait=True)
+
+
+def test_the_force_exit_ledger_flush_is_bounded(monkeypatch) -> None:
+    """A ledger writer stuck in I/O cannot hold the force exit past the flush's bound."""
+    stuck, done = threading.Event(), threading.Event()
+
+    def _write() -> bool:
+        stuck.wait(FALLBACK_TIMEOUT_SECS)
+        done.set()
+        return True
+
+    monkeypatch.setattr(skill_usage, "flush_all_for_shutdown", _write)
+    monkeypatch.setattr(skill_usage, "SHUTDOWN_FLUSH_SECS", 0.01)
+    try:
+        skill_usage.flush_all_for_force_exit()
+        assert not done.is_set(), "the force exit waited for the stuck write"
+    finally:
+        stuck.set()
 
 
 @pytest.mark.asyncio
