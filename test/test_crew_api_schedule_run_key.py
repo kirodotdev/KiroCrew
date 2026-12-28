@@ -256,6 +256,9 @@ async def test_what_changed_while_the_key_was_written_refuses_the_run(
         elif change == "restart hold":
             crons.hold_claims(True)
         else:
+            # Held, so the dashboard's run is still running when this call claims;
+            # unheld, its turn can end first and this call is answered 202.
+            client.turn.release = asyncio.Event()
             assert crons.trigger_run(job_id)  # the dashboard's Run now
 
     _during_the_key_write(client, monkeypatch, act)
@@ -265,6 +268,7 @@ async def test_what_changed_while_the_key_was_written_refuses_the_run(
     row.update(before)
     crons.hold_claims(False)
     if change == "another run":
+        client.turn.release.set()
         await _ended(client, created["id"])
     fired = len(client.fired)
     assert fired == (1 if change == "another run" else 0)
