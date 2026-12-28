@@ -120,7 +120,7 @@ def _ask(documents: dict[Copy, dict], *, every: bool) -> Copy | None:
     )
     print(f"{'#':>3}  {'In effect from':<19}  {'Bots':>4}  {'Memory stores':>13}  ID")
     for number, copy in enumerate(listed, 1):
-        bots, stores = map(len, holdings(documents[copy]))
+        bots, stores = map(len, holdings(documents[copy])[:2])
         now = "  (in effect now)" if copy == in_effect else ""
         print(f"{number:>3}  {_when(copy)}  {bots:>4}  {stores:>13}  {copy.digest}{now}")
     if len(listed) < len(documents):
@@ -163,7 +163,7 @@ def _restore(copy: Copy, document: dict) -> None:
         print("That version is already in effect, so nothing was changed.")
         return
     _audit("allowed", copy.digest)
-    bots, stores = map(len, holdings(document))
+    bots, stores = map(len, holdings(document)[:2])
     print(
         f"✅ config.json is back as it was from {_when(copy)}: {bots} Bots, {stores} memory stores."
     )
