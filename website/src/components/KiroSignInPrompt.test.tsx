@@ -130,7 +130,7 @@ describe('KiroSignInPrompt', () => {
     setup()
     chatSlotSelectionCapabilities.mockResolvedValue({ known: true, backend: 'claude' } as never)
     renderWithProviders(<KiroSignInPrompt slot="chat-1" />)
-    await waitFor(() => expect(chatSlotSelectionCapabilities).toHaveBeenCalledWith('chat-1'), { timeout: CHAIN_TIMEOUT_MS })
+    await waitFor(() => expect(chatSlotSelectionCapabilities).toHaveBeenCalledWith('chat-1', expect.any(AbortSignal)), { timeout: CHAIN_TIMEOUT_MS })
     await waitFor(() => expect(kirocrewConfig).toHaveBeenCalled(), { timeout: CHAIN_TIMEOUT_MS })
     expect(kasBundleStatus).not.toHaveBeenCalled()
     expect(screen.queryByTestId('kiro-sign-in-prompt')).toBeNull()
