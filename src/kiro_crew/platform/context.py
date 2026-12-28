@@ -64,6 +64,7 @@ if TYPE_CHECKING:  # avoid import cycles — config.loader imports heavy modules
         ProviderRegistry,
         PublishRegistry,
         RemoteProvisionerProvider,
+        RemoteSignInProvider,
         SandboxPolicy,
         SkillDiscoveryProvider,
         SlackEnterpriseGate,
@@ -376,6 +377,10 @@ class PlatformContext:
     # id colliding with a built-in model fails boot. Read by
     # ``kiro_crew.decision_models``. v1 addition (no CONTRACT_VERSION bump).
     decision_models: "DecisionModelRegistry"
+    # The bearer the gateway's remote resource holder presents to a remote (url)
+    # MCP server. Read by ``kiro_crew.mcp_gateway.remote_sign_in``. v1 addition
+    # (no CONTRACT_VERSION bump).
+    remote_sign_in: "RemoteSignInProvider"
 
     # ── bundled feature apps ──
     feature_apps: "Tuple[FeatureApp, ...]"  # [RESERVED] — see RESERVED_SLOTS
@@ -722,6 +727,11 @@ PEEK_CALLERS: "dict[str, str]" = {
         "would re-pay a config load on every transcript write of a "
         "non-standalone host that never booted, or install a process-wide "
         "default context from a write path."
+    ),
+    "staged_start.py::fits": (
+        "no-context answer is 'not a plain start': the gateway then loads everything "
+        "before its listener opens, as every edition start does. It must peek: "
+        "composing a default here would hide that the boot's own composition failed."
     ),
     "speech_providers.py::_installed_speech": (
         "no-context answer is 'no registered speech providers and no edition "

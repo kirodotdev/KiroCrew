@@ -1740,10 +1740,8 @@ or its caller read the re-injection mark (`needs_reinjection` not `None`). Under
 same condition it binds the standing guidance its request prefix starts with
 (`build_message`'s `once_prefix_context`, a Bot conversation's reply-first
 paragraph) in `PREFIX_GUIDANCE_SLOT`. A turn
-that carries the `[APPROVAL MODE]` note binds all but its first line in
-`APPROVAL_SLOT`, and a turn a person sent without the note forgets that slot. A turn
 in a Slack thread binds the block that only names the thread in `THREAD_SLOT`. These
-seven are `SEND_ONCE_SLOTS`. A start binds its own `[RUNTIME]` header in
+six are `SEND_ONCE_SLOTS`. A start binds its own `[RUNTIME]` header in
 `RUNTIME_SLOT` with `stands_for` set to the follow-up line: the receipt records
 that line's digest, so the first follow-up on the start's surface is not sent it. A
 channel's follow-up line brings the channel's diff rule, so its digest is recorded
@@ -1769,10 +1767,8 @@ the session start (the re-injection mark read and unset, on a provider that
 reports compaction) adopts them for its own incarnation
 (`EssentialDelivery.adopt_retained`) and binds its essentials unforced, so an
 unchanged snapshot and unchanged send-once lines are not sent again after an idle
-expiry; a changed one still differs in digest and goes out. It does not adopt two
-receipts. The approval note's (`APPROVAL_SLOT`) is one, so a resumed chat is told in
-full what it may do without asking. The `[RUNTIME]`
-line's (`RUNTIME_SLOT`) is the other: a resume builds no
+expiry; a changed one still differs in digest and goes out. It does not adopt the
+`[RUNTIME]` line's receipt (`RUNTIME_SLOT`): a resume builds no
 `[RUNTIME]` follow-up line, while its session header names the resume's own
 surface, so the earlier provider's digest would take the line out of the next
 turn when that turn is back on the earlier surface (a resume from a linked Slack
@@ -2241,6 +2237,9 @@ in [agent-host-contract.md](agent-host-contract.md).
 
 **Key APIs:**
 - `start()` → `AcpClient.ensure_ready()` (spawns process, handshake, session/new)
+- `start()` first waits, for a bounded time and only while the gateway's apps are starting,
+  for their HTTP MCP servers to be written to the config it is about to read
+  (`apps/starting_servers.py`; [app-kit-platform](app-kit-platform.md) §7.5)
 - `stream()` → maps events from `stream_events()`; `allow_image=False` makes the turn text-only (see [acp-client](acp-client.md#image-support)); a `prompt_gate` is handed down to the send (the direct client's `_send_prompt`, or the shared runtime handle's `_run_turn` through `AcpSessionProvider.stream`) and called there under the stdin write lock, once a pending MCP change is applied and the prompt is built, right before the frame is written; what it raises ends the turn with nothing sent
 - `stream_command()` → native slash command execution
 - `approve_tool()`/`reject_tool()` → JSON-RPC response
@@ -2605,7 +2604,69 @@ is admitted only as the gateway's broker stub, and only in its exact shape: a
 stdio element running the broker stub module under one `--server kirocrew-work`,
 whose `env` is exactly one stub-token pair equal to this session's nonempty
 token. It still passes the `tools` allowlist and `disabled`. A switched-off tool
-keeps the stub mounted on opencode only while its deny rule is in force; goose,
-copilot, deepseek, strands and antigravity withhold a narrowed server whole, the stub
-included. A spec-described work-ledger entry, an unbound or foreign stub, and
-every other identity-bound server stay withheld.
+keeps the stub mounted on opencode only while its deny rule is in force; on goose,
+copilot, deepseek, strands and antigravity the stub starts through the relay (next
+section), which hides the tool. A spec-described work-ledger entry, an unbound or
+foreign stub, and every other identity-bound server stay withheld.
+
+### The MCP relay in a session's array
+
+An MCP server the user adds, switches off or narrows must behave the same on every
+harness, and an array element has no field for some of that. So the last step on both
+array paths (`AcpClient._resolve_session_mcp_servers`, and `AcpRuntime`'s create and
+resume through `runtime_session_setup._as_sent`) is
+`acp.mcp_relay_launch.relay_elements`: an element that needs one of the things below
+starts as `python -m kiro_crew.acp.mcp_tool_relay`, a small process between the harness
+and the server, under the same name. Any other element is sent exactly as it was. The
+array sets in `agent_sdk/backends_mcp.py` say which harness needs what, by positive
+membership, each from a measurement on the released CLI.
+
+| What the user is promised | Where a relay keeps it | What it does |
+|---|---|---|
+| A switched-off tool is gone and the server's other tools stay | the mirrors that declare `PerToolDeny.RELAY`, and codex for a third-party server, whose annotated tools run unasked; they name the pairs in `SessionProjection.hidden_tools` | leaves the tool out of every `tools/list` answer and answers a `tools/call` that names it |
+| A server on the older `sse` transport works | `ACP_BACKENDS_MCP_SSE_RELAY` (codex, goose, deepseek, pi) | speaks to the remote server (`acp/mcp_relay_remote.py`), the harness sees a stdio one. `ACP_BACKENDS_MCP_SSE_BY_TYPE` (copilot, strands) has the transport and only needs the element typed, with no relay |
+| One server that does not come up costs its own tools, not the chat | `ACP_BACKENDS_MCP_FAILURE_ENDS_START` (deepseek: every third-party server) and `ACP_BACKENDS_MCP_SILENCE_HOLDS_START` (goose, copilot, strands: a server whose last status check failed, and a local one that has no check yet) | answers `initialize` and `tools/list` in the server's place, with no tools and the reason as its instructions, when the server cannot start, ends, refuses, or is silent too long: 25 seconds, or 60 for one that passed its last check. A wait on a notification counts too. The relay answers `server/discover` itself with "method not found", as the shared gateway does, so the harness asks `initialize` at once and the time starts there. A server given up on is stopped, and killed if it does not stop, while the relay goes on answering |
+
+**What the chat says.** A relay that stands in leaves its reason in the scratch directory of
+its harness process (`acp/mcp_relay_note.py`, one file for each server of each session,
+written before its first answer). The launch names that directory in
+`KIROCREW_MCP_RELAY_NOTES` for a harness in one of the two sets, and `note_name` makes the
+file's name from the session and the server's name alone. The relay's options carry it to the
+relay. The gateway, which removes each file it reads, works the name out again and never
+takes one from an element, so nothing in a server's own `env` moves either end. strands gives
+its servers none of its own environment, so its config passes the directory on.
+`record_stand_ins` reads the files once the session exists. A chat on a process of its own reads again when the first turn
+starts to answer, because copilot opens the session at once and holds that turn for its
+servers; goose and deepseek hold the start itself, so a shared session (`AcpRuntime`) reads
+its own files at create and at resume only. Each server is recorded as failed with that reason
+(`McpSessionReport.record_pruned`), so the MCP panel lists it and the chat shows the
+"started without MCP server" row before the first answer. A server that starts with no relay,
+or ends later in the chat, is the harness's own to report.
+
+On codex the hidden pairs and the stubs use the name codex registers (`codex_name`: white
+space becomes `_`). Of two names that fold together the first is mounted, with its own
+limits only.
+
+An entry rarely says that a server speaks `sse`. The MCP page's status check records
+which transport an address answered over (`mcp_discovery_sse.note_transport`), and until
+it has run an address ending in `/sse` is taken at its word. A `disabledTools` pattern the
+relay cannot match (`acp.kas_tool_limits.kas_globs`: a character class, `**`) withholds
+its server whole, and the session's MCP report names it. The shorter
+wait is under the 60 seconds after which strands ends its own start. Crew's own servers get no
+stand-in, because an empty `kirocrew-core` would hide that the session cannot report back,
+with one exception: on `ACP_BACKENDS_MCP_FAILURE_ENDS_START` under an organization's
+security policy. The policy file is masked from an enforced harness's processes
+(`tool_gate.adapter_hidden_credential_dirs`), Crew's own servers refuse to start without
+reading it, and that harness would refuse every chat; with the stand-in the chat starts
+without Crew's own tools, as it does on the other enforced harnesses.
+
+The relay's options travel in the element's env (`KIROCREW_MCP_RELAY`) and leave it before
+the server starts. An entry's own `KIROCREW_MCP_RELAY` and `KIROCREW_MCP_RELAY_NOTES` are
+dropped wherever Crew puts a relay in front of it (`mcp_relay_launch.entry_env`, also for
+codex's annotation relay), since a harness may take either of two values with one name. A relay that holds a remote server's headers makes itself unreadable to
+the session's other processes first, and writes no header value and no error text of the
+server's to stderr or into an answer. A relayed remote server is signed in by its headers
+or by Crew's own Connection bridge; the harness's own OAuth does not see it. Steps that
+judge a server by its launch look through the relay (`mcp_tool_relay.relayed_command`,
+used by `acp.mcp_startable`), and the codex `config.toml` transport check counts a relayed
+remote server as stdio.

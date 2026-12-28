@@ -147,6 +147,21 @@ describe('AboutPanel download states', () => {
     }
   })
 
+  it('says that Windows prepares the downloaded update, not that it downloads again', async () => {
+    const { setState } = mountWithStates()
+    setState({ state: 'downloading', version: '0.1.3', percent: 100 })
+    expect((await screen.findByTestId('update-progress-label')).textContent).toContain('100')
+    setState({ state: 'downloading', version: '0.1.3', stage: 'preparing' })
+    expect((await screen.findByTestId('update-install-stage')).textContent).toBe('Preparing the update.')
+    const card = screen.getByTestId('update-card')
+    expect(card.textContent).not.toMatch(/downloading/i)
+    expect(within(card).queryByTestId('update-progress')).toBeNull()
+    // Nothing to press until it is ready.
+    expect(within(card).queryAllByRole('button')).toEqual([])
+    setState({ state: 'downloading', version: '0.1.3' })
+    await waitFor(() => expect(screen.getByTestId('update-progress-label').textContent).toMatch(/downloading/i))
+  })
+
   it('disables every control that would reset the update state while an install runs', async () => {
     // A check clears the shared update state, which dropped the install card
     // until the next stage event; a channel move re-checks the feed.
@@ -348,6 +363,23 @@ describe('AboutPanel download states', () => {
     const cardText = (await screen.findByTestId('update-card')).textContent
     expect(cardText).toMatch(/Windows installation window/i)
     expect(cardText).toMatch(/progress/i)
+  })
+
+  it('announces no installer window for an update that is already unpacked', async () => {
+    const { setState } = mountWithStates()
+    setState({ state: 'downloaded', version: '0.1.3', installHandoff: 'automatic-relaunch' })
+    expect((await screen.findByTestId('update-card')).textContent).not.toMatch(/installation window/i)
+  })
+
+  it('says how much disk space an update needs, and keeps Retry', async () => {
+    const { setState } = mountWithStates()
+    setState({ state: 'error', phase: 'download', code: 'disk-space', version: '9.9.9', message: 'not enough free disk space for the update' })
+    const card = await screen.findByTestId('update-card')
+    // The download came in: the line says what to do and names no failed download.
+    const line = within(card).getByTestId('update-download-error').textContent
+    expect(line).toMatch(/^an update needs about 2 GB of free disk space\. make room, then retry/i)
+    expect(line).not.toMatch(/failed/i)
+    expect(within(card).getByRole('button', { name: /^retry$/i })).toBeEnabled()
   })
 
   // When an update downloads but never applies, the card just re-offers the

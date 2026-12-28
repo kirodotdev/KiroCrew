@@ -112,13 +112,17 @@ class InboxSource:
             # Never moved (the side query acks nothing); truncated when an ack has
             # already taken presses after *cursor* out of the queue.
             return cursor, cursor < self.inbox.acked.get(bot, 0)
-        begin = max(cursor, self.inbox.acked.get(bot, 0), self.inbox.overflowed)
+        acked = self.inbox.acked.get(bot, 0)
+        # A cursor past the feed (a host that kept one from another inbox) names no
+        # event here: start from this bot's last ack, never past events it never saw.
+        sent = cursor if cursor <= self.inbox.fetched else acked
+        begin = max(sent, acked, self.inbox.overflowed)
         if oldest_ts is not None:
             for event in self.inbox.events:
                 if _ts(event) >= oldest_ts:
                     break
                 begin = max(begin, int(event["cursor"]))
-        return begin, begin > cursor
+        return begin, begin > sent
 
     def head(self) -> int:
         return self.inbox.fetched

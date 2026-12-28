@@ -27,7 +27,7 @@ from aiohttp import web
 
 import kiro_crew._facade_mirror as _facade_mirror
 from kiro_crew import pinned_fs
-from kiro_crew.dashboard import pinned_session_order
+from kiro_crew.dashboard import owed_tabs, pinned_session_order
 from kiro_crew.dashboard.chat_folders_records import (
     _agent_in_channel_reachable_session,
     _audit_origin,
@@ -1101,7 +1101,12 @@ async def api_chat_pinned_order(request: web.Request) -> web.Response:
         # the gateway may still be restoring, so it is not checked against the
         # live set: prune keeps keys with no live slot and drops only live,
         # unpinned ones. A reorder from a live sidebar must name live pins.
-        missing = [] if only_if_unset else [key for key in keys if not flags.get(key)]
+        # One a start is still bringing back has no flag yet; prune keeps it, too.
+        missing = (
+            []
+            if only_if_unset
+            else [k for k in keys if not flags.get(k) and not owed_tabs.may_come(state, k)]
+        )
         if missing:
             return web.json_response(
                 {
@@ -1414,6 +1419,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _validate_project_dir,
         _validate_steering_dirs,
         _with_hint,
+        _wsl_interop,
         resolve_folder_project_dir_off_loop,
         slot_steering_principal,
         wsl_spelling_hint,

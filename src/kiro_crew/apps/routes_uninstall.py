@@ -20,7 +20,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import platform_compat
-from kiro_crew.apps import permissions_waiting_note
+from kiro_crew.apps import boot_start, permissions_waiting_note
 from kiro_crew.apps.bridges import app_conversation_keys, deregister_app_crons_reporting_failures
 from kiro_crew.apps.dependencies import clean_dependencies
 from kiro_crew.apps.dependency_ledger import (
@@ -261,6 +261,7 @@ async def _leave_attached_hosts(request: web.Request, name: str) -> list[str]:
     """Ask for the machines attached for the removed app to be detached; what to tell of them."""
     from kiro_crew.apps.hosts_attach import RETRIES, ask_to_detach
     from kiro_crew.dashboard import handlers_cloud
+    from kiro_crew.dashboard.cloud_launch_start import announce_launch_change
 
     state = request.app.get("state")
     if state is None:
@@ -268,7 +269,9 @@ async def _leave_attached_hosts(request: web.Request, name: str) -> list[str]:
     try:
         store = await handlers_cloud._astore(state)
         async with handlers_cloud._launch_lock(state):
-            return await asyncio.to_thread(ask_to_detach, store, name)
+            told = await asyncio.to_thread(ask_to_detach, store, name)
+        announce_launch_change(state)
+        return told
     except Exception as exc:  # noqa: BLE001 - the app is gone; the uninstall stands
         logger.warning("could not detach the machines of %r", name, exc_info=True)
         return [_redact_warning(f"machines attached for {name}: {exc}. {RETRIES}")]
@@ -325,7 +328,9 @@ async def _run_uninstall(
     dropped = 0
     pointer_flush_failed = False
     _uninstall_bot_chat_stop_failed: list[str] = []
-    async with app_lifecycle_lock(name):
+    # A gateway still starting the app holds this lock, and gives it up here. A refusal
+    # below leaves the app installed and on, so it then gets its start.
+    async with boot_start.given_up(name), app_lifecycle_lock(name):
         # Capture before teardown: the revoke may remove this lookup, or fail to write.
         from kiro_crew.apps.crew_api_grant import installed_grant_id
 

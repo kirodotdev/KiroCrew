@@ -284,7 +284,10 @@ def _atomic_json_write(path: Path, data: dict) -> None:
         raise SharedAgentHomeRefused(
             f"refusing to write {path.name}: this data home does not own {path.parent}"
         )
-    _atomic_json_write_unguarded(path, data)
+    from kiro_crew import host_import_ledger  # noqa: PLC0415  it imports this package
+
+    with host_import_ledger.admitted(path, data):
+        _atomic_json_write_unguarded(path, data)
 
 
 def _atomic_json_write_unguarded(path: Path, data: dict) -> None:

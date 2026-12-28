@@ -51,6 +51,7 @@ from kiro_crew.acp.client import (
     format_command_result,
 )
 from kiro_crew.acp.client_transport import _ends_agent_started_turn, _starts_agent_turn
+from kiro_crew.acp.disposed_session import answer_late_permission_on_handle
 from kiro_crew.acp.engine_fallback import normalize_kiro_v2
 from kiro_crew.acp.liveness import (
     EVIDENCE_ESTABLISHED_FLAT,
@@ -1049,6 +1050,9 @@ async def _dispatch_events(
             # Dispatch by method
             action = self._classify(msg)
 
+            if action == "permission" and await answer_late_permission_on_handle(self, msg):
+                # Asked after the cancel: answered ``cancelled``, never put to a person.
+                continue
             if action == "permission":
                 _perm_event = self._build_permission_event(msg)
                 if _perm_event is None:

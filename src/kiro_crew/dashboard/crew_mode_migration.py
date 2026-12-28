@@ -446,7 +446,10 @@ def history_slot_key(key: str) -> str:
 
 
 def _closed_roots(log: Any) -> list[str]:
-    """Slot keys of saved sessions whose metadata says they are Crew Mode roots. BLOCKING."""
+    """Slot keys of saved sessions whose metadata says they are Crew Mode roots. BLOCKING.
+
+    The listing index only names the candidates; each one's own line decides.
+    """
     from kiro_crew import crew_mode
 
     conductors = crew_mode.conductor_agents()
@@ -454,7 +457,7 @@ def _closed_roots(log: Any) -> list[str]:
     # line still says "no creator", but the session tree holds its parent edge.
     parents = crew_mode.persisted_parents()
     found: list[str] = []
-    for row in log.list_sessions():
+    for row in log.list_sessions_indexed():
         key = str(row.get("key") or "")
         if not key or (row.get("agent") not in conductors and not row.get(crew_mode.STAMP_FIELD)):
             continue

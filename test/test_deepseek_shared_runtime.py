@@ -14,6 +14,7 @@ through ``harness_for``.
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -619,6 +620,45 @@ def test_a_resumed_shared_session_is_sent_without_the_server_and_reports_it_fail
     sent = next(params for method, params in plane.sent if method == METHOD_SESSION_RESUME)
     assert "broken-probe" not in [s.get("name") for s in sent["mcpServers"]]
     assert len(rt._mcp_reports()["s-7"]._failed) == 1
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["new", "resume"])
+def test_each_shared_session_is_told_of_the_servers_stood_in_for_in_it(tmp_path, resume):
+    """dsh holds the start for its servers, so by then each relay has left its note."""
+    from kiro_crew.acp.mcp_relay_note import NOTES_ENV, leave_note, note_path
+    from kiro_crew.acp.mcp_tool_relay import RELAY_OPTIONS_ENV
+
+    why = "left initialize unanswered for 25 seconds"
+    plane = _Plane()
+    rt = _deepseek_runtime(plane, tmp_path)
+    rt._scratch_dir = tmp_path
+    quiet = {"name": "quiet", "type": "stdio", "command": sys.executable, "args": [], "env": []}
+    projected = rt._mirrored_session_mcp
+    left: list[Path | None] = []
+
+    async def mirrored(*args: Any, **kwargs: Any) -> Any:
+        out = await projected(*args, **kwargs)
+        return out._replace(servers=[*out.servers, quiet])
+
+    async def send_and_await(method: str, params: dict, timeout: Any = None) -> dict:
+        for element in params.get("mcpServers") or () if not left else ():
+            if element["name"] == "quiet":
+                env = {pair["name"]: pair["value"] for pair in element["env"]}
+                env[NOTES_ENV] = str(tmp_path)
+                left.append(note_path(env, json.loads(env[RELAY_OPTIONS_ENV])))
+        # The first session's relay writes, also while the second one starts.
+        leave_note(left[0] if left else None, why)
+        return await plane.send_and_await(method, params, timeout)
+
+    rt._mirrored_session_mcp = mirrored
+    rt._send_and_await = send_and_await
+    for sid in ("s-1", "s-2"):
+        kwargs = {"cwd": str(tmp_path), "agent": "kirocrew"}
+        asyncio.run(rt.load_session("", sid, **kwargs) if resume else rt.create_session(**kwargs))
+    reports = rt._mcp_reports()
+    assert reports["s-1"].payload()["failures"] == {"quiet": why}
+    assert reports["s-1"].not_ready()["failed"] == ("quiet",)
+    assert "failed" not in reports["s-2"].not_ready(), "the other chat's server"
 
 
 # ── The audit row a trip writes ──

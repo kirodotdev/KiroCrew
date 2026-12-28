@@ -820,7 +820,9 @@ def _resolve_listed_hook(session_key: str, hook_id: str, listed: ListedHookStore
     return hook
 
 
-def _gate_hook_command(command: str, *, session_key: str, agent: str) -> str | None:
+def _gate_hook_command(
+    command: str, *, session_key: str, agent: str, hook_owner: str = "", hook_origin: str = ""
+) -> str | None:
     """The refusal reason Kiro Crew's own gates give ``command``, or ``None``.
 
     The two gates a shell tool call and a dashboard-run hook already pass, reused
@@ -834,7 +836,9 @@ def _gate_hook_command(command: str, *, session_key: str, agent: str) -> str | N
       ``allow`` means no tier matched and a human decides, and the human who
       decided is the one who authored this hook in Kiro Crew's own store;
     * ``capabilities.script_hooks``, the governance switch that stops every
-      script hook, asked on the owning session's key and audited the way
+      script hook, asked on the owning session's key and the hook's own agent
+      (*hook_owner*, ``hook_event_governance.hook_agent``) with its spec's origin
+      (*hook_origin*), and audited the way
       ``run_script_hook`` audits it.
 
     Synchronous: both read config and governance state, so the caller runs this
@@ -854,10 +858,10 @@ def _gate_hook_command(command: str, *, session_key: str, agent: str) -> str | N
     )
     if decision.action == TOOL_DENY:
         return decision.reason or "denied by the Kiro Crew tool gate"
-    gov_denied = hooks_mod._script_hooks_capability_denied(session_key)
+    gov_denied = hooks_mod._script_hooks_capability_denied(session_key, hook_owner, hook_origin)
     if gov_denied:
         hooks_mod._audit_governance_hook_decision(
-            session_key, "kas_execute_hook", "denied", gov_denied
+            session_key, "kas_execute_hook", "denied", gov_denied, hook_owner
         )
         return f"Blocked by governance policy: {gov_denied}"
     return None
@@ -965,7 +969,8 @@ async def hooks_execute(
        an unowned session has no surface to resolve;
     2. the id was listed for that session and still resolves to an enabled hook;
     3. the command clears the tool gate (:func:`_gate_hook_command`);
-    4. ``capabilities.script_hooks`` permits it on that session's key, for the
+    4. ``capabilities.script_hooks`` permits it on that session's key and the
+       hook's own agent (``hook_event_governance.hook_agent``), for the
        stored hook's event (``hook_event_governance.event_refusal``) and, when
        the policy names a ``hooks`` list, for the hook itself
        (``hook_event_governance.hook_refusal``).
@@ -986,19 +991,35 @@ async def hooks_execute(
         # Off the loop: a scoped hook names the caller's bot from the config.
         hook = await asyncio.to_thread(_resolve_listed_hook, session_key, hook_id, listed)
         label = f"kas_execute_hook:{hook.name or hook.id}"
+        from kiro_crew.hook_event_governance import HookDecision, hook_agent, hook_origin
+
+        owner = hook_agent(hook)
+        origin = await asyncio.to_thread(hook_origin, hook)
+        # Gates 3 and 4 are one decision, read from one profile snapshot.
+        decision = HookDecision()
         refusal = await asyncio.to_thread(
-            _gate_hook_command, hook.command, session_key=session_key, agent=agent
+            decision.ask,
+            _gate_hook_command,
+            hook.command,
+            session_key=session_key,
+            agent=agent,
+            hook_owner=owner,
+            hook_origin=origin,
         )
         if refusal is None:
             from kiro_crew.hook_event_governance import event_refusal
 
             # The policy's ``events`` list, asked for the stored hook's event.
-            refusal = await asyncio.to_thread(event_refusal, session_key, hook.event)
+            refusal = await asyncio.to_thread(
+                decision.ask, event_refusal, session_key, hook.event, owner, origin
+            )
         if refusal is None:
             from kiro_crew.hook_event_governance import hook_refusal
 
             # The policy's ``hooks`` list, asked for the stored hook.
-            refusal = await asyncio.to_thread(hook_refusal, session_key, hook)
+            refusal = await asyncio.to_thread(
+                decision.ask, hook_refusal, session_key, hook, None, owner
+            )
         if refusal is not None:
             raise HookExecuteRefused(refusal)
         prompt = sanitize_string(_str_param(params, "userPrompt"))
@@ -1022,6 +1043,13 @@ async def hooks_execute(
         critical=True,
     )
     result = await hooks_mod.run_script_hook(hook, context, hook_event)
+    if result.refused:
+        # The runner's own decision refused it (a reload since the gates above, or
+        # the shell deny list), so no command started.
+        reason = result.error or "the hook was refused before it ran"
+        await asyncio.to_thread(_record_run, hook)  # the runner's ``blocked`` status
+        await asyncio.to_thread(_audit_execute, session_key, agent, label, "refused", error=reason)
+        raise HookExecuteRefused(reason)
     await asyncio.to_thread(_record_run, hook)
     await asyncio.to_thread(
         _audit_execute,

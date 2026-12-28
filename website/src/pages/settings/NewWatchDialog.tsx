@@ -11,7 +11,7 @@ import SegmentedControl from '../../components/SegmentedControl'
 import { Btn, Checkbox, Input, Textarea } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 import { connectionErrorText } from '../webhooks/connectionText'
-import { Field, TargetPicker, useTargetPick } from '../webhooks/TargetPicker'
+import { Field, StillNeeded, TargetPicker, useTargetPick } from '../webhooks/TargetPicker'
 import { WatchTestOutcome } from './WatchTestOutcome'
 import { choiceText, fieldExample, fieldText, intervalText, isRareField, sourceText } from './watchText'
 
@@ -177,8 +177,6 @@ export function NewWatchDialog({ view, onClose, onCreated }: {
     const found = view.presets.find(p => p.id === chosen)
     if (found) change({ server: params.server ?? '', ...found.params })
   }
-  const described = source.fields.every(f => !f.required || (params[f.name] ?? '').trim() !== '')
-  const ready = described && place.ready
   // A picked service fills in every path, so only its server and tool are shown at first.
   const services = kind === 'mcp_tool' ? view.presets : []
   const service = services.length > 0 ? preset : CUSTOM
@@ -187,6 +185,9 @@ export function NewWatchDialog({ view, onClose, onCreated }: {
     ? isRareField(kind, f.name)
     : f.name !== 'server' && f.name !== 'tool'))
   const common = asked.filter(f => !rare.includes(f))
+  const empty = source.fields.find(f => f.required && (params[f.name] ?? '').trim() === '')
+  // Until a service is picked, its settings are not on the page.
+  const missing = empty && (asked.includes(empty) ? fieldText(kind, empty) : i18nT('components.awsConsentGate.service'))
   const field = (f: WatchSourceField) => (
     <SourceField
       key={`${kind}.${f.name}`}
@@ -207,10 +208,11 @@ export function NewWatchDialog({ view, onClose, onCreated }: {
       dismissDisabled={create.isPending}
       footer={(
         <div className="flex justify-end gap-2">
-          <Btn busy={test.isPending} disabled={!described} onClick={() => test.mutate()}>
+          <StillNeeded field={missing} pick={place} />
+          <Btn busy={test.isPending} disabled={!!missing} onClick={() => test.mutate()}>
             <Search size={13} /> {i18nT('pages.hooksPage.test')}
           </Btn>
-          <Btn primary busy={create.isPending} disabled={!ready} onClick={() => create.mutate()}>
+          <Btn primary busy={create.isPending} disabled={!!missing || !place.ready} onClick={() => create.mutate()}>
             {i18nT('pages.settings.watchesSection.create')}
           </Btn>
         </div>

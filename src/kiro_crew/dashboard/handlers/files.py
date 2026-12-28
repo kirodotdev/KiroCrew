@@ -111,6 +111,9 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     default_session_folder_choosable,
 )
+from kiro_crew.dashboard.deny_override import (  # noqa: F401 - owner: dashboard_config
+    teammate_access_ended,
+)
 from kiro_crew.dashboard.file_api import browse as _owner_browse
 from kiro_crew.dashboard.file_api import channel_upload as _owner_channel_upload
 from kiro_crew.dashboard.file_api import dashboard_config as _owner_dashboard_config
@@ -402,6 +405,10 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     append_and_surface,
     load_window_off_loop,
 )
+from kiro_crew.dashboard.teammate_writes import (  # noqa: F401 - owner: dashboard_config
+    audit_teammate_default,
+    teammate_admission,
+)
 from kiro_crew.dashboard.upload_limits import (  # noqa: F401
     bytes_to_mb_figure,
     knowledge_ceiling_bytes,
@@ -464,6 +471,7 @@ from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401
+    SandboxUnavailableError,
     cgroup_scope_argv,
     popen_limited,
     sandboxed_spawn_argv,
@@ -1210,6 +1218,9 @@ _GREP_DOC_MAX_CHARS = 400_000
 #: the overshoot to a fixed row count without paying ``monotonic()`` per row.
 _GREP_ROW_DEADLINE_STRIDE = 512
 
+#: The kinds of sandbox refusal ``_grep_rg`` has logged in this process: a refusal
+#: answers every search the same way, and the rail searches on a keystroke debounce.
+_GREP_REFUSALS_LOGGED: set[str] = set()
 #: How long teardown waits for the reader thread and the killed child. Short:
 #: a search must not hold a transfer-pool worker on something being torn down.
 _GREP_RG_TEARDOWN_SECS = 2.0

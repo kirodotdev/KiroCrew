@@ -69,9 +69,9 @@ CAPACITY_META: dict[str, dict] = {
         "Resource Pressure Threshold (GB)",
         "Available memory (GB) at or below which the agent is told host memory is 'tight' via "
         "a compact [RESOURCES] context line, so it can prefer the lighter path for heavy work "
-        "(targeted tests, smaller sub-agent waves). On macOS the line also fires while the "
-        "kernel reports memory pressure. Advisory only — not enforced. At the default 4.0 this "
-        "is a floor under resource_pressure_pct; any other value is used exactly, and "
+        "(targeted tests, smaller sub-agent waves). On macOS the kernel's own memory pressure "
+        "level decides instead, and this figure only when that level cannot be read. Advisory "
+        "only — not enforced. At the default 4.0 this is a floor under resource_pressure_pct; any other value is used exactly, and "
         "resource_pressure_pct 0 pins 4 GB. 0 disables the context line, that macOS case "
         "included. Lower this on small-memory hosts / memory-limited containers (e.g. a 2-4 GB "
         "pod) so the advisory only fires under genuine pressure.",
@@ -79,7 +79,8 @@ CAPACITY_META: dict[str, dict] = {
     "resource_critical_gb": _meta(
         "Resource Critical Threshold (GB)",
         "Available memory (GB) at or below which the [RESOURCES] context line escalates to "
-        "'critically low' and advises against starting heavy work at all. At the default 2.0 "
+        "'critically low' and advises against starting heavy work at all; on macOS only when "
+        "the kernel's memory pressure level cannot be read. At the default 2.0 "
         "this is a floor under resource_critical_pct; any other value is used exactly, and "
         "resource_critical_pct 0 pins 2 GB. Should be <= resource_pressure_gb; the posture "
         "lowers a higher figure to it, the adaptive spawn gate does not. It also arms the host "

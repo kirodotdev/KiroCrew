@@ -609,6 +609,9 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.channel_host.boot", "host_denied"): "rebuilt by each boot",
     ("kiro_crew.channel_host.boot", "host_grants"): "rebuilt by each boot",
     ("kiro_crew.channel_host.boot", "host_shared"): "rebuilt by each boot",
+    # The apps this start vets and spawns: each boot arms a new start from its own
+    # installed apps before it accepts, so no earlier boot's apps carry over.
+    ("kiro_crew.apps.boot_start", "_current"): "rebuilt by each boot",
     # Which apps have a public id, mapped to their version: each boot's
     # refresh_public_app_ids swaps in a new dict read from that boot's install
     # records, so no earlier boot's map carries over.
@@ -703,6 +706,10 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     # session writes the workspace ``.kiro/cli.json`` overlay from a task that
     # races shutdown, so either boot may be the one that fills it.
     ("kiro_crew.atomic_write", "_default_mode"): "lazy umask cache",
+    # The libc handle macOS reads a process's arguments and the memory pressure through:
+    # built at the first such read, which can fall in either boot. It holds no home state.
+    ("kiro_crew.platform_compat_proctable", "_darwin_libc_sysctl"): "lazy libc handle",
+    ("kiro_crew.platform_compat_proctable", "_darwin_libc_sysctl_loaded"): "lazy libc handle",
     # Each calling thread's path-resolver wait allowance. The harness clears it
     # before every boot, but a boot records an entry only when one resolve's wait
     # clears ``_PATH_RESOLVE_WAIT_FLOOR_SECS``, so whether the second boot leaves

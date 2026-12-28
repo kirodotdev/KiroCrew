@@ -211,6 +211,9 @@ async def test_only_an_enterprise_identity_center_sign_in_is_relabelled(identity
 async def test_every_other_sign_in_is_answered_as_before(
     tmp_path: Path, monkeypatch, token, expected
 ):
+    # Built when the module was collected: a run that reaches this test an hour later would
+    # find it expired and refresh it over the network.
+    token.expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
     if token.identity == "external_idp":
         token.token_endpoint = "https://idp.example/token"
     provider, _store = _provider(tmp_path, monkeypatch, token)

@@ -481,6 +481,94 @@ async def test_the_watch_drops_only_what_may_not_stay(world) -> None:
     assert world.child.scenes[-1]["seconds"] == 55.0
 
 
+@pytest.mark.parametrize(
+    "windows, free",
+    [
+        # Left, right, above and below: the largest the text fits in.
+        ([(501.0, 0.0, 499.0, 500.0)], "left"),
+        ([(0.0, 0.0, 333.0, 500.0)], "right"),
+        ([(0.0, 251.0, 1000.0, 249.0)], "above"),
+        ([(0.0, 0.0, 1000.0, 201.0)], "below"),
+        ([(300.0, 0.0, 100.0, 500.0)], "right"),
+        # Two windows count as one, and one on another display as none.
+        ([(0.0, 0.0, 300.0, 500.0), (400.0, 0.0, 200.0, 500.0)], "right"),
+        ([(501.0, 0.0, 499.0, 500.0), (2000.0, 0.0, 10.0, 10.0)], "left"),
+        # No side it fits in, or no window there.
+        ([(100.0, 50.0, 800.0, 400.0)], ""),
+        ([(2000.0, 0.0, 10.0, 10.0)], ""),
+        ([], ""),
+    ],
+)
+@pytest.mark.parametrize("at", [(0.0, 0.0), (-1000.0, 300.0)])
+def test_a_text_fits_at_every_point_of_the_place_that_is_named(windows, free, at) -> None:
+    import re
+
+    display = (*at, 1000.0, 500.0)
+    settings = tuple((x + at[0], y + at[1], w, h) for x, y, w, h in windows)
+    screen = replace(SCREEN, displays=(MAIN, display), settings=settings)
+    said = ds.free_of_settings((0.0, 0.0, 150.0, 60.0), display, screen)
+    if not free:
+        assert said == ""
+        return
+    assert said.startswith('; it fits with display 2, in "display" and its point at x ')
+    x0, x1, y0, y1 = map(float, re.findall(r"\b\d(?:\.\d+)?\b", said.split("point at")[1]))
+    first = settings[0]
+    for px in (x0, x1):
+        for py in (y0, y1):
+            left, top = at[0] + px * 1000.0, at[1] + py * 500.0
+            text = (left, top, 150.0, 60.0)
+            # With room around it, clear of every window and inside the display.
+            around = (left - 10.0, top - 10.0, 170.0, 80.0)
+            assert not any(di.overlap(around, window) for window in settings)
+            assert at[0] <= around[0] and around[0] + 170.0 <= at[0] + 1000.0
+            assert at[1] <= around[1] and around[1] + 80.0 <= at[1] + 500.0
+            side = {
+                "left": text[0] + 150.0 <= first[0],
+                "right": text[0] >= first[0] + first[2],
+                "above": text[1] + 60.0 <= first[1],
+                "below": text[1] >= first[1] + first[3],
+            }
+            assert side[free]
+
+
+def test_a_side_the_text_is_too_wide_for_is_not_named() -> None:
+    display = (0.0, 0.0, 1000.0, 500.0)
+    screen = replace(SCREEN, displays=(display,), settings=((300.0, 0.0, 500.0, 400.0),))
+    assert " x 0.02 to " in ds.free_of_settings((0.0, 0.0, 200.0, 60.0), display, screen)
+    # Too wide for the left side, the largest: the strip below takes it.
+    said = ds.free_of_settings((0.0, 0.0, 290.0, 60.0), display, screen)
+    assert said.endswith("and y 0.83 to 0.85")
+    assert ds.free_of_settings((0.0, 0.0, 290.0, 90.0), display, screen) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on, number", [(MAIN, 1), (SIDE, 2)])
+async def test_a_text_over_system_settings_is_told_where_it_fits_and_goes_there(
+    world, editor, on, number
+) -> None:
+    import re
+
+    x, y, width, height = on
+    half = (x + width / 2, y, width / 2, height)
+    # An app's window on that display, while the call's own display is the main one.
+    editor_at = (x + 100.0, y + 100.0, width - 200.0, height - 200.0)
+    window = replace(EDITOR, bounds=editor_at)
+    editor.snap = replace(editor.snap, window_bounds=editor_at)
+    editor.fresh = editor.snap
+    world.screen = replace(SCREEN, windows=(window, OTHER), settings=(half,))
+    answer = await world.draw({**TEXT, "in": "window", "points": [[0.7, 0.2]]}, app="Editor")
+    assert answer["drawn"] == 0
+    why = answer["refused"][0]["why"]
+    assert "System Settings is open there, perhaps behind other windows" in why
+    assert "on top" not in why
+    named = re.search(r"display (\d), in .* x (\S+) to (\S+) and y (\S+) to (\S+)$", why)
+    assert named and int(named[1]) == number
+    x0, x1, y0, y1 = (float(named[n]) for n in range(2, 6))
+    for point in ([x0, y0], [x1, y1]):
+        again = {**TEXT, "in": "display", "points": [point]}
+        assert (await world.draw(again, display=number))["drawn"] == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("second, ends", [(60, 63), (5, 8)])
 async def test_a_call_that_draws_sets_one_end_for_all(world, second, ends) -> None:
@@ -1000,7 +1088,8 @@ async def test_what_the_child_took_down_is_never_sent_again(world, lost) -> None
 @pytest.mark.asyncio
 async def test_two_draws_at_once_are_drawn_one_after_the_other(world) -> None:
     answers = await asyncio.gather(world.draw(LINE), world.draw(TEXT))
-    assert [a["on_screen"] for a in answers] == [1, 2] and len(world.drawings.shown) == 2
+    # Each call reads on a worker thread before it waits its turn, so either may go first.
+    assert sorted(a["on_screen"] for a in answers) == [1, 2] and len(world.drawings.shown) == 2
 
 
 # ── an app's window and its elements ──

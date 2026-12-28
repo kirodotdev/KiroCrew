@@ -8,7 +8,7 @@
 //  1. The dashboard renders as a FRAME (InstancesViewport mounts each instance's
 //     dashboard in an <iframe>). A frame navigation is governed by the CSP
 //     `frame-src` directive, which the dashboard declares explicitly as
-//     `frame-src 'self' blob: https://*.cloudfront.net …` (server.py `_BASE_CSP`)
+//     `frame-src 'self' blob: https://*.cloudfront.net …` (server_response_headers.py `_BASE_CSP`)
 //     — a loopback/cloudfront allowlist that names no custom scheme. So
 //     assigning `window.location.href = 'x-apple…'` inside the pane is refused
 //     with ERR_BLOCKED_BY_CSP before it ever reaches the OS. (The same

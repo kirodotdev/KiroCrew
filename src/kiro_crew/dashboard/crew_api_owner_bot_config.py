@@ -554,8 +554,9 @@ async def _update(request: web.Request, twin: Handler, name: str, cfg: Any) -> w
         return owned
     try:
         body = await request.json()
-    except (ValueError, UnicodeDecodeError, LookupError):
+    except (ValueError, UnicodeDecodeError, LookupError, RecursionError):
         # LookupError: a charset in Content-Type that Python does not know.
+        # RecursionError: JSON nested deeper than the decoder can go.
         return _error(request, 400, "invalid_request", "the body is not JSON")
     if not isinstance(body, dict):
         return _error(request, 400, "invalid_request", "the body must be a JSON object")
@@ -571,69 +572,74 @@ async def _update(request: web.Request, twin: Handler, name: str, cfg: Any) -> w
         )
     from kiro_crew.dashboard.handlers.agents import _carries_mask
 
-    for compare, target in _COMPARE_TARGETS.items():
-        # The twin drops a masked value and reads a null compare as none, so either
-        # would turn a compare-and-set into a plain write.
-        if compare in body and (
-            not isinstance(body[compare], str)
-            or _carries_mask(body[compare])
-            or _carries_mask(body.get(target))
-        ):
+    try:
+        # The C recursion limit bounds the decoder and the Python one bounds the mask
+        # walks, so a body that decoded can still overflow them; the checks keep order.
+        for compare, target in _COMPARE_TARGETS.items():
+            # The twin drops a masked value and reads a null compare as none, so either
+            # would turn a compare-and-set into a plain write.
+            if compare in body and (
+                not isinstance(body[compare], str)
+                or _carries_mask(body[compare])
+                or _carries_mask(body.get(target))
+            ):
+                return _error(
+                    request,
+                    400,
+                    "invalid_request",
+                    f"{compare} and {target} must be plain strings, not masked values",
+                    compare,
+                )
+        if isinstance(body.get("workspace"), str) and not body["workspace"].strip():
+            # The twin keeps the current workspace for a blank one.
+            return _error(
+                request, 400, "invalid_request", "workspace must name a workspace", "workspace"
+            )
+        if "expected_approval_mode" in body and "approval_mode" not in body:
+            # The twin compares the mode only on a save that sets one.
             return _error(
                 request,
                 400,
                 "invalid_request",
-                f"{compare} and {target} must be plain strings, not masked values",
-                compare,
+                "expected_approval_mode is compared only beside approval_mode",
+                "expected_approval_mode",
             )
-    if isinstance(body.get("workspace"), str) and not body["workspace"].strip():
-        # The twin keeps the current workspace for a blank one.
-        return _error(
-            request, 400, "invalid_request", "workspace must name a workspace", "workspace"
-        )
-    if "expected_approval_mode" in body and "approval_mode" not in body:
-        # The twin compares the mode only on a save that sets one.
-        return _error(
-            request,
-            400,
-            "invalid_request",
-            "expected_approval_mode is compared only beside approval_mode",
-            "expected_approval_mode",
-        )
-    if "expected_kiro_agent" in body and set(body) != {"kiro_agent", "expected_kiro_agent"}:
-        # The twin compares the template only on a save that moves the template alone.
-        return _error(
-            request,
-            400,
-            "invalid_request",
-            "expected_kiro_agent is compared only when kiro_agent is the one field changed",
-            "expected_kiro_agent",
-        )
-    if "model" in body and not isinstance(body["model"], str):
-        # The twin stores any model that is not a string, null included, as "follow
-        # the default", which would clear a pin with 200.
-        return _error(request, 400, "invalid_request", "model must be a string", "model")
-    if "starters" in body and not isinstance(body["starters"], list):
-        # The twin keeps the saved list for any other value and answers 200.
-        return _error(request, 400, "invalid_request", "starters must be a list", "starters")
-    if "avatar" in body and body["avatar"] is None:
-        # The reset is {}: a typed client leaves a null avatar out, so a null here
-        # must not be read as a reset the client cannot also send.
-        return _error(request, 400, "invalid_request", "avatar must not be null", "avatar")
-    agent = cfg.agents[name]
-    for field in sorted(body):
-        # The twin drops a value that still holds the mask and answers 200. That is
-        # right for the value the read showed, sent back unchanged; an edit of it
-        # would be lost without a word.
-        if _carries_mask(body[field]) and body[field] != _read_value(agent, field):
+        if "expected_kiro_agent" in body and set(body) != {"kiro_agent", "expected_kiro_agent"}:
+            # The twin compares the template only on a save that moves the template alone.
             return _error(
                 request,
                 400,
                 "invalid_request",
-                f"{field} still holds the mask the read shows in place of its value;"
-                " send the new value whole",
-                field,
+                "expected_kiro_agent is compared only when kiro_agent is the one field changed",
+                "expected_kiro_agent",
             )
+        if "model" in body and not isinstance(body["model"], str):
+            # The twin stores any model that is not a string, null included, as "follow
+            # the default", which would clear a pin with 200.
+            return _error(request, 400, "invalid_request", "model must be a string", "model")
+        if "starters" in body and not isinstance(body["starters"], list):
+            # The twin keeps the saved list for any other value and answers 200.
+            return _error(request, 400, "invalid_request", "starters must be a list", "starters")
+        if "avatar" in body and body["avatar"] is None:
+            # The reset is {}: a typed client leaves a null avatar out, so a null here
+            # must not be read as a reset the client cannot also send.
+            return _error(request, 400, "invalid_request", "avatar must not be null", "avatar")
+        agent = cfg.agents[name]
+        for field in sorted(body):
+            # The twin drops a value that still holds the mask and answers 200. That is
+            # right for the value the read showed, sent back unchanged; an edit of it
+            # would be lost without a word.
+            if _carries_mask(body[field]) and body[field] != _read_value(agent, field):
+                return _error(
+                    request,
+                    400,
+                    "invalid_request",
+                    f"{field} still holds the mask the read shows in place of its value;"
+                    " send the new value whole",
+                    field,
+                )
+    except RecursionError:
+        return _error(request, 400, "invalid_request", "the body is nested too deeply")
     # Only the machine owner reaches a trust change: an ``owner_remote`` credential may
     # set approval_mode to normal alone (:func:`remote_fields_error`).
     widened = trust_fields(body)

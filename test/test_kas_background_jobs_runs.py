@@ -127,7 +127,7 @@ def test_a_run_that_reads_its_jobs_gets_them_with_long_calls_moved(preview, key)
 
 
 def test_a_run_gets_no_jobs_where_kiro_crews_own_job_limits_do_not_watch(preview, monkeypatch):
-    # A gateway with no dashboard installs no job cap, memory relief or Trust stop.
+    # A gateway with no dashboard installs no run-time limit, memory relief or Trust stop.
     monkeypatch.setattr(bt.STORE, "watched", lambda: False)
     settle.admit("cron:nightly")
     try:

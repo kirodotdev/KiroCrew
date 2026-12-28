@@ -501,8 +501,7 @@ def addition_support(template: str, backend: str, *, mount_only: bool = False) -
     (:data:`INSTALLER_MERGED_TEMPLATES`) is merged by its installer into its spec, so
     it is supported on every backend that runs the servers a spec declares
     (``agent_sdk.drivers.acp.backend_delivers_spec_servers``) and refused with
-    :data:`NO_SPEC_SERVERS_REASON` on one that does not (pi, whose projection is
-    broker-only). Any other template is merged at spawn, which only the backends in
+    :data:`NO_SPEC_SERVERS_REASON` on one that does not. Any other template is merged at spawn, which only the backends in
     ``ACP_BACKENDS_TEMPLATE_ADDITIONS_AT_SPAWN`` take (a positive membership test, per
     harness parity); on the rest -- kiro-cli first among them -- the answer is
     unsupported with :data:`UNSUPPORTED_REASON`.

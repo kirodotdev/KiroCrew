@@ -148,9 +148,12 @@ async def test_a_pinned_built_in_stages_then_adopts_and_keeps_its_lifecycle(
         assert builtin_adoption.builtin_released(NAME)
         assert read_adoption_markers()[NAME]["state"] == "adopted"
         assert (home / "data" / "store.txt").read_text(encoding="utf-8") == "kept across the move"
-        # The adoption kept the folder secret, so the hook load on this start moved
-        # it: the gateway holds a new secret and the folder copy is gone. An
-        # adoption that lost the file would leave the app with no secret.
+        # The repository copy's own backend serves, over the data it inherited. This
+        # first use is also what loads the app's hooks.
+        assert await gw.get_json(f"/api/apps/{NAME}/stored") == {"stored": "kept across the move"}
+        # The adoption kept the folder secret, so that hook load moved it: the
+        # gateway holds a new secret and the folder copy is gone. An adoption that
+        # lost the file would leave the app with no secret.
         assert not (home / ".app_secret").exists()
         assert read_app_secret(NAME) not in ("", "keep-this")
         grants = manager._read_approved_grants(NAME)
@@ -160,8 +163,6 @@ async def test_a_pinned_built_in_stages_then_adopts_and_keeps_its_lifecycle(
         assert row["enabled"] is True
         assert row["adoption"]["state"] == "adopted"
         assert row["adoption"]["legacyNav"]["route"] == f"/{NAME}"
-        # The repository copy's own backend serves, over the data it inherited.
-        assert await gw.get_json(f"/api/apps/{NAME}/stored") == {"stored": "kept across the move"}
 
         await gw.post_json(f"/api/apps/{NAME}/disable")
         assert (await _app_row(gw))["enabled"] is False

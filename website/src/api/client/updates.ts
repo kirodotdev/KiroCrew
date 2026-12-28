@@ -9,6 +9,7 @@ import { askAppConfirm } from '../../lib/appConfirm'
 import { clearGatewayRestart, noteGatewayRestart } from '../../lib/gatewayRestart'
 import { i18nT } from '../../i18n/t'
 import { asWorkInFlight, WorkConfirmDeclined, workInFlightNotice, type WorkInFlight } from '../../utils/workInFlight'
+import { ApiError } from '../apiError'
 import type { ClientTransport } from './transport'
 
 export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: ClientTransport) {
@@ -65,11 +66,20 @@ export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: Cli
    * running and restarts nothing. Resolves when nothing is, or the person
    * confirms; a "no" throws `WorkConfirmDeclined`. A read that fails asks
    * nothing, as the POST restarts when its census cannot be read: the restart
-   * is the person's own act, and the gateway may be what is broken.
+   * is the person's own act, and the gateway may be what is broken. A 409 is the
+   * gateway's refusal (its policy file cannot be read) and is thrown: the new
+   * gateway would not start. Read again after a "yes", as the file can break while
+   * the question is open; work that runs is not asked about twice.
    */
   const confirmRestartIfWorkRunning = async (): Promise<void> => {
-    const work = asWorkInFlight(await get('/api/restart').then(j).catch(() => null))
-    if (work) await confirmRestartUnderWork(work)
+    const read = () => get('/api/restart').then(j).catch((err: unknown) => {
+      if (err instanceof ApiError && err.status === 409) throw err
+      return null
+    })
+    const work = asWorkInFlight(await read())
+    if (!work) return
+    await confirmRestartUnderWork(work)
+    await read()
   }
 
   const lifecycle = {

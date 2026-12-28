@@ -7,6 +7,7 @@ import itertools
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -57,18 +58,24 @@ def world(tmp_path: Path, monkeypatch):
     sent: list[dict] = []
     world = SimpleNamespace(source=fake, sent=sent, answer=Delivery(status="started"), rung=[])
 
-    async def deliver(
-        state, target, *, label, text, instruction, connection, admitted_at, created_by
-    ):
+    async def deliver(state, target, *, label, text, instruction, connection, cut_mark, created_by):
         if not world.answer.refused:
             sent.append({"target": target, "label": label, "text": text, "do": instruction})
             assert (connection, created_by) == (world.row["id"], "watch")
-            assert admitted_at > 0
+            cut_at = world.store.get(connection).get("cut_at")
+            off_at = webhooks.token_store().switched_off_at()
+            assert cut_mark == webhooks.cut_mark(off_at, cut_at)
+            if world.answer.queue_id:
+                named = {"webhookConnection": connection}
+                entry = {"id": world.answer.queue_id, "kind": "webhook_message", "meta": named}
+                world.queue.append(entry)
         return world.answer
 
     monkeypatch.setattr(webhook_delivery, "deliver_message", deliver)
     bus = SimpleNamespace(push=world.rung.append)
-    world.state = SimpleNamespace(_background_tasks=set(), notification_bus=bus)
+    world.queue = []
+    chats = {"chat-1": SimpleNamespace(_queue=world.queue)}
+    world.state = SimpleNamespace(_background_tasks=set(), notification_bus=bus, _slots=chats)
     world.store = WatchStore(tmp_path)
     world.service = WatchService(world.state, world.store)
     world.row = world.store.create(
@@ -236,7 +243,7 @@ async def test_the_webhook_switch_stops_watches_too(world, monkeypatch) -> None:
     await _check(world, _item("a"))
     with pytest.raises(WatchError) as refused:
         await world.service.preview("fake", {"what": "x"})
-    assert refused.value.code == "auth"
+    assert refused.value.code == "webhooks_off"
     assert world.source.polls == 0
 
 
@@ -343,49 +350,183 @@ async def test_a_list_that_is_too_long_is_still_checked(world, monkeypatch, at_f
 @pytest.mark.asyncio
 async def test_news_in_a_busy_chats_queue_outlives_a_restart(world) -> None:
     await _check(world, _item("a"))
-    world.answer = Delivery(status="queued")
-    entry = {"kind": "webhook_message", "meta": {"webhookConnection": world.row["id"]}}
-    chat = SimpleNamespace(_queue=[entry])
-    world.state._slots = {"chat-1": chat}
+    world.answer = Delivery(status="queued", queue_id="q1")
     await _check(world, _item("a"), _item("b"))
     await _check(world, _item("a"), _item("b"))
-    assert len(world.sent) == 1
-    assert [row["id"] for row in world.store.load_state(world.row["id"]).queued] == ["b"]
+    world.answer = Delivery(status="queued", queue_id="q2")
+    await _check(world, _item("a"), _item("b"), _item("c"))
+    assert _waiting(world) == ["q1", "q2"]
+    first, second = [message["text"] for message in world.sent]
 
-    chat._queue.clear()
-    world.service = WatchService(world.state, world.store)
+    _restart(world)
     world.answer = Delivery(status="started")
-    await _check(world, _item("a"), _item("b"))
-    assert len(world.sent) == 2 and '"b"' in world.sent[1]["text"]
-    await _check(world, _item("a"), _item("b"))
-    assert len(world.sent) == 2
+    await _check(world, _item("a"), _item("b"), _item("c"), _item("d"))
+    # Each as it was and in its order, before what is new.
+    assert [message["text"] for message in world.sent[:2]] == [first, second]
+    assert len(world.sent) == 3 and '"d"' in world.sent[2]["text"]
+    world.sent.clear()
+    await _check(world, _item("a"), _item("b"), _item("c"), _item("d"))
+    assert world.sent == [] and _waiting(world) == []
+
+
+def _waiting(world) -> list[str]:
+    return [m["entry"] for m in world.store.load_state(world.row["id"]).waiting]
+
+
+def _restart(world) -> None:
+    """Another gateway process: its queues are empty and it knows nothing of the old ones."""
+    for task in world.state._background_tasks:
+        task.cancel()
+    world.queue.clear()
+    world.sent.clear()
+    world.service = WatchService(world.state, world.store)
+
+
+@pytest.mark.asyncio
+async def test_a_queued_message_that_ran_is_not_sent_after_a_restart(world, monkeypatch) -> None:
+    """Though no check came between: the queues are looked at on their own."""
+    monkeypatch.setattr(service, "SETTLE_SECONDS", 0)
+    await _check(world, _item("a"))
+    for entry, found in (("q1", "b"), ("q2", "c")):
+        world.answer = Delivery(status="queued", queue_id=entry)
+        await _check(world, _item(found))
+    world.queue.pop(0)
+    await async_wait_until(lambda: _waiting(world) == ["q2"])
+    _restart(world)
+    world.answer = Delivery(status="started")
+    await _check(world, _item("c"))
+    [message] = world.sent
+    assert '"c"' in message["text"] and '"b"' not in message["text"]
+
+
+@pytest.mark.asyncio
+async def test_a_queue_that_empties_as_the_gateway_stops_is_kept(world, monkeypatch) -> None:
+    import kiro_crew.session
+
+    monkeypatch.setattr(service, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(kiro_crew.session, "process_shutdown_requested", lambda sessions: True)
+    await _check(world, _item("a"))
+    world.answer = Delivery(status="queued", queue_id="q1")
+    await _check(world, _item("b"))
+    world.queue.clear()
+    await async_wait_until(lambda: world.service._settling.done())
+    assert _waiting(world) == ["q1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["auth", "owner"])
+async def test_a_watch_that_paused_itself_sends_what_a_restart_left(world, reason) -> None:
+    """It polls no more, so its start does it; the owner's own pause ended its messages."""
+    await _check(world, _item("a"))
+    world.answer = Delivery(status="queued", queue_id="q1")
+    await _check(world, _item("b"))
+    if reason == "auth":
+        assert world.store.pause_failed(world.row, "auth")
+    else:
+        world.store.update(world.row["id"], enabled=False, paused_reason="owner")
+    _restart(world)
+    world.answer = Delivery(status="started")
+    await world.service._send_left()
+    await world.service._send_left()
+    assert len(world.sent) == (1 if reason == "auth" else 0)
+    assert _waiting(world) == ([] if reason == "auth" else ["q1"])
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_cannot_read_the_store_sends_what_is_left_later(
+    world, monkeypatch
+) -> None:
+    await _check(world, _item("a"))
+    world.answer = Delivery(status="queued", queue_id="q1")
+    await _check(world, _item("b"))
+    assert world.store.pause_failed(world.row, "auth")
+    _restart(world)
+    world.answer = Delivery(status="started")
+    monkeypatch.setattr(service, "STORE_RETRY_SECONDS", 0)
+    monkeypatch.setattr("kiro_crew.dashboard.server.await_crewmate_prune_settled", AsyncMock())
+    switch_on = AsyncMock(side_effect=[webhooks.WebhookStoreUnreadable("no"), True])
+    monkeypatch.setattr(service, "switch_on", switch_on)
+    await world.service._run(1e-9)
+    assert len(world.sent) == 1 and _waiting(world) == []
+
+
+@pytest.mark.asyncio
+async def test_a_left_message_that_runs_at_once_is_not_sent_again(world, monkeypatch) -> None:
+    """It can be gone from the queue before its new entry is written down."""
+    monkeypatch.setattr(service, "SETTLE_SECONDS", 0)
+    await _check(world, _item("a"))
+    world.answer = Delivery(status="queued", queue_id="q1")
+    await _check(world, _item("b"))
+    assert world.store.pause_failed(world.row, "auth")
+    _restart(world)
+    world.answer = Delivery(status="queued", queue_id="q2")
+    change = world.service._change
+
+    async def ran_first(row, **changes):
+        world.queue.clear()
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert world.service._queued == {"q2": row["id"]}
+        await change(row, **changes)
+
+    monkeypatch.setattr(world.service, "_change", ran_first)
+    await world.service._send_left()
+    await async_wait_until(lambda: _waiting(world) == [])
+
+
+@pytest.mark.asyncio
+async def test_what_a_restart_left_waits_while_the_chat_has_no_room(world) -> None:
+    await _check(world, _item("a"))
+    world.answer = Delivery(status="queued", queue_id="q1")
+    await _check(world, _item("b"))
+    _restart(world)
+    world.answer = Delivery(refused=webhook_delivery.QUEUE_FULL)
+    await _check(world, _item("b"), _item("c"))
+    saved = world.store.load_state(world.row["id"])
+    assert (_waiting(world), [row["id"] for row in saved.pending]) == (["q1"], ["c"])
+    world.answer = Delivery(status="started")
+    await _check(world, _item("b"), _item("c"))
+    assert ['"b"' in m["text"] for m in world.sent] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_only_the_first_poll_says_what_it_could_not_record(world, monkeypatch) -> None:
+    async def poll(params, cursor):
+        return PollResult((_item("a"),), "c", partial=not cursor)
+
+    monkeypatch.setattr(world.source, "poll", poll)
+    assert (await world.service.preview("fake", {})).partial is True
+    await world.service.check(world.row)
+    await world.service.check(world.row)
+    assert world.store.load_state(world.row["id"]).partial is True
+    assert (await world.service.preview("fake", {}, world.row["id"])).partial is True
 
 
 @pytest.mark.asyncio
 async def test_news_the_queue_let_go_is_not_sent_again(world) -> None:
     await _check(world, _item("a"))
-    world.answer = Delivery(status="queued")
+    world.answer = Delivery(status="queued", queue_id="q1")
     await _check(world, _item("a"), _item("b"))
+    world.queue.clear()
     await _check(world, _item("a"), _item("b"))
+    assert _waiting(world) == []
     world.service = WatchService(world.state, world.store)
     await _check(world, _item("a"), _item("b"))
     assert len(world.sent) == 1
-    assert world.store.load_state(world.row["id"]).queued == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("held", ["pending", "queued"])
+@pytest.mark.parametrize("held", ["pending", "waiting"])
 async def test_news_held_from_before_webhooks_went_off_is_dropped(world, held) -> None:
     await _check(world, _item("a"))
     full = Delivery(refused=webhook_delivery.QUEUE_FULL)
-    world.answer = full if held == "pending" else Delivery(status="queued")
+    world.answer = full if held == "pending" else Delivery(status="queued", queue_id="q1")
     await _check(world, _item("a"), _item("b"))
     assert getattr(world.store.load_state(world.row["id"]), held)
     webhooks.token_store().set_switch(False)
     webhooks.token_store().set_switch(True)
-    world.sent.clear()
+    _restart(world)
     world.answer = Delivery(status="started")
-    world.service = WatchService(world.state, world.store)
     await _check(world, _item("a"), _item("b"), _item("c"))
     [message] = world.sent
     assert '"c"' in message["text"] and '"b"' not in message["text"]
@@ -432,10 +573,9 @@ async def test_a_check_counts_as_done_once_it_is_saved(world, monkeypatch) -> No
         return await poll(params, cursor)
 
     monkeypatch.setattr(world.source, "poll", polling)
-    assert world.store.saved_at(world.row["id"]) is None
     await _check(world, _item("a"))
     assert world.service.checked[world.row["id"]] > 0
-    assert world.store.saved_at(world.row["id"]) is not None
+    assert world.store.load_state(world.row["id"]).checked_at > 0
 
 
 @pytest.mark.asyncio

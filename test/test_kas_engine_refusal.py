@@ -640,7 +640,8 @@ def test_the_start_runs_once_per_kiro_cli_install(refusal, monkeypatch, pinned, 
     assert len(calls) == 1
     # An update in place is a new identity, so it is checked again.
     stat = os.stat(pinned)
-    os.utime(pinned, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+    # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+    os.utime(pinned, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
     assert acp_driver.kas_engine_start_verdict(start=False) == (None, None)
     assert acp_driver.kas_engine_start_verdict() == verdict
     assert len(calls) == 2

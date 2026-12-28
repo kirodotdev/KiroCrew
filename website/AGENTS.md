@@ -48,10 +48,17 @@ directory, asset directory or `app.json`. A new app's UI, first-party included,
 is its own ESM bundle (`ui.entry`) shipped from a dedicated GitHub repository listed in the official
 registry (`kirodotdev/KiroCrewApps`). The former
 built-ins have moved out; `src/apps/` still holds the Workflows page and, with
-`electron/`, the desktop windows of Crew Companion and Mochi; fixing those in place until they leave is
+`electron/`, the desktop windows of Mochi; fixing those in place until they leave is
 fine. A host surface an app cannot reach is an App Kit seam gap: fix the
 seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
 [`../AGENTS.md` § No built-in apps](../AGENTS.md#no-built-in-apps).
+
+## The Bot chat page changes only with an RFC and approval
+
+Do not add anything to the Bot chat page (`src/pages/members/`, the Bot's chat
+column and its header) without an accepted RFC in `../docs/request-for-change/`
+and a maintainer's approval before the code. Fixing a bug in what is already
+there needs no RFC.
 
 ## Rules that must not wait for a pointer
 

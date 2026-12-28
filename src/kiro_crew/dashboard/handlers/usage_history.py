@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
+from datetime import tzinfo
 from typing import Any
 
 from kiro_crew import model_registry
@@ -20,18 +21,20 @@ from kiro_crew.dashboard.handlers.usage_store import (
     _parse_row_day,
     _parse_row_ts,
     _shards_in_window,
+    usage_zone,
 )
 from kiro_crew.jsonl_util import bounded_records
 
 # Cache for _parse_token_history — shards are append-only so we key the
 # cache on a tuple of (filename, mtime, size) for every shard in the
-# 30-day window. Any append to any shard changes the key, invalidating
-# the cache exactly when needed. A 2 min TTL is also enforced as a
-# safety net for clock skew and manual file edits.
+# 30-day window, and on the zone the days are cut in. Any append to any
+# shard changes the key, invalidating the cache exactly when needed. A 2
+# min TTL is also enforced as a safety net for clock skew and manual file
+# edits.
 _TOKEN_CACHE: dict[str, Any] = {}
 
 
-_TOKEN_CACHE_KEY: tuple[tuple[str, float, int], ...] | None = None
+_TOKEN_CACHE_KEY: tuple[tzinfo | None, tuple[tuple[str, float, int], ...]] | None = None
 
 
 _TOKEN_CACHE_TS: float = 0.0
@@ -61,6 +64,7 @@ def _parse_token_history() -> dict[str, Any]:
     """
     global _TOKEN_CACHE, _TOKEN_CACHE_KEY, _TOKEN_CACHE_TS
 
+    zone = usage_zone()
     shard_paths = _shards_in_window(_TOKEN_HISTORY_DAYS)
     if not shard_paths:
         # Drop any stale cache so we don't serve old data after manual deletion.
@@ -70,10 +74,11 @@ def _parse_token_history() -> dict[str, Any]:
 
     # Fast path: serve cached result if no shard has changed since last parse
     # AND we're inside the TTL window.
-    cache_key: tuple[tuple[str, float, int], ...] | None
+    cache_key: tuple[tzinfo | None, tuple[tuple[str, float, int], ...]] | None
     try:
-        cache_key = tuple(
-            sorted((str(p), p.stat().st_mtime, p.stat().st_size) for p in shard_paths)
+        cache_key = (
+            zone,
+            tuple(sorted((str(p), p.stat().st_mtime, p.stat().st_size) for p in shard_paths)),
         )
     except OSError:
         cache_key = None
@@ -120,7 +125,7 @@ def _parse_token_history() -> dict[str, Any]:
                     ts_epoch = _parse_row_ts(str(obj.get("ts") or ""))
                     if ts_epoch is None or ts_epoch < cutoff:
                         continue
-                    day = _parse_row_day(obj.get("ts"))
+                    day = _parse_row_day(obj.get("ts"), zone)
                     if day is None:
                         continue
                     # A field that is not a finite number (a null, a string, an

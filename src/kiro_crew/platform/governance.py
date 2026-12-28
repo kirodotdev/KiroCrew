@@ -418,10 +418,12 @@ def _auto_approve_is_honoured() -> bool:
     A config load that raises withholds it; the value decides whether a gate runs.
     """
     try:
+        from kiro_crew.build_reuse import rebuild_config
         from kiro_crew.config import live
         from kiro_crew.config.loader import KiroCrewConfig
 
-        return bool((live.snapshot() or KiroCrewConfig.load()).mcp.honour_auto_approve)
+        cfg = live.snapshot() or rebuild_config(KiroCrewConfig.load)
+        return bool(cfg.mcp.honour_auto_approve)
     except Exception:  # noqa: BLE001 — an unreadable config must not grant a bypass
         logger.warning("could not read mcp.honour_auto_approve; withholding", exc_info=True)
         return False
@@ -574,6 +576,8 @@ def strip_ungoverned_auto_approve(
     the caller: of the six write paths reaching this helper only one could name them,
     and the other five would erase them.
     """
+    if not any(isinstance(spec, dict) and "autoApprove" in spec for spec in servers.values()):
+        return dict(servers)  # nothing to decide, so no declaration and no config is read
     # Here, not at the top: this module loads before every MCP server lists its tools.
     from kiro_crew import verdict_log
 
@@ -978,9 +982,7 @@ def may_skip_gate_now(ref: str) -> bool:
     piece each of them would otherwise re-implement — resolving the ceiling — and
     it fails CLOSED. There are five such writers (the host agent's shared-MCP
     sync, app-agent materialization, two dashboard MCP-enable paths and doctor's
-    auto-fix), and every one of them independently produces the single state the
-    PreToolUse gate can never see. A per-caller copy is how they diverged: the
-    first fix closed one and left the other four open.
+    auto-fix), and each produces the single state the PreToolUse gate can never see.
 
     An unreadable ceiling is deliberately NOT treated like an absent one. ``None``
     from ``current_context()`` means "ungoverned host, keep every grant"; an
@@ -992,8 +994,8 @@ def may_skip_gate_now(ref: str) -> bool:
     ``hooks.auto_deny_tools`` pattern that names the grant: the gate refuses
     its calls, and a granted call never reaches the gate.
 
-    Inside one :func:`kiro_crew.build_reuse.one_build` block (one session start)
-    each *ref* is answered once; an answer that raises is not kept.
+    Inside one :mod:`kiro_crew.build_reuse` block (one session start, one agent-spec
+    rebuild) each *ref* is answered once; an answer that raises is not kept.
     """
     from kiro_crew.build_reuse import reuse
 
@@ -1346,8 +1348,6 @@ __all__ = [
     "CU_CLASS_TEXT_ENTRY",
     "CU_CLASS_CONTROL",
     "computer_use_action_classes",
-    "computer_use_action_from_title",
-    "is_computer_use_title",
     "register_scope",
     "register_matcher",
     "mcp_title_to_ref",
@@ -1413,6 +1413,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.platform.governance_parts.archetypes import (  # noqa: F401
         _MODES,
+        _ONE_CHAR_CLASS,
         Decision,
         ScopedMap,
         ScopedRuleset,
@@ -1420,6 +1421,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _compose_controls,
         _compose_posture,
         _dedup,
+        _names_bracket_folder,
         _refuse_unmatchable_host_entries,
         _reject_unknown_keys,
         _str_tuple,
@@ -1530,6 +1532,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _Marker,
         _match_command,
         _match_denied_command,
+        _match_denied_host,
         _match_denied_path,
         _match_exact,
         _match_host,
@@ -1537,6 +1540,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _match_ip,
         _match_local_path,
         _match_mcp,
+        _match_mcp_server,
         _match_origin,
         _match_path,
         _norm_expanded,
@@ -1632,7 +1636,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.platform.governance_parts.tool_calls import (  # noqa: F401
         _CU_ACTION_CLASSES,
         _CU_ACTION_TOOL_PREFIX,
-        _CU_TITLE_PREFIX,
         _CU_UNKNOWN_ACTION_CLASSES,
         _GUEST_UNVERIFIABLE_ITEM,
         _KIND_EDIT,
@@ -1660,7 +1663,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         classify_tool_args,
         classify_tool_title,
         computer_use_action_classes,
-        computer_use_action_from_title,
-        is_computer_use_title,
         mcp_title_to_ref,
     )
