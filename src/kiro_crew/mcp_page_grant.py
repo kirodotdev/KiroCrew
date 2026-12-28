@@ -20,13 +20,14 @@ from kiro_crew.mcp_provenance import (
     SOURCE_KEY,
     WITHHELD_KEY,
 )
-from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
+from kiro_crew.mcp_utils import KIRO_OAUTH_KEY, mcp_server_alias, without_mcp_refs
 
 
-def row_maps_to_one_mount(name: str, mounts: Any, *scopes: Any) -> bool:
+def row_maps_to_one_mount(name: str, mounts: Any, global_servers: Any, store: Any) -> bool:
     """Whether the grant for row *name* lands on the row's own copy of its server.
 
-    Yes only when every config file in *scopes* was read (``None`` is a failed read),
+    Yes only when both config files (the person's global *global_servers* and the
+    dashboard *store*) were read (``None`` is a failed read),
     exactly one key of them maps to the alias, a per-tool or mute stub included (the
     rebuild reconciles a stub's values onto the same mount), at least one file holding
     it installs a server, and every file installing it declares the same server
@@ -45,6 +46,7 @@ def row_maps_to_one_mount(name: str, mounts: Any, *scopes: Any) -> bool:
     from kiro_crew.mcp_cleanup import mcp_entry_installs_server
 
     alias = mcp_server_alias(name)
+    scopes = (global_servers, store)
     if any(scope is None for scope in scopes) or not isinstance(mounts, dict):
         return False
     keyed = [
@@ -78,7 +80,19 @@ def row_maps_to_one_mount(name: str, mounts: Any, *scopes: Any) -> bool:
     mounted = mounts[alias]
     if not isinstance(mounted, dict) or SOURCE_KEY in mounted or DERIVED_KEY in mounted:
         return False
-    return _one_launch(mounted, first, alias, mount=True)
+    # The rebuild projects the operator's OAuth client only onto a store-owned row,
+    # found as ``mcp_sources`` finds it: the mount's own key, else exactly one store
+    # entry of that alias at the mount's url (its collision-family search is left out).
+    managed = isinstance(store, dict) and (
+        isinstance(store.get(alias), dict)
+        or [
+            isinstance(v, dict) and v.get("url") == mounted.get("url")
+            for k, v in store.items()
+            if isinstance(k, str) and mcp_server_alias(k) == alias
+        ].count(True)
+        == 1
+    )
+    return _one_launch(mounted, first, alias, mount=True, managed=managed)
 
 
 def _names_supplied_elsewhere() -> set[str] | None:
@@ -129,14 +143,19 @@ _BOOKKEEPING_KEYS = frozenset({COPIED_KEY, MARKER_KEY, MISSING_KEY, WITHHELD_KEY
 _OAUTH_SPELLINGS = (("scopes", "oauthScopes"), ("clientId", "oauth"))
 
 
-def _one_launch(rendered: Any, entry: Any, alias: str, *, mount: bool = False) -> bool:
+def _one_launch(
+    rendered: Any, entry: Any, alias: str, *, mount: bool = False, managed: bool = False
+) -> bool:
     """Whether *rendered* is the server *entry* declares, compared default-deny.
 
     Every key outside :data:`_BOOKKEEPING_KEYS` must match as written. Against a
     *mount* in the spelling the rebuild writes, the entry's OAuth hints are first
     put in that spelling (``mcp_utils.kiro_oauth_wire_entry``); a mount in the
     internal spelling is the enable's raw copy and is compared raw. An entry
-    holding both spellings of one hint matches nothing. Only :data:`_RENDERED_KEYS`
+    holding both spellings of one hint matches nothing. The OAuth client the
+    rebuild writes into a *managed* (store-owned) mount is left out
+    (:func:`_without_projected_client`).
+    Only :data:`_RENDERED_KEYS`
     may instead match as the rebuild renders them, by the test the rebuild itself
     uses to keep a rendering (``mcp_sources._same_launch``: the same program by its
     resolved path, ``args`` and ``env`` expanded). An entry that installs nothing
@@ -159,6 +178,8 @@ def _one_launch(rendered: Any, entry: Any, alias: str, *, mount: bool = False) -
         # with the internal spelling is the enable's own raw copy: compared raw,
         # it is exactly what this enable would copy in.
         b = kiro_oauth_wire_entry(entry, store_entry=None, server=alias)
+    if mount and managed:
+        a = _without_projected_client(a, b, alias)
     strict = (set(a) | set(b)) - _RENDERED_KEYS - _BOOKKEEPING_KEYS
     if any(a.get(k) != b.get(k) for k in strict):
         return False
@@ -167,6 +188,34 @@ def _one_launch(rendered: Any, entry: Any, alias: str, *, mount: bool = False) -
     if all(rendered.get(k) == entry.get(k) for k in _RENDERED_KEYS):
         return True
     return bool(mcp_sources._same_launch(rendered, entry, server=alias))
+
+
+#: The ``oauth`` keys the rebuild writes from the operator's client record
+#: (``connections.oauth_clients.apply_preregistered_oauth_client``).
+_PROJECTED_CLIENT_KEYS = ("clientId", "clientSecret", "redirectUri")
+
+
+def _without_projected_client(mounted: dict, entry: dict, alias: str) -> dict:
+    """*mounted* without the OAuth client the rebuild itself wrote into it.
+
+    The rebuild binds the operator's client to a pre-registered Connections server
+    (``_apply_operator_oauth_client``) when the store owns the row, so the person's
+    entry never holds it. Only when *entry* names no client of its own: a client it
+    names must still match.
+    """
+    from kiro_crew.connections.oauth_clients import (
+        projected_provider_for_server,
+        strip_preregistered_oauth_client,
+    )
+
+    own = entry.get(KIRO_OAUTH_KEY)
+    if "clientId" in entry or (
+        isinstance(own, dict) and any(k in own for k in _PROJECTED_CLIENT_KEYS)
+    ):
+        return mounted
+    if projected_provider_for_server(alias, mounted) is None:
+        return mounted
+    return strip_preregistered_oauth_client(mounted)
 
 
 def strip_whole_server_grant(cfg: dict, alias: str) -> bool:

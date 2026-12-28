@@ -596,3 +596,87 @@ def test_a_mount_with_the_rebuilds_path_keeps_its_grant(tmp_path, monkeypatch, b
         tmp_path, monkeypatch, batch, ["ns-notes"], {"ns-notes": entry}, {}, {"ns-notes": mounted}
     )
     assert "@ns-notes" in cfg["allowedTools"]
+
+
+_GH_URL = "https://api.githubcopilot.com/mcp/"
+_GH = {"url": _GH_URL, "type": "http"}
+_OPERATOR = {
+    "clientId": "op-id",
+    "clientSecret": "op-secret",
+    "redirectUri": "http://127.0.0.1:1/cb",
+}
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+@pytest.mark.parametrize("scopes", [False, True], ids=["client-only", "with-scopes"])
+def test_a_connections_server_with_the_operators_client_keeps_its_grant(
+    tmp_path, monkeypatch, batch, scopes
+):
+    """The rebuild writes the operator's OAuth client into the mount; the entry has none."""
+    entry = {**_GH, **({"scopes": ["repo"]} if scopes else {})}
+    oauth = {**_OPERATOR, **({"scopes": ["repo"]} if scopes else {})}
+    mounted = {**_GH, "oauth": oauth, COPIED_KEY: True}
+    if scopes:
+        mounted = {**_GH, "oauthScopes": ["repo"], "oauth": _OPERATOR, COPIED_KEY: True}
+    cfg = _enable(
+        tmp_path, monkeypatch, batch, ["github"], {}, {"github": entry}, {"github": mounted}
+    )
+    assert "@github" in cfg["allowedTools"]
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+@pytest.mark.parametrize(
+    ("name", "entry", "mounted"),
+    [
+        ("github", {**_GH, "clientId": "mine"}, {**_GH, "oauth": _OPERATOR}),
+        ("github", {**_GH, "oauth": {"clientId": "mine"}}, {**_GH, "oauth": _OPERATOR}),
+        ("github", {**_GH, "oauth": {"redirectUri": "x"}}, {**_GH, "oauth": _OPERATOR}),
+        ("github", {**_U}, {**_U, "oauth": _OPERATOR}),
+        ("ns-notes", {**_GH}, {**_GH, "oauth": _OPERATOR}),
+        ("slack", {**_GH}, {**_GH, "oauth": _OPERATOR}),
+    ],
+    ids=[
+        "own-client",
+        "own-wire-client",
+        "own-redirect",
+        "not-the-registry-url",
+        "not-a-provider",
+        "vault-only-provider",
+    ],
+)
+def test_a_client_the_rebuild_did_not_write_must_still_match(
+    tmp_path, monkeypatch, batch, name, entry, mounted
+):
+    cfg = _enable(
+        tmp_path,
+        monkeypatch,
+        batch,
+        [name],
+        {},
+        {name: entry},
+        {name: {**mounted, COPIED_KEY: True}},
+    )
+    assert f"@{name}" not in cfg["allowedTools"]
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+def test_a_client_on_the_mount_of_a_row_the_store_does_not_own_must_match(
+    tmp_path, monkeypatch, batch
+):
+    """The rebuild projects the operator's client only onto a store-owned row."""
+    mounted = {**_GH, "oauth": _OPERATOR, COPIED_KEY: True}
+    cfg = _enable(
+        tmp_path, monkeypatch, batch, ["github"], {"github": _GH}, {}, {"github": mounted}
+    )
+    assert "@github" not in cfg["allowedTools"]
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+def test_a_store_stub_of_another_spelling_does_not_make_the_row_store_owned(
+    tmp_path, monkeypatch, batch
+):
+    """The rebuild owns the row by its own key, or one store entry of the alias at its url."""
+    mounted = {**_GH, "oauth": _OPERATOR, COPIED_KEY: True}
+    glob, store = {"/github": _GH}, {"/github": {"disabledTools": ["x"]}}
+    cfg = _enable(tmp_path, monkeypatch, batch, ["/github"], glob, store, {"github": mounted})
+    assert "@github" not in cfg["allowedTools"]

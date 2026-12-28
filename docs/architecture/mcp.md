@@ -5264,7 +5264,11 @@ change card, and the server is written to the template's additions record
   (`mcp_page_grant._one_launch`): every key must match as written. Against a
   mount in the spelling the rebuild writes, the entry's OAuth hints are compared
   after that spelling change; an entry holding both spellings of one hint
-  matches nothing. Only `command`, `args` and `env` may match as the rebuild
+  matches nothing. The operator's OAuth client that the rebuild writes into a
+  Connections server's mount (`_apply_operator_oauth_client`) is left out when
+  the store owns the row and the entry names no client; any other client must
+  match. Only
+  `command`, `args` and `env` may match as the rebuild
   renders them, by the rebuild's own test for keeping a rendering
   (`mcp_sources._same_launch`). Kiro Crew's stamps and the settings that do not
   change which server starts (`mcp_cleanup.NOT_LAUNCH_KEYS` but the app stamp:
