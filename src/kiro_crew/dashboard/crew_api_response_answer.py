@@ -227,6 +227,25 @@ def _stop_took_effect(slot: Any) -> bool:
     return _STOPPED[ending, card]
 
 
+def _stop_pressed(slot: Any) -> bool:
+    """Whether a Stop was pressed in this session and taken, however its turn then ended.
+
+    Run now leaves the same card and stops no request: it makes room for a message. A
+    Stop pressed on top of it kills the turn on that same card, which is marked at once
+    (``_stop_escalated_card_id``) and settles only when the session was reset.
+    """
+    for row in slot.messages:
+        if not is_stop_event_row(row):
+            continue
+        card = parse_cls_meta(row.get("cls") or "") or {}
+        killed = (
+            card.get("state") == "force_stopped" or card.get("id") == slot._stop_escalated_card_id
+        )
+        if killed or not (card.get("interrupt") or card.get("state") == _STOP_DECLINED):
+            return True
+    return False
+
+
 def _look_secs(told: float | None, now: float) -> float:
     """How long the next wait may last: up to *WAKE_SECS*, or, for a refused turn's
     reader last sent a keepalive at *told*, only until the next one is due."""
@@ -336,6 +355,17 @@ async def _answer(
         if not woke and said is not None and told is None:
             await said([])
     failure = await _settled(task)
+    wanted = structured.turn_of(slot)
+    if wanted is not None and (
+        failure is not None
+        or not ended
+        or slot._credit_stopped
+        or slot._request_unstarted_row is not None
+        or (outcome.reason if slot._request_error is None else slot._request_error)
+        or _stop_took_effect(slot)
+        or _stop_pressed(slot)
+    ):
+        wanted.may_ask_again = False  # this ending is the answer: there is no more to stop
     # An approval whose id is still being read gets it: bounded by the reader's own wake.
     reads = feed.pending()
     # A refused turn's answer reads none of them, and its reader hears nothing meanwhile.
@@ -374,8 +404,11 @@ async def _answer(
 
     # A capped turn is not retried after an error, so a result it handed in is given,
     # whatever the turn then ended on.
-    data = structured.turn_of(slot) if slot._max_credits is not None else None
+    data = wanted if slot._max_credits is not None else None
     given = data is not None and data.result is not None
+    if wanted is not None and wanted.stopped:
+        # A Stop taken after the turn ended, whatever that turn ended on.
+        return respond("cancelled", output("cancelled"))
     if unstarted:
         # Whatever the queued message ended on, a turn of this request never ran. The one
         # refused can be its continuation, after it handed its result in.
@@ -456,18 +489,22 @@ async def _answer_turn(
     """The ``Response`` the turn is answered with: :func:`_answer`'s for a text answer.
 
     A turn that wants its answer as data is answered with its result, as JSON, and
-    never with its reply text. One that ends without a result is asked once more; with
-    still none it is ``incomplete``, reason ``output_schema_mismatch``. A turn that
-    did not complete keeps its own status and has no result. Each answer gives the
-    turn's tool calls and approvals before the result (:func:`_as_data`); whether the
-    turn completed is its own outcome, the status its record keeps
-    (:attr:`_Answering.kept`).
+    never with its reply text. One that ends without a result is asked once more, unless
+    a stop was asked for or pressed meanwhile (``cancelled``); with still none it is
+    ``incomplete``, reason ``output_schema_mismatch``. A turn that did not complete keeps
+    its own status and has no result. Each answer gives the turn's tool calls and
+    approvals before the result (:func:`_as_data`); whether the turn completed is its own
+    outcome, the status its record keeps (:attr:`_Answering.kept`).
     """
     final = await _answer(request, state, slot, task, answering, said, turn_stream)
     if result is None:
         return final
+    # From here a Stop ends the attempt it finds: nothing awaits before the next one starts.
+    result.turn.may_ask_again = False
     if answering.kept["status"] == "completed" and result.turn.result is None:
-        if result.stopped():
+        # A Stop pressed during the first attempt or since it ended keeps its word, also
+        # when that attempt ended by itself.
+        if result.stopped() or _stop_pressed(slot):
             return _as_data(answering, final, answering.response("cancelled"))
         # The second attempt's feed reads the first one's record again, so its answer
         # holds the tool items of both.
