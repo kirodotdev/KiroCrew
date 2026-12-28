@@ -673,7 +673,11 @@ list gets main's answer from the hook store (agent-host-contract.md). While this
 is on, the handshake of a local KAS
 engine no person waits on (`launch_fabric.no_person_waits`, the class its CPU weight uses)
 announces `hooks: {enabled: true}` (`runtime_spawn_launch._with_return_gate`). Every
-list is answered empty, and `executeHook` stays refused. For an agent turn whose
+list is answered empty, and `executeHook` stays refused. The turn loop answers for the
+turn it reads. The engine also asks when a background command of an idle session ends
+and for the sessions it opened itself (a workflow's step, its own sub-agent), and waits
+for the answer with no limit, so the runtime's reader answers those at once
+(`acp/kas_unread_hooks_fabric.py`); nothing is held there. For an agent turn whose
 last report took it out of a park, the `postToolUse` answer waits in the
 line of its own account (`ThrottleState.resumers`), first in, first out (`AgentBudget.takes_return`), except that a
 person's own sub-agent's return goes before every other held return. That is the

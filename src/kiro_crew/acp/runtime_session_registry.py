@@ -344,6 +344,10 @@ def mark_turn_active(self: AcpRuntime, session_id: str, active: bool) -> None:
     else:
         self._turn_active_sessions.discard(session_id)
     set_parked(self._session_queues.get(session_id), not active)
+    if not active and runtime_fabric_on():
+        from kiro_crew.acp import kas_unread_hooks_fabric
+
+        kas_unread_hooks_fabric.answer_left(self, session_id)
 
 
 def forget_routed_request(self: AcpRuntime, req_id: int) -> None:

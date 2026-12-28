@@ -298,8 +298,9 @@ async def deliver(
 #: while only a background command keeps the grant from it, and after that wait.
 _FREE_LOOK_SECS = 0.5
 WAITS_TEXT = (
-    " They load once your background command has ended and reported; stop it if you no "
-    "longer need it."
+    " They are not loaded yet: they load once your background command has ended and "
+    "reported, and a message then tells you. Do not look for them before that; stop the "
+    "command if you no longer need it."
 )
 LOADED_TEXT = " They are loaded now."
 

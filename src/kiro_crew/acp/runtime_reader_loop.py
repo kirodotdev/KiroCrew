@@ -855,6 +855,12 @@ async def _reader_loop(self: AcpRuntime) -> None:
                             from kiro_crew.acp import kas_mcp_open_calls_fabric
 
                             kas_mcp_open_calls_fabric.note_frame(self, session_id, msg.params)
+                elif runtime_fabric_on():
+                    from kiro_crew.acp import kas_unread_hooks_fabric
+
+                    # The engine waits for this answer with no limit of its own.
+                    if await kas_unread_hooks_fabric.answered(self, session_id, msg):
+                        continue
             if msg.id is None and msg.method == METHOD_KAS_CUSTOM_AGENT_CONFIG_ERROR:
                 # An agent file kiro-cli skipped. It arrives before the
                 # session/new response, while the session it names is not

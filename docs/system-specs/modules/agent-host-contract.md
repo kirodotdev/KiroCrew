@@ -1125,8 +1125,12 @@ The spawn adds the flag to a copy on a local KAS engine no person waits on, whil
 learned throttle cap is on (`runtime_spawn_launch._with_return_gate`), because that
 engine waits for its `postToolUse` list after every tool call before its next model
 request (adaptive-concurrency.md, the return gate). `AcpSessionHandle` then answers
-every `_kiro/hooks/list` with an empty list, so no request reaches the store's list
-builder, which still serves the execute route's gates below.
+every `_kiro/hooks/list` of the turn it reads with an empty list, so no request reaches
+the store's list builder, which still serves the execute route's gates below. A
+`_kiro/hooks/list` or `_kiro/hooks/sessionStart` that no turn reads is answered empty by
+the runtime's reader (`acp/kas_unread_hooks_fabric.py`): one for a session between turns,
+for a session the engine opened itself, or left in the queue when a turn ends. Without
+that answer the engine never reports the end of an idle session's background command.
 
 A listed hook stays off because the surface would duplicate a stronger one. Kiro Crew's
 own turn loop (`dashboard/chat_turn/turn_spec_hooks.py` `_fire`) already fires all five events
