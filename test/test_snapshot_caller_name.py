@@ -75,6 +75,7 @@ def test_an_ssh_domain_account_records_the_desktop_name_in_the_audit_row_and_the
     _setup_fake_kirocrew(home)
     monkeypatch.setenv("KIROCREW_HOME", str(home))
     _account_env(monkeypatch, USER="contoso\\tester", LOGNAME="contoso\\tester", USERNAME="tester")
+    monkeypatch.setattr(snapshot_build, "_DOMAIN_QUALIFIED_ACCOUNTS", True, raising=False)
     recorder = _Recorder()
     monkeypatch.setattr(sel_mod, "sel", lambda: recorder)
 
@@ -111,22 +112,35 @@ def test_a_windows_shell_names_its_account_in_the_dashboard_export_manifest(
 
 
 @pytest.mark.parametrize(
-    ("env", "os_login", "expected"),
+    ("windows", "env", "os_login", "expected"),
     [
-        ({"USER": "bob", "USERNAME": "alice"}, None, "bob"),
-        ({}, "carol", "carol"),
-        ({}, OSError("no login name"), "unknown"),
+        (False, {"USER": "bob", "USERNAME": "alice"}, None, "bob"),
+        (False, {}, "carol", "carol"),
+        (False, {}, OSError("no login name"), "unknown"),
         # Win32-OpenSSH, domain account: the name a desktop run records via USERNAME.
-        ({"USER": "contoso\\tester", "USERNAME": "tester"}, None, "tester"),
-        ({}, "contoso\\carol", "carol"),
-        ({"USER": "contoso\\"}, "carol", "carol"),
+        (True, {"USER": "contoso\\tester", "USERNAME": "tester"}, None, "tester"),
+        (True, {}, "contoso\\carol", "carol"),
+        (True, {"USER": "contoso\\", "USERNAME": "alex"}, None, "alex"),
+        (True, {"USER": "contoso\\"}, "carol", "carol"),
+        # A POSIX host joined to a domain (Samba winbind) keeps the domain.
+        (False, {"USER": "sales\\alex"}, None, "sales\\alex"),
     ],
-    ids=["user-wins", "os-login", "nothing-resolves", "domain-user", "domain-login", "bare-domain"],
+    ids=[
+        "user-wins",
+        "os-login",
+        "nothing-resolves",
+        "domain-user",
+        "domain-login",
+        "bare-domain-username",
+        "bare-domain-login",
+        "posix-keeps-domain",
+    ],
 )
 def test_the_caller_name_reads_user_then_username_then_the_os_login(
-    monkeypatch: pytest.MonkeyPatch, env: dict, os_login, expected: str
+    monkeypatch: pytest.MonkeyPatch, windows: bool, env: dict, os_login, expected: str
 ) -> None:
     _account_env(monkeypatch, **env)
+    monkeypatch.setattr(snapshot_build, "_DOMAIN_QUALIFIED_ACCOUNTS", windows, raising=False)
 
     def _getuser() -> str:
         if os_login is None:

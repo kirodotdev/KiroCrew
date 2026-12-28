@@ -479,6 +479,9 @@ class TestGetAlias:
     def test_a_domain_qualified_user_gives_the_plain_account_name(self, monkeypatch):
         # Win32-OpenSSH sets USER to domain\user for a domain account.
         monkeypatch.setenv("USER", "contoso\\tester")
+        monkeypatch.setattr(
+            "kiro_crew.snapshot_build._DOMAIN_QUALIFIED_ACCOUNTS", True, raising=False
+        )
         from kiro_crew.cli_setup import _get_alias
 
         assert _get_alias() == "tester"
@@ -599,6 +602,9 @@ class TestManifest:
     def test_no_alias_names_the_app_for_a_domain_qualified_user(self, monkeypatch, tmp_path):
         # Win32-OpenSSH sets USER to domain\user for a domain account.
         monkeypatch.setenv("USER", "contoso\\tester")
+        monkeypatch.setattr(
+            "kiro_crew.snapshot_build._DOMAIN_QUALIFIED_ACCOUNTS", True, raising=False
+        )
         out_file = tmp_path / "out.yaml"
         with self._patch_template("name: KiroCrew-{{ALIAS}}\n"):  # brand-ok
             from kiro_crew.cli_setup import _manifest

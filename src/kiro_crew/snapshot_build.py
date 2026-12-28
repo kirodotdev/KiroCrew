@@ -57,14 +57,20 @@ from kiro_crew.snapshot_components import (
 )
 from kiro_crew.snapshot_scratch import scratch_tree
 
+#: Whether an account name can carry a ``DOMAIN\`` prefix to cut. Windows only: a
+#: POSIX host joined to a domain (Samba winbind) keeps ``SALES\alex`` whole, so its
+#: audit rows still tell that account from a local ``alex``.
+_DOMAIN_QUALIFIED_ACCOUNTS: bool = platform_compat.IS_WINDOWS
+
 
 def plain_account_name(name: str) -> str:
-    """*name* without a Windows ``DOMAIN\\`` prefix.
+    """*name* without a Windows ``DOMAIN\\`` prefix; unchanged off Windows.
 
     Win32-OpenSSH sets ``USER`` and ``LOGNAME`` to ``domain\\user`` for a domain
-    account, while a desktop run names the same person by ``USERNAME`` alone. No
-    POSIX login name holds a backslash, so the cut is safe on every platform.
+    account, while a desktop run names the same person by ``USERNAME`` alone.
     """
+    if not _DOMAIN_QUALIFIED_ACCOUNTS:
+        return name
     return name.rpartition("\\")[2]
 
 
@@ -73,12 +79,13 @@ def _caller_name(default: str = "unknown") -> str:
 
     ``USER`` first, so a run with a non-empty ``USER`` records that name; then
     ``USERNAME``, which Windows sets instead; then the login the OS reports; *default*
-    when none of them names one. A ``domain\\user`` form records as ``user``, the
-    name the same person records under on the desktop.
+    when none of them names one. On Windows a ``domain\\user`` form records as
+    ``user``, the name the same person records under on the desktop.
     """
-    name = plain_account_name(os.environ.get("USER") or os.environ.get("USERNAME") or "")
-    if name:
-        return name
+    for var in ("USER", "USERNAME"):
+        name = plain_account_name(os.environ.get(var) or "")
+        if name:
+            return name
     try:
         return plain_account_name(getpass.getuser()) or default
     except (ImportError, KeyError, OSError):

@@ -128,6 +128,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     archive_byte_bound,
 )
 from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
+    _DOMAIN_QUALIFIED_ACCOUNTS,
     _build_snapshot,
     _caller_name,
     _configured_named_workspace_trees,
