@@ -77,6 +77,7 @@ LEGACY_FEATURE_PREVIEW_ALIASES: dict[str, str] = {"channel_servers": "slack_v2"}
 
 FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
     "slack_v2": ("mcp_events",),
+    "wecom_v2": ("mcp_events",),
 }
 
 #: Feature previews that read as on while the config does not name them. A person's
@@ -205,6 +206,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # (channel_servers.servers) at gateway start only while it and mcp_events are on.
     "slack_v2",
     "visual_refresh",
+    # Has server behavior: kiro_crew.channel_host.app_previews starts the WeCom
+    # channel servers (channel_servers.servers) at gateway start only while it and
+    # mcp_events are on.
+    "wecom_v2",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on
     # dashboard_save (schema, tool and save route) and the guide agents read.
     "widgets",
