@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Link, useNavigate } from 'react-router-dom'
 import { useGuardedLeave } from '../../components/NavigationLeaveGuard'
 import { Btn } from '../../components/ui'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
 import { MEMBER_DASHBOARD_QUERY_PREFIX } from '../../hooks/useWebSocket'
 import { api } from '../../api/client'
@@ -344,9 +344,12 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
       ))}
       {state.data?.summaries_unreadable && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <ErrorNotice variant="inline" impact="partial" message={t('pages.membersPage.dashboardRefresh.read_failed')} askAgent onStage={onStage} gate={handoffGate} testId="dashboard-refresh-summaries-read-failed" />
-          {/* Reads the list again; the bar's Refresh runs scripts, which this needs none of. */}
-          <Btn type="button" onClick={() => { void state.refetch() }} disabled={state.isFetching} data-testid="dashboard-refresh-summaries-retry">{t('pages.settings.crewmatesSection.retry')}</Btn>
+          <ErrorNotice variant="inline" impact="partial" message={t('pages.membersPage.dashboardRefresh.read_failed')} read askAgent onStage={onStage} gate={handoffGate} testId="dashboard-refresh-summaries-read-failed" />
+          {/* Reads the list again; the bar's Refresh runs scripts, which this needs none of.
+              Hidden while the notice waits for the connection banner, whose Retry is the one shown. */}
+          <HiddenWhileWaiting message={t('pages.membersPage.dashboardRefresh.read_failed')} read>
+            <Btn type="button" onClick={() => { void state.refetch() }} disabled={state.isFetching} data-testid="dashboard-refresh-summaries-retry">{t('pages.settings.crewmatesSection.retry')}</Btn>
+          </HiddenWhileWaiting>
         </div>
       )}
       {sources.filter(stopped).map((source) => (
