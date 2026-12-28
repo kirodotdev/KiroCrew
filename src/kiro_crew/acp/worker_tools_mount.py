@@ -49,8 +49,9 @@ def granted_tools(spec: Any) -> frozenset[str]:
     """The worker tools a spec allows Kiro Crew to inject, or an empty set.
 
     Asks the spec only (the mount site adds the session and the switch-offs). A spec
-    grants tools only through a non-empty ``tools`` list: an absent or malformed one
-    grants nothing here, as an explicit ``[]`` does. A per-tool deny removes only the
+    grants tools only through a ``tools`` list naming at least one tool: an absent or
+    malformed one, or one with no string entry, grants nothing here, as an explicit
+    ``[]`` does (KAS's scalar ``"*"`` is read by :func:`with_worker_tools`). A per-tool deny removes only the
     worker tool it reaches; a deny of a conductor verb leaves both.
     """
     from kiro_crew.acp.default_crew_servers import withheld_whole
@@ -59,7 +60,8 @@ def granted_tools(spec: Any) -> frozenset[str]:
     if not isinstance(spec, dict):
         return frozenset()
     listed = spec.get("tools")
-    if not isinstance(listed, list) or not listed:
+    # A list with no tool name in it is the empty allowlist ``ToolsAllowlist`` reads.
+    if not isinstance(listed, list) or not any(isinstance(t, str) and t for t in listed):
         return frozenset()
     servers = spec.get("mcpServers")
     if isinstance(servers, dict) and WORK_SERVER in servers:
@@ -337,7 +339,10 @@ def with_worker_tools(
     reads for *work_dir* (the session's folder), withholds the mount and the grant
     together. Blocking: called from the KAS harness's off-loop build.
     """
-    tools = _decide(session_key, spec)
+    # KAS reads a scalar ``"*"`` as every tool (``kas_subagent_targets``), as the
+    # array hosts' list readers read ``["*"]``.
+    asked = {**spec, "tools": ["*"]} if spec.get("tools") == "*" else spec
+    tools = _decide(session_key, asked)
     if not tools:
         worker_tools.forget_mount(session_key)
         return spec

@@ -149,6 +149,7 @@ class TestSpecGrant:
 
     def test_a_tool_less_or_unread_spec_gets_nothing(self):
         assert mount.granted_tools({"tools": [], "mcpServers": {}}) == frozenset()
+        assert mount.granted_tools({"tools": [123, None, ""], "mcpServers": {}}) == frozenset()
         assert mount.granted_tools(None) == frozenset()
 
     @pytest.mark.parametrize("exclude", [["work_report"], ["@kirocrew-work/work_report"], ["@*"]])
@@ -407,6 +408,15 @@ class TestKasProjection:
             "@kirocrew-work/work_report",
         ]
         assert spec == {"tools": ["@asana"], "allowedTools": ["@asana/list"], "mcpServers": {}}
+        assert worker_tools.mounted_tools(CHAT_KEY) == BOTH
+
+    def test_kas_reads_a_scalar_wildcard_as_every_tool(self, on):
+        self._patch(on)
+        worker_tools.note_conductor_created(CHAT_KEY)
+        spec = {"tools": "*", "allowedTools": [], "mcpServers": {}}
+        out = mount.with_worker_tools(spec, "specialist", CHAT_KEY)
+        assert out["tools"] == "*"
+        assert "kirocrew-work" in out["mcpServers"]
         assert worker_tools.mounted_tools(CHAT_KEY) == BOTH
 
     def test_a_spec_with_no_allowlist_still_gets_the_grant(self, on):
