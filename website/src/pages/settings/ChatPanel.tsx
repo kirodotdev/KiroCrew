@@ -32,6 +32,7 @@ import { useChatPanelTypedFields } from './useChatPanelTypedFields'
 import { useIdleCompactionFields, idleCompactionPct } from './useIdleCompactionFields'
 import { chatPanelConfigOpts, useChatPanelFallbackModels, useChatPanelModelDefaults } from './useChatPanelModels'
 import { AppModelsSection } from './AppModelsSection'
+import { TaskKindModelRows } from './TaskKindModelRows'
 import { FollowDefaultModelAction } from './FollowDefaultModelAction'
 import { KIRO_MODEL_SETTINGS_URL, KiroHarnessFallbackNote } from './KiroHarnessFallbackNote'
 import { DefaultSessionFolderSetting } from './DefaultSessionFolderSetting'
@@ -357,7 +358,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     clearAgentEffortPinError, shownOptimizerModel, optimizerModelOpts, optimizerModelLabels,
     optimizerModelMut, shownOptimizerEffort, optimizerEffortLabels, optimizerEffortSupported,
     optimizerResolvedQ,
-    optimizerEffortMut,
+    optimizerEffortMut, roleModelOptions,
   } = useChatPanelModelDefaults({
     qc, setPathSaveError, clearOwnPathError, overlay, dashCfg, mcCfg, optimisticConfigOpts,
     fallbackModel, shownFallbackModel, refusalFallbackModel, shownRefusalFallbackModel,
@@ -774,11 +775,23 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
         </SettingsCard>
         </div>
 
+        <div className="mb-8">
+        <TaskKindModelRows
+          index={3}
+          ready={mcQ.isSuccess}
+          overlay={overlay}
+          optimisticConfigOpts={optimisticConfigOpts}
+          mcCfg={mcCfg}
+          roleModelOptions={roleModelOptions}
+          subagentEffortModel={shownSubagentModel !== 'auto' ? shownSubagentModel : shownDefaultModel}
+        />
+        </div>
+
         <SettingsGroupHeader title={i18nT('pages.settings.chatPanel.fallbacks')} />
         <KiroHarnessFallbackNote cfg={mcCfg} />
         <div className="mb-8">
         <SettingsGroupHeader title={i18nT('pages.settings.chatPanel.throttle_fallback')} size="sm" />
-        <SettingsCard index={3}>
+        <SettingsCard index={4}>
           <SettingsSelect
             label={i18nT('pages.settings.chatPanel.fallback_model')}
             hint={i18nT('pages.settings.chatPanel.fallback_auto_hint')}
@@ -794,7 +807,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
 
         <div>
         <SettingsGroupHeader title={i18nT('pages.settings.chatPanel.refusal_fallback')} size="sm" />
-        <SettingsCard index={4}>
+        <SettingsCard index={5}>
           <SettingsSelect
             label={i18nT('pages.settings.chatPanel.refusal_fallback_model')}
             hint={i18nT('pages.settings.chatPanel.refusal_fallback_auto_hint')}
@@ -807,7 +820,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           />
         </SettingsCard>
         </div>
-        <AppModelsSection index={5} />
+        <AppModelsSection index={6} />
       </>
           )
 

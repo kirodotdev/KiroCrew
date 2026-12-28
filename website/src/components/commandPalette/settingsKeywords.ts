@@ -158,6 +158,9 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.background-effort': ['background reasoning effort', 'effort for background tasks', 'helper model effort'],
   'chat.background-model': ['model for titles and summaries', 'helper model', 'cheap model for background work', 'background tasks model'],
   'chat.click-active-session-to-open-and-close-side-panel': ['reclick current session', 'clicking the open chat toggles the panel', 'stop the panel opening on click'],
+  // The task-kind rows: what a person calls a model or effort for one kind of subagent work.
+  'chat.coding-effort': ['coding reasoning effort', 'effort for coding subagents', 'code task effort'],
+  'chat.coding-model': ['model for coding subagents', 'code task model', 'model for code work', 'coding task kind'],
   'chat.compact-empty-folders': ['collapse empty folders', 'shrink empty folders', 'empty folder rows'],
   // The idle compaction labels name the mechanism; these find them by what it does for the user.
   'chat.compact-idle-chats-before-cache-expiry': ['idle compaction', 'summarize', 'save credits'],
@@ -217,9 +220,13 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.reasoning-starts-expanded': ['thinking expanded', 'expand reasoning', 'open thinking by default', 'thinking collapsed'],
   'chat.recall-sent-messages-with-arrow-keys': ['up arrow history', 'previous message', 'arrow up to edit', 'message history'],
   'chat.refresh-auto-titles': ['stop renaming chats', 'keep the first title', 'turn off title refresh', 'freeze session titles'],
+  'chat.research-effort': ['research reasoning effort', 'effort for research subagents'],
+  'chat.research-model': ['model for research subagents', 'research task model', 'research task kind'],
   'chat.response-verbosity': ['shorter answers', 'longer answers', 'concise replies', 'verbose replies', 'detailed answers', 'reply length', 'too wordy', 'brief answers'],
   'chat.restore-sessions': ['reopen chats on restart', 'restore open tabs', 'remember open sessions'],
   'chat.restore-window': ['remember window size', 'window position', 'reopen window where it was'],
+  'chat.review-effort': ['review reasoning effort', 'effort for review subagents', 'reviewer effort'],
+  'chat.review-model': ['model for review subagents', 'code review model', 'reviewer model', 'review task kind'],
   'chat.selectable-models': ['model picker list', 'hide models', 'which models show', 'model menu'],
   'chat.send-follow-ups-with-one-click': ['one click follow up', 'click a suggestion to send', 'follow up chips send'],
   'chat.send-shortcut': ['shift enter', 'cmd enter', 'ctrl enter', 'newline instead of send', 'enter sends message'],
@@ -268,6 +275,8 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.use-the-previous-chat-s-working-directory-for-new-chats': ['same folder as last chat', 'new chat in the same project', 'keep project for new chats', 'carry working directory', 'new chat opens in default workspace'],
   'chat.what-enter-does-while-the-agent-is-working': ['steer', 'queue message', 'interrupt the agent', 'send while running', 'steer or queue'],
   'chat.widget-density': ['compact widgets', 'dense layout', 'widget spacing'],
+  'chat.writing-effort': ['writing reasoning effort', 'effort for writing subagents'],
+  'chat.writing-model': ['model for writing subagents', 'writing task model', 'docs writing model', 'writing task kind'],
   'chat.your-role': ['my role', 'job title', 'developer or manager', 'who i am'],
 
   // Computer use

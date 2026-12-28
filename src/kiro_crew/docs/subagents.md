@@ -48,6 +48,16 @@ Codex and KAS); on any other backend, or together with a reasoning effort
 (per call, the Subagent Effort setting, or the default Reasoning Effort), it
 takes the dedicated-process path too.
 
+#### Task kinds
+
+A spawn can name the kind of work it is with `task_kind`: `coding`, `research`,
+`writing` or `review`. Settings → Chat → Model → Task kinds gives each kind a
+model and an effort (`agent.role_models.subagent_<kind>` and
+`agent.role_efforts.subagent_<kind>`). A pin applies only to a sub-agent started
+with that kind, and outranks the Subagent Model and Effort; a model or effort the
+call names still wins. A kind left on Same as Subagent uses the Subagent rows, so
+nothing changes until you pin one.
+
 #### Light helpers
 
 A helper that only searches, looks something up, runs a command and reports, or

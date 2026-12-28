@@ -225,6 +225,11 @@ export const COMPLETION_KEEP_CHARS_DEFAULT = 3000
 /** What PATCH returns beside the config when it clamped the value it was sent. */
 export type ClampNotice = { requested: number; stored: number; min: number; max: number }
 
+/** The kinds `spawn_run`'s `task_kind` names; mirrors the backend's `config.sections.TASK_KINDS`. */
+export type TaskKind = 'coding' | 'research' | 'writing' | 'review'
+/** Each kind's own sub-agent role (`subagent_<kind>`) in `agent.role_models` / `agent.role_efforts`. */
+type TaskKindRoles = { [K in TaskKind as `subagent_${K}`]?: string }
+
 /** Shape of the kirocrewConfig query payload this panel reads and patches. */
 export type KirocrewConfigShape = {
   session?: {
@@ -240,8 +245,8 @@ export type KirocrewConfigShape = {
   agent?: {
     acp_backend?: string
     model?: string
-    role_models?: { background?: string; subagent?: string; optimizer?: string }
-    role_efforts?: { background?: string; subagent?: string; optimizer?: string }
+    role_models?: { background?: string; subagent?: string; optimizer?: string } & TaskKindRoles
+    role_efforts?: { background?: string; subagent?: string; optimizer?: string } & TaskKindRoles
     optimizer_instructions?: string
     reasoning_effort?: string
     soft_stop_budget_secs?: number

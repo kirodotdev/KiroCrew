@@ -145,6 +145,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'ImportPanel.tsx': 'general',
   // Session colors and session cards, mounted at the foot of Chat > Sessions.
   'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The per-task-kind model and effort rows, mounted under Chat > Model's Subagents rows.
+  'TaskKindModelRows.tsx': { tab: 'chat', params: { sub: 'models' } },
   // The Bots page's keep-the-roster-open switch, mounted by DisplayPanel's Sidebar page.
   'BrowserPanel.tsx': 'browser',
   // The two pages of Connections & MCP: it draws their names, where a search for

@@ -1482,6 +1482,14 @@ enum). Both are card-editable and listed in `_CANNOT_WIDEN_SETTINGS`: they chang
 which model runs, not what an agent may do. `model_owner_only` (`auto` /
 `Auto (decision model)`) is untouched.
 
+**Settings.** Settings → Chat → Model → Task kinds (`TaskKindModelRows.tsx`) draws
+a model and an effort row per kind, built like the Subagent Model and Effort rows:
+the advertised-model list (a pin the backend stopped listing stays selectable), the
+optimistic PATCH through the write gate above, and an effort row that is live only
+when the model it would run on takes effort (the kind's model, else the Subagent
+row's, else the chat default). An unset kind defers to the plain `subagent` pin, so
+its unset value reads "Same as Subagent" and is written as `auto` / `""`.
+
 **Placement.** A kind's pins are placed like the plain role pins: a model shares
 the parent's runtime only where that runtime can put one session on it, and an
 effort starts the sub-agent in its own process. A pinned kind also keeps an
