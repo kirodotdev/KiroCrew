@@ -204,6 +204,8 @@ _EXCLUDED_SETTING_IDS = frozenset(
         "chat.approval-mode-for-new-chats",
         # The mode new chats start on, Trust included, and moving every open chat.
         "chat.default-approval-mode",
+        # Its card publishes the dashboard and makes a sign-in code.
+        "instances.phone-access",
     }
 )
 

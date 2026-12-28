@@ -217,13 +217,17 @@ When the agent opens an app, macOS starts it behind the app you are using, so
 your typing keeps going where it was. Some apps still bring themselves to the
 front as they finish starting.
 
-macOS often ignores a Cmd shortcut sent to an app in the background, so the agent
-cannot press one there that belongs to one of the app's menus, such as Cmd+S for
-File > Save: it is refused before anything is sent, and the agent is told the menu
-item so it can use the app's own controls instead. Browsers, Electron apps and the
-app you have in front still get the shortcut. A shortcut the agent does send to an
-app in the background goes as a key press whose release carries no Cmd, because an
-iPad-style app that is not in front would otherwise keep repeating it.
+A Cmd shortcut that belongs to one of an app's menus, such as Cmd+S for File > Save, works
+while the app is in the background: it goes to the window the agent works in, and the app
+you have in front stays in front. Shortcuts that quit the app or close, hide or minimize its
+window are refused there. Browsers, Electron apps and the app you have in front still get
+the shortcut. Some apps, Finder and TextEdit for example, do not name what their menu items
+do: there only the usual editing shortcuts are sent, such as Save, Undo, Copy and Paste. If
+you gave Close one of exactly those shortcuts in such an app, the agent cannot tell, and
+sending it closes the window; the app still asks about unsaved changes as it does when you
+press it. A shortcut the agent does send to an app in the background goes as a key press
+whose release carries no Cmd, because an iPad-style app that is not in front would otherwise
+keep repeating it.
 
 Keys follow your keyboard layout: a shortcut such as Cmd+A is pressed as your
 current keyboard layout types it, so on a French layout it is the key marked A, not
@@ -255,9 +259,19 @@ front of that one, such as the app you are using, covers it, and it disappears
 when that window closes or leaves the screen. The same setting draws it on Windows.
 
 The agent reads and acts in one window at a time. When that window has just
-closed, is minimized or is on another Space, the call is refused and the agent
-lists the apps again, instead of reading or clicking in another window of the
-same app.
+closed or is minimized, the call is refused and the agent lists the apps again,
+instead of reading or clicking in another window of the same app.
+
+On a Mac the app can be on another desktop, or in full screen on its own. The agent
+reads it, presses, types and clicks there, while your screen, your pointer and the app
+in front of you stay as they are. Two things need the desktop you are looking at: a
+click with the real pointer, and a drawing over the app. Both are refused with that
+reason. A web page there is not redrawn until you look at it, so the agent gets no screenshot
+of it and its text comes some seconds late; the agent is told so and still types and
+clicks in it. A few apps do not hand out their window while it is on another desktop, and the
+agent then asks you to switch to it. If the app also has a window on the desktop you are
+looking at, the agent uses that one. A window there with Kiro Crew in its title is never
+read or used; the app's other windows are.
 
 A window with only a few controls in an app built on Electron (such as Slack or
 VS Code) can take about two seconds to read the first time, while computer use
@@ -1047,15 +1061,24 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   only in the desktop app when it started Kiro Crew itself; otherwise the Computer
   Use card's own steps stay.
 - **You stay in charge.** **Pause** and **Stop** take effect on the agent's next
-  action; Stop also ends its turn, and the panel says Stopping until it has. Your
+  action; Stop also ends its turn and every sub-agent it started, and the panel says
+  Stopping until it has; until then it takes no new request, and a
+  message you send from the chat page waits. A request from the panel never waits: when
+  its chat cannot take it at once, the panel says why and your words are back in the
+  field. Words you send to guide a request that finishes before it reads them become an
+  ordinary message of the chat, which cannot use the desktop once the request is over. Stop does not end a workflow, a monitoring loop or a scheduled
+  job that the request started: those go on until you stop them where they are listed. Your
   shortcut during a run and the menu bar's Stop stop it too. Once you stop the
   run, no permission or question it was waiting on is left in the panel, and a
-  permission also goes once the run ends. Once the
-  request has ended, the agent changes nothing more on the Mac, its sub-agents
-  included, until you ask again from the panel; a chat page or channel message to
-  the desktop agent's chat cannot drive the Mac either. Click or type in the app it
-  is using and the run pauses until you resume it; clicks and typing in the panel
-  itself do not pause it. While you use the mouse or keyboard, the agent does not
+  permission also goes once the run ends. A request lasts
+  until the sub-agents it started are done: you can ask for something else meanwhile,
+  and it joins the same run. Once the
+  request has ended, the agent changes nothing more on the Mac until you ask again from
+  the panel; a chat page or channel message to
+  the desktop agent's chat cannot drive the Mac then either. Click or type in any app it
+  has worked in and the whole run pauses until you resume it; clicks and typing in the
+  panel itself do not pause it. If Kiro Crew cannot tell whether work still goes on, it
+  ends the request and says so. While you use the mouse or keyboard, the agent does not
   move the pointer; it presses controls through the accessibility layer instead, or
   waits. Reading the screen goes on while it is paused. If the panel closes or
   crashes during a run, Kiro Crew stops the run, and the menu bar's Stop stays until
@@ -1311,10 +1334,11 @@ On macOS the outline leaves out two actions that nearly every control on a web p
 offers, opening its context menu and scrolling it into view, which makes a page's
 outline about a third shorter. The agent can still ask for either by name.
 
-A very long window, such as a web page with thousands of controls, is shown up to
-the size one answer can carry, and the outline says where it stops. The agent
-cannot act on a control past that point until it reads the window again with a
-smaller outline.
+A very long window, such as a mail program or a web page with thousands of controls,
+is shown up to the size one answer can carry. The agent then gets the focused and
+selected items, what is in view and the first rows of each list, and the outline
+counts what it left out and where. The agent cannot act on a control that was left out
+until it scrolls it into view or reads the window again with shorter texts.
 
 When the outline stops early, it says why on macOS and Windows: the agent asked for
 fewer controls than the window has, the app was too slow to answer the whole read, or

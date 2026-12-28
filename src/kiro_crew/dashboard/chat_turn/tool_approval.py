@@ -1049,7 +1049,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 validated_tool = _validate_tool_name(
                     event.title,
                     is_shell=event.is_shell,
-                    canonical_name=event.tool_name,
+                    canonical_name=event.tool_name or event.harness_tool_id,
                 )
             except ValueError as e:
                 await _reject_invalid_tool(
@@ -1145,7 +1145,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             validated_tool = _validate_tool_name(
                 event.title,
                 is_shell=event.is_shell,
-                canonical_name=event.tool_name,
+                canonical_name=event.tool_name or event.harness_tool_id,
             )
         except ValueError as e:
             await _reject_invalid_tool(
@@ -1270,7 +1270,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 validated_tool = _validate_tool_name(
                     event.title,
                     is_shell=event.is_shell,
-                    canonical_name=event.tool_name,
+                    canonical_name=event.tool_name or event.harness_tool_id,
                 )
             except ValueError as e:
                 await _reject_invalid_tool(
@@ -1503,7 +1503,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 validated_tool = _validate_tool_name(
                     event.title,
                     is_shell=event.is_shell,
-                    canonical_name=event.tool_name,
+                    canonical_name=event.tool_name or event.harness_tool_id,
                 )
             except ValueError as e:
                 await _reject_invalid_tool(
@@ -1649,7 +1649,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 validated_tool = _validate_tool_name(
                     event.title,
                     is_shell=event.is_shell,
-                    canonical_name=event.tool_name,
+                    canonical_name=event.tool_name or event.harness_tool_id,
                 )
             except ValueError as e:
                 await _reject_invalid_tool(
@@ -1703,7 +1703,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             validated_tool = _validate_tool_name(
                 event.title,
                 is_shell=event.is_shell,
-                canonical_name=event.tool_name,
+                canonical_name=event.tool_name or event.harness_tool_id,
             )
         except ValueError as e:
             await _reject_invalid_tool(

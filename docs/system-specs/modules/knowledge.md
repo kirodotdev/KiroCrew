@@ -1602,7 +1602,8 @@ stored holds one entity as two nodes (`뮤직뱅크`, `Music Bank`), and the pai
 becomes visible once a later ingest's canonical reuse attaches the alias to one of
 them, so a pass at the first launch after an upgrade would find nothing. The gateway
 therefore runs `entity_resolution.merge_split_entities` on every launch, last in the
-orphan reclaim's drained `maintenance_window` (`_kick_knowledge_orphan_reclaim`),
+orphan reclaim's drained `maintenance_window` (`_kick_knowledge_orphan_reclaim`, a job of
+the quiet queue, [slack-gateway](slack-gateway.md)),
 off the event loop and with ingestion and bundle imports held off.
 `split_entity_candidates` joins each
 canonical name, through a `casefold` function registered on the connection, to the

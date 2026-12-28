@@ -51,7 +51,7 @@ def _stops(monkeypatch) -> list[tuple[str, str]]:
 def _move_to_background(state: Any, stopped: list, job: str, call: str, chat: str = "") -> None:
     """KAS's order: the job's first update, then the card that names its call. What
     ``stops_at_once`` says of the call before is what happens to its job."""
-    stops = background_move_limits.stops_at_once(state)("s", call, 0)
+    stops = background_move_limits.stops_at_once(state)("s", call)
     bt.STORE.upsert("s", bt.BACKEND_KAS, job, status=bt.STATUS_RUNNING)
     if chat:
         bt.STORE.bind("s", chat, None)
@@ -185,6 +185,31 @@ def test_the_gateway_grant_end_leaves_what_a_chats_own_yolo_still_holds(monkeypa
     left[chat] = 0
     dash_bt._on_chat_yolo_change(state)  # the chat's own YOLO ends
     assert sorted(stopped) == [("job-1", bt.STOP_TRUST_EXPIRED), ("job-2", bt.STOP_TRUST_EXPIRED)]
+
+
+def test_the_chat_holding_a_job_is_kept_however_many_jobs_run(monkeypatch):
+    """The chat whose YOLO holds a job lives on the job's record, so no number of other
+    running jobs drops it: past the call bound, the gateway grant's end still stops none."""
+    chat = "dashboard:chat-1"
+    state = _State(_slot())
+    stopped = _stops(monkeypatch)
+    left = {chat: 120}
+    timed = [True]
+    monkeypatch.setattr(dash_bt, "_GRANT_CALLS_MAX", 2)
+    monkeypatch.setattr(dash_bt, "_chat_yolo_left", lambda key: left.get(key, 0))
+    monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: timed[0])
+    monkeypatch.setattr(dash_bt, "_permanent_grant_active", lambda: False)
+    bt.STORE.add_global_listener(dash_bt._on_any_change(state))
+    jobs = [f"job-{n}" for n in range(dash_bt._GRANT_CALLS_MAX + 3)]
+    for job in jobs:
+        dash_bt.note_timed_grant_call(SimpleNamespace(tool_call_id="c-" + job), True, chat)
+        _move_to_background(state, stopped, job, "c-" + job, chat)
+    timed[0] = False
+    dash_bt.on_timed_grant_expired(state)  # the gateway's grant ends
+    assert stopped == []
+    left[chat] = 0
+    dash_bt._on_chat_yolo_change(state)  # the chat's own YOLO ends
+    assert sorted(stopped) == sorted((job, bt.STOP_TRUST_EXPIRED) for job in jobs)
 
 
 @pytest.mark.parametrize("end", ["timed-grant-ends", "replaced-by-no-end-grant-then-off"])

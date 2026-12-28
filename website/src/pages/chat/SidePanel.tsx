@@ -452,7 +452,7 @@ export default function SidePanel({
   // would close.
   const { data: summaryMeta } = useQuery({
     queryKey: ['session-summary', slot],
-    queryFn: () => api.sessionSummary(slot),
+    queryFn: ({ signal }) => api.sessionSummary(slot, signal),
     // No slot (a host whose thread is not confirmed yet) ⇒ nothing to ask about.
     enabled: !!slot,
     staleTime: Infinity,
@@ -975,7 +975,7 @@ export default function SidePanel({
               separator={i > 0 && t.id !== activeId && dynamicTabs[i - 1].id !== activeId}
               instantLayout={resizing || slotSwitched || dimAnimating}
               onSelect={() => { void requestActive(t.id, activeId) }}
-              onClose={() => handleCloseTabs([t])}
+              onClose={() => closeTabFromChip(t)}
               onCloseDirect={() => closeTabFromChip(t)}
               closeOthersDisabled={dynamicTabs.length === 1}
               closeRightDisabled={i === dynamicTabs.length - 1}

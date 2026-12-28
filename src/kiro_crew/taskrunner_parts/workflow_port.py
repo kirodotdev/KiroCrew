@@ -15,7 +15,7 @@ Instance fields read: ``_run_session_keys``.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol
 
 from kiro_crew.execution_context import ExecutionContext
 from kiro_crew.task_models import Project
@@ -55,6 +55,7 @@ class WorkflowRunPublisher(Protocol):
         derived_from_workflow_id: str = "",
         derived_from_revision: int = 0,
         execution_context: ExecutionContext | None = None,
+        before_start: Callable[[str], Awaitable[None]] | None = None,
     ) -> str: ...
 
     async def phase(self, run_id: str, title: str) -> None: ...
@@ -153,9 +154,20 @@ async def await_workflow_attachment(runner: TaskRunner) -> None:
 
 
 async def _workflow_begin(
-    self: TaskRunner, run: Project, *, source: str = "", persist_link: bool = False
+    self: TaskRunner,
+    run: Project,
+    *,
+    source: str = "",
+    persist_link: bool = False,
+    before_start: Callable[[str], Awaitable[None]] | None = None,
 ) -> None:
+    """Register *run* in the shared workflow history. Best effort, unless *before_start*
+    must be told the id first (``WorkflowService.begin_host_run``): then a run that gets
+    no id raises, so it cannot go on without one."""
     service = self._workflow_service
+    named: dict[str, Any] = {} if before_start is None else {"before_start": before_start}
+    if service is None and named:
+        raise RuntimeError("no workflow service to name the run")
     if service is None or run.workflow_run_id:
         return
     try:
@@ -173,6 +185,7 @@ async def _workflow_begin(
             derived_from_workflow_id=run.derived_from_workflow_id,
             derived_from_revision=run.derived_from_revision,
             execution_context=run.execution_context,
+            **named,
         )
         if persist_link:
             persist_task = asyncio.create_task(self._apersist_runs())
@@ -187,6 +200,8 @@ async def _workflow_begin(
     except TaskSnapshotError:
         raise
     except Exception:
+        if named:
+            raise
         logger.warning("TaskRunner workflow publication failed to start", exc_info=True)
 
 

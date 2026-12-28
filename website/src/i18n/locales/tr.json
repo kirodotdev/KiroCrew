@@ -156,6 +156,7 @@
     "resource_critical": "Kritik",
     "resource_posture_tooltip_critical": "Bu bilgisayarda bellek çok az ({{gb}} GB boş). Yoğun paralel işlerden kaçının.",
     "resource_posture_tooltip_tight": "Bu bilgisayarda bellek az ({{gb}} GB boş). Yoğun işler daha yavaş çalışabilir.",
+    "resource_posture_tooltip_tight_no_figure": "Bu bilgisayarda bellek az. Yoğun işler daha yavaş çalışabilir.",
     "resource_tight": "Kısıtlı",
     "search_everywhere_k": "Her yerde ara ({{shortcut}})",
     "search_sessions_files_and_commands": "Oturumlarda, dosyalarda ve komutlarda ara",
@@ -194,6 +195,12 @@
     "unsent": "{{error}}\n\nMesaj gönderilmedi. Yeniden denemek için kopyalayın:\n{{message}}"
   },
   "appSdk": {
+    "chatDelete": {
+      "asked_by": "{{app}} uygulaması bu sohbeti tüm geçmişiyle silmek istiyor. Bu işlem geri alınamaz.",
+      "confirm": "Sohbeti sil",
+      "running": "Bu sohbette hâlâ bir yanıt sürüyor. Sohbeti silmek yanıtı durdurur.",
+      "title": "“{{title}}” silinsin mi?"
+    },
     "browserSites": {
       "add_allow": "Siteye izin ver",
       "add_app_details": "Geliştiren: {{author}} · uygulama kimliği {{id}}",
@@ -340,6 +347,8 @@
     "backend": {
       "restart_exhausted_message_one": "{{app}} art arda {{count}} kez yeniden başlatılamadı ve birkaç dakikada bir yeniden denenecek. Şimdi yeniden denemek için {{app}} uygulamasını devre dışı bırakıp yeniden etkinleştirin.",
       "restart_exhausted_message_other": "{{app}} art arda {{count}} kez yeniden başlatılamadı ve birkaç dakikada bir yeniden denenecek. Şimdi yeniden denemek için {{app}} uygulamasını devre dışı bırakıp yeniden etkinleştirin.",
+      "server_down": "Sunucu çalışmıyor",
+      "server_down_retry": "Şimdi yeniden denemek için {{app}} uygulamasını devre dışı bırakıp yeniden etkinleştirin.",
       "restart_exhausted_title": "{{app}} yeniden başlatılamıyor"
     },
     "builtinAppRoute": {
@@ -432,73 +441,6 @@
       "will_send": "Gönderilecek",
       "will_send_clipped": "Kalanını okumak için kaydırın — bu talimat aşağıda devam ediyor.",
       "working": "Çalışıyor…"
-    },
-    "crewCompanion": {
-      "accessory": {
-        "coffee": "Kahve",
-        "noprop": "Aksesuar yok",
-        "partyhat": "Parti şapkası",
-        "popper": "Konfeti",
-        "shades": "Güneş gözlüğü",
-        "sleepmask": "Uyku maskesi"
-      },
-      "break": {
-        "breathe": {
-          "1": "Birkaç yavaş nefese ne dersiniz?",
-          "2": "Bir dakikalık nefes egzersizi iyi gelebilir.",
-          "3": "Bir süre benimle nefes almak ister misiniz?",
-          "4": "Birlikte birkaç yavaş nefes alalım.",
-          "5": "İsterseniz kısa bir nefes molası verelim."
-        },
-        "distance": {
-          "1": "Bir süre uzaktaki bir şeye bakın.",
-          "2": "Gözlerinize daha uzak bir manzara sunun.",
-          "3": "Gözlerinizi yirmi saniye ufukta dinlendirin.",
-          "4": "Biraz pencereden dışarı bakın.",
-          "5": "Gözleriniz uzaktaki bir şeye odaklansın."
-        },
-        "stretch": {
-          "1": "Biraz esnemeye ne dersiniz?",
-          "2": "Bir saniyeliğine omuzlarınızı geriye çevirin.",
-          "3": "Ayağa kalkıp biraz silkelenin.",
-          "4": "Sırtınız esnemek istiyor.",
-          "5": "Kısa bir esneme, sonra işe dönüş."
-        },
-        "water": {
-          "1": "Su molası?",
-          "2": "Bir yudum su içme zamanı.",
-          "3": "Bardağınızı doldurmanın zamanı gelmiş.",
-          "4": "Biraz su iyi gider.",
-          "5": "Su kontrolü — bir şeyler içmeye ne dersiniz?"
-        }
-      },
-      "breathe": {
-        "start": "Benimle nefes al"
-      },
-      "gallery": {
-        "noArt": "Bu yol arkadaşının kullanılabilir görseli yoktu",
-        "saveFailed": "Kaydedilemedi"
-      },
-      "menu": {
-        "change_avatar": "Avatarı değiştir",
-        "quit": "Yol arkadaşını kapat"
-      },
-      "notif": {
-        "finishedTask": "Bir görev tamamlandı",
-        "jobs_finished": "{{count}} iş tamamlandı",
-        "open_session": "Oturumu aç",
-        "stoppedNamed": "Durduruldu: {{name}}",
-        "taskStopped": "Bir görev durduruldu"
-      },
-      "panel": {
-        "breathe": {
-          "title": "Kısa bir nefes molası verelim mi?"
-        },
-        "close": "Kapat"
-      },
-      "state": {
-        "approval_pending": "Onay Bekliyor"
-      }
     },
     "mochi": {
       "approval": {
@@ -1475,7 +1417,7 @@
       "yolo_unlocked_deny_rules": "Bir komutu hâlâ yalnızca iki şey durdurur: açtığınız “YOLO'da bile sorar” işaretli kurallar ve kesin sınırlar (/ veya ana klasörünüzü silmek ve {{productName}} öz koruması).",
       "gateway_yolo_locked": "YOLO tüm ağ geçidi için açık. Burada mod seçmek için Ayarlar'dan kapatın.",
       "open_settings": "Ayarları aç",
-      "chats_loading": "Sohbetler hâlâ yükleniyor. Biraz sonra modu yeniden seçin.",
+      "chats_loading": "Sohbetler hâlâ yükleniyor. Biraz sonra yeniden deneyin.",
       "chat_yolo_failed": "YOLO bu sohbette açılamadı. Tekrar deneyin.",
       "mode_not_saved": "Mod kaydedilemedi, bu yüzden değişmedi. Tekrar deneyin.",
       "pick_superseded": "Bu sohbetteki daha yeni bir mod seçimi bunun yerini aldı.",
@@ -5347,6 +5289,7 @@
       "set_these_in_the_server_config_before_enabling_i": "Etkinleştirmeden önce bunları sunucu yapılandırmasında ayarlayın.",
       "source": "Kaynak",
       "v": "v",
+      "no_install_plan": "Bu girdi nasıl çalıştırılacağını belirtmiyor, bu yüzden buradan eklenemez.",
       "waiting_for_the_install_plan_to_load": "Yükleme planının yüklenmesi bekleniyor"
     },
     "mcpCustomServerModal": {
@@ -8564,6 +8507,8 @@
       "duplicate_guided_reason": "Bu oturum çoğaltılamadı. {{reason}}",
       "duplicate_not_found": "Bu oturum çoğaltılamadı. Artık açık değil. Sayfayı yeniden yükleyin veya oturumu Geçmiş'ten yeniden açıp tekrar deneyin.",
       "duplicate_unreachable": "Bu oturum çoğaltılamadı. {{productName}} ile bağlantı kurulamadı. Bağlantınızı kontrol edip yeniden deneyin.",
+      "pin_failed": "Bu oturum sabitlenemedi",
+      "unpin_failed": "Bu oturumun sabitlemesi kaldırılamadı",
       "reload_failed": "Oturum yeniden yüklenemedi. Ajan bir turun ortasında olabilir veya ağ geçidine ulaşılamıyor olabilir; oturum boştayken yeniden deneyin.",
       "reload_failed_subagents": "Alt ajanlar hâlâ bu oturum üzerinde çalışıyor. Bitirdiklerinde yeniden deneyin."
     },
@@ -11213,6 +11158,8 @@
         "compaction_failed_turn_ended": "Devam etmek için bir mesaj gönder. Sıkıştırma başarısız oldu ve bu turu bitirdi.",
         "connection_lost_give_up": "Bağlantı kesildi{{detail}} — lütfen yeniden deneyin.",
         "connection_lost_retrying": "Bağlantı kesildi{{detail}} — yeniden deneniyor…",
+        "context_overflow_compacting": "Bu sohbet gönderilemeyecek kadar büyüdü. Devam etmek için sıkıştırılıyor.",
+        "context_overflow_removing_images": "Bu sohbet gönderilemeyecek kadar büyüdü. Devam etmek için görseller kaldırılıyor.",
         "conversation_rejected_restarting": "Model hizmeti bu konuşmayı reddetmeye devam ediyor — model oturumu yeniden başlatılıyor ve yeniden deneniyor (bu sohbetin mesajları korunur; model çalışma bağlamını onlardan yeniden oluşturur)…",
         "credentials_refused": "Model sağlayıcısı ajanın kimlik bilgilerini reddetti. Bunları yenileyin, ardından mesajınızı yeniden gönderin. Ayrıntılar: {{detail}}",
         "credentials_reload_failed": "Ajan, yeniden başlatmanın ardından bulut kimlik bilgilerini yine yükleyemedi. Önce bunları düzeltin, ardından mesajınızı yeniden gönderin. Sağlayıcının iletisi: {{detail}}",
@@ -11337,6 +11284,7 @@
         "terminal_output_not_queued_secret": "Ajanın ihtiyacı varsa çıktıyı kendin yapıştır. Bir parola ya da anahtara benziyordu.",
         "program_wake_failed": "Bu bot, programınızın isteğinde (ref: {{ref}}) başarısız oldu ve yeniden denemeyecek. Botun şimdiye kadar ne yaptığını kontrol edin, ardından programınızın isteği yeniden göndermesini sağlayın.",
         "background_job_memory_stopped": "Bellek kritik düzeyde az olduğu için {{productName}} bu sohbetteki “{{description}}” arka plan görevini durduruyor. Ölçülebilen ve durdurulabilen arka plan görevleri arasında en çok belleği bu kullanıyordu ({{mb}} MB).",
+        "queue_removal_unsaved": "Kuyruktaki bir mesaj kaldırıldı, ancak bu henüz kaydedilmedi. Yeniden başlatmadan sonra çalışırsa durdurun.",
         "webhook_message_waiting": "Webhook ayarları okunamadığı için bir webhook mesajı bekliyor. Ayarlar yeniden okunabildiğinde çalışır."
       },
       "initialPrompt": {
@@ -12229,6 +12177,8 @@
         "stopped_shutdown": "Kiro kapanınca durduruldu",
         "stopped_memory": "Çok fazla bellek kullandığı için durduruldu",
         "stopped_trust_expired": "İzin veren güven onayının süresi dolduğu için durduruldu",
+        "stopped_time_limit": "2 saatlik sınıra ulaştığı için durduruldu",
+        "stopped_run_deadline": "Çalıştırma bittiği veya bir sınıra ulaştığı için durduruldu",
         "waiting_for_approval": "Onayını bekliyor",
         "wake_job_end": "Arka plan görevi bitti, Kiro devam etti",
         "wake_check_in": "Kiro bir arka plan görevine baktı",
@@ -15058,6 +15008,7 @@
       "share_diagram_show": "Paylaşım nasıl çalışır",
       "share_diagram_state_off": "Paylaşım kapalı",
       "share_diagram_state_on": "Paylaşım açık",
+      "share_restarts_chats": "“Paylaş” anahtarını açtığınızda veya kapattığınızda açık sohbetleriniz yeniden başlatılabilir. Yanıt veren bir sohbet, yanıtı bitince yeniden başlatılır, ancak paylaşılan sunuculara yaptığı sürmekte olan çağrılar başarısız olabilir.",
       "share_switch_label": "MCP sunucusu paylaşımını aç",
       "share_toggle": "MCP paylaşımını etkinleştir",
       "sharing_failed": "Paylaşım değiştirilemedi. Anahtar, kaydedilmiş olanı gösteriyor.",
@@ -18107,6 +18058,7 @@
         "update_check_commands_unsupported": "Bu kurulumun güncelleme komutları Windows'ta çalışmaz. Kurulumu yapan araçla güncelleyin.",
         "update_error_gateway_still_running": "{{productName}} uygulamasının daha önce başlattığı arka plan ağ geçidi, bu güncellemenin değiştireceği dosyaları hâlâ kullanıyor. Güncellemeyi yüklemek için {{productName}} uygulamasından çıkın, aşağıdaki komutu Terminal'de çalıştırın, ardından {{productName}} uygulamasını yeniden açın. Komut yalnızca o arka plan ağ geçidini durdurur; sohbetleriniz ve ayarlarınız korunur.",
         "update_error_install_unknown": "Güncelleme yüklenirken bir sorun oluştu.",
+        "update_error_disk_space": "Güncelleme için diskte yaklaşık 2 GB boş alan gerekir. Yer açın, sonra yeniden deneyin.",
         "update_error_integrity": "İndirilen dosya bütünlük denetimini geçemedi ve silindi.",
         "update_error_misconfigured": "Bu derleme güncellemeleri denetleyemiyor. Düzeltmek için yeniden yükleyin.",
         "update_error_no_release": "Bu kanal için henüz bir güncelleme yayımlanmadı.",
@@ -20497,7 +20449,7 @@
         "loading_governance_policy": "Yönetişim ilkesi yükleniyor…",
         "loading_security_posture": "Güvenlik duruşu yükleniyor…",
         "no_enterprise_policy_in_effect": "Yürürlükte kurumsal ilke yok",
-        "no_policy_author_ceiling": "Ana makine yüzeyini sınırlayan bir ilke veya ana makine profili yok. Uygulama ve görev profilleri yine kendi kapsamlarını sınırlayabilir. Üst sınır belirlemek için <policy/> ve yüzey başına <profiles/> yazın.",
+        "no_policy_author_ceiling": "Ana makine yüzeyini sınırlayan bir ilke veya ana makine profili yok. Uygulama ve görev profilleri yine kendi kapsamlarını sınırlayabilir. Üst sınır belirlemek için <policy/> ve yüzey başına <profiles/> yazın. İlke değişikliği bir sonraki yeniden başlatmadan sonra görünür.",
         "no_rules_match": "“{{query}}” ile eşleşen kural yok.",
         "not_restricted": "Kısıtlanmamış",
         "nothing_allowed": "Hiçbir şeye izin verilmiyor",
@@ -21383,6 +21335,7 @@
         "unavailable_codex_voice": "Bu Codex sürümü veya hesabı sesi başlatamıyor. Codex'i güncelleyin ve ses kullanılabilirliğini denetleyin.",
         "unavailable_disabled": "Konuşmadan metne özelliği kapalı. Yukarıdan açın.",
         "unavailable_extra_missing": "Ses paketleri ağ geçidinin Python ortamında yüklü değil.",
+        "unavailable_custom_model": "Kendi konuşma modeli dosyanız kullanılamadı. Dosyayı kontrol edin veya Ayarlar → Ses bölümünde başka bir dosya seçin.",
         "unavailable_import_failed": "Konuşma tanıyıcı yüklü, ancak bu makinede başlatılamadı.",
         "unavailable_load_crashed": "Konuşma modelini yüklemeye yönelik son deneme {{productName}} uygulamasını çökertti; bu nedenle ses paketleri yeniden yüklenene kadar model bir daha yüklenmez. Ses paketlerini yeniden yükleyin veya aşağıdaki Sağlayıcı menüsünden başka bir sağlayıcıyı ya da Kapalı seçeneğini seçin.",
         "unavailable_model_missing": "Konuşma modeli henüz bu makinede değil. Aşağıdan indirin.",
@@ -22933,6 +22886,13 @@
     "cancel_failed": "İptal edilemedi.",
     "cancel_queued_send": "Kuyruktaki bu iletiyi iptal et",
     "cancel_work": "İptal",
+    "start_now": "Şimdi başlat",
+    "start_now_cost": "Bu turu ekip sınırının üzerinde çalıştırır. Kuyruktaki diğer turlar yerini korur. Aynı anda en fazla iki tur erken başlayabilir.",
+    "start_now_label": "Kuyruktaki bu iletiyi şimdi başlat",
+    "start_now_limit": "İki erken başlatma hakkı da kullanımda. Biri bitince yeniden deneyin.",
+    "start_now_memory": "Ana makine yeterli belleğin kullanılabilir olduğunu doğrulayamıyor. Biraz sonra yeniden deneyin.",
+    "start_now_failed": "Şimdi başlatılamadı.",
+    "started_ahead": "Ekip sahibi bir turu kuyruğun önüne geçirerek başlattı.",
     "composer_locked": "{{name}} yazıyor…",
     "composer_taken_over": "{{name}} yazmayı devraldı",
     "console_link": "Konsolu aç",
@@ -23435,6 +23395,13 @@
       "state_failed": "{{productName}} uygulamasına ulaşılamadı",
       "allow_mic": "Ayarlar'da mikrofona izin verin",
       "busy": "Önceki istek hâlâ sürüyor",
+      "not_taken": "Bu sohbet boşalana kadar bekleyin, sonra yeniden gönderin.",
+      "not_taken_editor": "Sohbette bekleyen iletiyi düzenlemeyi bitirin, sonra yeniden gönderin.",
+      "not_taken_stopping": "Biraz bekleyin, sonra yeniden gönderin.",
+      "not_taken_paused": "Ekibi {{productName}} içinde devam ettirin, sonra yeniden gönderin.",
+      "not_taken_sign_in": "Oturum açın, sonra bekleyen iletiyi sohbet sayfasından gönderin.",
+      "activity_read_failed": "Yeniden istemek için bunu açın. {{productName}} yardımcılarının izini kaybetti, bu yüzden artık tıklayamaz veya yazamazlar.",
+      "activity_read_failed_open": "Sürdürmek için yeniden isteyin. {{productName}} yardımcılarının izini kaybetti, bu yüzden artık tıklayamaz veya yazamazlar.",
       "computer_use_off": "Ayarlar'da Bilgisayar Kullanımını açın",
       "send_failed": "Gönderilemedi. Yeniden deneyin.",
       "action_failed": "Yapılamadı. Yeniden deneyin.",

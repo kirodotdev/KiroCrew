@@ -299,6 +299,7 @@
     "resource_critical": "Speicher kritisch",
     "resource_posture_tooltip_critical": "Auf diesem Computer ist der Arbeitsspeicher sehr knapp ({{gb}} GB frei). Vermeide aufwendige parallele Arbeit.",
     "resource_posture_tooltip_tight": "Auf diesem Computer ist der Arbeitsspeicher knapp ({{gb}} GB frei). Aufwendige Arbeit kann langsamer laufen.",
+    "resource_posture_tooltip_tight_no_figure": "Auf diesem Computer ist der Arbeitsspeicher knapp. Aufwendige Arbeit kann langsamer laufen.",
     "resource_tight": "Wenig Speicher",
     "subagent_cap": "Limit: {{cap}}",
     "notifications": "Benachrichtigungen",
@@ -491,6 +492,12 @@
       "app_off": "Diese App ist ausgeschaltet und kann den Browser nicht zeigen. Schalte sie unter Apps ein, um die Seite wieder zu sehen.",
       "actions": "Was der Bot getan hat"
     },
+    "chatDelete": {
+      "asked_by": "Die App {{app}} möchte diesen Chat mit dem gesamten Verlauf löschen. Das lässt sich nicht rückgängig machen.",
+      "confirm": "Chat löschen",
+      "running": "In diesem Chat läuft noch eine Antwort. Durch das Löschen wird sie abgebrochen.",
+      "title": "„{{title}}“ löschen?"
+    },
     "browserSites": {
       "add_title": "Neue Website erlauben?",
       "add_asked_by": "{{app}} möchte die Website unten zu den Seiten hinzufügen, die sein eigener Agent besuchen darf.",
@@ -506,6 +513,8 @@
   },
   "apps": {
     "backend": {
+      "server_down": "Server läuft nicht",
+      "server_down_retry": "Um es sofort erneut zu versuchen, deaktiviere {{app}} und aktiviere es wieder.",
       "restart_exhausted_title": "{{app}} kann nicht neu gestartet werden",
       "restart_exhausted_message_one": "{{app}} konnte {{count}}-mal in Folge nicht neu starten und versucht es weiterhin alle paar Minuten. Um es sofort erneut zu versuchen, deaktiviere {{app}} und aktiviere es wieder.",
       "restart_exhausted_message_other": "{{app}} konnte {{count}}-mal in Folge nicht neu starten und versucht es weiterhin alle paar Minuten. Um es sofort erneut zu versuchen, deaktiviere {{app}} und aktiviere es wieder."
@@ -600,73 +609,6 @@
       "mate_also_called": "auch {{identity}} genannt",
       "no_mates_yet_open": "Noch keine Bots — Bots-Seite öffnen",
       "action_open_crewmates": "Bots öffnen"
-    },
-    "crewCompanion": {
-      "accessory": {
-        "coffee": "Kaffee",
-        "noprop": "Kein Objekt",
-        "partyhat": "Partyhut",
-        "popper": "Knallbonbon",
-        "shades": "Sonnenbrille",
-        "sleepmask": "Schlafmaske"
-      },
-      "break": {
-        "breathe": {
-          "1": "Lust auf ein paar langsame Atemzüge?",
-          "2": "Eine Minute Atmen könnte helfen.",
-          "3": "Magst du kurz mit mir atmen?",
-          "4": "Lass uns zusammen ein paar langsame Atemzüge nehmen.",
-          "5": "Eine kurze Atempause, wenn du magst."
-        },
-        "distance": {
-          "1": "Schau kurz auf etwas in der Ferne.",
-          "2": "Gönn deinen Augen einen weiten Blick.",
-          "3": "Ruh deine Augen zwanzig Sekunden am Horizont aus.",
-          "4": "Schau kurz aus dem Fenster.",
-          "5": "Lass deinen Blick in die Ferne schweifen."
-        },
-        "stretch": {
-          "1": "Wie wär's mit einer Dehnung?",
-          "2": "Roll kurz die Schultern nach hinten.",
-          "3": "Steh auf und schüttel dich kurz aus.",
-          "4": "Dein Rücken hätte gern eine Dehnung.",
-          "5": "Eine kurze Dehnung, dann geht's weiter."
-        },
-        "water": {
-          "1": "Kurze Wasserpause?",
-          "2": "Zeit für einen Schluck Wasser.",
-          "3": "Dein Glas könnte einen Nachschub vertragen.",
-          "4": "Ein bisschen Wasser täte jetzt gut.",
-          "5": "Kurzer Trink-Check — magst du etwas trinken?"
-        }
-      },
-      "breathe": {
-        "start": "Mit mir atmen"
-      },
-      "gallery": {
-        "noArt": "Dieser Begleiter hatte keine verwendbaren Grafiken",
-        "saveFailed": "Speichern fehlgeschlagen"
-      },
-      "menu": {
-        "change_avatar": "Avatar wechseln",
-        "quit": "Begleiter ausschalten"
-      },
-      "notif": {
-        "finishedTask": "Aufgabe erledigt",
-        "jobs_finished": "{{count}} Aufgaben abgeschlossen",
-        "open_session": "Sitzung öffnen",
-        "stoppedNamed": "Abgebrochen: {{name}}",
-        "taskStopped": "Aufgabe abgebrochen"
-      },
-      "panel": {
-        "breathe": {
-          "title": "Kurze Atempause?"
-        },
-        "close": "Schließen"
-      },
-      "state": {
-        "approval_pending": "Freigabe ausstehend"
-      }
     },
     "mochi": {
       "approval": {
@@ -1837,7 +1779,7 @@
       "trust_default_tip_title": "Vertrauen als Standard festlegen?",
       "gateway_yolo_locked": "YOLO ist für das ganze Gateway an. Schalte es in den Einstellungen aus, um hier einen Modus zu wählen.",
       "open_settings": "Einstellungen öffnen",
-      "chats_loading": "Die Chats werden noch geladen. Wähle den Modus gleich noch einmal.",
+      "chats_loading": "Die Chats werden noch geladen. Versuche es gleich noch einmal.",
       "chat_yolo_failed": "YOLO konnte in diesem Chat nicht eingeschaltet werden. Versuche es erneut.",
       "mode_not_saved": "Der Modus konnte nicht gespeichert werden und wurde nicht geändert. Versuche es erneut.",
       "pick_superseded": "Eine neuere Moduswahl in diesem Chat hat diese ersetzt.",
@@ -4186,6 +4128,7 @@
       "set_these_in_the_server_config_before_enabling_i": "Lege diese in der Serverkonfiguration fest, bevor du sie aktivierst.",
       "source": "Quelle",
       "v": "v",
+      "no_install_plan": "Dieser Eintrag sagt nicht, wie er ausgeführt wird, und kann daher nicht von hier hinzugefügt werden.",
       "waiting_for_the_install_plan_to_load": "Warten auf das Laden des Installationsplans",
       "detail_load_failed": "Die Details dieses Servers konnten nicht geladen werden.",
       "search_failed": "Die Registry konnte nicht durchsucht werden. Bitte erneut versuchen.",
@@ -8365,6 +8308,8 @@
         "reason_jobs_one": "Der geplante Job {{jobs}} liefert seine Ergebnisse in diesen Chat. Solange der Chat geschlossen ist, kommen sie als Benachrichtigungen, bis du ihn wieder öffnest.",
         "reason_jobs_other": "Die geplanten Jobs {{jobs}} liefern ihre Ergebnisse in diesen Chat. Solange der Chat geschlossen ist, kommen sie als Benachrichtigungen, bis du ihn wieder öffnest."
       },
+      "pin_failed": "Diese Sitzung konnte nicht angepinnt werden",
+      "unpin_failed": "Diese Sitzung konnte nicht entpinnt werden",
       "reload_failed": "Sitzung konnte nicht neu geladen werden. Der Agent ist möglicherweise mitten in einem Durchlauf oder das Gateway ist nicht erreichbar; versuche es erneut, wenn die Sitzung inaktiv ist.",
       "duplicate_unreachable": "Diese Sitzung konnte nicht dupliziert werden. {{productName}} ist nicht erreichbar. Prüfe deine Verbindung und versuche es erneut.",
       "reload_failed_subagents": "Unteragenten arbeiten noch an dieser Sitzung. Versuche es erneut, wenn sie fertig sind.",
@@ -10460,6 +10405,8 @@
         "throttle_resuming": "Anfragen werden gedrosselt — diese Antwort wird fertiggestellt…"
       },
       "gatewayNotice": {
+        "context_overflow_compacting": "Dieser Chat ist zu groß zum Senden. Er wird komprimiert, damit es weitergeht.",
+        "context_overflow_removing_images": "Dieser Chat ist zu groß zum Senden. Die Bilder werden entfernt, damit es weitergeht.",
         "terminal_output_not_read": "Der Agent kann die Ausgabe dieses Befehls nicht sehen. Füge sie in deine Nachricht ein, wenn der Agent sie braucht.",
         "terminal_output_waiting": "Der Agent erhält die Ausgabe dieses Befehls mit deiner nächsten Nachricht.",
         "turn_limit_minutes_one": "{{count}} Minute",
@@ -10611,6 +10558,7 @@
         "terminal_output_not_queued_secret": "Füge die Ausgabe selbst ein, wenn der Agent sie braucht. Sie sah wie ein Passwort oder Schlüssel aus.",
         "program_wake_failed": "Dieser Bot ist an der Anfrage deines Programms (ref: {{ref}}) gescheitert und versucht es nicht erneut. Prüfe, was er bereits getan hat, und lass dein Programm die Anfrage dann erneut senden.",
         "background_job_memory_stopped": "Der Arbeitsspeicher ist fast voll, daher stoppt {{productName}} die Hintergrundaufgabe „{{description}}“ in diesem Chat. Von den Hintergrundaufgaben, die gemessen und gestoppt werden konnten, belegte diese den meisten Speicher ({{mb}} MB).",
+        "queue_removal_unsaved": "Eine wartende Nachricht wurde entfernt, aber das ist noch nicht gespeichert. Wenn sie nach einem Neustart ausgeführt wird, stoppe sie.",
         "webhook_message_waiting": "Eine Webhook-Nachricht wartet, weil die Webhook-Einstellungen nicht gelesen werden können. Sie wird ausgeführt, sobald das wieder geht."
       },
       "turnBlock": {
@@ -11457,6 +11405,8 @@
         "stopped_shutdown": "Gestoppt, als Kiro beendet wurde",
         "stopped_memory": "Gestoppt, weil es zu viel Speicher belegte",
         "stopped_trust_expired": "Gestoppt, weil die Vertrauensfreigabe dafür abgelaufen ist",
+        "stopped_time_limit": "Gestoppt, weil das 2-Stunden-Limit erreicht war",
+        "stopped_run_deadline": "Gestoppt, weil die Ausführung beendet war oder ein Limit erreicht hat",
         "waiting_for_approval": "Wartet auf deine Genehmigung",
         "wake_job_end": "Hintergrundaufgabe beendet, Kiro hat weitergemacht",
         "wake_check_in": "Kiro hat eine Hintergrundaufgabe geprüft",
@@ -14171,6 +14121,7 @@
       "share_all_list_aria": "Zu teilende Server",
       "share_all_confirm": "Diese {{count}} aktivieren",
       "share_all_cancel": "Abbrechen",
+      "share_restarts_chats": "Wenn du „Teilen“ ein- oder ausschaltest, können deine offenen Chats neu starten. Ein Chat, der gerade antwortet, startet nach seiner Antwort neu, aber seine laufenden Aufrufe an geteilte Server können fehlschlagen.",
       "enable_all_review_skipped_names": "Übersprungen: {{names}}.",
       "approval_not_approvable_here": "Der Befehl dieses Servers kann nicht zum Teilen freigegeben werden, daher läuft er in jeder Sitzung weiter.",
       "approval_over_launch_cap": "Zu viele Agenten starten diesen Server mit unterschiedlichen Einstellungen (das Limit ist {{cap}}). Nimm ihn aus einigen Agenten heraus und drücke dann Entfernen: Der Server bleibt, nur das Teilen endet, und sein Schalter kommt zurück, damit du ihn wieder teilen kannst.",
@@ -16424,6 +16375,7 @@
         "update_check_image_release_notes": "Versionshinweise",
         "update_error_install_unknown": "Beim Installieren des Updates ist ein Fehler aufgetreten.",
         "update_error_gateway_still_running": "Das Hintergrund-Gateway, das {{productName}} zuvor gestartet hat, verwendet noch die Dateien, die dieses Update ersetzt. Um das Update zu installieren, beende {{productName}}, führe den Befehl unten im Terminal aus und öffne {{productName}} dann erneut. Der Befehl beendet nur dieses Hintergrund-Gateway; deine Chats und Einstellungen bleiben erhalten.",
+        "update_error_disk_space": "Das Update braucht etwa 2 GB freien Speicherplatz. Gib Speicherplatz frei und versuche es dann erneut.",
         "update_error_integrity": "Der Download hat die Integritätsprüfung nicht bestanden und wurde verworfen.",
         "update_error_misconfigured": "Dieser Build kann nicht nach Aktualisierungen suchen. Installiere ihn neu, um dies zu beheben.",
         "update_error_no_release": "Für diesen Kanal wurde noch keine Aktualisierung veröffentlicht.",
@@ -18098,7 +18050,7 @@
         "all_allowed": "Alle erlaubt",
         "allow_list_rules": "Zulassungsliste · {{rules}}",
         "block_list_rules": "Verbotsliste · {{rules}}",
-        "no_policy_author_ceiling": "Keine Richtlinie und kein Host-Profil begrenzt die Host-Oberfläche. App- und Aufgabenprofile können ihre eigenen Bereiche weiter begrenzen. Um eine Obergrenze festzulegen, schreib <policy/> und <profiles/> pro Oberfläche.",
+        "no_policy_author_ceiling": "Keine Richtlinie und kein Host-Profil begrenzt die Host-Oberfläche. App- und Aufgabenprofile können ihre eigenen Bereiche weiter begrenzen. Um eine Obergrenze festzulegen, schreib <policy/> und <profiles/> pro Oberfläche. Eine Änderung der Richtlinie wirkt nach dem nächsten Neustart.",
         "rule_count_one": "{{count}} Regel",
         "rule_count_other": "{{count}} Regeln",
         "built_in_rules_enforced_note": "{{enabled}} von {{total}} integrierten Regeln werden durchgesetzt.",
@@ -19298,6 +19250,7 @@
         "unavailable_provider_off": "Sprache ist an, aber der Anbieter steht auf „Aus“, daher hört nichts zu. Wähle unten im Menü „Anbieter“ einen anderen Anbieter aus.",
         "unavailable_extra_missing": "Die Sprachpakete sind nicht in der Python-Umgebung des Gateways installiert.",
         "unavailable_no_wheel": "Für diesen Rechner gibt es keine vorgebaute Spracherkennung. Wähle „Transcribe (AWS)“ als Anbieter (dein Audio geht an AWS und wird deinem AWS-Konto berechnet) oder schalte die Spracheingabe aus. {{productName}} mit pip statt als Desktop-App installiert? Dann kannst du stattdessen einen C++-Compiler und CMake installieren und die Sprachpakete erneut installieren.",
+        "unavailable_custom_model": "Deine eigene Sprachmodelldatei konnte nicht verwendet werden. Prüfe sie oder wähle unter Einstellungen → Sprache eine andere.",
         "unavailable_import_failed": "Die Spracherkennung ist installiert, konnte auf diesem Rechner aber nicht geladen werden.",
         "unavailable_unsupported_cpu": "Die Spracherkennung kann auf dem Prozessor dieses Rechners nicht laufen, daher wird sie nicht geladen. Wähle unten im Menü „Anbieter“ „Transcribe (AWS)“ (dein Audio geht an AWS und wird deinem AWS-Konto berechnet) oder schalte oben „Aktiviert“ aus. {{productName}} mit pip statt als Desktop-App installiert? Dann kannst du die Spracherkennung stattdessen auf diesem Rechner aus dem Quellcode neu bauen.",
         "unavailable_load_crashed": "Der letzte Versuch, das Sprachmodell zu laden, hat {{productName}} abstürzen lassen; es wird deshalb erst wieder geladen, wenn die Sprachpakete neu installiert sind. Installiere die Sprachpakete neu oder wähle unten im Menü „Anbieter“ einen anderen Anbieter oder „Aus“.",
@@ -23056,6 +23009,13 @@
     "already_approved": "Bereits anderswo freigegeben",
     "already_rejected": "Bereits anderswo abgelehnt",
     "cancel_work": "Abbrechen",
+    "start_now": "Jetzt starten",
+    "start_now_cost": "Führt diesen Durchlauf über das Crew-Limit hinaus aus. Andere wartende Durchläufe behalten ihren Platz. Bis zu zwei können gleichzeitig vorzeitig starten.",
+    "start_now_label": "Diese wartende Nachricht jetzt starten",
+    "start_now_limit": "Beide vorzeitigen Starts sind belegt. Versuche es erneut, wenn einer endet.",
+    "start_now_memory": "Der Host kann nicht bestätigen, dass genügend Arbeitsspeicher verfügbar ist. Versuche es gleich noch einmal.",
+    "start_now_failed": "Sofortstart fehlgeschlagen.",
+    "started_ahead": "Der Crew-Besitzer hat einen Durchlauf vor der Warteschlange gestartet.",
     "setup_tailscale_body": "Teammitglieder in deinem Tailnet verbinden sich über Tailscale, jeweils mit ihrem Tailnet-Login benannt.",
     "cancel_queued_send": "Diese wartende Nachricht abbrechen",
     "invite_restart_needed": "Starte Crew neu, um die Anmeldung per Tailnet zu aktivieren.",
@@ -23435,6 +23395,13 @@
       "state_failed": "{{productName}} ist nicht erreichbar",
       "allow_mic": "Erlaube das Mikrofon in den Einstellungen",
       "busy": "Arbeitet noch an der letzten Anfrage",
+      "not_taken": "Warte, bis dieser Chat frei ist, und sende dann noch einmal.",
+      "not_taken_editor": "Beende die Bearbeitung der wartenden Nachricht im Chat und sende dann noch einmal.",
+      "not_taken_stopping": "Warte einen Moment und sende dann noch einmal.",
+      "not_taken_paused": "Setze die Crew in {{productName}} fort und sende dann noch einmal.",
+      "not_taken_sign_in": "Melde dich an und sende dann die wartende Nachricht auf der Chat-Seite.",
+      "activity_read_failed": "Öffne das hier, um noch einmal zu fragen. {{productName}} hat seine Helfer aus den Augen verloren, daher können sie nicht mehr klicken oder tippen.",
+      "activity_read_failed_open": "Frag noch einmal, um fortzufahren. {{productName}} hat seine Helfer aus den Augen verloren, daher können sie nicht mehr klicken oder tippen.",
       "computer_use_off": "Schalte Computer Use in den Einstellungen ein",
       "send_failed": "Senden fehlgeschlagen. Versuche es erneut.",
       "action_failed": "Das hat nicht geklappt. Versuche es erneut.",

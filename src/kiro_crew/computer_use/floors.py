@@ -69,6 +69,8 @@ from kiro_crew.computer_use.types import (
     OMITTED_BLANK_FRAME,
     OMITTED_MINIMIZED,
     OMITTED_WINDOW_CHANGED,
+    PAGE_OFF_SCREEN,
+    PAGE_PLACE_UNKNOWN,
     AppRef,
     Snapshot,
     SnapshotRequest,
@@ -80,6 +82,8 @@ logger = logging.getLogger(__name__)
 WITHHELD_SECURE = "secure"
 WITHHELD_INCOMPLETE = "incomplete"
 WITHHELD_NO_WINDOW = "no_window"
+WITHHELD_PAGE_OFF_SCREEN = PAGE_OFF_SCREEN
+WITHHELD_PAGE_PLACE_UNKNOWN = PAGE_PLACE_UNKNOWN
 
 ERR_POINT_OUTSIDE_WINDOW = (
     "the point ({x}, {y}) is outside {app}'s window, so the click could land in another "
@@ -122,7 +126,7 @@ def screenshot_withheld_reason(snap: Snapshot) -> "str | None":
         return WITHHELD_INCOMPLETE
     if snap.app.window_id <= 0:
         return WITHHELD_NO_WINDOW
-    return None
+    return snap.page_unseen or None
 
 
 def screenshot_permitted(snap: Snapshot) -> bool:
@@ -164,6 +168,8 @@ _LIVE_WITHHELD_REASONS = {
     WITHHELD_SECURE: live_source.REASON_SECURE_FIELD,
     WITHHELD_INCOMPLETE: live_source.REASON_WALK_INCOMPLETE,
     WITHHELD_NO_WINDOW: live_source.REASON_WINDOW_UNAVAILABLE,
+    WITHHELD_PAGE_OFF_SCREEN: live_source.REASON_WINDOW_UNAVAILABLE,
+    WITHHELD_PAGE_PLACE_UNKNOWN: live_source.REASON_WINDOW_UNAVAILABLE,
 }
 _LIVE_OMITTED_REASONS = {
     OMITTED_MINIMIZED: live_source.REASON_MINIMIZED,
@@ -389,6 +395,8 @@ __all__ = [
     "ERR_POINT_UNCONFINED",
     "WITHHELD_INCOMPLETE",
     "WITHHELD_NO_WINDOW",
+    "WITHHELD_PAGE_OFF_SCREEN",
+    "WITHHELD_PAGE_PLACE_UNKNOWN",
     "WITHHELD_SECURE",
     "LIVE_WALK_REUSE_SECS",
     "LiveWalks",

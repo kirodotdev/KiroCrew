@@ -1855,6 +1855,7 @@
             "stt_codex_sandbox_unavailable",
             "stt_codex_voice_unavailable",
             "stt_consent_required",
+            "stt_custom_model_unusable",
             "stt_decode_failed",
             "stt_extra_missing",
             "stt_import_failed",

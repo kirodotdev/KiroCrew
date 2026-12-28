@@ -31,6 +31,7 @@ import test_sandbox_refactor_facade as shared
 
 from kiro_crew import (
     platform_compat,
+    platform_compat_bundle,
     platform_compat_descendants,
     platform_compat_files,
     platform_compat_identity,
@@ -57,6 +58,7 @@ pytestmark = pytest.mark.xdist_group(name="tree_scan_sandbox_refactor_facade")
 _CARVED: dict[str, ModuleType] = {
     m.__name__: m
     for m in (
+        platform_compat_bundle,
         platform_compat_native,
         platform_compat_proctable,
         platform_compat_runtime,
@@ -182,6 +184,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         read_proc_status_int proc_child_map proc_cpu_jiffies_for_pids _proc_children
         _parse_cpu_jiffies _proc_cpu_jiffies
         """.split()),
+    "kiro_crew.platform_compat_bundle": tuple(
+        "BUNDLED_BACKEND_DIST_DIRNAME is_bundled_interpreter".split()
+    ),
     "kiro_crew.platform_compat_runtime": tuple("""
         _UTF8_PROCESS_ENV _ensure_utf8_process_environment _KEPT_FOR_REEXEC keep_for_reexec
         kept_for_reexec _WHEEL_APPLY_MODULE cancel_wheel_applies_in_flight hard_exit
@@ -189,9 +194,10 @@ _MOVED: dict[str, tuple[str, ...]] = {
         REEXEC_CHILDREN_ENV _publish_children_for_successor _withdraw_children_for_successor
         _drop_workspace_fallback_for_successor _restore_workspace_fallback
         reexec_launcher reexec_python_module
+        DESKTOP_RESTARTS_ENV DESKTOP_RESTART_EXIT_CODE _leave_restart_to_desktop
         execv_target_available _POST_DRAIN_EXEC_FAILURE_EXIT _EXIT_FLUSH_DEADLINE_SECS
         exit_after_failed_restart_exec _drain_event_log_for_exit _WINDOWS_ARM_MACHINES
-        is_windows_on_arm BUNDLED_BACKEND_DIST_DIRNAME is_bundled_interpreter
+        is_windows_on_arm
         _PYTHON_OPTIONS_WITH_VALUES isolated_python_argv _soften_non_unicode_posix_streams
         ensure_utf8_console _NO_CWD_LOOKUP _NO_CWD_LOOKUP_OURS startfile_with_user_lookup
         _ENABLE_PROCESSED_OUTPUT _ENABLE_VIRTUAL_TERMINAL_PROCESSING _VT_OUTPUT_MODE
@@ -207,6 +213,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         symlink_or_junction _ISJUNCTION _FILE_ATTRIBUTE_REPARSE_POINT
         _IO_REPARSE_TAG_MOUNT_POINT _is_junction_fallback _IO_REPARSE_TAG_NAME_SURROGATE
         lstat_is_name_surrogate _StrOrPath strip_extended_length_prefix is_link_or_junction
+        _one_lstat_link_or_junction
         first_linked_ancestor unlink_link_or_junction _windows_handle_identity
         _windows_file_identity opened_file_identity opened_path_identity_matches _WIN_DELETE
         _WIN_FILE_WRITE_ATTRIBUTES _WIN_GENERIC_READ _WIN_GENERIC_WRITE
@@ -409,7 +416,11 @@ _BOUND_HERE: frozenset[str] = frozenset("""
 _CARVED_IMPORTS: dict[str, frozenset[str]] = {
     "kiro_crew.platform_compat_proctable": frozenset({"kiro_crew.platform_compat_native"}),
     "kiro_crew.platform_compat_runtime": frozenset(
-        {"kiro_crew.platform_compat_native", "kiro_crew.platform_compat_proctable"}
+        {
+            "kiro_crew.platform_compat_bundle",
+            "kiro_crew.platform_compat_native",
+            "kiro_crew.platform_compat_proctable",
+        }
     ),
     "kiro_crew.platform_compat_links": frozenset(
         {

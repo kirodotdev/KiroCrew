@@ -339,7 +339,6 @@ _BLOCK_ORDER_OMITTED = {
     "mcp_servers": "§2 per-turn table",
     "aws_access": "§2 per-turn table",
     "worker_mcp": "§2 per-turn table",
-    "approval_mode": "§2 per-turn table",
     "slack_sender": "§2 per-turn table",
     "user_display": "§2 per-turn table",
     "reply_format_rules": "§2 per-turn table",

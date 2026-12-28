@@ -226,6 +226,17 @@ async def handle_list_apps(request: web.Request) -> web.Response:
             app["backend_status"] = {
                 "restart_exhausted": {"attempts": ceiling},
             }
+        elif (
+            app.get("enabled")
+            and app.get("resources", "gateway") == "gateway"
+            and app.get("manifest", {}).get("backend", {}).get("entryPoint")
+        ):
+            # A start in flight and an adopted server have a record, so none runs here: its
+            # start failed or was refused, or an update has stopped it for the moment. An
+            # enable that has not begun its start reads the same: that is true at that
+            # moment, and the next read after the start takes it away.
+            # Enabling a self-managed app starts none.
+            app["backend_status"] = {"running": False}
         health = hook_health.get(app["name"])
         if health:
             if health.get("issues"):

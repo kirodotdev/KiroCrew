@@ -1224,7 +1224,7 @@ async def test_each_new_or_changed_permission_is_audited(monkeypatch: Any, tmp_p
     allowed = {"gh": True}
     audited: list[bool] = []
 
-    def permitted(key: str, agent: str, server: str, *, audit: bool = False, app: str = "") -> bool:
+    def permitted(key: str, agent: str, server: str, *, audit=False, app="", **_kw: Any) -> bool:
         if audit:
             audited.append(allowed[server])
         return allowed[server]
@@ -1243,7 +1243,7 @@ async def test_each_new_or_changed_permission_is_audited(monkeypatch: Any, tmp_p
 async def test_a_rebound_chat_gets_its_own_first_audit(monkeypatch: Any, tmp_path: Path) -> None:
     audited: list[tuple[str, str]] = []
 
-    def permitted(key: str, agent: str, server: str, *, audit: bool = False, app: str = "") -> bool:
+    def permitted(key: str, agent: str, server: str, *, audit=False, app="", **_kw: Any) -> bool:
         if audit:
             audited.append((agent, app))
         return True
@@ -1490,7 +1490,7 @@ async def test_the_request_deadline_covers_the_write() -> None:
 @pytest.mark.asyncio
 async def test_the_audited_answer_is_the_one_acted_on(monkeypatch: Any, tmp_path: Path) -> None:
     # The ceiling denies between the plain read and the audited one.
-    def permitted(key: str, agent: str, server: str, *, audit: bool = False, app: str = "") -> bool:
+    def permitted(key: str, agent: str, server: str, *, audit=False, app="", **_kw: Any) -> bool:
         return not audit
 
     monkeypatch.setattr(auto_boot, "mcp_server_permitted", permitted)

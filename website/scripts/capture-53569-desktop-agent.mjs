@@ -10,7 +10,8 @@
  * step's words), that face paused, the opened run with its steps, an approval and
  * a question that open it, that question locked from the person's
  * Stop while the stop is on its way, a security-rule override card, a streamed
- * reply, the opened run's head row once the run is over (with New), the face a
+ * reply, a run whose sub-agents work on after the chat's own turn and one ended because
+ * nobody could tell whether they did, the opened run's head row once the run is over (with New), the face a
  * run ends with (done with its reply, stopped, not done with a refused step), the
  * voice setup link, each error line the panel shows, and the Permissions card's
  * failed read with Retry. A reply read aloud shows Stop reading in the slot and
@@ -133,6 +134,7 @@ const CLICKING = call('c3', 'computer_click', { app: 'Notes', element: 12 }, fal
 const CLICKED = { ...CLICKING, meta: { ...CLICKING.meta, done: true, status: 'completed' } }
 const TYPED = call('c4', 'computer_type_text', { app: 'Notes', text: 'milk' }, true)
 const ENTER = call('c5', 'computer_press_key', { app: 'Notes', key: 'Return' }, true)
+const HELPERS_REPLY = said('I gave the two notes to two helpers. They are at it now.')
 const DONE_REPLY = said('I added **milk** to your Groceries note, under the eggs.')
 /** Six clicks in a row in Notes, each returned: one row with a count. */
 const SIX_CLICKS = [6, 7, 8, 9, 10, 11].map(n => call(`c${n}`, 'computer_click', { app: 'Notes', element: n }, true))
@@ -508,6 +510,29 @@ async function newShowsItsWord(page) {
   assert('New shows its word', label === 'New', label)
 }
 
+/** A request that the chat refuses with *why*, then what *after* makes of the panel. */
+const refusedScene = (name, why, line, after) => ({
+  name,
+  state: agentState(),
+  input: 'typing',
+  view0: 'pill',
+  routes: (path, route, method) => {
+    if (method !== 'POST') return false
+    if (path === '/api/computer-use/desktop-agent/ask') return json(route, { slot: SLOT, session_key: `dashboard:${SLOT}`, stops: 0 }).then(() => true)
+    return path === '/api/chat' ? json(route, { error: 'refused', code: 'desktop_agent_not_taken', why }, 409).then(() => true) : false
+  },
+  act: async (page, ctl) => {
+    await page.getByTestId('desktop-agent-field').fill('Add milk to my groceries')
+    await page.getByTestId('desktop-agent-send').click()
+    await page.getByTestId('desktop-agent-error').waitFor({ timeout: 5_000 })
+    await after(page, ctl)
+  },
+  check: async page => {
+    assert('the words are back in the field', (await page.getByTestId('desktop-agent-field').inputValue()) === 'Add milk to my groceries')
+    assert('the step to take', (await page.getByTestId('desktop-agent-error').innerText()).trim() === line, await page.getByTestId('desktop-agent-error').innerText())
+  },
+})
+
 const PANEL_SCENES = [
   {
     name: 'panel-idle-pill',
@@ -829,6 +854,33 @@ const PANEL_SCENES = [
     },
   },
   {
+    // The chat's own turn answered, and sub-agents of the run work on.
+    name: 'panel-helpers-working',
+    state: agentState({ state: 'running', target_app: 'Notes', helpers: true }),
+    rows: [REQUEST, LAUNCHED, READ, CLICKED, HELPERS_REPLY],
+    view0: 'mark',
+    act: openIsland,
+    check: async page => {
+      assert('still working', (await page.getByTestId('desktop-agent-now').innerText()).trim() === 'Working in Notes')
+      assert('what the chat said', (await page.getByTestId('desktop-agent-reply').innerText()).includes('two helpers'))
+      assert('Pause and Stop stay', await page.getByTestId('desktop-agent-pause').isVisible() && await page.getByTestId('desktop-agent-stop').isVisible())
+      assert('the field for what joins it', await page.getByTestId('desktop-agent-field').isVisible())
+    },
+  },
+  {
+    name: 'panel-helpers-unread',
+    state: agentState({ state: 'running', target_app: 'Notes', helpers: true }),
+    rows: [REQUEST, LAUNCHED, READ, CLICKED, HELPERS_REPLY],
+    view0: 'mark',
+    act: (page, ctl) => endRun(page, ctl, agentState({ state: 'idle', reason: 'activity_unreadable' }), 'not-done'),
+    check: async page => {
+      assert('chip reads Not done', (await chipText(page)).includes('Not done') || (await statusOf(page)) === 'Not done', await chipText(page))
+      const line = page.getByTestId('desktop-agent-ending-error')
+      assert('it says what to do', (await line.innerText()).includes('Open this to ask again.'))
+      assert('the whole line shows', await line.evaluate(el => [el, ...el.querySelectorAll('*')].every(at => at.scrollHeight <= at.clientHeight + 1 || getComputedStyle(at).display === 'inline')))
+    },
+  },
+  {
     name: 'panel-stopped-mark',
     state: RUNNING,
     rows: [REQUEST, LAUNCHED, READ, CLICKED],
@@ -922,6 +974,32 @@ const PANEL_SCENES = [
       assert('no hand-off', (await page.getByTestId('desktop-agent-error').innerText()).includes('Ask the agent') === false)
       assert('the error on one line, as the panel has room for it', (await textLines(page.getByTestId('desktop-agent-error'))) === 1)
       assert('under the pill', (await panelOf(page).getAttribute('data-view')) === 'pill')
+    },
+  },
+  // Words the chat did not take: they are back in the field, with the step to take.
+  refusedScene('panel-not-taken-paused', 'paused', 'Resume the crew in Kiro Crew, then send again.', async () => {}),
+  refusedScene('panel-not-taken-stopping', 'stopping', 'Wait a moment, then send again.',
+    async (page, ctl) => {
+      for (let tries = 0; tries < 10 && !(await page.getByTestId('desktop-agent-stop').count()); tries += 1) {
+        ctl.setState(agentState({ state: 'stopped', reason: 'person', target_app: 'Notes', helpers: true }))
+        await page.waitForTimeout(500)
+      }
+    }),
+  {
+    // The line of `panel-helpers-unread` does what it says.
+    name: 'panel-helpers-unread-opened',
+    state: agentState({ state: 'running', target_app: 'Notes', helpers: true }),
+    rows: [REQUEST, LAUNCHED, READ, CLICKED, HELPERS_REPLY],
+    view0: 'mark',
+    act: async (page, ctl) => {
+      await endRun(page, ctl, agentState({ state: 'idle', reason: 'activity_unreadable' }), 'not-done')
+      await page.getByTestId('desktop-agent-ending-error').click()
+      await viewIs(page, 'island')
+    },
+    check: async page => {
+      assert('the field is there', await page.getByTestId('desktop-agent-field').isVisible())
+      assert('it no longer asks to be opened', (await page.getByTestId('desktop-agent-error').innerText()).startsWith('Ask again to continue.'))
+      assert('no reply that says the helpers are at it', (await page.getByTestId('desktop-agent-reply').count()) === 0)
     },
   },
   {

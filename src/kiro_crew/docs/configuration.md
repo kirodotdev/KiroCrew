@@ -194,8 +194,9 @@ server keeps `agent.sandbox`. The values are `auto` (the standard tier) and
 floor never lowers a tier (`agent.sandbox: "strict"` stays `strict`). It is read
 only for those harnesses: an entry for Kiro CLI, KAS or Claude Code is ignored.
 It needs something that can apply the mask: a working sandbox backend, or on
-native Windows the harness mask that covers OpenAI Codex, OpenCode and GitHub
-Copilot CLI. Every other enforced harness is still refused on native Windows. A
+native Windows the harness mask that covers OpenAI Codex, OpenCode, GitHub
+Copilot CLI and Strands (a Strands chat is still refused there unless its
+provider needs no key, such as a local model). Every other enforced harness is still refused on native Windows. A
 change applies to sessions started after it; a chat already running
 keeps the tier it started with.
 
@@ -547,7 +548,7 @@ key-based route: see the `agent.strands_provider`, `agent.strands_model` and
 | `agent.apps_ui_stream_timeout_secs` | Total transfer deadline, in seconds, for ONE response body on the unauthenticated /apps/{name}/ui/ route. Clamped to 5..600; a value that is not a whole number loads as 30. Read per request, so an edit applies without a restart. There is no off switch: the route holds eight descriptor permits, and this deadline is what stops a client that quits draining its socket from holding one for as long as it stays connected — eight such clients would otherwise stop every app UI on the host. Raise it only when a real transfer on this host needs longer than the default allows. | `30` |
 | `agent.notify_override_expiry` | DM the Slack owner when a time-limited safety override (YOLO) expires. Disable to silence the recurring expiry DM; the dashboard banner still shows. | `true` |
 | `agent.kas_workflows` | Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by default. When on, a dashboard chat's model can start Kiro Agent workflow runs, the dashboard can start, follow and answer them, and the gateway reconnects a chat's interrupted runs when it starts. No effect unless the backend is Kiro Agent. | `false` |
-| `agent.kas_auto_background` | A long command in a Kiro Agent chat that gets background jobs (which needs `agent.agent_started_turns` on and an engine that offers them; see `dashboard.feature_previews` below, which says which chats get them) moves to a background job on its own after a while, or within a few seconds when you send a message into the running turn, and the chat goes on. `false` turns off only those automatic moves: a command that starts in the turn stays there until you move it (**Move to background** under a running call's tool row, or ⌃⇧B on macOS and Alt+Shift+B elsewhere, a shortcut the open chat takes only while its engine can move a call), and a command the model itself starts in the background still runs there. A cron run or a `spawn_run` sub-agent keeps moving them. A stored `false` is the only value that turns it off. Applies to chats started or resumed after the change. Settings → Chat → Advanced → **Move long commands to the background automatically** | `true` |
+| `agent.kas_auto_background` | A long command in a Kiro Agent chat that gets background jobs (which needs `agent.agent_started_turns` on and an engine that offers them; see `dashboard.feature_previews` below, which says which chats get them) moves to a background job on its own after a while, or within a few seconds when you send a message into the running turn, and the chat goes on. A background job, a server included, runs for at most 2 hours; then Kiro Crew stops it and says so in the chat. `false` turns off only those automatic moves: a command that starts in the turn stays there until you move it (**Move to background** under a running call's tool row, or ⌃⇧B on macOS and Alt+Shift+B elsewhere, a shortcut the open chat takes only while its engine can move a call), and a command the model itself starts in the background still runs there. A cron run or a `spawn_run` sub-agent keeps moving them. A stored `false` is the only value that turns it off. Applies to chats started or resumed after the change. Settings → Chat → Advanced → **Move long commands to the background automatically** | `true` |
 
 **Tool Search restart compatibility:** automatic fresh-session replay after a restart currently applies to direct dashboard conversations. Messaging-channel and dashboard-linked channel sessions continue using native session resume; if a deferred tool remains unavailable after one of those sessions resumes, set `agent.tool_search` to `false` until channel dispatchers support the same replay-settlement contract.
 
@@ -755,7 +756,7 @@ or decoder: Settings names Transcribe or turning voice off instead, and
 compressed audio uses a system FFmpeg, as in a source environment). In a source
 environment the recognizer and AWS client are the optional `voice` extra,
 installed as its own dependencies
-(`pip install "boto3>=1.34,<2" "amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5,<2"`):
+(`pip install "boto3>=1.34,<2" "amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5.3,<2"`):
 
 - **Intel Macs have no prebuilt recognizer.** Every other platform Kiro Crew
   supports (Apple silicon macOS, glibc and musl Linux on x86_64 and arm64, and
@@ -1643,7 +1644,7 @@ The path must resolve to a regular file inside the models folder. A name with `.
 
 The file is hashed on every load and is not used unless it matches the digest, so a file replaced in the models folder is refused rather than run. If either setting is missing or malformed, `custom` falls back to the default model with a warning.
 
-Only whisper.cpp ggml weights work. This picks a different model for the bundled recognizer, not a different recognizer.
+Only whisper.cpp ggml weights work; any other file is refused. This picks a different model for the bundled recognizer, not a different recognizer.
 
 ## Environment Variables
 
@@ -1653,6 +1654,7 @@ Only whisper.cpp ggml weights work. This picks a different model for the bundled
 | `KIROCREW_PORT` | Override the dashboard port | `5476` |
 | `KIROCREW_PROJECT_DIR` | Override the agent-config/skills project directory | Auto-detected |
 | `KIROCREW_WORKSPACE` | Override the workspace root. No subdirectory is appended; one surrounding quote pair is dropped and `~` is expanded. A value that is not absolute is logged and replaced by the platform default | Saved `workspace_dir`, else a platform default |
+| `KIROCREW_BOOT_IMAGE` | Set to `0` for a gateway that loads each of its files on its own and opens the dashboard once everything is loaded. Starts are slower; use it when a start misbehaves and you want to rule out the fast path. Set it where the gateway is started: it is read before `~/.kiro/crew/.env` | unset |
 | `KIROCREW_SCHEDULES` | Set to `0` (or `false`, `no`, `off`) to turn off the schedules a chat sets for itself: the `schedule`, `list` and `cancel` tools are not listed and nothing of it starts | on |
 | `KIROCREW_SKIP_MODEL_DOWNLOAD` | Set to `1` to skip the background embedding-model download at gateway startup (tests, CI, airgapped hosts) | unset |
 | `KIROCREW_EMBED_MODEL_URL` | Override HTTPS URL for the embedding-model GGUF; wins over `memory.embed_model_url` and the CDN default | unset |
@@ -1683,7 +1685,7 @@ service, so the service runs the same data home rather than a new, empty one in
 
 ### Timezone
 
-The `timezone` key affects three things:
+The `timezone` key affects these:
 
 - the `[CURRENT DATE]` line injected into every LLM prompt, so "today" is not
   ambiguous on a host whose system clock is UTC. The line names the zone in full
@@ -1691,6 +1693,8 @@ The `timezone` key affects three things:
   as `CST`, still says which one it is
 - cron schedule display (`kirocrew cron list`, the Slack Home Tab)
 - `skip_dates` evaluation for cron jobs
+- the days usage is counted in: the Usage tab's daily figures, `kirocrew usage`
+  and the once-a-day credit spike notice
 
 A per-job `timezone` on a cron job wins over this global value.
 
@@ -1794,7 +1798,7 @@ start. A policy minimum version still prepares a mandatory update.
 | The `cli.sh` managed venv (macOS, Linux) | Prepares it beside the running install and restarts onto it overnight |
 | pipx (what `cli.sh` uses when pipx is on `PATH`) or plain `pip` | Shows the update only |
 | Docker | Neither checks nor prepares. The About page says to pull a newer image |
-| The gateway bundled in the desktop app | Neither. The app's own updater owns it, reads the same switch, and installs overnight on macOS, Windows (its installer shows a progress window) and a Linux AppImage; a .deb or .rpm installs on your next quit |
+| The gateway bundled in the desktop app | Neither. The app's own updater owns it, reads the same switch, and installs overnight on macOS, Windows (an install for all users, or an update that could not be unpacked beforehand, shows the installer's progress window) and a Linux AppImage; a .deb or .rpm installs on your next quit |
 
 **Update** on a checkout applies, at the next start, when the tip of its branch
 carries a newer `__version__` than the running code, and then hard-resets to that

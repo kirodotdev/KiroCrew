@@ -41,6 +41,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk.background_job_contract import MOVED_JOBS
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION, STEER_ORIGIN_USER
+from kiro_crew.dashboard import background_job_limits as limits
 from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard import responsive_chat
 from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
@@ -518,26 +519,36 @@ async def test_a_silent_engine_holds_the_cancel_back_for_one_move_only(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_a_command_whose_job_would_be_stopped_at_once_stays_in_its_turn(monkeypatch):
-    """One place is left under the job cap: the first command takes it."""
+async def test_however_many_jobs_run_a_steered_command_moves(monkeypatch):
+    """No count of running jobs keeps a command in its turn; its job gets the time limit."""
     async with _chat(monkeypatch) as chat:
-        client = AcpSessionProvider(chat.handle, chat.rt, session_key=KEY)
-        for n in range(bt.MAX_RUNNING_JOBS - 1):
+        for n in range(25):
             bt.STORE.upsert("other", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
         dash_bt.install(SimpleNamespace(_slots={}))
         try:
             await chat.start_call("cmd-1")
             await chat.start_call("cmd-2")
+            assert kas_steer_move._running_commands(chat.handle) == ["cmd-1", "cmd-2"]
             await chat.handle.steer("what is 2+2?")
             await chat.tick(GRACE)
-            assert chat.moves == ["cmd-1"]
-            await chat.tick(GRACE + 1)
-            assert chat.moves == ["cmd-1"]
-            assert not client.steer_moving_command  # a Bot's chat falls back to its cancel
-            assert [t.stop_reason for t in bt.STORE.running(SID)] == [None]
-            bt.STORE.upsert("other", bt.BACKEND_KAS, "j0", status=bt.STATUS_COMPLETED)
-            await chat.tick(GRACE + 1)
             assert chat.moves == ["cmd-1", "cmd-2"]
+            # KAS's job for the moved call is timed as any other job.
+            sid = chat.handle._session_id
+            bt.STORE.upsert(sid, bt.BACKEND_KAS, "moved", status=bt.STATUS_RUNNING)
+            bt.STORE.upsert(sid, bt.BACKEND_KAS, "moved", tool_call_id="cmd-1")
+            stopped: list[tuple[str, str]] = []
+            monkeypatch.setattr(
+                dash_bt, "crew_stop", lambda _s, _sid, task, why, _n: stopped.append((task.id, why))
+            )
+            [limit] = [
+                f.__self__ for f in dash_bt._UNINSTALL if f.__qualname__ == "RunTimeLimit.close"
+            ]
+            for n in range(25):
+                bt.STORE.get("other", f"j{n}").started_awake += limits.MAX_RUN_SECS
+            # A second past it: exactly at it, a float can read as not due yet.
+            bt.STORE.get(sid, "moved").started_awake -= limits.MAX_RUN_SECS + 1
+            limit.check()
+            assert stopped == [("moved", bt.STOP_TIME_LIMIT)]
         finally:
             dash_bt.uninstall()
 
@@ -603,32 +614,6 @@ async def test_unread_steers_are_bounded_and_go_with_their_turn(monkeypatch):
         await chat.tick()
         assert chat.handle._steer_move_task.done()
         assert not chat.handle._steers_unread
-
-
-@pytest.mark.asyncio
-async def test_an_unanswered_move_takes_a_place_under_the_job_cap(monkeypatch):
-    """Another session's steer asks while this one's job is not in the store yet."""
-    async with _chat(monkeypatch) as chat:
-        for n in range(bt.MAX_RUNNING_JOBS - 1):
-            bt.STORE.upsert("other", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
-        dash_bt.install(SimpleNamespace(_slots={}))
-        try:
-            chat.move_answer = None
-            await chat.start_call("cmd-1")
-            await chat.start_call("cmd-2")
-            assert kas_steer_move._running_commands(chat.handle) == ["cmd-1", "cmd-2"]
-            await chat.handle.steer("what is 2+2?")
-            await chat.tick(GRACE)
-            assert chat.moves == ["cmd-1"]
-            assert kas_steer_move._running_commands(chat.handle) == []
-            [asked] = chat._frames(bt.METHOD_JOB_MOVE)
-            _feed(chat.reader, {"id": asked["id"], "result": {"outcome": "not_movable"}})
-            await async_wait_until(
-                lambda: not kas_steer_move._unanswered, describe=lambda: "no answer read"
-            )
-            assert kas_steer_move._running_commands(chat.handle) == ["cmd-1", "cmd-2"]
-        finally:
-            dash_bt.uninstall()
 
 
 def test_the_grace_is_below_the_bot_chats_cancel():

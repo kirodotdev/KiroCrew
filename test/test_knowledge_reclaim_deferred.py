@@ -399,7 +399,9 @@ class TestGatewayKick:
 
     def test_start_dashboard_kicks_after_the_listener_binds(self):
         source = inspect.getsource(srv.start_dashboard)
-        kick = "_kick_knowledge_orphan_reclaim(state)"
+        # Behind the last saved chat, which ``tab_restore`` waits for once the server is ready.
+        assert "_kick_knowledge_orphan_reclaim(state)" in inspect.getsource(srv._start_after_tabs)
+        kick = "tab_restore.serving(state, functools.partial(_start_after_tabs, state))"
         assert kick in source
         # The serving step: the pre-reserved socket is handed to SockSite and
         # listen()ed inside start_dashboard (the reservation itself binds

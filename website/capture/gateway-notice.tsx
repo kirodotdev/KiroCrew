@@ -48,6 +48,9 @@ const MORE_ROWS: ChatMessage[] = [
   row('notice', "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again.", {
     notice: 'webhook_message_waiting',
   }),
+  row('notice', 'A queued message was removed, but this is not saved yet. If it runs after a restart, stop it.', {
+    notice: 'queue_removal_unsaved',
+  }),
   row('error', '⟳ Connection lost — retrying…', { kind: 'transient_retry', notice: 'connection_lost_retrying' }),
   row('error', '⟳ Session busy — retrying…', { kind: 'transient_retry', notice: 'session_busy_retrying' }),
   row('error', '⟳ Recovering a stalled turn…', { kind: 'transient_retry', notice: 'turn_stalled_recovering' }),

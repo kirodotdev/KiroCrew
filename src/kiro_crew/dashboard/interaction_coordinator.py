@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT
+from kiro_crew.cron_service.claims import RUN_CLAIM
 from kiro_crew.dashboard.crew_api_question_index import (
     card_ended,
     card_opened,
@@ -214,6 +215,9 @@ class ApprovalCoordinator:
         if requester:
             one_line = " ".join("".join(c if c.isprintable() else " " for c in requester).split())
             record["requester"] = _bounded_purpose(_redact(one_line, redact_url, redact_secret))
+        # The job whose run asks, so the Schedule page can say that it waits.
+        if source == "cron" and (run := RUN_CLAIM.get()) is not None:
+            record["job_id"] = run[0]
         if person_only:
             record["person_only"] = True
             if yolo_answers:
@@ -591,6 +595,15 @@ def _card_payload(fields: dict[str, Any], brief: dict[str, str]) -> dict[str, An
     return payload
 
 
+def _tell_channel_thread(slot_key: str, card_id: str, session_key: str = "") -> None:
+    """Tell the Slack thread whose turn raised question *card_id* about it
+    (``channel_host.card_notice``). By kind alone: a question's text is the
+    asker's, and a browser step's card puts its target and paths in it."""
+    from kiro_crew.channel_host import card_notice
+
+    card_notice.note_card(slot_key, card_id, card_notice.QUESTION, session_key=session_key)
+
+
 class QuestionCoordinator:
     """Own stateless cards and legacy blocking question futures."""
 
@@ -742,6 +755,9 @@ class QuestionCoordinator:
             questions=safe_questions,
             native=native,
         )
+        if native:
+            # The running turn's own question: a Slack thread that started it is told.
+            _tell_channel_thread(slot_key, card_id)
         payload = {
             "slot": slot_key,
             "card_id": card_id,
@@ -1107,6 +1123,9 @@ class QuestionCoordinator:
         # keep it for the tool to collect even when the send itself reached nobody.
         clients = max(clients, 1)
         card_opened(state, payload, time.time() + retained["deadline"] - _monotonic())
+        if not future.done():
+            # Shown and still waiting: a Slack thread that started the turn is told.
+            _tell_channel_thread(slot_key, ask_id, session_key)
         if future.done():
             # Settled during the awaits above, when there was no question to end yet.
             card_ended(state, ask_id, retained["reason"])

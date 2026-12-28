@@ -480,8 +480,8 @@ class TestResolveLocalSource:
         assert src is None
         assert err == "local 'path' is required"
 
-    @pytest.mark.parametrize("bad", ["~\x00x", "~\ud800"], ids=ascii)
-    def test_a_home_path_with_a_nul_or_surrogate_is_not_a_directory(self, bad: str) -> None:
+    @pytest.mark.parametrize("bad", ["~\x00x", "~\ud800", "~no-such-user-here/pack"], ids=ascii)
+    def test_a_home_path_that_names_no_home_is_not_a_directory(self, bad: str) -> None:
         src, err = th._resolve_local_source(bad)
         assert src is None
         assert err is not None and "not a directory" in err

@@ -35,7 +35,7 @@ from kiro_crew.dashboard import crew_api_chat_stream_route
 from kiro_crew.dashboard import crew_api_chats as chats
 from kiro_crew.dashboard import crew_api_conversations, crew_api_events
 from kiro_crew.dashboard import crew_api_idempotency as idem
-from kiro_crew.dashboard import crew_api_instance, route_access, server
+from kiro_crew.dashboard import crew_api_instance, owed_tabs, route_access, server
 from kiro_crew.dashboard.chat import restore_open_slots, restore_open_slots_async
 from kiro_crew.dashboard.chat_folders import api_chat_folders
 from kiro_crew.dashboard.crew_api_contract_refusals import contract_refusals_middleware
@@ -61,6 +61,7 @@ from kiro_crew.testing.wait import async_wait_until
 
 OWNER = "U_HOST_OWNER"
 KEY = {"Idempotency-Key": "one-chat"}
+_NO_ERROR = {"code": "", "retry": ""}
 ROOT = Path(__file__).resolve().parents[1]
 _SPEC = ROOT / "docs/request-for-change/assets/crew-api"
 
@@ -233,6 +234,37 @@ async def test_the_id_works_at_once(crew) -> None:
     assert (await stream.json())["error"]["code"] == "turn_not_running"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    [names.ITEMS_PATH, crew_api_chat_stream_route.PATH, "/v1/crew/events?chat={chat_id}"],
+)
+async def test_the_id_works_at_once_while_the_saved_chats_come_back(
+    crew, monkeypatch, path
+) -> None:
+    """The chat of a 201 is open, so nothing it is asked waits for the others. An id no open
+    chat has may be one of those: it is unavailable for now, and unknown once all are back."""
+    monkeypatch.setattr(owed_tabs, "CHANGE_WAIT_SECONDS", 0)
+    crew.state.begin_slot_list_rebuild()
+    crew.state.owed_slot_keys_known.set()
+    crew.state.restoring_open_slots, crew.state.open_slots_restored = True, False
+    made = await crew.post()
+
+    async def _ask(chat: str) -> tuple[int, dict[str, str]]:
+        answer = await crew.http.get(path.replace("{chat_id}", chat))
+        code = (await answer.json()).get("error", {}).get("code", "")
+        return answer.status, {"code": code, "retry": answer.headers.get("Retry-After", "")}
+
+    known, unknown = made["id"], "chat_" + "f" * 32
+    turn = path == crew_api_chat_stream_route.PATH
+    found = (404, {"code": "turn_not_running", "retry": ""}) if turn else (200, _NO_ERROR)
+    assert await _ask(known) == found
+    assert await _ask(unknown) == (503, {"code": "instance_unavailable", "retry": "5"})
+    owed_tabs.end(crew.state)
+    assert await _ask(known) == found
+    assert await _ask(unknown) == (404, {"code": "not_found", "retry": ""})
+
+
 # ── what is refused, before anything is made ─────────────────────────────────
 
 
@@ -351,12 +383,13 @@ async def test_the_callers_content_type_does_not_reach_the_dashboards_create(cre
 
 
 @pytest.mark.asyncio
-async def test_a_create_while_the_saved_chats_are_opened_makes_nothing(crew, seen) -> None:
+async def test_a_create_while_the_saved_chats_are_opened_is_kept(crew) -> None:
+    old = await crew.post()
     crew.state.restoring_open_slots = True
-    await crew.refused({}, 503, "instance_unavailable", headers=KEY)
-    assert seen == []
-    crew.state.restoring_open_slots = False
-    await crew.post({}, headers=KEY)
+    crew.state.open_slots_restored = False
+    made = await crew.post({}, headers=KEY)
+    crew.restart()
+    assert {row["id"] for row in await crew.listed()} == {old["id"], made["id"]}
 
 
 # ── a create around the start-up restore ─────────────────────────────────────
@@ -419,7 +452,7 @@ async def test_a_create_before_the_restore_starts_keeps_the_saved_chats(crew) ->
 
 
 @pytest.mark.asyncio
-async def test_a_restore_that_starts_during_a_create_is_503(crew, monkeypatch) -> None:
+async def test_a_restore_that_starts_during_a_create_keeps_the_chat(crew, monkeypatch) -> None:
     real = create._through_the_dashboard
 
     async def _then_the_restore(template: web.Request) -> Any:
@@ -429,9 +462,9 @@ async def test_a_restore_that_starts_during_a_create_is_503(crew, monkeypatch) -
 
     with monkeypatch.context() as starting:
         starting.setattr(create, "_through_the_dashboard", _then_the_restore)
-        first = await _not_saved(crew)
-    crew.state.restoring_open_slots = False
-    assert (await crew.post({}, headers=KEY))["id"] != first["id"]
+        made = await crew.post({}, headers=KEY)
+    crew.restart()
+    assert [row["id"] for row in await crew.listed()] == [made["id"]]
 
 
 # ── one key, one chat, while the gateway runs ────────────────────────────────

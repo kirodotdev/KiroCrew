@@ -198,7 +198,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   // and nothing else invalidates this key.
   const { data: threadCompact, error: threadCompactError, refetch: refetchThreadCompact } = useQuery({
     queryKey: ['chat-slot-autocompact', slotKey],
-    queryFn: () => api.chatSlotAutocompact(slotKey as string),
+    queryFn: ({ signal }) => api.chatSlotAutocompact(slotKey as string, signal),
     enabled: !!slotKey,
     refetchOnMount: 'always',
   })

@@ -14,8 +14,8 @@ hands in is backend-authored, so text is folded to one printable line and redact
 here, once, before it is stored.
 
 The store is per gateway process and bounded: at most :data:`MAX_TASKS_PER_SESSION`
-records per session (the oldest ended one goes first) and :data:`MAX_SESSIONS`
-sessions (the one with nothing running and the oldest change goes first).
+records per session (the oldest ended one goes first, a running KAS job's never) and
+:data:`MAX_SESSIONS` sessions (the one with nothing running and the oldest change first).
 
 Contract: ``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision 2).
 """
@@ -42,9 +42,11 @@ METHOD_JOB_CANCEL = "_kiro/job/cancel"
 METHOD_JOB_OUTPUT = "_kiro/job/output"
 METHOD_JOB_MOVE = "_kiro/job/moveToBackground"
 JOB_CLIENT_METHODS = (METHOD_JOB_CANCEL, METHOD_JOB_OUTPUT, METHOD_JOB_MOVE)
-
-#: Most running KAS jobs one gateway keeps; a job past it is stopped at once.
-MAX_RUNNING_JOBS = 20
+#: The note on a stopped job (``dashboard.background_stop_notices``), and its id's prefix.
+METHOD_STEER = "_session/steer"
+NOTE_ID_PREFIX = "notify-"
+#: What a job call may send: the engine's job methods and that note.
+JOB_CALL_METHODS = (*JOB_CLIENT_METHODS, METHOD_STEER)
 
 BACKEND_KAS = "kas"
 BACKEND_CLAUDE = "claude"
@@ -81,10 +83,10 @@ STATUSES = frozenset(
 )
 LIVE_STATUSES = frozenset({STATUS_RUNNING, STATUS_LAUNCHED})
 
-#: Who stopped a cancelled task. The first four are KAS's own words; the rest are
-#: Kiro Crew's own stops. A job has no run-time limit of its own; a cron run or a
-#: sub-agent that waits for its jobs stops the ones left at its deadline
-#: (``run_deadline``, ``agent_sdk.background_settle``).
+#: Who stopped a cancelled task. The first four are KAS's own words; the rest are Kiro
+#: Crew's own: ``time_limit`` (``dashboard.background_job_limits``), ``run_deadline`` when
+#: the run that waits for its jobs ended or reached any limit of its own
+#: (``agent_sdk.background_settle.stop_running``).
 STOP_REASONS = frozenset(
     {
         "user",
@@ -93,14 +95,14 @@ STOP_REASONS = frozenset(
         "shutdown",
         "memory_watchdog",
         "trust_expired",
-        "job_cap",
+        "time_limit",
         "run_deadline",
     }
 )
 STOP_MEMORY_WATCHDOG = "memory_watchdog"
-CREW_STOP_REASONS = frozenset({"memory_watchdog", "trust_expired", "job_cap", "run_deadline"})
+CREW_STOP_REASONS = frozenset({"memory_watchdog", "trust_expired", "time_limit", "run_deadline"})
 STOP_TRUST_EXPIRED = "trust_expired"
-STOP_JOB_CAP = "job_cap"
+STOP_TIME_LIMIT = "time_limit"
 STOP_RUN_DEADLINE = "run_deadline"
 
 
@@ -141,8 +143,8 @@ _ID_MAX = 256
 #: A wake's reason from KAS's ``notification-rewake``: a job's end once its start was
 #: taken for a job (:meth:`note_wake_start`), else a check-in.
 WAKE_REASON_REWAKE = "rewake"
-#: Queued job-wake origins kept per session; far past the gateway's job cap. Past it
-#: the oldest origin is dropped and its chat is told (``take_wake``).
+#: Queued job-wake origins kept per session. Past it the oldest origin is dropped and its
+#: chat is told (``take_wake``).
 _WAKES_MAX = 256
 #: Job-wake frames kept per session. Each is read at once, so only a stalled reader
 #: holds many; kept past the origins so a dropped frame never shifts which origin
@@ -162,6 +164,13 @@ _NATIVE_SLACK_PREFIX = "slack:"
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def awake_now() -> float:
+    """Now on a clock that stands still while the host sleeps (``platform_compat``)."""
+    from kiro_crew import platform_compat
+
+    return float(platform_compat.awake_now())
 
 
 def one_line(value: Any, limit: int) -> str:
@@ -285,12 +294,17 @@ class BackgroundTask:
     updated_at: str = field(default_factory=_now_iso)
     #: Monotonic start, for picking the oldest running task; not on the wire.
     started_mono: float = field(default_factory=time.monotonic)
-    #: It moved to the background while a time-limited Trust grant was on; not on
-    #: the wire. Such a job stops when that grant ends.
+    #: Start on :func:`awake_now`, which a host sleep does not move: the run-time limit
+    #: counts on it (``dashboard.background_job_limits``); not on the wire.
+    started_awake: float = field(default_factory=awake_now)
+    #: It moved to the background while a time-limited Trust grant was on, and stops when
+    #: that grant ends; held by the chat whose YOLO a note or answered card named (``""``:
+    #: the gateway's alone; None: no note). Neither is on the wire.
     under_timed_grant: bool = False
+    timed_grant_holder: str | None = None
     #: The gateway-wide limits have judged it once (``first_running``); not on the wire.
     limits_seen: bool = False
-    #: A stop Kiro Crew asked for failed; no limit asks again. Not on the wire.
+    #: A stop Kiro Crew asked for failed; the memory relief asks no more. Not on the wire.
     stop_failed: bool = False
 
     @property
@@ -376,6 +390,8 @@ class _Session:
     #: A job's wake turn runs in the engine now, whoever reads it (or nobody yet): from
     #: its ``turn_start`` to its ``turn_end``, the engine's exit or the session's end.
     wake_running: bool = False
+    #: The log said this session runs more KAS jobs than :data:`MAX_TASKS_PER_SESSION`.
+    over_bound_logged: bool = False
 
     def running(self) -> list[BackgroundTask]:
         return [t for t in self.tasks.values() if t.status == STATUS_RUNNING]
@@ -420,7 +436,7 @@ def _retire_wakes(sess: _Session) -> None:
     sess.wake_current = None
 
 
-def never_stops(_session_id: str, _tool_call_id: str, _coming: int) -> bool:
+def never_stops(_session_id: str, _tool_call_id: str) -> bool:
     """:attr:`BackgroundTaskStore.stops_at_once` while no limit is installed."""
     return False
 
@@ -443,13 +459,12 @@ class BackgroundTaskStore:
         #: out; and how many chats the chat bound left out (``interrupted_snapshot``).
         self._interrupted_omitted: dict[str, int] = {}
         self._interrupted_chats_omitted = 0
-        #: Called after every change of any session (the gateway-wide job cap).
+        #: Called after every change of any session (the gateway-wide limits).
         self._global: list[Listener] = []
-        #: ``(session id, tool call id, coming)`` -> whether Kiro Crew's own limits would
-        #: stop the job that call moves to as it starts, *coming* other calls being on
-        #: their way to one. Installed with the limits themselves
+        #: ``(session id, tool call id)`` -> whether Kiro Crew's own limits would stop the
+        #: job that call moves to as it starts. Installed with the limits themselves
         #: (``dashboard.background_tasks``); with none, no job is stopped.
-        self.stops_at_once: Callable[[str, str, int], bool] = never_stops
+        self.stops_at_once: Callable[[str, str], bool] = never_stops
 
     # ── writes, from adapters ──
 
@@ -478,7 +493,7 @@ class BackgroundTaskStore:
         if task is None:
             task = BackgroundTask(id=task_id, backend=backend)
         status = fields.pop("status", None)
-        resumed = fields.pop("resumed", False) is True
+        resumed, was_live = fields.pop("resumed", False) is True, task.live
         if resumed and not task.live:
             # A resumed task's new run: the earlier run's end is not its own.
             task.ended_at = task.exit_code = task.duration_ms = None
@@ -498,14 +513,12 @@ class BackgroundTaskStore:
             if value is None or not hasattr(task, name) or getattr(task, name) == value:
                 continue
             if name in ("stop_reason", "notice") and task.stop_reason in CREW_STOP_REASONS:
-                # Kiro Crew's own stop asked KAS for it; KAS then names the stop
-                # ``user``. The record keeps why Crew stopped it.
+                # Kiro Crew's own stop, which KAS names ``user``: the record keeps why.
                 continue
             setattr(task, name, value)
             changed = True
         if changed and not task.live and task.ended_at is None:
-            # A backend that names no end time (Claude Code's notification): the
-            # record's own, so the dashboard keeps the ended task in its recent list.
+            # A backend that names no end time: the record's own, so the recent list keeps it.
             task.ended_at = _now_iso()
         if not changed:
             return task
@@ -517,6 +530,8 @@ class BackgroundTaskStore:
         sess.touched = time.monotonic()
         self._records.move_to_end(session_id)
         self._notify(session_id, sess, task)
+        if was_live and not task.live:
+            self._trim(sess, keep=task_id)  # after the notify; its end's turn is still read
         return task
 
     def end_running(
@@ -545,14 +560,14 @@ class BackgroundTaskStore:
             task.updated_at = _now_iso()
             ended.append(task)
             self._notify(session_id, sess, task)
+        if ended:
+            self._trim(sess)
         return ended
 
     def runtime_exited(self, runtime_tag: str, notice: str) -> dict[str, list[BackgroundTask]]:
-        """Set every running task of the engine *runtime_tag* to ``outcome_unknown``.
-
-        By session id, the tasks it ended. KAS itself records the end only at the
-        session's next load, so without this the list would show them running.
-        """
+        """Set every running task of the engine *runtime_tag* to ``outcome_unknown``; by
+        session id, those ended. KAS records the end only at the session's next load, so
+        without this the list would show them running."""
         out: dict[str, list[BackgroundTask]] = {}
         if not runtime_tag:
             return out
@@ -585,25 +600,23 @@ class BackgroundTaskStore:
         return True
 
     def clear_crew_stop(self, session_id: str, task_id: str) -> None:
-        """Undo :meth:`mark_crew_stop` for a stop that did not happen.
-
-        A job still running counts against every limit again, and no limit asks to
-        stop it again (``stop_failed``): a stop the engine refused once would only be
-        refused again, each time with two notice rows. An ended job keeps its record.
-        """
+        """Undo :meth:`mark_crew_stop` for a stop that did not happen. The memory relief
+        does not ask a job still running again (``stop_failed``): the engine would refuse
+        again, each time with two notice rows. The run-time limit still asks once. An ended
+        job keeps its record."""
         task = self.get(session_id, task_id)
         if task is None or task.status != STATUS_RUNNING:
             return
-        task.stop_reason = None
-        task.notice = None
+        task.stop_reason = task.notice = None
         task.stop_failed = True
         task.updated_at = _now_iso()
         self._notify(session_id, self._records[session_id], task)
 
-    def mark_under_timed_grant(self, session_id: str, task_id: str) -> None:
-        task = self.get(session_id, task_id)
+    def mark_under_timed_grant(self, sid: str, task_id: str, holder: str | None = None) -> None:
+        task = self.get(sid, task_id)
         if task is not None:
             task.under_timed_grant = True
+            task.timed_grant_holder = task.timed_grant_holder if holder is None else holder
 
     def under_timed_grant(self) -> list[tuple[str, BackgroundTask]]:
         """Running tasks that moved to the background under a time-limited grant."""
@@ -988,15 +1001,6 @@ class BackgroundTaskStore:
         sess = self._records.get(session_id)
         return [] if sess is None else sess.running()
 
-    def running_count(self, backend: str | None = None) -> int:
-        """Running tasks across the gateway, of *backend* or of every backend."""
-        return sum(
-            1
-            for s in self._records.values()
-            for t in s.running()
-            if (backend is None or t.backend == backend) and t.stop_reason is None
-        )
-
     def busy_session_keys(self) -> frozenset[str]:
         """The Kiro Crew session keys whose session has a running task: the idle hold.
 
@@ -1139,12 +1143,21 @@ class BackgroundTaskStore:
             sess.backend = backend
         return sess
 
-    def _trim(self, sess: _Session) -> None:
-        while len(sess.tasks) > MAX_TASKS_PER_SESSION:
-            victim = next((k for k, t in sess.tasks.items() if not t.live), None)
+    def _trim(self, sess: _Session, keep: str = "") -> None:
+        rows = sess.tasks
+        while len(rows) > MAX_TASKS_PER_SESSION:
+            # Ended rows bar *keep* go first, then live non-KAS ones: a KAS row times its job.
+            victim = next((k for k, t in rows.items() if not t.live and k != keep), None) or next(
+                (k for k, t in rows.items() if t.backend != BACKEND_KAS), None
+            )
             if victim is None:
-                victim = next(iter(sess.tasks))
-            del sess.tasks[victim]
+                if not sess.over_bound_logged:
+                    sess.over_bound_logged = True
+                    logger.warning("background tasks: over %d jobs run in one chat", len(rows) - 1)
+                return
+            if rows[victim].live:
+                logger.info("background tasks: dropped live task %s past the bound", victim)
+            del rows[victim]
 
     def _trim_sessions(self, *, keep: str = "") -> None:
         while len(self._records) > MAX_SESSIONS:
@@ -1166,6 +1179,8 @@ class BackgroundTaskStore:
                 )
             if victim is None:
                 victim = next((k for k, s in others if not s.wake_running), others[0][0])
+            if jobs := len(self._records[victim].running()):
+                logger.warning("background tasks: dropped a session with %d running jobs", jobs)
             self._drop(victim)
 
     def _drop(self, session_id: str) -> _Session | None:
@@ -1265,7 +1280,7 @@ async def provider_job_call(
     from kiro_crew.acp.transport_errors import AcpError
 
     call = getattr(provider, "kas_job_call", None)
-    if call is None or method not in JOB_CLIENT_METHODS:
+    if call is None or method not in JOB_CALL_METHODS:
         return None
     try:
         result = await call(method, params, timeout)
@@ -1565,7 +1580,6 @@ def contract_jobs_on(provider_label: str | None, session_key: str) -> bool:
 __all__ = [
     "CREW_STOP_REASONS",
     "JOB_CLIENT_METHODS",
-    "MAX_RUNNING_JOBS",
     "METHOD_JOB_CANCEL",
     "METHOD_JOB_MOVE",
     "METHOD_JOB_OUTPUT",
@@ -1610,10 +1624,11 @@ __all__ = [
     "STATUS_LAUNCHED",
     "STATUS_OUTCOME_UNKNOWN",
     "STATUS_RUNNING",
-    "STOP_JOB_CAP",
     "STOP_MEMORY_WATCHDOG",
+    "STOP_TIME_LIMIT",
     "STOP_TRUST_EXPIRED",
     "STORE",
+    "awake_now",
     "iso_time",
     "one_line",
     "plain_id",

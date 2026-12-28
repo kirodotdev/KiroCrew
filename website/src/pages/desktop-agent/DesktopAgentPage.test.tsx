@@ -374,7 +374,7 @@ describe('desktop agent panel: its faces', () => {
     expect(screen.queryByTestId('desktop-agent-new')).toBeNull()
     type('open Notes')
     enter()
-    await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledWith(true, expect.any(String)))
+    await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledWith(true, expect.any(String), undefined))
   })
 
   it('reports its size to the shell', async () => {

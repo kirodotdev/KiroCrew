@@ -311,6 +311,7 @@
     "resource_critical": "Memoria critica",
     "resource_posture_tooltip_critical": "La memoria di questo computer è molto scarsa ({{gb}} GB liberi). Evita il lavoro pesante in parallelo.",
     "resource_posture_tooltip_tight": "La memoria di questo computer è scarsa ({{gb}} GB liberi). Il lavoro pesante può rallentare.",
+    "resource_posture_tooltip_tight_no_figure": "La memoria di questo computer è scarsa. Il lavoro pesante può rallentare.",
     "resource_tight": "Memoria scarsa",
     "subagent_cap": "limite: {{cap}}",
     "notifications": "Notifiche",
@@ -511,6 +512,12 @@
       "app_off": "Questa app è disattivata, quindi non può mostrare il browser. Attivala in App per rivedere la pagina.",
       "actions": "Cosa ha fatto il Bot"
     },
+    "chatDelete": {
+      "asked_by": "L'app {{app}} chiede di eliminare questa chat e tutta la sua cronologia. L'operazione non può essere annullata.",
+      "confirm": "Elimina chat",
+      "running": "In questa chat è ancora in corso una risposta. Eliminandola, la risposta si interrompe.",
+      "title": "Eliminare “{{title}}”?"
+    },
     "browserSites": {
       "add_title": "Permettere un nuovo sito?",
       "add_asked_by": "{{app}} chiede di aggiungere il sito qui sotto alle pagine su cui il suo agente può navigare.",
@@ -526,6 +533,8 @@
   },
   "apps": {
     "backend": {
+      "server_down": "Server non attivo",
+      "server_down_retry": "Per riprovare subito, disattiva {{app}} e riattivala.",
       "restart_exhausted_title": "{{app}} non riesce a riavviarsi",
       "restart_exhausted_message_one": "{{app}} non è riuscita a riavviarsi {{count}} volta di seguito e continuerà a riprovare ogni pochi minuti. Per riprovare subito, disattiva {{app}} e riattivala.",
       "restart_exhausted_message_many": "{{app}} non è riuscita a riavviarsi {{count}} volte di seguito e continuerà a riprovare ogni pochi minuti. Per riprovare subito, disattiva {{app}} e riattivala.",
@@ -538,73 +547,6 @@
       "refused_page_lead": "{{productName}} ha rifiutato questa pagina all'avvio, perché in questa copia è configurata in modo errato. Riprovare non la ripristinerà — deve correggerlo chi ha assemblato questa copia.",
       "refused_page_title": "Impossibile caricare {{route}}",
       "retry": "Riprova"
-    },
-    "crewCompanion": {
-      "accessory": {
-        "coffee": "Caffè",
-        "noprop": "Nessun accessorio",
-        "partyhat": "Cappellino da festa",
-        "popper": "Sparacoriandoli",
-        "shades": "Occhiali da sole",
-        "sleepmask": "Mascherina per dormire"
-      },
-      "break": {
-        "breathe": {
-          "1": "Ti va qualche respiro lento?",
-          "2": "Un minuto di respirazione potrebbe aiutare.",
-          "3": "Vuoi respirare con me per un momento?",
-          "4": "Facciamo insieme qualche respiro lento.",
-          "5": "Una breve pausa di respirazione, se ti va."
-        },
-        "distance": {
-          "1": "Guarda qualcosa in lontananza per un momento.",
-          "2": "Concedi ai tuoi occhi una vista più ampia.",
-          "3": "Posa gli occhi sull'orizzonte per venti secondi.",
-          "4": "Dai un'occhiata fuori dalla finestra per un po'.",
-          "5": "Lascia che i tuoi occhi mettano a fuoco qualcosa di lontano."
-        },
-        "stretch": {
-          "1": "Ti va uno stretching?",
-          "2": "Ruota indietro le spalle per un attimo.",
-          "3": "Alzati e sgranchisciti.",
-          "4": "La tua schiena gradirebbe uno stretching.",
-          "5": "Un rapido stretching e poi si riprende."
-        },
-        "water": {
-          "1": "Pausa acqua?",
-          "2": "È il momento di un sorso d'acqua.",
-          "3": "Il tuo bicchiere avrebbe bisogno di un rabbocco.",
-          "4": "Un po' d'acqua ci starebbe bene.",
-          "5": "Controllo idratazione — vai a bere qualcosa?"
-        }
-      },
-      "breathe": {
-        "start": "Respira con me"
-      },
-      "gallery": {
-        "noArt": "Quel compagno non aveva grafica utilizzabile",
-        "saveFailed": "Salvataggio non riuscito"
-      },
-      "menu": {
-        "change_avatar": "Cambia avatar",
-        "quit": "Disattiva companion"
-      },
-      "notif": {
-        "finishedTask": "Attività completata",
-        "jobs_finished": "{{count}} attività completate",
-        "open_session": "Apri sessione",
-        "stoppedNamed": "Interrotta: {{name}}",
-        "taskStopped": "Attività interrotta"
-      },
-      "panel": {
-        "breathe": {
-          "title": "Una piccola pausa per respirare?"
-        },
-        "close": "Chiudi"
-      },
-      "state": {
-        "approval_pending": "In attesa di approvazione"
-      }
     },
     "mochi": {
       "approval": {
@@ -1875,7 +1817,7 @@
       "trust_default_tip_title": "Rendere Fiducia la modalità predefinita?",
       "gateway_yolo_locked": "YOLO è attivo per l’intero gateway. Disattivalo nelle Impostazioni per scegliere una modalità qui.",
       "open_settings": "Apri Impostazioni",
-      "chats_loading": "Le chat si stanno ancora caricando. Scegli di nuovo la modalità tra un attimo.",
+      "chats_loading": "Le chat si stanno ancora caricando. Riprova tra un attimo.",
       "chat_yolo_failed": "Impossibile attivare YOLO in questa chat. Riprova.",
       "mode_not_saved": "Non è stato possibile salvare la modalità, quindi non è cambiata. Riprova.",
       "pick_superseded": "Una scelta di modalità più recente in questa chat ha sostituito questa.",
@@ -4258,6 +4200,7 @@
       "set_these_in_the_server_config_before_enabling_i": "Impostali nella configurazione del server prima di attivarlo.",
       "source": "Origine",
       "v": "v",
+      "no_install_plan": "Questa voce non dice come eseguirlo, quindi non si può aggiungere da qui.",
       "waiting_for_the_install_plan_to_load": "In attesa del caricamento del piano di installazione",
       "detail_load_failed": "Impossibile caricare i dettagli di questo server.",
       "search_failed": "Impossibile cercare nel registro. Riprova.",
@@ -8524,6 +8467,8 @@
         "reason_jobs_many": "I job pianificati {{jobs}} inviano i loro risultati in questa chat. Mentre la chat è chiusa, i risultati arrivano come notifiche, finché non la riapri.",
         "reason_jobs_other": "I job pianificati {{jobs}} inviano i loro risultati in questa chat. Mentre la chat è chiusa, i risultati arrivano come notifiche, finché non la riapri."
       },
+      "pin_failed": "Impossibile fissare questa sessione",
+      "unpin_failed": "Impossibile togliere questa sessione da quelle fissate",
       "reload_failed": "Ricarica della sessione non riuscita. L'agente potrebbe essere impegnato in un turno o il gateway non raggiungibile; riprova quando la sessione è inattiva.",
       "duplicate_unreachable": "Impossibile duplicare questa sessione. {{productName}} non è raggiungibile. Controlla la connessione e riprova.",
       "reload_failed_subagents": "I sub-agenti stanno ancora lavorando su questa sessione. Riprova quando avranno finito.",
@@ -10692,6 +10637,8 @@
         "throttle_resuming": "Le richieste vengono limitate — completamento della risposta…"
       },
       "gatewayNotice": {
+        "context_overflow_compacting": "Questa chat è troppo grande per essere inviata. Viene compattata per continuare.",
+        "context_overflow_removing_images": "Questa chat è troppo grande per essere inviata. Le immagini vengono rimosse per continuare.",
         "terminal_output_not_read": "L'agente non può vedere l'output di questo comando. Incollalo nel tuo messaggio se l'agente ne ha bisogno.",
         "terminal_output_waiting": "L'agente riceverà l'output di questo comando con il tuo prossimo messaggio.",
         "turn_limit_minutes_many": "{{count}} minuti",
@@ -10848,6 +10795,7 @@
         "terminal_output_not_queued_secret": "Incolla tu l'output se l'agente ne ha bisogno. Sembrava una password o una chiave.",
         "program_wake_failed": "Questo bot non è riuscito a completare la richiesta del tuo programma (ref: {{ref}}) e non riproverà. Controlla cosa ha già fatto, poi fai inviare di nuovo la richiesta dal tuo programma.",
         "background_job_memory_stopped": "La memoria è quasi esaurita, quindi {{productName}} sta interrompendo l'attività in background \"{{description}}\" in questa chat. Tra le attività in background che è stato possibile misurare e interrompere, era quella che usava più memoria ({{mb}} MB).",
+        "queue_removal_unsaved": "Un messaggio in coda è stato rimosso, ma la rimozione non è ancora salvata. Se viene eseguito dopo un riavvio, fermalo.",
         "webhook_message_waiting": "Un messaggio webhook è in attesa perché non è possibile leggere le impostazioni dei webhook. Verrà eseguito quando saranno di nuovo leggibili."
       },
       "turnBlock": {
@@ -11712,6 +11660,8 @@
         "stopped_shutdown": "Fermata allo spegnimento di Kiro",
         "stopped_memory": "Fermata perché usava troppa memoria",
         "stopped_trust_expired": "Fermata perché la concessione di fiducia che la permetteva è scaduta",
+        "stopped_time_limit": "Fermata perché ha raggiunto il limite di 2 ore",
+        "stopped_run_deadline": "Fermata perché l’esecuzione è terminata o ha raggiunto un limite",
         "waiting_for_approval": "In attesa della tua approvazione",
         "wake_job_end": "Attività in background terminata, Kiro ha continuato",
         "wake_check_in": "Kiro ha controllato un’attività in background",
@@ -14525,6 +14475,7 @@
       "share_all_list_aria": "Server da condividere",
       "share_all_confirm": "Attiva questi {{count}}",
       "share_all_cancel": "Annulla",
+      "share_restarts_chats": "Se attivi o disattivi Condividi, le tue chat aperte possono riavviarsi. Una chat che sta rispondendo si riavvia quando finisce la risposta, ma le sue chiamate in corso ai server condivisi possono non riuscire.",
       "enable_all_review_skipped_names": "Saltati: {{names}}.",
       "approval_not_approvable_here": "Il comando di questo server non può essere approvato per la condivisione, quindi continua a essere eseguito in ogni sessione.",
       "approval_over_launch_cap": "Troppi agenti avviano questo server con impostazioni diverse (il limite è {{cap}}). Toglilo da alcuni agenti, poi premi Rimuovi: il server resta, si ferma solo la condivisione e torna il suo interruttore, così puoi condividerlo di nuovo.",
@@ -16853,6 +16804,7 @@
         "update_check_image_release_notes": "Note di rilascio",
         "update_error_install_unknown": "Si è verificato un errore durante l'installazione dell'aggiornamento.",
         "update_error_gateway_still_running": "Il gateway in background che {{productName}} ha avviato in precedenza sta ancora usando i file che questo aggiornamento sostituisce. Per installare l'aggiornamento, chiudi {{productName}}, esegui il comando qui sotto nel Terminale, quindi riapri {{productName}}. Il comando arresta solo quel gateway in background; le tue chat e impostazioni vengono conservate.",
+        "update_error_disk_space": "L'aggiornamento richiede circa 2 GB di spazio libero su disco. Libera spazio, poi riprova.",
         "update_error_integrity": "Il download non ha superato il controllo di integrità ed è stato scartato.",
         "update_error_misconfigured": "Questa build non può controllare gli aggiornamenti. Reinstalla per risolvere.",
         "update_error_no_release": "Non è ancora stato pubblicato alcun aggiornamento per questo canale.",
@@ -18556,7 +18508,7 @@
         "all_allowed": "Tutto consentito",
         "allow_list_rules": "Elenco consentiti · {{rules}}",
         "block_list_rules": "Elenco bloccati · {{rules}}",
-        "no_policy_author_ceiling": "Nessuna policy né profilo host limita la superficie host. I profili di app e attività possono ancora limitare i propri ambiti. Per fissare un limite, scrivi <policy/> e i <profiles/> per superficie.",
+        "no_policy_author_ceiling": "Nessuna policy né profilo host limita la superficie host. I profili di app e attività possono ancora limitare i propri ambiti. Per fissare un limite, scrivi <policy/> e i <profiles/> per superficie. Una modifica alla policy si vede dopo il prossimo riavvio.",
         "rule_count_one": "{{count}} regola",
         "rule_count_many": "{{count}} di regole",
         "rule_count_other": "{{count}} regole",
@@ -19763,6 +19715,7 @@
         "unavailable_provider_off": "La voce è attiva, ma il provider è impostato su Disattivato, quindi nulla è in ascolto. Scegli un altro provider dal menu Provider qui sotto.",
         "unavailable_extra_missing": "I pacchetti vocali non sono installati nell’ambiente Python del gateway.",
         "unavailable_no_wheel": "Per questo computer non esiste un riconoscitore vocale precompilato. Scegli \"Transcribe (AWS)\" come provider (il tuo audio va ad AWS ed è addebitato sul tuo account AWS) oppure disattiva la voce. Hai installato {{productName}} con pip invece che come app desktop? Puoi invece installare un compilatore C++ e CMake, poi reinstallare i pacchetti vocali.",
+        "unavailable_custom_model": "Non è stato possibile usare il tuo file di modello vocale. Controllalo o scegline un altro in Impostazioni → Voce.",
         "unavailable_import_failed": "Il riconoscitore vocale è installato, ma non è stato possibile caricarlo su questa macchina.",
         "unavailable_unsupported_cpu": "Il riconoscitore vocale non può funzionare sul processore di questo computer, quindi non viene caricato. Scegli \"Transcribe (AWS)\" nel menu Provider qui sotto (il tuo audio va ad AWS ed è addebitato sul tuo account AWS) oppure disattiva \"Attivato\" qui sopra. Hai installato {{productName}} con pip invece che come app desktop? Puoi invece ricompilare il riconoscitore dal codice sorgente su questa macchina.",
         "unavailable_load_crashed": "L’ultimo tentativo di caricare il modello vocale ha fatto arrestare {{productName}}, quindi non viene ricaricato finché non reinstalli i pacchetti voce. Reinstalla i pacchetti voce oppure scegli un altro provider o Disattivato dal menu Provider qui sotto.",
@@ -23576,6 +23529,13 @@
     "already_approved": "Già approvato altrove",
     "already_rejected": "Già rifiutato altrove",
     "cancel_work": "Annulla",
+    "start_now": "Avvia ora",
+    "start_now_cost": "Esegue questo turno oltre il limite del Crew. Gli altri turni in coda mantengono il loro posto. Se ne possono avviare in anticipo fino a due alla volta.",
+    "start_now_label": "Avvia ora questo messaggio in coda",
+    "start_now_limit": "Entrambi gli avvii anticipati sono in uso. Riprova quando uno finisce.",
+    "start_now_memory": "L'host non può confermare che sia disponibile memoria sufficiente. Riprova tra poco.",
+    "start_now_failed": "Avvio immediato non riuscito.",
+    "started_ahead": "Il proprietario della Crew ha avviato un turno prima della coda.",
     "setup_tailscale_body": "I colleghi nella tua tailnet si collegano tramite Tailscale, ciascuno indicato dal proprio login tailnet.",
     "cancel_queued_send": "Annulla questo messaggio in coda",
     "invite_restart_needed": "Riavvia Crew per attivare l’accesso tramite tailnet.",
@@ -23962,6 +23922,13 @@
       "state_failed": "Impossibile raggiungere {{productName}}",
       "allow_mic": "Consenti il microfono in Impostazioni",
       "busy": "Sta ancora lavorando alla richiesta precedente",
+      "not_taken": "Aspetta che questa chat sia libera, poi invia di nuovo.",
+      "not_taken_editor": "Finisci di modificare il messaggio in attesa nella chat, poi invia di nuovo.",
+      "not_taken_stopping": "Aspetta un momento, poi invia di nuovo.",
+      "not_taken_paused": "Riprendi il team in {{productName}}, poi invia di nuovo.",
+      "not_taken_sign_in": "Accedi, poi invia il messaggio in attesa dalla pagina della chat.",
+      "activity_read_failed": "Apri questo per chiedere di nuovo. {{productName}} ha perso le tracce dei suoi assistenti, che quindi non possono più fare clic o scrivere.",
+      "activity_read_failed_open": "Chiedi di nuovo per continuare. {{productName}} ha perso le tracce dei suoi assistenti, che quindi non possono più fare clic o scrivere.",
       "computer_use_off": "Attiva Computer Use in Impostazioni",
       "send_failed": "Impossibile inviare. Riprova.",
       "action_failed": "Impossibile farlo. Riprova.",

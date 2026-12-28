@@ -28,7 +28,7 @@ import pytest
 from kiro_crew import atomic_write, platform_compat, session_map_store
 from kiro_crew.messaging.link import ChannelLink
 from kiro_crew.session_map import SessionMap
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 _SEED = {
     "dashboard:alice": {"sid": "sid-ALICE", "slack_thread_ts": None, "slack_channel_id": None},
@@ -382,15 +382,10 @@ def test_the_re_read_after_a_failed_load_rides_out_a_sharing_violation(
 
 
 @pytest.mark.asyncio
-async def test_the_gateway_builds_its_map_off_the_loop_so_a_sharing_violation_is_retried(
-    map_dir, monkeypatch
-) -> None:
-    """On the loop the read gets one attempt; the gateway builds its map in a worker thread."""
-    import inspect
-
+async def test_a_map_built_off_the_loop_rides_out_a_sharing_violation(map_dir, monkeypatch) -> None:
+    """On the loop the read gets one attempt; in a worker thread it is retried."""
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.session import SessionManager
-    from kiro_crew.slack.gateway import GatewayOrchestrator
 
     calls = _sharing_violation(monkeypatch, times=1)
     assert SessionMap()._load_failed, "on the loop the read is not retried"
@@ -405,6 +400,41 @@ async def test_the_gateway_builds_its_map_off_the_loop_so_a_sharing_violation_is
     )
     assert manager._session_map is built
 
-    init_services = inspect.getsource(GatewayOrchestrator._init_services)
-    assert "await asyncio.to_thread(SessionMap)" in init_services
-    assert "session_map=session_map" in init_services
+
+def test_the_gateway_reads_its_map_off_the_loop_while_the_specs_are_rebuilt(tmp_path) -> None:
+    """The spec rebuild ends only once the map's read has begun, so a start that reads the
+    map after the rebuild waits that out; the map read is the one the manager is given."""
+    from unittest.mock import patch
+
+    from slack_gateway_helpers import _make_orchestrator
+    from test_gateway_extra_skill_paths_off_loop import _services_stubbed
+
+    from kiro_crew.slack import gateway
+
+    reading = threading.Event()
+    read_on_loop: list[bool] = []
+    overlapped: list[bool] = []
+    built = object()
+
+    def _read() -> object:
+        read_on_loop.append(atomic_write.on_event_loop())
+        reading.set()
+        return built
+
+    def _rebuild(**_kwargs: object) -> pathlib.Path:
+        overlapped.append(reading.wait(default_timeout()))
+        return tmp_path / "agent.json"
+
+    orch = _make_orchestrator()
+    with (
+        _services_stubbed(tmp_path),
+        patch.object(gateway, "SessionMap", _read),
+        patch("kiro_crew.agent.rebuild_agent_config", _rebuild),
+    ):
+        try:
+            asyncio.run(orch._init_services())
+        finally:
+            orch._stop_memory_startup()
+        assert gateway.SessionManager.call_args.kwargs["session_map"] is built
+    assert overlapped == [True]
+    assert read_on_loop == [False]
