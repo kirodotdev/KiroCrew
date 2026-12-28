@@ -439,7 +439,7 @@ async def _remove_member_leftovers(
         jobs, failed = await _remove_goal_check_ins(crons, name, cfg, actor)
         report.extend(("removed", kind, job) for kind, job in jobs)
         report.extend(("failed", kind, "") for kind in sorted(failed))
-        from kiro_crew.dashboard.agent_admin.member_schedules import pause_member_schedules
+        from kiro_crew.dashboard.member_schedules import pause_member_schedules
 
         paused, done = await pause_member_schedules(crons, name, cfg)
         report.extend(("paused", "schedule", job) for job in paused)

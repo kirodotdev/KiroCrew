@@ -145,6 +145,56 @@ def test_the_deleted_crews_schedules_are_paused_and_kept(
     assert "Paused schedule: nightly report" in capsys.readouterr().out.splitlines()
 
 
+def test_only_what_runs_as_the_deleted_crew_is_paused(tmp_path: Path) -> None:
+    """A Crew API schedule stores the name alone; a reminder or a script runs no agent."""
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    svc = _seed(agents_dir)
+    slug = member_slug(CREW, KiroCrewConfig.load())
+
+    def add(name: str, **fields: object) -> None:
+        job = svc.add_job(name, "do it", every_secs=3600)
+        for field, value in fields.items():
+            setattr(job, field, value)
+
+    add("api schedule", agent_id=CREW, created_by="crewapi:grant")
+    add("reminder", member_id=slug, notify_only=True)
+    add("script", member_id=slug, script="print(1)")
+    add("command", member_id=slug, command="true")
+    add("app schedule", agent_id=CREW, created_by="app:notes")
+    svc._save()
+
+    _delete(agents_dir)
+
+    after = CronService(base_dir=config_dir()).list_jobs(include_disabled=True)
+    names = {"api schedule", "reminder", "script", "command", "app schedule"}
+    assert {j.name for j in after if j.name in names and not j.enabled} == {"api schedule"}
+
+
+def test_one_schedule_that_cannot_be_paused_does_not_keep_the_next_on(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    svc = _seed(agents_dir)
+    first = _own_schedule(svc, "nightly report", CREW)
+    second = _own_schedule(svc, "weekly report", CREW)
+    pause = CronService.enable_job
+
+    def busy_once(self: CronService, job_id: str, *args: Any, **kwargs: Any) -> bool:
+        if job_id == first:
+            raise CronStoreBusy("cron store busy, please retry")
+        return pause(self, job_id, *args, **kwargs)
+
+    monkeypatch.setattr(CronService, "enable_job", busy_once)
+    with pytest.raises(SystemExit):
+        _delete(agents_dir)
+
+    after = {j.id: j for j in CronService(base_dir=config_dir()).list_jobs(include_disabled=True)}
+    assert after[first].enabled and not after[second].enabled
+    assert "could not pause the schedules" in capsys.readouterr().err
+
+
 def test_schedules_that_cannot_be_paused_are_reported(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
