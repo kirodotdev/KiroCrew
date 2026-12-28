@@ -287,3 +287,49 @@ def test_a_seed_edited_in_place_survives_the_take_back(tmp_path, monkeypatch):
     assert _refused(client)
     assert (work / ".claude.moved" / _SEED).read_bytes().endswith(b"!")
     assert os.listdir(outside) == [] and client._claude_settings_authored is False
+
+
+@requires_symlinks
+def test_a_pin_refused_by_a_link_drops_the_authorship_of_a_live_seed(tmp_path, monkeypatch):
+    """The settings a session reads at the name are no longer Crew's, so it governs nothing."""
+    work, outside = tmp_path / "work", _outside(tmp_path, b"THEIRS")
+    client = _client(work)
+    client._write_claude_local_settings()
+    client._session_mcp_cache = [{"name": "crew-tools"}]
+    real_render = ClaudeAcpClient._render_claude_settings_payload
+
+    def swap_after_the_ownership_check(self):
+        _swap_for_a_link(work / ".claude", outside)
+        return real_render(self)
+
+    monkeypatch.setattr(
+        ClaudeAcpClient, "_render_claude_settings_payload", swap_after_the_ownership_check
+    )
+    assert _refused(client)
+
+    assert client._claude_settings_authored is False
+    assert client._permission_surface_governed is False
+    assert client._claude_settings_claim_unrevoked is True
+    assert client._session_mcp_cache is None
+    assert (outside / _SEED).read_bytes() == b"THEIRS" and os.listdir(outside) == [_SEED]
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs a folder its owner cannot read",
+)
+def test_a_pin_refused_on_an_unreadable_folder_ends_a_sharers_validation(tmp_path):
+    owner, sharer = _client(tmp_path), _client(tmp_path)
+    owner._write_claude_local_settings()
+    sharer._write_claude_local_settings()
+    assert sharer._permission_surface_share_validated is True
+    folder = tmp_path / ".claude"
+    (folder / _SEED).unlink()
+    os.chmod(folder, 0o300)
+    try:
+        assert _refused(sharer)
+    finally:
+        os.chmod(folder, 0o700)
+
+    assert sharer._permission_surface_share_validated is False
+    assert sharer._permission_surface_governed is False
