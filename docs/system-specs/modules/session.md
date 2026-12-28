@@ -6350,6 +6350,10 @@ so absence clears it.
     order. A message that needs more than its share is cut at its end, and its first note
     starts by saying how many characters are missing. When more messages wait than there
     are notes, the note of the last message told says how many messages are missing.
+  - With the webhook inbox on, only one webhook message waits in the chat's queue. The
+    inbox puts each of the others in the bell itself, in order, once the close is over
+    (`slot_close_handoff.tell_closed_chat`), and then acks it. A note that cannot be
+    written keeps the message, and the inbox tries again. A deleted chat rings nothing.
   - The check for a permanent delete is the last wait before the notes are pushed, so a
     chat deleted by then rings nothing. A slot that went back into the table rings
     nothing either.

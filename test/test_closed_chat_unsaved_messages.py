@@ -429,6 +429,52 @@ async def test_the_inbox_leaves_a_message_alone_until_the_close_has_rung(desk, l
     assert _bell(desk.state) == ["build-8 failed"]
 
 
+async def test_every_message_the_inbox_keeps_for_a_closed_chat_rings_once(desk, life):
+    """Only one waits in the chat's own queue; the inbox tells the others itself."""
+    texts = ["build-8 failed", "build-9 failed", "build-10 failed"]
+    slot, _, inbox = await busy_chat(desk, life, *texts)
+
+    await chat_handlers.close_slot(desk.state, slot, slot.key)
+    await async_wait_until(lambda: not waiting(inbox, slot))
+
+    assert _bell(desk.state) == _bell_on_disk() == texts
+    await _restarted(desk, life, slot)
+    assert _bell(desk.state) == texts
+    assert len(desk.agent.prompts) == 1
+
+
+async def test_the_inbox_keeps_a_closed_chats_message_until_the_bell_is_written(
+    desk, life, monkeypatch
+):
+    slot, _, inbox = await busy_chat(desk, life, "build-8 failed", "build-9 failed")
+    await _stop_looking(inbox, slot)
+    await chat_handlers.close_slot(desk.state, slot, slot.key)
+    assert await inbox._dispatch(slot.key) is True
+    bell = desk.state._notification_coordinator
+    write = bell._rewrite_all
+    monkeypatch.setattr(bell, "_rewrite_all", lambda _rows: False)
+
+    assert await inbox._dispatch(slot.key) is False
+    assert waiting(inbox, slot) == 1
+    monkeypatch.setattr(bell, "_rewrite_all", write)
+    assert await inbox._dispatch(slot.key) is True
+
+    assert waiting(inbox, slot) == 0
+    assert _bell(desk.state) == _bell_on_disk() == ["build-8 failed", "build-9 failed"]
+
+
+async def test_the_inbox_rings_nothing_for_a_deleted_chat(desk, life):
+    slot, _, inbox = await busy_chat(desk, life, "build-8 failed", "build-9 failed")
+    await _stop_looking(inbox, slot)
+    await chat_handlers.close_slot(desk.state, slot, slot.key)
+    desk.state.conversation_log._path(slot_history_key(slot)).unlink()
+    assert await inbox._dispatch(slot.key) is True
+    assert await inbox._dispatch(slot.key) is True
+
+    assert waiting(inbox, slot) == 0
+    assert _bell(desk.state) == ["build-8 failed"]
+
+
 async def test_a_close_that_a_test_cut_short_is_forgotten_before_and_after_each_test():
     slot_close_handoff._closing_chats["s1"] += 1
     guard = _no_closing_chat_carried()

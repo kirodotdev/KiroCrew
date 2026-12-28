@@ -352,6 +352,50 @@ async def bell_holds(state: DashboardState, delivery_id: str, text: str, label: 
     return all([await _on_disk(write) for write in writes])
 
 
+async def tell_closed_chat(
+    state: DashboardState,
+    slot_key: str,
+    history_key: str,
+    *,
+    delivery_id: str,
+    text: str,
+    label: str,
+) -> bool | None:
+    """Put a webhook message the inbox kept for a closed chat in the bell, as its close
+    puts the one that waited in the chat's own queue.
+
+    True once the bell's file holds it, or when the chat was deleted and nothing is told.
+    False when a note could not be written. None when the chat's record does not say that
+    it is closed.
+    """
+    from kiro_crew.dashboard.chat_utils_injected_rows import WEBHOOK_MESSAGE_KIND
+    from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
+
+    log = state.conversation_log
+    if log is None or not history_key:
+        return None
+    meta, readable = await asyncio.to_thread(log.get_metadata_status, history_key)
+    if not readable:
+        return None
+    if not meta:
+        return True
+    if not meta.get("closed"):
+        return None
+    notes = _notes_of(
+        {
+            "kind": WEBHOOK_MESSAGE_KIND,
+            "content": text,
+            "meta": {DELIVERY_ID_META_KEY: delivery_id, "webhookLabel": label},
+        },
+        slot_key=slot_key,
+        history_key=history_key,
+        restricted=str(meta.get("memory_mode") or "persistent") != "persistent",
+        room=MAX_NOTES_PER_MESSAGE,
+    )
+    writes = [_push(state, note) for note in notes]
+    return all([await _on_disk(write) for write in writes])
+
+
 async def close_archive(
     save: Callable[..., Awaitable[bool]],
     state: DashboardState,
