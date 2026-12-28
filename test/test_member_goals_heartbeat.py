@@ -1057,3 +1057,30 @@ def test_a_thread_wake_waits_for_sendable_entries_and_not_for_held_cards() -> No
     assert mate_thread_wakes._idle(slot)
     slot._queue.append(dict(_SENDABLE))
     assert not mate_thread_wakes._idle(slot)
+
+
+@pytest.mark.parametrize(
+    "tools,started,said", [(True, True, True), (True, False, True), (False, True, False)]
+)
+def test_a_wake_carries_the_upgrade_hint_and_notes_it_only_once_started(
+    _floor_monkeypatch, tools: bool, started: bool, said: bool
+) -> None:
+    """The hint rides the Heartbeat (no wake or model call of its own), only for a Bot
+    whose chat has the page tools, and is noted only for a wake that began."""
+    from kiro_crew import member_mate_tools
+    from kiro_crew.dashboard import page_upgrade
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    sent: list[str] = []
+    noted: list[tuple[str, int]] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda *a, **_k: sent.append(a[2]) or started
+    )
+    _floor_monkeypatch.setattr(goal_reminder, "_page_tools_on", lambda: True)
+    _floor_monkeypatch.setattr(member_mate_tools, "member_has_page_tools", lambda _m: tools)
+    _floor_monkeypatch.setattr(page_upgrade, "note_for", lambda _s: ("[Dashboard upgrade] X", 7))
+    _floor_monkeypatch.setattr(page_upgrade, "mark_noted", lambda s, v: noted.append((s, v)))
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert ("[Dashboard upgrade] X" in sent[0]) is said
+    assert noted == ([(slug, 7)] if said and started else [])

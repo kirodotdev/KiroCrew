@@ -524,6 +524,24 @@ never builds or waits for the `custom` fold, as the refresh bar does not:
 otherwise, and the next record or Heartbeat ticks again once the page's own read built it. A tick that arrives during a Bot's
 run makes that run read the fold once more when it ends.
 
+## A stale page gets one upgrade hint
+
+On a Heartbeat, `page_upgrade.note_for` names each agentic field of the page in force
+that goes stale (`stale_after_seconds` above 0) and whose name says a fold or a refresh
+script could feed it (`stale_prone_fields`, a word table that only suggests). The hint
+rides the Heartbeat's own turn, with no wake or model call of its own, while the Crew
+Dashboard is on and the operator has not switched `kirocrew-panel` off for that Bot,
+whole or one tool, as the panel mount does (`member_has_page_tools`). It asks the Bot to leave the page as it is and ask its owner
+once in its chat, with an `[OPTIONS: ...]` line, whether to make one new page version;
+only their yes leads to a save and apply, which one `dashboard_rollback` undoes. So it has
+no switch. A default page never adopted (version 0) and a page that changed during the
+read carry none. A wake that started notes the version (the turn block's page,
+`dashboard_agentic.page_in_force`) in `BOOK_NAME` in `crew-panels`, or in memory when
+the book cannot be written, named with a leading
+`_` so no panel record can share it; the book is read strictly (unreadable: no hint, said
+once) and written under `book_lock`, as the Bot's delete (`forget`) is. Off in an LTS
+build. Bolin's ruling: `docs/decisions/2026-12-24-a-stale-bot-page-gets-one-heartbeat-hint.md`.
+
 ## Four states, derived
 
 `empty | live | stale | error`, and the state is DERIVED at read time rather than
