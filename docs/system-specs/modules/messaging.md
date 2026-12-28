@@ -5797,8 +5797,9 @@ startups, the dashboard credential checks, the Discord intent probe and the WeCh
 QR sign-in run it in
 `asyncio.to_thread` and pass the result in, `""` for "connect directly". The
 channel clients' own requests and WebSockets check their
-destination against `NO_PROXY` through `kiro_crew.http_proxy.proxy_for_url`
-(environment only, so it is cheap on the event loop) and go direct to a host listed
+destination against `NO_PROXY` and the OS bypass rules captured alongside an
+OS-sourced proxy through `kiro_crew.http_proxy.proxy_for_url` (pure Python on
+the event loop, with no registry or DNS I/O) and go direct to a host listed
 there; for any other host, a proxy whose scheme is not HTTP or HTTPS raises the
 credential-redacted `ProxyUnavailable` instead of connecting around it. WeCom's media download (`wecom.media.download_media`, handed
 `WeComClient.proxy` by the attachment ingest) checks the media URL the same way and
