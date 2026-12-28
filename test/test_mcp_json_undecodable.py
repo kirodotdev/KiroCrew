@@ -163,6 +163,91 @@ def test_the_reader_names_a_latin1_file_with_the_chat_reason(files):
     assert skipped == [(bad, "it is not UTF-8 text; re-save it as UTF-8")]
 
 
+@pytest.mark.parametrize(
+    ("raw", "reason"),
+    [
+        (b'{"mcpServers": {\n  "bad": {"comm', "it is not valid JSON (line 2)"),
+        (b"", "it is not valid JSON (line 1)"),
+        # Comments are valid here, and the strict parser's line is the comment's.
+        (b'{\n  // mine\n  "mcpServers": {\n    "bad": }}', "it is not valid JSON"),
+        (b'["bad"]', 'its "mcpServers" is not an object of servers'),
+        (b'{"mcpServers": ["bad"]}', 'its "mcpServers" is not an object of servers'),
+    ],
+    ids=["cut-in-half", "empty", "after-a-comment", "a-list", "servers-as-a-list"],
+)
+def test_the_reader_names_a_file_whose_servers_it_cannot_use(files, raw, reason):
+    bad, _good = files
+    bad.write_bytes(raw)
+    skipped: list[tuple[Path, str]] = []
+
+    by_source = mcp_discovery._load_mcp_json_by_source(skipped=skipped)
+
+    assert {name for bucket in by_source.values() for name in bucket} == {"live"}
+    assert skipped == [(bad, reason)]
+
+
+def test_the_reader_names_a_file_in_a_folder_it_may_not_enter(files, monkeypatch):
+    bad, _good = files
+    look = Path.stat
+
+    def refused(self, **kwargs):
+        if self == bad:
+            raise PermissionError(13, "Permission denied")
+        return look(self, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", refused)
+    skipped: list[tuple[Path, str]] = []
+    failed = None
+    try:
+        by_source = mcp_discovery._load_mcp_json_by_source(skipped=skipped)
+    except PermissionError as exc:
+        failed = exc
+
+    assert failed is None, "one closed folder ended the whole read"
+    assert {name for bucket in by_source.values() for name in bucket} == {"live"}
+    assert skipped == [(bad, "it cannot be opened (Permission denied)")]
+
+
+@pytest.mark.parametrize(
+    ("raised", "reason"),
+    [
+        (PermissionError(13, "Permission denied"), "it cannot be opened (Permission denied)"),
+        # The sensitive-path gate refuses with a message and no errno.
+        (PermissionError("read refused"), "it cannot be opened (access refused)"),
+    ],
+)
+def test_the_reader_names_a_file_it_cannot_open(files, monkeypatch, raised, reason):
+    from kiro_crew import mcp_discovery_config
+
+    bad, _good = files
+    read = mcp_discovery_config.safe_read_file
+
+    def refuse_bad(path, *args, **kwargs):
+        if Path(path) == bad:
+            raise raised
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(mcp_discovery_config, "safe_read_file", refuse_bad)
+    skipped: list[tuple[Path, str]] = []
+
+    by_source = mcp_discovery._load_mcp_json_by_source(skipped=skipped)
+
+    assert {name for bucket in by_source.values() for name in bucket} == {"live"}
+    assert skipped == [(bad, reason)]
+
+
+def test_a_missing_file_and_one_without_servers_are_not_reported(files):
+    bad, _good = files
+    skipped: list[tuple[Path, str]] = []
+
+    bad.write_text('{"theme": "dark"}', encoding="utf-8")
+    mcp_discovery._load_mcp_json_by_source(skipped=skipped)
+    bad.unlink()
+    mcp_discovery._load_mcp_json_by_source(skipped=skipped)
+
+    assert skipped == []
+
+
 @pytest.mark.asyncio
 async def test_the_unreadable_route_names_the_file_from_home_and_the_reason(
     files, tmp_path, monkeypatch

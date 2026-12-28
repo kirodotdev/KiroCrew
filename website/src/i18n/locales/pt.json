@@ -14883,7 +14883,7 @@
         "share_refused_other": "{{count}} servidores que você quer compartilhar não estão compartilhados: {{names}}. Cada chat inicia o próprio servidor MCP.",
         "share_refused_review": "Abrir Compartilhamento",
         "share_status_failed": "Não foi possível verificar se os servidores que você quer compartilhar estão aprovados.",
-        "unreadable_file": "{{productName}} não conseguiu ler {{file}} porque {{reason}}. Os servidores MCP desse arquivo não aparecem na lista.",
+        "unreadable_file": "{{productName}} não conseguiu ler {{file}} porque {{reason}}. Os servidores MCP desse arquivo podem não aparecer nesta lista.",
         "unreadable_files_failed": "Não foi possível verificar quais arquivos de configuração MCP foram ignorados.",
         "apply": "Aplicar",
         "applying": "Aplicando…",

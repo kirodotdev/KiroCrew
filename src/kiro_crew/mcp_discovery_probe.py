@@ -17,6 +17,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import time
 from collections.abc import Mapping
@@ -122,6 +123,8 @@ _STDERR_READS = 8
 #: How many characters of the redacted text's end an error message carries: a server
 #: prints its start-up warnings first and the reason it stopped last.
 _STDERR_SHOWN_CHARS = 500
+#: A line that opens by naming an error, such as ``Error: no target specified``.
+_ERROR_LINE = re.compile(r"^(?:error|fatal|panic)\b.*", re.IGNORECASE | re.MULTILINE)
 
 
 async def _stderr_text(stream: Any) -> str:
@@ -154,6 +157,18 @@ def _last_lines(text: str, limit: int) -> str:
     shown = text[-limit:]
     _cut, newline, whole = shown.partition("\n")
     return whole if newline else shown
+
+
+def _end_and_cause(text: str, limit: int) -> str:
+    """The end of *text* in *limit* characters, led by its first line that starts as an
+    error when the end leaves that line out: a program that refuses its arguments or its
+    setup says why first and prints its whole usage text after it."""
+    end = _last_lines(text, limit)
+    cause = _ERROR_LINE.search(text)
+    if cause is None or cause.start() >= len(text) - len(end):
+        return end
+    line = cause.group()[: limit // 2]
+    return f"{line}\n…\n{_last_lines(text, limit - len(line) - 3)}"
 
 
 async def _read_stdio_jsonrpc_response(
@@ -1384,7 +1399,7 @@ async def probe_server(
                     if stderr_text:
                         clean, _ = redact_exfiltration_urls(stderr_text)
                         clean, _ = redact_credentials(clean)
-                        shown = _last_lines(clean, _STDERR_SHOWN_CHARS)
+                        shown = _end_and_cause(clean, _STDERR_SHOWN_CHARS)
                         server.error = f"{server.error}\nstderr: {shown}"
                         redacted_stderr = clean
                 except (asyncio.TimeoutError, Exception):
