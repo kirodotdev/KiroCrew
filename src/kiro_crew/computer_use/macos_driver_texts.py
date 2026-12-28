@@ -23,6 +23,10 @@ from kiro_crew.computer_use.types import (
 
 _REASON_UNSUPPORTED_TARGET = "element advertises no {action} action and none succeeded"
 _REASON_AX_ERROR = "accessibility error {code}"
+_REASON_NO_WINDOW_OPEN = (
+    "'{app}' is running and has no window open, so there is nothing to read or to act on. "
+    "computer_launch_app opens one in most apps; else ask the user to open the window"
+)
 # Keyboard input whose addressed element could not be focused. ACTIONABLE on purpose
 # (it names the fix) because the alternative — typing into whatever the app happened
 # to have focused — is how a keystroke reaches a password field that

@@ -84,7 +84,7 @@ PART_CHARS: Final = 200
 #: after 90 s, and an answer it does not get invites a second try.
 TYPING_BUDGET_SECS: Final = 45.0
 #: Elements whose missing value is an empty text and not a value they do not have.
-_TEXT_ROLES: Final = ("AXTextField", "AXTextArea", "AXComboBox")
+TEXT_ROLES: Final = ("AXTextField", "AXTextArea", "AXComboBox")
 #: How long the window stays borrowed after a key.
 KEY_WAIT_SECS: Final = 0.5
 _POLL_SECS: Final = 0.05
@@ -482,7 +482,7 @@ def _read_own(element: object, typed: str) -> "Reading | None":
             role = macos_ffi.ax_str(element, AX_ROLE)
             if scope.timed_out:
                 return None
-            if role in _TEXT_ROLES:
+            if role in TEXT_ROLES:
                 return _measure(("",), typed)  # how some fields say that they are empty
         if err != macos_ffi.AX_ERR_SUCCESS or not macos_ffi.cf_is(raw, macos_ffi.type_ids().string):
             return _GONE
