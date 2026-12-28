@@ -40,6 +40,11 @@ import os
 import tempfile
 from pathlib import Path
 
+from kiro_crew.platform_compat_trust import (
+    _FOLDERID_DESKTOP,
+    _FOLDERID_DOWNLOADS,
+    windows_known_folder,
+)
 from kiro_crew.security import is_sensitive_path
 
 logger = logging.getLogger(__name__)
@@ -199,7 +204,8 @@ def _contains(root: str, child: str) -> bool:
 
 
 def disposable_roots() -> list[str]:
-    """Roots whose contents are treated as throwaway: temp dir, Downloads, Desktop.
+    """Roots whose contents are treated as throwaway: temp dir, Downloads, Desktop
+    (including a Windows Desktop or Downloads moved away from the profile).
 
     A file here is snapshotted, never linked — these directories get cleared by
     the OS, by a browser, or by the user without a second thought, and an
@@ -207,11 +213,18 @@ def disposable_roots() -> list[str]:
     artifact.
     """
     home = _home()
-    return [
+    roots = [
         canonical_path(_tempdir()),
         canonical_path(os.path.join(home, "Downloads")),
         canonical_path(os.path.join(home, "Desktop")),
     ]
+    # On Windows either folder can be moved (OneDrive backup, folder redirection),
+    # so ask the shell as well. No answer adds nothing: the two ~ paths still stand.
+    for folder_id in (_FOLDERID_DOWNLOADS, _FOLDERID_DESKTOP):
+        moved = windows_known_folder(folder_id)
+        if moved:
+            roots.append(canonical_path(moved))
+    return roots
 
 
 # ── The decision ──────────────────────────────────────────────────────────────

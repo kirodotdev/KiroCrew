@@ -24,6 +24,7 @@ from kiro_crew.artifact_source import (
     COPY,
     LINK,
     classify_source,
+    canonical_path,
     disposable_roots,
     is_verifiable_root,
     project_root_marker,
@@ -62,6 +63,33 @@ def _file(path: Path, body: str = "x") -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body, encoding="utf-8")
     return str(path)
+
+
+class TestRedirectedKnownFolders:
+    """A Desktop or Downloads moved off the profile is still throwaway."""
+
+    @pytest.mark.parametrize("folder_id", ["_FOLDERID_DESKTOP", "_FOLDERID_DOWNLOADS"])
+    def test_moved_folder_file_with_marker_is_copy(
+        self, narrow_tempdir, fake_home: Path, tmp_path: Path, monkeypatch, folder_id: str
+    ) -> None:
+        moved = tmp_path / "OneDrive" / "Moved"
+        wanted = getattr(artifact_source, folder_id)
+        monkeypatch.setattr(
+            artifact_source,
+            "windows_known_folder",
+            lambda fid: str(moved) if fid == wanted else None,
+        )
+        (moved / "Makefile").parent.mkdir(parents=True)
+        (moved / "Makefile").write_text("all:\n", encoding="utf-8")
+        assert classify_source(_file(moved / "x.md")) == (COPY, "")
+        assert canonical_path(str(moved)) in disposable_roots()
+
+    def test_no_answer_from_windows_keeps_the_home_paths(
+        self, narrow_tempdir, fake_home: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(artifact_source, "windows_known_folder", lambda fid: None)
+        assert len(disposable_roots()) == 3
+        assert classify_source(_file(fake_home / "Desktop" / "n.md")) == (COPY, "")
 
 
 class TestClassifySourceGuards:
@@ -129,7 +157,10 @@ class TestClassifySourceDisposableFirst:
     def test_desktop_is_copy(self, narrow_tempdir, fake_home: Path) -> None:
         assert classify_source(_file(fake_home / "Desktop" / "notes.md")) == (COPY, "")
 
-    def test_disposable_roots_are_canonical(self, narrow_tempdir, fake_home: Path) -> None:
+    def test_disposable_roots_are_canonical(
+        self, narrow_tempdir, fake_home: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(artifact_source, "windows_known_folder", lambda fid: None)
         roots = disposable_roots()
         assert len(roots) == 3
         assert all(os.path.isabs(r) for r in roots)
