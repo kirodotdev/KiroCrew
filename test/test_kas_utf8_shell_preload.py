@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import shutil
-import sys
 import subprocess
+import sys
 
 import pytest
 
@@ -54,6 +54,7 @@ def test_preload_sets_utf8_output_for_powershell_only():
         ["node", "-e", _HARNESS, str(KAS_UTF8_SHELL_PRELOAD)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=60,  # flake-ok: bounds the node child, not a wait on state
         check=True,
     )
