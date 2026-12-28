@@ -52,6 +52,25 @@ class LeftOut:
         return {"left_out_names": sorted(self.names)} if self.names else {}
 
 
+def bot_files_left_out(*, restoring: bool) -> str:
+    """That no component carries what each Bot was given: those files are outside the data
+    home (``config.paths.mate_agents_dir``). Said by both commands wherever ``config``, which
+    carries the Bots themselves, rides."""
+    from kiro_crew.config.paths import mate_agents_dir
+
+    where = _safe_name(mate_agents_dir())
+    if restoring:
+        return (
+            "the tools, MCP servers and skills that each Bot was given are not included in "
+            f"this restore. They are in {where} on the source machine: copy that folder to "
+            f"the same place here before you start the gateway, or add them again to each Bot."
+        )
+    return (
+        "The tools, MCP servers and skills that each Bot was given are not in this bundle. "
+        f"They are in {where}: copy that folder too if you move to another machine."
+    )
+
+
 def _is_sqlite(path: Path) -> bool:
     try:
         fd = platform_compat.open_file_no_reparse(path, nonblocking=True)

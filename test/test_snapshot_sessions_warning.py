@@ -81,6 +81,24 @@ def test_creating_a_bundle_without_config_prints_no_chat_notice(tmp_path, monkey
     assert CREATE_NOTICE not in capsys.readouterr().out
 
 
+def test_both_commands_say_what_the_bots_were_given_does_not_ride(tmp_path, monkeypatch, capsys):
+    """Those files are in ``<kiro home>/mates``, outside the data home a bundle is made of."""
+    from kiro_crew.config import paths
+
+    mates = tmp_path / "kiro" / "mates" / "agents"
+    monkeypatch.setattr(paths, "_mate_agents_dir_override", lambda: mates)
+    _home(tmp_path, monkeypatch)
+    bundle = _snapshot(tmp_path)
+    made = capsys.readouterr().out
+    assert _restore(bundle, "merge", "config") == 0
+    restored = capsys.readouterr().out
+    for said in (made, restored):
+        (line,) = [ln for ln in said.splitlines() if "each Bot was given" in ln]
+        assert str(mates) in line
+    assert _restore(bundle, "merge", "memory") == 0
+    assert "each Bot was given" not in capsys.readouterr().out
+
+
 def test_config_help_says_what_a_restore_does_not_install(capsys):
     snap._list_components()
     (config_row,) = [line for line in capsys.readouterr().out.splitlines() if "  config " in line]

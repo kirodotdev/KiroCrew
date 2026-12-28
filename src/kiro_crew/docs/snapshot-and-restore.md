@@ -70,6 +70,7 @@ declares more than the free space where it extracts.
 | members | `members/` directory: each Bot's `briefing.md` and Dashboard tab — `--mode replace` only |
 | app-data | each installed app's `apps/<name>/data/` folder (its items, settings and records; not the app's code) — an app the target has not installed keeps its folder until it is. A data folder holding files Kiro Crew hides from its agents (AWS Control's, a folder with an app's declared credential files) is not carried and a restore leaves it as it is; copy it by hand |
 | named-workspaces | named workspace folders at `workspace-<name>/` in the data home — **opt-in**: only when `--components` names it |
+| *(not included)* | the tools, MCP servers and skills each Bot was given, in `~/.kiro/mates/` — copy by hand, see below |
 | *(not included)* | a named workspace folder placed anywhere else (an absolute `dir`, or a relative one not named `workspace-<name>`) — copy by hand, see below |
 
 **Named workspace folders ride only when you ask.** A workspace made with `kirocrew
@@ -114,6 +115,18 @@ No component carries chat history (`sessions/*.jsonl`, the dashboard's chats).
 Creating a bundle that carries `config` prints a notice that chat history is not
 in it, while the source machine is still there, and restoring `config` prints a
 warning that chats from the source machine will not appear.
+
+No component carries what you gave each Bot either: its own tools, MCP servers and skills
+are files in `~/.kiro/mates/`, outside the data home. On another machine the restored Bots
+come back without them. Before you start the gateway there, copy the folder to the same
+place, or add the tools to each Bot again:
+
+```bash
+rsync -a ~/.kiro/mates/ newhost:.kiro/mates/
+```
+
+Both commands say so when `config`, which carries the Bots themselves, is in the bundle or
+the restore.
 
 A chat an app's schedule opened belongs to that app and schedule, by name, so the
 same schedule reaches it on another machine where the app's install gave it a new id.
