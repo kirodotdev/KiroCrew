@@ -263,6 +263,7 @@ async def _watch_mcp_declarations(
         edited_launch_names,
         mcp_sources_fingerprint,
         refresh_agent_specs,
+        refresh_worker_mirror,
         share_declared_servers,
     )
     from kiro_crew.mcp_hot_reload import mark_sessions_for_mcp_change
@@ -327,6 +328,12 @@ async def _watch_mcp_declarations(
             turned_on = not was_on
             if now == stat and not turned_on and launches is not None and not census_pending:
                 continue
+            if now != stat and await asyncio.to_thread(refresh_worker_mirror, "a spec change"):
+                # The worker spec copies ``kirocrew.json``'s servers. Read with the copy
+                # still old, a changed launch would be applied now and once more when the
+                # first worker spawn brings the copy up to date: two chat resets for one
+                # change.
+                now = await asyncio.to_thread(declaration_files_stat)
             current = await asyncio.to_thread(declared_launches)
             if current is None:
                 continue  # A partial read: the next poll reads again.
