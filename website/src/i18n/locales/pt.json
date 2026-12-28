@@ -7272,6 +7272,7 @@
       "refusal_card_busy": "Este cartão já está sendo aplicado.",
       "refusal_changed_since_apply": "Isso mudou depois de aplicado, então desfazer foi recusado. Para mudar agora, use a página dele.",
       "refusal_changed_since_preview": "Isso mudou depois que o cartão foi mostrado. Atualize a prévia e confira de novo.",
+      "refusal_goal_has_milestones": "Desfazer foi recusado porque há um marco ligado a esta meta. Para remover a meta, abra o perfil deste Bot e use a aba Metas.",
       "refusal_hook_bot_deleted": "Esse bot foi excluído, então nenhum hook foi criado.",
       "refusal_hook_bot_deleted_named": "{{name}} foi excluído, então nenhum hook foi criado.",
       "refusal_hook_folder_moved": "Essa pasta agora leva a outra pasta, então nenhum hook foi criado.",

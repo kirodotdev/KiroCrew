@@ -7016,6 +7016,7 @@
       "refusal_card_busy": "이 카드는 이미 적용 중입니다.",
       "refusal_changed_since_apply": "적용한 뒤에 바뀌어서 되돌리기가 거부되었습니다. 지금 바꾸려면 해당 페이지에서 바꾸세요.",
       "refusal_changed_since_preview": "카드가 표시된 뒤에 바뀌었습니다. 미리 보기를 새로 고쳐 다시 확인하세요.",
+      "refusal_goal_has_milestones": "이 목표에 연결된 마일스톤이 있어 되돌리기가 거부되었습니다. 목표를 제거하려면 이 Bot의 프로필을 열고 목표 탭을 사용하세요.",
       "refusal_hook_bot_deleted": "그 bot이 삭제되어 hook이 만들어지지 않았습니다.",
       "refusal_hook_bot_deleted_named": "{{name}}이(가) 삭제되어 hook이 만들어지지 않았습니다.",
       "refusal_hook_folder_moved": "그 폴더가 이제 다른 폴더를 가리켜 hook이 만들어지지 않았습니다.",
