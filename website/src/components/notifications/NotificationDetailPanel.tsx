@@ -26,7 +26,7 @@ import { hiddenChatAppPage, memberThreadPage, noteResumeTarget } from './chatPla
 
 import { i18nT } from '../../i18n/t'
 import { crewApiAppOf } from './crewApiNote'
-import { coversIrreversible, sessionAllowLabel } from '../chat-input/sessionAllow'
+import { approveLabel, isIrreversible } from '../chat-input/sessionAllow'
 import { SessionRiskLine } from '../HighRiskLine'
 import { uiLocation } from '../../uiLocations/uiLocation'
 /** Intentional failure diagnostic for the navigation/approval actions below. */
@@ -334,10 +334,10 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
             {!buttonsWithdrawn && typeof n.approval_reason === 'string' && n.approval_reason && (
               <p data-testid="notif-approval-reason" className="mt-4 text-[13px] text-warn break-words">{n.approval_reason}</p>
             )}
-            {!buttonsWithdrawn && <SessionRiskLine sessionAllow={n.session_allow} className="mt-4 text-[13px]" />}
+            {!buttonsWithdrawn && <SessionRiskLine sessionAllow={n.session_allow} softConfirm={n.soft_confirm} className="mt-4 text-[13px]" />}
             {!buttonsWithdrawn && (
               <div className="flex gap-3 mt-4">
-                <button className={`px-4 py-2 rounded-lg text-[13px] font-semibold cursor-pointer transition-all ${coversIrreversible(n.session_allow) ? 'border border-border-strong bg-transparent text-text hover:bg-bg-hover' : 'bg-ok text-ok-fg border-none hover:brightness-110'}`} onClick={() => decide('approve')}><CheckCircle className="lucide-inline" /> {sessionAllowLabel(n.session_allow) || i18nT('components.notifications.notificationDetailPanel.approve')}</button>
+                <button className={`px-4 py-2 rounded-lg text-[13px] font-semibold cursor-pointer transition-all ${isIrreversible(n.soft_confirm, n.session_allow) ? 'border border-border-strong bg-transparent text-text hover:bg-bg-hover' : 'bg-ok text-ok-fg border-none hover:brightness-110'}`} onClick={() => decide('approve')}><CheckCircle className="lucide-inline" /> {approveLabel(n.soft_confirm, n.session_allow, i18nT('components.notifications.notificationDetailPanel.approve'))}</button>
                 <button className="px-4 py-2 rounded-lg bg-danger text-danger-fg text-[13px] font-semibold cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => decide('reject')}><Ban className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.reject')}</button>
               </div>
             )}

@@ -5477,7 +5477,9 @@ service still asks, for that one. In Normal a yes covers the one call. Decisions
   outcome `soft_confirm_unattended` and the row id (`soft_confirm.audit_unattended`).
   A relayed dashboard card (a sub-agent's, through `request_approval`) carries
   `soft_confirm` and `soft_confirm_why` on its coordinator record and draws the
-  high-risk line. A Slack card (the transport `build_approval_blocks`, the native
+  high-risk line. Every dashboard card that offers an allow for such a call, in
+  Normal as in Trust, draws that line and never a filled allow button
+  (`sessionAllow.isIrreversible`). A Slack card (the transport `build_approval_blocks`, the native
   `_build_approval_blocks`, a relayed Slack prompt) and a channel card draw it as text
   with the row's reason (`person_ask.soft_card_text`, `person_ask.soft_card_line`). The
   Slack card a linked dashboard chat posts (`post_linked_approval`), a Slack Code channel
