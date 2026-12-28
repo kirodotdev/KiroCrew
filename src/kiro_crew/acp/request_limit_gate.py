@@ -319,7 +319,6 @@ class Ticket:
     gate: RequestLimitGate | None
     counted: bool = False
     aborted: bool = False
-    waited_secs: float = 0.0
     _released: bool = field(default=False, repr=False)
 
     def release(self) -> None:
@@ -448,14 +447,14 @@ class RequestLimitGate:
                     now = self._clock()
                     self._maintain(now)
                     if waiter.aborted:
-                        return Ticket(self, aborted=True, waited_secs=now - waiter.since)
+                        return Ticket(self, aborted=True)
                     if not enabled or self._may_go(waiter, now):
                         self._waiters.remove(waiter)
                         self._admit_locked(now, level)
                         # The next in line reads the state now, not at its recheck.
                         self._wake_all()
                         admitted = True
-                        return Ticket(self, counted=True, waited_secs=now - waiter.since)
+                        return Ticket(self, counted=True)
                     if deadline is not None and now >= deadline:
                         break
                     pause = self._next_check(waiter, now)
@@ -477,13 +476,12 @@ class RequestLimitGate:
                 except asyncio.TimeoutError:
                     pass
             # The wait ran past the budget that bind() set: the prompt is not sent.
-            waited = max(0.0, self._clock() - waiter.since)
             try:
                 if expiry is not None:
                     expiry[1]()
             except Exception:
                 logger.debug("request limit wait expiry failed", exc_info=True)
-            return Ticket(self, aborted=True, waited_secs=waited)
+            return Ticket(self, aborted=True)
         finally:
             if not admitted:
                 with self._lock:
