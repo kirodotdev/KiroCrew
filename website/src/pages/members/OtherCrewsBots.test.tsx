@@ -39,11 +39,12 @@ function crew(id: string, name: string, state: InstanceView['status']['state']):
   }
 }
 
-function setup(search = '', botsFail = false, omitted = 0, opened = true) {
+// `onlyLab` leaves just crew `a`, read in full, so the roster's total is known.
+function setup(search = '', botsFail = false, omitted = 0, opened = true, onlyLab = false) {
   if (opened) localStorage.setItem(OPEN_KEY, '1')
   listInstances.mockResolvedValue({
     active: true,
-    instances: [
+    instances: onlyLab ? [crew('a', 'Lab box', 'connected')] : [
       crew('a', 'Lab box', 'connected'), crew('b', 'Cloud box', 'connected'),
       { ...crew('c', 'Old box', 'error'), status: { instance_id: 'c', state: 'error', error: 'ssh: connection refused' } },
       crew('d', 'Spare box', 'disconnected'),
@@ -55,7 +56,7 @@ function setup(search = '', botsFail = false, omitted = 0, opened = true) {
   else instancesBots.mockResolvedValue({
     crews: [
       { id: 'a', bots: [{ name: 'scout', display_name: 'Scout' }, { name: 'ledger', display_name: '' }], error: '', omitted },
-      { id: 'b', bots: [], error: 'capability_unreachable', omitted: 0 },
+      ...(onlyLab ? [] : [{ id: 'b', bots: [], error: 'capability_unreachable', omitted: 0 }]),
     ],
   })
   // A warm pane for `a`, so the click switches to it without a reconnect.
@@ -100,7 +101,7 @@ describe('OtherCrewsBots', () => {
   })
 
   it('starts folded, shows the bot count, and opens and closes on a click', async () => {
-    setup('', false, 0, false)
+    setup('', false, 0, false, true)
 
     const toggle = await screen.findByRole('button', { name: new RegExp(i18nT('pages.membersPage.other_crews_heading')) }, BOTS_CHAIN())
     await screen.findByTestId('other-crews-count', undefined, BOTS_CHAIN())
@@ -123,7 +124,7 @@ describe('OtherCrewsBots', () => {
   it('remembers the open choice across a remount', async () => {
     const first = setup('', false, 0, false)
     fireEvent.click(await screen.findByRole('button', { name: /./ }, BOTS_CHAIN()))
-    await screen.findByText('Scout')
+    await screen.findByText('Scout', undefined, BOTS_CHAIN())
     expect(localStorage.getItem(OPEN_KEY)).toBe('1')
     first.unmount()
 
@@ -136,6 +137,44 @@ describe('OtherCrewsBots', () => {
 
     expect(await screen.findByText('Scout', undefined, BOTS_CHAIN())).toBeInTheDocument()
     expect(localStorage.getItem(OPEN_KEY)).toBe('0')
+  })
+
+  it('folds and opens on a click during a search without changing the saved choice', async () => {
+    setup('scou')
+
+    await screen.findByText('Scout', undefined, BOTS_CHAIN())
+    const toggle = screen.getByRole('button', { name: new RegExp(i18nT('pages.membersPage.other_crews_heading')) })
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Scout')).not.toBeInTheDocument()
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('Scout')).toBeInTheDocument()
+    expect(localStorage.getItem(OPEN_KEY)).toBe('1')
+  })
+
+  it('shows a failed read during a search even while folded', async () => {
+    setup('scou', true, 0, false)
+
+    expect(await screen.findByTestId('other-crews-error', undefined, BOTS_CHAIN())).toHaveTextContent(i18nT('pages.membersPage.other_crews_load_failed'))
+    expect(localStorage.getItem(OPEN_KEY)).toBe('0')
+  })
+
+  it('counts the bots past the row cap in the folded total', async () => {
+    setup('', false, 3, false, true)
+
+    expect(await screen.findByTestId('other-crews-count', undefined, BOTS_CHAIN())).toHaveTextContent('5')
+  })
+
+  it('shows no total while a crew could not be read, and counts the matches under a search', async () => {
+    // Open, so the rows say the read has answered before the count is checked.
+    const first = setup()
+    await screen.findByText('Scout', undefined, BOTS_CHAIN())
+    expect(screen.queryByTestId('other-crews-count')).not.toBeInTheDocument()
+    first.unmount()
+
+    setup('scou', false, 0, false)
+    expect(await screen.findByTestId('other-crews-count', undefined, BOTS_CHAIN())).toHaveTextContent('1')
   })
 
   it('narrows the rows by the page search', async () => {

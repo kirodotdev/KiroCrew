@@ -21,12 +21,13 @@
  * unchanged. The query key sits under `['instances']`, so the invalidation every
  * connect, disconnect and edit issues re-reads it.
  */
-import { Fragment, useMemo } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUpRight, Bot, ChevronRight, Server } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { cn } from '../../lib/utils'
+import { fmtNumber } from '../../i18n/format'
 import { isEmbeddedPane } from '../../lib/embedded'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { setPendingPaneSlot, type WarmConn } from '../../store/instancesSlice'
@@ -70,6 +71,9 @@ export default function OtherCrewsBots({ search }: { search: string }) {
     retry: false,
   })
   const [userOpen, setUserOpen] = usePersistedBool(OTHER_CREWS_OPEN_KEY, false)
+  // A click with a search typed folds or opens the rows for that search only;
+  // the saved choice is the one made with no search.
+  const [searchFold, setSearchFold] = useState<{ needle: string; open: boolean } | null>(null)
   const { selectInstance } = useSelectInstance(instances)
   const dispatch = useAppDispatch()
   const needle = search.trim().toLowerCase()
@@ -103,10 +107,18 @@ export default function OtherCrewsBots({ search }: { search: string }) {
     return [{ crew, read, bots, status, tunnelError }]
   })
   if (!botsQuery.isError && groups.length === 0) return null
-  // Folded by default. A search that leaves any group here opens it, so a hit
-  // is never hidden; that open is not remembered.
-  const botCount = groups.reduce((n, g) => n + g.bots.length, 0)
-  const open = userOpen || (needle !== '' && groups.length > 0)
+  // Folded by default. A search that leaves any group here, or whose read
+  // failed, opens it, so neither a hit nor the failure is hidden; that open is
+  // not remembered.
+  const autoOpen = needle !== '' && (groups.length > 0 || botsQuery.isError)
+  const open = needle === '' ? userOpen
+    : searchFold?.needle === needle ? searchFold.open
+    : userOpen || autoOpen
+  const toggle = () => (needle === '' ? setUserOpen(!open) : setSearchFold({ needle, open: !open }))
+  // With a search typed, the count is the matches shown. Without one it is the
+  // whole roster, past the row cap too, and a crew not read leaves it unknown.
+  const unknown = needle === '' && groups.some(g => !g.read || g.read.error || g.tunnelError)
+  const botCount = groups.reduce((n, g) => n + g.bots.length + (needle === '' ? g.read?.omitted ?? 0 : 0), 0)
   const bodyId = 'other-crews-bots-body'
   return (
     <>
@@ -118,7 +130,7 @@ export default function OtherCrewsBots({ search }: { search: string }) {
           type="button"
           aria-expanded={open}
           aria-controls={bodyId}
-          onClick={() => setUserOpen(!open)}
+          onClick={toggle}
           className="w-full flex items-center gap-1.5 px-3.5 pt-3 pb-1 text-left text-[11.5px] font-semibold text-muted select-none"
         >
           <ChevronRight
@@ -127,8 +139,8 @@ export default function OtherCrewsBots({ search }: { search: string }) {
             aria-hidden="true"
           />
           <span className="truncate min-w-0">{t('pages.membersPage.other_crews_heading')}</span>
-          {!botsQuery.isError && !botsQuery.isPending && (
-            <span className="shrink-0 font-normal" data-testid="other-crews-count">{botCount}</span>
+          {!botsQuery.isError && !botsQuery.isPending && !unknown && (
+            <span className="shrink-0 font-normal" data-testid="other-crews-count">{fmtNumber(botCount)}</span>
           )}
         </button>
       </li>
