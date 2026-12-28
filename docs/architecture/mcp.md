@@ -1747,9 +1747,14 @@ reads a raw slash key's list under the alias it mounts as
 with it, or the Kiro Crew store or a provider global holds the alias as its own key.
 When the store or a provider global holds the row's name itself, that entry is the mount
 and the raw key mounts beside it as `playwright-mcp-2`, so the route writes the list
-under the row's name instead. `POST /api/mcp/toggle` follows the same rule: a name the
-store holds is switched in the store, a name only a provider global holds gets a
-Kiro global stub under that name, and the raw key's entry is left as it was.
+under the row's name instead. `POST /api/mcp/toggle` leaves such a raw key as it was
+too: a name the store declares with a launch is switched in the store, and a name a
+provider global declares beside the raw key is refused with `409`
+`mcp_server_name_ambiguous`, since a Kiro global stub under the name would sit in front
+of the provider's declaration. A store entry that only modifies (`disabledTools` alone)
+launches nothing, so the switch goes to the raw key, the server mounted under the name.
+The spec sync on an enable copies no raw key into the mount of a name the store
+declares.
 
 Per-tool overrides edit that raw key only while it is the server mounted under the
 row's name. When the Kiro global or a provider global declares the alias itself

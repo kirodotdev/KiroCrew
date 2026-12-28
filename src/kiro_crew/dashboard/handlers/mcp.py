@@ -643,9 +643,9 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
         # rebuild kept mounting the entry the flag never reached. A name that is
         # the alias of several raw keys is refused rather than guessed: the flag
         # would land on an entry the user did not name, or on a stub none of
-        # them reads. A name another store holds itself is switched in that store.
+        # them reads. A name the store declares itself is switched in the store.
         try:
-            key = await asyncio.to_thread(_kiro_global_key_for_row, servers, name)
+            key = await asyncio.to_thread(_kiro_global_key_for_row, servers, name, server=True)
         except AmbiguousServerKey as exc:
             return web.json_response(
                 {"error": str(exc), "code": "mcp_server_name_ambiguous"}, status=409
@@ -1309,6 +1309,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.mcp_config_entries import (  # noqa: F401
         _SWITCHED_OFF_KEY,
+        SwitchTargetAmbiguous,
         _another_scope_declares,
         _for_another_file,
         _get_kirocrew_entry,

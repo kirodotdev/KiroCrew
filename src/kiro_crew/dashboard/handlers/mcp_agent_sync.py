@@ -31,10 +31,12 @@ from kiro_crew.agent import (
 )
 from kiro_crew.dashboard.handlers.mcp_config_entries import (
     _get_kirocrew_entry,
+    _kiro_global_key_for_row,
     _kirocrew_entry_is_muted,
     _scope_has_entry,
 )
 from kiro_crew.dashboard.handlers.mcp_config_files import (
+    AmbiguousServerKey,
     _config_entry_for,
     _extra_mcp_scopes,
     _global_mcp_json,
@@ -469,8 +471,12 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         try:
             gdata = loads_mcp_config(_global_mcp_json().read_text(encoding="utf-8"), jsonc=True)
             gservers = gdata.get("mcpServers", {})
-            spec: Any = _config_entry_for(gservers, name)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            # The key the server switch resolves: a raw key aliasing onto a name
+            # the store declares is another server, so nothing is copied for it.
+            key = _kiro_global_key_for_row(gservers, name, server=True)
+            spec: Any = gservers.get(key) if key is not None else None
+            spec = spec if isinstance(spec, dict) else None
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, AmbiguousServerKey):
             spec = None
         placeholder, stamped = _page_withholds_grant(
             name, spec, mounts=mcp_servers, global_servers=gservers

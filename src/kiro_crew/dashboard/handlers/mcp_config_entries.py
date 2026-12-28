@@ -459,17 +459,54 @@ def _name_held_elsewhere(name: str) -> bool:
     return False
 
 
-def _kiro_global_key_for_row(servers: Any, name: str) -> str | None:
+class SwitchTargetAmbiguous(AmbiguousServerKey):
+    """A provider global declares *name* and a Kiro global raw key aliases onto it:
+    two servers, and the Kiro global has no entry that is the provider's alone."""
+
+    def __init__(self, name: str, key: str) -> None:
+        LookupError.__init__(
+            self,
+            f"server {name!r} is declared by a provider global and is also the alias of "
+            f"the Kiro global's {key!r}; switch it in the file that declares it",
+        )
+        self.name = name
+        self.count = 2
+
+
+def _kiro_global_key_for_row(servers: Any, name: str, *, server: bool = False) -> str | None:
     """The Kiro global key a switch on the row *name* edits, or ``None``.
 
     The row's exact key, else the one raw key whose alias it is -- unless the Kiro
     Crew store or a provider global holds *name* itself: that entry is the mount and
-    the raw key mounts beside it as another server (:func:`_name_held_elsewhere`).
-    Raises :class:`AmbiguousServerKey` for an alias of several raw keys.
+    the raw key mounts beside it as ``<name>-2``. Raises :class:`AmbiguousServerKey`
+    for an alias of several raw keys.
+
+    A tool switch defers on any entry under *name* (:func:`_name_held_elsewhere`,
+    the rule the session's ``disabledTools`` reader follows). A *server* switch
+    defers only to a store entry that declares a launch, since a modifier-only one
+    mounts nothing, and raises :class:`SwitchTargetAmbiguous` when a provider global
+    declares *name* beside a raw key: a stub under *name* would sit in front of the
+    provider's declaration in the rebuild.
     """
-    if name in servers or not _name_held_elsewhere(name):
+    if not isinstance(servers, dict) or name in servers:
         return _config_key_for(servers, name)
-    return None
+    if not server:
+        return None if _name_held_elsewhere(name) else _config_key_for(servers, name)
+
+    def declared(paths: list[Path]) -> bool:
+        for path in paths:
+            held = _load_json_or_empty(path).get("mcpServers")
+            entry = held.get(name) if isinstance(held, dict) else None
+            if isinstance(entry, dict) and _declares_server(entry):
+                return True
+        return False
+
+    if declared([_kirocrew_mcp_json()]):
+        return None
+    key = _config_key_for(servers, name)
+    if key is not None and declared([s.global_json for s in _extra_mcp_scopes()]):
+        raise SwitchTargetAmbiguous(name, key)
+    return key
 
 
 def _set_kirocrew_entry(
