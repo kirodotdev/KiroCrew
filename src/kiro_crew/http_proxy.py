@@ -545,15 +545,18 @@ def proxy_for_url(
         return None
     try:
         parsed = urllib.parse.urlparse(url)
-        parsed.port
+        port = parsed.port
     except ValueError:
         return str(proxy)
-    if not parsed.hostname:
+    host = parsed.hostname
+    if not host:
         return str(proxy)
+    default_port = 443 if parsed.scheme.lower() in ("https", "wss") else 80
+    effective_port = port or default_port
     env = proxy_environment()
     if env:
         env_bypass = getattr(urllib.request, "proxy_bypass_environment", None)
-        if env_bypass is not None and _host_matches(url, [lambda host: bool(env_bypass(host))]):
+        if env_bypass is not None and bool(env_bypass(f"{host}:{effective_port}")):
             return None
     if not names_proxy(env):
         rules = os_bypass if os_bypass is not None else getattr(proxy, "os_bypass", None)

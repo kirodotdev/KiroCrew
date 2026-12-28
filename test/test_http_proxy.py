@@ -93,6 +93,8 @@ def _env_proxy(monkeypatch, no_proxy):
         ("webexapis.com:443", "https://webexapis.com/v1/x", None),
         ("webexapis.com:8443", "https://webexapis.com/v1/x", _HTTPS_PROXY),
         ("example.org:80", "ws://example.org/ws", None),
+        ("fd00::1", "https://[fd00::1:2]/api", _HTTPS_PROXY),
+        ("fd00::1:2", "https://[fd00::1:2]/api", None),
         ("other.example", "https://discord.com/api", _HTTPS_PROXY),
         ("discord.com", "not a url", _HTTPS_PROXY),
         ("discord.com", "https://discord.com:bad/", _HTTPS_PROXY),
