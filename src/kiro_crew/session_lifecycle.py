@@ -242,7 +242,7 @@ class SessionLifecycleOwner(Protocol):
     _compact_pending_verdict: MutableMapping[str, float]
     _cleanup_task: asyncio.Task[Any] | None
     _background_tasks: set[asyncio.Task[Any]]
-    _deferred_resets: dict[str, tuple[Any, asyncio.Task[Any]]]
+    _deferred_resets: dict[str, tuple[Any, asyncio.Task[Any], Any]]
 
     _bg_runtime_lock: asyncio.Lock
     _bg_runtime: _BackgroundRuntime | None
@@ -318,6 +318,7 @@ class SessionLifecycleOwner(Protocol):
         clear_conversation: bool = False,
         ends_conversation: bool = False,
         stop_shared_children: bool = False,
+        refuse_if: Callable[[], bool] | None = None,
     ) -> bool: ...
 
     async def _send_abort_for_session(self, key: str, session: Any) -> None: ...

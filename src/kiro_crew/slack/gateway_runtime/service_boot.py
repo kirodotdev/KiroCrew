@@ -307,6 +307,9 @@ async def _init_services(self: GatewayOrchestrator) -> None:
     self.sessions = SessionManager(self._cfg, session_map=session_map)
     # The page and READY do not wait for the copy; what reads the skills does.
     self.sessions.hold_starts_for(_skills_sync_task)
+    from kiro_crew.session_environment import register_session_resetter  # lost machines
+
+    register_session_resetter(self.sessions.reset_after_turns)
     # A turn's build names the MCP servers its session cannot use yet, and
     # records on the session that the turn is told.
     from kiro_crew.agent_sdk.mcp_problems import TurnMcpStatesReader

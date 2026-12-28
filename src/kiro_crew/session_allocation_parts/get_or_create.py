@@ -210,10 +210,14 @@ async def _reacquire_and_validate(
     try:
         async with self._lock:
             self._refuse_if_ending(key, reservation)
+            from kiro_crew.session_environment import workspace_lost
+
             still_valid = (
                 self._sessions.get(key) is session
                 and not session.retire_on_identity_change
                 and self._deps.provider_effectively_alive(session.provider)
+                # Its remote machine is gone: stale, so the claim starts afresh.
+                and not workspace_lost(session.provider)
                 # After the permit is held, so a running turn finishes first.
                 and not (refuse_looser_tier and self._sandbox_tightened(session.provider))
             )
@@ -1673,6 +1677,10 @@ async def _get_or_create_impl(
             # and ``get_or_create`` allocates again once the fence has
             # lifted, so the request lands under the recorded key.
             self._refuse_if_ending(key, _reservation)
+            # Its remote machine was found gone during start(): registers nothing.
+            from kiro_crew.session_environment import refuse_if_workspace_lost
+
+            refuse_if_workspace_lost(provider)
             if app_keyed:
                 require_app_conversation(owner._session_map, key, owning_app)
             # Through the spawn door's far side: from here to the end of
