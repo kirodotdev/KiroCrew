@@ -224,6 +224,15 @@ test("the spawned gateway's project dir is the Electron app's parent off Windows
   assert.strictEqual(options.detached, false);
   assert.strictEqual(options.windowsHide, true);
   assert.strictEqual(options.env.KIROCREW_DESKTOP_STDIO_LOG, undefined);
+  assert.strictEqual(options.env.KIROCREW_OVERNIGHT_NOT_INSTALLED, undefined);
+});
+
+test("the gateway spawned after an overnight restart that did not come in carries that version, and takes it", async () => {
+  const store = fakeStore({ overnightUpdateNotice: "2.0.0" });
+  const { supervisor, spawnCalls } = harness({ store });
+  assert.strictEqual(await supervisor.start(), true);
+  assert.strictEqual(spawnCalls[0][2].env.KIROCREW_OVERNIGHT_NOT_INSTALLED, "2.0.0");
+  assert.strictEqual(store.data.overnightUpdateNotice, "", "a later spawn carries nothing");
 });
 
 test("a Windows gateway inherits no descriptor, so Node adds CREATE_NO_WINDOW, and its early stderr reaches the log", async () => {
@@ -1221,12 +1230,32 @@ test("a client-only launch whose crew opted in opens the managed tunnel before a
       manageTunnel: true,
     }, { runLocalGateway: false }),
     port: 5477,
+    processRef: {
+      platform: "test",
+      arch: "x64",
+      env: {
+        KIROCREW_HOME: "/virtual/kirocrew-home",
+        KIROCREW_PORT: "5477",
+        APPIMAGE: "/virtual/KiroCrew.AppImage",
+        APPDIR: "/virtual/mount",
+        PATH: "/virtual/mount:/usr/bin",
+        LD_LIBRARY_PATH: "/virtual/mount/usr/lib",
+      },
+      resourcesPath: "/virtual/resources",
+      kill() { throw new Error("process kill must not run in this harness"); },
+    },
   });
 
   const started = supervisor.start();
   await flush();
   assert.strictEqual(tunnelCalls.length, 1, "the keeper is spawned first");
-  const [, args] = tunnelCalls[0];
+  const [, args, { env }] = tunnelCalls[0];
+  assert.deepStrictEqual(env, {
+    KIROCREW_HOME: "/virtual/kirocrew-home",
+    APPIMAGE: "/virtual/KiroCrew.AppImage",
+    APPDIR: "/virtual/mount",
+    PATH: "/usr/bin",
+  }, "ssh runs the user's programs without the AppImage's search paths");
   assert.deepStrictEqual(args.slice(0, 2), ["desktop", "tunnel"]);
   assert.deepStrictEqual(
     args.slice(2),
@@ -1366,7 +1395,7 @@ test("the connect poll and the post-handoff liveness probe ask the unauthenticat
     isDestroyed: () => false,
     loadFile() {},
     loadURL() {},
-    // No splash fade in this harness: the boot-ready send fails, so the fade ends at once.
+    // A splash whose renderer is gone cannot be told to fade; the page loads all the same.
     send(channel) { if (channel === "boot-ready") throw new Error("no renderer"); },
     session: { fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }) },
   };
@@ -1388,6 +1417,8 @@ test("the connect poll and the post-handoff liveness probe ask the unauthenticat
   });
 
   await supervisor.connect(mainWindow);
+  // The page is up: the connect asks once more, whether the start has finished.
+  assert.strictEqual(http.requests.pop(), "http://localhost:5476/api/ready");
   const connectRequests = [...http.requests];
   const liveness = timers.intervals.find((timer) => timer.ms === 10_000);
   assert.ok(liveness, "the handoff started the liveness monitor");

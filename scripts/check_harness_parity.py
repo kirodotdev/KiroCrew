@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """check_harness_parity.py — keep the Kiro harness first-class on lines a change adds.
 
-Kiro Crew drives one first-class agent harness, ``kiro-cli``
-(``ACP_BACKEND_KIRO``, spelled ``""``), plus adapted ones: the
-``ACP_BACKEND_CLAUDE`` seam, KAS, and whatever a bring-your-own adapter
-registers next. An added harness may only adapt itself to the seams the Kiro
-harness already runs through; it may not move, widen, or generalize them.
+Kiro Crew drives one first-class agent harness, KAS on Kiro Crew's own engine
+(``ACP_BACKEND_KAS``; the removed Kiro CLI harness's stored ``"kiro"`` reads as
+KAS, per the docs/decisions entry that drops kiro-cli), plus adapted ones: the
+``ACP_BACKEND_CLAUDE`` seam and whatever a bring-your-own adapter registers
+next. An added harness may only adapt itself to the seams the Kiro harness
+already runs through; it may not move, widen, or generalize them.
 
 The defect class this gate catches is *silent capture*: a call site that spells
 "this is Kiro" as the ABSENCE of another harness. It reads correctly with two
@@ -473,6 +474,8 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     "ACP_BACKENDS_HARNESS_MANAGED_COMPACTION": None,
     # Every member: kiro-cli and KAS credits, claude/opencode/goose prompt-result tokens.
     "ACP_BACKENDS_REPORT_USAGE": None,
+    # kiro-cli 2.32.0 meteringUsage and KAS 0.66.70 promptTurnSummaries, both unit=credit.
+    "ACP_BACKENDS_BILL_CREDITS": None,
     # Strands CLI 0.2.3: the -32603 a disposed backend answers, then a load in a
     # second process.
     "ACP_BACKENDS_RELOAD_DISPOSED_SESSION": None,
@@ -530,10 +533,22 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_HARNESS_OWNED_SESSIONS": "standard ACP: a restore by id",
     "ACP_BACKENDS_RESUME_WITHOUT_LOAD": "standard ACP: session/resume capability",
     "ACP_BACKENDS_LOAD_WITHOUT_MODES": "standard ACP: session/load result shape",
+    "ACP_BACKENDS_CREW_NAMES_SESSION": (
+        "standard ACP (unstable): session/set_title and the name session/new carries, "
+        "sent only where sessionCapabilities.title is advertised"
+    ),
     "ACP_BACKENDS_CWD_BOUND_SESSIONS": "standard ACP: whether session/load is sent for a moved cwd",
     "ACP_BACKENDS_SESSION_MCP_ARRAY": "standard ACP: session/new mcpServers array",
     "ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY": (
         "Crew-side: which servers Crew puts in the standard session/new array"
+    ),
+    "ACP_BACKENDS_MCP_SSE_BY_TYPE": "standard ACP: a mcpServers element's sse type",
+    "ACP_BACKENDS_MCP_SSE_RELAY": "Crew-side: an SSE server is carried by Crew's own stdio relay",
+    "ACP_BACKENDS_MCP_FAILURE_ENDS_START": (
+        "standard ACP: a session/new error when one mcpServers element does not connect"
+    ),
+    "ACP_BACKENDS_MCP_SILENCE_HOLDS_START": (
+        "standard ACP: session/new is not answered while one mcpServers element is silent"
     ),
     "ACP_BACKENDS_NO_MCP_INIT_FRAMES": "Crew-side: how long Crew drains after session/new",
     "ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS": (

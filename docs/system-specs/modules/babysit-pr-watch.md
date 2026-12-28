@@ -143,7 +143,12 @@ as the value it last settled on, which the baseline keeps under `settled` beside
 digest (`autonudge_service/subject.py` `_pr_facts_as_last_settled`), while the published
 reading still says `UNKNOWN`. A recompute that settles where it was is no change, one
 that settles elsewhere is a change on the tick that reads it, and with nothing settled
-yet the placeholder is compared as read. A pending check and a `PENDING` review are
+yet the placeholder is compared as read. Beside the remark ids the baseline keeps one
+whole-body digest per remark under `bodies`, so a remark whose body changed since it
+was judged is stamped `first_seen_this_tick` like a new one: a scrub that refuses the
+edited body is then a fresh loss and fires, rather than a quiet verdict on the rest
+holding the wake. A baseline stored without `bodies` falls back to the id alone.
+A pending check and a `PENDING` review are
 states of the subject and stay changes: a re-run of a failed check that fails again must
 still wake its owner. With no judge, an unchanged tick is quiet and every other quiet
 tick delivers. With a

@@ -6,7 +6,7 @@
  * - `checked`: a save in flight, else the saved value from the shared
  *   `['kirocrewConfig']` entry (which a refresh frame re-reads), else the
  *   value the latest successful save reported (kept across a later failed
- *   save), else the schema default, on. `held` only while the first read is
+ *   save), else the schema default, off. `held` only while the first read is
  *   in flight; after a failed read the switch stays usable.
  * - `set`: an optimistic write through `useOptimisticConfigPaths`. Saves run
  *   one at a time in click order, since the gateway keeps whichever write
@@ -170,8 +170,8 @@ export function useGatewayAutoUpdate(
   const q = useQuery<KirocrewConfigAutoUpdate, Error, boolean>({
     queryKey: CONFIG_KEY,
     queryFn: () => api.kirocrewConfig(),
-    // Absent means the schema default, which is on.
-    select: c => (c?.overnight_update === undefined ? true : c.overnight_update === true),
+    // Absent means the schema default, which is off.
+    select: c => c?.overnight_update === true,
     ...(readOnMount ? { refetchOnMount: 'always' as const } : { staleTime: 30_000, refetchOnWindowFocus: false }),
   })
   // Read on every mount and focus: the overlay is edited by hand outside the
@@ -241,7 +241,7 @@ export function useGatewayAutoUpdate(
   const refused = !!failure && isOverlayRefusal(failure.err)
   const overlayPolicy = pin.data?.pinned ? pin.data.policy : null
   return {
-    checked: clicked ?? saved ?? true,
+    checked: clicked ?? saved ?? false,
     held: saved === undefined && !neverRead,
     readFailed: neverRead && saved === undefined && clicked === undefined,
     refreshFailed: clicked !== undefined

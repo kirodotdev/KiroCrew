@@ -33,6 +33,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from dashboard_owner_helpers import as_owner
+from named_cases_helpers import named_cases
 from ooxml_fixtures import docx_para, docx_table, write_docx
 from redaction_structured_cases import github_classic
 
@@ -942,9 +943,8 @@ _ITEM = '<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>{}</w:p>'
 _HEADING = '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>{}</w:p>'
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("fmt", ["text", "blocks"])
-@pytest.mark.parametrize(
+_NEARBY_INPUTS = named_cases(
+    "test_docx_nearby_inputs_preview_as_word_shows_them",
     ("body", "expected"),
     [
         (_p(_r("A", "<w:cr/>", "B")), "A\nB"),
@@ -961,10 +961,6 @@ _HEADING = '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>{}</w:p>'
         (_HEADING.format(_r("Part", "<w:br/>", "One")), "Part\nOne"),
     ],
 )
-async def test_docx_nearby_inputs_preview_as_word_shows_them(
-    tmp_path, mock_sel, fmt, body, expected
-):
-    assert await _shown(tmp_path, body, fmt) == expected
 
 
 @pytest.mark.asyncio
@@ -1129,6 +1125,7 @@ async def test_docx_tracked_move_is_previewed_once_at_its_new_place(tmp_path, mo
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
+        *_NEARBY_INPUTS,
         (_p(_r("Keep "), _moved(_r("moved ")), _r("end")), "Keep end"),
         (_CELL.format(_p(_moved(_r("Old cell")))), "B"),  # a move inside a table cell
         (_CELL.format(_p(_r("Stays")) + _p(_moved(_r("Went")))), "Stays\nB"),
@@ -1173,7 +1170,7 @@ async def test_docx_tracked_move_is_previewed_once_at_its_new_place(tmp_path, mo
         (_p(_r("a"), _moved(_r("<w:br/>")), _r("b")), "a\nb"),
     ],
 )
-async def test_docx_a_tracked_move_shows_only_at_its_new_place(
+async def test_docx_breaks_tabs_and_a_tracked_move_preview_as_word_shows_them(
     tmp_path, mock_sel, fmt, body, expected
 ):
     assert await _shown(tmp_path, body, fmt) == expected

@@ -21,6 +21,9 @@ import test_crew_api_app_credential as kit
 import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from jsonschema import Draft202012Validator
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
@@ -866,3 +869,55 @@ async def test_the_spec_says_what_is_served_and_what_is_not(memory) -> None:
         cm.QUERY_MAX,
         cm.LIMIT_MAX,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_switch_turned_off_during_the_recall_answers_none_of_it(
+    store, clock, memory, app_store, monkeypatch
+) -> None:
+    _fact(memory, "user.editor", "The user prefers vim")
+    tokens = _grant(store, clock)
+    recall = cm._recall
+
+    async def _recall_then_off(request: Any, query: str) -> Any:
+        found = await recall(request, query)
+        monkeypatch.setattr(store, "memory_global", lambda _grant_id: False)
+        return found
+
+    monkeypatch.setattr(cm, "_recall", _recall_then_off)
+    status, body = await _recall(_as_app(_request({"query": "vim"}), store, tokens))
+    assert memory.opened  # it was searched
+    assert (status, body["error"]["code"]) == (403, "insufficient_scope")
+    assert "vim" not in json.dumps(body)
+    told = [call.kwargs["outcome"] for call in memory.audit.log_api_access.call_args_list]
+    assert told == ["denied"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("off", [True, False])
+@pytest.mark.parametrize(
+    "asked, kept",
+    [({"query": "vim"}, 503), ({"query": ""}, 400), ({"query": "x" * cm.BODY_MAX}, 413)],
+    ids=["search", "bad", "large"],
+)
+async def test_a_failed_recall_with_the_switch_turned_off_says_only_that(
+    store, clock, memory, app_store, monkeypatch, asked, kept, off
+) -> None:
+    tokens = _grant(store, clock)
+    request = _as_app(_request(asked), store, tokens)
+    switch, reads = store.memory_global, []
+
+    def _on_at_first(grant_id: str) -> bool:
+        reads.append(grant_id)
+        return switch(grant_id) and not (off and len(reads) > 1)
+
+    async def _broken(_request: Any, _query: str) -> Any:
+        raise OSError("private detail")
+
+    monkeypatch.setattr(store, "memory_global", _on_at_first)
+    monkeypatch.setattr(cm, "_recall", _broken)
+    status, body = await _recall(request)
+    if off:
+        assert (status, body["error"]["code"]) == (403, "insufficient_scope")
+    else:
+        assert status == kept

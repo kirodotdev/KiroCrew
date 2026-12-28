@@ -7,9 +7,13 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.agents import (
         KiroCrewAgentConfig,
+        KiroCrewConfig,
         _redact_external,
         _safe_avatar,
+        logger,
+        model_registry,
         refuses,
+        resolve_effective_model,
     )
 
 
@@ -332,4 +336,22 @@ def _agent_roster_row(
         # values, so ``kind``/``v``/``file`` survive as the pinned shapes the
         # dashboard and the per-crew avatar endpoint need. See ``_roster_avatar``.
         "avatar": _roster_avatar(getattr(agent_cfg, "avatar", {})),
+    }
+
+
+def _crew_model_settings(cfg: KiroCrewConfig) -> dict[str, str | None]:
+    """The reply's ``default_model`` (``resolve_effective_model``: what a session with no
+    agent and no model starts on) and ``fallback_model`` (``agent.fallback_model``), masked
+    like a row value. One the crew cannot read, or one over ``ADVERTISED_MODEL_ID_MAX_CHARS``,
+    is ``None``, never cut: neither can fail or outgrow the reply, and the hub names it unread."""
+    try:
+        default: object = resolve_effective_model(cfg)
+    except OSError:
+        logger.warning("Could not read the default model; sending it unread", exc_info=True)
+        default = None
+    settings = {"default_model": default, "fallback_model": cfg.agent.fallback_model}
+    bound = model_registry.ADVERTISED_MODEL_ID_MAX_CHARS
+    return {
+        key: _roster_mask(value) if isinstance(value, str) and len(value) <= bound else None
+        for key, value in settings.items()
     }

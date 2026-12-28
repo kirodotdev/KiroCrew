@@ -32,6 +32,9 @@ from kiro_crew.safety_override import reset_singleton, safety_override
 from kiro_crew.task_models import Project
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner, _auto_approve_scope
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 
 @pytest.fixture(autouse=True)
 def _reset_safety_override():
@@ -572,7 +575,9 @@ class TestAutoApproveProvenanceGating:
         if internal_auth:
             req["internal_auth"] = True
         req["user"] = "local-app"  # owner subject: no owner_id configured
-        await api_taskrunner_execute_plan(req)
+        # A host caller: a sandboxed one is held to its own runs before trust is read.
+        with patch("kiro_crew.dashboard.token_auth_sessionless._caller_on_host", lambda r: True):
+            await api_taskrunner_execute_plan(req)
         return runner.execute_plan.call_args.kwargs["auto_approve"]
 
     @pytest.mark.asyncio

@@ -1,10 +1,10 @@
 ---
 title: Each scheduled job says whether it waits for the host sign-in
-status: accepted
+status: implemented
 author: buluoray
 created: 2026-12-17
-last-audited: 2026-12-17
-audited-at: bb11d2839a
+last-audited: 2026-12-18
+audited-at: 7fda60e4a8
 doc-pr: 54895
 implementation-prs: [54918]
 tracking-issues: [54407]
@@ -14,14 +14,23 @@ superseded-by: []
 
 # RFC: Each scheduled job says whether it waits for the host sign-in
 
-- Status: accepted. The maintainer buluoray decided it on 2026-12-17, after
+- Status: implemented by #54918. Accepted 2026-12-17: the maintainer buluoray decided it after
   reviewing the one-switch design of
   [rfc-cron-host-sign-in-option.md](rfc-cron-host-sign-in-option.md): whether a
   job needs the host sign-in differs per job, so one switch for all jobs is the
   wrong shape, and the agent that creates a job knows what the job calls. This
-  document supersedes that one; nothing of it shipped. The decision is recorded
+  document supersedes that one, of which nothing shipped. The decision is recorded
   in [#54407](https://github.com/kirodotdev/KiroCrew/issues/54407#issuecomment-7818106187). Claims about today's code were checked at `bb11d2839a`
   (main).
+- Built on main from #54918 (`9b5ddffc62`), checked at `7fda60e4a8`:
+  `CronJob.wait_for_host_sign_in` (`cron_service/model.py`), the `cron_add` and
+  `cron_update` parameter offered only when `preflight.has_host_sign_in()` is
+  true, `wait_for_host_sign_in=false` in `cron_list`, the held notice that names
+  the field, the job form's switch (`website/src/components/JobForm.tsx`) and the
+  held row (`website/src/pages/ScheduleHostSignInHeld.tsx`). The shipped copy
+  differs from §3: the row's note is the form's line "Without the sign-in, steps
+  that use it fail.", its button reads **Never wait for sign-in**, and the note
+  has no close button. §1 describes the code before #54918.
 - Author: buluoray
 - Issue: #54407
 

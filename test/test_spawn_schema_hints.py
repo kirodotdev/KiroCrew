@@ -103,7 +103,9 @@ def test_the_parity_sweep_reaches_nested_item_schemas() -> None:
 def test_every_spawn_integer_field_serves_the_bounds_it_is_held_to(name, spec, prop) -> None:
     assert prop.get("type") == "integer", name
     assert (prop.get("minimum"), prop.get("maximum")) == (spec.min_val, spec.max_val)
-    assert f"{spec.min_val}-{spec.max_val}" in prop["description"]
+    # A field with no upper bound says its floor; a bounded one says its range.
+    hint = f"{spec.min_val} or more" if spec.max_val is None else f"{spec.min_val}-{spec.max_val}"
+    assert hint in prop["description"]
 
 
 def _served_core_schemas() -> list[ToolSchema]:
@@ -123,8 +125,8 @@ def test_a_core_tool_lists_exactly_the_fields_it_serves(schema) -> None:
 @pytest.mark.parametrize(
     ("schema", "args"),
     [
-        (SPAWN_RUN_SCHEMA, {"task": "t", "max_turns": 1001}),
-        (SPAWN_CONTINUE_SCHEMA, {"conversation": "c1", "task": "t", "max_turns": 1001}),
+        (SPAWN_RUN_SCHEMA, {"task": "t", "max_turns": -1}),
+        (SPAWN_CONTINUE_SCHEMA, {"conversation": "c1", "task": "t", "max_turns": -1}),
         (SPAWN_STATUS_SCHEMA, {"agent_id": "a1", "offset": -1}),
         (SPAWN_STATUS_SCHEMA, {"agent_id": "a1", "limit": 2001}),
     ],
@@ -132,6 +134,19 @@ def test_a_core_tool_lists_exactly_the_fields_it_serves(schema) -> None:
 def test_the_validator_refuses_a_value_past_the_served_bound(schema, args) -> None:
     with pytest.raises(ValidationError, match="must be"):
         validate_tool_args(args, schema)
+
+
+@pytest.mark.parametrize(
+    ("schema", "args"),
+    [
+        (SPAWN_RUN_SCHEMA, {"task": "t", "max_turns": 1_000_000}),
+        (SPAWN_CONTINUE_SCHEMA, {"conversation": "c1", "task": "t", "max_turns": 1_000_000}),
+    ],
+)
+def test_a_turn_limit_has_no_upper_bound(schema, args) -> None:
+    """A turn limit is the caller's own choice, so no value above the floor is refused."""
+    assert validate_tool_args(args, schema)["max_turns"] == 1_000_000
+    assert "maximum" not in _served_props(schema.tool_name)["max_turns"]
 
 
 def test_a_status_limit_of_zero_is_accepted_as_served() -> None:

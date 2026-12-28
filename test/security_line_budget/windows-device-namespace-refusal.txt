@@ -1,0 +1,7 @@
++45
+`paths_resolver._is_device_namespace` reads a Windows volume-GUID, `GLOBALROOT` or other
+device-namespace spelling, or a drive spelling whose `..` climbs past the drive
+(`_climbs_past_drive`), and `paths._matches_gate_rows`, `paths.path_contains_sensitive`
+and `paths.sensitive_write_path_refusal` refuse it as written (#52284). Such a spelling can
+name a protected local file, the drive fold cannot reach it, and resolving it would open a
+handle on agent-chosen text.

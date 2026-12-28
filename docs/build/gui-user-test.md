@@ -48,9 +48,10 @@ need no display and never call Bedrock.
 2. `boot.sh` starts Xvfb `:99` at 1600x1000, seeds a throwaway `KIROCREW_HOME`, starts
    the gateway with its workspace root (`KIROCREW_WORKSPACE`) inside that home, so a
    local run never writes chat or task folders into the operator's own workspace, and
-   with `KIROCREW_KIRO_BIN` pointed at
+   with `KIROCREW_BUNDLED_KAS_DIR` pointed at an engine root that
+   `kiro_crew.testing.fake_kas_engine` writes for
    `kiro_crew.testing.fake_acp_backend` (so chat replies without kiro-cli or a
-   login; spawned as the KAS relay -- which is how crew-member DMs run by default --
+   login; spawned as KAS's engine -- which is how crew-member DMs run by default --
    the fake also reports every managed MCP server `connected`, since the KAS
    harness holds a session's first prompt behind that readiness barrier), reads
    the `KIROCREW_READY:{port, token}` line, opens Chromium

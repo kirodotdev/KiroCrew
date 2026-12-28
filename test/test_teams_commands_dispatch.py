@@ -446,7 +446,7 @@ class TestPromptCard:
 
         await r.on_prompt_choice([{}], "9")
 
-        body = client.cards[0]["content"]["body"][0]["text"]
+        body = client.cards[0]["content"]["body"][0]["inlines"][0]["text"]
         assert "execute_bash" in body
 
 

@@ -269,8 +269,20 @@ describe('useVirtualChat: opening a session stages the rows above the viewport',
     // Ends with the full overscan above the viewport mounted.
     const first = Math.min(...mountedIndexes(el))
     expect(first).toBeLessThanOrEqual(ROWS - visibleRows - OVERSCAN)
-    // And it got there over more than one frame.
-    expect(counts.filter((c, i) => i > 0 && c > counts[i - 1]).length).toBeGreaterThan(1)
+    // And it got there over more than one frame: the open task mounts the
+    // first stage, a later frame the rest.
+    expect(counts.findIndex((c) => c === counts[counts.length - 1])).toBeGreaterThan(0)
+  })
+
+  it('mounts a stage once: later recomputes in the same stage add no rows above', () => {
+    // The open task runs the first stage. The resize deliveries before the
+    // next paint recompute again; each one stepping from the last result
+    // mounted another row, so the frame after the first paint rendered two
+    // stages at once.
+    const el = openSession()
+    const opened = Math.min(...mountedIndexes(el))
+    flushOneFrame()
+    expect(Math.min(...mountedIndexes(el))).toBe(opened)
   })
 
   it('shows rows, not spacer, when the reader scrolls up while the stages run', () => {

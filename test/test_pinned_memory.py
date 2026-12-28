@@ -443,21 +443,46 @@ class TestGates:
         )
         assert pm.midturn_text(_KEY) == ""
 
-    def test_the_setting_is_off_until_turned_on(self):
-        assert pinned_memory_mode_from(None) == "off"
-        assert pinned_memory_mode_from("shadow") == "off"
-        assert pinned_memory_mode_from("enforce") == "enforce"
+    def test_the_setting_is_on_until_turned_off(self):
+        assert pinned_memory_mode_from(None) == "enforce"
+        assert pinned_memory_mode_from("shadow") == "enforce"
+        assert pinned_memory_mode_from("off") == "off"
 
-    def test_an_unset_config_sends_nothing_and_turning_it_on_sends(self, world, monkeypatch):
+    def test_an_unreadable_config_reads_as_off(self, monkeypatch):
+        """A config read that raises must not turn a stored ``off`` into the default."""
+        from kiro_crew.config import load_memo
+
+        def _raise(*_a, **_k):
+            raise OSError("config unreadable")
+
+        monkeypatch.setattr(load_memo, "memoized", _raise)
+        assert _REAL_MODE() == "off"
+
+    @pytest.mark.parametrize("flag", ["_base_unreadable", "_overlay_unreadable"])
+    def test_a_half_read_config_reads_as_off(self, flag, monkeypatch):
+        """An unparseable config file loads with defaults; its stored ``off`` must hold."""
+        from kiro_crew.config import load_memo
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig()
+        setattr(cfg, flag, True)
+        # A patched loader is not the original, so load_memo derives fresh every call.
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
+        load_memo.forget("pinned_memory.mode")
+        assert _REAL_MODE() == "off"
+        setattr(cfg, flag, False)
+        assert _REAL_MODE() == "enforce"
+
+    def test_an_unset_config_sends_and_turning_it_off_sends_nothing(self, world, monkeypatch):
         from kiro_crew.config.loader import KiroCrewConfig
 
         _pin_now(world, "fact", _fact(world.store("")))
         cfg = KiroCrewConfig()
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
         monkeypatch.setattr(pm, "configured_mode", _REAL_MODE)
-        assert pm.compaction_block(_KEY) == ""
-        cfg.memory.pinned_memory = "enforce"
         assert "staging-2" in pm.compaction_block(_KEY)
+        cfg.memory.pinned_memory = "off"
+        assert pm.compaction_block(_KEY) == ""
 
     def test_pins_taken_in_another_store_are_not_sent(self, world):
         _pin_now(world, "fact", _fact(world.store("")))

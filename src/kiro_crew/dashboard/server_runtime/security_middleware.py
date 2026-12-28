@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         _VIA_PROXY_SUFFIX,
         AUDIT_CLAIMED_KEY,
         PROBE_PATHS,
+        bearer_without_session_cookie,
         bears_session_cookie_for_host,
         bind_request_forwarded,
         check_host,
@@ -312,7 +313,9 @@ def _make_host_validation_middleware(caller: str) -> Callable:
     return host_validation_middleware
 
 
-def _make_csrf_middleware(caller: str) -> Callable:
+def _make_csrf_middleware(
+    caller: str, *, tailnet_direct: Any = None, ssm_gate: Any = None
+) -> Callable:
     """Build the cross-site CSRF barrier middleware.
 
     SHARED by BOTH entrypoints (``start_dashboard`` and the ``--slack-only``
@@ -338,9 +341,32 @@ def _make_csrf_middleware(caller: str) -> Callable:
     ``/api/`` call in both chains — so the carve-out writes no SEL event of its
     own, matching ``PROBE_PATHS`` on the Host barrier.
 
+    Crew API bearer exception: a ``/v1/`` request with ``Authorization: Bearer`` and
+    no access or refresh cookie skips the check
+    (``crew_api_auth.bearer_without_session_cookie``). A page on another site cannot
+    send that header, and token auth judges the request by the bearer alone, so an
+    app server on another machine behind an ingress, which sends no ``Origin``, is
+    judged by its token. A request that carries a session cookie keeps the check,
+    and ``/api/`` is unchanged. The exception holds only where token auth's own
+    flow reads that bearer: a request on the direct tailnet listener
+    (*tailnet_direct*, the holder token auth gets) or the SSM listener
+    (*ssm_gate*), or one a relay delivered, is admitted by that path's own
+    identity, so it keeps the check.
+
     ``caller`` labels the SEL audit line (``dashboard_user`` for the full
     dashboard, ``mcp_tool`` for the headless API server).
     """
+
+    def _judged_by_its_bearer(request: web.Request) -> bool:
+        """A bearer-only Crew API request that token auth's own flow will judge."""
+        if not bearer_without_session_cookie(request):
+            return False
+        for holder in (tailnet_direct, ssm_gate):
+            # A GateRef holds its gate; the direct tailnet gate may be passed bare.
+            gate = getattr(holder, "gate", holder)
+            if gate is not None and gate.owns(request):
+                return False
+        return published_relay_caller(request) is None
 
     @web.middleware  # type: ignore[misc]
     async def csrf_middleware(
@@ -358,6 +384,9 @@ def _make_csrf_middleware(caller: str) -> Callable:
             # exact raw /instance-pane/ prefix (is_pane_relay_bypass), so an encoded
             # slash cannot widen it.
             and not is_pane_relay_bypass(request)
+            # A Crew API request with a bearer and no session cookie: no page on
+            # another site can send it, and token auth reads only its bearer.
+            and not _judged_by_its_bearer(request)
         )
         if guarded and not check_origin(request, require=True, fallback_header="Referer"):
             await _audit_denied(

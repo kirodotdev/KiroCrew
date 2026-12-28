@@ -39,7 +39,6 @@ const OFFERED: SettingsSearchGovernance = { decisionsEnabled: true, tipsEnabled:
 
 /** Each row's registry id, and its config key, as the page writes it. */
 const ROWS: Record<string, string> = {
-  'agent.max-turns-per-subagent': 'agent.subagent_max_turns',
   'agent.max-concurrent-subagents': 'agent.max_subagents',
   'agent.kept-ready': 'session.pool_size',
   'agent.uses-bot': 'session.pool_agent',
@@ -54,9 +53,6 @@ function search(query: string) {
 
 describe('Settings search: Subagent Settings and Pre-started Sessions', () => {
   it.each([
-    ['max turns', 'Max Turns per Subagent'],
-    ['subagent max turns', 'Max Turns per Subagent'],
-    ['turn limit', 'Max Turns per Subagent'],
     ['max concurrent subagents', 'Max Concurrent Subagents'],
     ['warm pool', 'Kept Ready'],
   ])('a search for "%s" puts %s first', (query, title) => {
@@ -65,11 +61,18 @@ describe('Settings search: Subagent Settings and Pre-started Sessions', () => {
   })
 
   it('opens Settings > Agent with the row highlighted', () => {
-    const { results, spy } = search('max turns')
+    const { results, spy } = search('max concurrent subagents')
     results[0].onActivate()
     const url = spy.mock.calls[0][0] as string
     expect(url).toContain('/settings/agent')
-    expect(url).toContain('highlight=agent.max-turns-per-subagent')
+    expect(url).toContain('highlight=agent.max-concurrent-subagents')
+  })
+
+  it('offers no turn limit row, which is not a setting', () => {
+    expect(SETTINGS_REGISTRY.find(e => e.id === 'agent.max-turns-per-subagent')).toBeUndefined()
+    for (const query of ['max turns', 'subagent max turns', 'turn limit']) {
+      expect(search(query).results.map(r => r.title), query).not.toContain('Max Turns per Subagent')
+    }
   })
 
   it('lists every row in the registry under its config key', () => {
@@ -83,7 +86,7 @@ describe('Settings search: Subagent Settings and Pre-started Sessions', () => {
   it('draws the anchor each entry names around its own control', async () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({
       agents: {},
-      agent: { subagent_max_turns: 1000, max_subagents: 3, subagent_auto_max: 16 },
+      agent: { max_subagents: 3, subagent_auto_max: 16 },
       session: { pool_size: 0, pool_agent: '', pool_ttl_secs: 0 },
     } as never)
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -94,7 +97,7 @@ describe('Settings search: Subagent Settings and Pre-started Sessions', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    await screen.findByRole('spinbutton', { name: 'Max Turns per Subagent' })
+    await screen.findByRole('spinbutton', { name: 'Max Concurrent Subagents' })
     for (const id of Object.keys(ROWS)) {
       const entry = SETTINGS_REGISTRY.find(e => e.id === id)!
       const row = resolveSettingElementStrict(entry)

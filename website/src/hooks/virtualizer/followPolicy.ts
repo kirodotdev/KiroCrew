@@ -1262,8 +1262,15 @@ export function useFollowPlacementPins<T>(ctx: {
   // An unmount before that frame leaves the callback to find the scroller
   // detached, and it does nothing.
   const leadSeedFrameRef = useRef(0)
+  const leadSessionRef = useRef(sessionId)
   useLayoutEffect(() => {
     const el = scrollerRef.current
+    // Another session's chrome is no baseline for this one's: a session that
+    // opens is measured afresh, as on mount.
+    if (leadSessionRef.current !== sessionId) {
+      leadSessionRef.current = sessionId
+      leadingChromeRef.current = -1
+    }
     if (!el || !stickRef.current) {
       cancelAnimationFrame(leadSeedFrameRef.current)
       leadSeedFrameRef.current = 0

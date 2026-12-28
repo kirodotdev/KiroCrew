@@ -270,6 +270,7 @@ export function agentChoiceSaved(error: unknown): boolean {
 export type AcpProbeState =
   | 'unprobed'
   | 'unselectable'
+  | 'policy_denied'
   | 'sandbox_refused'
   | 'missing'
   | 'restart_required'
@@ -279,6 +280,9 @@ export type AcpProbeState =
 export function acpProbeState(probe: AcpBackendProbe | undefined): AcpProbeState {
   if (!probe) return 'unprobed'
   if (probe.selectable === false) return 'unselectable'
+  // Listed only as the placeholder of a policy that denies every harness: its
+  // spawn refuses, so no surface may read the row as able to start.
+  if (probe.policy_denied === true) return 'policy_denied'
   if (probe.sandbox_refusal) return 'sandbox_refused'
   if (probe.installed === 'missing') return 'missing'
   if (probe.restart_required) return 'restart_required'
@@ -296,6 +300,7 @@ export function acpProbeBlocksUse(probe: AcpBackendProbe | undefined): boolean {
   const state = acpProbeState(probe)
   return (
     state === 'unselectable' ||
+    state === 'policy_denied' ||
     state === 'sandbox_refused' ||
     state === 'missing' ||
     state === 'restart_required'

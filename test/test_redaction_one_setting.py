@@ -389,7 +389,7 @@ class TestEveryGovernedPath:
         """A save whose pass runs in full whatever the setting (``always_scan``: a
         teammate's turn) never reads the entry the owner's save built with it off."""
         from kiro_crew.dashboard import chat_persistence
-        from kiro_crew.dashboard.slot_persistence.transcript_merge import _row_digest
+        from kiro_crew.dashboard.row_digests import row_digest
         from kiro_crew.security.redaction_switch import always_scan
 
         token = _github_token()
@@ -404,7 +404,7 @@ class TestEveryGovernedPath:
             if build == "entry":
                 return chat_persistence._build_message_entry(dict(row), attachments=attachments)
             entry, _line = chat_persistence._build_message_line(
-                dict(row), attachments=attachments, digest=_row_digest(row)
+                dict(row), attachments=attachments, digest=row_digest(row)
             )
             return entry
 
@@ -1333,7 +1333,8 @@ class TestEveryOutputSiteIsListed:
 
     #: Callers of ``messaging.renderer.display_safe_for`` that open no seam and run no
     #: full pass: inside a seam their caller opened they follow the setting, and
-    #: outside one they keep redacting.
+    #: outside one they keep redacting. A caller of ``log_redaction.redact_log_shapes``
+    #: listed here says why it runs that pass itself.
     _FOLLOWS_ITS_CALLER = {
         "dashboard/messaging_api/channel_delivery.py": (
             "the send legs: inside api_send_message's CHANNELS seam they follow the setting; "
@@ -1342,6 +1343,15 @@ class TestEveryOutputSiteIsListed:
         "messaging/cards/render.py": "a card rendered for the post or the turn that carries it",
         "messaging/inbound_spool.py": "the restart notice that quotes a spooled message back",
         "notifications/bridge_transport.py": "measures a note's shown length and sends nothing",
+        "platform/update_provider.py": (
+            "runs the log line's shape pass on an update command's whole output before the "
+            "logged excerpt is cut; its Bearer pass runs whatever the setting"
+        ),
+        "slack/thread_jobs.py": (
+            "slack_display: the !jobs reply inside the Slack handler's CHANNELS seam follows the "
+            "setting; a background job's stop notice reaches it outside any seam and keeps "
+            "redacting"
+        ),
     }
 
     def test_the_tables_cover_the_seams(self):

@@ -248,7 +248,7 @@ class TestEveryCoreOwnedKeyHasAReader:
     def test_channel_presets_is_read_by_load_presets(self, tmp_path, monkeypatch) -> None:
         from kiro_crew.dashboard import handlers_channel
 
-        presets = [{"name": "ship-update", "text": "shipped"}]
+        presets = [{"id": "ship-update", "label": "shipped", "agents": []}]
         cfgp = tmp_path / "config.json"
         cfgp.write_text(json.dumps({"agent": {"provider": "acp"}, "channel_presets": presets}))
         monkeypatch.setattr(handlers_channel, "config_path", lambda: cfgp)

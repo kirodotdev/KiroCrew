@@ -11,7 +11,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_client``,
 ``_defer_replay_sid_promotion``, ``_history_replay_needed``, ``_resume_refused_sid``,
-``_shared_scratch``, ``kas_memory_mode``.
+``_shared_scratch``, ``kas_memory_mode``, ``start_phases``.
 
 Instance fields read: ``_accepts_elicitation``, ``_child_fidelity_aware``, ``_crew_agent``,
 ``background_qos``,
@@ -43,11 +43,14 @@ from kiro_crew.acp.client import (
 from kiro_crew.acp.kas_cli_settings import default_model_notice, kiro_cli_default_model
 from kiro_crew.acp.kas_engine_refusal import AcpKasEngineRefused, kas_engine_refused
 from kiro_crew.acp.kas_extract_repair import AcpKasExtractBroken
+from kiro_crew.acp.kas_hung_start import KasStartHung, unless_hung
 from kiro_crew.acp.mcp_session_report import (
     McpSessionReport,
     sanitize_sink_text,
     servers_exposing_no_tools,
 )
+from kiro_crew.acp.no_model_provider import AcpModelListRefused
+from kiro_crew.acp.proxy_refusal import _is_proxy_refusal
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError
 from kiro_crew.acp.runtime_session_create import _add_start_phase
 from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -73,6 +76,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS
+from kiro_crew.agent_sdk.start_patience import patient_start
 from kiro_crew.agent_sdk.tool_gate import (
     ADAPTER_EXPOSED_CREDENTIAL_LEAVES,
     adapter_expose_files,
@@ -236,6 +240,21 @@ def _name_credential_mask(runtime: object, exc: BaseException, *, read_stderr: b
         exc.args = (named,)
 
 
+def _raise_if_answered_signed_out(runtime: AcpRuntime, backend: str, exc: AcpRuntimeError) -> None:
+    """Raise the sign-in message when *exc* is *backend*'s own signed-out answer.
+
+    Called from the adapter-only arms, so the kiro path never reaches it (H13).
+    Reads the error frame alone, never the text of a process death, and leaves out
+    a network proxy's 407, which is worded alike and which no sign-in fixes.
+    """
+    if exc.rpc_error is None:
+        return
+    answer = str(exc.rpc_error)
+    if host_auth.reports_signed_out(backend, answer) and not _is_proxy_refusal(answer):
+        signed_out = _with_credential_mask_note(runtime, host_auth.signed_out_message(backend), exc)
+        raise AcpAuthRequired(signed_out, backend=backend) from exc
+
+
 def _launch_agent(provider: AcpProvider) -> str:
     """The launch copy kiro-cli is asked for in place of *provider*'s agent, or ``""``.
 
@@ -318,14 +337,26 @@ async def _start_kiro_runtime(self: AcpProvider) -> None:
     }
     outcome = "error"
     try:
-        await self._start_kiro_runtime_impl(phases, meta)
+        try:
+            await self._start_kiro_runtime_impl(phases, meta)
+        except KasStartHung as exc:
+            if getattr(self, "_kas_shutdown_unconfirmed", False):
+                raise  # the hung engine may still run, and this provider holds it
+            logger.info("%s; starting once more", exc)
+            phases.clear()  # the map tells where the start that worked spent its time
+            with patient_start():
+                await self._start_kiro_runtime_impl(phases, meta)
         outcome = "ready"
+        self.start_phases = phases
         # A session was created, so this backend is signed in: its warm pool may fill.
         backend = meta.get("backend")
         if isinstance(backend, str):
             kiro_signin_hold.note_signed_in(backend)
     except AcpAuthRequired:
         outcome = "auth_required"
+        raise
+    except AcpModelListRefused as exc:
+        outcome = exc.startup_outcome
         raise
     except asyncio.CancelledError as exc:
         # Stop, a closed chat or a reset is "cancelled", a caller's expired
@@ -984,6 +1015,7 @@ async def _start_kiro_runtime_impl(
                     signed_out = _with_credential_mask_note(runtime, signed_out, exc)
                 raise AcpAuthRequired(signed_out, backend=self._client.backend) from exc
             if self._client.backend in ADAPTER_EXPOSED_CREDENTIAL_LEAVES:
+                _raise_if_answered_signed_out(runtime, self._client.backend, exc)
                 _name_credential_mask(runtime, exc)
             raise
 
@@ -1042,6 +1074,7 @@ async def _start_kiro_runtime_impl(
             # handshake apply the values a joiner's key was matched on.
             agent_env=share.spawn_agent_env(),
             kas_telemetry=share.spawn_kas_telemetry(),
+            codex_external_sandbox=share.spawn_codex_external_sandbox(),
             # The founding session's own scope, as the unshared start passes it. Per
             # session: a joiner's key never matches it, so a joiner gets no app.
             governance_scope=(self._owning_session_key(), getattr(self, "owning_app", "") or ""),
@@ -1050,6 +1083,15 @@ async def _start_kiro_runtime_impl(
         )
         await _spawn_checked(fresh)
         return fresh
+
+    # Only an engine this start alone uses, on this machine, is ended when it hangs.
+    own_process = share is None and remote is None
+    admitted = asyncio.Event()
+
+    def _on_admitted(*queued: Any) -> None:
+        admitted.set()
+        if self._on_gate_acquired is not None:
+            self._on_gate_acquired(*queued)
 
     _t_spawn = time.monotonic()
     try:
@@ -1128,7 +1170,7 @@ async def _start_kiro_runtime_impl(
                         if self._client.backend in ACP_BACKENDS_MEMBER_DISPATCH
                         else ""
                     )
-                    handle = await self._load_session_with_retry(
+                    load = self._load_session_with_retry(
                         runtime,
                         str(session_file) if session_file else "",
                         resume_sid,
@@ -1144,6 +1186,7 @@ async def _start_kiro_runtime_impl(
                         focus_resume=self.focus_resume,
                         phases=phases,
                     )
+                    handle = await unless_hung(runtime, load, when=own_process)
                 finally:
                     phases["session_load"] = (time.monotonic() - _t_load) * 1000.0
                     turn_timing.phase("session_load", phases["session_load"])
@@ -1253,6 +1296,7 @@ async def _start_kiro_runtime_impl(
                             signed_out = _with_credential_mask_note(runtime, signed_out, exc)
                         raise AcpAuthRequired(signed_out, backend=self._client.backend) from exc
                     if self._client.backend in ADAPTER_EXPOSED_CREDENTIAL_LEAVES:
+                        _raise_if_answered_signed_out(runtime, self._client.backend, exc)
                         _name_credential_mask(runtime, exc)
                     raise
                 finally:
@@ -1270,7 +1314,7 @@ async def _start_kiro_runtime_impl(
                     if self._client.backend in ACP_BACKENDS_MEMBER_DISPATCH
                     else ""
                 )
-                handle = await runtime.create_session(
+                create = runtime.create_session(
                     cwd=session_cwd,
                     agent=agent or None,
                     harness_options=_harness_session_options(self),
@@ -1285,7 +1329,7 @@ async def _start_kiro_runtime_impl(
                     kas_memory_mode=self.kas_memory_mode,
                     session_key=self._owning_session_key(),
                     channel_id=self._owning_channel_id() or "",
-                    on_gate_acquired=self._on_gate_acquired,
+                    on_gate_acquired=_on_admitted,
                     on_gate_queued=self._on_gate_queued,
                     start_priority=start_priority,
                     # A KAS pin goes out as soon as the mode is set, so the engine
@@ -1297,6 +1341,13 @@ async def _start_kiro_runtime_impl(
                     ),
                     phases=phases,
                 )
+                # Not where a load was tried first: run again, the start would load again.
+                created = await unless_hung(
+                    runtime, create, when=own_process and not resume_sid, admitted=admitted
+                )
+                handle = created
+            except KasStartHung:
+                raise
             except AcpRuntimeError as exc:
                 sandbox_failure = await sandbox_init_failure_for_runtime(runtime)
                 if sandbox_failure is not None:
@@ -1322,6 +1373,7 @@ async def _start_kiro_runtime_impl(
                         signed_out = _with_credential_mask_note(runtime, signed_out, exc)
                     raise AcpAuthRequired(signed_out, backend=self._client.backend) from exc
                 if self._client.backend in ADAPTER_EXPOSED_CREDENTIAL_LEAVES:
+                    _raise_if_answered_signed_out(runtime, self._client.backend, exc)
                     _name_credential_mask(runtime, exc)
                 raise
             finally:

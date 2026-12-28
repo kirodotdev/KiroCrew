@@ -112,6 +112,8 @@ describe('connectionProblem', () => {
     expect(connectionProblem(err(401, 'invalid_token'))).toBe('signed_out');
     expect(connectionProblem(err(403, 'insufficient_scope'))).toBeUndefined();
     expect(connectionProblem(new TypeError('fetch failed'))).toBe('unreachable');
+    expect(connectionProblem(err(502, 'unreachable'))).toBe('unreachable');
+    expect(connectionProblem(err(502, 'api_error'))).toBeUndefined();
     expect(connectionProblem(new Error('other'))).toBeUndefined();
   });
 });

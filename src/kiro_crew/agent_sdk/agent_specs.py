@@ -81,11 +81,11 @@ def expand_prompt_ref(ref: str) -> Path:
     return kas_prompt.expand_prompt_ref(ref)
 
 
-def is_unsafe_prompt_path(path: Path) -> bool:
+def is_unsafe_prompt_path(path: Path, handed: Path | None = None) -> bool:
     """Whether the RESOLVED *path* may not be inlined into a prompt (``acp.kas_prompt_paths``)."""
     from kiro_crew.acp import kas_prompt_paths
 
-    return kas_prompt_paths.is_unsafe_prompt_path(path)
+    return kas_prompt_paths.is_unsafe_prompt_path(path, handed)
 
 
 def prompt_unread_notice(agent: str, paths: list[Path]) -> str:
@@ -160,6 +160,14 @@ def session_mcp_server_is_disabled(
     return session_mcp.session_mcp_server_is_disabled(
         name, agent, work_dir=work_dir, session_key=session_key
     )
+
+
+def disabled_tools_for(agent: str | None) -> frozenset[tuple[str, str]]:
+    """The ``(server, tool)`` pairs switched off for a session as *agent*:
+    ``acp.session_mcp.session_mcp_disabled_tools``. Blocking."""
+    from kiro_crew.acp import session_mcp
+
+    return session_mcp.session_mcp_disabled_tools(agent)
 
 
 def switched_off_tools(spec: dict[str, Any] | None) -> frozenset[tuple[str, str]]:

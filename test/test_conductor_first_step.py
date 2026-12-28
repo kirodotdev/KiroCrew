@@ -109,6 +109,6 @@ def test_the_short_path_says_what_a_seed_holds() -> None:
 def test_every_seed_is_held_to_the_short_path() -> None:
     core = _flat((_SKILL / "SKILL.md").read_text(encoding="utf-8"))
     assert (
-        "Every seed opens with the item's `budget: <N>m` line (your prompt's item-budget "
-        "rule) and is written as the short path says."
+        "Every seed follows your prompt's item-budget rule and is written as the short "
+        "path says."
     ) in core

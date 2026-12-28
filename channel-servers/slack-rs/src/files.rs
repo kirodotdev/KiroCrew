@@ -33,6 +33,10 @@ const MAX_FILES_PER_MESSAGE: usize = 10;
 pub const SLACK_FILE_HOST: &str = "files.slack.com";
 const RECEIVED: &str = "received";
 const GATE_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long an upload waits for Slack to name the message it posted, and the gap
+/// between two asks.
+const SHARE_WAIT: Duration = Duration::from_secs(5);
+const SHARE_POLL: Duration = Duration::from_secs(1);
 const GATE_BASE_ENV: [&str; 8] = [
     "PATH",
     "HOME",
@@ -240,6 +244,60 @@ async fn gated_read(
     Ok((PathBuf::from(py_str(verdict.get("path"))), raw))
 }
 
+/// The id of the message that posted *file* in *conversation* (and *thread_id*).
+///
+/// `shares` is `{"public" | "private": {conversation: [{ts, thread_ts?}]}}`. A new
+/// file's first post there is the upload's own; a later one is a person's re-share.
+fn share_ts(file: &Value, conversation: &str, thread_id: &str) -> Option<String> {
+    file.get("shares")?
+        .as_object()?
+        .values()
+        .filter_map(|by_conversation| by_conversation.get(conversation)?.as_array())
+        .flatten()
+        .filter_map(|row| {
+            let ts = py_str(row.get("ts"));
+            let thread = py_str(row.get("thread_ts"));
+            // A top-level post with replies carries its own ts as thread_ts.
+            let top = thread.is_empty() || thread == ts;
+            let ours = if thread_id.is_empty() {
+                top
+            } else {
+                thread == thread_id
+            };
+            (ours && !ts.is_empty()).then_some(ts)
+        })
+        .min()
+}
+
+/// Ask `files.info` for the upload's message id; `None` after `SHARE_WAIT`.
+///
+/// Slack posts the message after `files.completeUploadExternal` has answered, so
+/// `shares` comes late. The file is already up: a failure here, a 429 included, only
+/// ends the wait.
+async fn wait_share_ts(
+    slack: &Slack,
+    file_id: &str,
+    conversation: &str,
+    thread_id: &str,
+) -> Option<String> {
+    let slack = slack.no_rate_wait();
+    tokio::time::timeout(SHARE_WAIT, async {
+        loop {
+            let r = slack
+                .call("files.info", obj! {"file" => file_id})
+                .await
+                .ok()?;
+            if let Some(ts) = share_ts(&r["file"], conversation, thread_id) {
+                return Some(ts);
+            }
+            tokio::time::sleep(SHARE_POLL).await;
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn upload(
     slack: &Slack,
@@ -297,8 +355,13 @@ pub async fn upload(
         .cloned()
         .unwrap_or(json!({}));
     let got_name = py_str(f.get("name"));
+    let message_id = match share_ts(&f, conversation, thread_id) {
+        Some(ts) => Some(ts),
+        None => wait_share_ts(slack, &file_id, conversation, thread_id).await,
+    };
     Ok(json!({
         "file_id": f.get("id").cloned().unwrap_or(Value::Null),
+        "message_id": message_id,
         "name": if got_name.is_empty() { name } else { got_name },
         "size": size,
         "conversation": conversation,
@@ -526,6 +589,29 @@ async fn fetch_to(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn share_ts_is_the_post_in_the_conversation_and_thread_asked_for() {
+        let file = json!({"shares": {
+            "public": {
+                "C1": [
+                    {"ts": "30.000001"},
+                    {"ts": "20.000001", "thread_ts": "10.000001"},
+                    {"ts": "25.000001", "thread_ts": "25.000001"},
+                ],
+                "C2": [{"ts": "5.000001"}],
+            },
+            "private": {"D1": [{"ts": "7.000001"}]},
+        }});
+        let at = |c: &str, t: &str| share_ts(&file, c, t);
+        assert_eq!(at("C1", "").as_deref(), Some("25.000001"));
+        assert_eq!(at("C1", "10.000001").as_deref(), Some("20.000001"));
+        assert_eq!(at("D1", "").as_deref(), Some("7.000001"));
+        assert_eq!(at("C1", "11.000001"), None);
+        assert_eq!(at("C3", ""), None);
+        assert_eq!(share_ts(&json!({"id": "F1"}), "C1", ""), None);
+        assert_eq!(share_ts(&json!({"shares": []}), "C1", ""), None);
+    }
 
     #[test]
     fn a_work_dir_or_received_folder_that_is_a_link_is_refused() {

@@ -756,6 +756,73 @@ async def test_a_cancelled_first_load_keeps_the_file_lock_until_its_read_ends(cl
 
 
 @pytest.mark.asyncio
+async def test_a_prompt_answered_during_the_first_load_keeps_its_record(
+    client, tmp_path, monkeypatch
+):
+    load, entered, release = records.load, threading.Event(), threading.Event()
+    save, saves = records.save, []
+
+    def slow_load(path):
+        entered.set()
+        if not release.wait(60):
+            raise TimeoutError("the test never released the read")
+        return load(path)
+
+    def recorded_save(path, rows):
+        saves.append([row["state"] for row in rows])
+        save(path, rows)
+
+    monkeypatch.setattr(records, "load", slow_load)
+    monkeypatch.setattr(records, "save", recorded_save)
+    future = _native(client.state, "rid")
+    raising = asyncio.get_running_loop().create_task(approvals.record_raised(client.state, SLOT))
+    try:
+        await async_wait_until(entered.is_set, describe=lambda: "the first read did not start")
+        # The owner answers on the dashboard while the file is first read.
+        future.set_result("approved")
+    finally:
+        release.set()
+    raised = await await_until(raising, what="the records to be written")
+    assert [(record["request_id"], waited) for record, waited in raised] == [("rid", future)]
+    assert raised[0][0]["id"].startswith("apr_")
+    # The row's first write already holds the answer: a gateway that stops after it
+    # cannot read the approval back as ended by the restart.
+    assert saves[:1] == [["allowed"]], saves
+    assert raised[0][0]["state"] == "allowed"
+    await async_wait_until(
+        lambda: _stored_states(tmp_path) == ["allowed"],
+        describe=lambda: f"the file holds {_stored_states(tmp_path)}",
+        off_loop=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_answered_during_the_first_load_is_raised_before_a_later_one(
+    client, monkeypatch
+):
+    load, entered, release = records.load, threading.Event(), threading.Event()
+
+    def slow_load(path):
+        entered.set()
+        if not release.wait(60):
+            raise TimeoutError("the test never released the read")
+        return load(path)
+
+    monkeypatch.setattr(records, "load", slow_load)
+    first = _native(client.state, "a")
+    raising = asyncio.get_running_loop().create_task(approvals.record_raised(client.state, SLOT))
+    try:
+        await async_wait_until(entered.is_set, describe=lambda: "the first read did not start")
+        # The owner answers A while the file is first read, and the turn then raises B.
+        first.set_result("approved")
+        _native(client.state, "b")
+    finally:
+        release.set()
+    raised = await await_until(raising, what="the records to be written")
+    assert [record["request_id"] for record, _ in raised] == ["a", "b"]
+
+
+@pytest.mark.asyncio
 async def test_a_cancelled_store_whose_write_fails_still_reports_the_cancellation(
     client, monkeypatch, caplog
 ):
@@ -1270,7 +1337,9 @@ def test_the_record_keeps_its_pending_rows_and_drops_the_oldest_ended_ones(tmp_p
     index = approvals.ApprovalIndex()
 
     def live(name: str) -> approvals.LiveApproval:
-        return approvals.LiveApproval(("native", "s", name), name, Mock(), "t", "", "", None)
+        return approvals.LiveApproval(
+            ("native", "s", name), name, Mock(done=lambda: False), "t", "", "", None
+        )
 
     index.sync([live("a"), live("b")], {})
     index.sync([live("b"), live("c")], {})
@@ -1283,10 +1352,37 @@ def test_the_record_keeps_its_pending_rows_and_drops_the_oldest_ended_ones(tmp_p
     assert all(r["namespace"] == "default" for r in records.values())
 
 
+def test_the_record_keeps_an_ended_row_while_its_request_is_listed(monkeypatch):
+    # record_raised lists a prompt answered during the first read, and two of them can
+    # sync in turn: neither sync may drop the row the other returns.
+    monkeypatch.setattr(approvals, "MAX_RECORDS", 1)
+    index = approvals.ApprovalIndex(clock=lambda: 42)
+    waiting = approvals.LiveApproval(
+        ("native", "s", "a"), "a", Mock(done=lambda: False), "t", "", "", None
+    )
+    answered = Mock(
+        done=lambda: True, cancelled=lambda: False, exception=lambda: None, result=lambda: "ok"
+    )
+    listed = approvals.LiveApproval(("native", "s", "b"), "b", answered, "t", "", "", None)
+    index.sync([waiting], {})
+    index.sync([waiting, listed], {})
+    records = index.sync([waiting, listed], {})
+    assert [(r["instance"], r["state"]) for r in records.values()] == [
+        ("a", "pending"),
+        ("b", "allowed"),
+    ]
+    # Once it is not listed, it is trimmed as any other ended row.
+    assert [r["instance"] for r in index.sync([waiting], {}).values()] == ["a"]
+
+
 @pytest.mark.parametrize("outcome", ["allowed", "denied", "expired"])
 def test_a_stale_snapshot_never_mints_an_id_for_an_ended_target(tmp_path, outcome):
     index = approvals.ApprovalIndex(clock=lambda: 42)
-    live = [approvals.LiveApproval(("native", "s", "a"), "rid", Mock(), "t", "", "", None)]
+    live = [
+        approvals.LiveApproval(
+            ("native", "s", "a"), "rid", Mock(done=lambda: False), "t", "", "", None
+        )
+    ]
     (approval_id,) = index.sync(live, {})
     index.settle(approval_id, outcome, OWNER)
     records = index.sync(live, {})
@@ -1405,7 +1501,11 @@ async def test_a_failed_audit_does_not_change_the_decision_response(client, stat
 
 def test_a_missing_watched_ending_expires_as_timeout():
     index = approvals.ApprovalIndex(clock=lambda: 42)
-    live = [approvals.LiveApproval(("native", "s", "a"), "rid", Mock(), "t", "", "", None)]
+    live = [
+        approvals.LiveApproval(
+            ("native", "s", "a"), "rid", Mock(done=lambda: False), "t", "", "", None
+        )
+    ]
     (approval_id,) = index.sync(live, {})
     record = index.sync([], {})[approval_id]
     assert (record["state"], record["expired_reason"]) == ("expired", "timeout")
@@ -1588,3 +1688,76 @@ async def test_an_answer_the_layer_refused_is_409_and_settles_nothing(client, mo
     )
     assert not future.done()
     assert await _listed(client) == [row]
+
+
+# ── what the engine said of the request ──────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_an_approval_names_its_call_its_options_and_its_chat(client, tmp_path, monkeypatch):
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+    from kiro_crew.dashboard.crew_api_chat_rows import chat_id, id_key
+    from kiro_crew.dashboard.crew_tool_data import ApprovalAsk, hold_ask
+    from kiro_crew.dashboard.token_secret import _get_secret
+
+    state = client.state
+    future = _native(state, "rid", tool_call_id="call-9")
+    slot = state._slots[SLOT]
+    slot.append("user", "go", "msg")
+    options = [
+        {"id": "once", "kind": "allow_once", "label": "Allow"},
+        {"id": "no", "kind": None, "label": None},
+    ]
+    hold_ask(future, ApprovalAsk("call-9", options, False, False))
+    task = await _background(state, "rid-bg")
+    try:
+        waiting, background = await _listed(client)
+        if waiting["tool"] != "shell":
+            waiting, background = background, waiting
+        chat = chat_id(id_key(_get_secret()), slot_history_key(slot))
+        said = {"tool_call_id": "call-9", "options": options, "chat": chat}
+        said["options_truncated"] = said["tool_call_id_truncated"] = False
+        nothing = dict.fromkeys(said)
+        assert waiting["crew"] == said
+        assert background["crew"] == nothing
+        # The options are shown, never taken: only allow and deny answer.
+        path = _decision(waiting["id"])
+        refused = await client.post(path, json={"decision": "once"}, headers=AS_OWNER)
+        assert refused.status == 400 and not future.done()
+        answered = await client.post(path, json={"decision": "allow"}, headers=AS_OWNER)
+        assert (await answered.json())["crew"] == said
+        # A cleared chat is another chat: the approval of the old one names neither.
+        with monkeypatch.context() as cleared:
+            cleared.setattr(
+                "kiro_crew.dashboard.chat_utils_slots.slot_history_key",
+                lambda _slot: "dashboard:new",
+            )
+            read = await client.get(f"{LIST}/{waiting['id']}", headers=AS_OWNER)
+            assert (await read.json())["crew"] == {**said, "chat": None}
+        async with _serve(_state(tmp_path, monkeypatch)) as restarted:
+            read = await restarted.get(f"{LIST}/{waiting['id']}", headers=AS_OWNER)
+            body = await read.json()
+            _valid("OwnerApproval", body)
+            assert body["crew"] == nothing
+    finally:
+        await _cancel(task)
+
+
+@pytest.mark.asyncio
+async def test_a_chat_the_list_leaves_out_is_not_named(client):
+    _native(client.state, "rid", tool_call_id="call-9")
+    client.state._slots[SLOT]._app = "notely"
+    (row,) = await _listed(client)
+    assert row["crew"].pop("tool_call_id") == "call-9"
+    names = ("tool_call_id_truncated", "options", "options_truncated", "chat")
+    assert row["crew"] == dict.fromkeys(names)
+
+
+@pytest.mark.asyncio
+async def test_an_unread_chat_list_still_lists_the_approval(client, monkeypatch):
+    from kiro_crew.dashboard import crew_api_chats
+
+    monkeypatch.setattr(crew_api_chats, "_Context", Mock(side_effect=OSError("no secret")))
+    _native(client.state, "rid", tool_call_id="call-9")
+    (row,) = await _listed(client)
+    assert row["crew"]["chat"] is None and row["crew"]["tool_call_id"] == "call-9"

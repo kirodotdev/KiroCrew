@@ -1481,3 +1481,118 @@ def test_a_ledger_that_fits_the_reply_cut_reads_back_byte_identical(monkeypatch)
     text, _sent = _read_through_the_tool(monkeypatch, answer)
 
     assert text == expected
+
+
+# ── MCP reply size on an engine with a smaller cut ────────────────────────
+
+#: KAS saves a tool result of this many characters or more to a file and shows the
+#: model only its first and last 500.
+_KAS_CUT = 30_000
+
+
+def _read_on_kas(monkeypatch, answer: dict[str, Any]) -> tuple[str, str]:
+    """``session_ledger_read`` over *answer* for a caller on KAS."""
+    monkeypatch.setenv("KIROCREW_TOOL_REPLY_LIMIT", "29999")
+    return _read_through_the_tool(monkeypatch, answer)
+
+
+def _event_tail_answer() -> dict[str, Any]:
+    """A small state and a full event tail: past KAS's cut, under kiro-cli's."""
+    events = [
+        {"kind": "progress", "text": (f"event {i:02d} " + "e" * sl._MAX_TEXT)[: sl._MAX_TEXT]}
+        for i in range(sl._MAX_EVENT_TAIL)
+    ]
+    state = {"goal": "Ship the release", "next": "Check CI", "tried": [], "artifacts": {"pr": "#1"}}
+    return {"state": state, "events": events}
+
+
+#: An astral character the reply's NFC pass rewrites (it decomposes and is excluded
+#: from composition), so only the escaped render of it arrives whole, at twelve
+#: characters a character.
+_HALF_NOTE = "\U0001d15e"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["a", '"', "\U0001f600", "\n\u0301", "\U000f0001", _HALF_NOTE],
+    ids=["ascii", "escaped", "emoji", "escape-then-combining-mark", "private-use", "half-note"],
+)
+def test_a_full_ledger_on_kas_reads_back_whole_under_its_cut(monkeypatch, text):
+    """A ledger at every write cap reaches a KAS model as JSON that parses, under its cut.
+
+    The reply fitted to kiro-cli's cut is three times what KAS shows, so on KAS the
+    model saw the first and last 500 characters of it. The next step always arrives
+    whole. A goal and a next step that both need the twelve-character escape pass
+    the bound together, so the goal is cut and the note counts what it lost.
+    """
+    answer = _full_ledger_answer(text)
+
+    _text, sent = _read_on_kas(monkeypatch, answer)
+
+    assert len(sent) < _KAS_CUT
+    doc = json.loads(sent)
+    state, events, left_out = doc["state"], doc["events"], doc["truncated"]
+    assert state["next"] == answer["state"]["next"]
+    assert events == answer["events"][len(answer["events"]) - len(events) :]
+    assert left_out["omitted_oldest_events"] + len(events) == len(answer["events"])
+    assert left_out["omitted_oldest_tried"] + len(state["tried"]) == len(answer["state"]["tried"])
+    assert left_out["omitted_oldest_artifacts"] + len(state["artifacts"]) == len(
+        answer["state"]["artifacts"]
+    )
+    goal = answer["state"]["goal"]
+    assert state["goal"] and goal.startswith(state["goal"])
+    assert left_out.get("omitted_goal_chars", 0) + len(state["goal"]) == len(goal)
+    assert ("omitted_goal_chars" in left_out) == (text == _HALF_NOTE)
+    assert next(iter(doc)) == "truncated"
+
+
+def test_a_ledger_past_the_kas_cut_is_trimmed_on_kas_and_whole_on_kiro_cli(monkeypatch):
+    """The event tail alone passes KAS's cut: KAS gets the newest events and a count."""
+    from kiro_crew.validation import MAX_RESPONSE_LEN
+
+    answer = _event_tail_answer()
+    whole = json.dumps(answer, indent=2)
+    assert _KAS_CUT <= len(whole) <= MAX_RESPONSE_LEN
+
+    text, _sent = _read_through_the_tool(monkeypatch, answer)
+    assert text == whole
+
+    _text, sent = _read_on_kas(monkeypatch, answer)
+    assert len(sent) < _KAS_CUT
+    doc = json.loads(sent)
+    cut = doc["truncated"]["omitted_oldest_events"]
+    assert 0 < cut < len(answer["events"])
+    assert doc["events"] == answer["events"][cut:]
+    assert doc["state"] == answer["state"]
+    assert doc["truncated"] == {
+        "omitted_oldest_events": cut,
+        "omitted_oldest_tried": 0,
+        "omitted_oldest_artifacts": 0,
+        "reason": "the full record is larger than one tool reply",
+    }
+
+
+def test_a_ledger_under_the_kas_cut_reads_back_byte_identical_on_kas(monkeypatch):
+    """A reply KAS shows whole is the same bytes a kiro-cli caller gets."""
+    answer = _event_tail_answer()
+    answer["events"] = answer["events"][-3:]
+    expected = json.dumps(answer, indent=2)
+    assert len(expected) < _KAS_CUT
+
+    text, _sent = _read_on_kas(monkeypatch, answer)
+
+    assert text == expected
+
+
+def test_a_reply_between_the_trimmed_size_and_the_cut_is_sent_whole(monkeypatch):
+    from kiro_crew.mcp_tools import ledger as tools
+    from kiro_crew.validation import MAX_RESPONSE_LEN
+
+    answer = _event_tail_answer()
+    answer["events"] = answer["events"] * 2 + answer["events"][:5]
+    whole = json.dumps(answer, indent=2)
+    assert tools._READ_BUDGET_CHARS < len(whole) <= MAX_RESPONSE_LEN
+
+    text, _sent = _read_through_the_tool(monkeypatch, answer)
+
+    assert text == whole

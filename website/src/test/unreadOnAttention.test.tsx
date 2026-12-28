@@ -23,7 +23,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { store as globalStore } from '../store'
 import { setActiveSlot, clearMessages, resolveQuestionCard } from '../store/chatSlice'
-import { markSlotRead, remoteSlotRead, sseSlots } from '../store/dashboardSlice'
+import { markSlotRead, remoteSlotRead, sseSlots, sseSlotsPartial } from '../store/dashboardSlice'
 import { _resetSlotReadRelayForTest, emitSlotRead } from '../lib/slotReadRelay'
 import {
   UNREAD_ON_ATTENTION_KEY, _resetMemberThreadTurnsForTest, chatMessageMarksUnread, isMemberThreadSlot,
@@ -199,6 +199,8 @@ describe('unread badge over the dashboard socket', () => {
     renderHook(() => useWebSocket(), { wrapper })
     const ws = WS_INSTANCES[0]
     act(() => { ws.simulateOpen() })
+    // Every list the socket sends is labelled first; these are whole lists.
+    globalStore.dispatch(sseSlotsPartial(false))
     return ws
   }
   const unread = () => globalStore.getState().dashboard.unreadSlots

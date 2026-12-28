@@ -19,13 +19,14 @@ import { api } from '../api/client'
 import { Badge, Btn, IconButton, SendBtn, Skeleton } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { timeAgo } from '../utils/timeAgo'
-import { fmtRelative } from '../i18n/format'
+import { fmtNextRunIn } from './NextRunIn'
 import type { CronJob } from '../types'
 import { useCronActions } from '../hooks/useCronActions'
 import { wakesCrew, crewWakeQueryKey } from './crew/wakesCrew'
 import JobForm from './JobForm'
 import TruncatedText from './TruncatedText'
 import { SaveCreateLabel } from '../utils/cronUtils'
+import { isPausedOneShot } from '../utils/cronOneShot'
 
 import { i18nT } from '../i18n/t'
 
@@ -39,14 +40,16 @@ function WakeRow({ job, onChanged, dense = false, hideKindBadge = false }: { job
   const neverRuns = !isRunning && job.enabled && !!job.never_runs
 
   const last = job.last_run_ts ? timeAgo(job.last_run_ts) : null
-  const next = job.enabled && job.next_run_ts ? fmtRelative(job.next_run_ts) : null
+  const next = job.enabled && job.next_run_ts ? fmtNextRunIn(job.next_run_ts, Date.now()) : null
   const pauseLabel = job.enabled
     ? i18nT('components.crewWakeSection.pause_named', { name: job.name })
     : i18nT('components.crewWakeSection.resume_named', { name: job.name })
   const runLabel = i18nT('components.crewWakeSection.run_named_now', { name: job.name })
-  // A paused job cannot be run, matching the Schedule page. Its own copy says
-  // why, so the disabled control is not silent about the reason.
-  const runTitle = job.enabled ? runLabel : i18nT('pages.schedulePage.resume_to_run')
+  // A paused job cannot be run, matching the Schedule page, except a paused
+  // one-shot, which has no next run to resume. Its own copy says why, so the
+  // disabled control is not silent about the reason.
+  const runnable = job.enabled || isPausedOneShot(job)
+  const runTitle = runnable ? runLabel : i18nT('pages.schedulePage.resume_to_run')
   const rowError = actionError?.id === job.id ? actionError.msg : ''
 
   return (
@@ -122,7 +125,7 @@ function WakeRow({ job, onChanged, dense = false, hideKindBadge = false }: { job
             <IconButton
               aria-label={runLabel}
               title={runTitle}
-              disabled={!job.enabled || isRunning}
+              disabled={!runnable || isRunning}
               onClick={() => runNow(job.id)}
             >
               <Zap className="lucide-inline" aria-hidden="true" />

@@ -193,7 +193,7 @@ def _client(*, attest_declared_key: bool = False) -> TestClient:
     return TestClient(TestServer(_make_app(attest_declared_key=attest_declared_key)))
 
 
-# ── POST /api/computer-use/frame — the live-view (PiP) ingress ──
+# ── POST /api/computer-use/frame — the live-view ingress ──
 
 
 def _frame_app(*, grant_internal_auth: bool = True) -> web.Application:

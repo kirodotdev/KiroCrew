@@ -687,10 +687,10 @@ class TestTheSwitchTurnedOffMidTask:
     session next starts (a resume included), and is a plain worker from then on.
 
     The lineage mark stays. The parts read per call (the hand-off, the own-child
-    exemption, the bound of 4) key on the kit the running handle took, through
+    exemption) key on the kit the running handle took, through
     ``mate_worker_conducts.holds_conducting_kit``, so they keep it conducting until
-    that start (``test_mate_worker_dispatch``, ``test_conductor_own_child_approval``,
-    ``test_worker_conducts_cap``); the owner's save brings the start by reloading the
+    that start (``test_mate_worker_dispatch``, ``test_conductor_own_child_approval``);
+    the owner's save brings the start by reloading the
     Bot's workers (``test_crew_worker_conducts_setting``). The next start's spec and
     KAS grant set are today's (``TestOffIsTodaysSpecByteForByte``,
     ``test_no_flag_projects_no_dashboard_verb_for_a_conducting_worker``).

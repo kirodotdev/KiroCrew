@@ -30,6 +30,7 @@ import pytest
 from kiro_crew.mcp_gateway import backend as backend_mod
 from kiro_crew.mcp_gateway.backend import Backend
 from kiro_crew.mcp_gateway.pool import PoolKey
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 
 @pytest.fixture(autouse=True)
@@ -68,13 +69,14 @@ def _make_backend(
     """A real :class:`Backend` over a mock process + mock stdin writer."""
     proc = MagicMock()
     proc.returncode = returncode
-    # nosemgrep: kirocrew.mock-pid-allocatable -- pre-existing mock pid moved verbatim; the process double is never signalled
-    proc.pid = 4242
+    # Teardown probes the process group of an exited root, so that pid names none.
+    proc.pid = 4242 if returncode is None else UNALLOCATABLE_PID
     proc.wait = AsyncMock(return_value=returncode if returncode is not None else 0)
     proc.kill = MagicMock()
     stdin = MagicMock()
     stdin.write = MagicMock()
     stdin.close = MagicMock()
+    stdin.is_closing = MagicMock(return_value=False)
     stdin.drain = AsyncMock()
     now = time.monotonic()
     return Backend(

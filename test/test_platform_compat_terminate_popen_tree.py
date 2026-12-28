@@ -212,6 +212,20 @@ def test_a_child_that_ignores_sigterm_is_killed_and_its_descendants_follow(monke
     assert tree.signals == [(SERVER, SIGTERM), (SERVER, SIGKILL)]
 
 
+def test_a_child_stuck_after_its_kill_raises_once_its_descendants_are_killed(monkeypatch):
+    tree = _tree(monkeypatch, [(SERVER, "s2")])
+    ManualClock().install(monkeypatch, platform_compat_kill)
+    proc = _proc()
+    proc.wait.side_effect = subprocess.TimeoutExpired("server", GRACE)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        platform_compat.terminate_popen_tree_pinned(proc)
+
+    proc.kill.assert_called_once_with()
+    assert proc.wait.call_args.kwargs == {"timeout": 10}
+    assert tree.signals == [(SERVER, SIGTERM), (SERVER, SIGKILL)]
+
+
 @pytest.mark.parametrize("answer", [None, OSError("proc unreadable")], ids=["none", "raises"])
 def test_a_failed_descendant_read_stops_the_direct_child_alone(monkeypatch, answer):
     tree = _tree(monkeypatch, answer)

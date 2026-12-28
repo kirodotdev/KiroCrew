@@ -117,6 +117,7 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         "tags",
         "forked_from",
         "forked_from_created_at",
+        "fork_copy_end_mid",
         "fork_point_mid",
         "fork_point_ts",
         "fork_direction",
@@ -292,6 +293,9 @@ def carry_provenance(dest: dict, src: dict) -> None:
 #: simply does not count, which keeps the next machine caller harmless by default.
 HUMAN_TURN_META_KEY = "human"
 
+#: The row was stamped at delivery after a queue or hold, not at send time.
+DELAYED_DELIVERY_META_KEY = "delayed_delivery"
+
 #: ``meta`` key marking a row whose turn first ran WITHOUT the person's authority
 #: over session directives (an app's, a peer session's or a restored queue card's
 #: turn), or narrowed as a linked channel's turn. Regenerate reads it instead of
@@ -374,9 +378,13 @@ def transcript_sort_key(ts: str) -> tuple[int, float]:
     parsed = _parse_transcript_ts(ts)
     if parsed is None:
         return (1, 0.0)
-    if parsed.tzinfo is None:
-        parsed = parsed.astimezone()
-    return (0, parsed.timestamp())
+    try:
+        if parsed.tzinfo is None:
+            parsed = parsed.astimezone()
+        return (0, parsed.timestamp())
+    except (ValueError, OverflowError, OSError):
+        # A naive stamp at year 1 or 9999 cannot take a local offset.
+        return (1, 0.0)
 
 
 def _parse_transcript_ts(ts: str) -> datetime | None:

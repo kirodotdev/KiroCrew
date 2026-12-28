@@ -826,7 +826,8 @@ def test_sanitize_label_strips_control_and_markup():
     assert sanitize_label("ok name (1)") == "ok name (1)"
     assert "\n" not in sanitize_label("bad\nname")
     assert sanitize_label(None) == ""
-    assert len(sanitize_label("x" * 500)) == 120
+    assert len(sanitize_label("word " * 100)) in range(110, 121)
+    assert sanitize_label("x" * 120) == "x" * 120
 
 
 # ------------------------------------------------- epoch-independent keys

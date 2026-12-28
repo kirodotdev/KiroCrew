@@ -29,6 +29,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import source_corpus
 from agent_helpers import _pinned_kiro_cli_version  # noqa: F401
 from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
 from mcp_merge_helpers import DEFAULT_MANAGED_MCPS as _DEFAULT_MANAGED_MCPS
@@ -50,13 +51,16 @@ READERS = {
         "_apply_operator_oauth_client",
     ): "fails-closed",
     ("agent.py", "resolved_kiro_hooks_dir"): "default",
+    ("auth/bridge.py", "container_api_key_verdict"): "default",
     ("agent_materialization/kiro_hooks.py", "unsent_kiro_hook_rows"): "default",
     ("agent_materialization/managed_mcp.py", "_read_mcp_registry_mode"): "default",
     ("agent_materialization/mcp_aliases.py", "_connection_tool_aliases_enabled"): "default",
     ("agent_parts/spec_upgrades.py", "_global_agent_model"): "default",
     ("cli_commands_security.py", "_security"): "default",
+    ("config/config_put_back.py", "local_overlay"): "default",
     ("dashboard/state_parts/dashboard_services.py", "effective_max_background_turns"): "default",
     ("dashboard/handlers/tailnet_mobile.py", "_overlay_overrides"): "default",
+    ("dashboard/handlers_channel.py", "_load_presets"): "default",
     ("dashboard/handlers/terminal_session.py", "_read_terminal_config"): "default",
     ("embeddings_settings.py", "_read_memory_config"): "default",
     ("knowledge/llm_pool.py", "_read_config"): "default",
@@ -64,6 +68,8 @@ READERS = {
     ("mcp_gateway/read_limits.py", "config_read_buffer_limit"): "default",
     ("metrics/inventory_gauges.py", "read_voice_providers"): "default",
     ("resource_status.py", "_xdist_cap_config"): "default",
+    ("sandbox_seals.py", "_configured_kiro_hooks_dirs"): "default",
+    ("security/paths.py", "_configured_kiro_hooks_targets"): "default",
     ("slack/handler_runtime/commands.py", "_bang_voice"): "default",
     ("slack/handler_runtime/voice.py", "load_voice_reply_config"): "default",
     ("slack/handler_runtime/voice.py", "apply_voice_reply_change"): "default",
@@ -80,9 +86,10 @@ def _raw_config_readers() -> set[tuple[str, str]]:
     without ``strict=True``. ``_load_crew_config``, the reader that raises, is the fix.
     """
     found: set[tuple[str, str]] = set()
-    for path in sorted((_REPO / "src" / "kiro_crew").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        rel = path.relative_to(_REPO / "src" / "kiro_crew").as_posix()
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=("_load_json", "read_merged_config_files"), skip_syntax_errors=False
+    ):
+        rel = path.relative_to(source_corpus.src_root()).as_posix()
         for function in ast.walk(tree):
             if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
@@ -433,6 +440,31 @@ def test_the_knowledge_pool_settings_read_as_none_from_an_unreadable_config() ->
         assert llm_pool._read_config() == {}
 
 
+def test_the_container_key_switch_reads_off_from_an_unreadable_config() -> None:
+    from kiro_crew.auth.bridge import container_api_key_verdict
+
+    config = _crew_config({"agent": {"kas_api_key_sign_in": True}})
+    assert container_api_key_verdict({}) == "nokey on base"
+    with _unreadable(config):
+        assert container_api_key_verdict({}) == "nokey off unreadable"
+
+
+def test_the_container_key_verdict_raises_on_an_unreadable_env_file() -> None:
+    from kiro_crew.auth.bridge import container_api_key_verdict
+    from kiro_crew.config.loader_credentials import env_path
+
+    env_file = env_path()
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text("KIRO_API_KEY=test-key\n", encoding="utf-8")
+    assert container_api_key_verdict({}).startswith("key ")
+    with _unreadable(env_file):
+        with pytest.raises(OSError):
+            container_api_key_verdict({})
+        assert container_api_key_verdict({"KIRO_API_KEY": "k"}).startswith("key ")
+    env_file.unlink()
+    assert container_api_key_verdict({}).startswith("nokey ")
+
+
 def test_the_overlay_rows_are_empty_from_an_unreadable_config() -> None:
     from kiro_crew.config import config_local_path
     from kiro_crew.dashboard.handlers import tailnet_mobile
@@ -444,6 +476,36 @@ def test_the_overlay_rows_are_empty_from_an_unreadable_config() -> None:
     ]
     with _unreadable(config):
         assert tailnet_mobile._overlay_overrides(["a.b"]) == []
+
+
+def test_the_import_reads_an_unreadable_overlay_as_absent(tmp_path: Path) -> None:
+    """The onboarding import's overlay check: unreadable, it shadows nothing, as on load."""
+    from kiro_crew import onboarding_apply
+
+    overlay = _write(tmp_path / "config.local.json", {"timezone": "Europe/Berlin"})
+    assert onboarding_apply._overlay_document(tmp_path) == {"timezone": "Europe/Berlin"}
+    with _unreadable(overlay):
+        assert onboarding_apply._overlay_document(tmp_path) == {}
+
+
+def test_a_put_back_reads_an_unreadable_overlay_as_absent() -> None:
+    """The template a put back names: an unreadable overlay sets nothing, as on load."""
+    from kiro_crew.config import config_local_path, config_put_back
+
+    overlay = _write(config_local_path(), {"agent": {"default_agent": "mine"}})
+    assert config_put_back.local_overlay() == {"agent": {"default_agent": "mine"}}
+    with _unreadable(overlay):
+        assert config_put_back.local_overlay() == {}
+
+
+def test_the_channel_presets_are_the_built_ins_from_an_unreadable_config() -> None:
+    from kiro_crew.dashboard import handlers_channel
+
+    presets = [{"id": "team", "label": "Team", "agents": [{"role": "lead"}]}]
+    config = _crew_config({"channel_presets": presets})
+    assert handlers_channel._load_presets() == presets
+    with _unreadable(config):
+        assert handlers_channel._load_presets() == handlers_channel._DEFAULT_PRESETS
 
 
 def test_the_shared_merged_reader_reads_an_unreadable_file_as_absent_unless_strict() -> None:

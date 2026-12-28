@@ -60,7 +60,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import append_line, replace_with_retry
 from kiro_crew.memory_provider.contract import (
     LESSON_KINDS,
     MemoryItem,
@@ -341,14 +341,15 @@ def save(job: MigrationJob) -> None:
 
 
 def _append_ledger(job_id: str, lines: Iterable[dict[str, Any]]) -> None:
-    body = "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines)
+    body = "\n".join(json.dumps(line, separators=(",", ":")) for line in lines)
     if not body:
         return
     path = _dir() / f"{job_id}.ledger.jsonl"
     with _io_lock:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(body)
+        # The whole batch or none of it: a line cut by a full disk would make
+        # read_ledger raise for good, so the move could never be undone.
+        append_line(path, body)
 
 
 def read_ledger(job_id: str) -> list[dict[str, Any]]:

@@ -246,9 +246,8 @@ class TestNoModeWideningConfigWriters:
         import pathlib
 
         root = pathlib.Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
-        # loader_document.py IS the implementation; cli_commands.py hand-rolls the same
-        # contract (explicit mode= + restrict_to_owner) and predates the helper.
-        allowed_files = {"loader_document.py", "cli_commands.py"}
+        # loader_document.py IS the implementation.
+        allowed_files = {"loader_document.py"}
         raw_writers = {"write_text", "atomic_write"}
 
         offenders: list[str] = []

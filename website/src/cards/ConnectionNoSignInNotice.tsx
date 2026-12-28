@@ -12,6 +12,7 @@ import { CrewSignInSettingLink } from '../components/CrewSignInSettingLink'
 import ErrorNotice from '../components/ErrorNotice'
 import { i18nT } from '../i18n/t'
 import { reportForError } from '../utils/errorReport'
+import { useHeldReadError } from '../utils/queryReadFailed'
 
 /** The status feed read for one provider: the row, or `null` when the feed lacks it. */
 export type CrewSignInRead =
@@ -64,8 +65,12 @@ export function useCrewSignInRead(slug: string | null): CrewSignInRead {
     staleTime: 0,
     refetchInterval: refetchWhileFailed,
   })
-  if (query.isError) return { state: 'failed', error: query.error }
-  if (query.isPending) return { state: 'loading' }
+  // A re-read with no row cached clears `error` while it runs, so `isError` would
+  // turn `failed` into `loading` and the notice would blink out for each re-read.
+  // A card shown mid-re-read holds no error, so it waits for the read instead.
+  const held = useHeldReadError(query)
+  if (held.failed && held.error !== null) return { state: 'failed', error: held.error }
+  if (!query.isSuccess) return { state: 'loading' }
   return { state: 'ok', row: query.data }
 }
 

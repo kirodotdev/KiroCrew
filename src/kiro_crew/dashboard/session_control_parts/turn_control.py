@@ -228,6 +228,10 @@ async def _continue_turn_of_target(
     (``"resumed"`` or ``"continued"``). *operation* names the verb on every audit
     line and on the gate's refusals.
     """
+    from kiro_crew.dashboard.outside_text import sender_is_outside
+
+    # Read before the first await, so no later turn of the caller's answers for this one.
+    outside = sender_is_outside(state, caller_session_key)
     # Both verbs re-read the target's last turn: a target restored as a
     # sidebar row loads its window first, ahead of the prewarm below.
     await load_target_window(state, target)
@@ -293,6 +297,8 @@ async def _continue_turn_of_target(
                 # An agent asked for this, not the person at the keyboard: the
                 # turn must not gain the authenticated-human flag.
                 directive_user_origin=False,
+                # A turn that takes no chat mode cannot have the target's take one.
+                directive_owner_origin=False if outside else None,
                 via="session_control",
                 require_interrupted=require_interrupted,
                 before_dispatch=_reassert_reachable,
@@ -720,6 +726,11 @@ async def close_target(
     # Deferred for the same import cycle `stop_target` documents.
     from kiro_crew.dashboard.chat_handlers import SlotCloseError, close_slot
 
+    # A background job of the target ends with its session (KAS stops it as
+    # ``session_close``); the reply names how many ran when the close passed its
+    # point of no return, so a conductor closing a worker learns what that cost.
+    running_jobs = [0]
+
     def _reassert_closeable() -> None:
         # Re-run the SAME target gate at close_slot's point of no return —
         # SYNCHRONOUSLY, so there is NO event-loop suspension between it and the
@@ -769,6 +780,10 @@ async def close_target(
                 code="target_replaced",
                 status=409,
             )
+        from kiro_crew.agent_sdk.background_tasks import STORE as _jobs
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        running_jobs[0] = _jobs.running_for_key(effective_session_key(slot))
 
     try:
         # ``closed_by_self`` comes from the caller the gate above already resolved,
@@ -803,4 +818,6 @@ async def close_target(
         slot_key=slot_key,
         outcome="allowed",
     )
+    if running_jobs[0]:
+        return {"ok": True, "target": slot_key, "background_jobs_running": running_jobs[0]}
     return {"ok": True, "target": slot_key}

@@ -45,6 +45,25 @@ _LINUX_ONLY = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_moved_tool_stores(_floor_monkeypatch):
+    """Plan from the tier list alone: no inherited variable moves a store out of ``tmp_path``.
+
+    The plans here come from the real producer, which masks a tool store wherever the
+    gateway's environment moves it. The covering bind renames each mask's target, so an
+    inherited ``AWS_CONFIG_FILE`` or ``GH_CONFIG_DIR`` would have this suite move a real
+    file or folder of the host. The floor's stack holds the deletions, so a test's own
+    ``monkeypatch.undo()`` does not bring the host's values back; the config home stays
+    the floor's tmp one.
+    """
+    # Imported on use: without that module this setup errors, not the file's collection.
+    from kiro_crew.sandbox_moved_stores import _MOVED_STORE_VARS
+
+    for _rel, name, _leaf, _is_file in _MOVED_STORE_VARS:
+        if name != "XDG_CONFIG_HOME":
+            _floor_monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture()
 def symlinked_home(tmp_path, monkeypatch):
     """``$HOME`` is a link into the real tree; the data home sits under both spellings."""

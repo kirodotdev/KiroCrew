@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict, deque
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable
 
 from kiro_crew._facade_bindings import own_methods
 from kiro_crew.acp import kas_secret_storage
@@ -332,6 +332,7 @@ class AcpRuntime:
         forward_ssh_auth_sock: bool | None = None,
         agent_env: dict[str, str] | None = None,
         kas_telemetry: bool | None = None,
+        codex_external_sandbox: bool | None = None,
         background_qos: bool = False,
     ):
         if work_dir:
@@ -457,11 +458,20 @@ class AcpRuntime:
         # most one sign-in runs at a time and its URL goes to the session that
         # started it -- see begin_mcp_sign_in.
         self._mcp_sign_in: tuple[str, str] | None = None
+        # The token of the hold that sign-in keeps the server's saved sign-in
+        # apart from the vault under (``SecretStorageServer.keep_apart``), set by
+        # the session's offer after ``begin_mcp_sign_in`` accepts and taken by that
+        # attempt's task, which releases the hold when the attempt ends; None for
+        # a sign-in that keeps nothing apart.
+        self._mcp_sign_in_apart: int | None = None
         # MCP re-attempts in flight on this process, as (session_id,
         # server_name): a reset without startOAuth for a server that failed
         # for want of a credential or lost its connection -- see
         # begin_mcp_reattempt.
         self._mcp_reattempts: set[tuple[str, str]] = set()
+        # Per session, the sign-in offer refused while one of those was unanswered,
+        # made again when the last one ends -- see session_handle_mcp_ask._offer_when_answered.
+        self._mcp_sign_in_offers: dict[str, Callable[[], None]] = {}
         # Per session, the hook told when one of its sign-ins ends unconnected,
         # so the chat withdraws the dead link -- see set_mcp_sign_in_ended_hook.
         self._mcp_sign_in_ended_hooks: dict[str, Callable[[str], None]] = {}
@@ -493,6 +503,9 @@ class AcpRuntime:
         # The FROZEN telemetry opt-out a chat-sharing placement keyed on, sent in the
         # KAS ``initialize``; None judges it at spawn, as every other caller does.
         self._kas_telemetry_override = kas_telemetry
+        # The FROZEN ``agent.codex_external_sandbox`` a chat-sharing placement keyed on;
+        # None reads it at spawn.
+        self._codex_external_sandbox_override = codex_external_sandbox
         self._member_context = member_context
         if memory_mode not in {"persistent", "incognito", "temporary"}:
             raise ValueError("Invalid session memory mode")
@@ -597,6 +610,12 @@ class AcpRuntime:
         self._spawn_start_token: str | None = None
         self._start_time: str | None = None
         self._spawn_monotonic: float | None = None
+        # Wall-clock spawn time: log-file mtimes are compared with it, and the
+        # monotonic clock stops while the machine sleeps.
+        self._spawn_wall: float | None = None
+        # The mcp.log of each folder this runtime's processes write, held open from the
+        # descendant passes so a folder the engine deletes is still copied at the exit.
+        self._held_logs: dict[str, BinaryIO] = {}
         # pid -> (start_id, basename): the record shape session_pid verifies a
         # descendant's identity against before it signals one, so a recycled pid
         # is skipped. Written by _snapshot_descendants at spawn and on every
@@ -664,10 +683,10 @@ class AcpRuntime:
         # never outlives the init scope whose progress it describes (see
         # _stage_init_frame).
         self._session_inits_in_flight = 0
-        # Per session id whose ``session/load`` is in flight with
-        # ``require_replay``: how many replayed-turn frames the engine sent
-        # before answering. The reader loop counts them; load_session reads the
-        # count to tell a restored conversation from a freshly created record.
+        # Per session id whose ``session/load`` is in flight: how many
+        # replayed-turn frames the engine sent before answering. The reader loop
+        # counts them; load_session reads the count to tell a restored
+        # conversation from a freshly created record.
         self._load_replay_frames: dict[str, int] = {}
         # The engine's re-sent catalogs, one copy shared by every queued frame
         # (``frame_payload_sharing``).
@@ -872,6 +891,8 @@ class AcpRuntime:
         # them satisfy the cap would let a burst of ordinary audits trip a
         # false mark_dead that kills every multiplexed session.
         self._answer_tasks: set[asyncio.Task] = set()
+        # Set while the engine's first answer about the account is late (``kas_hung_start``).
+        self._account_read_hung: asyncio.Event | None = None
         # Volume bound for in-flight auto-answer tasks. Each task can block
         # on stdin drain() against a backend that floods permission frames
         # while never reading its stdin — unbounded, that grows the task set

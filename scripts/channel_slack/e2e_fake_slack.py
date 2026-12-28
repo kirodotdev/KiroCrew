@@ -37,7 +37,7 @@ HERE = Path(__file__).resolve().parent
 PKG = HERE.parent.parent / "src"
 sys.path.insert(0, str(HERE))
 
-from fake_slack import FakeSlack, fake_request, serve  # noqa: E402
+from fake_slack import TEAM, FakeSlack, fake_request, serve  # noqa: E402
 
 BOT_TOOLS = {
     "send_message",
@@ -153,9 +153,14 @@ async def main(out: Path) -> int:
         bots=(BotSpec("momo", "dashboard:chat-1-momo", ("alice",)),),
     )
     got: list[dict[str, Any]] = []
+    #: Set while the session refuses every message but a Stop, as a busy chat does.
+    busy = {"on": False}
 
     async def deliver(server: str, bot: str, session: str, event: dict[str, Any]) -> bool:
         from kiro_crew.channel_host.deliver import event_text
+
+        if busy["on"] and event["data"].get("kind") != "stop":
+            return False
 
         got.append(
             {
@@ -164,6 +169,13 @@ async def main(out: Path) -> int:
                 "eventId": event["eventId"],
                 "text": event_text(server, event),
                 "at": time.time(),
+                # What the host's shim wrote from an answer the server vouched for,
+                # and whether that server's start still runs.
+                "proven": (
+                    event["data"].get("live"),
+                    event["data"].get("workspace"),
+                    callable(event.get("vouched")) and event["vouched"]() is True,
+                ),
             }
         )
         return True
@@ -234,7 +246,6 @@ async def main(out: Path) -> int:
     calls["unknown_argument_refused"] = await call(
         "send_message", {"conversation": "C-proj", "text": "x", "thread_id": mid}
     )
-    calls["events_poll_refused_for_bot"] = await call("events_poll", {"cursor": "0"})
     calls["unknown_tool_refused"] = await call(
         "delete_message", {"conversation": "C-proj", "message_id": mid}
     )
@@ -270,9 +281,7 @@ async def main(out: Path) -> int:
         and log["sessions"][0]["status"] == "processing"
     )
     checks["refusals_ok"] = (
-        not calls["unknown_argument_refused"][0]
-        and not calls["events_poll_refused_for_bot"][0]
-        and not calls["unknown_tool_refused"][0]
+        not calls["unknown_argument_refused"][0] and not calls["unknown_tool_refused"][0]
     )
     log2 = fake_request(base, "/log")
     checks["unknown_argument_posted_nothing"] = not any(m["text"] == "x" for m in log2["messages"])
@@ -317,12 +326,41 @@ async def main(out: Path) -> int:
     checks["inbound_latency_ms"] = round((got[0]["at"] - t0) * 1000) if got else None
     checks["inbound_sender_check"] = len(got) == 2 and not any("mallory" in g["text"] for g in got)
     checks["bot_echo_dropped"] = not any("hello from momo" in g["text"] for g in got)
+    # On Linux the Python server closes itself to its user's other processes, hands
+    # the host a secret and vouches for each answer under it, so its live messages
+    # and its workspace are believed. A server that does not (the Rust build, any
+    # server elsewhere) is believed nothing: its turns can never be the owner's.
+    checks["inbound_proven"] = [list(g["proven"]) for g in got]
+    hands_secret = sys.platform == "linux" and not os.environ.get("SERVER_COMMAND")
+    believed = ("true", TEAM, True) if hands_secret else ("false", "", False)
+    checks["inbound_proven_ok"] = bool(got) and all(g["proven"] == believed for g in got)
 
     # Slack's Stop button on the session: queued as kind "stop", in the thread.
     fake_request(base, "/stop", {"conversation": "C-proj", "user": "alice", "thread": mid})
     checks["stop_delivered"] = await wait_until(
         lambda: any("(stop)" in g["text"] and f"thread:{mid}" in g["text"] for g in got), 15
     )
+    # A Stop pressed while a message is held behind the running turn reaches the chat
+    # at once (the shim's message.stop query), and the held message comes once later.
+    n_held = len(got)
+    busy["on"] = True
+    human(base, "C-proj", "alice", "held while busy", thread=mid)
+    await asyncio.sleep(1.0)
+    t_stop = time.time()
+    fake_request(base, "/stop", {"conversation": "C-proj", "user": "alice", "thread": mid})
+    stopped = await wait_until(lambda: any("(stop)" in g["text"] for g in got[n_held:]), 15)
+    stop_ms = round((got[-1]["at"] - t_stop) * 1000) if stopped else None
+    busy["on"] = False
+    arrived = await wait_until(
+        lambda: any(g["text"].endswith("held while busy") for g in got[n_held:]), 60
+    )
+    await asyncio.sleep(1.0)
+    checks["stop_while_held"] = {
+        "stop_delivered": stopped,
+        "stop_ms": stop_ms,
+        "held_message_once": arrived
+        and sum(g["text"].endswith("held while busy") for g in got[n_held:]) == 1,
+    }
     del got[2:]  # the bursts below count from here
 
     # kill -9 the server mid-stream: the host respawns it, nothing lost or doubled.
@@ -388,8 +426,11 @@ async def main(out: Path) -> int:
         and checks["token_not_in_key_file"]
         and checks["token_not_in_facade_env_or_argv"]
         and checks["inbound_sender_check"]
+        and checks["inbound_proven_ok"]
         and checks["bot_echo_dropped"]
         and checks["stop_delivered"]
+        and checks["stop_while_held"]["stop_delivered"]
+        and checks["stop_while_held"]["held_message_once"]
         and checks["server_kill9"]["delivered"] == checks["server_kill9"]["unique"] == 20
         and checks["server_kill9"]["respawned"]
         and checks["facade_after_server_restart"]

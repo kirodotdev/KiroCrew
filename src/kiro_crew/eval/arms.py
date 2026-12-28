@@ -155,14 +155,14 @@ class CrewChatArm(Arm):
         return "" if env.get("KIRO_API_KEY") else "KIRO_API_KEY is not set (an eval-only key, §4.3)"
 
     def operator_check(self, env: dict[str, str]) -> str:
-        import tempfile
-
-        found = operator_kiro_cli(env)
-        if not found:
-            return "kiro-cli is not installed"
-        # With a fresh KIRO_HOME, as each run gets: proves the sign-in the runs will see.
-        with tempfile.TemporaryDirectory() as kiro_home:
-            return _probe([found], ["whoami"], {**env, "KIRO_HOME": kiro_home})
+        # The run's gateway runs KAS on Kiro Crew's own sign-in in the run's fresh
+        # data home, which holds none, and never reads kiro-cli's: no operator
+        # sign-in reaches it, so the mode is refused before any run starts.
+        return (
+            "--use-operator-credentials is not supported for a Kiro Crew arm: its gateway "
+            "signs in with Kiro Crew's own sign-in, never kiro-cli's; use an eval-only "
+            "KIRO_API_KEY instead"
+        )
 
     def argv(
         self,
@@ -311,7 +311,7 @@ class ClaudeCodeArm(Arm):
     ) -> list[str]:
         """The next turn of the session the round before ran (``--resume <session_id>``)."""
         session = ""
-        for line in reversed(previous.splitlines()):
+        for line in reversed(previous.split("\n")):
             obj = _json_line(line)
             if obj is not None and isinstance(obj.get("session_id"), str) and obj["session_id"]:
                 session = obj["session_id"]
@@ -324,7 +324,7 @@ class ClaudeCodeArm(Arm):
         events: list[dict[str, Any]] = []
         result: dict[str, Any] | None = None
         models: set[str] = set()
-        for line in stdout.splitlines():
+        for line in stdout.split("\n"):
             obj = _json_line(line)
             if obj is None:
                 continue
@@ -497,7 +497,7 @@ def _json_line(line: str) -> dict[str, Any] | None:
 
 
 def _last_json_object(stdout: str) -> dict[str, Any] | None:
-    for line in reversed(stdout.splitlines()):
+    for line in reversed(stdout.split("\n")):
         obj = _json_line(line)
         if obj is not None:
             return obj

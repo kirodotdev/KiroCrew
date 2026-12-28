@@ -44,6 +44,7 @@ from typing import Any, Awaitable, Callable, Sequence
 
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT, strip_control_comments
 from kiro_crew.dashboard.turn_dispatch import tool_approval_timeout_secs
+from kiro_crew.late_approvals import card_answer
 from kiro_crew.messaging.approval import adoptable_reservation
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE, is_after_text_notice
@@ -102,7 +103,12 @@ from kiro_crew.slack.handler import (
     build_timing_footer,
     seal_stream,
 )
-from kiro_crew.slack.no_stream_reply import markdown_blocks, post_markdown, seal_placeholder
+from kiro_crew.slack.no_stream_reply import (
+    markdown_blocks,
+    post_continuation,
+    post_markdown,
+    seal_placeholder,
+)
 from kiro_crew.slack.outbound import PostedOptions
 from kiro_crew.slack.renderer_refusal import RefusalTakeBack
 from kiro_crew.slack.renderer_session_status import ApprovalSessionStatus
@@ -317,7 +323,7 @@ class SlackApprovalDecider:
             window = (
                 _APPROVAL_TIMEOUT if _APPROVAL_TIMEOUT is not None else tool_approval_timeout_secs()
             )
-            return await asyncio.wait_for(fut, timeout=window)
+            return await card_answer(fut, window)
         except asyncio.TimeoutError:
             # Recorded for the driver, which steers the cause into the turn
             # before it rejects, so the model hears "expired" not "denied".
@@ -1029,7 +1035,7 @@ class SlackRenderer(
         posts it as its own message (``seal_placeholder``); any other failure
         raises, leaving ``on_done`` with the turn un-finalized so the dispatcher
         records a failure and runs its rescue. The overflow continuations are
-        best-effort — a dropped tail is a truncated answer, not a missing one.
+        best-effort: a 429 is retried once, a lost part leaves a notice.
         """
         chunks = await self._split_for_slack(text)
         if self._stream_ts is not None:
@@ -1044,16 +1050,11 @@ class SlackRenderer(
                 self.slack, self.channel, self._stream_ts, first or _NO_RESPONSE, self.thread_ts
             )
             self._delivered += chunks[0]
-        for part in chunks[1:]:
-            try:
-                await post_markdown(self.slack, self.channel, part, self.thread_ts)
-            except Exception:
-                logger.debug("slack: posting a continuation chunk failed", exc_info=True)
-                continue
-            # Recorded like every other confirmed send: the ledger IS the subject
-            # the redaction notice counts, so a continuation left out of it makes an
-            # over-limit answer announce fewer placeholders than it shipped.
-            self._delivered += part
+        for i, part in enumerate(chunks[1:], start=1):
+            # Recorded like every other confirmed send: the ledger IS the subject the
+            # redaction notice counts, so a part left out of it under-counts the notice.
+            if await post_continuation(self.slack, self.channel, part, self.thread_ts, index=i):
+                self._delivered += part
 
     async def _append_task(self, task_id: str, title: str, status: str, details: str = "") -> bool:
         """Append a task card. Never rotates on a refusal (native ``_append_task``).
@@ -1232,21 +1233,21 @@ class SlackRenderer(
         second copy of an answer ``on_done``'s post may have delivered; that edit
         cannot be confirmed, so the ledger stays silent about it.
         """
-        if self._delivered or self._finalized:
+        if self._delivered != self._delivered_at_wait or self._finalized:
             return  # ``on_done`` already delivered (some of) the reply
         raw = self._accumulated if self._accumulated.strip() else self._last_segment
         self._accumulated = self._last_segment = ""
         if not raw.strip():
             return
         try:
-            if self._stream_ts is None and self.thread_ts:
+            if self._stream_ts is None and (self.thread_ts or self._delivered_at_wait):
                 await self._ensure_stream()
             shown = await self._shown(raw.lstrip("\n"))
             if self._use_slack_stream and self._stream_ts:
                 for piece in _append_pieces(shown):
                     await self._append_stream(piece)
             elif self._stream_ts and shown.strip():
-                first = (await self._split_for_slack(shown))[0]
+                first = (await self._split_for_slack(self._with_sent_at_wait(shown)))[0]
                 await self.slack.update_message(
                     self.channel, self._stream_ts, first, markdown_blocks(first)
                 )
@@ -1599,14 +1600,9 @@ class SlackRenderer(
         title = tool_title or (
             (options[0].get("label") or options[0].get("id", "tool")) if options else "tool"
         )
-        pending = self._narration_pending
-        if pending is not None and pending[0] != self._narration_previewed:
-            # The approver decides before the held end of this narration comes
-            # (with the next text): show it now, marked as cut. The step stays
-            # pending, so the held end still completes this narration.
-            self._narration_previewed = pending[0]
-            shown = self._last_segment.rstrip()
-            await self._finish_pending_step(pending, f"{shown}…" if shown.strip() else "")
+        # The approver decides before the held end of this narration comes (with the next
+        # text). The step stays pending, so the held end still completes the narration.
+        await self._preview_narration()
         # The display-form scan every egress here takes, over what the card shows: the
         # driver's byte-level pass reads ``AKIA**...**`` as no key; Slack shows it whole.
         title, purpose = (bounded_scan(text, _display_safe) for text in (title, tool_purpose))
@@ -1837,7 +1833,7 @@ class SlackRenderer(
                 # (nothing streamed incrementally), so a failed primary send
                 # propagates: the reader got no answer, the turn is a failure, and
                 # the flag below is never set so the rescue is not suppressed.
-                await self._render_fallback(clean_text or "")
+                await self._render_fallback(self._with_sent_at_wait(clean_text or ""))
         elif clean_text:
             # No stream and no placeholder exists (both the stream start and the
             # placeholder post failed) — post the final answer directly. This is

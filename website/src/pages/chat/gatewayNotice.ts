@@ -1,8 +1,9 @@
 import type { ChatMessage } from '../../types'
 
-import { fmtList } from '../../i18n/format'
+import { fmtList, fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isRetryNotice } from '../../lib/retryNotice'
+import { isResumePress, opensTurn } from './RecoveryCard'
 import type { NoticeTone } from './NoticeCard'
 
 /**
@@ -13,7 +14,8 @@ import type { NoticeTone } from './NoticeCard'
  * cancelled recovery replay, the end-of-turn checks, the queue and agent-switch
  * notices, a Bot chat that keeps its agent after the Bot was set to another, the
  * permission mode a harness's session moved to, a harness's background task that
- * ended, and Claude Code retrying a failed request).
+ * ended, Claude Code retrying a failed request, and where a harness can write on
+ * Windows).
  *
  * Each such row carries a structured wire token in `meta.notice`
  * (`TRANSIENT_NOTICE_*` in `src/kiro_crew/dashboard/chat_utils.py` and
@@ -66,6 +68,7 @@ const NOTICE_FAMILIES = {
   empty_turn_continuing: { role: 'notice', card: 'notice', tone: 'info' },
   empty_turn_continuing_after_work: { role: 'notice', card: 'notice', tone: 'info' },
   compaction_continuing: { role: 'notice', card: 'notice', tone: 'info' },
+  provider_budget_artifact_give_up: { role: 'notice', card: 'notice', tone: 'info' },
   model_access_fallback: { role: 'notice', card: 'notice', tone: 'warn' },
   model_unavailable: { role: 'notice', card: 'notice', tone: 'info' },
   model_throttled_fallback: { role: 'notice', card: 'notice', tone: 'warn' },
@@ -76,8 +79,11 @@ const NOTICE_FAMILIES = {
   credentials_reloading: { role: 'error', card: 'error' },
   reasoning_mismatch_rebuilding: { role: 'error', card: 'error' },
   image_history_restarting: { role: 'error', card: 'error' },
+  context_overflow_removing_images: { role: 'notice', card: 'notice', tone: 'info' },
+  context_overflow_compacting: { role: 'notice', card: 'notice', tone: 'info' },
   conversation_rejected_restarting: { role: 'error', card: 'error' },
   compaction_retrying: { role: 'error', card: 'error' },
+  compaction_failed_turn_ended: { role: 'error', card: 'error' },
   session_reset_continuing: { role: 'error', card: 'error' },
   auto_continue_cancelled_superseded: { role: 'notice', card: 'notice', tone: 'info' },
   auto_continue_cancelled_rebound: { role: 'notice', card: 'notice', tone: 'info' },
@@ -123,6 +129,7 @@ const NOTICE_FAMILIES = {
   harness_task_failed: { role: 'notice', card: 'notice', tone: 'warn' },
   harness_task_stopped: { role: 'notice', card: 'notice', tone: 'info' },
   harness_api_retry: { role: 'notice', card: 'notice', tone: 'warn' },
+  harness_write_limit: { role: 'notice', card: 'notice', tone: 'warn' },
   first_event_wait: { role: 'notice', card: 'notice', tone: 'info' },
   workflow_no_reply: { role: 'notice', card: 'notice', tone: 'info' },
   crew_name_undispatchable: { role: 'error', card: 'error' },
@@ -153,6 +160,16 @@ const NOTICE_FAMILIES = {
   credentials_refused: { role: 'error', card: 'error' },
   credentials_reload_failed: { role: 'error', card: 'error' },
   resource_wake_budget_paused: { role: 'notice', card: 'notice', tone: 'info' },
+  terminal_output_not_queued_full: { role: 'notice', card: 'notice', tone: 'warn' },
+  terminal_output_not_queued_secret: { role: 'notice', card: 'notice', tone: 'warn' },
+  terminal_output_not_read: { role: 'notice', card: 'notice', tone: 'warn' },
+  terminal_output_waiting: { role: 'notice', card: 'notice', tone: 'info' },
+  webhook_message_waiting: { role: 'notice', card: 'notice', tone: 'warn' },
+  queue_removal_unsaved: { role: 'notice', card: 'notice', tone: 'warn' },
+  program_wake_failed: { role: 'error', card: 'error' },
+  background_job_memory_stopped: { role: 'notice', card: 'notice', tone: 'warn' },
+  chat_not_saved: { role: 'notice', card: 'notice', tone: 'warn' },
+  bot_chat_not_saved: { role: 'notice', card: 'notice', tone: 'warn' },
 } as const satisfies Record<string, Family>
 
 export type GatewayNoticeToken = keyof typeof NOTICE_FAMILIES
@@ -181,6 +198,7 @@ const COPY_KEY = {
   empty_turn_continuing: 'pages.chat.gatewayNotice.empty_turn_continuing',
   empty_turn_continuing_after_work: 'pages.chat.gatewayNotice.empty_turn_continuing_after_work',
   compaction_continuing: 'pages.chat.gatewayNotice.compaction_continuing',
+  provider_budget_artifact_give_up: 'pages.chat.gatewayNotice.provider_budget_artifact_give_up',
   model_access_fallback: 'pages.chat.gatewayNotice.model_access_fallback',
   model_unavailable: 'pages.chat.gatewayNotice.model_unavailable',
   model_throttled_fallback: 'pages.chat.gatewayNotice.model_throttled_fallback',
@@ -191,8 +209,11 @@ const COPY_KEY = {
   credentials_reloading: 'pages.chat.gatewayNotice.credentials_reloading',
   reasoning_mismatch_rebuilding: 'pages.chat.gatewayNotice.reasoning_mismatch_rebuilding',
   image_history_restarting: 'pages.chat.gatewayNotice.image_history_restarting',
+  context_overflow_removing_images: 'pages.chat.gatewayNotice.context_overflow_removing_images',
+  context_overflow_compacting: 'pages.chat.gatewayNotice.context_overflow_compacting',
   conversation_rejected_restarting: 'pages.chat.gatewayNotice.conversation_rejected_restarting',
   compaction_retrying: 'pages.chat.gatewayNotice.compaction_retrying',
+  compaction_failed_turn_ended: 'pages.chat.gatewayNotice.compaction_failed_turn_ended',
   session_reset_continuing: 'pages.chat.gatewayNotice.session_reset_continuing',
   auto_continue_cancelled_superseded: 'pages.chat.gatewayNotice.auto_continue_cancelled_superseded',
   auto_continue_cancelled_rebound: 'pages.chat.gatewayNotice.auto_continue_cancelled_rebound',
@@ -238,6 +259,7 @@ const COPY_KEY = {
   harness_task_failed: 'pages.chat.gatewayNotice.harness_task_failed',
   harness_task_stopped: 'pages.chat.gatewayNotice.harness_task_stopped',
   harness_api_retry: 'pages.chat.gatewayNotice.harness_api_retry',
+  harness_write_limit: 'pages.chat.gatewayNotice.harness_write_limit',
   first_event_wait: 'pages.chat.gatewayNotice.first_event_wait',
   workflow_no_reply: 'pages.chat.gatewayNotice.workflow_no_reply',
   crew_name_undispatchable: 'pages.chat.gatewayNotice.crew_name_undispatchable',
@@ -268,6 +290,16 @@ const COPY_KEY = {
   credentials_refused: 'pages.chat.gatewayNotice.credentials_refused',
   credentials_reload_failed: 'pages.chat.gatewayNotice.credentials_reload_failed',
   resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
+  terminal_output_not_queued_full: 'pages.chat.gatewayNotice.terminal_output_not_queued_full',
+  terminal_output_not_queued_secret: 'pages.chat.gatewayNotice.terminal_output_not_queued_secret',
+  terminal_output_not_read: 'pages.chat.gatewayNotice.terminal_output_not_read',
+  terminal_output_waiting: 'pages.chat.gatewayNotice.terminal_output_waiting',
+  webhook_message_waiting: 'pages.chat.gatewayNotice.webhook_message_waiting',
+  queue_removal_unsaved: 'pages.chat.gatewayNotice.queue_removal_unsaved',
+  program_wake_failed: 'pages.chat.gatewayNotice.program_wake_failed',
+  background_job_memory_stopped: 'pages.chat.gatewayNotice.background_job_memory_stopped',
+  chat_not_saved: 'pages.chat.gatewayNotice.chat_not_saved',
+  bot_chat_not_saved: 'pages.chat.gatewayNotice.bot_chat_not_saved',
 } as const satisfies Record<GatewayNoticeToken, string>
 
 /** Copy for a row whose args carry a recovery ordinal (`n` of `max`). */
@@ -307,6 +339,23 @@ const SETTLED_KEY = {
   },
 } as const satisfies Partial<Record<GatewayNoticeToken, { answered: string; failed: string }>>
 const BACKEND_HICCUP_RESUME_KEY = 'pages.chat.errorCard.retry_backend_hiccup'
+
+/**
+ * Past-tense copy for a red row that asks the person to resume or retry a cut
+ * turn, once the next turn is a Continue that has answered (`resumedAfter`): the
+ * turn resumed, so the ask is done and the row only records what happened.
+ */
+const RECOVERED_KEY = {
+  connection_lost_give_up: INTERRUPTED_KEY,
+  transient_give_up: INTERRUPTED_KEY,
+  transient_throttle_give_up: 'pages.chat.transientNotice.throttle_restored',
+  turn_interrupted_restart: 'pages.chat.gatewayNotice.turn_interrupted_restart_recovered',
+  turn_interrupted_close: 'pages.chat.gatewayNotice.turn_interrupted_close_recovered',
+  session_busy_give_up: 'pages.chat.gatewayNotice.session_busy_recovered',
+  turn_stalled_give_up: 'pages.chat.gatewayNotice.turn_stalled_recovered',
+  tool_stalled_give_up: 'pages.chat.gatewayNotice.tool_stalled_recovered',
+  tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready_recovered',
+} as const satisfies Partial<Record<GatewayNoticeToken, string>>
 
 /**
  * The turn-limit and never-started cards are COMPOSED by the gateway
@@ -378,6 +427,9 @@ function composedCardVars(token: GatewayNoticeToken, args: Args, vars: Record<st
     // is a fragment the source-string gate rejects.
     if (typeof args.limit_scope === 'string') out.hint = ` ${i18nT(TURN_LIMIT_HINT_KEY[scope])}`
     return out
+  }
+  if (token === 'background_job_memory_stopped' && typeof args.mb === 'number') {
+    return { ...vars, mb: fmtNumber(args.mb) }
   }
   if (token === 'background_turn_abandoned' && typeof args.waited_minutes === 'number') {
     return { ...vars, waited: i18nT(BACKGROUND_TURN_WAITED_KEY, { count: args.waited_minutes }) }
@@ -474,6 +526,10 @@ const LEGACY: readonly Legacy[] = [
   },
   { re: /^ℹ\uFE0F? Kiro Agent did not reply to the workflow in this chat\.$/u, token: 'workflow_no_reply' }, // emoji-ok: the gateway's workflow no-reply notice
   {
+    re: /^\u2139\uFE0F? The model returned an internal status instead of an answer, and the automatic continuation is unavailable or already spent\. Send your request again to get the answer\.$/u,
+    token: 'provider_budget_artifact_give_up',
+  },
+  {
     re: /^⚠\uFE0F? Your account cannot use model '(?<rejected>[^']*)' — running on '(?<model>[^']*)' instead\.$/u,
     token: 'model_access_fallback',
   },
@@ -504,11 +560,17 @@ const LEGACY: readonly Legacy[] = [
     re: /^⟳ The backend retained an image it can no longer process — restarting the model session without binary image history and continuing…$/u,
     token: 'image_history_restarting',
   },
+  { re: /^ℹ\uFE0F? This chat got too big to send\. Images are removed to continue\.$/u, token: 'context_overflow_removing_images' }, // emoji-ok: the gateway's oversized-chat notice
+  { re: /^ℹ\uFE0F? This chat got too big to send\. It is compacted to continue\.$/u, token: 'context_overflow_compacting' }, // emoji-ok: the gateway's oversized-chat notice
   {
     re: /^⟳ The backend keeps rejecting this conversation — restarting the model session and retrying \(this chat's messages are kept; the model rebuilds its working context from them\)…$/u,
     token: 'conversation_rejected_restarting',
   },
   { re: /^⟳ Compaction failed — retrying…$/u, token: 'compaction_retrying' },
+  {
+    re: /^Send a message to continue\. Compaction failed and ended this turn\.$/u,
+    token: 'compaction_failed_turn_ended',
+  },
   { re: /^⟳ Session reset — processing next message with conversation history$/u, token: 'session_reset_continuing' },
   { re: /^ℹ\uFE0F? Auto-continue cancelled — your message takes over\.$/u, token: 'auto_continue_cancelled_superseded' },
   {
@@ -685,6 +747,42 @@ const LEGACY: readonly Legacy[] = [
     re: /^Resource subscription (?<subscription>\S+) on (?<server>.+?) reached its (?<limit>\d+) wakes for (?<day>\S+) \(UTC\) and is paused until the next UTC day\. Updates meanwhile are folded into one wake after the pause\.$/u,
     token: 'resource_wake_budget_paused',
   },
+  {
+    re: /^Paste the command's output into your message if the agent needs it\.$/u,
+    token: 'terminal_output_not_queued_full',
+  },
+  {
+    re: /^Paste the output yourself if the agent needs it\. It looked like a password or key\.$/u,
+    token: 'terminal_output_not_queued_secret',
+  },
+  {
+    re: /^The agent can't see this command's output\. Paste it into your message if the agent needs it\.$/u,
+    token: 'terminal_output_not_read',
+  },
+  {
+    re: /^The agent gets this command's output with your next message\.$/u,
+    token: 'terminal_output_waiting',
+  },
+  {
+    re: /^A webhook message is waiting because the webhook settings can't be read\. It runs when they can be read again\.$/u,
+    token: 'webhook_message_waiting',
+  },
+  {
+    re: /^A queued message was removed, but this is not saved yet\. If it runs after a restart, stop it\.$/u,
+    token: 'queue_removal_unsaved',
+  },
+  {
+    re: /^New messages in this chat are not saved\. Start a new chat to write messages that are saved\.$/u,
+    token: 'chat_not_saved',
+  },
+  {
+    re: /^New messages in this chat are not saved\. Copy what you want to keep\.$/u,
+    token: 'bot_chat_not_saved',
+  },
+  {
+    re: /^This bot failed your program's request \(ref: (?<ref>[^)]*)\) and won't retry\. Check what it already did, then have your program send it again\.$/u,
+    token: 'program_wake_failed',
+  },
 ]
 
 /**
@@ -748,7 +846,12 @@ function legacyShape(raw: string, m?: ChatMessage): Shape | null {
     const match = entry.re.exec(content)
     if (!match) continue
     const token = entry.pendingWithRetryKind && m && isRetryNotice(m) ? entry.pendingWithRetryKind : entry.token
-    return { token, args: { ...(match.groups ?? {}) }, hiccupResume: entry.hiccupResume }
+    // A tool-limits row from before the token names no bot, so it reads as
+    // `picked` the way `toolLimitsArgs` reads a token row with no `member`. In a
+    // bot's own chat the renderer fills `member` in, and the row is the bot's.
+    const member = (m?.meta as { member?: unknown } | undefined)?.member
+    const picked = token === 'capability_tool_limits_unsupported' && !member ? { picked: 1 } : {}
+    return { token, args: { ...(match.groups ?? {}), ...picked }, hiccupResume: entry.hiccupResume }
   }
   const route = legacyKasSignedOutRoute(content)
   if (route === null) return null
@@ -761,7 +864,9 @@ function shapeOf(m: ChatMessage): Shape | null {
   const shape: Shape | null = isToken(token)
     ? {
         token,
-        args: meta?.notice_args && typeof meta.notice_args === 'object' ? (meta.notice_args as Args) : {},
+        args: token === 'capability_tool_limits_unsupported'
+          ? toolLimitsArgs(m.meta) ?? {}
+          : meta?.notice_args && typeof meta.notice_args === 'object' ? (meta.notice_args as Args) : {},
       }
     : legacyShape((m.content ?? '').trim(), m)
   if (!shape || NOTICE_FAMILIES[shape.token].role !== m.role) return null
@@ -797,27 +902,89 @@ export function installRemovedCanRestart(m: ChatMessage): boolean {
   return shape?.token === 'install_removed' && shape.args.restart === 1
 }
 
+/** True when *m* is a tool-limits refusal for a chat whose next new chat starts on
+ *  the Settings harness (`picked`, or a row that names no bot: `toolLimitsArgs`),
+ *  so its card opens Settings → Agent Harness. */
+export function toolLimitsOpensHarnessSetting(m: ChatMessage): boolean {
+  const shape = shapeOf(m)
+  return shape?.token === 'capability_tool_limits_unsupported' && shape.args.picked === 1
+}
+
 function copyOf({ token, args }: Shape): string {
   const vars = composedCardVars(token, args, copyVars(args))
   if (token in COUNTED_KEY && vars.n !== undefined && vars.max !== undefined) {
     return i18nT(COUNTED_KEY[token as keyof typeof COUNTED_KEY], vars)
   }
-  if (token === 'eager_spawn_stopped') {
-    // The failure count sits mid-sentence ("failed to start N times in a row"),
-    // and "times" agrees with it grammatically (ru: раз / раза / раз). Pass a
+  if (token === 'eager_spawn_stopped' || token === 'tool_call_as_text_partial') {
+    // The count sits mid-sentence ("failed to start N times", "N earlier calls"),
+    // and its noun agrees with it grammatically (ru: раз / раза / раз). Pass a
     // numeric `count` so the catalog's plural keys pick the form — a bare
-    // {{failures}} in one fixed form reads "3 раз" in Russian. `count` must be a
+    // number in one fixed form reads "3 раз" in Russian. `count` must be a
     // number: a legacy row carries it as a captured string, so coerce.
-    const n = typeof args.failures === 'number' ? args.failures : Number(vars.failures)
+    const arg = token === 'eager_spawn_stopped' ? 'failures' : 'tool_calls'
+    const n = typeof args[arg] === 'number' ? args[arg] : Number(vars[arg])
     if (Number.isFinite(n)) return i18nT(COPY_KEY[token], { ...vars, count: n })
   }
   if (token === 'kas_signed_out') return withKasRoute(args, i18nT(COPY_KEY[token], vars))
+  // Another session's message: its sender is told on its own transcript, so
+  // this chat's notice names no resend step.
+  if (token === 'queued_message_dropped' && args.from_session === 1) {
+    return i18nT('pages.chat.gatewayNotice.queued_message_dropped_other_session', vars)
+  }
+  if (token === 'capability_tool_limits_unsupported') return toolLimitsCopy(args, vars)
   // No restart can run from this gateway (`restart: 0`): the one step left is
   // to quit and open the app again. A row from before the flag has none and
   // keeps the restart sentence.
   if (token === 'install_removed' && args.restart === 0) return i18nT(INSTALL_REMOVED_QUIT_KEY, vars)
   if (token in MCP_AUTH_BLOCKED_IDP_KEY) return mcpAuthBlockedCopy(token as keyof typeof MCP_AUTH_BLOCKED_IDP_KEY, args)
   return i18nT(COPY_KEY[token], vars)
+}
+
+/**
+ * The `capability_tool_limits_unsupported` row's copy, naming no harness. A chat
+ * that picked its own harness keeps it, so the bot's setting is no fix there
+ * (`picked`). The card names the harnesses that can (`toolLimitsNamedText`).
+ */
+function toolLimitsCopy(args: Args, vars: Record<string, string>): string {
+  return args.picked === 1
+    ? i18nT('pages.chat.gatewayNotice.capability_tool_limits_unsupported_picked', vars)
+    : i18nT(COPY_KEY.capability_tool_limits_unsupported, vars)
+}
+
+/** The `notice_args` of a tool-limits row's *meta*, or undefined on any other row.
+ *  A row that names no bot (`meta.member`) is read as `picked`: only a bot's chat
+ *  follows a bot's setting, and a row from before `picked` and `member` names
+ *  neither, so it gets the Agent Harness step and button. */
+function toolLimitsArgs(meta: ChatMessage['meta']): Args | undefined {
+  const m = meta as { notice?: unknown; notice_args?: unknown; member?: unknown } | undefined
+  if (m?.notice !== 'capability_tool_limits_unsupported') return undefined
+  const args = m.notice_args && typeof m.notice_args === 'object' ? (m.notice_args as Args) : {}
+  return m.member ? args : { ...args, picked: 1 }
+}
+
+/** The stored ids of the harnesses that can apply a tool-limits row's limits
+ *  (`notice_args.harnesses`, a JSON list); empty on any other row and on a row
+ *  from before the list. */
+export function toolLimitsHarnessIds(meta: ChatMessage['meta']): string[] {
+  const raw = toolLimitsArgs(meta)?.harnesses
+  if (typeof raw !== 'string') return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === 'string' && s !== '') : []
+  } catch {
+    return []
+  }
+}
+
+/** A tool-limits row's copy naming *names* (joined "A, B, or C" in the reader's
+ *  language), or undefined when *names* is empty or *meta* is no such row's. */
+export function toolLimitsNamedText(meta: ChatMessage['meta'], names: readonly string[]): string | undefined {
+  const args = toolLimitsArgs(meta)
+  if (!args || !names.length) return undefined
+  const vars = { ...copyVars(args), harnesses: fmtList(names, { type: 'disjunction' }) }
+  return args.picked === 1
+    ? i18nT('pages.chat.gatewayNotice.capability_tool_limits_unsupported_picked_named', vars)
+    : i18nT('pages.chat.gatewayNotice.capability_tool_limits_unsupported_named', vars)
 }
 
 /** The organization rows' copy when the row names its identity provider. The
@@ -882,6 +1049,11 @@ export function isPendingTransientNotice(m: ChatMessage): boolean {
   return shape !== null && NOTICE_FAMILIES[shape.token].card === 'pending'
 }
 
+/** True for the row that says an owner's program wake failed and is not run again. */
+export function isProgramWakeFailed(m: ChatMessage): boolean {
+  return m.role === 'error' && shapeOf(m)?.token === 'program_wake_failed'
+}
+
 export type GatewayNotice =
   | {
       /**
@@ -939,6 +1111,39 @@ function outcomeAfter(messages: readonly ChatMessage[], index: number): Outcome 
 }
 
 /**
+ * The newest attempt of the run this row leads: a Resume press and the same
+ * notice again fold into one card drawn on the first row (`errorRuns.ts`), so
+ * the card is judged by what followed its last attempt.
+ */
+function newestAttempt(m: ChatMessage, messages: readonly ChatMessage[], index: number): number {
+  const key = errorNoticeRunKey(m)
+  if (key === null) return index
+  let newest = index
+  for (let j = index + 1; j < messages.length; j++) {
+    if (isResumePress(messages[j])) continue
+    if (errorNoticeRunKey(messages[j]) !== key) break
+    newest = j
+  }
+  return newest
+}
+
+/**
+ * Whether the next turn after this row (after its run's newest attempt) is a
+ * Continue (`[Continue — requested by the user]`, which Resume and the resume
+ * after a restart both send) and the model has answered it. Any other turn
+ * first, an answer with no Continue above it included (a job's end, a
+ * check-in), or another failure, decides no.
+ */
+function resumedAfter(m: ChatMessage, messages: readonly ChatMessage[], index: number): boolean {
+  for (let j = newestAttempt(m, messages, index) + 1; j < messages.length; j++) {
+    const row = messages[j]
+    if (isResumePress(row)) return outcomeAfter(messages, j) === 'answered'
+    if (row.role === 'assistant' || row.role === 'streaming' || row.role === 'error' || opensTurn(row)) return false
+  }
+  return false
+}
+
+/**
  * True for a KAS signed-out row: the one whose fix is Kiro Crew's own sign-in.
  * Not the launcher form, whose fix is kiro-cli's login (no token is stamped).
  */
@@ -972,7 +1177,10 @@ export function errorNoticeRunKey(m: ChatMessage): string | null {
  * it CLOSES the window: the card settles to a muted, past-tense "Connection
  * interrupted", and an answer to a later, unrelated turn never flips it to
  * "restored". A new user turn stops the scan without settling either way (see
- * `outcomeAfter`). Every other family never settles.
+ * `outcomeAfter`). A red row that asks for a resume or a retry
+ * (`RECOVERED_KEY`) settles to its muted past-tense line, with no ask, once a
+ * Continue below it has answered (`resumedAfter`). Every other family never
+ * settles.
  */
 export function resolveGatewayNotice(
   m: ChatMessage,
@@ -985,6 +1193,10 @@ export function resolveGatewayNotice(
   const family: Family = NOTICE_FAMILIES[shape.token]
   if (family.card === 'notice') return { card: 'notice', text: copyOf(shape), tone: family.tone ?? 'info' }
   if (family.card === 'error') {
+    const recovered = shape.token in RECOVERED_KEY ? RECOVERED_KEY[shape.token as keyof typeof RECOVERED_KEY] : undefined
+    if (recovered && resumedAfter(m, messages, index)) {
+      return { card: 'notice', text: i18nT(recovered), tone: 'info' }
+    }
     // Worded by token alone: a wording's own Resume copy is for `resumeProseFor`.
     const resumeText = resumeTextOf({ token: shape.token, args: shape.args })
     return { card: 'error', text: copyOf(shape), ...(resumeText ? { resumeText } : {}) }

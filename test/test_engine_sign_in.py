@@ -109,18 +109,15 @@ def test_the_key_removed_while_running_turns_the_answer_to_none(host):
     assert es.engine_sign_in().kind == es.NONE
 
 
-@pytest.mark.parametrize(
-    "off_engine",
-    [{"acp_backend": "kiro"}, {"bundle": False}],
-    ids=["kiro-cli-harness", "relay-route"],
-)
-def test_off_crews_own_engine_the_key_is_kiro_clis_and_not_this_answer(host, off_engine):
-    if "bundle" in off_engine:
-        host.bundle = False
-    else:
-        host.write_config(**off_engine)
+def test_off_crews_own_engine_the_key_is_kiro_clis_and_not_this_answer(host):
+    host.bundle = False
     assert es.engine_sign_in() == es.EngineSignIn(es.NONE)
     assert kas_model_catalog.vault_identity() == ""
+
+
+def test_a_saved_kiro_cli_pick_runs_on_crews_own_engine_and_takes_the_key(host):
+    host.write_config(acp_backend="kiro")
+    assert es.engine_sign_in().kind == es.API_KEY
 
 
 def test_machine_mode_wins_over_everything(host):

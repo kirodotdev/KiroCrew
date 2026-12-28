@@ -256,6 +256,8 @@ has no tags, and `(none)` renders when all tags are human-only.
 
 - **Named refusals** surface as the directive result string:
   `tag_policy_denied:<id>` (not agent-writable for the op), `unknown_tag:<id>`,
+  `ambiguous_tag_name:<name>` (two or more tags share the name; it lists their
+  ids and is answered before any grant check),
   `status_tag_requires_set_state:<id>` (a status id smuggled through `add`),
   `not_a_status_tag:<id>` (`set_state` on a non-status tag),
   `status_identity_unprotected:<id>` (a vocabulary status tag with no protected
@@ -273,7 +275,9 @@ has no tags, and `(none)` renders when all tags are human-only.
 
 `POST /api/chat/tags` and `PATCH /api/chat/tags/{id}` return `400
 invalid_status` for a non-boolean `status` where coercion would turn a string
-such as `"false"` into true. PATCH accepts
+such as `"false"` into true. PATCH refuses a rename onto a name another tag
+has, compared lowered as create does, with `409 name_taken`, and changes no
+field of that request. PATCH accepts
 `agent: add-remove | add-only | none` only for tags carrying a protected
 identity row. `GET /api/chat/tags` remains a JSON list; each copied row includes
 `agent`, `agent_provenanced`, and `agent_store_degraded`, and none of those

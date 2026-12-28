@@ -25,6 +25,7 @@ const { createCloseHideWiring } = require("./close-hide-notice");
 const { getTrayIcon, setTrayIcon } = require("./tray-icon");
 const { createMinimizeToTray } = require("./minimize-to-tray");
 const { attachHtmlFullScreen } = require("./html-fullscreen");
+const { onResizeSettled } = require("./runtime/window/resize-settle");
 const { menuBarCanOverlap } = require("./fullscreen-top-reserve");
 const {
   watchFullScreenTransitions,
@@ -37,7 +38,7 @@ const {
   createWindowOpenHandler,
   sendOpenFailed,
 } = require("./external-scheme");
-const { sanitizeWindowState, captureWindowState } = require("./window-state");
+const { sanitizeWindowState, trackFrameDrift, captureWindowState } = require("./window-state");
 const { stepZoomFactor } = require("./zoom");
 const { registerCaptureSurface } = require("./capture-trust");
 const { isLoopbackUrl } = require("./browser-view");
@@ -189,6 +190,10 @@ function createWindowLifecycle(options) {
     // Whether a webContents's mic request may raise macOS's one-shot prompt
     // (runtime/window/session-security.js).
     mayAskForMic = () => true,
+    // Told about every main window as it is built, the first and any rebuilt
+    // one, so a per-window listener (main.js's Windows session-end stop) is
+    // armed on a rebuilt window too.
+    onMainWindowCreated = () => {},
   } = options || {};
 
   if (!electron) throw new Error("createWindowLifecycle: electron is required");
@@ -246,6 +251,7 @@ function createWindowLifecycle(options) {
   // launch for the Ask app) has not taken its saved frame yet, so its state is
   // never saved over the person's.
   let mainWindowShown = false;
+  let correctMainFrame = null; // trackFrameDrift's correction, Windows only
   // Whether the person asked to see the main window before it was built: a
   // Dock click or a relaunch while the boot still waits (an update apply, a
   // dialog) reaches no window. The window is then built shown, even on a
@@ -402,6 +408,7 @@ function createWindowLifecycle(options) {
       get DISPLAY_SETTLE_MS() { return DISPLAY_SETTLE_MS; },
       get downloadExpectations() { return downloadExpectations; },
       get FULLSCREEN_SETTLE_MS() { return FULLSCREEN_SETTLE_MS; },
+      get onResizeSettled() { return onResizeSettled; },
       get getRemoteHostDefaultNameForUrl() { return getRemoteHostDefaultNameForUrl; },
       get glog() { return glog; },
       get injectLinuxCaptionControls() { return injectLinuxCaptionControls; },
@@ -476,6 +483,7 @@ function createWindowLifecycle(options) {
         mainWindow?._mcHtmlFullScreen?.raisedWindow() === true,
       // The fallback restore frame while maximized (window-state.js explains).
       saved: store.get("windowState"),
+      correctFrame: correctMainFrame,
     });
     if (state) store.set("windowState", state);
   }
@@ -523,6 +531,14 @@ function createWindowLifecycle(options) {
 
     mainWindow = new BaseWindow(opts);
     mainWindowShown = !hidden;
+    correctMainFrame = IS_WINDOWS
+      ? trackFrameDrift(mainWindow, state, (frame) => screen.getDisplayMatching(frame).scaleFactor)
+      : null;
+    try {
+      onMainWindowCreated(mainWindow);
+    } catch (error) {
+      glog("main window: created hook failed: " + (error && error.message));
+    }
     // Maximized has no constructor option; the bounds above stay its restore frame.
     if (hidden) {
       const win = mainWindow;

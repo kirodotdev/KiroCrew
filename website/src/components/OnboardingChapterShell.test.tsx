@@ -39,7 +39,7 @@ describe('OnboardingChapterShell narrow-viewport footer', () => {
     expect(cls).toContain('sticky')
     expect(cls).toContain('bottom-0')
     expect(cls).toContain('bg-card')
-    expect(footer!.className).toContain('env(safe-area-inset-bottom)')
+    expect(footer!.className).toContain('var(--safe-area-bottom)')
   })
 
   it('keeps floating mascots out of the narrow text column', () => {

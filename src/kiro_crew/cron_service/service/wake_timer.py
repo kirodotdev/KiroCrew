@@ -13,7 +13,8 @@ it on each call (``seams``).
 Instance fields written: ``_admission_deferring``, ``_admission_last_log``,
 ``_last_tick_ts``, ``_on_timer_running``, ``_timer_task``.
 
-Instance fields read: ``_jobs``, ``_loop``, ``_pending_removals``, ``_running``.
+Instance fields read: ``_breaker_deferred``, ``_dir``, ``_jobs``, ``_load_failed``, ``_loop``,
+``_path``, ``_pending_removals``, ``_running``.
 """
 
 from __future__ import annotations
@@ -22,9 +23,10 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING
 
-from kiro_crew import host_timezone, shutdown_event
+from kiro_crew import cron_inflight, host_timezone, shutdown_event
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.schedule import _TIMER_POLL_SECS, next_wake_secs
+from kiro_crew.cron_service.service.stall_breaker import _cut_unsettled
 from kiro_crew.cron_service.store import CronStoreBusy
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
 
@@ -66,6 +68,9 @@ def _effective_delay(self: CronService) -> float:
         # pressure. Back off to the poll cadence: the episode is
         # re-evaluated (and deferred jobs fire) within one poll of
         # posture recovery.
+        return _TIMER_POLL_SECS
+    if self._breaker_deferred and delay < _TIMER_POLL_SECS:
+        # While the breaker is pending, a withheld cut one-shot stays overdue: poll, do not spin.
         return _TIMER_POLL_SECS
     return min(delay, _TIMER_POLL_SECS)
 
@@ -140,9 +145,11 @@ def _tick_scan_locked(self: CronService) -> list[CronJob]:
     # worker-thread hop: the read is filesystem (or registry) I/O.
     host_timezone.refresh_host_timezone()
     drained: list[str] = []
+    present = False
     try:
         with self._file_lock():
             self._sync()
+            present = self._path.exists()
             drained = self._drain_pending_removals_locked()
             self._save_held_run_records_locked()
     except CronStoreBusy:
@@ -158,6 +165,22 @@ def _tick_scan_locked(self: CronService) -> list[CronJob]:
     # queue append cannot block the event loop either.
     for jid in drained:
         self.audit_one_shot_removal(jid, "cron_deferred_drain")
+    if self._breaker_deferred and not self._load_failed and present:
+        # The breaker's last pass is still pending. Run it again before this snapshot,
+        # so a run the crash cut is paused or filed before the due scan sees it.
+        self._apply_loop_stall_breaker()
+    if self._breaker_deferred:
+        # Still pending: a job that lacks the park an executing run's cut calls for
+        # (_cut_unsettled, the test that keeps the pass pending), its marker's owner
+        # not known to be alive here, stays out of the due scan.
+        try:
+            markers = cron_inflight.read_markers(self._dir)
+        except OSError:
+            markers = []  # an unlistable marker directory withholds nothing
+        cut = [m for m in markers if m.owner_alive() is not True]
+        return [
+            j for j in self._jobs if not any(m.job_id == j.id and _cut_unsettled(j, m) for m in cut)
+        ]
     return list(self._jobs)
 
 

@@ -22,7 +22,14 @@ info:
       /api/artifacts/{slug}/versions and GET /api/artifacts/{slug}/comments.
       Seven more do the same for a Bot's goals (proposed amendment, 2026-12-16): GET, PUT,
       DELETE and POST routes under /v1/crew/owner/bots/{slug}/goals wrap the Goals tab's
-      routes under /api/members/{slug}/goals.
+      routes under /api/members/{slug}/goals. One more wraps GET /api/cards/pending (proposed amendment,
+      2026-12-18): GET /v1/crew/owner/cards, beside POST /v1/crew/owner/cards/{card_id}/decision, which has no
+      /api twin and runs a card's plan through the routes the plan names.
+      Four more do the same for one Bot's configuration (proposed amendment, 2026-12-18): GET, PATCH
+      and DELETE /v1/crew/owner/bots/{slug} wrap GET /api/members, PUT /api/agents/{name} and DELETE
+      /api/agents/{name}, and POST /v1/crew/owner/bots/{slug}/avatar wraps POST /api/agents/{name}/avatar.
+      POST /v1/crew/owner/bots/{slug}/wake (amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713) wakes a Bot in its own chat. It
+      wraps nothing and is not counted in the 11 either.
     - x-crew-reused-routes lists the 96 existing routes the inventory assigns to the Owner tier (98
       registrations, 96 distinct method+path once 2 duplicates are removed), with only path, method,
       summary and source, no full schema; all are x-crew-stability: experimental. They are candidates,
@@ -33,7 +40,8 @@ info:
       token and a dashboard session that is not the owner's all get 403 owner_only on any Owner
       operation (kept apart from insufficient_scope, which the user can fix by granting more). The
       old /api/* routes answer an app token with 404; /v1 does not, because its route table is a
-      public document anyway.
+      public document anyway. Accepted amendment, 2026-12-22 - a remote owner credential is also
+      served on the Owner operations that name it.
     - The Owner tier's compatibility promise is open: the proposal is at least 3 months from
       deprecation to removal.
     - The control plane under /v1/crew/owner/instance/* (phase 3) has no OpenAPI yet; see the RFC.
@@ -60,9 +68,13 @@ tags:
 - name: work
   description: Work-ledger boards, the owner's controls (planned)
 - name: bots
-  description: Bot roster and a Bot's goals (Owner view)
+  description: Bot roster, one Bot's configuration and its goals (Owner view)
 - name: approvals
   description: Tool approvals without a dashboard (amendment, 2026-11-20)
+- name: questions
+  description: Waiting questions without a dashboard (proposed amendment, 2026-12-23)
+- name: cards
+  description: Change cards without a dashboard (proposed amendment, 2026-12-18)
 - name: artifacts
   description: An artifact's versions (Owner view; proposed amendment, 2026-12-15)
 - name: connectors
@@ -99,6 +111,8 @@ paths:
           $ref: ./components.yaml#/components/responses/OwnerUnauthorized
         '403':
           $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -118,7 +132,608 @@ paths:
         returns the same data as GET /api/members, from the same handler. The Public GET /v1/crew/bots is the cut-down
         view apps get: only id, name, description, avatar, status and has_goal, only the grant''s Bot range, and never private
         chat, briefing or rules. While the gateway is still tidying the Bot roster it answers 503 prune_in_progress.
-        The response keeps the members field because it wraps the body of the existing GET /api/members unchanged.'
+        The response keeps the members field because it wraps the body of the existing GET /api/members unchanged.
+        Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with owner:read.'
+  /v1/crew/owner/bots/{slug}:
+    get:
+      operationId: get_v1_crew_owner_bots_slug
+      summary: One Bot's configuration (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: member
+        in: query
+        required: false
+        description: The Bot's exact name, the name field of the same row. Needed only when several Bots share the
+          slug (slugs are lossy).
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The Bot's row of the roster
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotConfig'
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: GET /api/members
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/members_roster.py (api_members)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-18. One Bot''s configuration: its row of GET /api/members, the
+        roster GET /v1/crew/owner/bots also serves, from the same handler, with acp_backend and session_color
+        added, which that row leaves out. It carries every field PATCH can change:
+        the model, reasoning effort, worker settings, approval mode, workspace, template (kiro_agent), display name,
+        description and face. When the Bot stores a starter the roster masks, starters is left out and
+        starters_masked is true, since the list shown would not be the stored one. 404 not_found when no Bot has
+        the slug; 409 ambiguous_slug when several do and member does not pick one. The host owner''s credential is
+        required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal
+        callers receive 403 owner_only.
+        Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with owner:read or bots:manage. A Bot it made has its grant id in source here; the roster shows
+        package there.'
+    put:
+      operationId: put_v1_crew_owner_bots_slug
+      summary: Register a Bot by name, once (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's name. A Bot whose config name or slug is this value is the one registered; a new
+          one is created under this name, which must be a Bot id (1-64 letters, digits, '-' or '_').
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerBotRegister'
+      responses:
+        '200':
+          description: The Bot was already there; nothing was written
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotRegistered'
+        '201':
+          description: Created
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotRegistered'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: POST /api/agents
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/agent_admin/crew_records.py (api_kirocrew_agents_create)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-21. Makes sure a Bot of this name exists, so a script that starts
+        a headless gateway can call it on every start. When no Bot has the name it runs the handler of the
+        dashboard''s POST /api/agents with name set to the path value, so the Bot gets its memory, workspace and
+        identity as a Bot made in the dashboard does, and answers 201 with created true. When a Bot has it,
+        nothing is written: 200 with created false, name and slug. A Bot changed since it was registered is never
+        put back; PATCH changes it. kiro_agent is
+        required on a create, as on POST /api/agents, and that route''s refusals keep their codes in the contract
+        error body. A field the body names that is not in OwnerBotRegister is 400 invalid_request with the field
+        in param. An approval_mode above normal, or an unset one, which opens the Bot in trust, is recorded in the
+        audit log before the Bot is made, and the Bot is not made when that record cannot be written. 409
+        ambiguous_slug when the path value names more than one Bot, by slug or by config name. The
+        host owner''s credential is required; authenticated remote access is allowed. Shared Crew teammates, app
+        tokens and loopback internal callers receive 403 owner_only.
+        Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with bots:manage. It sets display_name, description, model and approval_mode alone, so it leaves
+        kiro_agent out and the Bot gets the standard one, and it must send approval_mode normal. Any other field
+        is 403 insufficient_scope.'
+    patch:
+      operationId: patch_v1_crew_owner_bots_slug
+      summary: Change one Bot's configuration (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: member
+        in: query
+        required: false
+        description: The Bot's exact name, the name field of the same row. Needed only when several Bots share the
+          slug (slugs are lossy).
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerBotConfigUpdate'
+      responses:
+        '200':
+          description: Saved
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotConfigSaved'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: PUT /api/agents/{name}
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/agent_admin/crew_update.py (api_kirocrew_agent_update)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-18. Changes the fields the body names and leaves every other field as it
+        is. It runs the handler of the Bot profile''s PUT /api/agents/{name}, with the same checks and the same body;
+        its refusals keep their codes in the contract error body (invalid_model, approval_mode_conflict,
+        mode_disabled_by_policy and the others). expected_approval_mode, sent beside approval_mode, makes a write a
+        compare-and-set: 409 approval_mode_conflict when the stored mode is no longer the one sent; without
+        approval_mode it is 400 invalid_request. expected_kiro_agent does the same
+        for a PATCH whose only change is kiro_agent (409 stale_binding); beside any other field it is 400
+        invalid_request. A compare field and the field it guards must be plain strings: null, or a value
+        that still holds the roster''s mask, is 400 invalid_request. Any other field whose value still holds the
+        mask is kept as it is when the value is the one GET shows, and is otherwise 400 invalid_request with the
+        field in param. A starters list for a Bot whose GET answers starters_masked is 409 starters_masked with
+        param starters: the list replaces the stored one and would delete the starter GET does not show. A field the body names that is not in
+        OwnerBotConfigUpdate is 400 invalid_request with the field in param, and nothing is written. The save writes the Global memory line the profile''s save writes. A Bot with a
+        member id made again under the same name since its slug was read is not changed (409
+        changed_since_apply). A Bot that config.local.json sets at all, one field or the whole Bot, is not changed
+        here: the PATCH is 409 config_overlay_owned and nothing is written, because that file overrides config.json;
+        change the Bot in that file instead. GET still reads it.
+        Every changed field files one audit row with the caller, the Bot, the field and its value before and after; a change that
+        can give the Bot more trust (approval_mode trust_reads or trust, worker_conducts turned on) is recorded before it is made, and is not
+        made (503 audit_unavailable) when the record cannot be written. The host owner''s credential is required;
+        authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers
+        receive 403 owner_only, before anything is read or written. A write must come over loopback or carry an allowed Origin or Referer:
+        the gateway''s cross-site check refuses any other write with a plain-text 403 before it reads the credential.
+        Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with bots:manage. It sets display_name, description, model and approval_mode alone, approval_mode
+        to normal alone, and only on a Bot it made. Any other field or Bot is 403 insufficient_scope.'
+    delete:
+      operationId: delete_v1_crew_owner_bots_slug
+      summary: Remove one Bot (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: member
+        in: query
+        required: false
+        description: The Bot's exact name, the name field of the same row. Needed only when several Bots share the
+          slug (slugs are lossy).
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Removed
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotRemoved'
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: DELETE /api/agents/{name}
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/agent_admin/crew_removal.py (api_kirocrew_agent_delete)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-18. Removes the Bot as the dashboard''s DELETE /api/agents/{name} does,
+        from the same handler: its memory store and crew log stay. The default agent cannot be removed (409), and
+        a Bot made again under the same name since its slug was read is kept (409 changed_since_apply). A Bot
+        that config.local.json sets at all is kept (409 config_overlay_owned) and nothing is removed: that file
+        overrides config.json, so remove the Bot there instead. GET still reads it. A
+        second call answers 404 not_found, so a retry is safe without an Idempotency-Key. The removal files an
+        audit row with the caller and the Bot, and writes the Global memory line the dashboard''s removal writes. The host owner''s credential is required; authenticated remote access
+        is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before
+        anything is removed. A write must come over loopback or carry an allowed Origin or Referer:
+        the gateway''s cross-site check refuses any other write with a plain-text 403 before it reads the credential.
+        Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with bots:manage, for a Bot it made. Any other Bot is 403 insufficient_scope.'
+  /v1/crew/owner/bots/{slug}/avatar:
+    post:
+      operationId: post_v1_crew_owner_bots_slug_avatar
+      summary: Stage a picture for one Bot (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: member
+        in: query
+        required: false
+        description: The Bot's exact name, the name field of the same row. Needed only when several Bots share the
+          slug (slugs are lossy).
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/OwnerBotAvatarUpload'
+      responses:
+        '200':
+          description: Staged
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotAvatarStaged'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: POST /api/agents/{name}/avatar
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/agent_admin/avatars.py (api_kirocrew_agent_avatar_upload)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-18. Stages a PNG, JPEG or WEBP picture for the Bot, from the handler of
+        the dashboard''s POST /api/agents/{name}/avatar; nothing the roster shows changes yet. A PATCH of the same Bot
+        with avatar {"kind": "image", "promote": true, "token": <the token this call answered>} then puts the
+        staged picture in place. 413 avatar_too_large past the
+        dashboard''s size cap. A Bot with a member id made again under the same name since its slug was
+        read gets no picture (409 changed_since_apply). A Bot that config.local.json sets at all gets no picture
+        (409 config_overlay_owned) and nothing is stored: that file overrides config.json, so change the Bot
+        there instead. GET still reads it. The host owner''s credential is required; authenticated remote access is allowed. A write
+        must come over loopback or carry an allowed Origin or Referer: the gateway''s cross-site check refuses any
+        other write with a plain-text 403 before it reads the credential.
+        Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is
+        stored.'
+  /v1/crew/owner/bots/{slug}/wake:
+    post:
+      operationId: post_v1_crew_owner_bots_slug_wake
+      summary: Wake a Bot in its own chat (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: member
+        in: query
+        required: false
+        description: The Bot's exact name, the name field of the same row. Needed only when several Bots share the
+          slug (slugs are lossy).
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/BotWakeRequest
+            example:
+              ref: msg_8121
+      responses:
+        '202':
+          description: 'Accepted. status says whether the turn starts now or the ref waits for one. A message
+            someone typed into a wake''s turn, which the Bot had read, goes back in the chat''s queue when that turn
+            fails and its retry is dropped. It runs as its sender''s own turn, so it may be answered twice.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotWake'
+              example:
+                object: bot.wake
+                id: wake_01JC2
+                bot: Lead API
+                slug: lead-api
+                ref: msg_8121
+                status: queued
+                waiting: 2
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundOwnerWake
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictOwnerWake
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '415':
+          $ref: ./components.yaml#/components/responses/UnsupportedMediaTypeNoQuota
+        '422':
+          $ref: ./components.yaml#/components/responses/UnprocessableNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsOwnerWake
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerWakeUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/mate_thread_wakes.py (holds the refs and delivers them as a hidden turn in the Bot's chat)
+      - src/kiro_crew/dashboard/handlers/members_thread.py (opens the Bot's chat)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713. A program of the owner''s on this machine tells a Bot there is work
+        for it, by a ref alone. The Bot reads a fixed text the gateway writes, in its own chat, with its memory, its
+        workers and the approval mode the owner chose. POST /v1/crew/bots/{bot_id}/wake is unchanged: it runs on a
+        session of its own, writes no memory and asks for every tool. A chat that was never opened, or was closed, is
+        opened first; when it cannot be, the 409 carries the code the open gave. A Bot with no approval mode is 409
+        approval_mode_unset, and nothing runs or is saved: set one with approval_mode (normal, trust_reads or trust) on
+        PATCH /v1/crew/owner/bots/{slug}. The built-in default agent has no Bot chat and is 422
+        capability_unavailable. A Bot that is busy, stopped or paused keeps up to 10 refs waiting, and one
+        turn takes them all: after Resume when it is paused, and after the next turn in its chat when a person stopped
+        it. Past 10 the answer is 429 wake_queue_full and the refs already waiting stay. At most 20
+        wakes of one Bot in any 5 minutes, else 429 rate_limited with a Retry-After of 300 seconds. Both numbers are the
+        App SDK''s wake limits, counted apart from every App''s. Each ref ends with one
+        bot.turn.completed on the owner''s instance stream; one whose Bot, approval mode or chat is gone before its turn
+        ends cancelled. Amendment, 2026-12-27, accepted by maintainer buluoray
+        on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/60827#issuecomment-8132690549: the event also says what the turn used, once per turn, and
+        the model and the engine that ran it; workers the Bot started are not counted. A turn''s end is not the end of
+        the work: workers it started may still run. A failed wake is
+        not tried again: send it again with a new Idempotency-Key, and check the state of the work first, because
+        what the turn already did is not undone. A turn the gateway continues, for example after it compacted the
+        context, ends when the continuation has run; one that a pause holds back does not run, and the ref ends
+        incomplete. When a pause stops the wake''s own turn, the ref ends cancelled. A turn that waits for an
+        approval or an answer, or is compacting its context, can go on through a pause, and the ref then ends with that
+        turn''s result. Resume normally continues a stopped turn in the chat, or runs a message queued meanwhile
+        instead, and no second event is sent, so check the state of the work before you send a cancelled ref again. An approval mode cleared while the turn runs does not stop that turn: a Bot
+        without one runs the rest of its tools without asking. Stop in the Bot''s chat ends it. The turn uses the
+        approval mode its chat has now: one set with PATCH /v1/crew/owner/bots/{slug} reaches an open chat at once, one
+        written into config.json by hand does not reach a chat that is already open.
+        A wake has no spend cap. A restart loses the refs that wait and the owner''s stream
+        then answers 410 resync_required; a kept Idempotency-Key still answers its first 202, so a wake sent again
+        needs a new key. Amendment, 2026-12-24, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8047871783: when the gateway stopped after it recorded the key and
+        before it kept the answer, or could not keep the answer and then restarted, a retry with the same key is 404
+        idempotency_result_gone and runs nothing: whether the wake ran is not known. The program checks the state of
+        the work, then sends the ref with a new key. When the gateway stopped before it recorded the key, nothing was
+        queued, and the same key runs.
+        The two limits are proposals with no measured data behind them. The host owner''s credential
+        is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before the
+        body is read, and so does the host owner''s own request when a proxy or the relay forwarded it: the program runs
+        on this machine. Four checks in front of this route answer in the gateway''s older shapes, not in the Error
+        schema, and without X-Request-Id or Crew-API-Version: a Host the gateway does not serve, and a cross-site
+        write that does not come over loopback, are 403 in plain text; a Host that is an app''s or a relayed Crew''s web
+        address is 404 in plain text; a compressed body is 415 with error, code unsupported_content_encoding and message
+        at the top level; the relay''s own refusals are 403, or 400 for a bad header, with error and code at the top
+        level. None of them runs or saves anything.'
+  /v1/crew/owner/bots/{slug}/health:
+    get:
+      operationId: get_v1_crew_owner_bots_slug_health
+      summary: Whether a Bot's own chat is moving (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: member
+        in: query
+        required: false
+        description: The Bot's exact name, the name field of the same row. Needed only when several Bots share the
+          slug (slugs are lossy).
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The state of the Bot's own chat
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotHealth'
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/crew_api_owner_bot_health.py (health_route)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8137011300.
+        The state of the Bot''s own chat, of its engine and, while a turn
+        runs, when that turn started, when something last happened in it and what it waits for. stalled is the
+        verdict of the dashboard''s session health: no progress for stall_after_seconds. A turn that waits for a
+        person is never stalled. A turn cut by the end of the gateway process does not read as running after the
+        gateway starts again. Nothing is started or changed by this read, and no Crew API route ends a stuck turn: the
+        owner does that on the dashboard, with Stop if a turn runs and then Reload session. The host owner''s credential is required;
+        authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers
+        receive 403 owner_only.'
   /v1/crew/owner/bots/{slug}/goals:
     get:
       operationId: get_v1_crew_owner_bots_slug_goals
@@ -162,6 +777,8 @@ paths:
           $ref: ./components.yaml#/components/responses/OwnerForbidden
         '404':
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -182,7 +799,9 @@ paths:
         calls it while the crew_api_data feature preview is on. The Public GET /v1/crew/bots/{bot_id}/goals is the
         cut-down view apps get. The host owner''s credential is required; authenticated remote access is allowed.
         Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is
-        read or written.'
+        read or written.
+        Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with owner:read.'
   /v1/crew/owner/bots/{slug}/goals/long-term:
     put:
       operationId: put_v1_crew_owner_bots_slug_goals_long_term
@@ -675,7 +1294,9 @@ paths:
         holds the active and the paused ones; `status` active or paused holds those alone, and throttled or revoked
         holds nothing (proposed in the pause amendments, 2026-12-04). A paused row carries `pause` with `by` and
         `at`; any other row carries a null `pause`. A grant that has expired, or whose refresh token has run out unused and so can mint no token
-        again, is gone too. Last use and usage are not kept for such a grant, so despite this operation's summary a
+        again, is gone too. Accepted amendment, 2026-12-22 - without `status` an expired `owner_remote` grant is
+        the exception and stays listed, because the owner can renew it; its row keeps the `status` it had, and
+        `expires_at` tells that it has ended. Last use and usage are not kept for such a grant, so despite this operation's summary a
         row carries neither. `created_at` is when the app redeemed its code and the grant began. Each row carries `kind`, `namespace`, `client_id`, `app`, `scopes`, `bots`, `status`, `created_at`
         and `expires_at`.
     post:
@@ -693,7 +1314,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CreateEntryGrantRequest'
+              $ref: '#/components/schemas/CreateGrantRequest'
       responses:
         '201':
           description: The grant, its client_id and its client_secret. The secret is in this answer alone.
@@ -732,7 +1353,15 @@ paths:
         out, at most 365; both numbers are proposals). The answer carries the grant, its `client_id` and its
         `client_secret`; the gateway keeps only a digest of the secret, so it is shown once. The app trades them at
         POST /v1/crew/token for an access token. The grant is listed, paused, resumed and revoked like any other.
-        No entitlement is given to an entry grant. Through the entry port this route is 403 like every Owner route.'
+        No entitlement is given to an entry grant. Through the entry port this route is 403 like every Owner route.
+
+
+        Accepted amendment, 2026-12-22. `kind` may also be `owner_remote`: a credential for the owner''s own program
+        on another machine. It is made only by a request made directly on this machine; any other is 403 owner_only.
+        `scopes` are of `responses:write`, `approvals:answer`, `bots:manage` and `owner:read`.
+        `expires_in_days` is 30 when left out and at most 90; `bots` and `chat_titles` are 400.
+        Changing `bots`, `entitlements` or `workspace_roots` of such a grant is 422 capability_unavailable: it keeps no such list, and may use every Bot (accepted amendment, 2026-12-22). Its token is honoured on the entry port only, on a fixed list of routes by scope, Owner
+        routes included; every other route is 403 owner_only.'
   /v1/crew/owner/grants/{grant_id}:
     patch:
       operationId: patch_v1_crew_owner_grants_grant_id
@@ -811,7 +1440,8 @@ paths:
         operation reads anything, so it is the same answer whichever resource the request names. A token that is
         not valid, has expired, or belongs to a revoked grant is answered 401 as before, never grant_paused. The
         app''s refresh token still works at `/oauth/token`, and the access token it gives is answered the same; the
-        app can still give up the grant at `/oauth/revoke`. (4) This replaces "a turn in flight finishes its
+        app can still give up the grant at `/oauth/revoke`. Accepted amendment, 2026-12-24: an `owner_remote` grant
+        is the exception, which only the owner''s revoke route ends. (4) This replaces "a turn in flight finishes its
         reserved part" for a pause: a pause stops the grant''s running turns as a revoke does, once the pause is
         stored, because the tool error grant_paused that would hold a running turn''s tool calls is not built. A
         stopped turn reads `cancelled`, and a tool approval it waited on reads `expired` with reason
@@ -825,7 +1455,15 @@ paths:
         hold `entitlements`, the grant''s new full list, which may only drop entitlements it holds; naming another
         is 422 entitlement_not_held and changes nothing. One that is dropped is gone from the next request, the
         app''s tokens already issued included, and a call that needs it is 403 entitlement_required. The scope it
-        unlocks stays on the grant.'
+        unlocks stays on the grant.
+
+
+        Request limit amendment, 2026-12-18, proposed. The body may also hold `rate_limit_per_minute`, the
+        grant''s requests in any 60 seconds (the request limit of RFC section 4.3), a whole number from 1 to 600;
+        any other value is 400 invalid_request and changes nothing. It holds from the grant''s next request, for
+        every kind of grant, an installed App''s included, and GET /v1/crew/grant, GET /v1/crew/owner/grants and,
+        for the app, GET /v1/crew/capabilities report it. Setting it back up to 600 is allowed: every grant gets
+        600 until the owner lowers it.'
       requestBody:
         required: true
         content:
@@ -946,6 +1584,70 @@ paths:
         operation. A paused grant goes back to active and `pause` is cleared, from the next request; an active
         grant is answered unchanged; a grant that is revoked or past its expiry is 404. Such a grant is never
         throttled, nor paused by reconsent or entitlement, so it never gets 409.
+  /v1/crew/owner/grants/{grant_id}/renew:
+    post:
+      operationId: post_v1_crew_owner_grants_grant_id_renew
+      summary: Give the owner's own remote credential a new secret and expiry
+      tags:
+      - grants
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: grant_id
+        in: path
+        required: true
+        description: grt_ id
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RenewGrantRequest'
+      responses:
+        '200':
+          description: The grant, its client_id and its new client_secret. The secret is in this answer alone.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntryGrantCreated'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: grants:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-stability: preview
+      x-crew-reuses:
+      - The grant record, verification and Owner grant routes of local authorization.
+      x-crew-coverage: done
+      description: 'Accepted amendment, 2026-12-22. For a grant of kind `owner_remote` only; any other kind is 400.
+        Like making one, it is served only for the host owner and a request made directly on this machine; any other
+        is 403 owner_only. The grant keeps its id, `client_id`, name, scopes and, when it is paused, its pause, so
+        the Bots and turns it made stay its own. The old secret and every access token made with it are refused from
+        the next request. A turn that is running is not stopped. The grant ends `expires_in_days` from now, 30 when
+        left out and at most 90. An expired grant can be renewed; a revoked or unknown one is 404.'
   /v1/crew/owner/grants/{grant_id}/decisions:
     get:
       operationId: get_v1_crew_owner_grants_grant_id_decisions
@@ -1283,6 +1985,8 @@ paths:
           $ref: ./components.yaml#/components/responses/OwnerUnauthorized
         '403':
           $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -1295,9 +1999,9 @@ paths:
       x-crew-reuses:
       - src/kiro_crew/dashboard/handlers/sessions_parts/live_turn.py (GET /api/approvals), state only
       x-crew-coverage: done
-      description: Lists tool approvals in one state, oldest first,
+      description: 'Lists tool approvals in one state, oldest first,
         across every session on this Kiro Crew. It covers both places the gateway keeps an approval, a background
-        request (a cron job's, a subagent's) and a chat turn's own tool prompt. The gateway gives a request its apr_ id
+        request (a cron job''s, a subagent''s) and a chat turn''s own tool prompt. The gateway gives a request its apr_ id
         the first time one of these routes sees it and keeps the id on disk with its state, its times, why it expired and its session.
         An id survives a gateway restart. A request that was pending when the gateway process ended, or whose ending
         was not yet written when the process ended, reads expired with expired_reason gateway_restart afterwards, and
@@ -1307,8 +2011,10 @@ paths:
         A record file that cannot be read is left in place and the list answers 503 instance_unavailable.
         503 instance_unavailable also when a file whose content is not valid cannot be moved aside, or the record
         cannot be written before the answer.
-        The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates,
+        The host owner''s credential is required; authenticated remote access is allowed. Shared Crew teammates,
         app tokens and loopback internal callers receive 403 owner_only.
+        Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with approvals:answer.'
   /v1/crew/owner/approvals/{approval_id}:
     get:
       operationId: get_v1_crew_owner_approvals_approval_id
@@ -1345,6 +2051,8 @@ paths:
           $ref: ./components.yaml#/components/responses/OwnerForbidden
         '404':
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -1357,15 +2065,17 @@ paths:
       x-crew-reuses:
       - none, new
       x-crew-coverage: done
-      description: Returns one approval by its apr_ id, in whatever
+      description: 'Returns one approval by its apr_ id, in whatever
         state it is. An id survives a gateway restart. An id from before a restart reads with an empty tool, reason and
         arguments; one that was pending when the gateway process ended, or whose ending was not yet written then, reads
         expired with expired_reason gateway_restart. An id the gateway never gave, or one lost with a record file whose content was not valid, is 404.
         A record file that cannot be read is left in place and the route answers 503 instance_unavailable.
         503 instance_unavailable also when a file whose content is not valid cannot be moved aside, or the record
         cannot be written before the answer.
-        The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates,
+        The host owner''s credential is required; authenticated remote access is allowed. Shared Crew teammates,
         app tokens and loopback internal callers receive 403 owner_only.
+        Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with approvals:answer.'
   /v1/crew/owner/approvals/{approval_id}/decision:
     post:
       operationId: post_v1_crew_owner_approvals_approval_id_decision
@@ -1408,7 +2118,8 @@ paths:
           $ref: ./components.yaml#/components/responses/OwnerUnauthorized
         '403':
           description: '403: owner_only, approval_requires_dashboard. owner_only: a caller that is not the host
-            owner. approval_requires_dashboard: allow on a security-rule override card; deny works here'
+            owner. approval_requires_dashboard: allow on a security-rule override card; deny works here.
+            Accepted amendment, 2026-12-22: to a remote owner credential also insufficient_scope and grant_paused'
           headers:
             X-Request-Id:
               $ref: ./components.yaml#/components/headers/X-Request-Id
@@ -1460,6 +2171,8 @@ paths:
                       message: this approval is not pending
                       param: null
                       request_id: req_01JBXQ4K7Y2M
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -1485,7 +2198,456 @@ paths:
         The route writes an SEL row for each answer and for its 403 approval_requires_dashboard and 409
         approval_already_resolved refusals. An audit failure does not change the response.
         Not in this amendment: allow_always, and an answer from a Shared Crew teammate. The host owner''s credential is required; authenticated remote access is allowed. Shared Crew teammates,
-        app tokens and loopback internal callers receive 403 owner_only.'
+        app tokens and loopback internal callers receive 403 owner_only.
+        Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with approvals:answer.'
+  /v1/crew/owner/questions:
+    get:
+      operationId: get_v1_crew_owner_questions
+      summary: List waiting questions
+      tags:
+      - questions
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: state
+        in: query
+        required: false
+        description: 'pending, answered, declined, expired or withdrawn. Default: pending.'
+        schema:
+          $ref: '#/components/schemas/OwnerQuestionState'
+      - name: chat
+        in: query
+        required: false
+        description: Only questions of this chat, a chat_ id GET /v1/crew/chats lists. Such a read does not let a
+          question card open.
+        schema:
+          type: string
+          pattern: ^chat_
+      - name: after
+        in: query
+        required: false
+        description: Start after this que_ id. It must be in the list the other parameters select.
+        schema:
+          type: string
+          pattern: ^que_
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      responses:
+        '200':
+          description: The questions
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerQuestionList'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: questions:answer
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - none, new
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Proposed amendment, 2026-12-23. Lists the questions the user''s chats wait on, in one state, oldest
+        first: a question card an agent''s tool call waits on (choice), a form (form) of an MCP server or of the
+        agent, and a link (link) an MCP server sent. A question of a chat GET /v1/crew/chats does not list is not in
+        the list. The card that asks before a browser step runs (js, cdp, http_get, upload) approves a step, so it is
+        not in the list and stays with the dashboard. With no dashboard open, a question card opens
+        only if the whole pending list was read, in one request, in the last 60 seconds. A client that answers
+        questions therefore sends this GET with limit=100 every 20 to 30 seconds. The read counts when it has no chat
+        and no after and its answer holds the whole list (has_more false), once that answer was sent. A HEAD, a read
+        with chat, a page of a longer list (the last page too), a read of ended questions or of one question, a
+        refused read, an answer whose client left before all of it was sent, and an open GET /v1/crew/events stream
+        or wait do not count. While more than 100 questions wait, no read counts. So, at most 60 seconds after the
+        last read that did, no new question card opens without a dashboard, and the tool call is told at once that
+        nobody can answer; the questions already waiting are not affected and are read page by page. 60 seconds is a
+        chosen number that survives one missed read; when the client stops, a card can still open for at most 60 more
+        seconds. A card already open waits until it is answered or expires. The events question.requested and question.resolved say
+        when to read. A form and a link wait whether or not the list was read. Questions are kept in memory only,
+        with the 1,000 that ended last. The answer is Cache-Control: no-store. The host owner''s credential is required; Shared Crew teammates, app tokens and
+        loopback internal callers receive 403 owner_only.'
+  /v1/crew/owner/questions/{question_id}:
+    get:
+      operationId: get_v1_crew_owner_questions_question_id
+      summary: Read one question
+      tags:
+      - questions
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: question_id
+        in: path
+        required: true
+        description: que_ id
+        schema:
+          type: string
+          pattern: ^que_
+      responses:
+        '200':
+          description: The question
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerQuestion'
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: questions:answer
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - none, new
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Proposed amendment, 2026-12-23. Returns one question by its que_ id, in whatever state it is. An id the
+        gateway never gave, one from before a gateway restart, and one of a chat GET /v1/crew/chats does not list are
+        404 alike. The answer is Cache-Control: no-store. The host owner''s credential is required; Shared Crew
+        teammates, app tokens and loopback internal callers receive 403 owner_only.'
+  /v1/crew/owner/questions/{question_id}/answer:
+    post:
+      operationId: post_v1_crew_owner_questions_question_id_answer
+      summary: Answer a question
+      tags:
+      - questions
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: question_id
+        in: path
+        required: true
+        description: que_ id
+        schema:
+          type: string
+          pattern: ^que_
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerQuestionAnswer'
+      responses:
+        '200':
+          description: The question after the answer
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerQuestion'
+        '400':
+          description: '400: invalid_request, invalid_answer. invalid_answer: the answer does not fit the question; it
+            goes on waiting for another one, and the message names the field and never its value.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                invalid_request:
+                  summary: The body is not a JSON object.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: invalid_request
+                      message: the body must be a JSON object
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                invalid_answer:
+                  summary: One of the questions has no answer.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: invalid_answer
+                      message: q2 needs a text answer
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          description: 'question_already_resolved: the question was answered, declined, expired or withdrawn before; the
+            error carries state and, when there is one, ended_reason'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                question_already_resolved:
+                  summary: Nobody answered in time.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: question_already_resolved
+                      message: this question no longer waits
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                      state: expired
+                      ended_reason: timeout
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '415':
+          description: '415: unsupported_media_type, the Content-Type of the body is not JSON. A compressed body is
+            unsupported_content_encoding. It is refused before the route, so its answer is not this error object: the code
+            is at the top level, and the two headers are absent. Either way the question goes on waiting.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                unsupported_media_type:
+                  summary: The body is not declared as JSON.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: unsupported_media_type
+                      message: 'JSON body requires Content-Type: application/json'
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: questions:answer
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - the resolvers behind POST /api/ask-question/{ask_id}/answer and POST /api/chat/slots/{slot}/elicitation
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Proposed amendment, 2026-12-23. Answers one waiting question. The answer goes to the question the id was
+        given to and never to a later one. The first valid answer wins, whether it comes from here or from the
+        dashboard: a later one gets 409 question_already_resolved. The answer is not in this response, in a later read
+        or in an event. The response is Cache-Control: no-store. The host owner''s credential is required; Shared Crew
+        teammates, app tokens and loopback internal callers receive 403 owner_only.'
+  /v1/crew/owner/cards:
+    get:
+      operationId: get_v1_crew_owner_cards
+      summary: List the change cards that wait for the owner, and those finished in the last 24 hours
+      tags:
+      - cards
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slot
+        in: query
+        required: false
+        description: Only the cards raised in this chat (its slot key), at most 256 characters.
+        schema:
+          type: string
+          maxLength: 256
+      responses:
+        '200':
+          description: The cards, each with its kind, preview and plan
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerCardList'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: cards:answer
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: GET /api/cards/pending
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/change_cards.py (api_cards_pending)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-18. A Bot proposes a change to itself (its goal, key results,
+        check-ins, model, approval mode, capabilities, memory, a page) as a change card, which waits for the owner.
+        This returns the same body as GET /api/cards/pending, from the same handler: the cards that wait and those
+        finished in the last 24 hours, each with its kind, its preview (title, risk, changes) and its plan (the
+        apply steps and, once applied, the undo steps). A gateway with no dashboard answers them with POST
+        /v1/crew/owner/cards/{card_id}/decision. The host owner''s credential is required; authenticated remote
+        access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only,
+        before anything is read.'
+  /v1/crew/owner/cards/{card_id}/decision:
+    post:
+      operationId: post_v1_crew_owner_cards_card_id_decision
+      summary: Apply, undo or dismiss one change card
+      tags:
+      - cards
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: card_id
+        in: path
+        required: true
+        description: The card's id, the id field of its row in GET /v1/crew/owner/cards.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerCardDecision'
+      responses:
+        '200':
+          description: The card after the decision
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerCard'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          description: 'changed_since_preview: what the card changes is no longer what it showed, so nothing was
+            written; changed_since_apply: what the card wrote was changed afterwards, so its undo is refused;
+            stale_revision: the card was revised after the revision sent; card_busy: another step of the card is
+            running; card_<status>, not_applied, undo_unavailable, card_open: the card is not in a state this
+            decision answers; file_pending_review: the write of a step waits on an edit of a settings file the owner
+            has not reviewed; undo_incomplete: the undo ran but what it removes is still there, so the card stays
+            applied'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                changed_since_preview:
+                  summary: The card no longer shows what is there.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: changed_since_preview
+                      message: this changed since the card was shown; preview it again
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '422':
+          description: 'capability_unavailable: a step of this card needs a value only a person types (a secret)
+            or a sign-in the dashboard waits for, so only the dashboard can answer it'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: cards:answer
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/change_cards.py (change_card_middleware, api_cards_cancel, api_cards_dismiss)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-18. apply runs the card''s apply plan and undo its undo plan, each
+        step through the settings route it names and through the same check the dashboard''s own steps pass: the step
+        must be the plan''s step, what the card changes is read again before the first write and compared with what
+        it showed, the step is saved before it writes, and the undo plan is made from what the write returned. A run
+        that stopped part way goes on from the step it stopped at. dismiss declines a card that waits (the Bot that
+        raised it is told) and hides a finished one. revision, when sent, must be the card''s revision; without it
+        the card''s own revision is used. A step that needs a value only a person types or a sign-in the dashboard
+        waits for is refused 422 capability_unavailable before any step runs. A refused step answers with that
+        step''s own status and code, and the card records the failure as the dashboard would. Each step writes an SEL
+        row that names the caller, the card, its kind and the route, and marks a card that loosens trust (risk widen
+        or code_exec). The host owner''s credential is required; authenticated remote access is allowed. Shared Crew
+        teammates, app tokens and loopback internal callers receive 403 owner_only, before the card is read.'
   /v1/crew/owner/artifacts:
     get:
       operationId: get_v1_crew_owner_artifacts
@@ -2478,6 +3640,16 @@ components:
             with it, and quota.elevated is refused when asked, with error=invalid_scope on the redirect (proposed
             amendment, 2026-12-07). memory.global may be asked; it unlocks no scope by itself and lets the owner
             turn on the grant's memory_global (proposed amendment, 2026-12-16).
+        requested_workspace_roots:
+          type: array
+          items:
+            type: string
+          description: >-
+            The folders the app asks its conversations may work in (POST /v1/conversations crew.workdir), sent as
+            the repeated workspace_roots query parameter of GET /oauth/authorize, one folder per occurrence; empty
+            when it sent none. Each is an absolute path written without . or .., at most 1024 characters, with no
+            repeat and at most 32 of them; any other value redirects with error=invalid_request. Asking reads no
+            filesystem, and asking again requires the same values in the same order (work folder amendment, 2026-12-20, proposed).
         created_at:
           $ref: ./components.yaml#/components/schemas/Timestamp
         expires_at:
@@ -2510,6 +3682,11 @@ components:
             $ref: ./components.yaml#/components/schemas/Entitlement
           description: Only when approved; the entitlements the owner gave, which may be none (proposed amendment,
             2026-12-07).
+        granted_workspace_roots:
+          type: array
+          items:
+            type: string
+          description: Only when approved; the work folders the owner gave, which may be none (work folder amendment, 2026-12-20, proposed).
         scope_notices:
           type: object
           additionalProperties:
@@ -2619,6 +3796,18 @@ components:
             422 entitlement_not_requested. A scope that needs an entitlement is given only with it: scopes naming
             one without it is 400 invalid_scope, and scopes left out leaves out each such scope whose entitlement is
             not given (proposed amendment, 2026-12-07).'
+        workspace_roots:
+          type: array
+          items:
+            type: string
+          description: 'Only with approve: the work folders to give, a subset of requested_workspace_roots with no
+            repeat; one the app did not ask for is 400 invalid_request. Left out: none, because a folder is never
+            given by default. Each must be an existing directory now (400 mount_not_found) reached through no
+            symbolic link (400 mount_is_link), and may not be, hold or sit in the Kiro Crew data home or the folder
+            that holds the installed Apps'' own work folders, <workspace root>/apps (403
+            mount_forbidden). The grant keeps each with the identity it has now, and a folder gives a working
+            directory only while the same directory is at that path: one moved, replaced or turned into a link
+            gives none until the owner gives it again in a new consent (work folder amendment, 2026-12-20, proposed).'
         memory_global:
           type: boolean
           description: 'Only with approve: turn on the grant''s Global memory switch, which POST /v1/crew/memory/recall
@@ -2657,6 +3846,37 @@ components:
       - allowed
       - denied
       - expired
+    OwnerApprovalCrew:
+      type: object
+      description: 'Amendment, 2026-12-23, proposed: fields added by Crew. Kept in memory only, so each is null on
+        a record from before a gateway restart.'
+      required:
+      - tool_call_id
+      - tool_call_id_truncated
+      - options
+      - options_truncated
+      - chat
+      properties:
+        tool_call_id:
+          type:
+          - string
+          - 'null'
+          description: The engine's id of the tool call that waits on this approval, the `crew.tool_call_id` of
+            its mcp_call item. Null when the engine named none, for a request no chat turn raised, and when
+            another call of the turn was already seen whose id redacts to the same text. Null too past the first 512
+            calls of the turn, and for an id over 1,024 bytes.
+        tool_call_id_truncated:
+          $ref: ./components.yaml#/components/schemas/ApprovalCallTruncated
+        options:
+          $ref: ./components.yaml#/components/schemas/ApprovalOptions
+        options_truncated:
+          $ref: ./components.yaml#/components/schemas/ApprovalOptionsTruncated
+        chat:
+          type:
+          - string
+          - 'null'
+          description: The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it,
+            and when the list leaves the chat out or the chat was cleared or closed since.
     OwnerApproval:
       type: object
       required:
@@ -2755,6 +3975,8 @@ components:
             via:
               type: string
               description: api. Open set.
+        crew:
+          $ref: '#/components/schemas/OwnerApprovalCrew'
         background_request:
           type:
           - object
@@ -2795,6 +4017,11 @@ components:
             soft_confirm_why:
               type: string
               description: That row's reason.
+            session_allow:
+              type: string
+              description: Set when an allow covers this kind of call for the rest of the chat's session. Names each
+                scope it covers, one a line, a cloud service as it is and a Bot limit after "limit:". Opens with 1 when
+                none is a cloud service.
             deny_override_rule:
               type: string
               description: Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
@@ -2810,6 +4037,16 @@ components:
             deny_override_command:
               type: string
               description: The refused command, redacted.
+            deny_override_irreversible:
+              type: string
+              description: Set when the refused command cannot be undone. The high-risk row's reason.
+            deny_override_session_only:
+              type: string
+              description: Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the
+                rule's family or rule for this one rule, then each other scope it covers, as in session_allow.
+            deny_override_once_only:
+              type: string
+              description: Set when an allow covers this one call only.
             run_task_id:
               type: string
               description: The task run a task gate belongs to.
@@ -2849,6 +4086,358 @@ components:
           enum:
           - allow
           - deny
+    OwnerQuestionState:
+      enum:
+      - pending
+      - answered
+      - declined
+      - expired
+      - withdrawn
+    OwnerQuestion:
+      type: object
+      description: 'Proposed amendment, 2026-12-23. What a question asks (message, mcp_server, tool_name, tool_call_id,
+        questions, fields and url) is there only while it is pending, and only what its kind has. An ended question
+        keeps its id, kind, state, times and chat.'
+      required:
+      - id
+      - object
+      - kind
+      - state
+      - ended_reason
+      - chat
+      - created_at
+      - expires_at
+      - ended_at
+      properties:
+        id:
+          type: string
+          pattern: ^que_[0-9a-f]{32}$
+          description: que_ and 128 random bits.
+        object:
+          const: question
+        kind:
+          type: string
+          description: 'choice: a question card an agent asks, one to four questions with options. form: a form
+            of an MCP server or of the agent. link: an MCP server asks the person to open a page. Open set.'
+        state:
+          $ref: '#/components/schemas/OwnerQuestionState'
+        ended_reason:
+          type:
+          - string
+          - 'null'
+          description: 'Why it ended, null while pending and when answered. declined: dismissed (a choice), declined
+            or cancelled. expired: timeout. withdrawn: turn_cancelled (the turn was stopped), superseded (the person
+            sent a message instead) or tool_cancelled (the tool call that asked is gone). Open set.'
+        chat:
+          type: string
+          pattern: ^chat_
+          description: The chat that waits, as GET /v1/crew/chats lists it.
+        created_at:
+          type: integer
+        expires_at:
+          type: integer
+          description: When the wait ends with no answer.
+        ended_at:
+          type:
+          - integer
+          - 'null'
+        message:
+          type: string
+          description: form and link. The text of who asks, the MCP server or the agent. It is not the user's.
+        mcp_server:
+          type:
+          - string
+          - 'null'
+          description: form and link. The MCP server that asks, null when none is known, as for a form of the agent's own. A client shows it with the question.
+        tool_name:
+          type:
+          - string
+          - 'null'
+          description: form and link. The tool that was called.
+        tool_call_id:
+          type:
+          - string
+          - 'null'
+          description: form and link. The engine's id of the call.
+        background:
+          type: string
+          description: Accepted by maintainer bolichen97 on 2026-12-26, as recorded in
+            https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole
+            card, and only while it is pending. What the agent says led to the question. Absent when it sent none.
+        why_you:
+          type: string
+          description: Accepted by maintainer bolichen97 on 2026-12-26, as recorded in
+            https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole
+            card, and only while it is pending. Why, as the agent says, only the person can decide. Absent when it
+            sent none.
+        questions:
+          type: array
+          description: choice only. Every one needs an answer.
+          items:
+            $ref: '#/components/schemas/OwnerQuestionItem'
+        fields:
+          type: array
+          description: form only.
+          items:
+            $ref: '#/components/schemas/OwnerQuestionField'
+        url:
+          type: string
+          description: link only. The page to open. It can hold a one-time secret, so a client shows its host first,
+            opens it only when the person asks, and does not store or log it.
+    OwnerQuestionItem:
+      type: object
+      required:
+      - id
+      - question
+      - header
+      - options
+      - multi_select
+      properties:
+        id:
+          type: string
+          description: q1, q2 and so on, the key of its answer.
+        question:
+          type: string
+        header:
+          type: string
+        options:
+          type: array
+          items:
+            type: object
+            required:
+            - label
+            - description
+            properties:
+              label:
+                type: string
+              description:
+                type: string
+              consequence:
+                type: string
+                description: Accepted by maintainer bolichen97 on 2026-12-26, as recorded in
+                  https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. What the agent says
+                  choosing this option leads to. Absent when it sent none.
+        multi_select:
+          type: boolean
+          description: More than one option may be chosen. The answer joins the labels with a comma and a space.
+        recommended:
+          type: string
+          description: Accepted by maintainer bolichen97 on 2026-12-26, as recorded in
+            https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. The label of the one option of
+            this question the agent recommends, exactly as in options. It is on the question, not on the option.
+            Nothing is chosen by it. Absent when the agent recommends none.
+        recommended_reason:
+          type: string
+          description: Accepted by maintainer bolichen97 on 2026-12-26, as recorded in
+            https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. Why the agent recommends that
+            option. There only with recommended, and absent when it gave no reason.
+    OwnerQuestionField:
+      type: object
+      description: One field of a form, as the dashboard's card receives it. Limits the server did not set are left out.
+      required:
+      - name
+      - kind
+      - required
+      properties:
+        name:
+          type: string
+          description: The key of its value in content.
+        kind:
+          type: string
+          description: string, number, integer, boolean, enum or multi_enum. Open set.
+        required:
+          type: boolean
+        title:
+          type: string
+        description:
+          type: string
+        options:
+          type: array
+          items:
+            type: object
+            required:
+            - value
+            - label
+            properties:
+              value:
+                type: string
+              label:
+                type: string
+        default:
+          description: The value the server suggests.
+        minimum:
+          type: number
+        maximum:
+          type: number
+        min_length:
+          type: integer
+        max_length:
+          type: integer
+        min_items:
+          type: integer
+        max_items:
+          type: integer
+        format:
+          type: string
+    OwnerQuestionList:
+      type: object
+      required:
+      - object
+      - data
+      - has_more
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/OwnerQuestion'
+        first_id:
+          type:
+          - string
+          - 'null'
+        last_id:
+          type:
+          - string
+          - 'null'
+        has_more:
+          type: boolean
+    OwnerQuestionAnswer:
+      type: object
+      required:
+      - action
+      additionalProperties: false
+      properties:
+        action:
+          enum:
+          - accept
+          - decline
+          - cancel
+          description: 'accept answers, or agrees to open the link. decline refuses. cancel closes the question with no
+            choice. On a choice, decline and cancel both dismiss the card.'
+        answers:
+          type: object
+          description: 'accept on a choice only: one text per question, keyed by its id. An option''s label, or the
+            person''s own words.'
+          additionalProperties:
+            type: string
+        content:
+          type: object
+          description: 'accept on a form only: the fields'' values, keyed by name.'
+          additionalProperties: true
+    OwnerCardList:
+      type: object
+      required:
+      - cards
+      description: The change cards as GET /api/cards/pending returns them.
+      properties:
+        cards:
+          type: array
+          items:
+            $ref: '#/components/schemas/OwnerCard'
+    OwnerCard:
+      type: object
+      required:
+      - id
+      - kind
+      - revision
+      - status
+      - plan
+      additionalProperties: true
+      description: One change card, as the dashboard reads it. A card that is running a step also has
+        step_running; one whose run stopped part way has resume or undo_resume. A capabilities card applied
+        with a server this gateway cannot serve until it restarts has gateway_restart_required.
+      properties:
+        id:
+          type: string
+        slot_key:
+          type: string
+        kind:
+          type: string
+          description: What the card changes, such as crewmate.goal or crewmate.capabilities.
+        revision:
+          type: integer
+        status:
+          enum:
+          - pending
+          - applying
+          - applied
+          - partial
+          - failed
+          - cancelled
+          - expired
+          - undone
+        title:
+          type: string
+        risk:
+          type: string
+          description: normal, tighten, widen (the Bot may do more without asking) or code_exec.
+        widen:
+          type: boolean
+        changes:
+          type: array
+          items:
+            type: object
+        reason:
+          type: string
+        params:
+          type: object
+        plan:
+          type: object
+          required:
+          - apply
+          properties:
+            apply:
+              type: array
+              items:
+                type: object
+            undo:
+              type:
+              - array
+              - 'null'
+              items:
+                type: object
+        error:
+          type:
+          - object
+          - 'null'
+        result:
+          type:
+          - object
+          - 'null'
+        progress:
+          type:
+          - object
+          - 'null'
+        step_running:
+          type: boolean
+        gateway_restart_required:
+          type: boolean
+          description: The applied change adds an MCP server this gateway serves only after a restart.
+        resume:
+          type: object
+          description: Where a run that stopped part way goes on.
+        undo_resume:
+          type: object
+          description: Where an undo that stopped part way goes on.
+    OwnerCardDecision:
+      type: object
+      required:
+      - decision
+      additionalProperties: false
+      description: The owner's answer to one change card.
+      properties:
+        decision:
+          enum:
+          - apply
+          - undo
+          - dismiss
+        revision:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: The card revision the owner saw; the card's own revision when left out or null.
     OwnerArtifactList:
       type: object
       required:
@@ -2935,6 +4524,357 @@ components:
           type: array
           items:
             type: integer
+    OwnerBotConfig:
+      type: object
+      required:
+      - name
+      - slug
+      description: One Bot's row of the roster (GET /api/members). A value that reads like a credential is shown
+        masked.
+      additionalProperties: true
+      properties:
+        name:
+          type: string
+        slug:
+          type: string
+        kiro_agent:
+          type: string
+        model:
+          type: string
+        reasoning_effort:
+          type: string
+        worker_model:
+          type: string
+        worker_reasoning_effort:
+          type: string
+        max_workers:
+          type: integer
+        worker_conducts:
+          type: boolean
+        autocompact_pct:
+          type: number
+        approval_mode:
+          type: string
+        workspace:
+          type: string
+        memory_store:
+          type: string
+        display_name:
+          type: string
+        description:
+          type: string
+        acp_backend:
+          type: string
+          description: The harness the Bot's chats start on; empty follows the default. Not in the roster row.
+        session_color:
+          type: string
+          description: Not in the roster row.
+        source:
+          type: string
+          description: The Bot's stored source, the value PATCH writes, not the roster row's display category.
+        starters:
+          type: array
+          items:
+            type: string
+          description: The prompts the Bot's empty chat offers. Left out when starters_masked is true.
+        starters_masked:
+          type: boolean
+          description: Present and true when a stored starter is masked, so starters is left out and PATCH refuses a
+            starters list (409 starters_masked).
+    OwnerBotConfigUpdate:
+      type: object
+      additionalProperties: false
+      description: The fields to change (PUT /api/agents/{name}); a field left out keeps its value. Any other field is
+        400 invalid_request.
+      properties:
+        display_name:
+          type: string
+        description:
+          type: string
+        starters:
+          type: array
+          items:
+            type: string
+        triggers:
+          type: string
+        source:
+          type: string
+        avatar:
+          type: object
+          description: 'The face; {} resets it to the one made from the name, and null is 400 invalid_request. To put a picture staged by POST .../avatar in place: {"kind": "image", "promote":
+            true, "token": <the upload''s token>}.'
+        model:
+          type: string
+          description: A model id; an empty string follows the default, and null is 400 invalid_request.
+        reasoning_effort:
+          type: string
+        worker_model:
+          type: string
+        worker_reasoning_effort:
+          type: string
+        max_workers:
+          type: integer
+        worker_conducts:
+          type: boolean
+        acp_backend:
+          type: string
+        autocompact_pct:
+          type: number
+        workspace:
+          type: string
+          description: A workspace name; a blank one is 400 invalid_request.
+        kiro_agent:
+          type: string
+        expected_kiro_agent:
+          type: string
+          description: The template the caller last read; 409 stale_binding when it changed since. Only with
+            kiro_agent as the one other field.
+        approval_mode:
+          enum:
+          - normal
+          - trust_reads
+          - trust
+        expected_approval_mode:
+          type: string
+          description: The mode the caller last read; 409 approval_mode_conflict when it changed since. Only beside
+            approval_mode.
+        session_color:
+          type: string
+        starred:
+          type: boolean
+        star_order:
+          type: integer
+        dashboard_card_send:
+          type: boolean
+        show_sessions_in_list:
+          type: boolean
+    OwnerBotRegister:
+      type: object
+      description: The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own
+        memory, and a picture is staged after the Bot exists.
+      additionalProperties: false
+      properties:
+        kiro_agent:
+          type: string
+          description: The agent the Bot boots from. Required when the Bot is created. A remote owner
+            credential is the exception and may not send it (accepted amendment, 2026-12-22).
+        model:
+          type: string
+        reasoning_effort:
+          type: string
+        approval_mode:
+          type: string
+        display_name:
+          type: string
+        description:
+          type: string
+        triggers:
+          type: string
+        source:
+          type: string
+        workspace:
+          type: string
+        session_color:
+          type: string
+    OwnerBotRegistered:
+      type: object
+      required:
+      - created
+      - name
+      - slug
+      properties:
+        created:
+          type: boolean
+          description: true when this call made the Bot.
+        name:
+          type: string
+          description: The Bot's config name.
+        slug:
+          type: string
+          description: The Bot's slug, the path value of its other Owner routes.
+        member_id:
+          type: string
+          description: The new Bot's immutable identity. Only on a create.
+        warnings:
+          type: array
+          description: The create's warnings, as POST /api/agents answers them. Only on a create, when there are any.
+          items:
+            type: string
+    OwnerBotConfigSaved:
+      type: object
+      required:
+      - ok
+      - name
+      description: The answer of PUT /api/agents/{name}.
+      properties:
+        ok:
+          type: boolean
+        name:
+          type: string
+        memory_store:
+          type: string
+        warnings:
+          type: array
+          items:
+            type: string
+        starters:
+          type: array
+          description: The starters saved, when the body carried a starters list.
+          items:
+            type: string
+        starters_left_out:
+          type: array
+          description: Each starter value left out or cut, when the body carried a starters
+            list.
+          items:
+            type: object
+            required:
+            - place
+            - reason
+            properties:
+              place:
+                type: integer
+                description: The value's 1-based place in the list sent.
+              reason:
+                type: string
+                enum:
+                - not_text
+                - empty
+                - too_long
+                - credential
+                - repeated
+                - over_limit
+                - dropped_characters
+              characters:
+                type: array
+                description: Present when reason is dropped_characters; each character
+                  taken out, once, as U+XXXX.
+                items:
+                  type: string
+    OwnerBotRemoved:
+      type: object
+      required:
+      - ok
+      properties:
+        ok:
+          type: boolean
+    OwnerBotAvatarUpload:
+      type: object
+      required:
+      - file
+      properties:
+        file:
+          type: string
+          format: binary
+    OwnerBotAvatarStaged:
+      type: object
+      required:
+      - ok
+      - staged
+      properties:
+        ok:
+          type: boolean
+        staged:
+          type: boolean
+        token:
+          type: string
+    OwnerBotWake:
+      type: object
+      required:
+      - object
+      - id
+      - bot
+      - slug
+      - ref
+      - status
+      - waiting
+      properties:
+        object:
+          const: bot.wake
+        id:
+          type: string
+        bot:
+          type: string
+          description: The Bot's name, as bot in bot.turn.completed.
+        slug:
+          type: string
+        ref:
+          type: string
+        status:
+          enum:
+          - started
+          - queued
+          description: started when the Bot was idle and its turn starts now; queued when the ref waits, because the Bot
+            is busy, stopped or paused.
+        waiting:
+          type: integer
+          description: How many refs wait for this Bot, this one included; 0 when status is started.
+    OwnerBotHealth:
+      type: object
+      required:
+      - object
+      - bot
+      - status
+      - engine
+      - queued
+      - stall_after_seconds
+      - turn
+      properties:
+        object:
+          const: bot.health
+        bot:
+          type: string
+          description: The Bot's name.
+        status:
+          enum:
+          - idle
+          - running
+          - unknown
+          description: 'running: a turn runs. idle: no turn runs, and no Kiro Crew sub-agent or workflow of the
+            chat runs, waits to start or still hands back its result. A Bot that asked a question and ended its turn
+            is idle. unknown: one of those runs or cannot be ruled
+            out, the Bot''s chat could not be read, or the gateway started again and has not brought it back yet. The
+            engine''s own background sub-agents make it unknown when the gateway knows of them; it does not know of
+            all of them, so idle does not rule them out. Each field answers unknown, or null, when it was not
+            read; idle and 0 only after a real read. Treat unknown, and any value you do not know, as work may be
+            running: do not end or replace the Bot''s session on it.'
+        engine:
+          enum:
+          - running
+          - stopped
+          - starting
+          - not_started
+          - unknown
+          description: 'The engine session of the Bot''s chat. stopped: its process has ended. not_started: none
+            is held, so the next message starts one. unknown: the engine could not be asked.'
+        queued:
+          type:
+          - integer
+          - 'null'
+          description: Messages that wait for the running turn to end. null when the chat is not open or could not be
+            read.
+        stall_after_seconds:
+          type: integer
+          description: How long a turn may go without progress before stalled is true.
+        turn:
+          type:
+          - object
+          - 'null'
+          description: null when no turn runs.
+          required:
+          - started_at
+          - last_activity_at
+          - waiting_for
+          - stalled
+          properties:
+            started_at:
+              $ref: ./components.yaml#/components/schemas/Timestamp
+            last_activity_at:
+              $ref: ./components.yaml#/components/schemas/Timestamp
+            waiting_for:
+              $ref: ./components.yaml#/components/schemas/BotWaitingFor
+            stalled:
+              type: boolean
     OwnerBotGoals:
       type: object
       required:
@@ -3133,6 +5073,12 @@ components:
             gets them through publication review (a restricted entitlement needs one more request with a reason).
             For a grant made through local authorization they are those the owner gave in the decision and has not
             taken back with PATCH (proposed amendment, 2026-12-07).
+        workspace_roots:
+          type: array
+          items:
+            type: string
+          description: The work folders the owner gave a local grant and has not taken back with PATCH, as given;
+            empty for an installed App's grant, whose work folder is its own (GET /v1/crew/grant) (work folder amendment, 2026-12-20, proposed).
         ent_mode:
           enum:
           - reviewed
@@ -3176,6 +5122,11 @@ components:
           type:
           - integer
           - 'null'
+        rate_limit_per_minute:
+          type: integer
+          minimum: 1
+          description: 'The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it
+            with PATCH (request limit amendment, 2026-12-18, proposed).'
         quota:
           allOf:
           - $ref: ./components.yaml#/components/schemas/Quota
@@ -3207,9 +5158,10 @@ components:
           - local
           - installed
           - entry
+          - owner_remote
           description: 'remote: issued by the Kiro authorization service; local: local authorization, issued by
             this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when
-            the owner turned an installed App on; no request can choose it. Its client_id is the App''s name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.'
+            the owner turned an installed App on; no request can choose it. Its client_id is the App''s name. owner_remote (accepted amendment, 2026-12-22): the owner''s own credential for a program on another machine, made with POST /v1/crew/owner/grants on this machine only. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only.'
         namespace:
           type: string
           description: Stored on every record of local authorization; one fixed value, `default`, today.
@@ -3234,13 +5186,20 @@ components:
           - all
           description: 'selected: the ones the user ticked; app_created: only the ones this app created; all: every
             Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters
-            the range the instance stream sends a notice).'
+            the range the instance stream sends a notice). An owner_remote grant is always all, with no such page or
+            notice: its scopes alone say what it may do with a Bot (accepted amendment, 2026-12-22).'
         ids:
           type: array
           items:
             type: string
           description: With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the
-            other modes, the Bots currently in the range (read only).
+            other modes, the Bots currently in the range (read only). Left out for an owner_remote grant (accepted amendment, 2026-12-22).
+        app_created_ids:
+          type: array
+          items:
+            type: string
+          description: With mode selected, the Bots this app created that it may use as well, none of them ticked
+            by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed).
     WakeLimits:
       type: object
       description: Limits for bots:wake. The defaults are proposals.
@@ -3262,6 +5221,42 @@ components:
             type: array
             items:
               $ref: '#/components/schemas/Grant'
+    CreateGrantRequest:
+      description: A grant for an app on another machine (kind entry), or, as an accepted amendment
+        of 2026-12-22, the owner's own credential for a program there (kind owner_remote).
+      oneOf:
+      - $ref: '#/components/schemas/CreateEntryGrantRequest'
+      - $ref: '#/components/schemas/CreateOwnerRemoteGrantRequest'
+    CreateOwnerRemoteGrantRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - kind
+      - client_name
+      - scopes
+      properties:
+        kind:
+          enum:
+          - owner_remote
+        client_name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: The program's name, as the owner wants to read it in the grant list. The
+            gateway takes only the printable ASCII characters from space to tilde (no tab,
+            newline or other control character), and at least one that is not a space;
+            any other name is 400 invalid_request.
+        scopes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            enum: [responses:write, approvals:answer, bots:manage, owner:read]
+        expires_in_days:
+          type: integer
+          minimum: 1
+          maximum: 90
+          description: Left out, 30.
     CreateEntryGrantRequest:
       type: object
       additionalProperties: false
@@ -3276,7 +5271,10 @@ components:
           type: string
           minLength: 1
           maxLength: 80
-          description: The app's name as the owner wants to read it in the grant list.
+          description: The app's name as the owner wants to read it in the grant list. The
+            gateway takes only the printable ASCII characters from space to tilde (no tab,
+            newline or other control character); any other name is 400 invalid_request
+            (accepted amendment, 2026-12-22).
         scopes:
           type: array
           minItems: 1
@@ -3302,6 +5300,15 @@ components:
           minimum: 1
           maximum: 365
           description: Left out, 90 (proposal).
+    RenewGrantRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        expires_in_days:
+          type: integer
+          minimum: 1
+          maximum: 90
+          description: Days from now until the grant ends. Left out, 30.
     EntryGrantCreated:
       type: object
       required:
@@ -3324,7 +5331,9 @@ components:
       additionalProperties: false
       description: 'Tighten only: quota and wake limits can only go down, bots can only be removed, and status can
         only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a
-        new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume.'
+        new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume. rate_limit_per_minute may also be
+        set back up, to at most 600, and a value above 600 is 400 invalid_request (request limit amendment,
+        2026-12-18, proposed).'
       properties:
         status:
           const: paused
@@ -3354,6 +5363,14 @@ components:
         notify_per_hour:
           type: integer
           minimum: 0
+        rate_limit_per_minute:
+          type: integer
+          minimum: 1
+          maximum: 600
+          description: 'The grant''s requests in any 60 seconds from its next request, a whole number from 1 to
+            600; any other value is 400 invalid_request and changes nothing. Setting it back up to 600 is allowed:
+            every grant gets 600 until the owner lowers it, so that gives the app no more than its consent did
+            (request limit amendment, 2026-12-18, proposed).'
         entitlements:
           type: array
           items:
@@ -3362,6 +5379,14 @@ components:
             not hold is 422 entitlement_not_held, and the grant is not changed. Dropping one keeps the scope it
             unlocks: the app''s next call that needs it is 403 entitlement_required (proposed amendment,
             2026-12-07).'
+        workspace_roots:
+          type: array
+          items:
+            type: string
+          description: 'The new full list; it may only drop work folders the grant holds. Naming one it does not
+            hold is 403 insufficient_scope, and the grant is not changed; an installed App''s grant is 422
+            capability_unavailable. A conversation made in a dropped folder is refused from its next turn with
+            403 workspace_not_granted (work folder amendment, 2026-12-20, proposed).'
         bots:
           type: object
           additionalProperties: false

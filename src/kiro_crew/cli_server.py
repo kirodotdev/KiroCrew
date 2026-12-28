@@ -27,6 +27,11 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
+if TYPE_CHECKING:
+    import concurrent.futures
+
+    import kiro_crew.dashboard.first_stage
+
 import kiro_crew._facade_mirror as _facade_mirror
 from kiro_crew import __version__, dep_sync, platform_compat
 from kiro_crew.beacon import distribution, is_default_home
@@ -121,14 +126,20 @@ from kiro_crew.vector_memory import VectorMemoryStore
 # (no-new-work-on-gateway-boot-path).
 
 
-async def run_gateway(*args, **kwargs):
+async def run_gateway(*args, node_check: asyncio.Task[None] | None = None, **kwargs):
     """``slack.gateway.run_gateway``, imported when the gateway starts.
 
     ``slack.gateway`` pulls the dashboard handlers, numpy and the channel adapters, which
-    ``kirocrew stop``, ``logs`` and the other commands that share this module never use. The name stays a patch seam of this module.
+    ``kirocrew stop``, ``logs`` and the other commands that share this module never use.
+    The name stays a patch seam of this module.
+
+    *node_check* (:func:`_ensure_supported_node`) runs beside that import and is waited for
+    right after it, before anything the gateway starts.
     """
     from kiro_crew.slack.gateway import run_gateway as _run_gateway
 
+    if node_check is not None:
+        await node_check
     return await _run_gateway(*args, **kwargs)
 
 
@@ -170,6 +181,59 @@ def _launchd_launcher_restore_allowed() -> bool:
     return not platform_compat.is_bundled_interpreter()
 
 
+async def _ensure_supported_node() -> None:
+    """Find or install the Node that MCP servers, app backends and frontend builds run on.
+
+    Done before the gateway starts anything (:func:`run_gateway` waits for it): the specs,
+    the MCP probe and the app backends each resolve Node once, so one made during an install
+    would stay without it. Off the event loop: a timed-out probe also waits for the tree it
+    started to stop.
+    """
+    import threading  # here, not at module level: this facade's runtime imports are frozen
+
+    from kiro_crew import env
+    from kiro_crew.cli_gateway_boot import _ensure_node, _node_ok  # read here: a patch seam
+
+    stop = threading.Event()
+
+    def check() -> None:
+        if _node_ok(stop=stop) or stop.is_set():
+            return
+        _ensure_node(stop=stop)
+        # Both lookups are cached for the process: one made meanwhile missed this Node.
+        env.node_bin_dirs.cache_clear()
+        env._node_all_bin_dirs.cache_clear()
+
+    worker = asyncio.ensure_future(asyncio.to_thread(check))
+    try:
+        await asyncio.shield(worker)
+    finally:
+        # A cancelled await (a Ctrl-C) leaves its thread waiting; this ends the probe, and
+        # the wait lets it stop what it started before the process goes.
+        stop.set()
+        await asyncio.wait({worker})
+
+
+async def _repair_launchd_launcher() -> None:
+    """Restore the launchd agent's launcher script; runs once every saved chat is back.
+
+    It sits under Application Support, so a "reset the app" gesture that clears that
+    directory leaves the agent loaded with nothing to execute and no in-product way
+    back. Self-healing here rather than in the service installer keeps a
+    hand-customized plist intact.
+    """
+    if not _should_reconcile_launchd_launcher():
+        return
+    try:
+        await asyncio.to_thread(
+            svc_macos.ensure_live_program, restore_missing=_launchd_launcher_restore_allowed()
+        )
+    except OSError as exc:
+        logging.getLogger(__name__).warning(
+            "Could not restore the launchd live-gateway launcher: %s", exc
+        )
+
+
 async def _gateway(
     *,
     no_dashboard: bool = False,
@@ -181,29 +245,47 @@ async def _gateway(
     json_ready: bool = False,
     approval_mode: str | None = None,
     test_mode: bool = False,
+    mise_env: concurrent.futures.Future[dict[str, str]] | None = None,
+    listener: kiro_crew.dashboard.first_stage.FirstStage | None = None,
 ) -> None:
-    """Load config and start the gateway (dashboard + configured messaging channels)."""
-    # Activate mise once at gateway start so every subprocess we
+    """Load config and start the gateway (dashboard + configured messaging channels).
+
+    *mise_env* is the answer ``gateway_early_start`` asked for before this module was
+    imported; without it mise is asked here. *listener* is what a staged start opened
+    already (``dashboard/first_stage.py``).
+    """
+    # Activate mise first, before any other child of this process, so every subprocess we
     # later spawn — MCP servers, script crons, kiro-cli — inherits the user's
     # mise-managed toolchain. Without this, Node-based MCP servers spawn against
     # the system /usr/bin/node (v18 on AL2) and die during `initialize` with a
     # stderr-only "Node version 18 detected" error. No-op when mise is absent.
-    _mise_changed = activate_mise()
+    # Nothing between the question and here writes to this environment.
+    if mise_env is None:
+        _mise_changed = activate_mise()
+    else:
+        changes = await asyncio.wrap_future(mise_env)
+        os.environ.update(changes)
+        _mise_changed = sorted(changes)
     if _mise_changed:
         logging.getLogger(__name__).info(
             "Activated mise at gateway start (updated %s)", ", ".join(_mise_changed)
         )
 
+    # The path gate's first check needs a resolver child, and it is made on the loop
+    # (``LessonStore``). Building the pool returns at once and starts the children from
+    # its own thread, so they come up while ``slack.gateway`` is imported.
+    from kiro_crew.executors import path_resolve_executor
+
+    path_resolve_executor()
+
+    # On the PATH mise just set. It takes a child, so it overlaps the config load and the
+    # ``slack.gateway`` import; ``run_gateway`` waits for it.
+    node_check = asyncio.create_task(_ensure_supported_node())
+
     # Developer switch, off unless its variable is set on an isolated home.
     from kiro_crew.usage_limit_dev_fakes import install_usage_fake
 
     install_usage_fake()
-
-    # Ensure Node >= 16 so frontend builds work (avoids legacy fallback).
-    from kiro_crew.cli import _ensure_node, _node_ok  # circular import: cli -> cli_server -> cli
-
-    if not _node_ok():
-        _ensure_node()
 
     # Resolve the dashboard's React build. Skipped in slack-only mode since no
     # dashboard will be served. When the prebuilt dist/ is missing the gateway
@@ -219,20 +301,15 @@ async def _gateway(
             "the full dashboard."
         )
 
-    # Reconcile the other derived artifact that lives outside the install: the
-    # launchd agent's launcher script. It sits under Application Support, so a
-    # "reset the app" gesture that clears that directory leaves the agent loaded
-    # with nothing to execute and no in-product way back. Self-healing here
-    # rather than in the service installer keeps a hand-customized plist intact.
-    if _should_reconcile_launchd_launcher():
-        try:
-            svc_macos.ensure_live_program(restore_missing=_launchd_launcher_restore_allowed())
-        except OSError as exc:
-            logging.getLogger(__name__).warning(
-                "Could not restore the launchd live-gateway launcher: %s", exc
-            )
+    # Not deferrable: a save the last run left half done refuses the default save below and
+    # feeds the load its unpublished values. Bound: four small files, whatever the profile.
+    from kiro_crew.config import loosening_provenance
 
-    if not config_path().exists():
+    await asyncio.to_thread(loosening_provenance.adopt_interrupted_save)
+    # A link whose target is gone reads as absent, but it is the owner's file: a
+    # default saved through it would replace the owner's settings.
+    cfg_file = config_path()
+    if not await asyncio.to_thread(lambda: cfg_file.exists() or cfg_file.is_symlink()):
         cfg = KiroCrewConfig()
         # Boot has installed the context, so an edition's default STT provider is
         # known here; seeding the field default would persist ``local`` as a choice.
@@ -248,10 +325,19 @@ async def _gateway(
         # loop. run_config_write does not fit here — the dashboard's asyncio
         # config lock guards loop-side handler writers, none of which exist
         # before run_gateway starts serving.
-        await asyncio.to_thread(cfg.save)
-        print(f"👻 Created default config: {config_path()}")
+        # Imported here: this module's import list is a frozen facade inventory.
+        from kiro_crew.config.loader import ConfigWriteRefused
 
-    cfg = KiroCrewConfig.load()
+        try:
+            await asyncio.to_thread(cfg.save)
+            print(f"👻 Created default config: {config_path()}")
+        except ConfigWriteRefused as exc:
+            # Another process wrote the file after the check above, or a deleted file
+            # still has its endorsed copy. Either way the load below reads the owner's.
+            logging.getLogger(__name__).warning("Default config not created: %s", exc)
+
+    # In a thread, and waited for: a load on the loop does not write an upgrade down.
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     # Local recording is on by default; the start says so in one stderr line,
     # once per notice version. On a daemon thread, so it neither runs on
     # the loop nor holds the boot back. Imported here: this module's import list
@@ -270,6 +356,9 @@ async def _gateway(
         json_ready=json_ready,
         approval_mode=approval_mode,
         test_mode=test_mode,
+        node_check=node_check,
+        after_ready=(_repair_launchd_launcher,),
+        listener=listener,
     )
 
 
@@ -281,12 +370,6 @@ async def _run_task(args: argparse.Namespace) -> None:
         print(f"❌ Spec file not found: {spec_path}", file=sys.stderr)
         sys.exit(1)
 
-    # A stored Kiro CLI pick runs on KAS where kiro-cli offers v3; this process
-    # never ran the gateway's KAS floor, so establish that evidence before the
-    # load reads the pick. Probes only for a Kiro CLI pick; off the event loop.
-    from kiro_crew.agent_sdk.backends import ensure_kiro_cli_kas_verdict
-
-    await asyncio.to_thread(ensure_kiro_cli_kas_verdict)
     cfg = KiroCrewConfig.load()
     from kiro_crew.metrics import notice as usage_notice
 
@@ -308,7 +391,14 @@ async def _run_task(args: argparse.Namespace) -> None:
     # CALLER CONTRACT (vector_memory_lifecycle.py): async callers offload init() — it is
     # blocking file IO end to end (sqlite connect, migrations, lockdown pass)
     # and would stall the loop.
-    await asyncio.to_thread(vector_memory.init)
+    try:
+        await asyncio.to_thread(vector_memory.init)
+    except Exception as exc:
+        # A damaged memory.db is one error line and the repair advice, exit 1.
+        from kiro_crew.memory_startup import exit_if_memory_db_damaged
+
+        exit_if_memory_db_damaged(vector_memory._db_path, exc)
+        raise
     # Embeddings are always-on: wire the factory; bind embed_fn when the model
     # is already present, or when an Ollama server makes the vectors (no model
     # file). Deliberately NO download kick here — `kirocrew run` is a one-shot
@@ -483,7 +573,7 @@ sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
-    from kiro_crew import update_next_start  # noqa: F401
+    from kiro_crew import _process_group_supervisor, update_next_start  # noqa: F401
     from kiro_crew._bootstrap import _source_checkout_root  # noqa: F401
     from kiro_crew.cli_server_peer import (  # noqa: F401
         _CLI_LOOPBACK,
@@ -609,10 +699,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _terminal_safe_name,
         _verified_loopback_gateway_pids,
         _wait_for_pids_exit,
+        _wait_for_stopping_gateway,
         desktop_app_supervisor,
     )
     from kiro_crew.cli_server_update import (  # noqa: F401
         _DETACHED_BRANCH_ORDER,
+        _FEED_TIMEOUT_SECS,
+        _build_and_install,
         _detached_upstream_branch,
         _gateway_holds_update_lock,
         _head_oid,

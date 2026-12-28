@@ -1,9 +1,10 @@
 """A dashboard turn holds an irreversible cloud command for the card under Trust, not YOLO.
 
 ``security.soft_confirm`` is the third ``person_ask`` source. Under session trust or a
-scoped grant the call reaches the approval card, which carries the row and offers no
-standing grant; under YOLO no card is drawn and the call is approved as before. A
-read command is approved by Trust as before.
+scoped grant the call reaches the approval card, on a turn a loop's own wake opened too.
+The card carries the row and the cloud service its yes covers for the session, and offers
+no standing grant. Under YOLO no card is drawn and the call is approved. A read command is
+approved by Trust with no card.
 """
 
 from __future__ import annotations
@@ -50,9 +51,11 @@ def _shell(command: str):
     )
 
 
-async def _turn(tmp_path, mode: str, event):
+async def _turn(tmp_path, mode: str, event, *, allowed: tuple[str, ...] = (), **run):
+    """One turn on a chat in *mode* whose session already allows the kinds *allowed*."""
     state, client = _runner_state(tmp_path)
     slot = _slot()
+    slot._session_approvals = set(allowed)
     if mode == "trust":
         slot._trust = True
     elif mode == "yolo":
@@ -63,11 +66,12 @@ async def _turn(tmp_path, mode: str, event):
     with (
         patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
         patch.object(chat_runner, "safety_override") as override,
+        patch("kiro_crew.safety_override.SafetyOverride.has_grant", return_value=mode == "yolo"),
     ):
         override.return_value.is_scope_active.return_value = mode == "scoped"
         override.return_value.is_active.return_value = mode == "yolo"
         slot._empty_response_retries = 2
-        await chat_runner._run_chat(state, slot, "hello")
+        await chat_runner._run_chat(state, slot, "hello", **run)
         await _settle(slot)
     return client, slot
 
@@ -81,6 +85,9 @@ async def test_trust_leaves_an_irreversible_command_to_the_card(tmp_path, mode):
     assert len(cards) == 1
     meta = json.loads(cards[0]["cls"])
     assert meta.get("soft_confirm") == "aws-s3-rm-rb"
+    # Under Trust one yes covers every dangerous command of that CLI and service for the
+    # session. A scoped grant is an app's and no Trust, so its card's yes runs this one.
+    assert meta.get("session_allow") == ("aws s3" if mode == "trust" else None)
     assert "trust_grantable" not in meta
 
 
@@ -119,22 +126,36 @@ async def test_an_unattended_app_slot_keeps_its_grant(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_monitor_self_wake_keeps_the_chats_trust(tmp_path):
-    """A loop's own wake has nobody watching: Trust answers it as before."""
-    state, client = _runner_state(tmp_path)
-    slot = _slot()
-    slot._trust = True
-    _set_stream(client, [_shell("aws s3 rb s3://bucket --force"), _complete()])
-    with (
-        patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
-        patch.object(chat_runner, "safety_override") as override,
-    ):
-        override.return_value.is_scope_active.return_value = False
-        override.return_value.is_active.return_value = False
-        slot._empty_response_retries = 2
-        await chat_runner._run_chat(state, slot, "hello", _directive_self_wake=True)
-        await _settle(slot)
-    client.approve_tool.assert_awaited_once()
+@pytest.mark.parametrize(("mode", "cards"), [("trust", 1), ("yolo", 0)])
+async def test_a_monitor_self_wake_takes_the_chats_mode(tmp_path, mode, cards):
+    """A loop's own wake is a turn of the chat like any other: Trust asks once, YOLO never."""
+    client, slot = await _turn(
+        tmp_path, mode, _shell("aws s3 rb s3://bucket --force"), _directive_self_wake=True
+    )
+    drawn = [json.loads(m["cls"]) for m in slot.messages if m.get("role") == "permission"]
+    assert client.approve_tool.await_count == int(not cards)
+    assert [(m["soft_confirm"], m["session_allow"]) for m in drawn] == [
+        ("aws-s3-rm-rb", "aws s3")
+    ] * cards
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "cards"),
+    [
+        ("aws s3 rm s3://bucket --recursive", 0),
+        ("aws ec2 terminate-instances --instance-ids i-1", 1),
+    ],
+)
+async def test_a_monitor_self_wake_runs_a_service_the_chat_already_allowed(
+    tmp_path, command, cards
+):
+    """A yes the person gave earlier in the session covers the loop's wake, that service only."""
+    client, slot = await _turn(
+        tmp_path, "trust", _shell(command), allowed=("cloud:aws s3",), _directive_self_wake=True
+    )
+    assert client.approve_tool.await_count == int(not cards)
+    assert len([m for m in slot.messages if m.get("role") == "permission"]) == cards
 
 
 @pytest.mark.asyncio

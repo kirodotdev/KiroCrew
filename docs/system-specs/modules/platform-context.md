@@ -68,7 +68,7 @@ omit the policy.
 | `agent_catalog` | adapter | `DefaultAgentCatalogProvider` (`builtin_agents()` → `[]`) | edition agent-catalog rows |
 | `prompt_sources` | adapter | `DefaultPromptSourceProvider` (`prompt_source_roots()` → `[]`) | edition prompt/SOP roots |
 | `skill_discovery` | adapter | `DefaultSkillDiscoveryProvider` (`skill_providers()` → `[]`) | edition skill discovery providers for the multi-provider search |
-| `tips` | adapter | `DefaultTipsProvider` (`tips_pool()` → `None`) | the edition's feature-tip pool. The one **REPLACE-capable** seam: a supplied `TipsPool` takes over from the public curated file AND the docs-scan catalog instead of being unioned into them, because a public tip advertises a capability an edition build may not have or may not expose. An empty pool means "this build shows no tips" |
+| `tips` | adapter | `DefaultTipsProvider` (`tips_pool()` → `None`) | the edition's feature-tip pool. The one **REPLACE-capable** seam: a supplied `TipsPool` takes over from the public curated file AND the docs-scan catalog instead of being unioned into them, because a public tip advertises a capability an edition build may not have or may not expose. An empty pool means "this build shows no tips". An optional `TipsPool.weights` (tip id to a finite number above zero, 1.0 when absent) scales how likely the card is to pick a tip, in both its weighted pick and its random explore pick; empty is the uniform pick |
 | `denied_rules` | adapter | `DefaultDeniedRuleProvider` (`denied_rules()` → `[]`) | edition denied-command rules that are default-on but USER-DISABLEABLE (distinct from `security`, the un-weakenable overlay floor) |
 | `import_sources` | adapter | `DefaultImportSourceProvider` (`import_sources()` → `[]`) | edition onboarding-import sources |
 | `capability_manager` | adapter | `DefaultCapabilityManager` (`available()` → `False`) | operations-based external package manager: MCP servers, skills, agent packages, and client plugins |
@@ -83,13 +83,14 @@ omit the policy.
 | `dashboard` | adapter | `DefaultDashboardContributor` (no routes/services, no login handler, no internal-reachable paths, no company sign-in default) | secretary/taskkeeper routes + enterprise SSO PTY login |
 | `jail` | adapter | `DefaultJailProvider` (no-op, never jails) | enterprise process isolation |
 | `mobile_connect` | adapter | `DefaultMobileConnectProvider` (personal-install pair: `tailnet_qr` + `login_link` (id == kind by design)) | edition-specific phone-connection methods (descriptor-only `{id, kind}`; minting stays on each method's own endpoint; an empty list hides the dashboard entry; list + mint governed by `capabilities.mobile_connect`) |
-| `remote_provisioners` | adapter | `DefaultRemoteProvisionerProvider` (the built-in `aws_ec2` lane backed by `RealLaunchEngine`, **plus a conditional `aws_fargate` lane** backed by `FargateLaunchEngine` that is offered only when `cloud.json` carries a complete `fargate` block, and a conditional `microvm` lane backed by `MicroVmLaunchEngine` offered only when its `microvm` block is complete; id == kind by design for all three) | edition-specific ways to CREATE a remote instance (a managed dev environment, a container task): descriptor-only `{id, kind, label, posix_only, step_labels, confirm_before_launch}` plus a `LaunchEngine` per id (`confirm_before_launch` carries what the operator must see and confirm before that lane may launch -- `POST /api/cloud/launch` requires `confirm_recipient` to equal it, so the requirement is derived from the row rather than hard-coded to one id, and a lane with nothing to confirm leaves it empty); the core's durable launch job still drives every launch, so cancel, rollback and orphan reaping are inherited rather than reimplemented |
+| `remote_provisioners` | adapter | `DefaultRemoteProvisionerProvider` (the built-in `aws_ec2` lane backed by `RealLaunchEngine`, the always-listed `aws_lightsail` lane backed by `LightsailLaunchEngine` (an app's pod host; see [cloud: The Lightsail lane](cloud.md#the-lightsail-lane)), **plus a conditional `aws_fargate` lane** backed by `FargateLaunchEngine` that is offered only when `cloud.json` carries a complete `fargate` block, and a conditional `microvm` lane backed by `MicroVmLaunchEngine` offered only when its `microvm` block is complete; id == kind by design for all four) | edition-specific ways to CREATE a remote instance (a managed dev environment, a container task): descriptor-only `{id, kind, label, posix_only, step_labels, confirm_before_launch, profile_name_rule, profile_name_max_chars, pod_transport, billed_to_owner, short_label, attaches, billing, size_shapes}` (`profile_name_rule`, empty by default, says the launch's `profile` names what the lane creates and gives the rule that name must match; an app's `ctx.hosts` reads it) plus a `LaunchEngine` per id (`confirm_before_launch` carries what the operator must see and confirm before that lane may launch -- `POST /api/cloud/launch` requires `confirm_recipient` to equal it, so the requirement is derived from the row rather than hard-coded to one id, and a lane with nothing to confirm leaves it empty; `pod_transport` names what the lane's hosts offer `ctx.hosts.pod`, `()`, `("run",)` or `("run", "forward")`, and the engine's optional `pod_transport` method hands out that `platform/interfaces_pods.PodTransport`, see [cloud: Pods on an app's host](cloud.md#pods-on-an-apps-host); `billed_to_owner`, `short_label`, `billing` (what a machine is billed for) and `size_shapes` (the machine and shape each size key launches; an app is offered each machine once) are plain facts an app's launch dialog reads from `ctx.hosts.providers()`, and nothing in core acts on them; an engine's `provision` and `resume_provision` may take the keyword `lane_state` (`launch_job_model.LaneState`, the lane's durable notes on the job, so a restarted launch resumes from what is done); `attaches` marks a lane whose hosts the owner attaches rather than launches, which `ctx.hosts.launch` refuses `attach_only`, and core adds its own such lane, `ssh_attach`, whatever this provider returns: see [cloud: Attached hosts](cloud.md#attached-hosts)); the core's durable launch job still drives every launch, so cancel, rollback and orphan reaping are inherited rather than reimplemented |
 | `cloud_instance_policy` | adapter | `DefaultCloudInstancePolicyProvider` (empty `CloudInstancePolicy`: nothing attached, boundary unchanged) | managed policies an organization requires on every EC2 crew's instance role, plus the `Allow` statements its permissions boundary needs so they are not capped away. Read and validated only by `cloud/host_policy.py`; a descriptor that fails validation refuses the launch, and so does a launch account that holds no policy at one of the ARNs. See `cloud.md` § Security model |
 | `feedback` | adapter | `DefaultFeedbackTrackerProvider` (`report_issue_url()` → `None`) | the edition's issue tracker behind **Report a Problem** and `kirocrew doctor`. **REPLACE-capable** like `tips`: a supplied URL takes over from the public pre-filled GitHub bug-report link rather than being appended to it, because that link's query string is GitHub's form. The backend half of the dashboard's `setFeedbackTracker` seam (`website/docs/extension-seams.md` § "Feedback tracker"): the frontend-built links live there; this one is built by the gateway because it carries the bundle's facts |
 | `browser_credentials` | adapter | `DefaultBrowserCredentialProvider` (`name()` → `None`; nothing else is called) | session cookies for Kiro's own Chromium on the edition's own domains; applied by the gateway's browser supervisor at every start and when the source or the settings changed before a navigation, never to the person's own Chrome; optional `sign_in_hosts` and `sign_in_for_origin` sign one site in when its page is sent to the edition's sign-in host ([browser](browser.md) § Credentials) |
 | `speech` | adapter | `DefaultSpeechProviderRegistry` (no STT or TTS providers, `default_stt()` / `default_tts()` → `None`) | edition-registered speech-to-text and text-to-speech providers and the edition's default choice. **ADD-only**: a registered name joins the built-in `stt.provider` / `voice_reply.provider` sets and can never shadow a built-in, a retired STT name or `off` (boot raises `PlatformCompositionError`). The edition default applies only to an absent key; a stored value always wins. Validation, defaults, STT/TTS dispatch, live dictation and the capability lists route through it (pluggable speech providers RFC, [#22982](https://github.com/kirodotdev/KiroCrew/issues/22982)) |
 | `acceptance_checks` | adapter | `DefaultAcceptanceCheckProvider` (`run_acceptance_check()` → exit 2, no report) | the edition's checks behind `kirocrew acceptance-check`, the goal conductor's `edition_check` ([Acceptance check command](#acceptance-check-command-edition_check)) |
 | `decision_models` | adapter | `DefaultDecisionModelRegistry` (`entries()` → `()`) | decision models the edition adds to the Decision model list in Settings. **ADD-only**: an entry's id can never be a built-in model's, `none`, `custom`, `clef` or a duplicate (boot raises `PlatformCompositionError`). Config can select a registered entry by the address the owner-only provider route builds and cannot load code ([decisions § 17](decisions.md#17-decision-models-an-edition-adds-platformcontextdecision_models)) |
+| `remote_sign_in` | adapter | `DefaultRemoteSignInProvider` (`provider_for()` → `None`) | the bearer the gateway's remote resource holder presents to a remote (`url`) MCP server: a `SignInProvider` (`kiro_crew.mcp_gateway.remote_sign_in`) for the url's exact endpoint (`url_key`). The holder never borrows an engine's OAuth grant: with the Default it presents the entry's own `headersHelper` bearer (run through the sandboxed stdio-MCP launcher, on POSIX hosts only: the holder runs no helper on Windows), and a server with neither is refused (`not_signed_in`) |
 | `feature_apps` | tuple | **RESERVED** — `()`; apps register via `apps_loader` (provenance record only) | — (slot inert) |
 
 > `remote_provisioners` note — this seam lets the Set-up tab under Settings →
@@ -131,7 +132,7 @@ omit the policy.
 
 > `external_access` note — three surfaces the core offers unconditionally, none of
 > which had a composition point. Two are installable-content registries: skill
-> discovery (skills.sh) and MCP server discovery (the official registry) hardcoded
+> discovery (skills.sh) and MCP server discovery (then only the official registry) hardcoded
 > their public provider at registration time, so a managed deployment could not
 > restrict where installable code came from without patching the core. The third is
 > **cloud deployment**: `kiro_crew/deploy/` provisions S3, CloudFront, IAM roles and
@@ -200,8 +201,8 @@ cfg = KiroCrewConfig.load()
 ctx = boot_platform(cfg)      # platform/bootstrap.py (idempotent)
 ```
 
-`boot_platform` is the single idempotent entry point — `cli.main` and
-`run_gateway` both call it; only the first call resolves the profile and
+`boot_platform` is the single idempotent entry point — `cli.main`, `gateway_entry.start` and
+`run_gateway` all call it; only the first call resolves the profile and
 installs the context. `bootstrap_context`:
 1. `build_default_context(cfg, profile=resolve_profile(...))` composes all `Default*` adapters and selects the applicable Level-1 governance ceiling through `load_security_policy`.
 2. If profile != standalone: `discover_companion_context` (fail-closed), then validate `contract_version` and the ADD-only security floor.
@@ -682,7 +683,7 @@ Runtime code reads only the module constant, never the build variable or a confi
 | `tunnel` | `tunnel.enabled`, `tunnel.relay_enabled`, `slack.use_tunnel_url` | `dashboard/server_runtime/tunnel.py::_start_aea_tunnel` (the edition's own `TunnelProvider` is not a local source); `dashboard/server.py::start_dashboard`, which builds the app's `RelayIngress` off there; `platform/bootstrap.py::_public_tunnel_provider`, which never selects or imports the relay client there; all three read the relay switch through `edition_locks.py::relay_selected`; `dashboard/urls.py::slack_tunnel_opt_in`, read by `tunnel_origin_if_opted_in` and by `send_dashboard_link` before its on-demand `ensure_available()` door, so Slack links stay on the local origin | `GET /api/config/schema` marks all three paths `lockedByPolicy` |
 | `telemetry.otlp_hosts` | `telemetry.otlp_endpoint`, `telemetry.otlp_endpoints` | `metrics/provider.py::_edition_locked_view`, read by `_otlp_destinations` and `otlp_egress_active` before any provider sees the config (an edition provider's own destinations stay) | `GET /api/config/schema` marks the path `lockedByPolicy` |
 | `developer_mode` | `KIROCREW_DEV_MODE` (and the `-dev` home suffix for the update simulator) | `session_environment.py::session_environments_enabled` (remote placement stays off) and `dashboard/routes/system.py` (`POST /api/update/simulate` is not registered) | none; an environment variable has no setting API. The flag's on-loop persistence strictness only raises more, so it is left as is |
-| `feature_previews` | `dashboard.feature_previews` and every path under it (RFC D12) | `edition_locks.py::feature_previews`, read by `connections/crew_oauth.py::enabled` and `dashboard_agentic.py::stale_fields_enabled`; `dashboard/handlers/core_config_view.py::_config_body` reports them `{}` on `GET /api/config/kirocrew` and every PATCH reply; the dashboard reads every `mc-preview-*` flag off and refuses to set one (`website/src/utils/previewFlags.ts`), and keeps conductor mode off, as it was while a preview, including before the lock is known on an uncached browser (`website/src/lib/crewMode.ts::crewModeEnabled`, `website/src/utils/editionLocks.ts::featurePreviewLockKnown`) | `GET /api/config/schema` marks every preview path `lockedByPolicy`; the dashboard takes its preview lock from that (`hooks/usePreviewFlagServerSync.ts::applyConfigLocks`) |
+| `feature_previews` | `dashboard.feature_previews` and every path under it (RFC D12) | `edition_locks.py::feature_previews`, read by `connections/crew_oauth.py::enabled`; the same lock (`local_enable_locked("feature_previews")`) keeps the out-of-date Dashboard field mark and its wake off (`dashboard_agentic.py::stale_fields_enabled`), which every other build runs with no switch; `dashboard/handlers/core_config_view.py::_config_body` reports them `{}` on `GET /api/config/kirocrew` and every PATCH reply; the dashboard reads every `mc-preview-*` flag off and refuses to set one (`website/src/utils/previewFlags.ts`), and keeps conductor mode off, as it was while a preview, including before the lock is known on an uncached browser (`website/src/lib/crewMode.ts::crewModeEnabled`, `website/src/utils/editionLocks.ts::featurePreviewLockKnown`) | `GET /api/config/schema` marks every preview path `lockedByPolicy`; the dashboard takes its preview lock from that (`hooks/usePreviewFlagServerSync.ts::applyConfigLocks`) |
 | `debug_tools` | Settings > Developer > Debug tools and its `mc-scroll-inspector` and `mc-slow-frame-log` keys (RFC D12) | dashboard only: `pages/settings/DeveloperPanel.tsx` drops the page, `pages/DeveloperPage.tsx` sends the old link to the first page, `dev/scrollInspector.ts` and `dev/slowFrameLog.ts` read off. No gateway route | `locked_controls: ["debug_tools"]` on `GET /api/config/kirocrew` and every PATCH reply, a field only an LTS build sends |
 
 The update channel left this table when it gained its key, `updates.channel` (see governance.md, "Update pins"): an LTS build follows `lts`, its own channel, whatever the policy pins (RFC crew-lts-edition D11), and still ignores `$KIROCREW_HOME/channel`.
@@ -710,7 +711,7 @@ The LTS edition RFC ([rfc-crew-lts-edition](../../request-for-change/rfc-crew-lt
 | Red control | LTS behaviour | Where |
 |---|---|---|
 | Hooks by name | Follows `capabilities.script_hooks`, off by default: no script hook runs and no user kiro hook is installed (asked on the host key) until the policy enables it; once on, its `events` list (if named) also drops the user kiro hooks of each refused event | `hook_runtime/governance_gate.py::_script_hooks_capability_denied`, `agent_materialization/kiro_hooks.py::_user_kiro_hooks_locked` and `_drop_refused_kiro_hook_events` |
-| Webhooks by source | Follows the `webhooks` scope, off by default (baseline): a source runs only when the policy names it, whatever the stored switch says | `webhook_sources.py::source_refusal`, asked by `webhooks.py::WebhookTokenStore.is_switch_on` (`/api/hooks/agent`, source `agent`) and `webhook_sources.py::app_source_refusal` for an app declaring `permissions.webhookSource` (source: the app's name; Ops Mission Control's `/webhook` ingress is `ops-mission-control`) |
+| Webhooks by source | Follows the `webhooks` scope, off by default (baseline): a source runs only when the policy names it, whatever the stored switch says | `webhook_sources.py::source_refusal`, asked by `webhooks.py::WebhookTokenStore.is_switch_on` (`/api/hooks/agent` and `/api/hooks/send`, source `agent`) and `webhook_sources.py::app_source_refusal` for an app declaring `permissions.webhookSource` (source: the app's name; Ops Mission Control's `/webhook` ingress is `ops-mission-control`) |
 | Signed extensions only, Extension versions | Follow install: `capabilities.extension_install`, off in the baseline, so both are off until a policy turns install on (see `docs/system-specs/modules/governance.md`, "Extensions, app versions and developer mode") | `platform/capability_bound.py::BoundedCapabilityManager` install ops and `sync_plugins` |
 | Workload identity, Identity settings | `capabilities.agentcore` off: no posture, Gateway URL or workload name | `platform/governance_parts/carriers.py::agentcore_posture` |
 | Content sent to external decisions | Never sent to hosted Jev, to a host under its domain, or to an endpoint written by hand, whatever any tier says (RFC D13). The baseline turns `capabilities.decisions` on with a `providers` allow list of the local presets, `sagemaker` and `clef` (Clef's exact documented address and model only), so those follow the row and a policy deny turns them off; the owner's consent is still needed. The wake judge falls to its LLM lane when the configured endpoint is refused. Each refusal is audited | `decisions/capability.py::edition_refuses`, `::targets_denied`; `platform/governance_parts/baseline.py` |
@@ -839,9 +840,9 @@ Core consumption sites read the context rather than a module global. Standalone
 behavior is unchanged because each Default adapter delegates to that same global.
 Wired sites:
 
-- `cli.py:main` / `slack/gateway_runtime/process_entry.py:run_gateway` — `boot_platform(cfg)` once at
+- `cli.py:main` / `gateway_entry.py:start` / `slack/gateway_runtime/process_entry.py:run_gateway` — `boot_platform(cfg)` once at
   startup (gateway raises fail-closed; cli is defensive — standalone never raises). A
-  `PlatformCompositionError` in `cli.main` still stops every command except `doctor` and the
+  `PlatformCompositionError` in the first two still stops every command except `doctor` and the
   sign-in verbs, but as one `❌ <error>` line plus a `kirocrew doctor` hint and exit 1, not a
   traceback (an LTS build's policy refusal exits through `refuse_policy_boot` first).
 - `slack/gateway_runtime/service_boot.py` gateway boot — `AgentRuntime.run_first_run_setup()` through
@@ -911,7 +912,10 @@ Wired sites:
   verdict is kept only if neither the governance generation, the published redaction setting,
   nor this thread's redact-degrade count moved while it ran, so an
   answer the bare baseline gave in the active context's place is never reused; a scan that
-  raises caches nothing and still fails closed.
+  raises caches nothing and still fails closed. Inside `scan_verdicts_not_kept()` (a
+  context variable) a scan still reads the kept verdicts and runs in full but keeps none:
+  the file diff's vet of a media or byte side scans many one-off windows of one file, which
+  would otherwise evict every other caller's verdicts.
 - Gate-side LOG lines (`kiro_crew.platform.redact_log_via_context`) — the same
   companion-aware redaction for an operational log or audit line, which unlike an
   egress sink cannot afford to raise. `redact_via_context` propagates
@@ -1170,7 +1174,7 @@ Wired sites:
   a row for it mints its own.
 - Preflight checks (`IdentityProvider.preflight_checks()`) —
   `kiro_crew.preflight.run_preflight_checks()` runs seam-supplied pre-launch
-  checks at exactly two sites: the `gateway` dispatch in `cli.py` (before
+  checks at exactly two sites: `gateway_entry.start` (before
   faulthandler/lock/`asyncio.run`) and `_token` in `cli_server_requests.py` (before TTL
   parsing). The method returns **already-resolved callables** — checks are
   never `module:function` strings resolved from config (an agent-writable
@@ -1332,7 +1336,10 @@ Wired sites:
   the headless API server builds none, so the relay client does not start there.
   The client binds the host connection in that ingress once `ready` arrives, with
   the Crew kind and owner the host token names, and unbinds it when the connection
-  ends. When the relay sends `reconnect` (`max-age` or `drain`), the client opens
+  ends. Each connection records its host credential, which a service source answers
+  with (`relay_client/services.py::host_credential`), at `ready`, and drops it as
+  soon as it starts to close.
+  When the relay sends `reconnect` (`max-age` or `drain`), the client opens
   the next connection before the old one closes (`client.py::RelayClient._move`).
   A move whose replacement is ready while the old connection still serves leaves
   no gap, so it keeps `connected_at` and the status uptime goes on; a move whose
@@ -1402,7 +1409,9 @@ Wired sites:
   (the async sibling — same re-raise-`PlatformCompositionError` / degrade-other
   contract, centralized so the fail-closed policy cannot diverge). `stop_services`
   takes the same `app` handle as `start_services` (symmetric) so a companion need
-  not stash services in process-global state.
+  not stash services in process-global state. `start_services` is awaited before the
+  whole application answers. Every enabled app is still owed its start then, and none starts before
+  `start_services` has returned: it must not wait for an app, and leaves that to a task.
 - `dashboard/server_runtime/security_middleware.py` `_mixed_internal_api_paths()` — unions
   `dashboard.mixed_internal_api_paths()` into the module-level
   `_MIXED_INTERNAL_API_PATHS` at BOTH `token_auth_middleware` construction sites
@@ -1688,7 +1697,10 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   do, asked only right after `available()` returned False so it reads the state
   that probe left, which `BoundedCapabilityManager` passes through and MCP
   discovery search shows as the edition provider's `unavailable` outcome, see
-  [mcp.md](../../architecture/mcp.md), "Availability is asked on every search");
+  [mcp.md](../../architecture/mcp.md), "Availability is asked on every search"; it
+  MAY also add an OPTIONAL synchronous, I/O-free `registry_name() -> str`, what its
+  users call its MCP registry, which the MCP store shows as the source's name in
+  place of "Packages");
   `async list_mcp()/list_skills()/list_agents() -> List[Dict[str, Any]]`
   (structured entries — the manager parses its own output; the core keeps no
   text grammar; **`list_skills()` containment invariant:** every skill row MUST
@@ -1753,7 +1765,7 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   unbounded read would accumulate pending gateway tasks on every poll (the same
   wedge class the bound exists to prevent), even though reads mutate nothing.
   `sync_plugins` takes the INSTALL bound (it may shell a package manager once per
-  drifted package). Only the synchronous `available()` probe (no subprocess or network call; at most a cheap PATH lookup while a CLI is missing) and the optional, I/O-free `unavailable_reason()` beside it are unwrapped. `/api/mcp/apply` orders the two mutations to be both
+  drifted package). Only the synchronous `available()` probe (no subprocess or network call; at most a cheap PATH lookup while a CLI is missing) and the optional, I/O-free `unavailable_reason()` and `registry_name()` beside it are unwrapped. `/api/mcp/apply` orders the two mutations to be both
   lock-safe and race-safe: it runs the companion `uninstall_mcp` calls FIRST, in
   a phase BEFORE acquiring the process-wide MCP file lock (`_get_mcp_lock`) —
   deduped by name, bounded-concurrent (`_MCP_DEFERRED_UNINSTALL_CONCURRENCY`)
@@ -1809,7 +1821,7 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   own registry output into entries; the core passes them through as
   `{"servers": [...]}`). MCP discovery reads each row's `id`, `title`,
   `description`, `installed` and an optional `featured`: a row whose `featured`
-  is literally `true` joins the Add Server dialog's starting list after the
+  is literally `true` joins the Browse view's starting list after the
   bundled rows (`CapabilityProvider.featured`), and is all an edition that
   withholds the official registry shows there. That list reads the unfiltered
   listing, so a featured row must fall within its first `_LIST_LIMIT_GUARD`
@@ -1882,6 +1894,29 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   non-string, and a provider without the method (read through `getattr`) fold
   nothing. Default returns the token unchanged. v1 addition, no
   `CONTRACT_VERSION` bump.
+- `McpToolingProvider.mcp_call_meta(server: str, session_key: str,
+  command_args_hash: str, env_hash: str) -> Dict[str, Optional[str]]` — WIRED:
+  the `params._meta` keys the gateway alone sets on a `tools/call` to `server`
+  from `session_key` (`""` when the gateway cannot name the caller).
+  `backend_stubs.forward_from_stub` calls it for every `tools/call`,
+  synchronously on gatewayd's loop, in the same step as the caller block, so no
+  await separates the two; `backend_wire._apply_edition_call_meta` applies the
+  answer right after `backend._strip_caller_meta`. Each named key is first
+  removed from what the stub sent, then set when its value is a non-empty
+  string, so a stub can never name its own value. Every key must have the form
+  `prefix/name`; an answer with any other key, a non-string value, or a hook that
+  raises is a failed lookup, and the gateway then drops every `prefix/name` key
+  the stub sent and sets none (fail closed; the call is still forwarded).
+  `command_args_hash` and `env_hash` are the receiving backend's launch identity:
+  `Backend.launch_hash` (`hashing.hash_command` of the command and args the spawn
+  ran) and `Backend.launch_env_hash` (`launch_approval.env_fingerprint` of the
+  declared env that spawn applied), so an edition binds a value to its own launch
+  rather than to any server of that name. gatewayd composes no platform, so the
+  provider is composed alone (`bootstrap.compose_mcp_tooling_provider`), once,
+  off the loop, at gatewayd start (`backend_wire._compose_call_meta_provider`);
+  with none composed every lookup fails closed. The hook must be cheap and must
+  not raise. Read through `getattr`, so a provider without it names no key.
+  Default returns `{}`. v1 addition, no `CONTRACT_VERSION` bump.
 - `McpToolingProvider.folder_free_mcp_servers() -> FrozenSet[str]` — WIRED:
   `mcp_gateway.folder_use` reads it through `getattr`, so MCP Management shares a
   listed server with the page-wide switch like Kiro Crew's own instead of keeping
@@ -1930,10 +1965,15 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   per returned scope — so a companion re-surfaces its Claude toggle with no core
   edit, and the public build (empty list) shows Kiro only.
   - **`/api/mcp/apply` omitted-field semantics (contract).** A per-server change
-    object carries a presence boolean per scope. Every scope key, the core
-    `kiroGlobal` and each seam scope `f"{id}Global"`, is `omit → preserve`: an
+    object carries a presence boolean per scope. Every scope key, `kirocrew`, the
+    core `kiroGlobal` and each seam scope `f"{id}Global"`, is `omit → preserve`: an
     omitted key leaves that file as it is, the entry and its `disabled` flag,
-    and only an explicit `false` removes the server. The
+    and only an explicit `false` turns the server off in Kiro Crew or removes it
+    from a global. A page therefore sends only the scope its user changed, so a copy
+    of the others that another tab made stale is never written back. When the change
+    removes the last global entry, the store first gets what only that entry said
+    ([mcp](../../architecture/mcp.md)); with `kirocrew` left out, the on or off state
+    the server had goes along. The
     OSS SPA does not know a companion's scope keys, so it omits them, and
     omit-preserve keeps an unrelated apply from silently deleting a
     companion-managed server from its provider global (e.g. `~/.claude.json`); a
@@ -2001,6 +2041,7 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   change). v1
   addition; the second half of the frontend `setFeedbackTracker` seam.
 - `SpeechProviderRegistry.stt_providers()` / `tts_providers()` / `default_stt()` / `default_tts()` -- WIRED through `kiro_crew.speech_providers`: `config.sections_stt.valid_stt_providers()` (the `stt.provider` loader, `stt_provider_is_coerced`, `kirocrew config set stt.provider`) and `voice_reply.valid_providers()` / `default_provider()` (`resolve_configured_provider`) union the registered names with the built-ins, and an absent key takes the edition default. An unusable stored value keeps its built-in fallback (STT fails closed to `off`, TTS falls back to `system`), so an edition default is never reached through a typo. Read through `installed_context()` (declared in `PEEK_CALLERS`): the STT half runs inside `KiroCrewConfig.load()`, where `current_context()` would re-enter the load; the no-context answer is the built-in sets. Because the boot config is loaded before any context exists, `bootstrap_context` re-reads `stt` once after install when the registry adds an STT provider or default (a no-op for the Default). The schema's `stt.provider` enum still lists only the built-ins; validation holds a registered value aside across the enum check. `validate_speech_registry` refuses, at boot, a name that collides with a built-in, retired or `off` provider, a duplicate or blank name, or a default naming no provider. Dispatch: every site keeps its built-in branches first and asks the registry only for a name that is not a built-in (`speech_providers.stt_provider()` / `tts_provider()` answer `None` for every built-in). `transcribe.availability_detail` / `is_available` answer through the provider's `check()`, `transcribe_audio` calls `transcribe_file`, `voice_reply.is_available` calls `check()`, `voice_reply.synthesize_speech` and `/api/voice/synthesize` call `synthesize` (one format per stream, `audio/mpeg` or `audio/wav`, at most 64 MiB, joined into one replay clip), and `/api/ws/stt` grants `stt_stream.streaming_providers()`: the built-ins plus a registered provider whose `streaming` is exactly `True`, whose `open_stream()` session runs through the same loop as `apple`. A registered STT provider may also set an optional `identifies_languages`; when it is exactly `True`, `speech_providers.language_identifying_stt_names` adds it after the built-in `transcribe` to the `language_identification_providers` list `GET /api/config/stt` serves, so the Settings page offers it the Mixed languages picker, and the provider reads `SttConfig.transcribe_language_identification` itself. A registered STT provider that reads only 16 kHz mono 16-bit PCM WAV may set an optional `needs_pcm_wav`; when it is exactly `True`, `transcribe_audio` converts any other clip with core's audio decoder before `transcribe_file` sees it (see stt-streaming.md, Registered providers). Core calls every provider method on the caller's own event loop and pins none. Provider rule: a provider must not keep a loop-bound client (an aiohttp or httpx session) across calls; it creates one per call or keeps one per loop, because the gateway, a channel and a blocking caller may each call it from a different loop. Blocking callers (`transcribe.is_available`, `voice_reply.is_available`, run off-loop by Slack, Discord, Telegram, meetings and voice replies) use `check_status_sync`, which runs the check on a fresh loop in a daemon thread and waits at most `CHECK_TIMEOUT_SECS` plus a one-second grace, so a provider that ignores cancellation holds only that thread. A `check()` is bounded by `CHECK_TIMEOUT_SECS` and fail-closed: a timeout, a raise or a malformed status reads as unavailable, and an `action` survives only as `{kind: "login", label}`. Capabilities: `GET /api/config/stt` and `GET /api/voice/config` each serve `providers`, one row per selectable provider (a built-in is `{name, builtin: true}` with no probe; a registered one is `{name, label, builtin, available, reason, action, error}`; `error` is true only when the check timed out or raised, never for an answered "not available"), built-ins first in the picker's order, then the registered ones (STT keeps `off` last). Saving: `KiroCrewConfig.save()` writes a stored, non-built-in `stt.provider` back as stored when the snapshot degraded it to `off` and the registry is still pending or registers the name (`_restore_stored_stt_provider`), so a config loaded before boot never persists `off` over an edition choice; standalone still saves an unknown name as `off`. v1 addition; `Default` registers nothing.
+- `SpeechProviderRegistry.duplex_providers()` -- optional, so a registry without it registers none; `Default` has none. `validate_speech_registry` reads it once at boot and checks the names as for the other two (`off` is reserved), and the full bootstrap keeps that very tuple as it installs the context (`keep_duplex_providers`; a policy-only composition keeps none), for the life of the process: `speech_providers.duplex_providers()` / `duplex_provider(name)` answer from that alone, so an edition that adds or drops one needs a restart. Each also needs a `description` of 1 to 200 characters (where the sound goes, what is kept), or boot refuses the registry, as for an optional `learn_more_url` that is no https address of at most 300 characters. A `DuplexProvider` has `name`, `description`, `ends_utterances`, `check()` and `open_session()`, which get the `stt` config; the session and its events are in `interfaces_runtime.py`. WIRED: only the desktop agent's voice socket, for the provider the owner picked by name (computer-use.md, "A duplex voice provider"). Never selected by config and never a default.
 - `speech` capability `providers` list -- the dashboard half of the slot. `GET /api/config/stt` and `GET /api/voice/config` each serve `providers`: one entry per selectable provider, built-ins first in today's order. A built-in entry is `{name, builtin: true}` and runs no probe; a registered entry is `{name, label, builtin, available, reason, action, error}`, where `available` / `reason` come from the provider's `check()`, `action` is `{"kind": "login", "label": <account>}` or null, and `error` is true only when `check_status` timed out or raised (false for a missing login or install). The Settings pickers (`SttSettings`, `VoicePanel`) render their options from it through `website/src/lib/speechProviders.ts`, and fall back to their hardcoded built-in options when an older gateway serves no list. An unavailable registered provider stays selectable and shows its `reason` under the picker (`SpeechProviderNotice`): an `error` row through `ErrorNotice`, any other as status text with its sign-in hint; built-ins keep their existing availability UI, so a standalone install shows no new text. Field contract: `stt-streaming.md` § "The capability `providers` list"; TTS precedence: `voice-streaming.md` § "Registered providers".
 
 - `BrowserCredentialProvider` — `name() -> Optional[str]`, `domains() -> Sequence[str]`,

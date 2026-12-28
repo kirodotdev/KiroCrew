@@ -794,6 +794,9 @@ class TestDataHomePointer:
         pid_file.write_text("424242\n", encoding="utf-8")
         run_marker._start_path_for(pid_file).write_text("live-token\n", encoding="utf-8")
         monkeypatch.setattr(run_marker.platform_compat, "pid_exists", lambda pid: True)
+        # macOS reads a pid with no process behind it as exited, so the fake
+        # live gateway must be faked as running too.
+        monkeypatch.setattr(run_marker.platform_compat, "pid_is_zombie", lambda pid: False)
         monkeypatch.setattr(run_marker, "pid_start_token", lambda pid: "live-token")
 
         run_marker.write_marker(5477)

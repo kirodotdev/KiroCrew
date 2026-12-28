@@ -384,6 +384,9 @@ class TestAutoTagDeleteRace:
     """Concurrent auto_tag + tag delete must not leave dangling references."""
 
     async def test_no_dangling_reference(self, tmp_path, monkeypatch):
+        from aiohttp import web
+        from aiohttp.test_utils import make_mocked_request
+
         from kiro_crew.dashboard.chat_tags import api_chat_tag_delete
 
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
@@ -426,10 +429,17 @@ class TestAutoTagDeleteRace:
                             await maybe_auto_tag(state, slot)
 
                         async def do_delete():
-                            mock_request = MagicMock()
-                            mock_request.app = {"state": state}
-                            mock_request.match_info = {"id": "race_tag_id"}
-                            await api_chat_tag_delete(mock_request)
+                            # A real request: the vocabulary fence reads the caller's
+                            # claims, which a bare MagicMock answers with a truthy app.
+                            web_app = web.Application()
+                            web_app["state"] = state
+                            request = make_mocked_request(
+                                "DELETE",
+                                "/api/chat/tags/race_tag_id",
+                                app=web_app,
+                                match_info={"id": "race_tag_id"},
+                            )
+                            await api_chat_tag_delete(request)
 
                         await asyncio.gather(do_tag(), do_delete())
 

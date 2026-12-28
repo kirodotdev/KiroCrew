@@ -53,9 +53,14 @@ async def failover_successor(
     cache, not a re-parse of ``config.json``.
     """
     from kiro_crew.acp_backends import backend_from_stored
-    from kiro_crew.acp_failover import failover_policy, next_failover_backend
+    from kiro_crew.acp_failover import (
+        canonical_chain_name,
+        failover_policy,
+        next_failover_backend,
+    )
 
     policy = failover_policy(await asyncio.to_thread(_failover_block))
+    raw = canonical_chain_name(raw)
     if not policy.enabled or raw not in policy.chain or verdict not in policy.triggers:
         return None, ()
     current, seen = raw, {raw}

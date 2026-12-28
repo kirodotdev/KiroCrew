@@ -100,9 +100,8 @@ def reset_owner_check() -> None:
 def refresh_engine_support() -> bool:
     """Read whether the engine Crew runs checks auto-approvals with its client. Blocking.
 
-    Only Crew's own engine bundle has a version Crew knows: kiro-cli's relay starts
-    an engine of kiro-cli's choosing, so it reads as no. The bundle's version must
-    reach the first release that sends the verdict
+    Every KAS spawn runs Crew's own engine, whose version Crew pins. That version
+    must reach the first release that sends the verdict
     (``kas_pin.KAS_CHECKS_AUTO_APPROVALS_MIN_ENGINE_VERSION``). Any error reads as
     no. Once an engine was seen approving on its own, the answer stays no.
     """
@@ -110,10 +109,9 @@ def refresh_engine_support() -> bool:
         _ENGINE_SUPPORT[0] = False
         return False
     try:
-        from kiro_crew.acp.harness.kas import _bundle_route_selected
         from kiro_crew.acp.kas_pin import engine_checks_auto_approvals, pinned_version
 
-        supported = _bundle_route_selected() and engine_checks_auto_approvals(pinned_version())
+        supported = engine_checks_auto_approvals(pinned_version())
     except Exception:
         logger.warning("could not tell whether the engine checks auto-approvals", exc_info=True)
         supported = False

@@ -45,8 +45,10 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     AX_ERR_CANNOT_COMPLETE,
     AX_ERR_SUCCESS,
     AX_MESSAGING_TIMEOUT_SECS,
+    K_AX_VALUE_CF_RANGE,
     K_AX_VALUE_CG_POINT,
     K_AX_VALUE_CG_SIZE,
+    CFRange,
     CGPoint,
     CGSize,
     _frameworks,
@@ -57,7 +59,9 @@ from kiro_crew.computer_use.macos_ffi_bind import (
 from kiro_crew.computer_use.macos_ffi_cf import (
     cf_array_items,
     cf_bool_value,
+    cf_false,
     cf_is,
+    cf_number_int,
     cf_string,
     cf_string_value,
     cf_true,
@@ -354,6 +358,14 @@ def ax_str(elem: Any, name: str) -> str:
         return cf_string_value(value)
 
 
+def ax_url(elem: Any, name: str) -> str:
+    """Read an AX attribute that is a ``CFURL`` (``AXURL``) as its text, or ``""``."""
+    with ax_owned_attr(elem, name) as (value, err):
+        if err != AX_ERR_SUCCESS or not cf_is(value, type_ids().url):
+            return ""
+        return cf_string_value(_frameworks().cf.CFURLGetString(value))
+
+
 def ax_bool(elem: Any, name: str, *, default: bool = True) -> bool:
     """Read an AX attribute as ``bool``, falling back to *default*.
 
@@ -382,6 +394,18 @@ def ax_bool_opt(elem: Any, name: str) -> "bool | None":
         if err != AX_ERR_SUCCESS or value is None:
             return None
         return cf_bool_value(value)
+
+
+def ax_switch_opt(elem: Any, name: str) -> "bool | None":
+    """Whether a switch is on by its attribute *name*: the number 1 or 0, or a boolean.
+
+    ``None`` for anything else: absent, a string, or the 2 of a box that is ticked in part.
+    """
+    with ax_owned_attr(elem, name) as (value, err):
+        if err != AX_ERR_SUCCESS or value is None:
+            return None
+        said = cf_number_int(value)
+        return {0: False, 1: True}.get(said) if said is not None else cf_bool_value(value)
 
 
 def ax_is_settable(elem: Any, name: str) -> bool:
@@ -530,6 +554,12 @@ def _ax_value_size(elem: Any, name: str) -> "tuple[float, float] | None":
     if not _unbox_ax_value(elem, name, K_AX_VALUE_CG_SIZE, out):
         return None
     return (float(out.width), float(out.height))
+
+
+def ax_range_length(elem: Any, name: str) -> "int | None":
+    """The length of a ``CFRange``-typed ``AXValue`` attribute, or ``None``."""
+    out = CFRange()
+    return int(out.length) if _unbox_ax_value(elem, name, K_AX_VALUE_CF_RANGE, out) else None
 
 
 def _unbox_ax_value(elem: Any, name: str, want_type: int, out: Any) -> bool:
@@ -777,8 +807,13 @@ def ax_set_true(elem: Any, name: str) -> int:
 
     Used for ``AXManualAccessibility`` (the Electron opt-in) and ``AXFocused``
     (so typed keystrokes land in the addressed field rather than wherever the
-    target app last had focus). ``-25211`` with no AX call for :data:`AX_NOT_GRANTED`.
+    target app last had focus).
     """
+    return ax_set_bool(elem, name, True)
+
+
+def ax_set_bool(elem: Any, name: str, value: bool) -> int:
+    """Set a boolean AX attribute. ``-25211`` with no AX call for :data:`AX_NOT_GRANTED`."""
     if elem is AX_NOT_GRANTED:
         return AX_ERR_API_DISABLED
     if not elem:
@@ -786,7 +821,8 @@ def ax_set_true(elem: Any, name: str) -> int:
     with cf_string(name) as key:
         if not key:
             return AX_ERR_CANNOT_COMPLETE
-        return int(_frameworks().ax.AXUIElementSetAttributeValue(elem, key, cf_true()))
+        flag = cf_true() if value else cf_false()
+        return int(_frameworks().ax.AXUIElementSetAttributeValue(elem, key, flag))
 
 
 def ax_is_process_trusted() -> bool:
@@ -868,6 +904,15 @@ def ax_system_wide() -> Iterator[Any]:
     finally:
         if elem:
             libs.cf.CFRelease(elem)
+
+
+def ax_pid(elem: Any) -> int:
+    """The process of *elem*, or 0. The element holds it, so no app is asked."""
+    owner = c_int32(0)
+    if not elem or elem is AX_NOT_GRANTED:
+        return 0
+    err = int(_frameworks().ax.AXUIElementGetPid(elem, ctypes.byref(owner)))
+    return int(owner.value) if err == AX_ERR_SUCCESS else 0
 
 
 def ax_element_at(system_wide: Any, x: float, y: float, pid: int) -> "AXHit | None":

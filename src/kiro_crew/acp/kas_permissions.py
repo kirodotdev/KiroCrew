@@ -363,7 +363,7 @@ def crew_answered_commands(tools_settings: Any, authored_permissions: Any = None
     A shell allow never reaches the KAS policy (:data:`WITHHELD_CAPABILITIES`),
     so each command raises a permission request; the gate's ``spec-builtin-grant``
     tier approves one whose recovered command fullmatches a pattern here, after
-    every deny tier and governance (``gate_tiers._tier_spec_builtin_grant``).
+    every deny tier and governance (``gate_spec_tiers._tier_spec_builtin_grant``).
     Pure: the caller asks the governance ceiling about the shell tool.
 
     :data:`_MAX_ALLOWED_COMMANDS` bounds the ``allowedCommands`` part alone, and the
@@ -627,7 +627,7 @@ def crew_answered_builtins(allowed_tools: Any, authored_permissions: Any = None)
     prompt. This is the set Crew answers ITSELF at that request: the gate's
     ``spec-builtin-grant`` tier approves a call to one of these only after the
     deny floor, the sensitive-path check and the governance ceiling have run on
-    it (``hook_runtime.gate_tiers._tier_spec_builtin_grant``). Nothing here
+    it (``hook_runtime.gate_spec_tiers._tier_spec_builtin_grant``). Nothing here
     reaches the wire as an allow rule.
 
     Pure: the caller asks the governance ceiling about each name

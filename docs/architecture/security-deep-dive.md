@@ -638,6 +638,15 @@ rejects with 403 plus a SEL event. The sole exemption is the three liveness
 probes, whose handlers compensate by stripping build-identity fields unless the
 caller is direct-local, so a rebound request learns only the liveness bit.
 
+A Crew API (`/v1/`) request that sends `Authorization: Bearer` and no access or
+refresh cookie skips the Origin check: a page on another site cannot set that
+header, and token auth judges the request by the bearer alone, never a cookie.
+So an app server on another machine behind an authenticated ingress, which sends
+no `Origin`, is judged by its token. A request with a session cookie keeps the
+Origin check whether or not it also sends a bearer, and `/api/` is unchanged.
+So does a request on the direct tailnet listener or the SSM listener, or one a
+relay delivered: those paths admit by their own identity, not by the bearer.
+
 ### Slack
 
 Deny-by-default owner lock: socket mode refuses to connect without an owner id,
@@ -711,20 +720,18 @@ kept across an exit the user did not choose"). There are deliberately no per-sur
 different lifetime depending on which surface enabled it is unpredictable for the
 operator without buying any security.
 
-The duration is the one limit on a live grant's reach. On an owner-sent dashboard
-turn, YOLO and an owner-set "Trust all tools" answer deny-rule override cards and
-confirm-only MCP asks with no card and no count limit, except that Trust leaves
-the maintainer's held set to a person (a live YOLO answers it too,
-[2026-12-12](../decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md)).
-A live YOLO also answers the override card for the chat's sub-agents and its
-background turns, while Trust leaves those cards to a person
-([2026-12-13](../decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md));
-a new limit beyond what the decisions name (a held rule id, held under Trust
-only, in a category they already hold, or a scope check that closes a leak to a
-caller they do not name, is within them) needs a decision entry that supersedes
-[2026-12-08](../decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md)
-([security](../system-specs/modules/security.md), "What YOLO and Trust may not
-gain"; AUTOSDE rule `yolo-and-trust-stay-unbound`).
+The duration is the one limit on a live grant's reach. In every kind of session (the
+owner's chat, a conductor, a worker, a Bot, a job's wake, a loop, a sub-agent, a
+workflow's step, a cron run) neither YOLO nor Trust shows a card for an ordinary tool, a browser operation or
+the AWS access tool. Trust shows one card a session for a dangerous cloud command (per
+CLI and service), a kind of denied command and a held Bot limit; YOLO shows none for
+these. A deny rule held for a person (a disk or home wipe, a refused protected-branch
+push, a reverse shell) shows its card on every call under both; a new limit beyond that
+(a held rule id in a category already held, or a scope check that closes a leak to a
+caller the decision does not name, is within it) needs a decision entry that supersedes
+[2026-12-21](../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)
+([security](../system-specs/modules/security.md), "What Trust and YOLO ask, in every
+kind of session"; AUTOSDE rule `yolo-and-trust-stay-unbound`).
 
 The duration is resolved from live config at activation time, so a value saved in
 Settings applies to the next activation without a restart. A 5-minute grace
@@ -791,10 +798,13 @@ configured, but there is no default-on egress boundary. A network namespace
 it. On Windows, opening a network share (`\\host\share`) signs in to that host,
 so a read of a share outside the usual places (the session's project folder, the
 home folder, a mapped drive's share, a WSL distro, the gateway's own folders)
-asks first rather than running as a read. Redaction does not cover the sign-in
-Windows sends, an approved read still opens the share, and a share named through
-a variable is not followed; the OS controls (blocking outbound TCP 445, restricting
-outgoing NTLM to a list of servers) are what cover every program.
+asks first rather than running as a read where someone can answer the card; a
+turn with nobody to answer runs it with no card. Redaction does not cover the
+sign-in Windows sends, an approved read still opens the share, and a share named
+through a variable is not followed. Outside Kiro Crew, restricting outgoing NTLM
+to a list of servers limits where the NTLM sign-in goes, and blocking outbound
+TCP 445 and 139 with the WebClient service off blocks SMB over TCP and WebDAV,
+not SMB over QUIC (UDP 443).
 
 **Regex and tokenizer command matching is not a shell parser.** The command gate
 normalizes aggressively (quoting, empty-string concatenation, `$HOME`/tilde,
@@ -837,10 +847,11 @@ commands cannot reach the user service manager or the session and accessibility
 buses, because their sockets are masked when the sandbox starts. A host process
 that removes the session bus socket and binds a new one at the same name makes
 the new one reachable to a sandbox started earlier (the manager's own socket sits
-in a directory masked whole, which that does not undo), and a session bus on an
-abstract socket has no name to mask. Scoping the sandbox's abstract sockets and
-signals with Landlock (kernel 6.12+) would close both; the macOS backend is not
-covered by this control.
+in a directory masked whole, which that does not undo). A session bus or an
+accessibility bus on an abstract socket has no name to mask, and the sandbox
+shares the host's network namespace, so either stays reachable. Scoping the
+sandbox's abstract sockets and signals with Landlock (kernel 6.12+) would close
+both abstract-socket cases; the macOS backend is not covered by this control.
 
 **Windows interop stays on inside the sandbox under WSL 2.** WSL 2 lets a Linux
 program start a Windows program (`explorer.exe`, `clip.exe`, `code`, any `.exe`
@@ -878,57 +889,34 @@ judged by its entropy, so an unlabelled secret in a format the table does not
 know reaches the output; see
 [the redaction tier decision](../decisions/2026-10-20-redaction-classifies-by-what-a-value-can-do.md).
 
-**An installed app's code is not sealed from a sandboxed shell.** Under
-`apps/<name>/` the OS sandbox seals only the app's `app.json` and the
-directories its manifest declares in `agentReadOnlyDirs`, and hides the files
-it declares in `credentialMasks` and the few app data paths Kiro Crew's own
-tables hide; the agent's file-edit tools refuse those and a few more app data
-files the core tables list (with the app's record while it holds such a fence). The registry checkouts
-under `app-sources/` are sealed whole, but the gateway starts an app's backend
-and loads its hooks and seams from the copy installs and updates make under
-`apps/<name>/`, not from its checkout, and the rest of that tree (the backend,
-`ui/`, `dist/`, skills and agents) is writable from a sandboxed shell. The
-gateway runs code from it later. In-process hooks and
-route handlers run inside the gateway with its privileges, and the hook
-reconciler reloads them when their files change on disk, with no restart. A
-file backend runs the changed code on its next start, under the `standard`
-sandbox where a sandbox backend applies and unconfined where none does
-(Windows, or a host whose operator turned isolation off). A former built-in's
-seams load from the tree once per gateway process. This part applies to a
-default install: an adopted former built-in runs from `apps/<name>/`, and 17 of
-the 20 apps pinned in `src/kiro_crew/apps/adoption-pins.json` no longer ship a
-copy in the package, so once adopted that tree is their only code. What holds
-it today is the tool approval prompt, which a new dashboard chat shows by
-default (`dashboard.default_approval_mode` `normal`) and an auto-approving mode
-does not; the built-in denied-command rules ship off, and none of them covers a
-write into this tree. An operator can make the tree read-only to a
-sandboxed shell with `agent.sandbox_readonly_paths` set to `~/.kiro/crew/apps`
-and one `agent.sandbox_readonly_exceptions` entry per app's
-`~/.kiro/crew/apps/<name>/data`
-([Read-only paths](../../src/kiro_crew/docs/configuration.md#read-only-paths)).
-The layer binds every sandboxed spawn the gateway makes for an app as well, so
-it does not suit every app:
+**An installed app's code is read-only to a sandboxed shell, with gaps.** Every
+`apps/<name>/` folder is sealed read-only for a sandboxed spawn and its `data/`
+stays writable (`sandbox_app_seal`, through the same layer as
+`agent.sandbox_readonly_paths`). The gateway starts an app's backend and loads
+its hooks and seams from that folder, so a write there would have run later
+outside the sandbox. The gateway's own installs and updates write it outside the
+sandbox. Three sandboxed gateway steps name their own app's folder in
+`extra_writable_dirs`, and that folder alone stays writable while they run: the
+spawn-time `npm install` of a Node backend, an app's lifecycle script
+(`setup.onEnable` and the like) and Python dependency provisioning. An app's long-running backend names nothing, so
+it can write only its `data/`. What stays open:
 
-- An app's backend can then write only in its `data/`. A Node backend whose
-  packages are not installed yet, as after every install or update, cannot
-  install them into its own folder and starts without them.
-- An app installed after the layer is set has no writable `data/`, for its
-  backend either, until its entry is added, and nothing logs that.
-- An exception that would re-open a path Kiro Crew seals or hides is skipped
-  with a `SECURITY: ignoring agent.sandbox_readonly_exceptions` line, so an app
-  whose manifest declares `agentReadOnlyDirs` or `credentialMasks` cannot have
-  one. Its `data/` then stays read-only to the agent's shell and to the install
-  of its Python requirements, so its backend starts without them; the backend
-  of an app that declares `credentialMasks` cannot write its `data/` either.
-- The layer is not enforced on Windows, with `agent.sandbox` `off`, or for a
+- An app whose `data/` holds a mask or a seal of its own (a declared
+  `credentialMasks` or `agentReadOnlyDirs`, or a core leaf such as
+  `apps/aws-control/data`), an app with no real `data/` folder, and an app
+  installed during a running session are not sealed until their next spawn. A
+  `data/` exception over a seal would be refused and leave the app's data
+  unwritable, so these apps keep the access they had.
+- The seal binds the folder a spawn started on. A session that is already
+  running keeps writing the old folder after an update swaps it.
+- A lifecycle script or `npm install` can rewrite its own app's folder, which is
+  the code the owner approved to run there.
+- An app's provisioned Python packages live in `data/.kirocrew-deps`
+  (`app_deps_dir`), inside the writable `data/`. A sandboxed shell can still add
+  or change a module or a `.pth` file there, and the app's backend loads it on its
+  next start. This is unchanged from before the seal and is not closed yet.
+- The seal is not enforced on Windows, with `agent.sandbox` `off`, or for a
   macOS spawn delegated to kiro-cli's own sandbox.
-
-Sealing `apps/` in the sandbox is not in place because each app's
-`data/` must stay writable, a seal on single files can be renamed around so
-`apps/` would have to be sealed whole, an app installed during a session would
-get no writable `data/` until the next spawn, a third-party backend may write
-in its own tree, and running apps from a gateway-owned copy instead needs a
-design. **Status: open, tracked in #51361; not sealed today.**
 
 **Write protection covers Kiro Crew's own trust root, not the user's shell
 startup files.** The agent's file tools refuse both reads and writes of the
@@ -1085,7 +1073,9 @@ open-ended. Stopping the daemon from outside the sandbox (`gradle --stop`,
 server,
 `tmux -S /tmp/kirocrew-<uid>/tmux-<uid>/<socket-name> display -p '#{pid}'`
 prints a tmux server's pid (the socket names are the files in that directory;
-where the gateway could not make the directory, it is tmux's own choice,
+where `/tmp/kirocrew-<uid>` could not be made private again, the gateway's warning
+names the `/tmp/kirocrew-<uid>-<random>/` directory it used instead; only where no
+private directory could be made is it tmux's own choice,
 `$TMUX_TMPDIR/tmux-<uid>/` when the command was handed one and
 `/tmp/tmux-<uid>/` otherwise, and `-L <socket-name>` reaches it) and
 `screen -ls` lists screen's sessions. On Linux with systemd,

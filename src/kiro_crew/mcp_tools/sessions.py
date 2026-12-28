@@ -17,6 +17,7 @@ every existing patch site.
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,27 +27,35 @@ from urllib.parse import urlencode
 from kiro_crew import mcp_core
 from kiro_crew.context_assembly.replay import REPLAY_ROLES
 from kiro_crew.history import ConversationLog, TranscriptBusy, TranscriptWithheld
+from kiro_crew.history_archive_tail import (
+    ArchivedRowsUnreadable,
+    forget_parsed_rows,
+    has_archive,
+)
 from kiro_crew.history_files import _sessions_dir
 from kiro_crew.history_search import (
     _searchable,
     search_coverage_note,
+    search_window_hint,
     semantic_coverage_note,
     split_title_scope,
 )
 from kiro_crew.mcp_page_fit import fit_page_reply
-from kiro_crew.mcp_session_read_fit import MAX_READ_REPLY_CHARS
+from kiro_crew.mcp_reply_limit import length, page_limit, reply_limit
 from kiro_crew.mcp_tools.catalog.sessions import (  # noqa: F401
     TOOL_CALL_OUTPUT_MAX_CHARS,
     schemas,
 )
+from kiro_crew.search_shown_text import installed_text
 from kiro_crew.validation import (
     GET_CHAT_SESSION_SCHEMA,
     LIST_SESSIONS_SCHEMA,
-    MAX_RESPONSE_LEN,
     SEARCH_CHAT_HISTORY_SCHEMA,
     sanitize_string,
     validate_tool_args,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Seconds a search waits for the gateway to split its Chinese runs. The first
 #: Chinese query on a host also loads the dictionary there (about 0.15 s).
@@ -326,7 +335,7 @@ def _release_search_log(cl: ConversationLog) -> None:
     """
     cl._folded_cache.clear()
     cl._snippet_cache.clear()
-    cl._msg_cache.clear()
+    forget_parsed_rows(cl)
     projection = cl._catalog_projection
     for store in (projection._index, projection._vectors):
         if store is not None:
@@ -347,6 +356,9 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
     limit = args.get("limit", 10)
     all_workspaces = args.get("all_workspaces", False)
     crew = args.get("crew")
+    window = args.get("window", 0)
+    if crew and window:
+        return "window searches this gateway's history only; call it without crew."
     if crew:
         # Remote crew scope: read that crew's sessions over the tunnel. Local
         # filters (before/after/all_workspaces) do not apply in this v1.
@@ -397,10 +409,17 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
             limit=mcp_core._search_history_scan(query),
             snippets=False,
             meaning_accept=in_scope,
+            window=window,
+            # Incognito and temporary rows never surface here, so they take no
+            # window slot either: every window is a slice of the visible sessions.
+            visible_only=True,
         )
         # Said in the reply, empty or not: a session older than the scan window was
-        # never searched, and "no matches" must not read as "not in history".
-        coverage_note = search_coverage_note(ranked)
+        # never searched, and "no matches" must not read as "not in history". The
+        # hint names the window that searches the next older sessions.
+        coverage_note = " ".join(
+            note for note in (search_coverage_note(ranked), search_window_hint(ranked)) if note
+        )
         # While the meaning index is still being built, a missing hit may still arrive.
         semantic_note = semantic_coverage_note(ranked)
         # A leading ``title:`` term only picks which titles qualify; the transcript
@@ -438,10 +457,23 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
                 snippet = meta.get("snippet") or ""
             else:
                 snippet = mcp_core._extract_history_snippet(rows_for_snippet, snippet_query)
+                if (
+                    snippet_query.casefold() not in snippet.casefold()
+                    and meta.get("match") != "title"
+                    and has_archive(cl, key)
+                ):
+                    # A row a size rotation archived may hold a better match, or the only one.
+                    try:
+                        rows_for_snippet = cl.derive_messages_full(key)
+                        snippet = mcp_core._extract_history_snippet(rows_for_snippet, snippet_query)
+                    except (TranscriptBusy, OSError):
+                        logger.warning("archived rows of %s unread", key, exc_info=True)
+                    except TranscriptWithheld:
+                        continue
             results.append(
                 {
                     "session_key": key,
-                    "title": meta.get("title") or key,
+                    "title": installed_text(str(meta.get("title") or key)),
                     "date": meta.get("created") or "",
                     "snippet": snippet,
                     "match": meta.get("match"),
@@ -596,8 +628,11 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
     # Through the derivation seam: the line checked above is a snapshot, and a
     # writer can tighten it before the rows are read; the seam validates the
     # line with the rows under one lock. Same refusal as above.
+    whole = True
     try:
         messages = cl.derive_recent(key, max_messages=max_messages, roles=REPLAY_ROLES)
+    except ArchivedRowsUnreadable as exc:
+        messages, whole = exc.rows, False
     except TranscriptBusy:
         # The seam could not take the transcript lock in time (its own save, a
         # cron append, a second gateway). Not private -- say retry, not refused.
@@ -616,7 +651,9 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
             outcome="refused_incognito",
         )
         return "That conversation is private (incognito/temporary) and cannot be read."
-    if not messages:
+    finally:
+        forget_parsed_rows(cl)
+    if not messages and whole:
         mcp_core.sel().log_tool_invocation(
             session_key=session_key,
             source="mcp",
@@ -626,7 +663,10 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
         return mcp_core._redact_history_output(f"Conversation `{key}` has no readable messages.")
 
     title = meta.get("title") or key
-    output = _transcript_reply(f"\U0001f4dc Conversation: **{title}**  ·  `{key}`", messages)
+    header = f"\U0001f4dc Conversation: **{title}**  ·  `{key}`"
+    if not whole:
+        header += "\n(Older messages of this conversation could not be read, so some are missing.)"
+    output = _transcript_reply(header, messages)
     mcp_core.sel().log_tool_invocation(
         session_key=session_key,
         source="mcp",
@@ -643,11 +683,13 @@ def _transcript_reply(header: str, messages: list[dict]) -> str:
     The cut keeps the first ``MAX_RESPONSE_LEN`` characters of the sanitized reply,
     so a long read would stop inside a message, with its only sign at the end. A
     reply that fits, or holds one message, is the plain rendering. Otherwise the
-    reply keeps the oldest messages, sized by raw length to ``MAX_READ_REPLY_CHARS``
+    reply keeps the oldest messages, sized by raw length to ``page_limit``
     (at least one) and checked against the cut by ``fit_page_reply``, and a line under
     the title names the newer ones left out and the ``max_messages`` that reads them.
     The oldest are kept because ``max_messages`` counts back from the newest: that
     call reaches every message left out while the conversation does not grow.
+
+    An engine that cuts a tool result shorter moves both figures (``mcp_reply_limit``).
 
     shortcut: a message added between the two reads moves the window, so the second
     read skips that many; the note says so, and a race-free resume needs an offset
@@ -672,23 +714,24 @@ def _transcript_reply(header: str, messages: list[dict]) -> str:
             lines += [row, ""]
         return mcp_core._redact_history_output("\n".join(lines))
 
+    ceiling = reply_limit()
     text = render({"entries": rows, "next_offset": len(rows)})
     # One message has no boundary to cut at, so it goes out whole for the tool layer to cut.
-    if len(rows) == 1 or len(text) * 3 <= MAX_RESPONSE_LEN:
+    if len(rows) == 1 or len(text) * 3 <= ceiling:
         return text
-    if len(sanitize_string(text)) <= MAX_RESPONSE_LEN:
+    if length(sanitize_string(text)) <= ceiling:
         return text
     # Sized by raw length, so the render below is usually the only one: fit_page_reply
     # returns it when it fits, and leaves more out when sanitizing lengthens it.
     # shortcut: text sanitizing shrinks (hidden characters) keeps fewer messages than
     # would fit; size by the sanitized rows if such chats turn up.
-    room = MAX_READ_REPLY_CHARS - len(render({"entries": [], "next_offset": 0}))
+    room = page_limit() - length(render({"entries": [], "next_offset": 0}))
     shown = 0
-    while shown < len(rows) and room >= len(rows[shown]) + 2:
-        room -= len(rows[shown]) + 2
+    while shown < len(rows) and room >= length(rows[shown]) + 2:
+        room -= length(rows[shown]) + 2
         shown += 1
     if not shown:
-        # The oldest message passes the budget alone: it goes first, under the note,
+        # The oldest message passes the cut alone: it goes first, under the note,
         # and the tool layer cuts it.
         return render({"entries": rows[:1], "next_offset": 1})
     page = {"entries": rows[:shown], "has_more": True, "next_offset": shown}

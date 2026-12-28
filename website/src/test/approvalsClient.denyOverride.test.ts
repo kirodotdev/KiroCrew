@@ -18,6 +18,11 @@ describe('coordinatorDenyOverrideMeta', () => {
     })
   })
 
+  it('carries which one answer the server takes', () => {
+    expect(coordinatorDenyOverrideMeta({ deny_override_rule: 'r', deny_override_session_only: '1' })).toEqual({ deny_override_rule: 'r', deny_override_session_only: '1' })
+    expect(coordinatorDenyOverrideMeta({ deny_override_rule: 'r', deny_override_once_only: '1' })).toEqual({ deny_override_rule: 'r', deny_override_once_only: '1' })
+  })
+
   it('is empty for a record with no rule', () => {
     expect(coordinatorDenyOverrideMeta({})).toEqual({})
     expect(coordinatorDenyOverrideMeta({ deny_override_rule: '', deny_override_reason: 'x' })).toEqual({})

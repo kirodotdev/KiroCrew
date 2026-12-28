@@ -52,6 +52,7 @@ const { createUpdateReporter } = require("./runtime/update/state-reporter");
 const { createManagedLane } = require("./runtime/update/managed-lane");
 const { runStartupApply: applyArmedUpdateAtStart } = require("./runtime/update/startup-apply");
 const { createFeedLane } = require("./runtime/update/feed-lane");
+const { createWinPrepare } = require("./runtime/update/win-prepare");
 const { windowsSystemRoot } = require("./find-bin");
 
 // The Linux package formats this app ships. A format is BOTH the feed
@@ -1002,7 +1003,10 @@ function configureUpdater(autoUpdater) {
 function classifyError(err) {
   const raw = String((err && err.message) || err || "");
   const code = (err && err.code) || "";
-  const status = err && (err.statusCode || err.status);
+  // builder-util-runtime's HttpExecutor.doDownload puts a download's status in
+  // its message only: `Cannot download "<url>", status 504: Gateway Timeout`.
+  const downloadStatus = /^Cannot download ".*", status (\d{3}):/.exec(raw);
+  const status = (err && (err.statusCode || err.status)) || (downloadStatus ? Number(downloadStatus[1]) : undefined);
   const detail = raw.split("\n")[0].slice(0, 200);
 
   // Order matters: check the specific signals before the generic HTTP one,
@@ -1010,14 +1014,24 @@ function classifyError(err) {
   if (code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" || /Cannot find channel/i.test(raw)) {
     return { code: "no-release", detail };
   }
+  if (code === "ENOSPC") {
+    return { code: "disk-space", detail };
+  }
   if (code === "ERR_UPDATER_NO_CHECKSUM" || code === "ERR_KIROCREW_UPDATE_UNVERIFIED" || /sha512|checksum/i.test(raw)) {
     return { code: "integrity", detail };
   }
-  if (/ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|socket hang up|timed? ?out/i.test(`${code} ${raw}`)) {
-    return { code: "offline", detail };
-  }
+  // A status means the server answered, so it decides before any text test:
+  // the 408 and 504 reason phrases ("Request Timeout", "Gateway Timeout") are
+  // not a missing network.
   if (typeof status === "number") {
     return { code: "server", detail, httpStatus: status };
+  }
+  // `offline` means no response arrived: a network error code, or the
+  // library's own idle-socket error (builder-util-runtime's HttpExecutor
+  // raises "Request timed out" with no code). Any other "timed out" is a local
+  // step and falls through.
+  if (/ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|socket hang up/i.test(`${code} ${raw}`) || raw === "Request timed out") {
+    return { code: "offline", detail };
   }
   if (code === "ERR_UPDATER_INVALID_UPDATE_INFO" || /ENOENT/i.test(`${code} ${raw}`)) {
     return { code: "misconfigured", detail };
@@ -1140,6 +1154,8 @@ function initAutoUpdate(deps) {
     // caller (ipc-registrar.js) to a variable the renderer updates via
     // update:notify-policy-governed once the gateway status is known.
     isPolicyGoverned = () => false,
+    // win32 only: unpacks a downloaded update beside the install (win-prepare.js).
+    winPrepare = osPlatform === "win32" ? createWinPrepare({ log }) : null,
     // The managed lane's armed-update record (runtime/update/update-arm.js), the
     // client for the gateway's own record (gateway-arm.js) and a start-time
     // apply failure to show once. All optional: absent, the lane arms in memory
@@ -1153,6 +1169,9 @@ function initAutoUpdate(deps) {
     isOsSessionEnding = () => false,
     // Linux signed-manifest check (runtime/update/linux-manifest.js); tests stub it.
     verifyLinuxUpdate = undefined,
+    // Feed lane, macOS: see createFeedLane. Optional.
+    onInstallStarting = undefined,
+    showInstallWindow = undefined,
   } = deps;
 
   // Linux install shape. Resolved once, and BEFORE getInfo() is defined: the
@@ -1356,6 +1375,9 @@ function initAutoUpdate(deps) {
     launchCheckDelayMs: LAUNCH_CHECK_DELAY_MS,
     checkIntervalMs: CHECK_INTERVAL_MS,
     isPolicyGoverned,
+    ...(onInstallStarting ? { onInstallStarting } : {}),
+    ...(showInstallWindow ? { showInstallWindow } : {}),
+    winPrepare,
   });
 }
 

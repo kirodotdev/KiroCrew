@@ -12,11 +12,19 @@ import os
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 from test_worktree_create import _passthrough_spawn, _sandbox_exec_reason
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+
+class _Slot(SimpleNamespace):
+    """A slot stand-in compared by identity and held weakly, as the scope holds a ``_ChatSlot``."""
+
+    __eq__ = object.__eq__
+    __hash__ = object.__hash__
 
 
 def _git(cwd, *args: str) -> str:

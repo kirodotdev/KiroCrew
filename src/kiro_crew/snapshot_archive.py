@@ -41,7 +41,8 @@ from kiro_crew.snapshot_components import (
 )
 from kiro_crew.sqlite_uri import read_only_uri
 
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+#: The last range is what Python reads a name that is not valid UTF-8 as: no terminal takes it.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
 def _escape_one(ch: str) -> str:
@@ -1305,6 +1306,14 @@ def _records_omission_of(skips: frozenset[PurePath] | None, rel: str) -> bool:
         return False
     path = PurePath(rel)
     return any(path == skip or skip in path.parents for skip in skips)
+
+
+def _could_not_carry(snap: Path, rel: str) -> bool:
+    """Whether the EXTRACTED bundle *snap* lacks the file *rel* and lists it as skipped.
+
+    A replace keeps the live document then: the absence says nothing about it.
+    """
+    return not (snap / rel).is_file() and _records_omission_of(_recorded_skips(snap), rel)
 
 
 def _bundle_lacks_all(bundle: Path, paths: list[str]) -> bool:

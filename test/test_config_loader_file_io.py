@@ -204,9 +204,10 @@ class TestConfigCache:
                 injected["done"] = True
                 self._write(cfg_file, {"agent": {"model": "v1"}})
                 st = cfg_file.stat()
+                # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
                 _os.utime(
                     cfg_file,
-                    ns=(st.st_atime_ns + 1_000_000_000, st.st_mtime_ns + 1_000_000_000),
+                    ns=(st.st_atime_ns + 2_000_000_000, st.st_mtime_ns + 2_000_000_000),
                 )
             return content
 

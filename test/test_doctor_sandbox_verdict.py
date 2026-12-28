@@ -192,11 +192,13 @@ def _resolve_launcher(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     installed kirocrew service would leak its own unit contents into these
     verdicts. Absent file = best-effort read finds nothing = attachment verdict
     stands, which is the CI baseline too. A test that wants a directive
-    present writes the file."""
+    present writes the file. The host's systemd does not answer either."""
     launcher = tmp_path / "kirocrew"
     launcher.write_text("#!/bin/sh\n")
     monkeypatch.setattr(service_linux, "kirocrew_bin", lambda: str(launcher))
     monkeypatch.setattr(service_linux, "UNIT_PATH", tmp_path / "kirocrew.service")
+    silent = service_linux._UnitState("system", None)
+    monkeypatch.setattr(service_linux, "_unit_state", lambda *, user: silent)
     return launcher.resolve()
 
 
@@ -344,6 +346,7 @@ class TestProfileAbsent:
         assert "❌" in out
         assert "not installed" in out
         assert "kirocrew service install" in out
+        assert "If something has to stop first, the command says" in " ".join(out.split())
         assert "cannot be verified from this shell" not in out
         assert issues
 
@@ -430,6 +433,33 @@ class TestServiceProfileApplies:
             encoding="utf-8",
         )
         assert cli_doctor._service_profile_applies(profile, apparmor.PROFILE_NAME)
+
+    @pytest.mark.parametrize(
+        ("in_the_file", "load", "unit_id", "loaded", "applies"),
+        [
+            pytest.param("", "loaded", "kirocrew", "kirocrew-userns", False, id="set"),
+            pytest.param("AppArmorProfile=x\n", "loaded", "kirocrew", "", True, id="reset"),
+            pytest.param("AppArmorProfile=x\n", "loaded", "kirocrew", None, False, id="no-answer"),
+            pytest.param("AppArmorProfile=x\n", "not-found", "kirocrew", "", False, id="unloaded"),
+            pytest.param("AppArmorProfile=x\n", "loaded", "other", "", False, id="another-unit"),
+        ],
+    )
+    def test_a_drop_in_counts_as_systemd_has_loaded_it(
+        self, monkeypatch, tmp_path, in_the_file, load, unit_id, loaded, applies
+    ) -> None:
+        """systemd merges the drop-ins, so its loaded value outranks the unit file. The
+        file decides where systemd gives no value for our unit."""
+        launcher = _resolve_launcher(monkeypatch, tmp_path)
+        profile = tmp_path / "profile"
+        profile.write_text(
+            f'profile {apparmor.PROFILE_NAME} "{launcher}" flags=(unconfined) {{}}\n',
+            encoding="utf-8",
+        )
+        (tmp_path / "kirocrew.service").write_text(f"[Service]\n{in_the_file}", encoding="utf-8")
+        state = service_linux._UnitState("system", load, unit_id=f"{unit_id}.service")
+        monkeypatch.setattr(service_linux, "_unit_state", lambda *, user: state)
+        monkeypatch.setattr(service_linux, "_loaded_property", lambda name, *, user: loaded)
+        assert cli_doctor._service_profile_applies(profile, apparmor.PROFILE_NAME) is applies
 
     def test_undecodable_unit_bytes_do_not_crash_the_verdict(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

@@ -1030,8 +1030,13 @@ class TestGetOrCreatePoolClaim:
     """Test get_or_create claiming from warm pool."""
 
     @pytest.mark.asyncio
-    async def test_claims_from_pool_on_new_session(self, cfg):
+    async def test_claims_from_pool_on_new_session(self, cfg, monkeypatch):
+        from kiro_crew.acp import kas_background_jobs
         from kiro_crew.providers.acp import AcpProvider
+
+        # A KAS chat that gets background jobs cold-starts; this one pins the pool, so
+        # agent-started turns are off and the chat gets no jobs.
+        monkeypatch.setattr(kas_background_jobs, "started_turns_on", lambda cfg=None: False)
 
         cfg.session.pool_size = 1
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
@@ -1060,12 +1065,17 @@ class TestGetOrCreatePoolClaim:
         await mgr.close_all()
 
     @pytest.mark.asyncio
-    async def test_pool_claim_resets_stale_context_and_skips_compaction(self, cfg):
+    async def test_pool_claim_resets_stale_context_and_skips_compaction(self, cfg, monkeypatch):
         """End-to-end: a pooled provider carrying a previous session's
         context stats must not hand them to the claiming session. The claim
         path calls client.rekey(), whose reset makes the first turn-end
         check_context_usage read 0%/unknown instead of firing compaction on
         an empty conversation."""
+        from kiro_crew.acp import kas_background_jobs
+
+        # A KAS chat that gets background jobs cold-starts; this one pins the pool, so
+        # agent-started turns are off and the chat gets no jobs.
+        monkeypatch.setattr(kas_background_jobs, "started_turns_on", lambda cfg=None: False)
         from kiro_crew.acp.client import AcpClient
         from kiro_crew.providers.acp import AcpProvider
 

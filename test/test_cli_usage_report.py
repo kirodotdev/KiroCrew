@@ -1,10 +1,12 @@
 """``kirocrew usage``: the terminal spend report over the series rows.
 
-``usage_series.build_report`` aggregates the rows ``usage_series.load_rows`` reads
+``usage_rows.build_report`` aggregates the rows ``usage_rows.load_rows`` reads
 (the "Spend over time" chart's population: the whole install, subagent turns
 included) and ``cli_commands._usage_report`` prints them. Shards are seeded into a
-tmp dir through the usage facade's ``_TOKEN_USAGE_DIR``, never the real data home,
-and every clock the window reads is frozen at one local wall time.
+throwaway data home (``KIROCREW_HOME``), never the real one: the CLI reads the data
+home's shard directory and never loads the usage facade, so the facade's
+``_TOKEN_USAGE_DIR`` override does not reach it. Every clock the window reads is
+frozen at one local wall time.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import kiro_crew.cli_commands_usage as cli_usage_mod
 import kiro_crew.dashboard.handlers.usage as usage_mod
 import kiro_crew.dashboard.handlers.usage_series as series_mod
 import kiro_crew.dashboard.handlers.usage_spend as spend_mod
+import kiro_crew.usage_rows as rows_mod
 from kiro_crew import cli_commands, cli_parser_gateway
 from kiro_crew.testing.clock import ManualClock
 
@@ -56,17 +59,18 @@ def _record(back: int, **fields) -> dict:
 @pytest.fixture
 def shards(tmp_path, monkeypatch):
     """Seed shards by day offset: ``shards({0: [record, ...], 2: [...]})``."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     clock = ManualClock(start=FROZEN_LOCAL.timestamp())
     clock.install(monkeypatch, usage_mod, time=False, datetime=True)
-    clock.install(monkeypatch, series_mod, time=True, datetime=True)
+    clock.install(monkeypatch, series_mod, time=False, datetime=True)
+    clock.install(monkeypatch, rows_mod, time=True, datetime=True)
     clock.install(monkeypatch, spend_mod, time=True, datetime=False)
     clock.install(monkeypatch, cli_usage_mod, time=False, datetime=True)
-    shard_dir = tmp_path / "tokens"
-    shard_dir.mkdir()
-    monkeypatch.setattr(usage_mod, "_TOKEN_USAGE_DIR", shard_dir)
-    monkeypatch.setattr(series_mod, "_SCAN_CACHE", None)
-    monkeypatch.setattr(series_mod, "_SCAN_CACHE_KEY", None)
-    monkeypatch.setattr(series_mod, "_SCAN_CACHE_TS", 0.0)
+    shard_dir = rows_mod.token_usage_dir()
+    shard_dir.mkdir(parents=True)
+    monkeypatch.setattr(rows_mod, "_SCAN_CACHE", None)
+    monkeypatch.setattr(rows_mod, "_SCAN_CACHE_KEY", None)
+    monkeypatch.setattr(rows_mod, "_SCAN_CACHE_TS", 0.0)
 
     def seed(by_day: dict[int, list[dict]]) -> None:
         for back, records in by_day.items():
@@ -263,16 +267,14 @@ class TestNotReportedCells:
 
 class TestTruncation:
     def test_rows_dropped_before_a_window_with_a_first_day_shard_are_not_disclosed(self):
-        rows = [series_mod._Row(_day(0), 0.0, "s", "dashboard", "a", "m", 1.0)]
+        rows = [rows_mod._Row(_day(0), 0.0, "s", "dashboard", "a", "m", 1.0)]
 
-        report = series_mod.build_report(
-            rows, days=3, dropped=5, complete_from=_day(2), today=TODAY
-        )
+        report = rows_mod.build_report(rows, days=3, dropped=5, complete_from=_day(2), today=TODAY)
 
         assert (report["truncated"], report["complete_from"]) == (False, None)
 
     def test_rows_dropped_inside_the_window_are_disclosed(self, shards, monkeypatch, capsys):
-        monkeypatch.setattr(series_mod, "MAX_ROWS", 2)
+        monkeypatch.setattr(rows_mod, "MAX_ROWS", 2)
         shards({0: [_record(0)], 1: [_record(1)], 2: [_record(2), _record(2)]})
 
         report = _report(capsys, "--days", "3")
@@ -282,7 +284,7 @@ class TestTruncation:
         assert "may undercount" in table and f"every turn from {_day(1)} on is counted" in table
 
     def test_a_cap_tripped_inside_the_newest_shard_names_no_day(self):
-        report = series_mod.build_report([], days=2, dropped=1, complete_from=None, today=TODAY)
+        report = rows_mod.build_report([], days=2, dropped=1, complete_from=None, today=TODAY)
 
         assert (report["truncated"], report["complete_from"]) == (True, None)
 

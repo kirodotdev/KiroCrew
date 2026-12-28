@@ -79,9 +79,7 @@ def subagent_host_refusal(runtime: Any, *, chat_shared: bool = False, log: bool 
 
         if sandbox_tier_tightened(runtime.sandbox_mode, KiroCrewConfig.load().agent.sandbox):
             return "agent.sandbox is tighter than the parent's KAS process"
-        engine = getattr(harness, "bundle_engine_version", "") or getattr(
-            harness, "relay_engine_version", ""
-        )
+        engine = getattr(harness, "bundle_engine_version", "")
         if not engine_shares_chats(engine if isinstance(engine, str) else None):
             if log:
                 logger.info(

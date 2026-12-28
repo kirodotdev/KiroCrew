@@ -25,6 +25,7 @@ from kiro_crew.subagent_persistence_layout import (
     _CLEANUP_IDENTITY_LOCK,
     _LIVE_CLEANUP_HINTS,
     _LIVE_CLEANUP_IDENTITIES,
+    SUBAGENT_CONVERSATION_PREFIX,
     _agent_dir,
     _atomic_write,
     _delete_cleanup_identities_file,
@@ -693,6 +694,22 @@ def forget_live_run_state(agent_id: str) -> None:
     _LIVE_RUN_STATES.pop(_live_run_key(agent_id), None)
 
 
+def _forget_inherited_session_record(agent_id: str) -> None:
+    """Delete the session record the run inherited its parent's memory choice into.
+
+    Called once the run folder is gone. Only that record goes: one holding anything
+    more is kept, and its lock sentinel is the sessions janitor's
+    (``session_staging_sweep``). Blocking; never raises.
+    """
+    # Deferred: the persistence modules load without the memory-provider package.
+    from kiro_crew.memory_provider.resolver import forget_inherited_snapshot
+
+    try:
+        forget_inherited_snapshot(SUBAGENT_CONVERSATION_PREFIX + agent_id)
+    except Exception:  # noqa: BLE001 - a kept record is the state before this sweep
+        logger.debug("inherited session record of %s not removed", agent_id, exc_info=True)
+
+
 def delete_agent_folder(agent_id: str) -> None:
     """Remove the entire agent directory and its in-process identity fallback."""
     d = _agent_dir(agent_id)
@@ -704,6 +721,8 @@ def delete_agent_folder(agent_id: str) -> None:
             _delete_panel_dismissal(agent_id)
             _LIVE_CLEANUP_IDENTITIES.pop(agent_id, None)
             _LIVE_CLEANUP_HINTS.discard(agent_id)
+    if not d.exists():
+        _forget_inherited_session_record(agent_id)
 
 
 # ── list orphans ─────────────────────────────────────────────────────

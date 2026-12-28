@@ -38,13 +38,16 @@ vi.mock('../pages/knowledge/DetailView', () => ({
 }))
 
 vi.mock('../pages/knowledge/KnowledgeGraph', () => ({
-  default: ({ highlightEntity, onSelectEntity }: {
-    highlightEntity: string | null
-    onSelectEntity: (name: string) => void
+  default: ({ selectedEntity, onSelectEntity, onOpenItem }: {
+    selectedEntity: string | null
+    onSelectEntity: (name: string | null) => void
+    onOpenItem: (id: string) => void
   }) => (
     <div>
-      <span>highlight:{highlightEntity ?? 'none'}</span>
+      <span>selected:{selectedEntity ?? 'none'}</span>
       <button onClick={() => onSelectEntity('Ledger')}>stub-graph-pick</button>
+      <button onClick={() => onSelectEntity(null)}>stub-graph-close</button>
+      <button onClick={() => onOpenItem('i9')}>stub-graph-open-doc</button>
     </div>
   ),
 }))
@@ -437,7 +440,7 @@ describe('KnowledgePage — view tabs', () => {
     expect(document.activeElement).toBe(graphTab)
     expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', graphTab.id)
     // Waits for the lazy KnowledgeGraph import behind Suspense to resolve and render.
-    expect(await screen.findByText('highlight:none', {}, LAZY_GRAPH_IMPORT())).toBeInTheDocument()
+    expect(await screen.findByText('selected:none', {}, LAZY_GRAPH_IMPORT())).toBeInTheDocument()
     fireEvent.keyDown(graphTab, { key: 'End' })
     expect(screen.getByRole('tab', { name: /Settings/ })).toHaveAttribute('aria-selected', 'true')
     fireEvent.keyDown(screen.getByRole('tab', { name: /Settings/ }), { key: 'Home' })
@@ -571,55 +574,24 @@ describe('KnowledgePage — sources tab and ingest', () => {
 })
 
 describe('KnowledgePage — graph tab', () => {
-  it('mounts the graph lazily and shows no entity section until one is picked', async () => {
+  // The graph lists an open entity's documents itself (KnowledgeGraphCoverage.test.tsx);
+  // the page holds which entity is open and opens a document the graph names.
+  it('mounts the graph lazily with no entity open, and keeps the one it opens', async () => {
     render(<KnowledgePage />, { wrapper: Wrapper })
     await userEvent.click(await screen.findByRole('tab', { name: /Graph View/ }))
-    expect(await screen.findByText('highlight:none')).toBeInTheDocument()
-    expect(screen.queryByText('Items mentioning:')).not.toBeInTheDocument()
+    // Waits for the lazy KnowledgeGraph import behind Suspense to resolve and render.
+    expect(await screen.findByText('selected:none', {}, LAZY_GRAPH_IMPORT())).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'stub-graph-pick' }))
+    expect(await screen.findByText('selected:Ledger')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'stub-graph-close' }))
+    expect(await screen.findByText('selected:none')).toBeInTheDocument()
   })
 
-  it('lists the items that mention the entity selected in the graph', async () => {
+  it('opening a document from the graph returns to the list tab with that document open', async () => {
     render(<KnowledgePage />, { wrapper: Wrapper })
     await userEvent.click(await screen.findByRole('tab', { name: /Graph View/ }))
-    await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-pick' }))
-    expect(await screen.findByText('Items mentioning:')).toBeInTheDocument()
-    expect(await screen.findByText('Ledger design')).toBeInTheDocument()
-    expect(mockKnowledgeApi.mock.calls.some(c => String(c[0]) === '/entities/by-name/Ledger/items')).toBe(true)
-  })
-
-  it('says so when the selected entity has no items', async () => {
-    entityItemsFixture = []
-    render(<KnowledgePage />, { wrapper: Wrapper })
-    await userEvent.click(await screen.findByRole('tab', { name: /Graph View/ }))
-    await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-pick' }))
-    expect(await screen.findByText('No items found')).toBeInTheDocument()
-  })
-
-  it('gives the entity box clear button a resting fill and a strong edge on its tint', async () => {
-    render(<KnowledgePage />, { wrapper: Wrapper })
-    await userEvent.click(await screen.findByRole('tab', { name: /Graph View/ }))
-    await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-pick' }))
-    await screen.findByText('Items mentioning:')
-    const clear = screen.getByRole('button', { name: 'Clear entity selection' })
-    expect(clear).toHaveClass('bg-bg-elevated', 'border-border-strong')
-    expect(clear).not.toHaveClass('bg-transparent')
-    expect(clear).not.toHaveClass('border-border')
-  })
-
-  it('clearing the entity selection removes the section', async () => {
-    render(<KnowledgePage />, { wrapper: Wrapper })
-    await userEvent.click(await screen.findByRole('tab', { name: /Graph View/ }))
-    await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-pick' }))
-    await screen.findByText('Items mentioning:')
-    await userEvent.click(screen.getByRole('button', { name: 'Clear entity selection' }))
-    await waitFor(() => expect(screen.queryByText('Items mentioning:')).not.toBeInTheDocument())
-  })
-
-  it('opening an entity item returns to the list tab with that item open', async () => {
-    render(<KnowledgePage />, { wrapper: Wrapper })
-    await userEvent.click(await screen.findByRole('tab', { name: /Graph View/ }))
-    await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-pick' }))
-    await userEvent.click(await screen.findByText('Ledger design'))
+    // Waits for the lazy KnowledgeGraph import behind Suspense to resolve and render.
+    await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-open-doc' }, LAZY_GRAPH_IMPORT()))
     expect(await screen.findByText('detail:i9')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'stub-back' }))
     await waitFor(() => expect(screen.queryByText('detail:i9')).not.toBeInTheDocument())
@@ -632,8 +604,8 @@ describe('KnowledgePage — graph tab', () => {
     // The suggestion row carries the entity type and name, nothing else.
     const hit = await screen.findByRole('button', { name: 'concept Ledger' })
     await userEvent.click(hit)
-    expect(await screen.findByText('highlight:Ledger')).toBeInTheDocument()
-    expect(await screen.findByText('Items mentioning:')).toBeInTheDocument()
+    // Waits for the lazy KnowledgeGraph import behind Suspense to resolve and render.
+    expect(await screen.findByText('selected:Ledger', {}, LAZY_GRAPH_IMPORT())).toBeInTheDocument()
   })
 
   it('an autocomplete row shows no count, even for a stray mention_count of 0', async () => {

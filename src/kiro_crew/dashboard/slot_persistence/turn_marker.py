@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from kiro_crew.dashboard.chat_delivery import (
     ATTACHMENT_LIST_MAX_ITEMS,
     ATTACHMENT_PATH_MAX_LEN,
+    DELAYED_DELIVERY_META_KEY,
     normalize_send_id,
 )
 from kiro_crew.dashboard.state import (
@@ -94,7 +95,9 @@ def _local_turn_generation(meta: Mapping[str, object]) -> int:
 
 _LOCAL_TURN_PROMPT_ROLES = frozenset({"user", "nudge", "subagent", "inject"})
 #: The row's identity (``mid``, the client's ``sendId``), its attachment lists, the
-#: inject kind, and the marks that say whose text the row is. Each mark only ever
+#: inject kind, the marks that say whose text the row is, and the inbox deliveries it
+#: took (``session_deliver.DELIVERY_ID_META_KEY``: one id, or the list of a turn that took
+#: several), which stop the inbox from delivering them again. Each mark only ever
 #: narrows what a later reader does with the row (Regenerate sends a marked row as
 #: context, a card's Continue keeps the card's limits), so a planted one can cost
 #: a row something but never gain it anything.
@@ -104,6 +107,8 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
     "dirs",
     "injectKind",
     "sendId",
+    DELAYED_DELIVERY_META_KEY,
+    "exclude_from_recap",
     "textInjected",
     "cardOrigin",
     "slackText",
@@ -111,18 +116,24 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
     "channelOrigin",
     "turnActor",
     "appLabel",
+    "webhookLabel",
+    "outOfMemory",
     "author",
+    "inboxDeliveryId",
 )
 #: Marks kept only as the literal ``True`` their writers stamp.
 _LOCAL_TURN_PROMPT_TRUE_MARKS = (
+    DELAYED_DELIVERY_META_KEY,
+    "exclude_from_recap",
     "textInjected",
     "cardOrigin",
     "slackText",
     "personAuthorityWithheld",
     "channelOrigin",
+    "outOfMemory",
 )
 #: Marks kept as a non-empty string, bounded like the identity fields.
-_LOCAL_TURN_PROMPT_LABEL_MARKS = ("turnActor", "appLabel")
+_LOCAL_TURN_PROMPT_LABEL_MARKS = ("turnActor", "appLabel", "webhookLabel")
 #: Bounds on the opening-row copy the marker retains. The attachment bounds are
 #: the send path's own (``chat_delivery.ATTACHMENT_LIST_MAX_ITEMS`` entries of
 #: ``ATTACHMENT_PATH_MAX_LEN`` chars), so every row the send path accepts fits
@@ -149,19 +160,19 @@ def local_turn_prompt_within_bounds(prompt: Mapping[str, object]) -> bool:
     never written, and again at restore (:func:`_local_turn_prompt`) because
     the metadata line is a writable file. ``content`` and ``author`` are bounded
     only through the serialized total; ``ts``, ``mid``, ``injectKind``, the label
-    marks and each attachment path are bounded per field, and the attachment
-    lists per count. ``sendId`` has its own shape bound (``normalize_send_id``).
+    marks, each inbox delivery id and each attachment path are bounded per field, and
+    those lists per count. ``sendId`` has its own shape bound (``normalize_send_id``).
     """
     ts = prompt.get("ts")
     if isinstance(ts, str) and len(ts) > _LOCAL_TURN_PROMPT_MAX_FIELD_CHARS:
         return False
     meta = prompt.get("meta")
     if isinstance(meta, Mapping):
-        for key in ("mid", "injectKind", *_LOCAL_TURN_PROMPT_LABEL_MARKS):
+        for key in ("mid", "injectKind", "inboxDeliveryId", *_LOCAL_TURN_PROMPT_LABEL_MARKS):
             value = meta.get(key)
             if isinstance(value, str) and len(value) > _LOCAL_TURN_PROMPT_MAX_FIELD_CHARS:
                 return False
-        for key in ("files", "dirs"):
+        for key in ("files", "dirs", "inboxDeliveryId"):
             value = meta.get(key)
             if isinstance(value, list):
                 if len(value) > _LOCAL_TURN_PROMPT_MAX_ATTACHMENTS:
@@ -185,9 +196,9 @@ def _local_turn_prompt(meta: Mapping[str, object]) -> dict | None:
     ordinary writable file, so every field is re-checked rather than trusted.
     A copy that is not a dict, names a role that never opens a turn, or has
     no content is dropped. ``meta`` is reduced to the row's identity, its
-    attachment lists, the inject kind and the marks that say whose text it is
-    (:data:`_LOCAL_TURN_PROMPT_META_KEYS`); a restored row must not arrive
-    wearing a flag that grants a later reader anything, so the person-typed
+    attachment lists, the inject kind, the marks that say whose text it is and the
+    inbox deliveries it took (:data:`_LOCAL_TURN_PROMPT_META_KEYS`); a restored
+    row must not arrive wearing a flag that grants a later reader anything, so the person-typed
     mark and every directive flag stay off it. The send id comes back so a
     writer that puts an accepted send's row back after a restart finds this one.
     """
@@ -221,6 +232,10 @@ def _local_turn_prompt(meta: Mapping[str, object]) -> dict | None:
             label = raw_meta.get(key)
             if isinstance(label, str) and label:
                 kept_meta[key] = label
+        took = raw_meta.get("inboxDeliveryId")
+        ids = took if isinstance(took, list) else [took]
+        if ids and all(isinstance(item, str) and item for item in ids):
+            kept_meta["inboxDeliveryId"] = took
         author = raw_meta.get("author")
         if isinstance(author, dict):
             # Lazy import: the persistence facade's owner-import contract forbids a

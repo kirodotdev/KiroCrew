@@ -33,7 +33,8 @@ most :data:`MISS_BAR` and at most the control's, else ``fail``.
 ``inject_lessons_per_turn`` adds rather than drops, and records on the receipts,
 not in the store: its days, seen and changed come from the named store's counters
 in the receipts' ``stage-log.json``, which keep counting past the sample caps;
-its tallies and scorecard come from the sampled follow-up lines. Its *miss* is a lesson ``enforce`` would
+its tallies and scorecard come from the sampled lines of the messages it checked, a
+session's first message included. Its *miss* is a lesson ``enforce`` would
 have added that a later outcome of the SAME session named (recalled or re-taught):
 a lesson ``off`` withheld that the session needed. Its control is a hashed sample
 of the session-start lessons (``lessons`` on ``session_start`` lines), scored the
@@ -123,7 +124,7 @@ STAGES: Final[tuple[Stage, ...]] = (
         "receipts:inject_lessons_per_turn",
         _modes.inject_lessons_per_turn_mode_from,
         bias=(
-            "seen = sampled follow-up turns, changed = lessons enforce would add, "
+            "seen = sampled turns, first messages too, changed = lessons enforce would add, "
             "rate = sampled turns that would get a block; miss = would-add lessons "
             "the same session later recalled or re-taught (needed, withheld by off), "
             "ctrl = the same for session-start lessons; passes when miss > 0 and >= ctrl"
@@ -838,7 +839,7 @@ def read_stage_log(receipt_dir: Path) -> dict:
 def _receipt_stage(stage: Stage, stage_log: dict, lines: list[dict], store: str, since) -> dict:
     """The per-turn stage's card: days, seen and changed from the stage log's counters.
 
-    The counters move on every follow-up turn, past every sample cap and after the
+    The counters move on every turn the stage checks, past every sample cap and after the
     sample window closes, and count lines by memory store, so only *store*'s own
     days reach its bar. The would-inject tallies and the scorecard read the
     sampled lines, which stop at the caps.
@@ -855,7 +856,14 @@ def _receipt_stage(stage: Stage, stage_log: dict, lines: list[dict], store: str,
                 "turns": _count(mine.get("lines")),
                 "lessons": _count(mine.get("would_add")),
             }
-    start = _window_start(_first_day(by_day), since)
+    # The stage log restarts ``started_at`` when the policy or trace version changes,
+    # and its day counters keep every version's lines, so a day on a UTC date before
+    # that instant holds an earlier version's: the window then opens at the instant.
+    first = _first_day(by_day)
+    restarted = _instant(window.get("started_at"))
+    if first and restarted and first.date() < restarted.astimezone(timezone.utc).date():
+        first = restarted
+    start = _window_start(first, since)
     if start is not None:
         by_day = {d: v for d, v in by_day.items() if d >= start.date().isoformat()}
     total: dict[str, int] = {}

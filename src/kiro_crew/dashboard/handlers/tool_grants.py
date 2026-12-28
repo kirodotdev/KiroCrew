@@ -72,7 +72,8 @@ async def _ref_from_body(request: web.Request, op: str) -> str | web.Response:
 async def api_tool_grant_add(request: web.Request) -> web.Response:
     """POST /api/security/tool-grants -- body ``{"ref": "@server/tool"}``. Idempotent.
 
-    Owner only, like every Settings write. Refused, with the same codes the toggle
+    The owner's and an admitted Shared Crew teammate's (no owner-only row covers
+    it; the write rechecks a teammate under the config lock). Refused, with the same codes the toggle
     shows, for a Kiro Crew, app or Connection server, a tool a ``confirm_tools``
     pattern covers, and while ``config.local.json`` sets the list.
     """
@@ -111,7 +112,7 @@ async def api_tool_grant_add(request: web.Request) -> web.Response:
 async def api_tool_grant_remove(request: web.Request) -> web.Response:
     """POST /api/security/tool-grants/remove -- body ``{"ref": "@server/tool"}``. Idempotent.
 
-    Owner only. Only an exact ``@server/tool`` entry of the grant list is
+    The owner's and an admitted Shared Crew teammate's, as the add is. Only an exact ``@server/tool`` entry of the grant list is
     removed: ``hooks.auto_approve_tools`` and wider patterns an operator wrote are
     not this control's to touch. Refused with 409
     ``set_elsewhere`` while ``config.local.json`` owns the effective list.

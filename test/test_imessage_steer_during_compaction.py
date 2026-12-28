@@ -23,7 +23,7 @@ from kiro_crew.imessage.transport_dispatch import IMessageDispatcher
 from kiro_crew.testing.wait import await_until
 
 _FOLDED = "⏳ Folded into the reply in progress."
-_RESEND = "⏳ Still working on the previous message — please resend in a moment."
+_RESEND = "⏳ Still working on the previous message — please resend in a minute."
 
 
 class _HeldCompact(FakeProvider):

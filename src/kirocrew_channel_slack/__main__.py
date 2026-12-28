@@ -11,19 +11,29 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
-from kirocrew_channel_slack.owner import exit_with_parent, hold_state_dir
+from kirocrew_channel_kit.owner import (
+    close_proof_fd,
+    exit_with_parent,
+    hold_state_dir,
+    host_secret,
+)
 
 #: Where a platform wheel puts the Rust build, relative to this package.
 BUNDLED_BINARY = Path(__file__).resolve().parent / "bin" / "kirocrew-channel-slack"
 
 
-def bundled_binary() -> Path | None:
-    """The Rust build to run in place of this server, or None to run Python."""
+def bundled_binary(env: Mapping[str, str] | None = None) -> Path | None:
+    """The Rust build to run in place of this server, or None to run Python.
+
+    *env* is the environment this process starts with (``os.environ`` by default);
+    the channel host asks it of the environment it starts the server with."""
     # shortcut: opt-in until the bundled build has run against real Slack on each
     # platform wheel (macOS and manylinux); make it the default once it has.
-    if os.name != "posix" or os.environ.get("SLACK_RUST_SERVER") != "1":
+    env = os.environ if env is None else env
+    if os.name != "posix" or env.get("SLACK_RUST_SERVER") != "1":
         return None
     if BUNDLED_BINARY.is_file() and os.access(BUNDLED_BINARY, os.X_OK):
         return BUNDLED_BINARY
@@ -33,12 +43,18 @@ def bundled_binary() -> Path | None:
 def main() -> None:
     binary = bundled_binary()
     if binary is not None:
+        # shortcut: the Rust build hands the host no secret, so no message it
+        # brings is the owner's; give it the hand-over to change that.
+        close_proof_fd()
         sys.stdout.flush()
         sys.stderr.flush()
         os.execv(binary, [str(binary)])  # never returns on success
 
-    from kirocrew_channel_slack.server import create_server
+    # First, before the imports below take their time: the host waits for it.
+    secret = host_secret()
+    from kirocrew_channel_slack.server import create_server, quiet_sdk_log
 
+    quiet_sdk_log()
     port = int(os.environ.get("CHANNEL_PORT", "0"))
     if port <= 0:
         raise SystemExit("CHANNEL_PORT is not set")
@@ -49,7 +65,7 @@ def main() -> None:
         if os.environ.get("CHANNEL_STATE_DIR")
         else None
     )
-    server = create_server(dict(os.environ))
+    server = create_server(dict(os.environ), secret)
     # The token now lives in the API client only; nothing this process starts inherits it.
     os.environ.pop("SLACK_BOT_TOKEN", None)
     os.environ.pop("SLACK_APP_TOKEN", None)

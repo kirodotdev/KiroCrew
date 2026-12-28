@@ -143,10 +143,17 @@ def emit(doc: dict, types: set[str]) -> str:
             answers_sse = any(
                 SSE in (_deref(doc, r).get("content") or {}) for r in op["responses"].values()
             )
-            for raw in op.get("parameters", []):
-                param = _deref(doc, raw)
-                if answers_sse and param["in"] == "query" and param["name"] == "stream":
-                    continue  # JSON only here: the stream helpers in stream.rs ask for a stream
+            params = [_deref(doc, raw) for raw in op.get("parameters", [])]
+            # JSON only here: the stream helpers in stream.rs ask for a stream, and only
+            # a stream reads its cursor.
+            stream_only = (
+                {"stream", "starting_after"}
+                if answers_sse and any(p["in"] == "query" and p["name"] == "stream" for p in params)
+                else set()
+            )
+            for param in params:
+                if param["in"] == "query" and param["name"] in stream_only:
+                    continue
                 if (
                     answers_sse
                     and param["in"] == "header"
@@ -195,6 +202,7 @@ def emit(doc: dict, types: set[str]) -> str:
                     )
 
             body_line = None
+            union = None  # the union a body is one member of
             content = (_deref(doc, op.get("requestBody") or {}).get("content")) or {}
             if content:
                 media = next((m for m in (JSON, FORM, MULTIPART) if m in content), None)
@@ -209,6 +217,16 @@ def emit(doc: dict, types: set[str]) -> str:
                     if f"{body_name}Input" in strict:
                         body_name = f"{body_name}Input"  # the strict request copy (python_spec.py)
                     body_type = _type(body_name, types, where) if body_name else "serde_json::Value"
+                    members = (
+                        _deref(doc, content[media]["schema"]).get("oneOf") if body_name else None
+                    )
+                    if members:
+                        # The operation takes its first member alone, the body it took before
+                        # it learned another, so a caller keeps the same inferred type. The
+                        # union has a function of its own.
+                        union = body_type
+                        body_type = _type(_ref_name(members[0]), types, where)
+                    body_at = len(args)
                     args.append(f"body: &{body_type}")
                     kind = "Json" if media == JSON else "Form"
                     value = "serde_json::to_value(body).map_err(Error::Encode)?"
@@ -291,21 +309,32 @@ def emit(doc: dict, types: set[str]) -> str:
             auth = "Auth::Bearer" if "bearer" in auth_ways else ""
             summary = op.get("summary", op_id)
             description = op.get("description", "")
-            functions += [
-                *_doc_lines(summary),
-                "///",
-                f"/// `{method.upper()} {path}`"
-                + (f", answers as a stream of `{stream_event}` events." if stream_event else "."),
-                *(["///", *_doc_lines(description)] if description else []),
-                f"pub async fn {name}({', '.join(['crew: &Crew', *args])}) -> Result<{returned}, Error> {{",
-                f'    let {"mut " if lines or body_line else ""}call = Call::new("{method.upper()}", "{path}", vec![{", ".join(path_params)}], &[{auth}]);',
-                *lines,
-                *([body_line] if body_line else []),
-                f"    let expect = {expect};",
-                f"    {finish}",
-                "}",
-                "",
-            ]
+            signatures = [(name, [], args)]
+            if union:
+                signatures.append(
+                    (
+                        f"{name}_any_kind",
+                        ["///", f"/// The same call as [`{name}`], with a body of any kind."],
+                        [*args[:body_at], f"body: &{union}", *args[body_at + 1 :]],
+                    )
+                )
+            for function, note, taken in signatures:
+                functions += [
+                    *_doc_lines(summary),
+                    "///",
+                    f"/// `{method.upper()} {path}`"
+                    + (f", answers as a stream of `{stream_event}` events." if stream_event else "."),
+                    *(["///", *_doc_lines(description)] if description else []),
+                    *note,
+                    f"pub async fn {function}({', '.join(['crew: &Crew', *taken])}) -> Result<{returned}, Error> {{",
+                    f'    let {"mut " if lines or body_line else ""}call = Call::new("{method.upper()}", "{path}", vec![{", ".join(path_params)}], &[{auth}]);',
+                    *lines,
+                    *([body_line] if body_line else []),
+                    f"    let expect = {expect};",
+                    f"    {finish}",
+                    "}",
+                    "",
+                ]
             table.append(
                 f'    Operation {{ name: "{name}", id: "{op_id}", spec_id: "{op.get("x-crew-spec-operation-id", op_id)}", '
                 f'method: "{method.upper()}", path: "{path}", tier: "{op.get("x-crew-tier", "")}", '
@@ -402,6 +431,16 @@ def redact_debug(types_text: str) -> str:
             "}",
             "",
         ]
+    # A struct the pattern above missed (another attribute before `pub struct`, Debug
+    # last in the derive) must fail the generation, not keep its derived Debug.
+    for match in re.finditer(r"^pub struct (\w+) \{(.*?)^\}", out, re.S | re.M):
+        name, body = match.groups()
+        start = max(out.rfind("\n}", 0, match.start()), out.rfind(";\n", 0, match.start()))
+        attrs = out[start + 2 if start >= 0 else 0 : match.start()]  # after the item before
+        if SECRET_FIELDS & set(re.findall(r"^    pub (\w+):", body, re.M)) and re.search(
+            r"#\[derive\([^)]*\bDebug\b", attrs
+        ):
+            raise SystemExit(f"{name}: still derives Debug, which would print its credential")
     if not impls:
         return out
     return (

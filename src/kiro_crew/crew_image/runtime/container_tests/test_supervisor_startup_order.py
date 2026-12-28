@@ -7,6 +7,9 @@ output of the thing it protects:
   flushes the slot table from its own memory, so a backend that starts first persists an
   empty one over the restored files. The conversation list then comes up blank while the
   transcripts are still in the bucket, and nothing reports a fault.
+* The front and the sidecar have cleared their dumpable flag before the backend starts.
+  Both keep values the backend's environment leaves out, and from the backend's start a
+  worker of the same uid can exist that would read them from ``/proc/<pid>/environ``.
 * The sidecar is drained LAST. Its final cycle uploads what the backend's own drain
   flushed, so draining it earlier loses every turn taken since the previous interval on
   an orderly replacement, which is the common case because a deploy is one.
@@ -66,7 +69,6 @@ def order(monkeypatch, tmp_path):
     monkeypatch.setattr(sup.backend_mod, "build_backend_env", lambda s: {"E": "1"})
     monkeypatch.setattr(sup.backend_mod, "seed_model_identity", lambda s, source=None: True)
     monkeypatch.setattr(sup.backend_mod, "require_model_identity", lambda s: None)
-    monkeypatch.setattr(sup.kiro_login_mod, "seed_kiro_cli_login", _record("kiro login"))
     monkeypatch.setattr(sup.bundle_mod, "install_bundle", _record("bundle"))
     monkeypatch.setattr(sup.backend_mod, "write_backend_config", _record("write_config"))
     monkeypatch.setattr(sup, "_claim_writer_ownership", _record("claim"))
@@ -79,6 +81,8 @@ def order(monkeypatch, tmp_path):
     monkeypatch.setattr(
         sup, "_start_sidecar", _record("start sidecar", _FakeGroup("sidecar", calls))
     )
+    monkeypatch.setattr(sup, "_wait_until_non_dumpable", _record("children non-dumpable"))
+    monkeypatch.setattr(sup, "_let_start", lambda child: calls.append(f"go {child.name}"))
     monkeypatch.setattr(sup, "_teardown", _record("teardown"))
     return calls, settings
 
@@ -111,20 +115,33 @@ def test_writer_ownership_is_claimed_before_the_restore(order):
     assert calls.index("claim") < calls.index("restore")
 
 
-def test_the_backend_is_ready_before_the_front_starts(order):
+def test_the_front_and_the_sidecar_are_non_dumpable_before_the_backend_starts(order):
     calls, settings = order
 
     _run(settings)
 
-    assert calls.index("backend ready") < calls.index("start front")
+    assert (
+        calls.index("start front")
+        < calls.index("start sidecar")
+        < calls.index("children non-dumpable")
+        < calls.index("start backend")
+    )
 
 
-def test_the_sidecar_starts_after_the_front(order):
+def test_the_backend_is_ready_before_the_front_gets_its_go(order):
     calls, settings = order
 
     _run(settings)
 
-    assert calls.index("start front") < calls.index("start sidecar")
+    assert calls.index("backend ready") < calls.index("go front")
+
+
+def test_the_sidecar_gets_its_go_after_the_front(order):
+    calls, settings = order
+
+    _run(settings)
+
+    assert calls.index("go front") < calls.index("go sidecar")
 
 
 def test_the_crew_bundle_is_installed_before_the_restore(order):
@@ -438,7 +455,6 @@ def _run_capturing_backend_env(monkeypatch, tmp_path, *, restored: bool) -> dict
     monkeypatch.setattr(sup.backend_mod, "build_backend_env", lambda s: {"E": "1"})
     monkeypatch.setattr(sup.backend_mod, "seed_model_identity", lambda s, source=None: True)
     monkeypatch.setattr(sup.backend_mod, "require_model_identity", lambda s: None)
-    monkeypatch.setattr(sup.kiro_login_mod, "seed_kiro_cli_login", _noop)
     monkeypatch.setattr(sup.bundle_mod, "install_bundle", _noop)
     monkeypatch.setattr(sup.backend_mod, "write_backend_config", _noop)
     monkeypatch.setattr(sup, "_claim_writer_ownership", lambda s: SimpleNamespace(token=""))
@@ -452,6 +468,8 @@ def _run_capturing_backend_env(monkeypatch, tmp_path, *, restored: bool) -> dict
     monkeypatch.setattr(sup.backend_mod, "wait_until_ready", _noop)
     monkeypatch.setattr(sup, "_start_front", lambda *a, **k: _FakeGroup("front", []))
     monkeypatch.setattr(sup, "_start_sidecar", lambda *a, **k: _FakeGroup("sidecar", []))
+    monkeypatch.setattr(sup, "_wait_until_non_dumpable", _noop)
+    monkeypatch.setattr(sup, "_let_start", _noop)
     monkeypatch.setattr(sup, "_teardown", _noop)
 
     sup.run(settings, wait_for_shutdown=lambda children: "signal")
@@ -490,6 +508,15 @@ def test_the_sidecar_is_drained_last_so_its_final_cycle_has_something_to_upload(
     )
 
     assert [line.split()[1] for line in calls] == ["front", "backend", "sidecar"]
+
+
+def test_teardown_drains_the_front_and_the_sidecar_when_the_backend_never_started(monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(sup, "_sweep_orphans_the_backend_cannot_reap", lambda known: None)
+
+    sup._teardown(_FakeGroup("front", calls), None, _FakeGroup("sidecar", calls))
+
+    assert [line.split()[1] for line in calls] == ["front", "sidecar"]
 
 
 def test_teardown_without_a_sidecar_drains_the_other_two(monkeypatch):
@@ -533,13 +560,12 @@ def test_teardown_without_a_sidecar_reports_no_status(monkeypatch):
 # --- a spawn that fails partway tears down the children already started -----------
 
 
-def test_a_sidecar_spawn_failure_tears_down_the_backend_and_front(order, monkeypatch):
-    """``_start_sidecar`` raising after the front is up must not leak the started pair.
+def test_a_sidecar_spawn_failure_tears_down_the_front_and_starts_no_backend(order, monkeypatch):
+    """``_start_sidecar`` raising after the front is up must not leak the front.
 
     The children are started INSIDE the cleanup scope, so a fork/PID failure between the
-    two spawns drains the front and the backend rather than returning from ``run`` with
-    them orphaned under a PID 1 that has not yet exited. Without the scope the backend's
-    turns never drained and its accepted state could be lost.
+    two spawns drains the front rather than returning from ``run`` with it orphaned under a
+    PID 1 that has not yet exited, and the backend is never started.
     """
     calls, settings = order
     monkeypatch.setattr(
@@ -562,40 +588,38 @@ def test_a_sidecar_spawn_failure_tears_down_the_backend_and_front(order, monkeyp
     with pytest.raises(OSError):
         sup.run(settings, wait_for_shutdown=lambda children: "signal")
 
-    # The front spawn ran before the sidecar spawn raised, so teardown saw a real front
-    # and the running backend; the sidecar never started, so it is None.
+    # The front spawn ran before the sidecar spawn raised, so teardown saw a real front;
+    # neither the sidecar nor the backend started, so both are None.
     assert len(torn) == 1
     front, backend, sidecar = torn[0]
     assert front is not None and front.name == "front"
-    assert backend is not None and backend.name == "backend"
+    assert backend is None
     assert sidecar is None
+    assert "start backend" not in calls
 
 
-def test_a_spawn_failure_after_readiness_releases_the_ownership_claim(order, monkeypatch):
-    """GPT F1: a front/sidecar spawn failure after readiness releases the claim.
+def test_a_failed_go_after_readiness_releases_the_claim_and_drains_every_child(order, monkeypatch):
+    """GPT F1: a child that cannot be sent its go after readiness releases the claim.
 
     The claim bumps the committed incarnation before restoration. Readiness succeeds, so the
-    claim is held; then a child spawn raises (a fork/PID failure). That abort path must release
-    the claim as the restore/readiness abort path does -- otherwise the bump outlives the
-    aborting task and permanently fences a still-healthy predecessor, whose later turns are
-    then lost on replacement.
-
-    It fails if the spawn-failure teardown re-raises without releasing the claim.
+    claim is held; then the sidecar's go raises (it exited while it held). That abort path must
+    release the claim as the restore/readiness abort path does -- otherwise the bump outlives
+    the aborting task and permanently fences a still-healthy predecessor, whose later turns are
+    then lost on replacement -- and drain all three children.
     """
     calls, settings = order
     sentinel = sup.generation_mod.ClaimedOwnership(token="t", prior_body=b"{}", prior_etag='"e"')
     monkeypatch.setattr(
         sup, "_claim_writer_ownership", lambda _s: (calls.append("claim"), sentinel)[1]
     )
-    monkeypatch.setattr(
-        sup, "_start_front", lambda s: (calls.append("start front"), _FakeGroup("front", calls))[1]
-    )
 
-    def _boom(_s):
-        raise OSError("cannot fork: pid table exhausted")
+    def _go(child):
+        if child.name == "sidecar":
+            raise BrokenPipeError("the sidecar exited while it held")
 
-    monkeypatch.setattr(sup, "_start_sidecar", _boom)
-    monkeypatch.setattr(sup, "_teardown", lambda *a, **k: None)
+    monkeypatch.setattr(sup, "_let_start", _go)
+    torn: list[tuple] = []
+    monkeypatch.setattr(sup, "_teardown", lambda *children: torn.append(children))
 
     released: list = []
 
@@ -605,11 +629,14 @@ def test_a_spawn_failure_after_readiness_releases_the_ownership_claim(order, mon
 
     monkeypatch.setattr(sup.generation_mod, "release_ownership", _release)
 
-    with pytest.raises(OSError):
+    with pytest.raises(BrokenPipeError):
         sup.run(settings, wait_for_shutdown=lambda children: "signal")
 
-    # The spawn failure after readiness released the same claim the abort path holds.
+    # The failed go after readiness released the same claim the abort path holds.
     assert released == [sentinel]
+    assert [[child.name for child in children] for children in torn] == [
+        ["front", "backend", "sidecar"]
+    ]
 
 
 def test_teardown_drains_the_backend_alone_when_the_front_never_started(monkeypatch):

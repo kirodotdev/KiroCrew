@@ -35,3 +35,15 @@ export function batchedUnlessOpen<A extends UnknownAction>(
 ): A {
   return slot && slot !== activeSlot ? autoBatched(action) : action
 }
+
+/** `action` deferred when none of `slots` names the open session. For a frame
+ *  the gateway collapsed across several sessions: it is one action, so it is
+ *  held back only when nothing in it is on screen. An entry with no slot reads
+ *  as open, the way `batchedUnlessOpen` treats a slotless action. */
+export function batchedUnlessAnyOpen<A extends UnknownAction>(
+  slots: readonly (string | undefined)[],
+  action: A,
+  activeSlot: string | null = store.getState().chat.activeSlot,
+): A {
+  return slots.some(slot => !slot || slot === activeSlot) ? action : autoBatched(action)
+}

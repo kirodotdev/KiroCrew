@@ -942,14 +942,14 @@ class TestTheCardsRowForTheJudge:
     ) -> dict:
         from kiro_crew.dashboard.handlers import decisions as handlers
 
-        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda: True)
+        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda *_a: True)
         # Patch the READER, not the rule: it delegates to the real ``gate.judge_lane``
         # against a config carrying this provider, so the row under test still resolves
         # ``auto`` the way the gate does instead of against a lane this helper picked.
         monkeypatch.setattr(
             handlers,
             "_judge_lane",
-            lambda armed, p=provider: gate.judge_lane(
+            lambda armed, _cfg=None, p=provider: gate.judge_lane(
                 _config(NudgeWakeConfig(provider=p)), endpoint_consented=armed
             ),
         )
@@ -994,12 +994,12 @@ class TestTheCardsRowForTheJudge:
         it is the one row that has two.
         """
         handlers = handlers_mod()
-        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda: True)
+        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda *_a: True)
         monkeypatch.setattr(handlers, "_llm_lane_available", lambda: True)
         monkeypatch.setattr(
             handlers,
             "_judge_lane",
-            lambda armed: gate.judge_lane(
+            lambda armed, _cfg=None: gate.judge_lane(
                 _config(NudgeWakeConfig(provider="auto")), endpoint_consented=armed
             ),
         )
@@ -1047,13 +1047,13 @@ class TestTheCardsRowForTheJudge:
     ) -> None:
         """At a share of zero no session is asked, whatever the provider says."""
         handlers = handlers_mod()
-        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda: False)
+        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda *_a: False)
         monkeypatch.setattr(handlers, "_llm_lane_available", lambda: True)
         for provider in ("llm", "auto", "jev"):
             monkeypatch.setattr(
                 handlers,
                 "_judge_lane",
-                lambda armed, p=provider: gate.judge_lane(
+                lambda armed, _cfg=None, p=provider: gate.judge_lane(
                     _config(NudgeWakeConfig(provider=p)), endpoint_consented=armed
                 ),
             )
@@ -1072,13 +1072,13 @@ class TestTheCardsRowForTheJudge:
         """
         from kiro_crew.dashboard.handlers import decisions as handlers
 
-        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda: True)
+        monkeypatch.setattr(handlers, "_sampling_admits_anybody", lambda *_a: True)
         monkeypatch.setattr(handlers, "_llm_lane_available", lambda: True)
         for provider in ("llm", "auto", "jev"):
             monkeypatch.setattr(
                 handlers,
                 "_judge_lane",
-                lambda armed, p=provider: gate.judge_lane(
+                lambda armed, _cfg=None, p=provider: gate.judge_lane(
                     _config(NudgeWakeConfig(provider=p)), endpoint_consented=armed
                 ),
             )

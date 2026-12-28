@@ -11,12 +11,45 @@ import DiffPanel from '../components/DiffPanel'
 import ErrorNotice from '../components/ErrorNotice'
 import { ContentSkeleton, EmptyState } from '../components/ui'
 import SessionFilesList, { useSessionFiles } from '../pages/chat/SessionFilesList'
-import { useSessionFilesClient } from '../pages/chat/sessionFilesClient'
+import { DASHBOARD_SESSION_FILES_CLIENT, isSnapshotBackedDiff, useSessionFilesClient } from '../pages/chat/sessionFilesClient'
+import PagedFileDiff from '../components/largeDiff/PagedFileDiff'
 import { i18nT } from '../i18n/t'
 import { reportForError } from '../utils/errorReport'
 import { pathBasename } from '../utils/pathBasename'
 
 function FileDiff({ slot, path, changedAt }: { slot: string; path: string; changedAt: string }) {
+  const client = useSessionFilesClient()
+  // The dashboard itself (no app client in context) reads the chat's edit from
+  // the gateway's diff routes against the recorded snapshot, so an edit of any
+  // size shows whole. An app's scoped transport cannot reach those owner-only
+  // routes, so it keeps the recorded pair.
+  if (client === DASHBOARD_SESSION_FILES_CLIENT) {
+    // `change` puts the edit's time in the summary's query key, so a newer
+    // edit never reuses the earlier one's cached summary on a remount. A change
+    // with no whole sides on record (a large edit kept only as windows around
+    // it) shows its recorded pair, or the notice when it has none.
+    return (
+      <PagedFileDiff
+        key={changedAt}
+        path={path}
+        slot={slot}
+        change={changedAt}
+        initialBase="snapshot"
+        recorded={notice => <RecordedFileDiff slot={slot} path={path} changedAt={changedAt} unavailable={notice} />}
+        className="flex-1"
+      />
+    )
+  }
+  return <RecordedFileDiff slot={slot} path={path} changedAt={changedAt} />
+}
+
+function RecordedFileDiff({ slot, path, changedAt, unavailable }: {
+  slot: string
+  path: string
+  changedAt: string
+  /** Shown in place of the empty state when the record holds no pair. */
+  unavailable?: ReactNode
+}) {
   const { t } = useTranslation()
   const client = useSessionFilesClient()
   // The change time is in the key, so a newer edit to the file reads its diff again.
@@ -42,7 +75,11 @@ function FileDiff({ slot, path, changedAt }: { slot: string; path: string; chang
       </div>
     )
   }
-  if (!data.available) {
+  // A change held as stored whole sides is read only through the owner-only
+  // paged routes this client cannot reach. The excerpt windows the record keeps
+  // beside them still show the edit; an empty pair beside them is no text at all.
+  if (!data.available || (isSnapshotBackedDiff(data) && !data.before && !data.after)) {
+    if (unavailable) return <>{unavailable}</>
     return (
       <EmptyState
         icon={<Diff size={22} />}

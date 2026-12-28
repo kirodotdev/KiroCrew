@@ -23,7 +23,6 @@ from llm_pool_helpers import (  # noqa: F401 -- the autouse fixture registers by
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_GOOSE,
-    ACP_BACKEND_KIRO,
     ACP_BACKEND_OPENCODE,
 )
 from kiro_crew.config.section_builders import _build_knowledge_config
@@ -54,7 +53,7 @@ def _mock_effort_client(
     client.is_ready = True
     client._pid = None
     if backend is None:
-        backend = ACP_BACKEND_CLAUDE if claude else ACP_BACKEND_KIRO
+        backend = ACP_BACKEND_CLAUDE
     client.backend = backend
     client.is_process_alive = lambda: True
     client.supports_config_option = MagicMock(return_value=supports)
@@ -66,31 +65,13 @@ def _mock_effort_client(
 
 class TestAcpWorkerEffort:
     @pytest.mark.asyncio
-    async def test_applies_kiro_effort_after_ready_before_use(self, tmp_path):
-        client = _mock_effort_client(["low", "medium", "high"])
-        events: list[str] = []
-        client.ensure_ready.side_effect = lambda: events.append("ready")
-        client.send_command.side_effect = lambda *_args, **_kwargs: events.append("set")
-        with (
-            patch("pathlib.Path.home", return_value=tmp_path),
-            patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=client),
-        ):
-            worker = AcpWorker(effort="high")
-            await worker.start()
-
-        assert events == ["ready", "set"]
-        client.send_command.assert_awaited_once_with("/effort", args={"level": "high"})
-        client.set_config_option.assert_not_awaited()
-        assert worker._effective_effort == "high"
-
-    @pytest.mark.asyncio
     async def test_applies_claude_effort_via_config_option(self, tmp_path):
         client = _mock_effort_client(["low", "medium", "high"], claude=True)
         with (
             patch("pathlib.Path.home", return_value=tmp_path),
             patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=client),
         ):
-            worker = AcpWorker(effort="high")
+            worker = AcpWorker(effort="high", acp_backend=ACP_BACKEND_CLAUDE)
             await worker.start()
 
         client.set_config_option.assert_awaited_once_with("effort", "high")
@@ -110,7 +91,7 @@ class TestAcpWorkerEffort:
             patch("pathlib.Path.home", return_value=tmp_path),
             patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=client),
         ):
-            worker = AcpWorker(effort="high")
+            worker = AcpWorker(effort="high", acp_backend=ACP_BACKEND_CODEX)
             await worker.start()
 
         option = effort_config_option_id(ACP_BACKEND_CODEX)
@@ -134,7 +115,7 @@ class TestAcpWorkerEffort:
             patch("pathlib.Path.home", return_value=tmp_path),
             patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=client),
         ):
-            worker = AcpWorker(effort="high")
+            worker = AcpWorker(effort="high", acp_backend=ACP_BACKEND_CODEX)
             await worker.start()
 
         assert worker._effective_effort == "high"
@@ -148,14 +129,14 @@ class TestAcpWorkerEffort:
             patch("pathlib.Path.home", return_value=tmp_path),
             patch("kiro_crew.knowledge.llm_pool.AcpClient", side_effect=[first, second]),
         ):
-            worker = AcpWorker(effort="high")
+            worker = AcpWorker(effort="high", acp_backend=ACP_BACKEND_CLAUDE)
             await worker.start()
             await worker.start()
 
         assert worker._client is second
         assert worker._effective_effort == "high"
-        first.send_command.assert_awaited_once_with("/effort", args={"level": "high"})
-        second.send_command.assert_awaited_once_with("/effort", args={"level": "high"})
+        first.set_config_option.assert_awaited_once_with("effort", "high")
+        second.set_config_option.assert_awaited_once_with("effort", "high")
 
     @pytest.mark.asyncio
     async def test_downgrades_to_highest_supported_lower_level(self, tmp_path, caplog):
@@ -164,10 +145,10 @@ class TestAcpWorkerEffort:
             patch("pathlib.Path.home", return_value=tmp_path),
             patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=client),
         ):
-            worker = AcpWorker(effort="high")
+            worker = AcpWorker(effort="high", acp_backend=ACP_BACKEND_CLAUDE)
             await worker.start()
 
-        client.send_command.assert_awaited_once_with("/effort", args={"level": "medium"})
+        client.set_config_option.assert_awaited_once_with("effort", "medium")
         assert worker._effective_effort == "medium"
         assert "downgraded" in caplog.text
 
@@ -178,7 +159,7 @@ class TestAcpWorkerEffort:
             patch("pathlib.Path.home", return_value=tmp_path),
             patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=client),
         ):
-            worker = AcpWorker(effort="high")
+            worker = AcpWorker(effort="high", acp_backend=ACP_BACKEND_CLAUDE)
             await worker.start()
 
         client.set_config_option.assert_not_awaited()
@@ -269,17 +250,17 @@ class TestAcpWorkerEffort:
         assert worker._effective_effort == written
 
     @pytest.mark.asyncio
-    async def test_uses_provider_default_when_kiro_effort_command_fails(self, tmp_path, caplog):
+    async def test_uses_provider_default_when_the_effort_write_fails(self, tmp_path, caplog):
         client = _mock_effort_client(["low", "medium", "high"])
-        client.send_command.side_effect = RuntimeError("effort command rejected")
+        client.set_config_option.side_effect = RuntimeError("effort option rejected")
         with (
             patch("pathlib.Path.home", return_value=tmp_path),
             patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=client),
         ):
-            worker = AcpWorker(effort="high")
+            worker = AcpWorker(effort="high", acp_backend=ACP_BACKEND_CLAUDE)
             await worker.start()
 
-        client.send_command.assert_awaited_once_with("/effort", args={"level": "high"})
+        client.set_config_option.assert_awaited_once_with("effort", "high")
         assert worker._effective_effort is None
         assert "could not apply effort=high" in caplog.text
 
@@ -299,13 +280,13 @@ class TestLLMPoolEffort:
             patch("kiro_crew.knowledge.llm_pool._get_sandbox_mode", return_value="auto"),
             patch(
                 "kiro_crew.knowledge.llm_pool._get_acp_backend",
-                return_value=ACP_BACKEND_KIRO,
+                return_value=ACP_BACKEND_CLAUDE,
             ),
         ):
             result = await pool._create_worker()
 
         worker_type.assert_called_once_with(
-            sandbox_mode="auto", effort="high", acp_backend=ACP_BACKEND_KIRO, backend_key=None
+            sandbox_mode="auto", effort="high", acp_backend=ACP_BACKEND_CLAUDE, backend_key=None
         )
         assert result is fake_worker
 
@@ -320,7 +301,7 @@ class TestLLMPoolEffort:
             patch("kiro_crew.knowledge.llm_pool._get_sandbox_mode", return_value="auto"),
             patch(
                 "kiro_crew.knowledge.llm_pool._get_acp_backend",
-                return_value=ACP_BACKEND_KIRO,
+                return_value=ACP_BACKEND_CLAUDE,
             ),
         ):
             result = await pool._create_worker()
@@ -328,7 +309,7 @@ class TestLLMPoolEffort:
         assert isinstance(result, AcpWorker)
         assert result._effort is None
         assert result._sandbox_mode == "auto"
-        assert result._acp_backend == ACP_BACKEND_KIRO
+        assert result._acp_backend == ACP_BACKEND_CLAUDE
 
     @pytest.mark.asyncio
     async def test_fetch_sized_pool_ignores_extraction_size_config(self):
@@ -516,7 +497,7 @@ class TestAcpWorkerEffortModelGate:
             patch("pathlib.Path.home", return_value=tmp_path),
             patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=client),
         ):
-            worker = AcpWorker(effort="high")
+            worker = AcpWorker(effort="high", acp_backend=ACP_BACKEND_CLAUDE)
             await worker.start()
 
         assert worker._effective_effort == "high"

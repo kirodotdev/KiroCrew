@@ -3,8 +3,8 @@
 A built-in approves what its copy ships at every start (``register_builtin_apps``), with
 one exception: an unattended grant lets the app's own agents run tasks no one watches, so
 ``manager_builtins.builtin_approved_grants`` keeps that family only where the record's
-stored set, the owner's own approval, holds it. Pinned here on the Auto-Improvement wheel
-copy with ``unattended`` declared:
+stored set, the owner's own approval, holds it. Pinned here on a wheel copy that declares
+the permissions Auto-Improvement's last one did, read from its pin row's frozen copy:
 
 - a first start holds it (``not_approved``) with the owner's enable standing, and stores
   every other family exactly as the copy ships it, ``members`` included;
@@ -22,7 +22,7 @@ copy with ``unattended`` declared:
   wheel copy ships and from a deleted copy's baseline; that baseline reads an unreadable
   stored set as none, and the boot path reads it once for E9 and the swap;
 - a call that passes no stored set, or an unreadable one, approves none of it;
-- and the shipped copy, which declares it, starts with it held.
+- and the frozen copy declares it, so a host that never adopted starts with it held.
 
 Owning spec: docs/system-specs/modules/app-kit-platform.md, "Unattended tasks (level 44)".
 """
@@ -52,6 +52,7 @@ from kiro_crew.apps import builtin_adoption_apply as apply_mod
 from kiro_crew.apps import builtin_adoption_checks as checks
 from kiro_crew.apps import builtin_adoption_pins as pins_mod
 from kiro_crew.apps import (
+    execution,
     flag_grant,
     host_exec_grants,
     manager,
@@ -69,8 +70,6 @@ from kiro_crew.config.loader import _invalidate_config_cache
 from kiro_crew.config.resolution import reset_degraded_observations
 
 NAME = "auto-improvement"
-ROOT = Path(__file__).resolve().parents[1]
-SHIPPED = ROOT / "src" / "kiro_crew" / "apps" / "builtins" / "auto_improvement" / "app.json"
 FAMILY = unattended_grant.GRANT_FAMILY
 ENTRY = unattended_grant.GRANT_ENTRY
 UNATTENDED = unattended_grant.UNATTENDED
@@ -98,21 +97,43 @@ def _isolated_home(tmp_path, _floor_monkeypatch, sel_private_root):
 
 
 @pytest.fixture
-def start(monkeypatch):
-    """One gateway start that registers *data* as the app's built-in record."""
+def start(monkeypatch, tmp_path):
+    """One gateway start that ships *data* as a wheel copy and registers its record."""
     monkeypatch.setattr(manager, "_BUILTIN_APPS", [])
     monkeypatch.setattr(manager, "_edition_builtin_apps", lambda: [])
+    shipped = (tmp_path / "shipped").resolve()
+    copy = shipped / "auto_improvement"
+    copy.mkdir(parents=True)
+    monkeypatch.setattr(execution, "_BUILTINS_DIR", shipped)
 
     def run(data: dict[str, Any]) -> None:
+        (copy / "app.json").write_text(json.dumps(data), encoding="utf-8")
+        execution.invalidate_shipped_builtin_apps()
         monkeypatch.setattr(manager, "discover_builtin_apps", lambda *a, **k: [data])
         manager.register_builtin_apps()
 
-    return run
+    yield run
+    execution.invalidate_shipped_builtin_apps()
+
+
+def _frozen_permissions() -> dict[str, Any]:
+    """What the app's last wheel copy declared, as its pin row froze it."""
+    table = Path(pins_mod.__file__).with_name("adoption-pins.json")
+    rows = json.loads(table.read_text(encoding="utf-8"))["pins"]
+    (frozen,) = [row[pins_mod.DELETED_COPY_KEY] for row in rows if row["name"] == NAME]
+    return frozen["permissions"]
 
 
 def _copy(*, declare: bool) -> dict[str, Any]:
-    """The real wheel copy, declaring ``permissions.unattended`` or not."""
-    data = json.loads(SHIPPED.read_text(encoding="utf-8"))
+    """A wheel copy with those permissions, declaring ``permissions.unattended`` or not."""
+    data: dict[str, Any] = {
+        "name": NAME,
+        "version": "1.0.16",
+        "displayName": "Auto-Improvement",
+        "description": "A stand-in for the deleted wheel copy.",
+        "author": "kirocrew",
+        "permissions": _frozen_permissions(),
+    }
     if declare:
         data["permissions"][FAMILY] = True
     else:
@@ -414,12 +435,11 @@ def test_only_a_stored_approval_the_copy_still_declares_is_carried():
     assert manager.builtin_approved_grants(undeclared, CONSENT)[FAMILY] == []
 
 
-def test_the_shipped_copy_declares_it_and_a_first_start_holds_it(start):
-    data = json.loads(SHIPPED.read_text(encoding="utf-8"))
-    assert data["permissions"].get(FAMILY) is True
-    start(data)
-    enabled = manager.enable_app(NAME)
-    assert enabled.ok, enabled.error
-    assert manager._read_approved_grants(NAME) == {**_ships(data), FAMILY: []}
-    assert UNATTENDED.refusal(NAME) == flag_grant.NOT_APPROVED
-    assert _row() == {"unattendedGrant": {"approved": False, "staged": True}}
+def test_the_frozen_copy_declares_it_and_its_baseline_holds_it():
+    assert _frozen_permissions().get(FAMILY) is True
+    pin = pins_mod.adoption_pin(NAME)
+    assert pin is not None
+    baseline = no_copy_baseline(pin)
+    assert baseline is not None and baseline.approved is not None
+    assert baseline.grants is not None and baseline.grants[FAMILY] == [ENTRY]
+    assert baseline.approved[FAMILY] == []

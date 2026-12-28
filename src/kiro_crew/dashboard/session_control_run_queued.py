@@ -21,7 +21,11 @@ from kiro_crew.dashboard.relay_archive import (
     RELAY_ARCHIVE_ERROR,
     is_relay_archive,
 )
-from kiro_crew.dashboard.session_control_queue import QUEUE_FROM_CALLER, _queue_entry_from
+from kiro_crew.dashboard.session_control_queue import (
+    QUEUE_FROM_CALLER,
+    _queue_entry_from,
+    announce_queue_order,
+)
 from kiro_crew.dashboard.slot_queue_repository import RUN_NOW_CHOSEN_KEY, clear_run_now_choice
 from kiro_crew.sel import sel
 
@@ -123,6 +127,7 @@ async def run_queued_target(
                 clear_run_now_choice(slot)
                 slot.queue_promote_by_id(queue_id)
                 slot._queue[0][RUN_NOW_CHOSEN_KEY] = True
+                announce_queue_order(state, slot)
                 stop = await ch._interrupt_claimed_turn(
                     state, slot, cancel_key, claim_generation, metadata
                 )

@@ -15,8 +15,7 @@ The rules:
   A person who set a worker's own mode made an explicit choice, and the creator's
   change leaves it alone; that worker's own descendants follow it, not the root.
 * A descendant never ends above its creator: it takes exactly the creator's carried
-  posture (``trust_carries``), so a card-scoped trust on the creator hands down
-  nothing more than ``_trust_reads``.
+  posture (``trust_carries``).
 * Raising needs the child to be the only slot on its session, so every slot that
   addresses a session agrees on its posture.
 * Raising follows only a gateway-authored creation edge: ``_lineage_minted`` with a
@@ -76,7 +75,12 @@ def inherit_posture(child: Any, creator: Any) -> None:
     child._trust = trust_carries(creator)
     child._trust_owner_set = False
     child._trust_card_scoped = False
-    child._trust_reads = bool(getattr(creator, "_trust_reads", False))
+    from kiro_crew.dashboard.background_tasks import running_asks_nobody
+
+    # A Bot's job turn asks nobody, so its Trust reads reaches no session it starts.
+    child._trust_reads = bool(getattr(creator, "_trust_reads", False)) and not (
+        running_asks_nobody(creator)
+    )
     child._posture_inherited = True
 
 

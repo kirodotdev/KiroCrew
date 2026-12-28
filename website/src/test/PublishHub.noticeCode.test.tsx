@@ -93,7 +93,8 @@ describe('publish notice copy', () => {
     // "stays public until you delete the artifact" was a promise the code cannot keep.
     expect(s).toMatch(/withdraw/i)
     expect(s).not.toMatch(/until you delete/i)
-    // "make it private" and "unpublish" are NOT reachable: their API calls have no callers.
+    // "make it private" has no control, and the copy does not promise "unpublish" either:
+    // the Publish panel's Unpublish (#54400) is a withdrawal the destination can refuse.
     expect(s).not.toMatch(/unpublish/i)
     expect(s).not.toMatch(/make it private/i)
   })

@@ -29,6 +29,7 @@ from kiro_crew.execution_context import (
     bind_session_execution,
     member_config_for_id,
     read_session_execution,
+    read_session_execution_from,
     resolve_member_execution,
 )
 from kiro_crew.memory_stores import UnknownMemoryStore
@@ -74,8 +75,16 @@ def _revision(execution: ExecutionContext | None) -> str:
     )
 
 
-def session_agent_selection_name(session_key: str) -> str | None:
-    execution = read_session_execution(session_key)
+def session_agent_selection_name(
+    session_key: str, *, line: dict[str, Any] | None = None
+) -> str | None:
+    """The agent the session's execution record names. *line* is its metadata line, for a
+    caller that has just read it."""
+    execution = (
+        read_session_execution(session_key)
+        if line is None
+        else read_session_execution_from(session_key, line)
+    )
     return (execution.selection_name or execution.template_id) if execution else None
 
 
@@ -295,7 +304,14 @@ def _template_selection(bindings, kind: str) -> str:
 
 
 def record_agent_selection(
-    session_key, agent_name, bindings, *, replace=False, memory_mode=None, vouch=False
+    session_key,
+    agent_name,
+    bindings,
+    *,
+    replace=False,
+    memory_mode=None,
+    vouch=False,
+    created_at="",
 ):
     kind = getattr(bindings, "selection_kind", "")
     selected = agent_name or bindings.resolved_alias or _template_selection(bindings, kind)
@@ -364,7 +380,12 @@ def record_agent_selection(
     legacy = _legacy_binding(session_key) if prior is None else None
     # The comparison above is backed by the session record CAS during publication.
     bind_session_execution(
-        session_key, execution, replace_existing=True, expected=prior, vouch=vouch
+        session_key,
+        execution,
+        replace_existing=True,
+        expected=prior,
+        vouch=vouch,
+        created_at=created_at,
     )
     bindings.execution_context = execution
     return SelectionChange(prior.to_record() if prior else None, execution.to_record(), legacy)
@@ -403,7 +424,16 @@ def restore_agent_selection(session_key: str, change: SelectionChange | None) ->
             )
             return
         path = log._path(session_key)
-        rows = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        from kiro_crew.history_projection import _head_and_undecodable_rows
+
+        # Rows that are not UTF-8 are carried through as bytes, as every
+        # metadata-line write carries them.
+        split = _head_and_undecodable_rows(path.read_bytes())
+        body = b""
+        if split is not None:
+            rows, body = [split[0]], split[1]
+        else:
+            rows = path.read_text(encoding="utf-8").splitlines(keepends=True)
         metadata.pop("execution_context", None)
         # The line's own pre-write binding comes back exactly as it was read: a
         # field it carried is restored, a field it did not carry is removed.
@@ -414,7 +444,7 @@ def restore_agent_selection(session_key: str, change: SelectionChange | None) ->
                 metadata.pop(field, None)
         rows[0] = json.dumps(metadata, ensure_ascii=False) + "\n"
         # Synced: the replacement carries every row of the conversation.
-        rewrite_transcript(path, "".join(rows))
+        rewrite_transcript(path, "".join(rows).encode("utf-8") + body if body else "".join(rows))
         # Under the lock, as every writer does, so the listing index and this
         # process's caches re-read the restored line.
         log._invalidate_cache(session_key)

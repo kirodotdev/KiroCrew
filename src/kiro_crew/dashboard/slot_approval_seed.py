@@ -162,7 +162,8 @@ def sync_session_policy(state: Any, slot: Any) -> None:
 
     The value a turn's admission writes for its own session
     (``tool_approval._persistable_session_policy``): ``"auto"`` while a slot on the
-    session holds a trust or a live YOLO grant reaches it, else ``""``. A no-op
+    session holds a trust or a YOLO grant reaches it (live, or a chat's own one a
+    ceiling install only masks), else ``""``. A no-op
     until the session exists; the runner assigns the policy when it creates one.
     """
     sessions = getattr(state, "sessions", None)
@@ -170,9 +171,18 @@ def sync_session_policy(state: Any, slot: Any) -> None:
         return
     from kiro_crew.dashboard.chat_runner import _persistable_session_policy
     from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
 
     key = effective_session_key(slot)
     sharing = [s for s in list(state._slots.values()) if effective_session_key(s) == key]
     yolo = state.is_yolo_active()
-    auto = any(_persistable_session_policy(s, yolo and state.yolo_reaches(s)) for s in sharing)
+    # A chat's own YOLO a ceiling install only masks still counts: as in
+    # ``sync_session_policies``, a "" here would stamp a revocation the unmask never
+    # clears, and every reader refuses the "auto" until the grant reads live again.
+    auto = any(
+        _persistable_session_policy(
+            s, (yolo and state.yolo_reaches(s)) or chat_yolo_reaches(s, held=True)
+        )
+        for s in sharing
+    )
     sessions.set_approval_policy(key, "auto" if auto else "")
