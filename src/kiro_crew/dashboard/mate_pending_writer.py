@@ -132,7 +132,12 @@ def _merge_loaded(state: Any, loaded: Pending) -> None:
 
     pending = wakes._pending(state)
     delivering = wakes._delivering(state)
+    handed_over = wakes._handed_over(state)
     for key, workers in loaded.items():
+        if key in handed_over:
+            # Written before another Bot took the thread: the record is read once, before
+            # this writer's first write, so every entry here is the deleted Bot's.
+            continue
         held = pending.setdefault(key, {})
         in_delivery = delivering.get(key, {})
         for worker, entry in workers.items():
@@ -321,7 +326,11 @@ def return_from_delivery(state: Any, key: str, reports: dict[str, dict[str, Any]
         wakes._delivering(state).pop(key)
     held = wakes._pending(state).setdefault(key, {})
     merged: list[tuple[str, dict[str, Any]]] = []
+    fenced = wakes._fenced_workers(state)
     for worker, entry in reports.items():
+        if entry.get("key") in fenced:
+            # Its thread was handed to another Bot while it was out for delivery.
+            continue
         current = held.get(worker)
         if current is None:
             held[worker] = entry
