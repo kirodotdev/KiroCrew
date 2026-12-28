@@ -63,6 +63,7 @@ const HOLDER_KIND_KEY = {
   refusal_write: 'components.updateFoundModal.work_kind_refusal_write',
   update_build: 'components.updateFoundModal.work_kind_update_build',
   task_runner: 'components.updateFoundModal.work_kind_task_runner',
+  background_job: 'components.updateFoundModal.work_kind_background_job',
 } as const
 
 function kindLabel(kind: string): string {

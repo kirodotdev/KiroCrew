@@ -5801,6 +5801,7 @@
       "work_holders_more_one": "আরও {{n}}টি",
       "work_holders_more_other": "আরও {{n}}টি",
       "work_kind_approval": "অনুমোদনের অপেক্ষায়",
+      "work_kind_background_job": "ব্যাকগ্রাউন্ড জব",
       "work_kind_callback": "আগত বার্তা",
       "work_kind_channel_handler": "চ্যানেল বার্তা",
       "work_kind_other": "অন্য কাজ",

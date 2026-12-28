@@ -5696,6 +5696,7 @@
       "work_holder_times": "{{kind}} ×{{n}}",
       "work_holders_more_other": "ほか {{n}} 件",
       "work_kind_approval": "承認待ち",
+      "work_kind_background_job": "バックグラウンドジョブ",
       "work_kind_callback": "受信メッセージ",
       "work_kind_channel_handler": "チャネルのメッセージ",
       "work_kind_other": "その他の作業",

@@ -5906,6 +5906,7 @@
       "work_holders_more_one": "{{n}} autre",
       "work_holders_more_other": "{{n}} autres",
       "work_kind_approval": "en attente d’approbation",
+      "work_kind_background_job": "tâche en arrière-plan",
       "work_kind_callback": "message entrant",
       "work_kind_channel_handler": "message du canal",
       "work_kind_other": "autre travail",

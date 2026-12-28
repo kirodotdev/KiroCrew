@@ -45,6 +45,8 @@ CALLBACK = "callback"
 REFUSAL_WRITE = "refusal_write"
 UPDATE_BUILD = "update_build"
 TASK_RUNNER = "task_runner"
+#: A command a chat left running after its turn; it ends with the engine that runs it.
+BACKGROUND_JOB = "background_job"
 
 #: How many holders a payload or a sentence lists before ``+N more``.
 LIST_CAP = 5

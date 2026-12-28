@@ -6011,6 +6011,7 @@
       "work_holders_more_one": "ещё {{n}}",
       "work_holders_more_other": "ещё {{n}}",
       "work_kind_approval": "ждёт подтверждения",
+      "work_kind_background_job": "фоновая задача",
       "work_kind_callback": "входящее сообщение",
       "work_kind_channel_handler": "сообщение канала",
       "work_kind_other": "другая работа",
