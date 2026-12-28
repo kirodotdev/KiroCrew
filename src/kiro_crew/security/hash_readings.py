@@ -9,12 +9,15 @@ An extra reading may only make a decision stricter, never replace the first one.
 from __future__ import annotations
 
 import functools
+import re
 from typing import Callable
 
 #: What a shell breaks words on.
 _BREAKS = " \t\n;&|()<>`"
 #: Doubtful ``#`` that also get a text of their own, which bounds the readings.
 _SINGLES = 4
+#: Plain words, then one backtick, with at most a double quote before it.
+_OPENS_BODY = re.compile(r'[\w ]*"?`')
 
 #: Not ``DENY_REASON_PREFIX``: it names no rule key, so no card offers to waive it.
 REFUSAL = (
@@ -30,10 +33,11 @@ def _doubtful(text: str, at: int) -> bool:
         j -= 2
     if j != at:
         return True
-    if j and text[j - 1] == "`" and text.count("`", 0, j) % 2:
-        # This backtick opens a body, so the ``#`` is a plain comment. The count is
-        # exact only when nothing before it could make a backtick plain text.
-        if not any(ch in text[:j] for ch in "'\\#"):
+    if _OPENS_BODY.fullmatch(text, 0, j):
+        # ``echo "`# note``: the backtick can only open a body. A comment that
+        # does not reach the next backtick or line is plain.
+        line = text[at:].split("\n", 1)[0]
+        if "`" not in line and not line.endswith("\\"):
             return False
     if j and text[j - 1] in ")`":
         return True

@@ -23,6 +23,7 @@ DOUBTFUL = [
     r"echo a\;#b; echo next",
     "echo a\\ \\\n#b; echo next",
     "echo $(true)#b; echo next",
+    "echo `#x`; echo next",
     "echo `true`#b; echo next",
     "echo $((1))#b; echo next",
     "echo <(true)#b; echo next",
@@ -47,6 +48,10 @@ def test_some_reading_reaches_the_next_command(command):
 )
 def test_a_plain_hash_is_read_once(command):
     assert hash_readings.extra_readings(command) == ()
+
+
+def test_a_hash_after_an_earlier_line_stays_in_doubt():
+    assert hash_readings.extra_readings('cat <<"E"\n`\nE\necho `true`#; echo next')
 
 
 def test_an_extra_reading_changes_only_hashes_and_the_readings_are_bounded():
