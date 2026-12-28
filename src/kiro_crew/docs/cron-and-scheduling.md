@@ -71,7 +71,7 @@ A chat can also wake itself later, with no cron job and no setting. The agent ca
 
 - **`schedule(text, at | in_seconds | cron, timezone?)`**: give exactly one time rule. `at` is an ISO 8601 time with its UTC offset, `in_seconds` a whole number, and both must be 15 seconds to 365 days from now; `cron` is a five-field line, with an optional IANA `timezone`, and repeats. `text` is at most 2000 characters. A chat may hold 20 schedules. `to` may only be `self`: a schedule wakes the chat that set it, never another.
 - **`list`**: the chat's schedules, the next one first, each with its id.
-- **`cancel(id)`**: removes one schedule. A wake-up it already sent still comes once.
+- **`cancel(id)`**: removes one schedule. A wake-up it already sent still comes once; for an `idle_seconds` schedule it is dropped, as a stopped nudge loop's is.
 
 The tools work only from the running turn of an open chat, and the chat is saved first if it was not yet. A schedule is refused when `capabilities.cron` refuses `cron_add` for the chat's own session, and the same gate is checked again at each wake-up. A wake-up arrives as a background turn after the running one, never steering it. It follows the chat's Trust or YOLO mode only when the turn that set it followed that mode itself; any other wake-up comes as an untrusted turn. Each wake-up that waited while the chat was busy still gets a turn of its own, and a repeat of one that already ran starts none.
 

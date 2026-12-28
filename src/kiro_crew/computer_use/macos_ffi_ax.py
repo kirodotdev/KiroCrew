@@ -57,6 +57,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
 from kiro_crew.computer_use.macos_ffi_cf import (
     cf_array_items,
     cf_bool_value,
+    cf_false,
     cf_is,
     cf_number_int,
     cf_string,
@@ -790,8 +791,13 @@ def ax_set_true(elem: Any, name: str) -> int:
 
     Used for ``AXManualAccessibility`` (the Electron opt-in) and ``AXFocused``
     (so typed keystrokes land in the addressed field rather than wherever the
-    target app last had focus). ``-25211`` with no AX call for :data:`AX_NOT_GRANTED`.
+    target app last had focus).
     """
+    return ax_set_bool(elem, name, True)
+
+
+def ax_set_bool(elem: Any, name: str, value: bool) -> int:
+    """Set a boolean AX attribute. ``-25211`` with no AX call for :data:`AX_NOT_GRANTED`."""
     if elem is AX_NOT_GRANTED:
         return AX_ERR_API_DISABLED
     if not elem:
@@ -799,7 +805,8 @@ def ax_set_true(elem: Any, name: str) -> int:
     with cf_string(name) as key:
         if not key:
             return AX_ERR_CANNOT_COMPLETE
-        return int(_frameworks().ax.AXUIElementSetAttributeValue(elem, key, cf_true()))
+        flag = cf_true() if value else cf_false()
+        return int(_frameworks().ax.AXUIElementSetAttributeValue(elem, key, flag))
 
 
 def ax_is_process_trusted() -> bool:

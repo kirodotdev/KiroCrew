@@ -59,6 +59,9 @@ function McpPageBody() {
   // The last change was saved, but the agent's own config did not get it: chats do not
   // have it, new ones neither. The list says so, and "Saved" waits.
   const [notApplied, setNotApplied] = useState(false)
+  // Everything the last add saved: one paste can hold several servers, and the address
+  // names only the one to open.
+  const [added, setAdded] = useState<readonly string[]>([])
   const stagedEdits = useMcpHandoffWouldLoseEdits()
   const offerRestart = saved && !notApplied
   const queryClient = useQueryClient()
@@ -79,10 +82,11 @@ function McpPageBody() {
     if (server) updated.set(MCP_SERVER_PARAM, server)
     return updated
   }, { replace: true })
-  const showAdded = (name: string, outcome: McpAddOutcome) => {
+  const showAdded = (names: string[], outcome: McpAddOutcome) => {
     setNotApplied(outcome === 'not_applied')
     if (outcome === 'done') onSaved()
-    go('installed', name)
+    setAdded(names)
+    go('installed', names[0])
   }
 
   return (
@@ -119,10 +123,10 @@ function McpPageBody() {
         {/* Mounted on the other views too (hidden): the list holds staged, unapplied
             switches in its own state. */}
         <TabsContent value="installed" guideScope="open:mcp.servers-view" className="min-w-0" forceMount hidden={view !== 'installed'}>
-          <McpTab onSaved={onSaved} notApplied={notApplied} onNotApplied={setNotApplied} />
+          <McpTab added={added} onSaved={onSaved} notApplied={notApplied} onNotApplied={setNotApplied} />
         </TabsContent>
         <TabsContent value="browse" className="min-w-0">
-          <Suspense fallback={<ContentSkeleton rows={6} />}><McpBrowse askAgent={!stagedEdits} onAdded={showAdded} /></Suspense>
+          <Suspense fallback={<ContentSkeleton rows={6} />}><McpBrowse askAgent={!stagedEdits} onAdded={(name, outcome) => showAdded([name], outcome)} /></Suspense>
         </TabsContent>
         <TabsContent value="sharing" className="min-w-0">
           {/* Where a server goes is this view's subject, and a Bot's worker gets one only
@@ -153,7 +157,7 @@ function McpPageBody() {
           </span>
         </div>
       )}
-      <McpOwnServerDialog open={adding} returnFocusTo={addButton} askAgent={!stagedEdits} onClose={() => setAdding(false)} onSaved={(names, applied, on) => showAdded(names[0], !applied ? 'not_applied' : on ? 'done' : 'off')} />
+      <McpOwnServerDialog open={adding} returnFocusTo={addButton} askAgent={!stagedEdits} onClose={() => setAdding(false)} onSaved={(names, applied, on) => showAdded(names, !applied ? 'not_applied' : on ? 'done' : 'off')} />
     </>
   )
 }
