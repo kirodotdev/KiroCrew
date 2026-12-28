@@ -20,6 +20,7 @@ import { useBoardColumnMutations } from '../pages/chat-sidebar/board'
 import { useSessionCleanup } from '../pages/chat-sidebar/sessionCleanup'
 import { useBulkModelSwitch } from '../pages/chat-sidebar/bulkModelSwitch'
 import { ApiError } from '../api/apiError'
+import { offlineWriteRefusal } from '../lib/paneOffline'
 import { thrownNotice } from '../utils/thrownNotice'
 
 const RAW = 'Unexpected token < in JSON at position 0'
@@ -66,9 +67,10 @@ describe('thrown request text (#60983)', () => {
     await waitFor(() => expect(result.current.bulkModelError).toBe('Switch failed'))
   })
 
-  it("keeps an ApiError's own message, the gateway's reason or its translated line", () => {
+  it("keeps an ApiError's own message, the gateway's reason or its translated line", async () => {
     const refusal = new ApiError(400, 'That model is not offered by this harness.')
     expect(thrownNotice(refusal, 'Switch failed').message).toBe('That model is not offered by this harness.')
+    await expect(offlineWriteRefusal()).rejects.toSatisfy((e: Error) => thrownNotice(e, 'Switch failed').message === e.message)
     expect(thrownNotice(new TypeError('Failed to fetch'), 'Switch failed').message).toBe('Switch failed')
   })
 })
