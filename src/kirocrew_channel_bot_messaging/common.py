@@ -6,7 +6,9 @@ store transaction (:meth:`Store.append`), and a written row wakes the polls.
 
 from __future__ import annotations
 
+import math
 import re
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -18,6 +20,12 @@ from kirocrew_channel_bot_messaging.guard import Keys
 from kirocrew_channel_bot_messaging.store import Store, StoreError
 
 MAX_TEXT = 8_000
+#: A Bot posts at most this many messages per :data:`BOT_POST_WINDOW` seconds, so a
+#: looping Bot cannot burn credits or grow the store without end. 20 per hour is the
+#: chosen default, the bot wake limit's number (#54414). A person is not limited, and
+#: a Bot's answer to a person's post is not held (:meth:`Writer.bot_rate_check`).
+BOT_POST_LIMIT = 20
+BOT_POST_WINDOW = 3600.0
 
 
 def checked_text(text: str) -> str:
@@ -78,6 +86,39 @@ def message_id(value: str) -> int:
 class Writer:
     def __init__(self, store: Store, keys: Keys, wake: Callable[[], None]):
         self.store, self.keys, self.wake = store, keys, wake
+
+    def bot_rate_check(self, conversation: str, bot: str) -> None:
+        """Refuse *bot*'s post once it has :data:`BOT_POST_LIMIT` posts in the window,
+        unless the channel's latest message is a person's: that post answers a person,
+        and a Bot answers in a channel only with ``send_message``.
+
+        Counted from the stored rows inside the write's transaction, so a server
+        restart (adding a Bot restarts it) or a second server copy does not reset it.
+        Walks the newest rows back only to the window's start."""
+        last = self.store.db.execute(
+            'SELECT "by" FROM events WHERE channel = ? AND type = ? ORDER BY seq DESC LIMIT 1',
+            (conversation, "message.posted"),
+        ).fetchone()
+        if last is not None and self.store.member_kind(conversation, last[0]) == "person":
+            return
+        now = time.time()
+        start = now - BOT_POST_WINDOW
+        oldest, count = start, 0
+        rows = self.store.db.execute('SELECT ts, type, "by" FROM events ORDER BY seq DESC')
+        try:
+            for ts, type_, by in rows:
+                if ts <= start or count >= BOT_POST_LIMIT:
+                    break
+                if type_ == "message.posted" and by == bot:
+                    count, oldest = count + 1, ts
+        finally:
+            rows.close()
+        if count >= BOT_POST_LIMIT:
+            wait = max(1, math.ceil(oldest - start))
+            raise StoreError(
+                f"{bot} posted {BOT_POST_LIMIT} messages in the last hour, the most; "
+                f"try again in {wait} seconds"
+            )
 
     def caller(self, ctx: Context, audience: str) -> str:
         who = self.keys.lookup(ctx.headers)
@@ -141,6 +182,8 @@ class Writer:
             home = self.store.home_of(conversation)
             if home and self.store.member_kind(conversation, home) != "bot":
                 raise StoreError(f"no Bot in {conversation} to hear it")
+            if kind == "bot":
+                self.bot_rate_check(conversation, member)
 
         seq = self.append(conversation, "message.posted", member, data, check)
         return {"message_id": str(seq), "conversation": conversation}
