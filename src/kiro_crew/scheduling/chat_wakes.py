@@ -388,13 +388,9 @@ class ChatWakes:
             and self.idle is not None
             and idle_timing.spent(self.idle.wakes(job.id), job.created_ts, time.time())
         ):
-            if self._pending.get(job.id):
-                # Its event was sent, or may have been (an answer lost): the reader drops
-                # it and ends the job then (``wake_batch``), so no wake of an ended loop
-                # comes later. One the store surely refused is not pending.
-                job.run_skipped = True
-            else:
-                self._retire(chat, job.id)
+            # Ended at once: a wake of it still in the inbox, sent or maybe sent, is dropped
+            # by the reader, as the job is gone (``wake_batch``).
+            self._retire(chat, job.id)
             return None
         follows = await asyncio.to_thread(
             wake_rights.grant_follows,
@@ -406,11 +402,10 @@ class ChatWakes:
         # A fire whose event no turn took yet waits for that one; it sends no second. Once
         # the chat took it, the next fire stands for its own occurrence again.
         event_id = self._pending.get(job.id, "")
-        #: An earlier try of this occurrence may be stored already (its answer was lost).
-        tried_before = bool(event_id) and event_id not in self._done
         if not event_id or event_id in self._done:
             self._pending.pop(job.id, None)
-            event_id = f"sch_{job.id}_{occurrence(job, time.time())}"
+            prefix = idle_timing.ID_PREFIX if every is not None else "sch_"
+            event_id = f"{prefix}{job.id}_{occurrence(job, time.time())}"
         if event_id in self._done:
             return None  # This occurrence ran already: the chat holds its row.
         waiter = self._waiter(event_id)
@@ -425,17 +420,11 @@ class ChatWakes:
         stop_at = time.monotonic() + budget
         try:
             await self._send_retried(chat, event, job.id if every is not None else None, stop_at)
-        except Fault as exc:
+        except Fault:
             # Maybe not stored: the fire never started, so a one-shot stays due and is tried
             # again. The store may have taken it all the same, so the next fire tries this
-            # occurrence again before it makes a new one. A quiet-time job's send the store
-            # surely refused, with no earlier try of it, is no wake that waits: its loop may
-            # end at once (the limit check above).
-            if every is not None and refused_for_sure(exc) and not tried_before:
-                self._pending.pop(job.id, None)
-                self._waiters.pop(event_id, None)
-            else:
-                self._pending[job.id] = event_id
+            # occurrence again before it makes a new one.
+            self._pending[job.id] = event_id
             job.run_never_started = True
             job.last_status, job.last_error = "error", "the inbox did not take the wake-up"
             return None
@@ -658,7 +647,9 @@ class ChatWakes:
             tab=chat.tab,
             is_for=lambda slot: conversation_of(slot) == chat,
             admit_also=wake_batch.admits(
-                [wake_batch.Row(message.delivery_id, message.sender, message.event, signed)]
+                [wake_batch.Row(message.delivery_id, message.sender, message.event, signed)],
+                self,
+                chat,
             ),
         )
         if left is None:
@@ -743,13 +734,27 @@ class ChatWakes:
         self._ends.add(task)
         task.add_done_callback(self._ends.discard)
 
-    def idle_job(self, chat: Conversation, event_id: object) -> str | None:
-        """The quiet-time job of *chat* that *event_id* names, or None."""
+    def quiet_state(self, chat: Conversation, event_id: object) -> str | None:
+        """For an id that names a quiet-time job (:func:`.idle.job_of`): ``live`` while that
+        job of *chat* exists, ``gone`` once it does not, ``unknown`` while the job store is
+        not loaded or could not be read. None for any other id. Ask it of a signed event
+        only: an outside sender picks its own id."""
         job_id = idle_timing.job_of(event_id)
-        job = self.cron.get_job(job_id) if job_id and self.cron is not None else None
-        if job is None or job.target_session_key != chat.inbox:
+        if job_id is None:
             return None
-        return job_id if self.idle_every(job_id) is not None else None
+        cron = self.cron
+        if cron is None or cron._load_failed:
+            return "unknown"
+        job = cron.get_job(job_id)
+        if job is None or job.target_session_key != chat.inbox or self.idle_every(job_id) is None:
+            return "gone"
+        return "live"
+
+    def idle_job(self, chat: Conversation, event_id: object) -> str | None:
+        """The live quiet-time job of *chat* that *event_id* names, or None."""
+        if self.quiet_state(chat, event_id) != "live":
+            return None
+        return idle_timing.job_of(event_id)
 
     def _created(self, job_id: str) -> float:
         job = self.cron.get_job(job_id) if self.cron is not None else None
@@ -887,8 +892,9 @@ class ChatWakes:
         return sorted(found, key=lambda row: row["next"] or float("inf"))
 
     async def cancel(self, chat: Conversation, job_id: str) -> bool:
-        """Whether *job_id* was a schedule of *chat*, and is gone now. An event its last fire
-        sent still comes once."""
+        """Whether *job_id* was a schedule of *chat*, and is gone now. An event the last fire
+        of a one-time or cron schedule sent still comes once; one of a quiet-time schedule is
+        dropped, as a stopped nudge loop's is (:mod:`.idle`)."""
         if self.cron is None:
             return False
         if job_id not in {job.id for job in self._jobs_of(chat)}:
@@ -921,18 +927,6 @@ class ChatWakes:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-
-
-#: The faults of an inbox store that prove nothing of the event was stored. Any other, such
-#: as ``unavailable`` (a timeout, an answer lost), may have stored it.
-_SURELY_REFUSED = frozenset(
-    {"full", "invalid", "too_large", "forbidden", "incompatible_database", "cancelled"}
-)
-
-
-def refused_for_sure(exc: Fault) -> bool:
-    """Whether *exc* from a send proves the event was not stored."""
-    return exc.code in _SURELY_REFUSED
 
 
 def _when_of(job: CronJob, said: str) -> str:

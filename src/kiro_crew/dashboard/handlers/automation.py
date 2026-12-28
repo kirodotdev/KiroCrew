@@ -140,7 +140,11 @@ async def _answer(
         rows = await wakes.list(chat) if chat is not None else []
         return "\n".join(_line(row) for row in rows) or "No schedule wakes this chat."
     if op == "cancel":
-        if chat is not None and await wakes.cancel(chat, str(body.get("id") or "")):
+        job_id = str(body.get("id") or "")
+        quiet = wakes.idle_every(job_id) is not None
+        if chat is not None and await wakes.cancel(chat, job_id):
+            if quiet:
+                return "Cancelled. A wake-up it already sent is dropped."
             return "Cancelled. A wake-up it already sent still comes once."
         return "No such schedule wakes this chat."
     return "op must be schedule, list or cancel."

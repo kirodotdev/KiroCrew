@@ -17,7 +17,12 @@ makes one), and these rules decide when its event may start its turn:
 * Its own turn ends, and only then does the full N start again: a chat cannot loop on itself
   faster than once per N. A loop nobody stops ends after :data:`MAX_WAKES` wakes or
   :data:`MAX_RUNTIME_SECS` (counted once it woke the chat), today's ``max_cycles`` and
-  ``max_runtime_secs`` defaults. A wake of a loop that ended in the meantime is dropped.
+  ``max_runtime_secs`` defaults. At the limit the loop ends at once.
+* A signed wake of a loop that ended, by its limit or by ``cancel``, is dropped, also one
+  already waiting in the inbox: as when a nudge loop is stopped today. A one-time or cron
+  schedule keeps its rule: its last event still comes once. Its event id says it is a
+  quiet-time one (:data:`ID_PREFIX`), under the signature. While the job store cannot be
+  read, the wake is held, never dropped.
 
 Nothing here runs or is written until a quiet-time schedule has woken its chat once.
 """
@@ -42,6 +47,8 @@ MAX_RUNTIME_SECS = 14400
 BACKOFF_SECS = 15
 BACKOFF_MAX_SECS = 300
 FILE_NAME = "idle.json"
+#: How a quiet-time job's event id begins; any other schedule's is ``sch_``.
+ID_PREFIX = "schq_"
 #: Year 2286: past it a stored end is not an epoch in seconds.
 _LATEST_EPOCH = 1e10
 
@@ -73,10 +80,11 @@ def backoff(tries: int, every: float) -> float:
 
 
 def job_of(event_id: object) -> str | None:
-    """The job a schedule's event id names (``sch_<job>_<occurrence>``), or None."""
-    if not isinstance(event_id, str) or not event_id.startswith("sch_"):
+    """The quiet-time job an event id names (``schq_<job>_<occurrence>``), or None. The id is
+    under the event's signature, so only a signed event's answer counts."""
+    if not isinstance(event_id, str) or not event_id.startswith(ID_PREFIX):
         return None
-    job, _, occurrence = event_id[len("sch_") :].rpartition("_")
+    job, _, occurrence = event_id[len(ID_PREFIX) :].rpartition("_")
     return job if job and occurrence.isdigit() else None
 
 

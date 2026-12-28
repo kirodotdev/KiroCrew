@@ -199,15 +199,24 @@ def resource_held(row: Row, session_key: str) -> bool | None:
     return True if subscription is None else subscription_held(session_key, subscription)
 
 
-def admits(rows: list[Row]) -> Any:
+def admits(
+    rows: list[Row], wakes: ChatWakes | None = None, chat: Conversation | None = None
+) -> Any:
     """The last check before a turn of *rows* starts, on the tab that takes it: every
-    resource wake among them still held. A change refuses the turn, and the next look
-    settles the stale ones."""
+    resource wake among them still held, and with *wakes* every signed quiet-time wake's
+    loop still live (:meth:`ChatWakes.quiet_state`), so a cancel or a limit between the look
+    and the turn counts too. A change refuses the turn, and the next look settles the stale
+    ones."""
     from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    def live(row: Row) -> bool:
+        if wakes is None or chat is None or row.signed is None:
+            return True
+        return wakes.quiet_state(chat, row.id) in (None, "live")
 
     def check(taker: Any) -> bool:
         key = effective_session_key(taker)
-        return all(resource_held(row, key) is True for row in rows)
+        return all(resource_held(row, key) is True and live(row) for row in rows)
 
     return check
 
@@ -484,21 +493,29 @@ class Batcher:
                 older.append(row)
         return older
 
-    def _ended_runs(self, rows: list[Row], now: float) -> set[str]:
-        """The ids of quiet-time events whose loop reached its limit (:func:`.idle.spent`):
-        dropped, and the loop ended, so a chat opened late gets no wake of it."""
+    def _ended_runs(self, rows: list[Row], now: float) -> tuple[set[str], set[str]]:
+        """Of the signed quiet-time events among *rows*: the ids to drop, as their loop ended
+        (cancelled or retired) or reached its limit now (:func:`.idle.spent`, which ends it),
+        and the ids to hold, while the job store cannot tell (:meth:`ChatWakes.quiet_state`).
+        So a chat opened late gets no wake of an ended loop."""
         from kiro_crew.scheduling import idle
 
         ended: set[str] = set()
+        held: set[str] = set()
         counts = self._wakes.idle
         for row in rows:
-            job = self._wakes.idle_job(self._chat, row.id) if row.signed is not None else None
-            if job is None or counts is None:
-                continue
-            if idle.spent(counts.wakes(job), self._wakes._created(job), now):
+            state = self._wakes.quiet_state(self._chat, row.id) if row.signed is not None else None
+            if state == "unknown" or (state == "live" and counts is None):
+                held.add(row.id)
+            elif state == "gone":
                 ended.add(row.id)
-                self._wakes._retire(self._chat, job)
-        return ended
+            elif state == "live" and counts is not None:
+                job = idle.job_of(row.id)
+                assert job is not None
+                if idle.spent(counts.wakes(job), self._wakes._created(job), now):
+                    ended.add(row.id)
+                    self._wakes._retire(self._chat, job)
+        return ended, held
 
     async def _tell_why(self, port: Port, address: str) -> None:
         """A row put back has no reason: give the first one the refusal that holds it, so the
@@ -540,7 +557,9 @@ class Batcher:
         now = time.time()
         ran = await self._already_ran(rows)
         stale, unknown = await self._stale(rows)
-        ran |= stale | {row.id for row in self._older_runs(rows)} | self._ended_runs(rows, now)
+        ended, held_quiet = self._ended_runs(rows, now)
+        unknown |= held_quiet
+        ran |= stale | {row.id for row in self._older_runs(rows)} | ended
         repeats = [row for row in rows if row.signed is not None and row.id in ran]
         # A wake whose subscription cannot be judged yet stays set aside; the rest go on.
         todo = plan([row for row in rows if row.signed is None or row.id not in ran | unknown], now)
@@ -665,7 +684,7 @@ class Batcher:
             tab=chat.tab,
             is_for=lambda slot: conversation_of(slot) == chat,
             turn_ids=ids,
-            admit_also=admits(turn),
+            admit_also=admits(turn, self._wakes, chat),
         )
         if answer is not None and answer.reason == inbox_worker.NOT_OPEN:
             # The chat's own rules for a closed or gone chat: the first event alone.

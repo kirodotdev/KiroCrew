@@ -1656,8 +1656,13 @@ it keeps; the time lives in cron instead of the inbox store.
   time limit. Its own turn ends before the full N starts again, so a chat cannot loop faster
   than once per N; only a wake whose turn ran counts, and the job ends, with one bell note,
   after 24 wakes or 4 hours (today's `max_cycles` and `max_runtime_secs` defaults; the hours
-  count once it woke the chat, so a quiet time over 4 hours still wakes once). A wake of a
-  loop that ended while it waited, in a closed chat say, is dropped. Only a wake this gateway
+  count once it woke the chat, so a quiet time over 4 hours still wakes once); at the limit
+  the job ends at once. Its event id begins `schq_` (any other schedule's `sch_`), under the
+  signature. The reader drops a signed `schq_` wake whose job is gone, by the limit or by
+  `cancel`, also one already waiting, as a stopped nudge loop's is; it asks again in the last
+  check before the turn starts, and holds the wake while the job store is not loaded or could
+  not be read. So `cancel` differs by kind: a quiet-time schedule's waiting wake is dropped,
+  a one-time or cron schedule's last event still comes once. Only a wake this gateway
   signed for a job of this chat moves its count and deadline; an outside event's id never
   does. A cancel during the wake's own turn, or a gateway stop before that turn ends, counts
   no wake and keeps no row, and a cancel during a send's backoff sends nothing more. `list`
