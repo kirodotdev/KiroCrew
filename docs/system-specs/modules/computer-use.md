@@ -1787,8 +1787,18 @@ also read for some twenty apps on ordinary desktops.
   (`ERR_WINDOW_UNCONFIRMED`).
 - **Keys go to the window of the call, or nowhere.** They go to the process, which gives them
   to its focused window. `has_keys` asks which that is right before text, a key or a chord, and
-  before each character of a text (0.3 ms): `AXFocusedWindow` has to be the
-  named window, or a sheet on it whose own title may be driven too. The main window does not count, since it can stand behind a panel that has the
+  before each character of a text (0.4 ms): `AXFocusedWindow` has to be the
+  named window, or a sheet on it.
+  A sheet has an id of its own and mostly no title, so `title_now` gives it the title of the
+  window it is on, and its own when that is a refused one: a document with a refused title is
+  not reached through its sheet, in the list, a read, a picture or for keys.
+  An alert or a panel without a title belongs to the app and does not say to which document. It
+  counts as part of a window with a refused title when the app has one, by accessibility or by the
+  window list (`_refused_beside`). A title that cannot be read ends the look and is a no. So is a
+  list of the app's windows that failed or is longer than `MAX_AX_WINDOWS`, and a window whose title
+  nobody gives: the window list has none without the Screen Recording grant. For keys the window is
+  matched by its id first and judged after it, for a sheet the very window it is on, and
+  `AXFocusedWindow` is asked for once more at the end. The main window does not count, since it can stand behind a panel that has the
   keys. When another window has them, the named one is borrowed; when it is not confirmed after
   that, or the call names no element, nothing is sent (`ERR_KEYS_ELSEWHERE`), and a text ends
   there with the count of what went out. So does one that uses up the time of the call. A
