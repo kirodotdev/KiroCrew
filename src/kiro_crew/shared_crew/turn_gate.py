@@ -53,6 +53,10 @@ _IN_CHANNEL_TURN: contextvars.ContextVar[bool] = contextvars.ContextVar(
 _QUEUED_WORK: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
     "shared_crew_queued_work", default=()
 )
+#: The queue ids of the drained entries, so the transcript can find their rows.
+_QUEUED_ENTRY_IDS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+    "shared_crew_queued_entry_ids", default=()
+)
 #: The drained entries were all people's own sends (none restored), so a turn
 #: admitted afresh for them waits while its chat is open, as their parked work did.
 _QUEUED_BY_PERSON: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -140,6 +144,7 @@ def independent_turn() -> Iterator[None]:
     admitted = _ADMITTED_WORK.set("")
     initiator = _INITIATOR.set("")
     queued = _QUEUED_WORK.set(())
+    entry_ids = _QUEUED_ENTRY_IDS.set(())
     by_person = _QUEUED_BY_PERSON.set(False)
     channel = _IN_CHANNEL_TURN.set(False)
     try:
@@ -147,6 +152,7 @@ def independent_turn() -> Iterator[None]:
     finally:
         _IN_CHANNEL_TURN.reset(channel)
         _QUEUED_BY_PERSON.reset(by_person)
+        _QUEUED_ENTRY_IDS.reset(entry_ids)
         _QUEUED_WORK.reset(queued)
         _INITIATOR.reset(initiator)
         _ADMITTED_WORK.reset(admitted)
@@ -175,11 +181,15 @@ def queued_work(entries: Iterable[Mapping[str, Any]]) -> Iterator[None]:
     # Their entries left the queue for this turn, not for a cancel: keep the work.
     _parked.note_handed_off(_gate.installed_service(), work_ids)
     token = _QUEUED_WORK.set(tuple(work_ids))
+    ids = _QUEUED_ENTRY_IDS.set(
+        tuple(e["id"] for e in entries if isinstance(e.get("id"), str) and e["id"])
+    )
     person = _QUEUED_BY_PERSON.set(bool(_queued_people(entries)))
     try:
         yield
     finally:
         _QUEUED_BY_PERSON.reset(person)
+        _QUEUED_ENTRY_IDS.reset(ids)
         _QUEUED_WORK.reset(token)
 
 
@@ -396,10 +406,12 @@ async def gate_turn(
     admitted = _ADMITTED_WORK.get()
     initiator = _INITIATOR.get()
     parked = list(_QUEUED_WORK.get())
+    queue_ids = _QUEUED_ENTRY_IDS.get()
     by_person = _QUEUED_BY_PERSON.get()
     _ADMITTED_WORK.set("")
     _INITIATOR.set("")
     _QUEUED_WORK.set(())
+    _QUEUED_ENTRY_IDS.set(())
     _QUEUED_BY_PERSON.set(False)
     nested = int(kwargs.get("_prompt_depth") or 0) > 0
     if admitted or nested:
@@ -460,6 +472,7 @@ async def gate_turn(
         stop_count=(
             None if kwargs.get("_agent_started") is True else session_stop_count(state, slot)
         ),
+        queue_ids=queue_ids,
     )
 
 

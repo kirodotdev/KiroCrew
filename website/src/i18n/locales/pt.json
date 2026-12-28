@@ -23700,7 +23700,7 @@
     "start_now": "Iniciar agora",
     "start_now_cost": "Executa este turno acima do limite do Crew. Os outros turnos na fila mantêm o lugar. Até dois podem começar antes ao mesmo tempo.",
     "start_now_label": "Iniciar agora esta mensagem na fila",
-    "start_now_limit": "Os dois inícios antecipados estão em uso. Tente novamente quando um terminar.",
+    "start_now_limit": "Dois turnos já foram iniciados antes. Tente novamente quando um terminar.",
     "start_now_memory": "O host não consegue confirmar se há memória suficiente disponível. Tente novamente daqui a pouco.",
     "start_now_failed": "Falha ao iniciar agora.",
     "started_ahead": "O dono da Crew iniciou um turno à frente da fila.",
