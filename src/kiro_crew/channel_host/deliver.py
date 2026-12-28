@@ -525,6 +525,7 @@ async def deliver_to_session(
     turn_ids: tuple[str, ...] = (),
     row_meta: dict[str, Any] | None = None,
     on_turn: Callable[[Any], None] | None = None,
+    nudge: dict[str, Any] | None = None,
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -573,6 +574,9 @@ async def deliver_to_session(
     joins the chat's queue does not call it.
     *replies_to* is the ``(server, bot, conversation)`` the message came from: the
     turn it starts may reply there in text without asking (``reply_grant``).
+    *nudge* (with *admit*) is a loop job's wake (``scheduling.loops``): ``cycle``,
+    ``loop_id`` and ``shown``, the row's text. Its turn starts as that loop's own cycle
+    (:func:`_start_loop_turn`), never queued.
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
@@ -667,6 +671,28 @@ async def deliver_to_session(
         or not admit(slot)
     ):
         return False
+    if nudge is not None and admit is not None:
+        from kiro_crew.scheduling import loops
+
+        if not loops.admits(slot, nudge):
+            # A crew or member chat that did not arm the loop itself: the wake waits, set
+            # aside by the reader (``Loops.waits``); this is the last check before the turn.
+            await loops.audit_refused(
+                slot.key, slot, str(nudge.get("loop_id", "")), nudge.get("self_armed")
+            )
+            return False
+        # Started here, with no wait after the checks above.
+        _start_loop_turn(
+            state,
+            slot,
+            text,
+            nudge,
+            untrusted=untrusted,
+            delivery=list(turn_ids) or delivery_id,
+        )
+        if on_turn is not None:
+            on_turn(slot)
+        return await _saved(state, slot, session_key)
     import contextlib
 
     from kiro_crew.shared_crew.turn_gate import initiated_by
@@ -702,6 +728,52 @@ async def deliver_to_session(
     if on_turn is not None and outcome == session_deliver.DELIVERED_TURN and slot.turn_running:
         on_turn(slot)
     return await _saved(state, slot, session_key)
+
+
+def _start_loop_turn(
+    state: Any,
+    slot: Any,
+    prompt: str,
+    nudge: dict[str, Any],
+    *,
+    untrusted: bool,
+    delivery: list[str] | str,
+) -> None:
+    """Start a loop job's wake on idle *slot* as the old engine's fire starts a plain
+    loop's (``nudge_dashboard_fire._start_dashboard_wake_turn``): a ``nudge`` row with
+    ``meta.nudge`` (the transcript card's Loop button), the loop's self-wake mark and its
+    id on the turn (so a structural error is this loop's verdict), the prompt as injected
+    context. An *untrusted* wake runs as a Dashboard card's turn: its tools ask.
+    *delivery* is the id the row carries, so the inbox's row starts no second turn."""
+    from kiro_crew.dashboard import session_deliver
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+    from kiro_crew.dashboard.chat_runner import _run_chat
+    from kiro_crew.dashboard.turn_dispatch import spawn_guarded_turn
+
+    origin = session_deliver.automation(int(nudge["cycle"]), str(nudge["loop_id"]))
+    meta: dict[str, Any] = {session_deliver.DELIVERY_ID_META_KEY: delivery}
+    if untrusted:
+        meta[CARD_ORIGIN_META_KEY] = True
+    row = session_deliver.write_origin_row(
+        slot, str(nudge.get("shown") or prompt), origin, extra_meta=meta
+    )
+    marks: dict[str, Any] = {"_card_origin": True, "_sound_automation": True} if untrusted else {}
+    turn = _run_chat(
+        state,
+        slot,
+        prompt,
+        _current_message=row,
+        _directive_user_origin=False,
+        _directive_self_wake=True,
+        _directive_loop_id=str(nudge["loop_id"]),
+        _skill_trigger_text=str(nudge.get("trigger") or ""),
+        _text_injected=True,
+        **marks,
+    )
+    task = spawn_guarded_turn(state, slot, state.run_background_turn(slot, turn))
+    # As the dashboard's own send: the slot reads running at once.
+    slot.task = task
+    state.push_slots_update()
 
 
 def _holds_delivery(rows: Iterable[dict[str, Any]], delivery_id: str) -> bool:
