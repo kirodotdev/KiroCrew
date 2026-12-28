@@ -331,6 +331,20 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 status=400,
             )
 
+        # The second attempt of a ``json_schema`` turn only asks for a call of a tool the
+        # re-run is not given. Deferred: that module's imports read this one.
+        from kiro_crew.dashboard import crew_api_structured_output as structured
+
+        _row_injected = (msgs[u_idx].get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True
+        if _row_injected and msgs[u_idx].get("content") == structured.NUDGE:
+            return web.json_response(
+                {
+                    "error": "a reply to an automated message cannot be regenerated",
+                    "code": "automated_turn_reply",
+                },
+                status=400,
+            )
+
         # A reply the agent started answers no prompt, so re-running the prompt
         # before it would retire that reply, and any reply between them, for a
         # variant of only the newest one.
@@ -348,6 +362,8 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             return refusal
 
         user_msg = msgs[u_idx].get("content", "")
+        if _row_injected and isinstance(user_msg, str):
+            user_msg = structured.without_instruction(user_msg)
         if not user_msg:
             return web.json_response(
                 {"error": "empty user message", "code": "empty_user_message"}, status=400
