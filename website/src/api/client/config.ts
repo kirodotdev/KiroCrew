@@ -103,6 +103,10 @@ export interface CrewmateHarnessReadout {
   kept_on_kas?: string[]
   /** Whether the Bots on KAS cannot start for want of Kiro Crew's sign-in, as the gateway decides it: the stored one lapsed, or their route has none; false when unknown. Absent from an older gateway. */
   bots_need_sign_in?: boolean
+  /** Each Bot's own pick by Bot name, in the config spelling; a Bot with none is absent. Absent from an older gateway. */
+  pins?: Record<string, string>
+  /** The harnesses a Bot may be pinned to here, in the config spelling. Absent from an older gateway. */
+  harnesses?: string[]
 }
 
 /**
@@ -192,6 +196,8 @@ export interface AcpBackendProbe {
   auth?: {
     sign_in_remedy: string
     signs_in_separately: boolean
+    /** What a person types to sign in: the command, then what to type inside it. Absent from an older gateway. */
+    sign_in_steps?: string[]
   }
   /**
    * The capability card: what this harness can do, projected on the server from

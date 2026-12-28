@@ -187,7 +187,7 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         FLOOR_DENIED_REFUSAL,
         policy_denied_placeholder,
     )
-    from kiro_crew.agent_sdk.host_auth import sign_in_remedy
+    from kiro_crew.agent_sdk.host_auth import declaration_for, sign_in_remedy
 
     policy_denied = policy_denied_placeholder(state.backend)
     return {
@@ -243,13 +243,16 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         # harness nobody adds rows for must still show its remedy -- so an
         # untranslated remedy that is present beats a translated one that is missing.
         #
-        # Two fields, because two are read. The panel renders the remedy and
+        # Only what is read: the panel renders the remedy and the steps, and
         # branches on ``signs_in_separately``; the entitlement source's
         # identifier has no frontend reader and is not sent -- a field can
         # return with its first consumer.
         "auth": {
             "sign_in_remedy": sign_in_remedy(state.backend),
             "signs_in_separately": signs_in_separately(state.backend),
+            # What a person types to sign in: the command, then what to type inside
+            # it. Commands, so there is nothing to translate; empty for none.
+            "sign_in_steps": list(declaration_for(state.backend).sign_in_steps),
         },
         # The card. Every line is keyed by a machine id whose LABEL is the
         # panel's, phrased once per capability -- the opposite trade from
@@ -359,7 +362,9 @@ def _crewmate_harness() -> Dict[str, Any] | None:
     """BLOCKING. ``None`` on any failure: the readout is optional, the panel is not.
 
     Beside the harness and its source: the Bots with no pin that their own settings
-    keep on KAS (``kept_on_kas``), which the line names; and whether a Bot on KAS
+    keep on KAS (``kept_on_kas``), which the line names; each Bot's own pick
+    (``pins``) and the harnesses a Bot may be pinned to (``harnesses``), which the
+    panel's Bot list shows and offers; and whether a Bot on KAS
     cannot start for want of Kiro Crew's sign-in (``bots_need_sign_in``): the stored
     one lapsed (``kas_bundle.crew_sign_in_lapsed``), or its own route has none
     (``kas_bundle.bundle_route_lacks_sign_in``). False when unknown.
@@ -369,6 +374,8 @@ def _crewmate_harness() -> Dict[str, Any] | None:
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.crewmate_harness import (
             bots_kept_on_kas,
+            crewmate_harnesses,
+            crewmate_pins,
             inherited_harness_source,
             kas_bot_route_pins,
         )
@@ -376,6 +383,8 @@ def _crewmate_harness() -> Dict[str, Any] | None:
         config = KiroCrewConfig.load()
         readout: Dict[str, Any] = inherited_harness_source(config).as_dict()
         readout["kept_on_kas"] = bots_kept_on_kas(config)
+        readout["pins"] = crewmate_pins(config)
+        readout["harnesses"] = crewmate_harnesses(config)
         # Each Bot's start is routed by its own pin (``kas_route`` rule 2), so each
         # distinct pin of a Bot on KAS is asked once.
         pins = kas_bot_route_pins(config)

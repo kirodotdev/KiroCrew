@@ -1,5 +1,5 @@
 /**
- * AgentBackendTab — Settings > Agent Harness, as a list and a detail.
+ * AgentBackendTab — Settings > Agent Harness: the default menu and the setup rows.
  *
  * Three independent rules, and the tests exist mostly to keep them from being
  * collapsed into each other.
@@ -14,10 +14,9 @@
  * leave the switch ENABLED, because an optimistic disable costs a user a control they
  * were entitled to and an install they did not need.
  *
- * HIGHLIGHT IS NOT SELECTION is the third and the newest. Clicking a row, arrowing
- * onto it, or pressing Enter on it changes which detail is on screen and nothing
- * else. The active backend moves in exactly one place — the Use button — so several
- * tests below exist only to assert that a navigation gesture wrote no config.
+ * OPENING A ROW IS NOT CHOOSING is the third. A setup row changes which detail is on
+ * screen and nothing else. The default moves in exactly one place, the Default harness
+ * menu, so several tests below exist only to assert that opening a row wrote no config.
  *
  * The open detail's capability card and its MCP half, the standing caveats, the Kiro
  * sign-in card and a backend the panel has never heard of are pinned in
@@ -82,7 +81,10 @@ import {
   wrapWithClient,
   wrap,
   row,
-  useButton,
+  expectOffered,
+  pickDefault,
+  queryRow,
+  setupRows,
   highlight,
   detail,
   panel,
@@ -92,9 +94,9 @@ import {
  * The visible row the radio sits in: the label carrying the name, the in-use word
  * and the status badge. What a sighted reader scans.
  */
-const rowLabel = (name: string) => row(name).closest('label') as HTMLElement
+const rowLabel = (name: string) => row(name)
 /** The harness NAMES in list order, read off each radio's accessible name. */
-const rows = () => screen.getAllByRole('radio').map(el => el.getAttribute('aria-label'))
+const rows = () => setupRows().map(el => el.getAttribute('aria-label'))
 
 beforeEach(() => {
   localStorage.clear()
@@ -117,7 +119,7 @@ beforeEach(() => {
 describe('AgentBackendTab list', () => {
   it('lists all three backends as rows', async () => {
     wrap()
-    expect(await screen.findByRole('radio', { name: 'Kiro CLI' })).toBeInTheDocument()
+    expect(await waitFor(() => row('Kiro CLI'))).toBeInTheDocument()
     expect(row('Claude Code')).toBeInTheDocument()
     expect(row('Kiro Agent')).toBeInTheDocument()
   })
@@ -129,7 +131,7 @@ describe('AgentBackendTab list', () => {
     })
     schemaMock.mockReturnValue(schemaWith(['kiro', 'claude', 'strands', 'kas', 'zephyr']))
     wrap()
-    await waitFor(() => expect(screen.getAllByRole('radio')).toHaveLength(4))
+    await waitFor(() => expect(setupRows()).toHaveLength(4))
     expect(rows()).toEqual(['Kiro Agent', 'Strands', 'Claude Code', 'zephyr'])
   })
 
@@ -146,6 +148,7 @@ describe('AgentBackendTab list', () => {
     })
     wrap()
     await waitFor(() => expect(rowLabel('Kiro Agent')).toHaveTextContent('Blocked by policy'))
+    highlight('Kiro Agent')
     expect(await screen.findByTestId('agent-policy-denied')).toHaveTextContent(
       'policy_denies_every_harness: ask the administrator.',
     )
@@ -165,12 +168,12 @@ describe('AgentBackendTab list', () => {
     await waitFor(() => expect(row('Kiro Agent')).toHaveAttribute('aria-current', 'true'))
   })
 
-  it('opens on the current backend detail', async () => {
-    // The useful default and the one id the row list always contains.
+  it('opens with every setup row closed, so the page starts on the picks', async () => {
     kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'kas' } })
     wrap()
-    await waitFor(() => expect(row('Kiro Agent')).toBeChecked())
-    expect(row('Claude Code')).not.toBeChecked()
+    await waitFor(() => expect(row('Kiro Agent')).toHaveAttribute('aria-current', 'true'))
+    expect(setupRows().map(b => b.getAttribute('aria-expanded'))).toEqual(setupRows().map(() => 'false'))
+    expect(screen.queryByTestId('agent-harness-detail')).toBeNull()
   })
 
   it('hides a backend the deployment may not select, rather than dimming it', async () => {
@@ -179,8 +182,8 @@ describe('AgentBackendTab list', () => {
     schemaMock.mockReturnValue(schemaWith(['kiro']))
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
-    expect(screen.queryByRole('radio', { name: 'Claude Code' })).toBeNull()
-    expect(screen.queryByRole('radio', { name: 'Kiro Agent' })).toBeNull()
+    expect(queryRow('Claude Code')).toBeNull()
+    expect(queryRow('Kiro Agent')).toBeNull()
   })
 
   it('keeps the current backend listed even if it reads as unselectable', async () => {
@@ -206,7 +209,7 @@ describe('AgentBackendTab list', () => {
     acpBackendsMock.mockResolvedValue({ backends: ids.map(id => probeRow(id)) })
     schemaMock.mockReturnValue(schemaWith(ids))
     wrap()
-    await waitFor(() => expect(screen.getAllByRole('radio')).toHaveLength(ids.length))
+    await waitFor(() => expect(setupRows()).toHaveLength(ids.length))
     const markIn = (name: string) => {
       const label = rowLabel(name)
       return {
@@ -238,7 +241,7 @@ describe('AgentBackendTab list', () => {
     wrap()
     await waitFor(() => expect(row('plugin-agent')).toBeInTheDocument())
     highlight('plugin-agent')
-    expect(useButton('plugin-agent')).toBeEnabled()
+    await expectOffered('plugin-agent', true)
   })
 
   it('hides a row the probe reports as not selectable, whatever the schema says', async () => {
@@ -251,7 +254,7 @@ describe('AgentBackendTab list', () => {
     schemaMock.mockReturnValue(schemaWith(['kiro', 'claude']))
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
-    await waitFor(() => expect(screen.queryByRole('radio', { name: 'Claude Code' })).toBeNull())
+    await waitFor(() => expect(queryRow('Claude Code')).toBeNull())
   })
 
   it('lists every backend while the schema is still loading', async () => {
@@ -276,7 +279,7 @@ describe('AgentBackendTab list', () => {
     expect(
       screen.getByText('Could not load the agent backend.').closest('[role="alert"]'),
     ).not.toBeNull()
-    expect(screen.queryByRole('radio')).toBeNull()
+    expect(setupRows()).toHaveLength(0)
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
 
@@ -289,61 +292,18 @@ describe('AgentBackendTab list', () => {
   })
 })
 
-describe('AgentBackendTab checking a row is not selecting an agent', () => {
+describe('AgentBackendTab opening a row is not choosing a harness', () => {
   it('clicking a row changes the detail and writes no config', async () => {
     // The rule the whole layout exists for. Under the old control the only way to
     // read about a harness was to select it.
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
     highlight('Claude Code')
-    expect(row('Claude Code')).toBeChecked()
+    expect(row('Claude Code')).toHaveAttribute('aria-expanded', 'true')
     // Looking at it did not make it the running one.
     expect(row('Claude Code')).not.toHaveAttribute('aria-current')
     expect(row('Kiro CLI')).toHaveAttribute('aria-current', 'true')
     expect(patchConfigMock).not.toHaveBeenCalled()
-  })
-
-  it('checking a radio opens its detail and writes no config', async () => {
-    // The radio's own change event -- what a keyboard arrow fires in a browser --
-    // is a look, not a switch. "Checking does not switch the backend" has to be a
-    // property of the component, not of which handler happens to be wired.
-    wrap()
-    await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
-    fireEvent.click(row('Kiro Agent'))
-    expect(row('Kiro Agent')).toBeChecked()
-    expect(row('Kiro CLI')).not.toBeChecked()
-    expect(row('Kiro CLI')).toHaveAttribute('aria-current', 'true')
-    expect(patchConfigMock).not.toHaveBeenCalled()
-  })
-
-  it('is one radio group, so the browser supplies the keyboard', async () => {
-    // Every row shares one `name`: that is what gives the list a single tab stop
-    // and arrow keys that move the check and the focus together, natively -- the
-    // behaviour the old tablist reimplemented by hand. Eight tabbable rows would
-    // put eight stops between the page heading and the one button.
-    wrap()
-    await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
-    const names = new Set(screen.getAllByRole('radio').map(el => el.getAttribute('name')))
-    expect(names.size).toBe(1)
-    expect([...names][0]).toBeTruthy()
-    // Exactly one is checked at any time, and the check follows the open detail.
-    expect(screen.getAllByRole('radio').filter(el => (el as HTMLInputElement).checked)).toHaveLength(1)
-    highlight('Claude Code')
-    expect(screen.getAllByRole('radio').filter(el => (el as HTMLInputElement).checked)).toHaveLength(1)
-    expect(row('Claude Code')).toBeChecked()
-    // The checked radio names the detail it opened.
-    expect(row('Claude Code')).toHaveAttribute('aria-controls', detail().id)
-    expect(row('Kiro CLI')).not.toHaveAttribute('aria-controls')
-  })
-
-  it('does not steal focus when a row is clicked rather than arrowed to', async () => {
-    // Clicking already puts focus where the user pointed; the component must not
-    // fight the browser over it, and a click on a row must not pull focus off, say,
-    // the Use button the user was about to press.
-    wrap()
-    await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
-    highlight('Claude Code')
-    expect(row('Claude Code')).toBeChecked()
   })
 
   it('renders exactly one detail, whatever is checked', async () => {
@@ -353,7 +313,9 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
       backends: [probeRow('kiro', card()), probeRow('kas', card()), probeRow('claude', card())],
     })
     wrap()
-    await waitFor(() => expect(screen.getAllByTestId('agent-harness-detail')).toHaveLength(1))
+    await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
+    highlight('Kiro CLI')
+    expect(screen.getAllByTestId('agent-harness-detail')).toHaveLength(1)
     expect(screen.getAllByText(/supports \d+ of \d+ features/)).toHaveLength(1)
     highlight('Claude Code')
     expect(screen.getAllByTestId('agent-harness-detail')).toHaveLength(1)
@@ -427,14 +389,14 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
     // Both words are in the row's description, in the order they are read visually.
     const describedBy = row('Claude Code').getAttribute('aria-describedby')
     const description = document.getElementById(describedBy as string)?.textContent ?? ''
-    expect(description).toContain('In use.')
+    expect(description).toContain('Default.')
     expect(description).toContain('Missing on this machine: claude-agent-acp')
 
     // A healthy row that is NOT current says neither.
     const other = document.getElementById(
       row('Kiro Agent').getAttribute('aria-describedby') as string,
     )
-    expect(other?.textContent).not.toContain('In use.')
+    expect(other?.textContent).not.toContain('Default.')
   })
 
   it('reads the hidden status block as one paragraph per agent, led by its name', async () => {
@@ -454,7 +416,7 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
       // Config (in use) and probe (missing) are two queries; this waits for both. The
       // row's description stays the status alone: its name is read just before.
       await waitFor(() =>
-        expect(row('Claude Code')).toHaveAccessibleDescription('使用中。このマシンにありません: claude-agent-acp'),
+        expect(row('Claude Code')).toHaveAccessibleDescription('デフォルト。このマシンにありません: claude-agent-acp'),
       )
       const block = document
         .getElementById(row('Claude Code').getAttribute('aria-describedby') as string)
@@ -462,7 +424,7 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
       // Each paragraph is led by its agent's name, in the catalog's own separator.
       expect([...block.children].map(p => `${p.tagName} ${p.textContent}`)).toEqual([
         'P Kiro Agent：推奨。新しくインストールすると、このエージェントで始まります。',
-        'P Claude Code：使用中。このマシンにありません: claude-agent-acp',
+        'P Claude Code：デフォルト。このマシンにありません: claude-agent-acp',
       ])
     } finally {
       await act(async () => { await i18next.changeLanguage('en') })
@@ -486,10 +448,10 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
     await waitFor(() => expect(row('Claude Code')).toHaveAttribute('aria-current', 'true'))
     // Both render on the row, visibly: the in-use word and the readiness badge.
     await waitFor(() => expect(rowLabel('Claude Code').textContent).toContain('Not installed'))
-    expect(rowLabel('Claude Code').textContent).toContain('In use')
+    expect(rowLabel('Claude Code').textContent).toContain('Default')
     // A non-current row carries only the badge.
     expect(rowLabel('Kiro Agent').textContent).toContain('Installed')
-    expect(rowLabel('Kiro Agent').textContent).not.toContain('In use')
+    expect(rowLabel('Kiro Agent').textContent).not.toContain('Default')
   })
 
   it('calls a harness on an unverified release "Wrong version", with the fix on the row', async () => {
@@ -519,7 +481,7 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
     highlight(name)
     await waitFor(() => expect(detail().textContent).toContain(`This host has ${name} 1.0.103`))
     expect(detail().textContent).toContain(command)
-    expect(useButton(name)).toBeDisabled()
+    await expectOffered(name, false)
   })
 
   it('asks for the ACP adapter, not the agent, when only the adapter is missing', async () => {
@@ -552,7 +514,7 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
     )
     expect(detail().textContent).toContain(`${codex} CLI found on the gateway host.`)
     expect(detail().textContent).not.toContain(`Install ${codex} on the gateway host.`)
-    expect(useButton(codex)).toBeDisabled()
+    await expectOffered(codex, false)
 
     // The agent's own CLI is the missing half: the card still names the agent.
     const claude = acpBackendName({ id: 'claude', policy_id: 'claude' })
@@ -626,60 +588,18 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
     expect(panel().queryByRole('button', { name: 'Copy command' })).toBeNull()
   })
 
-  it('says "In use" visibly on the row, not only to a screen reader', async () => {
-    // The configured harness has no Use button, so the row is the one place a
-    // sighted reader learns which agent is running. The word is on the row itself,
-    // and only on the running one.
+  it('says "Default" visibly on the row, not only to a screen reader', async () => {
+    // The word is on the row itself, and only on the default harness's.
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toHaveAttribute('aria-current', 'true'))
-    const label = within(rowLabel('Kiro CLI')).getByText('In use')
+    const label = within(rowLabel('Kiro CLI')).getByText('Default')
     expect(label).toBeInTheDocument()
     expect(label.className).not.toContain('sr-only')
-    expect(within(rowLabel('Claude Code')).queryByText('In use')).toBeNull()
+    expect(within(rowLabel('Claude Code')).queryByText('Default')).toBeNull()
     // And it belongs to the ACTIVE harness, not to whichever row is being read.
     highlight('Claude Code')
-    expect(within(rowLabel('Kiro CLI')).getByText('In use')).toBeInTheDocument()
-    expect(within(rowLabel('Claude Code')).queryByText('In use')).toBeNull()
-  })
-
-  it('makes a dead Use button look dead, in the onboarding button style', async () => {
-    // The detail's one mutating control is the same accent button first-run setup
-    // uses, and its dead state is that button's: disabled, muted, no pointer. A dead
-    // click is answered by silence, so the button must not read as pressable.
-    acpBackendsMock.mockResolvedValue({
-      backends: [
-        probeRow('kiro', card()),
-        probeRow('claude', { installed: 'missing', missing_components: ['x'], ...card() }),
-      ],
-    })
-    wrap()
-    await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
-    highlight('Claude Code')
-    await waitFor(() => expect(useButton('Claude Code')).toBeDisabled())
-    const dead = useButton('Claude Code').className
-    expect(dead).toContain('disabled:bg-bg-hover')
-    expect(dead).toContain('disabled:cursor-not-allowed')
-    expect(dead).toContain('bg-accent')
-
-    // The contrast, in the same render: a pressable one is enabled and accent-filled.
-    highlight('Kiro CLI')
-    acpBackendsMock.mockResolvedValue({
-      backends: [probeRow('kiro', card()), probeRow('kas', card())],
-    })
-    highlight('Kiro Agent')
-    await waitFor(() => expect(useButton('Kiro Agent')).toBeEnabled())
-    expect(useButton('Kiro Agent').className).toContain('bg-accent')
-  })
-
-  it('gives the in-use word a hover title as well', async () => {
-    // The word alone is what a sighted reader gets; the title repeats it for a
-    // hover, so the hover text and the visible text are one string.
-    wrap()
-    await waitFor(() => expect(row('Kiro CLI')).toHaveAttribute('aria-current', 'true'))
-    expect(rowLabel('Kiro CLI').querySelector('[title="In use"]')).toBeInTheDocument()
-    expect(rowLabel('Kiro CLI').textContent).toContain('In use')
-    expect(rowLabel('Claude Code').querySelector('[title="In use"]')).toBeNull()
-    expect(rowLabel('Claude Code').textContent).not.toContain('In use')
+    expect(within(rowLabel('Kiro CLI')).getByText('Default')).toBeInTheDocument()
+    expect(within(rowLabel('Claude Code')).queryByText('Default')).toBeNull()
   })
 
   it('does not say the in-use word twice to a screen reader', async () => {
@@ -736,7 +656,7 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toHaveAttribute('aria-current', 'true'))
     const describedBy = row('Kiro CLI').getAttribute('aria-describedby')
-    expect(document.getElementById(describedBy as string)?.textContent).toContain('In use.')
+    expect(document.getElementById(describedBy as string)?.textContent).toContain('Default.')
     expect(screen.queryByText(/Missing on this machine/)).toBeNull()
     expect(rowLabel('Kiro CLI').textContent).not.toContain('Installed')
     expect(rowLabel('Claude Code').textContent).not.toContain('Installed')
@@ -779,13 +699,13 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
     wrap()
     await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
     highlight('Claude Code')
-    expect(row('Claude Code')).toBeChecked()
+    expect(row('Claude Code')).toHaveAttribute('aria-expanded', 'true')
     schemaMock.mockReturnValue(schemaWith(['kiro']))
     // A re-render with the narrower schema: Claude is gone and the pane follows the
     // active backend rather than emptying.
     fireEvent.click(row('Kiro CLI'))
-    await waitFor(() => expect(screen.queryByRole('radio', { name: 'Claude Code' })).toBeNull())
-    expect(row('Kiro CLI')).toBeChecked()
+    await waitFor(() => expect(queryRow('Claude Code')).toBeNull())
+    expect(row('Kiro CLI')).toHaveAttribute('aria-expanded', 'true')
   })
 })
 
@@ -797,7 +717,7 @@ describe('AgentBackendTab switching', () => {
     patchConfigMock.mockImplementationOnce(() => new Promise(resolve => { commitSwitch = resolve }))
     await waitFor(() => expect(row('Kiro CLI')).toHaveAttribute('aria-current', 'true'))
     highlight('Kiro Agent')
-    fireEvent.click(useButton('Kiro Agent'))
+    await pickDefault('Kiro Agent')
     await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('agent.acp_backend', 'kas'))
     expect(qc.getQueryState(['kas-login-sources'])?.isInvalidated).toBe(false)
 
@@ -805,11 +725,11 @@ describe('AgentBackendTab switching', () => {
     await waitFor(() => expect(qc.getQueryState(['kas-login-sources'])?.isInvalidated).toBe(true))
   })
 
-  it('saves the highlighted backend when Use is pressed', async () => {
+  it('saves the harness picked in the default menu', async () => {
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
     highlight('Claude Code')
-    fireEvent.click(useButton('Claude Code'))
+    await pickDefault('Claude Code')
     await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('agent.acp_backend', 'claude'))
   })
 
@@ -822,8 +742,7 @@ describe('AgentBackendTab switching', () => {
     })
     wrap()
     await waitFor(() => expect(row('Kiro Agent')).toHaveAttribute('aria-current', 'true'))
-    expect(screen.queryByRole('radio', { name: 'Kiro CLI' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Use Kiro CLI' })).toBeNull()
+    expect(queryRow('Kiro CLI')).toBeNull()
     expect(patchConfigMock).not.toHaveBeenCalled()
   })
 
@@ -833,8 +752,7 @@ describe('AgentBackendTab switching', () => {
     schemaMock.mockReturnValue(schemaWith(['kiro', 'claude']))
     wrap()
     await waitFor(() => expect(row('Claude Code')).toHaveAttribute('aria-current', 'true'))
-    expect(screen.queryByRole('radio', { name: 'Kiro CLI' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Use Kiro CLI' })).toBeNull()
+    expect(queryRow('Kiro CLI')).toBeNull()
     expect(patchConfigMock).not.toHaveBeenCalled()
   })
 
@@ -842,8 +760,8 @@ describe('AgentBackendTab switching', () => {
     kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: '' } })
     wrap()
     await waitFor(() => expect(row('Kiro Agent')).toHaveAttribute('aria-current', 'true'))
-    expect(screen.queryByRole('radio', { name: 'Kiro CLI' })).toBeNull()
-    expect(screen.queryByRole('radio', { name: '' })).toBeNull()
+    expect(queryRow('Kiro CLI')).toBeNull()
+    expect(queryRow('')).toBeNull()
   })
 
   it('saves the Claude Code selection the shipped build offers', async () => {
@@ -852,74 +770,8 @@ describe('AgentBackendTab switching', () => {
     wrap()
     await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
     highlight('Claude Code')
-    fireEvent.click(useButton('Claude Code'))
+    await pickDefault('Claude Code')
     await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('agent.acp_backend', 'claude'))
-  })
-
-  it('has no Use button at all for the backend already running', async () => {
-    // A PATCH writing the stored value still resolves, which would reset the model
-    // list -- blanking every picker and spawning `--list-models` for a backend that
-    // did not change. The row already says "In use", so the detail offers no
-    // button rather than a dead one: two dead buttons otherwise look identical for
-    // different reasons.
-    wrap()
-    await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
-    expect(screen.queryByRole('button', { name: 'Use Kiro CLI' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'In use' })).toBeNull()
-    expect(within(rowLabel('Kiro CLI')).getByText('In use')).toBeInTheDocument()
-    expect(patchConfigMock).not.toHaveBeenCalled()
-  })
-
-  it('says what Use does, from the running agent to the checked one, above the button', async () => {
-    // Checked is not current: the radio says "chosen" and the button says "Use", and
-    // nothing else on the detail said that no switch has happened yet or what one
-    // would do. One sentence names both ends, in the tip right after the button.
-    wrap()
-    await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
-    highlight('Claude Code')
-    const tip = panel().getByTitle('New sessions switch from Kiro CLI to Claude Code.')
-    expect(tip).toBeInTheDocument()
-    expect(useButton('Claude Code').compareDocumentPosition(tip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  })
-
-  it('names the agent actually running as the switch-from, not the default', async () => {
-    kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'claude' } })
-    schemaMock.mockReturnValue(schemaWith(['kas', 'claude']))
-    wrap()
-    await waitFor(() => expect(row('Kiro Agent')).toBeInTheDocument())
-    highlight('Kiro Agent')
-    expect(panel().getByTitle('New sessions switch from Claude Code to Kiro Agent.')).toBeInTheDocument()
-    expect(panel().queryByTitle(/from Kiro Agent to/)).toBeNull()
-  })
-
-  it('says nothing about switching on the row that is already in use', async () => {
-    // The running row has no Use button, so a sentence about what Use does would
-    // describe a control that is not there.
-    wrap()
-    await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
-    expect(row('Kiro CLI')).toBeChecked()
-    expect(panel().queryByText(/New sessions switch from/)).toBeNull()
-    expect(screen.queryByText(/New sessions switch from/)).toBeNull()
-  })
-
-  it('says nothing about switching on a harness this build never offers', async () => {
-    // No Use button there either: a PATCH the wire refuses is not a switch.
-    acpBackendsMock.mockResolvedValue({
-      backends: [
-        probeRow('kiro', card()),
-        probeRow('codex', {
-          selectable: false,
-          ...card({ offered_by_build: false, tool_approval: 'unverified' }),
-        }),
-      ],
-    })
-    schemaMock.mockReturnValue(schemaWith(['kiro']))
-    wrap()
-    await waitFor(() => expect(row('OpenAI Codex')).toBeInTheDocument())
-    highlight('OpenAI Codex')
-    expect(panel().getByText('This build does not offer this agent.')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Use OpenAI Codex' })).toBeNull()
-    expect(panel().queryByText(/New sessions switch from/)).toBeNull()
   })
 
   it('resets the model list and drops its localStorage cache after a switch', async () => {
@@ -936,7 +788,7 @@ describe('AgentBackendTab switching', () => {
     const reset = vi.spyOn(qc, 'resetQueries')
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
     highlight('Claude Code')
-    fireEvent.click(useButton('Claude Code'))
+    await pickDefault('Claude Code')
     await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('agent.acp_backend', 'claude'))
     await waitFor(() => expect(reset).toHaveBeenCalledWith({ queryKey: ['available-models'] }))
     // The old rows are gone the moment the switch saves, not after a refetch.
@@ -952,7 +804,7 @@ describe('AgentBackendTab switching', () => {
     qc.setQueryData(['available-models', 'acp'], [{ name: 'kept' }])
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
     highlight('Claude Code')
-    fireEvent.click(useButton('Claude Code'))
+    await pickDefault('Claude Code')
     await waitFor(() => expect(screen.getByText('Could not save the agent backend.')).toBeInTheDocument())
     expect(qc.getQueryData(['available-models', 'acp'])).toEqual([{ name: 'kept' }])
   })
@@ -963,7 +815,7 @@ describe('AgentBackendTab switching', () => {
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
     highlight('Claude Code')
-    fireEvent.click(useButton('Claude Code'))
+    await pickDefault('Claude Code')
     await waitFor(() => expect(screen.getByText('Could not save the agent backend.')).toBeInTheDocument())
     expect(row('Kiro CLI')).toHaveAttribute('aria-current', 'true')
   })
@@ -987,7 +839,7 @@ describe('AgentBackendTab switching', () => {
     )
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
     highlight('Claude Code')
-    fireEvent.click(useButton('Claude Code'))
+    await pickDefault('Claude Code')
     await waitFor(() =>
       expect(screen.getByText('Agent saved, but setup completion could not be recorded.')).toBeInTheDocument(),
     )
@@ -1000,7 +852,7 @@ describe('AgentBackendTab switching', () => {
   it.each([
     ['Kiro Agent', 'kas', 'claude', ['claude', 'kas']],
     ['Claude Code', 'claude', 'kiro', ['kiro', 'claude', 'kas']],
-  ])('says in words that the switch to %s was saved, on the row now in use', async (name, id, from, enumValues) => {
+  ])('says the pick of %s was saved, beside the menu that made it', async (name, id, from, enumValues) => {
     kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: from } })
     schemaMock.mockReturnValue(schemaWith(enumValues))
     // The save lands: the next config read answers the new harness.
@@ -1012,22 +864,21 @@ describe('AgentBackendTab switching', () => {
     await waitFor(() => expect(row(name)).toBeInTheDocument())
     highlight(name)
     // Nothing was saved in this panel yet.
-    expect(screen.queryByTestId('agent-harness-saved')).toBeNull()
-    fireEvent.click(useButton(name))
-    const saved = await screen.findByTestId('agent-harness-saved')
-    expect(saved).toHaveTextContent(`Saved. New sessions use ${name}.`)
+    expect(screen.queryByTestId('slack-switch-saved')).toBeNull()
+    await pickDefault(name)
+    const saved = await screen.findByTestId('slack-switch-saved')
+    expect(saved).toHaveTextContent('Saved.')
     expect(saved).toHaveAttribute('role', 'status')
-    expect(detail()).toContainElement(saved)
+    expect(screen.getByTestId('default-harness')).toContainElement(saved)
     expect(row(name)).toHaveAttribute('aria-current', 'true')
-    expect(screen.queryByRole('button', { name: `Use ${name}` })).toBeNull()
   })
 
   it('says nothing was saved on first load, on the row in use or on another row', async () => {
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toHaveAttribute('aria-current', 'true'))
-    expect(screen.queryByTestId('agent-harness-saved')).toBeNull()
+    expect(screen.queryByTestId('slack-switch-saved')).toBeNull()
     highlight('Claude Code')
-    expect(screen.queryByTestId('agent-harness-saved')).toBeNull()
+    expect(screen.queryByTestId('slack-switch-saved')).toBeNull()
   })
 
   it('says nothing was saved after a rejected save', async () => {
@@ -1035,9 +886,9 @@ describe('AgentBackendTab switching', () => {
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
     highlight('Claude Code')
-    fireEvent.click(useButton('Claude Code'))
+    await pickDefault('Claude Code')
     await waitFor(() => expect(screen.getByText('Could not save the agent backend.')).toBeInTheDocument())
-    expect(screen.queryByTestId('agent-harness-saved')).toBeNull()
+    expect(screen.queryByTestId('slack-switch-saved')).toBeNull()
   })
 })
 
@@ -1149,9 +1000,8 @@ describe('AgentBackendTab status strip', () => {
     expect(document.getElementById(describedBy as string)?.textContent).toContain(
       'Missing on this machine: claude-agent-acp',
     )
-    // And the switch is dead, with the reason wired to it rather than merely near it.
-    expect(useButton('Claude Code')).toBeDisabled()
-    expect(useButton('Claude Code').getAttribute('aria-describedby')).toBe('agent-backend-status')
+    // And it cannot be picked as the default.
+    await expectOffered('Claude Code', false)
   })
 
   it('copies the install command where the async Clipboard API does not exist', async () => {
@@ -1247,7 +1097,7 @@ describe('AgentBackendTab status strip', () => {
     // button under a bare "could not check" line reads as a mistake, which is what a
     // blind reader called it before this sentence existed.
     expect(panel().getByText(/You can still switch to it/)).toBeInTheDocument()
-    expect(useButton('Claude Code')).toBeEnabled()
+    await expectOffered('Claude Code', true)
   })
 
   it('runs the Japanese could-not-check note on as one sentence', async () => {
@@ -1278,7 +1128,7 @@ describe('AgentBackendTab status strip', () => {
     wrap()
     await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
     highlight('Claude Code')
-    expect(useButton('Claude Code')).toBeEnabled()
+    await expectOffered('Claude Code', true)
   })
 
   it('never flashes a dead switch while the probe is still in flight', async () => {
@@ -1286,7 +1136,7 @@ describe('AgentBackendTab status strip', () => {
     wrap()
     await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
     highlight('Claude Code')
-    expect(useButton('Claude Code')).toBeEnabled()
+    await expectOffered('Claude Code', true)
   })
 
   it('leaves a selectable, installed backend reading exactly as it did before', async () => {
@@ -1296,7 +1146,7 @@ describe('AgentBackendTab status strip', () => {
     wrap()
     await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
     highlight('Claude Code')
-    await waitFor(() => expect(useButton('Claude Code')).toBeEnabled())
+    await expectOffered('Claude Code', true)
     expect(screen.queryByText(/Missing on this machine/)).toBeNull()
   })
 
@@ -1312,7 +1162,7 @@ describe('AgentBackendTab status strip', () => {
     wrap()
     await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
     highlight('Claude Code')
-    await waitFor(() => expect(useButton('Claude Code')).toBeDisabled())
+    await expectOffered('Claude Code', false)
     // Names the cheap remedy FIRST and the restart only as the fallback, because a
     // re-probe is not guaranteed to clear the cached negative -- the flag is re-read
     // from the spawn path after the clear. Promising "without restarting" would be
@@ -1341,7 +1191,7 @@ describe('AgentBackendTab status strip', () => {
     schemaMock.mockReturnValue(schemaWith(['kiro']))
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
-    await waitFor(() => expect(screen.queryByRole('radio', { name: 'Claude Code' })).toBeNull())
+    await waitFor(() => expect(queryRow('Claude Code')).toBeNull())
     expect(screen.queryByText(/must restart before it can be used/)).toBeNull()
   })
 
@@ -1384,11 +1234,11 @@ describe('AgentBackendTab check again', () => {
     wrap()
     await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
     highlight('Claude Code')
-    await waitFor(() => expect(useButton('Claude Code')).toBeDisabled())
+    await expectOffered('Claude Code', false)
 
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     await waitFor(() => expect(acpBackendRecheckMock).toHaveBeenCalledWith('claude'))
-    await waitFor(() => expect(useButton('Claude Code')).toBeEnabled())
+    await expectOffered('Claude Code', true)
     expect(screen.queryByText(/Missing on this machine/)).toBeNull()
     expect(screen.queryByTestId('agent-recheck-still-missing')).toBeNull()
   })
@@ -1407,7 +1257,7 @@ describe('AgentBackendTab check again', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Check again' })).toBeEnabled())
     const listCalls = acpBackendsMock.mock.calls.length
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
-    await waitFor(() => expect(useButton('Claude Code')).toBeEnabled())
+    await expectOffered('Claude Code', true)
     expect(acpBackendsMock.mock.calls.length).toBe(listCalls)
     // The untouched row kept its own answer.
     highlight('Kiro CLI')
@@ -1430,7 +1280,7 @@ describe('AgentBackendTab check again', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Check again' })).toBeEnabled())
 
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
-    await waitFor(() => expect(useButton('Claude Code')).toBeEnabled())
+    await expectOffered('Claude Code', true)
     expect(cancel).toHaveBeenCalledWith({ queryKey: ['acpBackends'] })
   })
 
@@ -1449,10 +1299,10 @@ describe('AgentBackendTab check again', () => {
     wrap()
     await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
     highlight('Claude Code')
-    await waitFor(() => expect(useButton('Claude Code')).toBeDisabled())
+    await expectOffered('Claude Code', false)
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     await waitFor(() => expect(acpBackendRecheckMock).toHaveBeenCalled())
-    expect(useButton('Claude Code')).toBeDisabled()
+    await expectOffered('Claude Code', false)
     expect(panel().getByText('Install Claude Code on the gateway host.')).toBeInTheDocument()
     expect(panel().getByText('npm i -g @zed-industries/claude-code-acp')).toBeInTheDocument()
   })
@@ -1489,13 +1339,13 @@ describe('AgentBackendTab check again', () => {
     wrap()
     await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
     highlight('Claude Code')
-    await waitFor(() => expect(useButton('Claude Code')).toBeDisabled())
+    await expectOffered('Claude Code', false)
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     await waitFor(() => expect(acpBackendRecheckMock).toHaveBeenCalledWith('claude'))
     await waitFor(() =>
       expect(panel().getByText(/Press Check again to pick it up/)).toBeInTheDocument(),
     )
-    expect(useButton('Claude Code')).toBeDisabled()
+    await expectOffered('Claude Code', false)
   })
 
   it('applies the fresh row and shows the marker message when a re-check saves but the marker write fails', async () => {
@@ -1517,9 +1367,9 @@ describe('AgentBackendTab check again', () => {
     wrap()
     await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
     highlight('Claude Code')
-    await waitFor(() => expect(useButton('Claude Code')).toBeDisabled())
+    await expectOffered('Claude Code', false)
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
-    await waitFor(() => expect(useButton('Claude Code')).toBeEnabled())
+    await expectOffered('Claude Code', true)
     expect(
       panel().getByText('Agent check completed, but setup completion could not be recorded.'),
     ).toBeInTheDocument()
@@ -1537,7 +1387,8 @@ describe('AgentBackendTab check again', () => {
     installSoftNavigate(() => {})
     onTestFinished(__resetNavSeamForTests)
     wrap()
-    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
+    await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
+    highlight('Claude Code')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Check again' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     expect(await panel().findByRole('alert')).toHaveTextContent(
@@ -1674,8 +1525,8 @@ describe('AgentBackendTab shared probe eligibility', () => {
     wrap()
     await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
     highlight('Claude Code')
-    if (enabled) await waitFor(() => expect(useButton('Claude Code')).toBeEnabled())
-    else await waitFor(() => expect(useButton('Claude Code')).toBeDisabled())
+    if (enabled) await expectOffered('Claude Code', true)
+    else await expectOffered('Claude Code', false)
   })
 
   // The host case is also not installed: the refusal, not an install command,
@@ -1703,6 +1554,6 @@ describe('AgentBackendTab shared probe eligibility', () => {
     })
     wrap()
     await waitFor(() => expect(row('Kiro Agent')).toBeInTheDocument())
-    expect(screen.queryByRole('radio', { name: 'Claude Code' })).toBeNull()
+    expect(queryRow('Claude Code')).toBeNull()
   })
 })

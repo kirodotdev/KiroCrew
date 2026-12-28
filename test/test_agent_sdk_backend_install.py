@@ -1074,7 +1074,11 @@ class TestEndpointPayloadShape:
             # Sign-in is the harness's own third fact, so every row carries it --
             # including a row whose harness this build cannot serve, which is the
             # one an operator is most likely to be asking about.
-            assert set(row["auth"]) == {"sign_in_remedy", "signs_in_separately"}
+            assert set(row["auth"]) == {
+                "sign_in_remedy",
+                "signs_in_separately",
+                "sign_in_steps",
+            }
             # Every row carries the WHOLE card, including a harness this build
             # cannot serve: an operator comparing two harnesses is reading the
             # same questionnaire for each, and a row short of a line would make
@@ -1114,6 +1118,7 @@ class TestEndpointPayloadShape:
             "auth": {
                 "sign_in_remedy": host_auth.declaration_for("kas").sign_in_remedy,
                 "signs_in_separately": False,
+                "sign_in_steps": [],
             },
             # Compared against the projection for the same reason: the card is
             # DERIVED from capability membership, so a literal copy here would

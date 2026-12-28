@@ -1,0 +1,261 @@
+/**
+ * Settings > Agent Harness, where a harness is picked: the Default harness menu and
+ * the Bot harnesses list. A pick saves at once, a harness that may run tools unasked
+ * is confirmed first, and a cancelled or refused pick leaves the old one showing.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+
+const mockApi = vi.hoisted(() => ({
+  kirocrewConfig: vi.fn(),
+  patchConfig: vi.fn(),
+  acpBackends: vi.fn(),
+  acpBackendRecheck: vi.fn(),
+  kasLoginStatus: vi.fn(),
+  kiroPrerequisite: vi.fn(),
+  members: vi.fn(),
+  updateKirocrewAgent: vi.fn(),
+  harnessModels: vi.fn(),
+}))
+vi.mock('../api/client', () => ({ api: mockApi }))
+vi.mock('../components/settingRef/useConfigSchema', () => ({
+  useConfigSchema: () => schemaWith(['kas', 'claude', 'codex', 'pi']),
+}))
+vi.mock('../pages/developer/KiroAccountStatusLine', () => ({ KiroAccountStatusLine: () => null }))
+vi.mock('../pages/developer/KasBundleCard', async importOriginal => ({
+  ...(await importOriginal<typeof import('../pages/developer/KasBundleCard')>()),
+  KasBundleCard: () => null,
+}))
+// jsdom answers no pointer query, and the native select is what a test can drive.
+vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => true }))
+
+import { ApiError } from '../api/apiError'
+import type { CrewmateHarnessReadout } from '../api/client'
+import { openDefaultMenu, pickDefault, probeRow, row, schemaWith, wrap } from './AgentBackendTabTestUtils'
+
+const bot = (name: string, over: Record<string, unknown> = {}) =>
+  ({ name, slug: name, slot_key: '', running: false, model: '', ...over })
+let readout: CrewmateHarnessReadout
+let saved: string
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  Element.prototype.scrollIntoView = vi.fn()
+  saved = 'kas'
+  readout = {
+    harness: 'kas', source: 'settings', settings_harness: 'kas', kept_on_kas: [], bots_need_sign_in: false,
+    pins: { nova: 'codex' }, harnesses: ['claude', 'codex', 'kas', 'pi'],
+  }
+  mockApi.kirocrewConfig.mockImplementation(async () => ({ agent: { acp_backend: saved } }))
+  mockApi.patchConfig.mockImplementation(async (_key: string, value: string) => { saved = value; return {} })
+  mockApi.acpBackends.mockImplementation(async () => ({
+    backends: ['kas', 'claude', 'codex', 'pi'].map(id => probeRow(id)),
+    crewmate_harness: readout,
+  }))
+  mockApi.kasLoginStatus.mockResolvedValue({ authenticated: true })
+  mockApi.kiroPrerequisite.mockResolvedValue({})
+  mockApi.members.mockResolvedValue({ members: [bot('atlas'), bot('nova')] })
+  mockApi.harnessModels.mockResolvedValue([{ model_name: 'auto' }, { model_name: 'gpt-x' }])
+  // As the server does: the record holds the pick, and the next read says so.
+  mockApi.updateKirocrewAgent.mockImplementation(async (name: string, body: { acp_backend: string }) => {
+    const pins = { ...readout.pins }
+    if (body.acp_backend) pins[name] = body.acp_backend
+    else delete pins[name]
+    readout = { ...readout, pins }
+    return { ok: true }
+  })
+})
+afterEach(cleanup)
+
+const section = () => screen.getByTestId('default-harness')
+const picker = (name: string) => within(screen.getByTestId(`bot-row-${name}`)).getByRole('combobox') as HTMLSelectElement
+const pickFor = (name: string, value: string) => fireEvent.change(picker(name), { target: { value } })
+/** The words the row's picker shows. */
+const shows = (name: string) => picker(name).options[picker(name).selectedIndex]?.textContent
+const ready = async () => {
+  wrap()
+  await screen.findByTestId('bot-row-atlas')
+}
+
+describe('Default harness', () => {
+  it('asks before Claude Code, and Cancel keeps the old default', async () => {
+    await ready()
+    openDefaultMenu()
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Claude Code/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Confirm Claude Code tool use' })
+    expect(dialog).toHaveTextContent('Claude Code can read files, and use any MCP tools your Claude settings already allow, without asking you.')
+    expect(dialog).toHaveTextContent('This applies to chats and bots that use the default harness.')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(mockApi.patchConfig).not.toHaveBeenCalled()
+    expect(within(section()).getByRole('button')).toHaveTextContent('Kiro Agent')
+    expect(within(section()).queryByText('Saved.')).toBeNull()
+  })
+
+  it('saves Claude Code on Accept, and moves the mark and the bots that follow it', async () => {
+    await ready()
+    mockApi.patchConfig.mockImplementation(async (_key: string, value: string) => {
+      saved = value
+      readout = { ...readout, harness: value, settings_harness: value }
+      return {}
+    })
+    await pickDefault('Claude Code')
+    expect(await within(section()).findByText('Saved.')).toBeInTheDocument()
+    expect(mockApi.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'claude')
+    expect(row('Claude Code')).toHaveAttribute('aria-current', 'true')
+    await waitFor(() => expect(shows('atlas')).toBe('Use default (Claude Code)'))
+    expect(shows('nova')).toBe('OpenAI Codex')
+  })
+
+  it('saves any other harness with no question', async () => {
+    await ready()
+    await pickDefault('Pi')
+    expect(await within(section()).findByText('Saved.')).toBeInTheDocument()
+    expect(mockApi.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'pi')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('keeps the old default showing when the save is refused', async () => {
+    await ready()
+    mockApi.patchConfig.mockRejectedValue(new ApiError(409, 'no', JSON.stringify({ code: 'acp_backend_sandbox_refused' })))
+    await pickDefault('Pi')
+    expect(await screen.findByText('Could not save the agent backend.')).toBeInTheDocument()
+    expect(within(section()).getByRole('button')).toHaveTextContent('Kiro Agent')
+    expect(within(section()).queryByText('Saved.')).toBeNull()
+  })
+
+  it('jumps to the setup list from the link and from the last menu row, with the focus', async () => {
+    await ready()
+    const title = screen.getByRole('heading', { name: 'Set up harnesses' })
+    fireEvent.click(within(section()).getByRole('link', { name: 'Set up harnesses' }))
+    expect(title).toHaveFocus()
+    title.blur()
+    openDefaultMenu()
+    // An action, not one of the choices.
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add harness option' }))
+    await waitFor(() => expect(title).toHaveFocus())
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(mockApi.patchConfig).not.toHaveBeenCalled()
+  })
+})
+
+describe('Bot harnesses', () => {
+  it('saves a pick at once and says so on that row', async () => {
+    await ready()
+    expect(shows('atlas')).toBe('Use default (Kiro Agent)')
+    pickFor('atlas', 'codex')
+    const atlas = screen.getByTestId('bot-row-atlas')
+    expect(await within(atlas).findByText('Saved.')).toBeInTheDocument()
+    expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('atlas', { acp_backend: 'codex' })
+    await waitFor(() => expect(shows('atlas')).toBe('OpenAI Codex'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('asks before Claude Code for the bot by name, and Cancel keeps the old pick', async () => {
+    await ready()
+    pickFor('nova', 'claude')
+    const dialog = await screen.findByRole('dialog', { name: 'Confirm Claude Code tool use' })
+    expect(dialog).toHaveTextContent('This applies to nova.')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(picker('nova')).toHaveFocus())
+    expect(mockApi.updateKirocrewAgent).not.toHaveBeenCalled()
+    expect(shows('nova')).toBe('OpenAI Codex')
+    pickFor('nova', 'claude')
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('nova', { acp_backend: 'claude' }))
+  })
+
+  it('goes back to the default with no question, even when that is Claude Code', async () => {
+    saved = 'claude'
+    readout = { ...readout, harness: 'claude', settings_harness: 'claude' }
+    await ready()
+    pickFor('nova', '\u0000simple-select-empty')
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('nova', { acp_backend: '' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(shows('nova')).toBe('Use default (Claude Code)'))
+  })
+
+  it("shows the server's reason for a refused pick and keeps the old one", async () => {
+    await ready()
+    const reason = 'nova is in the middle of a reply. Wait for it to finish, or stop it, then change the agent harness.'
+    mockApi.updateKirocrewAgent.mockRejectedValue(new ApiError(409, reason, JSON.stringify({ error: reason, code: 'crewmate_harness_busy' })))
+    pickFor('nova', 'pi')
+    const nova = screen.getByTestId('bot-row-nova')
+    expect(await within(nova).findByTestId('bot-pick-refused')).toHaveTextContent(reason)
+    expect(shows('nova')).toBe('OpenAI Codex')
+    expect(within(nova).queryByText('Saved.')).toBeNull()
+  })
+
+  it('clears a model the new harness does not serve, and says so', async () => {
+    mockApi.members.mockResolvedValue({ members: [bot('atlas', { model: 'claude-opus-5', worker_model: 'gpt-x' })] })
+    await ready()
+    pickFor('atlas', 'codex')
+    expect(await screen.findByTestId('bot-pick-models')).toHaveTextContent('Model goes back to Inherited.')
+    expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('atlas', { acp_backend: 'codex', model: '' })
+  })
+
+  it('shows four of many bots, own picks first, and filters them all once opened', async () => {
+    mockApi.members.mockResolvedValue({ members: ['atlas', 'bee', 'cat', 'dog', 'elk', 'nova'].map(n => bot(n)) })
+    await ready()
+    const names = () => screen.getAllByTestId(/^bot-row-/).map(el => el.dataset.testid?.slice(8))
+    expect(names()).toEqual(['nova', 'atlas', 'bee', 'cat'])
+    fireEvent.click(screen.getByRole('button', { name: 'Show 2 more' }))
+    expect(names()).toEqual(['nova', 'atlas', 'bee', 'cat', 'dog', 'elk'])
+    fireEvent.change(screen.getByRole('textbox', { name: 'Filter bots' }), { target: { value: 'EL' } })
+    expect(names()).toEqual(['elk'])
+    // A row keeps its place when its pick changes.
+    fireEvent.change(screen.getByRole('textbox', { name: 'Filter bots' }), { target: { value: '' } })
+    pickFor('elk', 'pi')
+    await waitFor(() => expect(shows('elk')).toBe('Pi'))
+    expect(names()).toEqual(['nova', 'atlas', 'bee', 'cat', 'dog', 'elk'])
+    fireEvent.click(screen.getByRole('button', { name: 'Show less' }))
+    expect(names()).toHaveLength(4)
+  })
+
+  it('says so when the older setting for all bots decides, never "Use default"', async () => {
+    readout = { ...readout, harness: 'claude', source: 'legacy' }
+    await ready()
+    expect(screen.getByTestId('bots-harness-legacy')).toHaveTextContent(
+      'An older setting for all bots decides what bots without one of their own use: Claude Code. It wins over the default above.',
+    )
+    expect(shows('atlas')).toBe('Set for all bots (Claude Code)')
+    expect(within(picker('atlas')).queryByText(/Use default/)).toBeNull()
+  })
+
+  it('names what each bot really gets, and keeps a pick that cannot run here', async () => {
+    saved = 'claude'
+    readout = { ...readout, harness: 'claude', settings_harness: 'claude', kept_on_kas: ['atlas'], pins: { nova: 'goose' } }
+    await ready()
+    expect(shows('atlas')).toBe('Use default (Kiro Agent)')
+    expect(shows('nova')).toBe('goose (unavailable)')
+  })
+
+  it('shows no list on a gateway that does not say what each bot picked', async () => {
+    readout = { harness: 'kas', source: 'settings', settings_harness: 'kas' }
+    wrap()
+    await waitFor(() => expect(row('Kiro Agent')).toBeInTheDocument())
+    await waitFor(() => expect(mockApi.members).toHaveBeenCalled())
+    expect(screen.queryByTestId('bots-harness-list')).toBeNull()
+  })
+})
+
+describe('Set up harnesses', () => {
+  it('says how to sign in, and claims no more than "installed" where nobody checked', async () => {
+    mockApi.acpBackends.mockResolvedValue({
+      backends: [
+        probeRow('kas'),
+        probeRow('pi', { auth: { sign_in_remedy: 'x', signs_in_separately: true, sign_in_steps: ['pi', '/login'] } }),
+      ],
+    })
+    wrap()
+    await waitFor(() => expect(row('Pi')).toBeInTheDocument())
+    fireEvent.click(row('Pi'))
+    const detail = screen.getByTestId('agent-harness-detail')
+    expect(await within(detail).findByText('Pi is installed.')).toBeInTheDocument()
+    expect(within(detail).getByTestId('agent-harness-sign-in')).toHaveTextContent(
+      "To sign in, run pi in a terminal on the gateway host, then type /login. The gateway owner can open one in the Terminal panel, where that panel is on. Kiro Crew can't check this sign-in for you.",
+    )
+    fireEvent.click(row('Pi'))
+    expect(screen.queryByTestId('agent-harness-detail')).toBeNull()
+  })
+})

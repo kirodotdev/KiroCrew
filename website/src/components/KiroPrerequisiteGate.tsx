@@ -29,6 +29,7 @@ import ErrorNotice from './ErrorNotice'
 import { outsideAppSaveFailureText } from '../api/apiError'
 import RevealOnShow from './RevealOnShow'
 import KasLoginGate from './KasLoginGate'
+import { useToolUseConfirm } from './agentHarness/useToolUseConfirm'
 import { KiroInstallCommands, knownPlatform } from './agentHarness/KiroInstallCommands'
 import FirstRunSignInHold, { useFirstRunSignInHold } from './FirstRunSignInHold'
 import RelockNotice, { BARE_LOGIN_COMMAND } from './KiroPrerequisiteRelockNotice'
@@ -896,6 +897,9 @@ function OtherCodingAgents({
     },
   })
 
+  const { accepts, toolUseDialog } = useToolUseConfirm()
+  const switchTo = async ({ id, tool_approval: toolApproval }: AcpBackendProbe) =>
+    (await accepts({ harness: id, name, toolApproval })) && switchMut.mutate(id)
   const panelId = 'other-coding-agents-panel'
   const name = shown ? acpBackendName(shown) : ''
   const busy = switchMut.isPending || recheckMut.isPending
@@ -952,6 +956,7 @@ function OtherCodingAgents({
 
   return (
     <>
+    {toolUseDialog}
     {podHint && (
       <div className="mb-5 rounded-xl border border-warn/40 bg-warn-subtle px-4 py-3 text-[13px] leading-relaxed text-text" role="status">
         <WorkloadPodSandboxHint />
@@ -1120,7 +1125,7 @@ function OtherCodingAgents({
                               change the verdict. */}
                           <AgentDetailActions
                             name={name}
-                            onUse={() => switchMut.mutate(shown.id)}
+                            onUse={() => void switchTo(shown)}
                             useDisabled={!configuredBackendCanStart(status, shown)}
                             busy={busy}
                             switching={switchMut.isPending && switchMut.variables === shown.id}

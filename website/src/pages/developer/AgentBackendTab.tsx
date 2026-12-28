@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link, useInRouterContext } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Trans } from 'react-i18next'
 import { Check, CircleHelp, TriangleAlert, X } from 'lucide-react'
 
-import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, agentChoiceSaved, configuredAcpBackend, DEFAULT_ACP_BACKEND, mcpWholeServerDeny, setupMarkerErrorBody, setupMarkerErrorMessage } from '../../api/acpBackend'
+import { acpProbeBlocksUse, ACP_BACKEND_KAS, ACP_BACKEND_KIRO, agentChoiceSaved, configuredAcpBackend, DEFAULT_ACP_BACKEND, mcpWholeServerDeny, setupMarkerErrorBody, setupMarkerErrorMessage } from '../../api/acpBackend'
 import { apiErrorCode } from '../../api/apiError'
 import { api } from '../../api/client'
 import type { AcpBackendProbe } from '../../api/client'
@@ -18,7 +18,9 @@ import { useConfigSchema } from '../../components/settingRef/useConfigSchema'
 import { i18nT } from '../../i18n/t'
 import { rereadModelsAfterSwitch } from '../../providers/adapters/acp'
 import { KiroAccountStatusLine } from './KiroAccountStatusLine'
+import { BotsHarnessList } from './BotsHarnessList'
 import { CrewmateHarnessLine } from './CrewmateHarnessLine'
+import { DefaultHarnessSection, HarnessSetupRow, HarnessSetupTitle } from './HarnessSections'
 import { KasBundleCard, KasEngineDeepLink } from './KasBundleCard'
 import { OrchestratorMemoryDeepLink, OrchestratorMemoryToggle } from './OrchestratorMemoryToggle'
 import { STRANDS_PYTHON_ENV_QUERY_KEY, StrandsPythonEnvCard } from './StrandsPythonEnvCard'
@@ -29,8 +31,9 @@ import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
 import { KIRO_SIGN_IN_BACKEND } from './kiroSignInLink'
 import { HarnessLogo } from '../../components/HarnessLogo'
 import { harnessList, stable } from '../../components/agentHarness/harnessList'
-import { HarnessPickerList } from '../../components/agentHarness/HarnessPickerList'
+import { APPROVAL_UNVERIFIED, runsWithoutAsking as harnessRunsWithoutAsking, useToolUseConfirm } from '../../components/agentHarness/useToolUseConfirm'
 import { HarnessInstallDetail } from '../../components/agentHarness/HarnessInstallDetail'
+import { useKasLoginStatus } from '../../hooks/useKasLogin'
 import { KIRO_PREREQUISITE_KEY } from '../../hooks/useKiroPrerequisite'
 import type { CrewmateHarnessReadout } from '../../api/client'
 import { reportForError, type ErrorReport } from '../../utils/errorReport'
@@ -47,16 +50,6 @@ const KAS = ACP_BACKEND_KAS
 const STRANDS = 'strands'
 const DEEPSEEK = 'deepseek'
 
-
-/**
- * The tool-approval mechanism that means nothing establishes how a harness asks.
- *
- * The core's own `Routing.UNVERIFIED` value. A harness carrying it can never be
- * selectable — `register_selectable_backend` refuses it — so it is also the
- * reason a known agent is not on offer.
- */
-const APPROVAL_UNVERIFIED = 'unverified'
-
 /**
  * Agent-file settings that LIMIT what the agent may do. One of these listed as
  * not taking effect means a limit the person wrote does not hold, so it counts as
@@ -69,24 +62,6 @@ const FAIL_OPEN_CONCERNS = new Set([
   'hooks',
   'hooks_pre_tool_use',
 ])
-
-/**
- * DOM id of the status strip alone.
- *
- * The Use button's `aria-describedby`, so the reason a rendered button is dead is
- * what a screen reader gets — the state block alone, not the whole detail it sits in.
- */
-const STRIP_ID = 'agent-backend-status'
-
-/**
- * DOM id of the one open detail. ONE id rather than one per backend, because
- * exactly one detail is ever rendered; the checked radio names it through
- * `aria-controls`.
- */
-const DETAIL_ID = 'agent-backend-detail'
-
-/** The radio group's `name`: one group, one tab stop, arrows move within it. */
-const GROUP_NAME = 'agent-harness'
 
 /**
  * DOM id of the sentence a row's glyph summarises.
@@ -124,58 +99,20 @@ const PROBE_REFRESH_MS = 30_000
  * control, minus the dead parts of the old panel (Bedrock model ids, a Claude Code
  * migration wizard, a provider enum that now has exactly one member).
  *
- * ## Why it is a list and a detail, and not one card per harness
+ * ## Three sections, one job each
  *
- * Every harness's whole capability card used to render stacked down the page. That
- * is the right amount of information and the wrong amount at once: eight harnesses
- * times fifteen capability lines is a wall, and the reader's question is about one
- * harness at a time. So the harnesses are a LIST and the card belongs to whichever
- * row is checked. Exactly one card is ever rendered, and it is folded behind one
- * summary line under the Use button (see "What the detail says" below), so the
- * picker and the switch are what the reader meets first.
+ * 1. **Default harness** (`DefaultHarnessSection`): the one control that changes
+ *    `agent.acp_backend`. It is a menu, because its last row, "Add harness option",
+ *    is an action that jumps to section 3. A pick saves at once.
+ * 2. **Bot harnesses** (`BotsHarnessList`): each Bot's own pick, saved at once too.
+ * 3. **Set up harnesses** (`HarnessSetupRow`): install, connect or sign in. One row
+ *    per harness, with a badge for READINESS and a "Default" word on the one in use.
+ *    A row opens its detail and changes nothing, so a harness this machine cannot run
+ *    still gets a row to read about. One detail is open at a time. The rows keep the
+ *    order of the first install answer, so a row stays put when its install finishes.
  *
- * ## Why it looks like first-run setup
- *
- * The same person meets two agent pickers: the "Use other coding agents" section of
- * first-run setup, and this tab. An earlier revision of this tab was a tablist in a
- * grey strip with a detail pane beside it — truncated names, tiny status words, a
- * "Kiro sign-in" card the full width of the page under it whatever agent was in use.
- * It is now built from the SAME pieces as the setup picker
- * (`components/agentHarness/`): radio rows with the harness's full name and a
- * status badge, the checked row's detail opening directly under it, and one
- * accent "Use <agent>" button in that detail. Radios rather than tabs because
- * that is what the control is — pick one of several — and because the browser
- * then supplies the keyboard (one tab stop, arrows move check and focus together)
- * that the tablist had to reimplement.
- *
- * Each row states TWO facts, not one: an "In use" word for the backend that is
- * running, and a badge for READINESS. They are independent and an operator needs
- * both at once — a harness that is the one running AND missing its binary has to
- * read as both, and one mark with a precedence between them can only ever show the
- * winner.
- *
- * This layout does give something up, and the trade is worth stating rather than
- * leaving to be discovered. Every card on the page at once meant two harnesses'
- * capability sets could be read side by side; now that comparison costs moving
- * between two rows. It is accepted because the comparison was already poor — the sets
- * were fifteen lines apart in a vertical stack, never aligned in columns — and
- * because choosing a backend is a decision an operator makes rarely and reverses
- * cheaply, while scanning WHICH harnesses exist and which are usable is what they
- * open this panel to do. A real side-by-side would be a comparison table, which is a
- * different control.
- *
- * ## Checking a row is not selecting an agent, and that is the load-bearing part
- *
- * Checking a row opens its detail and nothing else. The active backend changes in
- * exactly one place — the **Use** button in the detail — so reading about a
- * harness can never switch to it. That separation is why a harness this machine
- * cannot run still gets a row: under the old control an unselectable harness had
- * no chip, so the harnesses an operator most needed to read about were the ones
- * the page had least room for. A row is free; a switch is not.
- *
- * The two states are carried by different ARIA, deliberately: the radio's
- * `checked` is which row you are LOOKING at, `aria-current` is which backend is
- * RUNNING. A screen reader gets the same two facts the row shows.
+ * A harness that may run tools unasked is confirmed before it is picked, here and on
+ * every other screen that picks one (`useToolUseConfirm`).
  *
  * ## Where the Kiro sign-in lives
  *
@@ -228,13 +165,13 @@ const PROBE_REFRESH_MS = 30_000
  * detail carries a CARD: one line per capability, marked available, not available or
  * not measured, plus the notes that hold and the one line about tool approval.
  *
- * The whole card sits behind ONE disclosure under the Use button, the safety lines
+ * The whole card sits behind ONE disclosure at the foot of the detail, the safety lines
  * included: how the agent is made to ask before it runs a tool, the caveats, and
  * the SECURITY notes (which layer confines it, whether Crew hands it Crew's own
  * credential). An earlier revision kept those outside any disclosure on the rule
  * that a fact behind a closed disclosure is a fact the reader does not see. The
  * owner reversed that (2026-11, Option A of the layered-layout spec) because the
- * open card buried the picker and the Use button under thirty lines. What keeps
+ * open card buried the state under thirty lines. What keeps
  * the rule's intent is the disclosure's SUMMARY, which is always visible: it
  * counts the safety notes, and when one of them means some tools may run without
  * asking (`runsWithoutAsking`: an unverified approval mechanism, or Claude's own
@@ -351,6 +288,11 @@ export function AgentBackendTab() {
   // Platform facts for the Kiro CLI install commands; the same entry the setup gate reads.
   const prereqQ = useQuery({ queryKey: KIRO_PREREQUISITE_KEY, queryFn: () => api.kiroPrerequisite(), staleTime: 60_000 })
   const inRouter = useInRouterContext()
+  const { accepts, toolUseDialog } = useToolUseConfirm()
+  const defaultTrigger = useRef<HTMLButtonElement>(null)
+  /** The first install answer. It fixes the row order, so a row stays put when its install finishes. */
+  const [firstProbe, setFirstProbe] = useState<AcpBackendProbe[] | null>(null)
+  const loginQ = useKasLoginStatus()
 
   const cfgQ = useQuery<{ agent?: { acp_backend?: string } }>({
     queryKey: ['kirocrewConfig'],
@@ -413,6 +355,8 @@ export function AgentBackendTab() {
     // a save that changed it must re-ask rather than wait out the poll.
     qc.invalidateQueries({ queryKey: ['acpBackends'] })
   }
+
+  if (!firstProbe && probeQ.data) setFirstProbe(probeQ.data.backends)
 
   const patchMut = useMutation({
     mutationFn: (value: string) => api.patchConfig(CONFIG_KEY, value),
@@ -593,12 +537,7 @@ export function AgentBackendTab() {
    * out of it would render an empty pane. Falls back to the ACTIVE backend, which is
    * both the useful default and the one id `rows` always contains.
    */
-  const shown =
-    highlighted !== null && rows.includes(highlighted)
-      ? highlighted
-      : rows.includes(current)
-        ? current
-        : (rows[0] ?? current)
+  const shown = highlighted !== null && rows.includes(highlighted) ? highlighted : ''
 
 
   /**
@@ -953,7 +892,7 @@ export function AgentBackendTab() {
    * note applies only on Windows and macOS-with-sandbox) -- UX review on #32849.
    */
   const runsWithoutAsking = (value: string): boolean =>
-    probe(value)?.tool_approval === APPROVAL_UNVERIFIED || value === CLAUDE
+    harnessRunsWithoutAsking(value, probe(value)?.tool_approval)
 
 
   /**
@@ -1000,7 +939,7 @@ export function AgentBackendTab() {
    * is the block that tells the user what to DO — the install command, copyable,
    * and what to press afterwards. `unknown` follows and must never read as
    * missing; it reports a failed check, and says the switch stays live, because
-   * a bright Use button under a bare "could not check" line reads as a mistake.
+   * a harness on offer under a bare "could not check" line reads as a mistake.
    * `restart_required` names the cheap remedy, the Check again button beside it,
    * before the gateway restart — in first-run setup's own sentence, so the two
    * screens built from one picker give one remedy for one state. Only then do
@@ -1084,7 +1023,12 @@ export function AgentBackendTab() {
         // One line, with Recommended or Experimental as a tag on the sentence it
         // qualifies: as a paragraph of its own it read as an orphaned second status.
         <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] leading-relaxed text-text">
-          <span>{i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })}</span>
+          <span>
+            {/* "Ready" would claim a sign-in nobody checked. */}
+            {row?.auth?.signs_in_separately
+              ? i18nT('pages.developer.agentBackendTab.installed_only', { name })
+              : i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })}
+          </span>
           {value === DEFAULT_ACP_BACKEND ? (
             <Badge variant="muted">{i18nT('pages.developer.agentBackendTab.recommended')}</Badge>
           ) : (
@@ -1122,7 +1066,29 @@ export function AgentBackendTab() {
     if (value === KIRO) return i18nT('pages.developer.agentBackendTab.kiro_cli_description')
     if (value === CLAUDE) return i18nT('pages.developer.agentBackendTab.claude_code_description')
     if (value === CODEX) return i18nT('pages.developer.agentBackendTab.codex_description')
+    if (value === STRANDS || value === DEEPSEEK)
+      return i18nT('pages.developer.agentBackendTab.sign_in_key', { name: nameOf(value) })
+    if (probe(value)?.auth?.signs_in_separately)
+      return i18nT('pages.developer.agentBackendTab.sign_in_own', { name: nameOf(value) })
     return null
+  }
+
+  /** How to sign in to an installed harness that keeps its own sign-in. */
+  const signIn = (value: string) => {
+    const [run, then] = probe(value)?.auth?.sign_in_steps ?? []
+    if (!run || probe(value)?.installed !== 'installed') return null
+    return (
+      <p data-testid="agent-harness-sign-in" className="m-0 text-[13px] leading-relaxed text-text">
+        <Trans
+          i18nKey={then
+            ? 'pages.developer.agentBackendTab.sign_in_how_then'
+            : 'pages.developer.agentBackendTab.sign_in_how'}
+          components={{ run: <code>{run}</code>, then: <code>{then}</code> }}
+        />{' '}
+        {i18nT('pages.developer.agentBackendTab.sign_in_terminal')}{' '}
+        {i18nT('pages.developer.agentBackendTab.sign_in_unchecked')}
+      </p>
+    )
   }
 
   /**
@@ -1345,8 +1311,41 @@ export function AgentBackendTab() {
     )
   }
 
+  // What a save accepts and this machine can start; the saved one always stays.
+  const defaultOptions = offered
+    .filter(value => rows.includes(value) && (value === current || !cannotUse(value)))
+    .map(value => ({
+      id: value,
+      label: nameOf(value),
+      icon: iconOf(value),
+      asksFirst: runsWithoutAsking(value),
+      note: [
+        cannotUse(value) && status(value).text,
+        value === KAS && loginQ.data?.authenticated === false
+          && i18nT('pages.developer.agentBackendTab.option_kiro_signed_out'),
+        runsWithoutAsking(value) && i18nT('pages.developer.agentBackendTab.card_summary_runs_without_asking') + '.',
+      ].filter(Boolean).join(' ') || undefined,
+    }))
+  const wasReady = (value: string) => {
+    const row = firstProbe?.find(b => b.id === value)
+    return row?.installed === 'installed' && !acpProbeBlocksUse(row)
+  }
+  const setupRows = [...rows.filter(wasReady), ...rows.filter(value => !wasReady(value))]
+  const makeDefault = async (value: string) => {
+    if (value === current) return
+    if (!await accepts({
+      harness: value,
+      name: nameOf(value),
+      toolApproval: probe(value)?.tool_approval,
+      returnFocusTo: defaultTrigger,
+    })) return
+    setActionError('')
+    patchMut.mutate(value)
+  }
+
   return (
     <>
+      {toolUseDialog}
       {/* `askAgent` is ON, and the rule makes that the author's call rather than the
           reviewer's. It is right here because there is nothing for the hand-off to
           destroy: this panel has no editable field and no draft. It is a row list, a
@@ -1357,6 +1356,7 @@ export function AgentBackendTab() {
           clipboard the browser would not grant) is also one an agent can act on with
           the structured context `ErrorNotice` recovers. */}
       <ErrorNotice
+        className="mb-4"
         message={actionError}
         askAgent
         onDismiss={() => setActionError('')}
@@ -1390,182 +1390,125 @@ export function AgentBackendTab() {
           </div>
         </SettingsCard>
       )}
-      {/* What a Crew bot with no pin of its own runs on, and which setting decided
-          it (`crewmate_harness.inherited_harness_source`). A fallback is the alarm:
-          the harness picked here is one Crew bots cannot run on, so they run on KAS.
-          It also names the Bots kept on KAS and says when Bots there cannot start for want of a sign-in. */}
-      {probeQ.data?.crewmate_harness && (
-        <CrewmateHarnessLine readout={probeQ.data.crewmate_harness} nameOf={nameOf} />
-      )}
-      {/* The picker rows are framed choices of their own, so the list sits on the
-          page directly rather than inside a group box (no card inside a card). */}
-      <div className="space-y-3 mb-8 max-w-[720px]">
-        {/* One radio group, laid out like first-run setup's picker: each harness is a
-            row, the checked row opens its detail directly under itself, and the
-            browser supplies the keyboard (one tab stop, arrows move check and focus
-            together). Checking a row is looking at it; the config changes only
-            through the detail's own Use button. */}
-        <HarnessPickerList
-          ids={rows}
-          group={GROUP_NAME}
-          legend={i18nT('components.kiroPrerequisiteGate.other_agents_list_label')}
-          selectedId={shown}
-          onSelect={highlightRow}
-          label={nameOf}
-          detailId={() => DETAIL_ID}
-          detailTestId="agent-harness-detail"
-          row={(value, selected) => {
-            const row = probe(value)
-            const isCurrent = value === current
-            return {
-                icon: (
-                  <span className="flex shrink-0 items-center text-muted" aria-hidden="true">
-                    {iconOf(value)}
-                  </span>
-                ),
-                current: isCurrent,
-                describedBy: rowStatusId(value),
-                status: (
-                  <span className="flex shrink-0 items-center gap-2">
-                    {/* Which backend is IN USE, as a word and not a mark: with the
-                        badge beside it, "Installed" would otherwise stand for two
-                        facts at once -- able to run, and the one running. Only on
-                        the configured row, so the column reads as a column. */}
-                    {isCurrent && (
-                      <span
-                        className="text-[11px] font-medium text-accent"
-                        title={i18nT('pages.developer.agentBackendTab.use_button_in_use')}
-                      >
-                        {i18nT('pages.developer.agentBackendTab.use_button_in_use')}
-                      </span>
-                    )}
-                    {/* No verdict is not a verdict: a probe that did not answer gets
-                        no badge rather than a claim, so the row never says an
-                        install it did not measure. */}
-                    {row && (
-                      <AgentStatusBadge
-                        probe={row}
-                        blocked={false}
-                        notOffered={buildExcluded(value)}
-                        refused={row.sandbox_refusal}
-                      />
-                    )}
-                  </span>
-                ),
-                detail: selected && (
-                  <>
-                    {/* The state, first. `STRIP_ID` is what the Use button describes
-                        itself with, so the reason a dead button is dead is the one
-                        block a screen reader gets -- not the whole detail, this
-                        button included. */}
-                    {description(value) && (
-                      <p data-testid="agent-harness-description" className="m-0 text-[13px] leading-relaxed text-text">
-                        {description(value)}
-                      </p>
-                    )}
-                    <div id={STRIP_ID} className="space-y-3">
-                      {lead(value)}
-                    </div>
-                    {/* The only control that switches anything. ABSENT rather than
-                        dead for the harness already in use (the row says so) and for
-                        a harness this build never offers. A harness this host refuses
-                        keeps a disabled button, described by the status strip that
-                        says why. Check again only where a re-check can change the
-                        verdict. */}
-                    <AgentDetailActions
-                      name={nameOf(value)}
-                      onUse={
-                        !buildExcluded(value) && !isCurrent
-                          ? () => {
-                              // A PATCH writing the value already stored still
-                              // resolves, which would run `onSuccess` and reset the
-                              // model list. The button is absent on the active
-                              // harness; this is the second guard, because an
-                              // absence is a render away from being wrong.
-                              if (value !== current) patchMut.mutate(value)
-                            }
-                          : undefined
-                      }
-                      useDisabled={cannotUse(value)}
-                      useDescribedBy={STRIP_ID}
-                      useHint={!row?.sandbox_refusal
-                        ? i18nT('pages.developer.agentBackendTab.use_switches_new_sessions', {
-                          current: nameOf(current),
-                          name: nameOf(value),
-                        })
-                        : undefined}
-                      busy={busy}
-                      switching={patchMut.isPending && patchMut.variables === value}
-                      onRecheck={canRecheck ? () => recheckMut.mutate(value) : undefined}
-                      rechecking={recheckMut.isPending}
-                      stillMissing={recheckMut.isSuccess && recheckMut.variables === value && row?.installed === 'missing'}
+      <DefaultHarnessSection
+        options={defaultOptions}
+        value={current}
+        busy={patchMut.isPending}
+        triggerRef={defaultTrigger}
+        onChange={value => void makeDefault(value)}
+        saved={patchMut.isSuccess && patchMut.variables === current}
+      >
+        {cannotUse(current) && (
+          <ErrorNotice
+            impact="partial"
+            testId="default-harness-blocked"
+            message={status(current).text}
+            askAgent
+          />
+        )}
+        {probeQ.data?.crewmate_harness && (
+          <CrewmateHarnessLine readout={probeQ.data.crewmate_harness} nameOf={nameOf} />
+        )}
+      </DefaultHarnessSection>
+      <BotsHarnessList readout={probeQ.data?.crewmate_harness} nameOf={nameOf} accepts={accepts} />
+      <div className="space-y-2 mb-8 max-w-[720px]">
+        <HarnessSetupTitle />
+        {setupRows.map(value => {
+          const row = probe(value)
+          return (
+            <HarnessSetupRow
+              key={value}
+              id={value}
+              label={nameOf(value)}
+              icon={iconOf(value)}
+              current={value === current}
+              open={value === shown}
+              onToggle={() => setHighlighted(value === shown ? null : value)}
+              describedBy={rowStatusId(value)}
+              status={
+                <span className="flex shrink-0 items-center gap-2">
+                  {value === current && (
+                    <span className="text-[11px] font-medium text-accent">
+                      {i18nT('pages.developer.agentBackendTab.row_default')}
+                    </span>
+                  )}
+                  {row && (
+                    <AgentStatusBadge
+                      probe={row}
+                      blocked={false}
+                      notOffered={buildExcluded(value)}
+                      refused={row.sandbox_refusal}
                     />
-                    {/* The switch, in words. The row in use carries no Use button
-                        and no switch line, and the in-use word alone reads as
-                        "nothing happened". Only for a save this panel made that the
-                        config read confirms (`isCurrent`), so never on first load,
-                        after a refused save, or for a pick that loads as another
-                        harness. */}
-                    {isCurrent && patchMut.isSuccess && patchMut.variables === value && (
-                      <p
-                        role="status"
-                        data-testid="agent-harness-saved"
-                        className="text-[13px] leading-relaxed text-text"
-                      >
-                        {i18nT('pages.developer.agentBackendTab.switch_saved', { name: nameOf(value) })}
-                      </p>
-                    )}
-                    {/* Inline, inside the detail, because that is where the control
-                        that failed is. `askAgent` for the same reason as the notice at
-                        the top: nothing here is an unsaved draft, and a failed probe
-                        is exactly the kind of thing the agent can read the structured
-                        context for. Keyed by backend (see `stripError`), so a late
-                        rejection paints under the harness it belongs to. */}
-                    {stripError?.backend === value && (
-                      <ErrorNotice
-                        message={stripError.message}
-                        report={stripError.report}
-                        variant="inline"
-                        askAgent
-                        onDismiss={() => setStripError(null)}
-                      />
-                    )}
-                    {value === KAS && offered.includes(KAS) && (
-                      <ErrorBoundary scope="developer-kas-engine" fallback={null}>
-                        <KasBundleCard kiroPickRunsOnKas={kiroPickRunsOnKas} />
-                      </ErrorBoundary>
-                    )}
-                    {value === KAS && offered.includes(KAS) && <OrchestratorMemoryToggle />}
-                    {/* Whether the Kiro sign-in this harness runs as is stored, and
-                        the way to the Kiro account tab that manages it. Offered
-                        where KAS is: on a build that lists KAS without offering it
-                        there is nothing to sign in for. */}
-                    {value === KIRO_SIGN_IN_BACKEND && offered.includes(KIRO_SIGN_IN_BACKEND) && (
-                      <ErrorBoundary scope="developer-kiro-account-status" fallback={null}>
-                        <KiroAccountStatusLine />
-                      </ErrorBoundary>
-                    )}
-                    {value === STRANDS && (
-                      <ErrorBoundary scope="developer-strands-python-env" fallback={null}>
-                        <StrandsPythonEnvCard />
-                      </ErrorBoundary>
-                    )}
-                    {value === STRANDS && (
-                      <ErrorBoundary scope="developer-strands-setup" fallback={null}>
-                        <StrandsSetupCard />
-                      </ErrorBoundary>
-                    )}
-                    {value === DEEPSEEK && (
-                      <ErrorBoundary scope="developer-deepseek-key" fallback={null}>
-                        <DeepSeekKeyCard />
-                      </ErrorBoundary>
-                    )}
-                    {facts(value)}
-                  </>
-                ),
-            }
-          }}
-        />
+                  )}
+                </span>
+              }
+            >
+            {description(value) && (
+              <p data-testid="agent-harness-description" className="m-0 text-[13px] leading-relaxed text-text">
+                {description(value)}
+              </p>
+            )}
+            {signIn(value)}
+            <div className="space-y-3">
+              {lead(value)}
+            </div>
+            <AgentDetailActions
+              name={nameOf(value)}
+              busy={busy}
+              switching={false}
+              onRecheck={canRecheck ? () => recheckMut.mutate(value) : undefined}
+              rechecking={recheckMut.isPending}
+              stillMissing={recheckMut.isSuccess && recheckMut.variables === value && row?.installed === 'missing'}
+            />
+            {/* Inline, inside the detail, because that is where the control
+                that failed is. `askAgent` for the same reason as the notice at
+                the top: nothing here is an unsaved draft, and a failed probe
+                is exactly the kind of thing the agent can read the structured
+                context for. Keyed by backend (see `stripError`), so a late
+                rejection paints under the harness it belongs to. */}
+            {stripError?.backend === value && (
+              <ErrorNotice
+                message={stripError.message}
+                report={stripError.report}
+                variant="inline"
+                askAgent
+                onDismiss={() => setStripError(null)}
+              />
+            )}
+            {value === KAS && offered.includes(KAS) && (
+              <ErrorBoundary scope="developer-kas-engine" fallback={null}>
+                <KasBundleCard kiroPickRunsOnKas={kiroPickRunsOnKas} />
+              </ErrorBoundary>
+            )}
+            {value === KAS && offered.includes(KAS) && <OrchestratorMemoryToggle />}
+            {/* Whether the Kiro sign-in this harness runs as is stored, and
+                the way to the Kiro account tab that manages it. Offered
+                where KAS is: on a build that lists KAS without offering it
+                there is nothing to sign in for. */}
+            {value === KIRO_SIGN_IN_BACKEND && offered.includes(KIRO_SIGN_IN_BACKEND) && (
+              <ErrorBoundary scope="developer-kiro-account-status" fallback={null}>
+                <KiroAccountStatusLine />
+              </ErrorBoundary>
+            )}
+            {value === STRANDS && (
+              <ErrorBoundary scope="developer-strands-python-env" fallback={null}>
+                <StrandsPythonEnvCard />
+              </ErrorBoundary>
+            )}
+            {value === STRANDS && (
+              <ErrorBoundary scope="developer-strands-setup" fallback={null}>
+                <StrandsSetupCard />
+              </ErrorBoundary>
+            )}
+            {value === DEEPSEEK && (
+              <ErrorBoundary scope="developer-deepseek-key" fallback={null}>
+                <DeepSeekKeyCard />
+              </ErrorBoundary>
+            )}
+            {facts(value)}
+            </HarnessSetupRow>
+          )
+        })}
 
         {/* Every row's state as a WORD, for a reader who gets no badge at all.
             Hidden, outside the rows, and one per row rather than one for the shown
@@ -1584,8 +1527,8 @@ export function AgentBackendTab() {
             let line = text
             if (value === current)
               line = line
-                ? i18nT('pages.developer.agentBackendTab.in_use_status', { status: line })
-                : i18nT('pages.developer.agentBackendTab.in_use')
+                ? i18nT('pages.developer.agentBackendTab.default_status', { status: line })
+                : i18nT('pages.developer.agentBackendTab.row_default')
             const described = <span id={rowStatusId(value)}>{line}</span>
             return (
               <p key={value}>

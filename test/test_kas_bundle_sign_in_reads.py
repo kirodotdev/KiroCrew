@@ -190,6 +190,8 @@ async def test_one_harness_panel_reply_reads_kiro_clis_store_once(
     )
     monkeypatch.setattr(crewmate_harness, "bots_kept_on_kas", lambda config: [])
     monkeypatch.setattr(crewmate_harness, "kas_bot_route_pins", lambda config: {"", "kas"})
+    monkeypatch.setattr(crewmate_harness, "crewmate_pins", lambda config: {})
+    monkeypatch.setattr(crewmate_harness, "crewmate_harnesses", lambda config: [])
     reply = await panel.api_acp_backend_status(_FakeRequest())
     body = json.loads(reply.text)
     # Every Bot on KAS runs Kiro Crew's own engine, so with no Crew sign-in it needs one.

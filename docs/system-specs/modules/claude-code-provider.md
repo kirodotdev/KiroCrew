@@ -904,8 +904,10 @@ This is documented, intended Claude Code behaviour, not a defect introduced by m
 the harness selectable — the harness was already implemented and reachable by any
 edition that registered it. But it means the guarantee differs per harness, so the
 dashboard states the difference on the Claude row
-(`claude_uses_its_own_permissions`) rather than leaving an operator to discover it
-from a shell command that never asked. Kiro CLI and KAS have no equivalent
+(`claude_uses_its_own_permissions`: file reads and the MCP tools the user's own Claude
+settings allow run unasked, commands, edits and web fetches do not), and picking Claude
+Code anywhere in the dashboard is confirmed with the same facts (`useToolUseConfirm`),
+rather than leaving an operator to discover it from a call that never asked. Kiro CLI and KAS have no equivalent
 settings file that can pre-approve past Crew's gate, and deliberately carry no such
 line.
 

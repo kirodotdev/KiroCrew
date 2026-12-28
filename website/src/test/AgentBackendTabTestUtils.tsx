@@ -1,10 +1,11 @@
 /**
  * Fixtures and queries shared by AgentBackendTab.test.tsx and
  * AgentBackendTab.detailCard.test.tsx: builders for the schema map, a probe row and
- * its card payload, the render helper, and queries for the harness rows, the Use
- * button and the open detail.
+ * its card payload, the render helper, and queries for the setup rows, the default
+ * menu and the open detail.
  */
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { expect } from 'vitest'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AgentBackendTab } from '../pages/developer/AgentBackendTab'
 
@@ -63,7 +64,7 @@ export function probeRow(
     found_version: string
     present_components: string[]
     restart_required: boolean
-    auth: { sign_in_remedy: string; signs_in_separately: boolean }
+    auth: { sign_in_remedy: string; signs_in_separately: boolean; sign_in_steps?: string[] }
     capabilities: {
       id: string
       available: boolean
@@ -109,17 +110,47 @@ export function wrap() {
   wrapWithClient()
 }
 
+/** Every row of "Set up harnesses", in list order. */
+export const setupRows = () =>
+  [...document.querySelectorAll<HTMLButtonElement>('[data-testid^="harness-setup-"] > button[aria-expanded]')]
+/** A harness's row, or null. Its accessible name is the harness name alone. */
+export const queryRow = (name: string) => setupRows().find(b => b.getAttribute('aria-label') === name) ?? null
+export const row = (name: string) => {
+  const found = queryRow(name)
+  if (!found) throw new Error(`no setup row named ${name}`)
+  return found
+}
+/** Open a harness's detail without choosing it. */
+export const highlight = (name: string) => {
+  if (row(name).getAttribute('aria-expanded') !== 'true') fireEvent.click(row(name))
+}
+
+const defaultTrigger = () => within(screen.getByTestId('default-harness')).getByRole('button')
+/** Open the Default harness menu by keyboard. */
+export const openDefaultMenu = () => fireEvent.keyDown(defaultTrigger(), { key: 'Enter' })
+const defaultOption = (name: string) =>
+  screen.queryAllByRole('menuitemradio').find(o => o.textContent?.startsWith(name))
 /**
- * A harness ROW's radio. Its accessible name is the harness name alone, so it can
- * never be confused with the Use button, and `checked` is which detail is open.
+ * Wait until the Default harness menu lists *name*, or no longer does. The menu opens
+ * once: opening it inside the wait would change the page and start the wait again.
  */
-export const row = (name: string) => screen.getByRole('radio', { name })
-/** The one control that switches the backend. */
-export const useButton = (name: string) => screen.getByRole('button', { name: `Use ${name}` })
-/** Put a harness's detail on screen without switching to it. */
-export const highlight = (name: string) => fireEvent.click(row(name))
-/** The one open detail: the panel under the checked row. */
-export const detail = () => screen.getByTestId('agent-harness-detail')
+export const expectOffered = async (name: string, offered: boolean) => {
+  openDefaultMenu()
+  await waitFor(() => expect(!!defaultOption(name)).toBe(offered))
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+}
+/** Pick *name* as the default, accepting the tool-use confirmation when it shows. */
+export const pickDefault = async (name: string) => {
+  openDefaultMenu()
+  fireEvent.click(defaultOption(name) as HTMLElement)
+  if (name === 'Claude Code') fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
+}
+/** The one open detail: the panel under its row. No row is open at first, so this opens the default's. */
+export const detail = () => {
+  if (!screen.queryByTestId('agent-harness-detail'))
+    fireEvent.click(setupRows().find(b => b.getAttribute('aria-current')) as HTMLElement)
+  return screen.getByTestId('agent-harness-detail')
+}
 /**
  * Queries scoped to the open detail.
  *
@@ -130,3 +161,9 @@ export const detail = () => screen.getByTestId('agent-harness-detail')
  * the DETAIL says it, rather than that the document contains it somewhere.
  */
 export const panel = () => within(detail())
+
+/** Wait for the list, then open the default harness's row: every row starts closed. */
+export const openDefaultRow = async () => {
+  await waitFor(() => expect(setupRows().some(b => b.getAttribute('aria-current'))).toBe(true))
+  detail()
+}

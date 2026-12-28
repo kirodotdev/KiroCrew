@@ -20,6 +20,8 @@ import { useGuideRevealScope } from '../../guide/GuideRevealScope'
 import { cn } from '../../lib/utils'
 import { ProfilePagePushContext } from './CrewProfilePanel'
 import { harnessManagedNoteBackend } from '../../components/chat-input/autoCompact'
+import { useToolUseConfirm } from '../../components/agentHarness/useToolUseConfirm'
+import { modelKey, modelPinsToClear } from '../../components/crew/crewHarnessSave'
 import { Row, RowGroup, RowStatic, type TONE } from './profileRow'
 import CrewStartersGroup from './CrewStartersGroup'
 import { botChannelsQueryKey } from './BotChannelsSection'
@@ -152,6 +154,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   // the former for the card's exit slide, so the page does not blank mid-slide.
   const [page, setPage] = useState<Setting | null>(null)
   const [shown, setShown] = useState<Setting | null>(null)
+  const { accepts, toolUseDialog } = useToolUseConfirm()
   // The Settings page (the group) is open over the card.
   const [open, setOpen] = useState(false)
   const models = useAvailableModelsQuery({ enabled: true })
@@ -226,25 +229,6 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     queryFn: () => api.harnessModels(modelHarness),
     enabled: !!modelHarness,
   })
-  // The model names *target* serves, read raw from that harness's own list. A
-  // list that cannot be read throws, so the save stops and no pin is cleared on
-  // a guess. Inherited serves nothing here: the server judges an unpinned Bot's
-  // models on a route this card cannot see, so both pins go back to Inherited,
-  // which the server always accepts.
-  // Model ids compare as the server's pin check does (`model_is_unusable`):
-  // trimmed and lower-cased, so a stored case variant of a served id is kept.
-  const modelKey = (m: string) => m.trim().toLowerCase()
-  const harnessServes = async (target: string): Promise<Set<string> | null> => {
-    if (!target) return new Set()
-    const names = (await queryClient.fetchQuery({
-      queryKey: ['available-models', 'harness', target],
-      queryFn: () => api.harnessModels(target),
-    })).map((m) => m.model_name).filter(Boolean)
-    // An `auto`-only list is a cold catalog (no session has advertised yet), not
-    // proof the pins are gone: return null so the pins stay and the server judges.
-    if (!names.some((n) => n !== 'auto')) return null
-    return new Set(names.map(modelKey))
-  }
   const listedModels = (modelHarness
     ? (harnessModels.data || []).map((m) => m.model_name)
     : (models.data || []).map((m) => m.name)
@@ -324,13 +308,10 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
       // pin stays. The server refuses a model the new harness does not serve.
       let resetModels: { model?: string; worker_model?: string } = {}
       if (key === 'acp_backend') {
-        const served = await harnessServes(next)
-        const pinnedModel = value('model')
-        const pinnedWorker = value('worker_model')
-        resetModels = served === null ? {} : {
-          ...(pinnedModel !== INHERIT_MODEL && !served.has(modelKey(pinnedModel)) ? { model: '' } : {}),
-          ...(pinnedWorker !== SAME_AS_CREWMATE && pinnedWorker !== WORKER_AUTO && !served.has(modelKey(pinnedWorker)) ? { worker_model: '' } : {}),
-        }
+        resetModels = await modelPinsToClear(queryClient, next, {
+          model: value('model') === INHERIT_MODEL ? '' : value('model'),
+          workerModel: value('worker_model'),
+        })
       }
       const body = key === 'approval_mode'
         ? { approval_mode: wire, expected_approval_mode: String(member.approval_mode ?? '') }
@@ -389,6 +370,13 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
       // session's effort answer is asked again, not only this thread's.
       if (key === 'model' || key === 'reasoning_effort') void queryClient.invalidateQueries({ queryKey: ['slot-selection-capabilities'] })
     }
+  }
+
+  // A harness that may run tools unasked is confirmed first, as in Settings > Agent
+  // Harness. Inherited is not asked: it was accepted when it became the default.
+  const choose = async (key: Setting, next: string) => {
+    if (key === 'acp_backend' && !await accepts({ harness: next, name: acpBackendName({ id: next }), bot: name })) return
+    await save(key, next)
   }
 
   const modeLabel = (m: string) => m === 'normal'
@@ -811,7 +799,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
                   aria-disabled={busy || undefined}
                   tabIndex={tabStop ? 0 : -1}
                   onKeyDown={moveBetweenOptions}
-                  onClick={() => { if (!on && !busy) void save(p.key, o.value) }}
+                  onClick={() => { if (!on && !busy) void choose(p.key, o.value) }}
                   className={cn(
                     'flex items-center gap-3 w-full px-3.5 py-3 text-left border-t border-border first:border-t-0 transition-colors',
                     busy ? 'cursor-default' : 'hover:bg-bg-hover cursor-pointer',
@@ -907,9 +895,10 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   )
 
   // Without a card to push onto (no provider) the group renders in place.
-  if (!push) return groupBody
+  if (!push) return <>{toolUseDialog}{groupBody}</>
   return (
     <>
+      {toolUseDialog}
       {/* The one row the Profile tab shows: a door reading the current picks.
           It is the guide's reveal control for the Settings page. */}
       <Row

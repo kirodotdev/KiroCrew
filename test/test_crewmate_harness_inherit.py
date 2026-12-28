@@ -397,7 +397,7 @@ class TestPanelReadout:
     def test_the_agent_harness_panel_reports_the_crewmate_harness(
         self, declared, _floor_monkeypatch
     ):
-        from kiro_crew.crewmate_harness import kas_bot_route_pins
+        from kiro_crew.crewmate_harness import crewmate_harnesses, kas_bot_route_pins
         from kiro_crew.dashboard.handlers import acp_backend_status
 
         _floor_monkeypatch.setattr(
@@ -409,9 +409,25 @@ class TestPanelReadout:
             "source": "fallback",
             "settings_harness": "goose",
             "kept_on_kas": [],
+            "pins": {},
+            "harnesses": crewmate_harnesses(_cfg("goose", "kas")),
             "bots_need_sign_in": False,
         }
         assert kas_bot_route_pins(_cfg("goose", "kas"))
+
+    @pytest.mark.parametrize(
+        "stored, shown",
+        [("claude", {"atlas": "claude"}), ("", {}), ("not-a-harness", {"atlas": "unknown"})],
+    )
+    def test_the_panel_lists_each_bots_own_pick(self, declared, stored, shown, _floor_monkeypatch):
+        """The Bot list shows them; a hand-written value never leaves as it was typed."""
+        from kiro_crew.dashboard.handlers import acp_backend_status
+
+        _floor_monkeypatch.setattr(
+            "kiro_crew.config.loader.KiroCrewConfig.load",
+            staticmethod(lambda *a, **k: _cfg("kas", "kas", pin=stored)),
+        )
+        assert acp_backend_status._crewmate_harness()["pins"] == shown
 
     def test_the_line_names_the_unpinned_bots_their_own_settings_keep_on_kas(
         self, declared, limits, _floor_monkeypatch
