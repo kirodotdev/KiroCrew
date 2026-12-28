@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -32,6 +34,12 @@ def holder(monkeypatch) -> _Holder:
     return fake
 
 
+def _age(path: Path, seconds: float = 100) -> None:
+    """Back-date *path*'s write time so its stamp is settled (older than a FAT tick)."""
+    old = time.time_ns() - int(seconds * 1e9)
+    os.utime(path, ns=(old, old))
+
+
 @pytest.fixture
 def linked(tmp_path: Path) -> tuple[ArtifactStore, Path]:
     """A store rooted in ``tmp_path``, whose data home allows a file beside it."""
@@ -39,6 +47,7 @@ def linked(tmp_path: Path) -> tuple[ArtifactStore, Path]:
     src = tmp_path / "proj" / "doc.md"
     src.parent.mkdir(parents=True)
     src.write_text("# original", encoding="utf-8")
+    _age(src)
     art = store.create(name="doc", content="# original", slug="doc", source_path=str(src))
     assert art.source_copy_only is False
     return store, src
@@ -536,3 +545,28 @@ def test_a_failed_rewrite_of_an_ended_hold_still_serves_the_read(
     assert "could not rewrite its copy as given" in caplog.text
     # The record names no hold, so no read takes the bytes for an earlier-form save.
     assert "source_mirror_pending" not in _record(store)
+
+
+def test_a_same_size_edit_in_the_same_write_time_tick_is_never_written_over(linked, holder):
+    """FAT keeps a 2 s write-time tick: a same-size edit leaves ``mtime_ns:size`` as it was."""
+    store, src = linked
+    src.write_text("# text v1 abcd", encoding="utf-8")  # written just now: stamp unsettled
+    holder.held = True
+    store.update("doc", content="# saved in Kiro\n")
+    stamp = os.stat(src)
+    holder.held = False
+    src.write_text("# text v2 wxyz", encoding="utf-8")  # same size, as a FAT slot would stamp it
+    os.utime(src, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    art = store.get("doc")
+    assert src.read_text(encoding="utf-8") == "# text v2 wxyz"
+    assert art.source_copy_only is True
+
+
+def test_an_unchanged_settled_file_still_gets_the_held_save(linked, holder):
+    store, src = linked
+    holder.held = True
+    art = store.update("doc", content="# saved in Kiro\n")
+    assert not art.source_mirror_pending.endswith("!")
+    holder.held = False
+    assert store.get("doc").source_copy_only is False
+    assert src.read_text(encoding="utf-8") == "# saved in Kiro\n"

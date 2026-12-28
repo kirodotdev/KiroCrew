@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -310,7 +311,12 @@ def mirror_to_source(
     pending = art.source_mirror_pending
     # Taken BEFORE the attempt, so a holder's save during it moves the stamp.
     stamp = _file_stamp(art.source_path)
-    if pending and stamp != pending:
+    # An unsettled stamp (see _STAMP_UNSETTLED) never proves the file is as it was:
+    # a same-size edit in the same write-time tick leaves it equal. It takes the
+    # bytes check below, like a moved stamp, so that edit is never written over.
+    unsettled = pending.endswith(_STAMP_UNSETTLED) if pending else _is_unsettled(stamp)
+    pending = pending.removesuffix(_STAMP_UNSETTLED)
+    if pending and (stamp != pending or unsettled):
         # The stamp moved, but the file may hold this save or the *prior* one
         # it replaces: a retry that wrote it, then failed to persist the stamp.
         found = store._try_read_source_path(art.source_path, art.source_root)
@@ -319,14 +325,32 @@ def mirror_to_source(
             _demote_to_copy(art)
             return
         pending = stamp  # still a compare-and-swap, on the bytes at this stamp
+        unsettled = _is_unsettled(stamp)
     outcome = _source_write_outcome(store, art.source_path, content, art.source_root, pending)
     if outcome == "ok":
         art.source_mirror_pending = ""
         return
     if outcome == "busy":
-        art.source_mirror_pending = pending or stamp
+        art.source_mirror_pending = (pending or stamp) + (_STAMP_UNSETTLED if unsettled else "")
         return
     _demote_to_copy(art)
+
+
+#: Marks a pending stamp whose mtime was within one write-time tick of the clock when
+#: taken. shortcut: FAT keeps a 2 s tick (see acp/session_mcp.py), so 2 s covers it and
+#: the coarser clocks; an exFAT or NTFS file saved this recently also takes the bytes
+#: check, which demotes an unchanged file to a copy (``relocate`` re-links it).
+_STAMP_UNSETTLED = "!"
+_STAMP_TICK_NS = 2_000_000_000
+
+
+def _is_unsettled(stamp: str) -> bool:
+    """True when *stamp*'s mtime is under one write-time tick old, or ahead of the clock."""
+    try:
+        mtime_ns = int(stamp.split(":", 1)[0])
+    except ValueError:
+        return False  # "unknown" never equals a later stamp anyway
+    return time.time_ns() - mtime_ns < _STAMP_TICK_NS
 
 
 def _file_stamp(source_path: str) -> str:
