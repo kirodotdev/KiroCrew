@@ -10257,7 +10257,7 @@ the ghost's art takes no pointer events.
 A face that waits for room lies under a layer that takes the presses meant for it. A press
 already held as it comes ends on the control it began on, as when a step's words grow the
 face under a press on Stop, and a press on the copy of Stop is Stop's, which has one place
-on every face of a live run (`DesktopAgentSurface` `takePresses`, `stopUnder`). The words
+on every face of a live run (`DesktopAgentSurface` `takePresses`, `pressCopy`). The words
 of a run's face take no pointer events, so the pointer is on the face, which stays, and
 its leave is always told; a control that goes with the pointer on it counts as a leave.
 What each face says and which controls it holds is one pure function of the panel's

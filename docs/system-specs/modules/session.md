@@ -2875,7 +2875,8 @@ against sweep completeness, and are torn down at `close_all`.
   call is spent. The one-shot re-injection flag is not set for a rotation (the
   successor gets full startup context), and `CompactionState.rotating` marks
   the key from the held permit through the cotenant wait and the restart, so the
-  `context_compactions` counter counts an intentional rotation as the success
+  `kirocrew.context.compactions` counter (`metrics.events.CONTEXT_COMPACTIONS`)
+  counts an intentional rotation as the success
   it is while a failed `/compact` that had to recycle still counts as a
   failure. The counter keeps its `success` and `trigger` labels and adds none,
   so a default config's series is unchanged by the key. The compact
