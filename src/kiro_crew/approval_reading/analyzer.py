@@ -9,6 +9,7 @@ be trusted to mean, and anything not understood is "not checked", never harmless
 
 from __future__ import annotations
 
+import collections
 import functools
 import json
 import posixpath
@@ -100,8 +101,8 @@ _LEADING = re.compile(
     r"""[ \t]*(?:;|\n)"""
 )
 _USE = re.compile(r'"?\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})"?')
-#: A backtick substitution that is part of a longer word, which the reader would cut.
-_GLUED_BACKTICK = re.compile(r"[^\s`]`[^`]*`|`[^`]*`[^\s`;&|)<>]")
+#: One backtick substitution. Matching left to right pairs the ticks.
+_BACKTICKS = re.compile(r"`[^`]*`")
 #: ``git push`` / ``git clean`` flags that take no value, so none can swallow a ``-n``.
 _VALUELESS = re.compile(
     r"-[dfiqnvuxX]+|--(?:dry-run|force|force-with-lease(?:=.*)?|quiet|verbose|tags|all|delete|mirror)"
@@ -209,6 +210,17 @@ def _value(word: ShellWord, reading: _Reading) -> str | None:
     return text
 
 
+def _glued_backtick(source: str) -> bool:
+    """Whether a backtick substitution is part of a longer word, which the reader cuts."""
+    return any(
+        (m.start() and not source[m.start() - 1].isspace())
+        or (
+            m.end() < len(source) and not (source[m.end()].isspace() or source[m.end()] in ";&|)<>")
+        )
+        for m in _BACKTICKS.finditer(source)
+    )
+
+
 def _leading_values(source: str) -> dict[str, str]:
     """The variables whose value is certain: one shape, and nothing outside it.
 
@@ -218,21 +230,20 @@ def _leading_values(source: str) -> dict[str, str]:
     """
     if _UNFOLLOWED.search(source):
         return {}
+    # Each name's mentions that are not a plain use, counted in one pass.
+    mentions: collections.Counter[str] = collections.Counter()
+    for word in re.finditer(r"[A-Za-z0-9_]+", source):
+        start, end = word.span()
+        dollar = source.startswith("$", start - 1) if start else False
+        twice = start > 1 and source.startswith("$$", start - 2)
+        braced = start > 1 and source.startswith("${", start - 2) and source.startswith("}", end)
+        if not (dollar and not twice or braced):
+            mentions[word.group()] += 1
     values: dict[str, str] = {}
     at = 0
     while match := _LEADING.match(source, at):
         name = match.group(1)
-        mentions = [
-            m
-            for m in re.finditer(rf"(?<![A-Za-z0-9_]){name}(?![A-Za-z0-9_])", source)
-            if not (
-                source[: m.start()].endswith("$")
-                and not source[: m.start()].endswith("$$")
-                or source[: m.start()].endswith("${")
-                and source.startswith("}", m.end())
-            )
-        ]
-        if len(mentions) == 1:
+        if mentions[name] == 1:
             values[name] = next(v for v in match.group(2, 3, 4) if v is not None)
         at = match.end()
     return values
@@ -304,7 +315,7 @@ class _Shell:
     def steps(self) -> list[dict[str, Any]]:
         every = list(read_commands(self.source, heredocs=True))
         top = list(read_commands(self.source, heredocs=True, nested=False))
-        if _GLUED_BACKTICK.search(self.source):
+        if _glued_backtick(self.source):
             # A backtick cuts a word short, so no name after it can be trusted.
             raise _Too
         groups = self._groups(top)
@@ -375,6 +386,7 @@ class _Shell:
         argv = list(command.argv)
         while argv and argv[0].raw in _KEYWORDS:
             argv.pop(0)
+        if argv and argv[0].raw in ("for", "case", "function", "select"):
             step.say("s.control", _READ)
             argv = []
         assigned: list[tuple[str, ShellWord]] = []
@@ -606,6 +618,7 @@ class _Shell:
             step.say("s.define_alias", _PROGRAM, "warn")
         elif base in ("source", ".", "eval"):
             reading.path_changed = True
+            reading.variables.clear()
             reading.unread(
                 step, "u.eval" if base == "eval" else "u.source", name=_names(values[:1])
             )
@@ -618,7 +631,8 @@ class _Shell:
             step.say("p.export", 10)
         elif base in ("pushd", "popd"):
             reading.folder = None
-            step.say("s.folder", 15, path=targets[0] if targets else "~")
+            # Bare, it goes back to a folder this reader does not keep.
+            step.say("s.folder", 15, path=targets[0] if targets else "-")
         elif base == "cd":
             target = targets[0] if targets else "~"
             unknown = "$" in target or target == "-" or SUBST in target

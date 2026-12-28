@@ -282,6 +282,20 @@ def test_a_linked_script_is_refused_before_it_is_followed(tmp_path, monkeypatch)
     assert gateway.read_script(str(link), "").reason == "not_regular"
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "if true; then rm -rf build; fi",
+        "for f in a b; do rm -rf build; done",
+        "{ rm -rf build; }",
+        "! rm -rf build",
+        "rm -rf build; echo `date` `whoami`",
+    ],
+)
+def test_a_delete_behind_a_keyword_is_still_a_loss(command: str) -> None:
+    assert analyzer.analyze(command)["losses"]
+
+
 def _shows(reading: dict, path: str) -> bool:
     return f"'path': '{path}'" in str(reading.get("steps"))
 
