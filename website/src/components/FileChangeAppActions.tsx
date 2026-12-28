@@ -29,6 +29,7 @@ import {
 } from '../apps/fileMenuContributions'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { i18nT } from '../i18n/t'
+import { Btn, IconButton } from './ui'
 
 const FILE_CHANGE_ROW_SURFACE = 'file-change-row' as const
 
@@ -115,7 +116,7 @@ export default function FileChangeAppActions({ path, items, ownerSlot, onError, 
     // The row's own click opens or toggles the file; these controls are buttons,
     // which the row's click handler already leaves alone.
     <span data-fcc-app-actions className="flex min-w-0 shrink items-center gap-1 border-l border-border pl-2">
-      <button
+      <Btn
         type="button"
         data-testid={`fcc-app-action-${first.app}-${first.id}`}
         onClick={e => { e.stopPropagation(); dispatch(first) }}
@@ -123,9 +124,9 @@ export default function FileChangeAppActions({ path, items, ownerSlot, onError, 
       >
         <FileMenuItemIcon name={first.icon} />
         <FileMenuItemLabel item={first} />
-      </button>
+      </Btn>
       {hasMenuRows && (
-        <button
+        <IconButton
           type="button"
           data-testid="fcc-app-actions-more"
           aria-label={i18nT('pages.chatPage.more_actions')}
@@ -136,7 +137,7 @@ export default function FileChangeAppActions({ path, items, ownerSlot, onError, 
           className="flex shrink-0 items-center justify-center w-[22px] h-[22px] rounded text-muted hover:text-text hover:bg-bg-hover bg-transparent border-none cursor-pointer"
         >
           <MoreHorizontal size={14} className="lucide-inline" />
-        </button>
+        </IconButton>
       )}
       {menu && hasMenuRows && (
         <FileRowMenu
