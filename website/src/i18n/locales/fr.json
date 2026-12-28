@@ -12779,6 +12779,10 @@
       "run_on_kiro_agent_how": "Dans Paramètres → {{tab}}, choisis Kiro Agent.",
       "google_client_how": "Choisis « {{type}} », ajoute chaque adresse sous « {{field}} » et coche « {{option}} »."
     },
+    "connectPage": {
+      "no_handler": "Cette version de {{productName}} ne peut pas ouvrir ce lien. Mets à jour {{productName}}, puis rouvre le lien.",
+      "link_used": "Ce lien de connexion a déjà été utilisé ou est incomplet. Rouvre le lien depuis l’application qui l’a envoyé."
+    },
     "contextBreakdown": {
       "axis_turn_n": "Tour {{n}}",
       "caption_chars": "Lignes en caractères ; ce tour n’a pas indiqué de total de jetons.",
