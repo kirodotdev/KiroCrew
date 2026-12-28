@@ -41,6 +41,13 @@ Prompt-driven behaviour on ``session/prompt`` (the reply is always sent last):
   browser itself: a smoke test posts the real ops to ``/api/browser/op`` for the
   same slot while a ``[[SLOW_HOLD:...]]`` keeps the turn open, and the card in
   the transcript shows the stream exactly as a real turn would.
+* ``[[MCP_CALL:<json>]]`` at the start of a line, ``<json>`` being
+  ``{"server": ..., "tool": ..., "arguments": {...}}`` -> really call that tool: start
+  the server the session was declared with (the session-level array, then the agent
+  blocks) as a stdio child with its declared environment, ``initialize``, ``tools/call``,
+  and emit a ``tool_call`` (``_meta.kiro`` naming the server and tool) plus its completed
+  update carrying the result, as the engine does. A server that is not a stdio entry,
+  or a call that fails, completes with the error as its text.
 * ``[[PERMISSION]]`` in the prompt -> the ``[[TOOL]]`` sequence PLUS a
   server->client ``session/request_permission`` (to surface the approval
   modal). This is **fire-and-forget**: the fake does not gate its own
@@ -145,6 +152,7 @@ import json
 import os
 import queue
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -852,6 +860,134 @@ def _emit_browser_tool_call(session_id: str, url: str = "https://jspaint.app") -
     )
 
 
+_MCP_CALL_RE = re.compile(r"^[ \t]*\[\[MCP_CALL:(\{.*\})\]\][ \t]*$", re.MULTILINE)
+_MCP_CALL_IDS = itertools.count(1)
+#: How long one real MCP call may take, the server's start included.
+MCP_CALL_WAIT_SECS = 60.0
+
+
+def _declared_server(session_id: str, name: str) -> dict[str, Any] | None:
+    """The entry *name* was declared with for this session, as the engine reads it."""
+    servers, _cwd = _SESSIONS.get(session_id, ([], ""))
+    for server in servers:
+        if isinstance(server, dict) and server.get("name") == name:
+            return server
+    for agent in _SESSION_AGENTS.get(session_id, []):
+        block = agent.get("mcpServers")
+        if isinstance(block, dict) and isinstance(block.get(name), dict):
+            return {"name": name, **block[name]}
+    return None
+
+
+def _call_declared_tool(session_id: str, server: str, tool: str, arguments: Any) -> str:
+    """Call *tool* on the session's declared *server* over stdio; the result's text."""
+    entry = _declared_server(session_id, server)
+    command = entry.get("command") if entry else None
+    if not isinstance(command, str) or not command:
+        return f"fake ACP backend: {server!r} is not a stdio server of this session"
+    env = dict(os.environ)
+    declared = entry.get("env") if entry else None
+    if isinstance(declared, list):
+        env.update(
+            {str(e.get("name")): str(e.get("value")) for e in declared if isinstance(e, dict)}
+        )
+    elif isinstance(declared, dict):
+        env.update({str(k): str(v) for k, v in declared.items()})
+    args = [str(a) for a in (entry.get("args") or [])] if entry else []
+    frames = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "fake-acp-backend", "version": "0"},
+            },
+        },
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        },
+    ]
+    try:
+        proc = subprocess.Popen(
+            [command, *args],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            cwd=_SESSIONS.get(session_id, ([], ""))[1] or None,
+            text=True,
+        )
+    except OSError as exc:
+        return f"fake ACP backend: {server!r} did not start: {exc}"
+    try:
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(json.dumps(frames[0]) + "\n")
+        proc.stdin.flush()
+        deadline = time.monotonic() + MCP_CALL_WAIT_SECS
+        sent_call = False
+        while time.monotonic() < deadline:
+            line = proc.stdout.readline()
+            if not line:
+                return f"fake ACP backend: {server!r} closed before it answered"
+            try:
+                frame = json.loads(line)
+            except ValueError:
+                continue
+            if frame.get("id") == 1 and not sent_call:
+                proc.stdin.write(json.dumps(frames[1]) + "\n" + json.dumps(frames[2]) + "\n")
+                proc.stdin.flush()
+                sent_call = True
+            elif frame.get("id") == 2:
+                if "error" in frame:
+                    return f"Error: {frame['error'].get('message', '')}"
+                blocks = (frame.get("result") or {}).get("content") or []
+                return "".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict))
+        return f"fake ACP backend: {server!r} did not answer in time"
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def _emit_mcp_call(session_id: str, spec: str) -> None:
+    """Really call the tool a ``[[MCP_CALL:<json>]]`` line names (module docstring)."""
+    try:
+        call = json.loads(spec)
+        server, tool = str(call["server"]), str(call["tool"])
+        arguments = call.get("arguments") or {}
+    except (ValueError, KeyError, TypeError):
+        return
+    call_id = f"fake-mcp-call-{next(_MCP_CALL_IDS)}"
+    _update(
+        session_id,
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": call_id,
+            "title": tool,
+            "kind": "other",
+            "status": "pending",
+            "rawInput": arguments,
+            "_meta": {"kiro": {"mcpServerName": server, "toolName": tool}},
+        },
+    )
+    text = _call_declared_tool(session_id, server, tool, arguments)
+    _update(
+        session_id,
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": call_id,
+            "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": text}}],
+            "rawOutput": {"content": [{"type": "text", "text": text}]},
+        },
+    )
+
+
 def _emit_elicitation(session_id: str, mode: str) -> str:
     """Raise an MCP elicitation mid tool call and echo the host's answer.
 
@@ -1229,6 +1365,8 @@ def _handle(msg: dict[str, Any]) -> None:
             _emit_tool_call(session_id, with_permission=False)
         if BROWSER_TRIGGER in text:
             _emit_browser_tool_call(session_id)
+        for spec in _MCP_CALL_RE.findall(text):
+            _emit_mcp_call(session_id, spec)
 
         holds = _SLOW_HOLD_RE.findall(text)
         if holds:

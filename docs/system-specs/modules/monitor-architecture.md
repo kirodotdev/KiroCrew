@@ -976,6 +976,15 @@ close (see [app-notifications](app-notifications.md)). The session that
 armed the watch gets no turn, even though the merge is often the event an agent
 is waiting for.
 
+`monitor_watch` also takes an optional `deliver: "events"`. With
+`mcp_gateway.event_subscriptions.enabled` on, the applier subscribes the calling chat to
+the pull request on the gateway's `kirocrew-watch` instead of arming a monitor loop
+(`session_directive_apply_monitor._monitor_watch_events`, after the same arm
+authorization, `autonudge_authz.authorize_arm`): each change wakes the chat once. The
+budgets and `wake_on_terminal` are refused with it, `objective` is required but not
+used, and the switch off is a refusal. Without `deliver` nothing here changes. See
+[mcp](../../architecture/mcp.md), "Started by the gateway".
+
 `monitor_watch` takes an opt-in `wake_on_terminal` argument (default `false`,
 stored on `MonitorState`, restart-durable — a legacy record without it reads
 `False`). The ordinary flow stops a watch at `review_ready` (a `SUCCESS`), which

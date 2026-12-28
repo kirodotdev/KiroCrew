@@ -646,6 +646,20 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "Other pull requests (github_pull_request only) this watch also "
                         "waits on. "
                     ),
+                    "deliver": {
+                        "type": "string",
+                        "enum": ["events"],
+                        "description": (
+                            'Optional. "events" runs the watch on MCP events instead of a '
+                            "monitor loop, when this Kiro Crew has "
+                            "mcp_gateway.event_subscriptions.enabled on: each change of the "
+                            "pull request (checks, reviews, mergeability, state, a merge or "
+                            "close) wakes this chat once, with wake_instructions as its text. "
+                            "interval_secs and also_wake_on apply; objective is required but "
+                            "not used; the budgets and wake_on_terminal are refused. Omit it "
+                            "for a monitor loop."
+                        ),
+                    },
                 },
                 "required": ["kind", "target", "objective"],
             },

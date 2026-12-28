@@ -393,6 +393,104 @@ async def _monitor_start(
     )
 
 
+#: The server a watch on MCP events subscribes on, the one the gateway owns
+#: (``mcp_gateway.owned_targets``), and the event it subscribes to.
+EVENTS_WATCH_SERVER = "kirocrew-watch"
+EVENTS_WATCH_EVENT = "pull_request.changed"
+_EVENTS_NOT_SET_UP = "Watch on MCP events NOT set up: "
+
+
+async def _monitor_watch_events(
+    state: Any,
+    session_key: str,
+    args: dict[str, Any],
+    *,
+    slot: Any,
+    self_arm_ok: bool,
+) -> str:
+    """``monitor_watch`` with ``deliver: "events"``: subscribe the calling chat to its pull
+    request on the gateway's ``kirocrew-watch``, with no monitor loop.
+
+    This call is the only way to such a row (``mcp_event_sink`` refuses the generic
+    ``subscribe`` for it), so the tool limits that let this call through (the harness's,
+    ``managedToolPolicy`` in core dispatch, the PreToolUse gate) are what grant it. It
+    passes the arm authorization of a monitor loop (``autonudge_authz.authorize_arm``,
+    the checks ``authorize_and_add_nudge`` makes), asked again just before the row lands.
+    """
+    from kiro_crew.autonudge_authz import authorize_arm
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
+    from kiro_crew.dashboard.mcp_event_sink import binding_of, gateway_owned
+    from kiro_crew.events.mcp_source import Refused
+    from kiro_crew.scheduling.chat_wakes import conversation_of
+
+    if not KiroCrewConfig.load().mcp_gateway.event_subscriptions.enabled:
+        raise _DirectiveDenied(
+            _EVENTS_NOT_SET_UP + "MCP event subscriptions are off on this Kiro Crew."
+        )
+    binding = _structured_binding(session_key)
+    if not binding:
+        raise _DirectiveDenied("monitor_watch is not supported from this session type.")
+    admission, error, status = authorize_arm(
+        state,
+        binding,
+        initiator_slot_key=binding if self_arm_ok else "",
+        source="mcp-directive",
+        caller="session-directive",
+        tool_name="monitor_watch",
+    )
+    if admission is None:
+        raise _DirectiveDenied(f"{_EVENTS_NOT_SET_UP}{error} [status {status}]")
+    slot = slot if slot is not None else state._slots.get(binding)
+    if is_channel_key(binding) or slot is None:
+        raise _DirectiveDenied(_EVENTS_NOT_SET_UP + 'deliver: "events" works in a dashboard chat.')
+    found = getattr(state, "_mcp_events", None)
+    if found is None:
+        raise _DirectiveDenied(
+            _EVENTS_NOT_SET_UP + "MCP event subscriptions did not start on this gateway."
+        )
+    if EVENTS_WATCH_SERVER not in await gateway_owned(state, found, session_key):
+        raise _DirectiveDenied(
+            _EVENTS_NOT_SET_UP
+            + f"this gateway does not run {EVENTS_WATCH_SERVER} for this chat (a server of "
+            "yours has that name, or it could not be read)."
+        )
+    chat = conversation_of(slot)
+    if chat is None:
+        await save_slot_off_loop(state, slot, expected_slot_name=slot.key)
+        chat = conversation_of(slot)
+    if chat is None:
+        raise _DirectiveDenied(_EVENTS_NOT_SET_UP + "this chat is not saved yet.")
+    if not admission():
+        raise _DirectiveDenied(_EVENTS_NOT_SET_UP + "the chat changed while it was set up.")
+    target = str(args["target"])
+    arguments: dict[str, Any] = {"url": target}
+    if args.get("interval_secs") is not None:
+        arguments["interval_secs"] = int(args["interval_secs"])
+    if args.get("also_wake_on"):
+        arguments["also_wake_on"] = list(args["also_wake_on"])
+    text = str(args.get("wake_instructions") or "").strip() or (
+        f"The pull request {target} changed. Read it and do what it needs."
+    )
+    try:
+        held = await found.source.subscribe(
+            session_key,
+            chat.inbox,
+            EVENTS_WATCH_SERVER,
+            EVENTS_WATCH_EVENT,
+            arguments,
+            text,
+            binding=binding_of(slot),
+        )
+    except Refused as refused:
+        raise _DirectiveDenied(f"{_EVENTS_NOT_SET_UP}{refused.code}: {refused.reason}") from refused
+    _surface_arm_success(state, slot, f"watch on MCP events {held['id']} on {target}")
+    return (
+        f"Watch on MCP events {held['id']} set up on this session: each change of {target} "
+        'wakes this chat once. list(kind: "subscriptions") shows it; cancel with its id ends it.'
+    )
+
+
 async def _monitor_watch(
     state: Any,
     session_key: str,
@@ -410,6 +508,10 @@ async def _monitor_watch(
         MonitorState,
     )
 
+    if args.get("deliver") == "events":
+        return await _monitor_watch_events(
+            state, session_key, args, slot=slot, self_arm_ok=self_arm_ok
+        )
     svc = get_instance()
     if svc is None:
         raise _DirectiveDenied("Structured monitor NOT armed: auto-nudge is disabled on this host.")

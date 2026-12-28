@@ -19,7 +19,13 @@ from kiro_crew import opt2_pycache, platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.env import pinned_gateway_spec_path
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
-from kiro_crew.mcp_gateway import control_proof, folder_scope, launch_approval, socketsec
+from kiro_crew.mcp_gateway import (
+    control_proof,
+    folder_scope,
+    launch_approval,
+    owned_targets,
+    socketsec,
+)
 from kiro_crew.mcp_gateway.admission import Admission
 from kiro_crew.mcp_gateway.daemon import identity as _identity
 from kiro_crew.mcp_gateway.daemon import logger
@@ -1169,7 +1175,13 @@ async def _serve_control_frame(
     # Register and initialize of one session's live stub for one server.
     # Read-only; same uid-gated socket.
     if register.get("type") == "describe-session":
-        await _write_json_line(writer, describe_session_reply(register))
+        # A server the gateway owns is described only to the owning gateway itself, the
+        # one sender whose holder may register it (``owned_targets``).
+        from_owner = False
+        if register.get("server") in owned_targets.offered_names():
+            _peer, owner_refusal = await _owner_sender_refusal(writer)
+            from_owner = not owner_refusal
+        await _write_json_line(writer, describe_session_reply(register, from_owner=from_owner))
         return True
 
     if register.get("type") == "session-mounts":
