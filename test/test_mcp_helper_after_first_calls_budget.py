@@ -209,6 +209,13 @@ class _Who:
 
 sys.meta_path.insert(0, _Who())
 
+if sys.argv[1] == "mcp-core":
+    # The suite's CPU pin (conftest_host_pins) reaches this process only. Without it
+    # here, a busy runner reads tight and core's resource_status scans process trees,
+    # loading modules a calm runner never does. Core loads this module anyway.
+    from kiro_crew import resource_status_cpu
+    resource_status_cpu.read_cpu_inputs = lambda _cpus: (None, None)
+
 import json, os
 from kiro_crew import mcp_entry
 

@@ -204,6 +204,7 @@ from conftest_host_pins import (  # noqa: E402,F401 -- bound for pytest and impo
     _isolate_aim_skills_dir,
     _krb5_keyring_check_done,
     _linger_record_in_the_test_data_home,
+    _no_host_cpu_reading,
     _no_inherited_admission_service,
     _no_kiro_telemetry_destination,
     _no_real_linger_or_user_manager_calls,
