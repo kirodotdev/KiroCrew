@@ -481,8 +481,9 @@ async def stream_and_collect(
         spec_hooks: The turn's agent spec hooks on a backend that never runs
             them (KAS; ``cron_service.turn_hooks.CronTurnHooks``). Every event
             is shown to it first. On a gated turn its PreToolUse hooks are asked
-            first on each permission request and refuse it on a block. The
-            Hooks page's informational tool-call fire is unchanged. The caller
+            first on each permission request and refuse it on a block. When it
+            says ``fires_pre_tool_at_gate``, the Hooks page's informational
+            tool-call fire is skipped, since its gate runs those hooks. The caller
             fires the prompt and Stop events itself.
         also_agent: A second name the hook gate judges each call under, beside
             *agent*, the stricter verdict holding (``_resolve_permission``). Empty
@@ -834,15 +835,17 @@ async def stream_and_collect(
                         outcome="invoked",
                     )
                     # The turn's own session names the caller, so a bot- or
-                    # folder-scoped hook is judged for this turn (a cron job's
-                    # turn gets no other PreToolUse fire).
-                    await fire_tool_hooks(
-                        get_global_hook_store(),
-                        event.title,
-                        event.tool_input,
-                        session_key=session_key or None,
-                        raw_tool_params=getattr(event, "raw_tool_params", None),
-                    )
+                    # folder-scoped hook is judged for this turn. Skipped where
+                    # *spec_hooks* runs them at the permission request this frame
+                    # comes before (a cron turn on KAS), so each runs once.
+                    if not getattr(spec_hooks, "fires_pre_tool_at_gate", False):
+                        await fire_tool_hooks(
+                            get_global_hook_store(),
+                            event.title,
+                            event.tool_input,
+                            session_key=session_key or None,
+                            raw_tool_params=getattr(event, "raw_tool_params", None),
+                        )
                 elif event.kind == EVENT_STEER_CONSUMED:
                     consumed_this_attempt.append(event.text or "")
                 elif event.kind == CONTEXT_EVENT_COMPACTION:
