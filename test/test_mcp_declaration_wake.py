@@ -9,11 +9,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from kiro_crew.mcp_gateway.declaration_wake import DeclarationWake
+from kiro_crew.testing.wait import async_wait_until
 
 pytestmark = pytest.mark.asyncio
 
 #: Far longer than a test runs: only a wake ends such a pause.
 _NEVER = 3600.0
+#: What a waiting save gives up after, so a lost wake fails the test.
+_BOUND = 30.0
 
 
 async def _started(wake: DeclarationWake, one_pass) -> asyncio.Task:
@@ -41,9 +44,8 @@ async def test_a_caller_waits_until_the_pass_it_started_ends() -> None:
         order.append("applied")
 
     task = await _started(wake, one_pass)
-    caller = asyncio.create_task(wake.run_pass(_NEVER))
-    while not order:
-        await asyncio.sleep(0)
+    caller = asyncio.create_task(wake.run_pass(_BOUND))
+    await async_wait_until(lambda: bool(order), describe=lambda: "waited for the pass to start")
     assert not caller.done()
     go.set()
     assert await caller is True
@@ -60,15 +62,13 @@ async def test_a_call_during_a_pass_waits_for_the_next_one() -> None:
         await go.acquire()
 
     task = await _started(wake, one_pass)
-    first = asyncio.create_task(wake.run_pass(_NEVER))
-    while len(passes) < 1:
-        await asyncio.sleep(0)
-    second = asyncio.create_task(wake.run_pass(_NEVER))
+    first = asyncio.create_task(wake.run_pass(_BOUND))
+    await async_wait_until(lambda: len(passes) == 1, describe=lambda: "waited for the first pass")
+    second = asyncio.create_task(wake.run_pass(_BOUND))
     await asyncio.sleep(0)
     go.release()
     assert await first is True
-    while len(passes) < 2:
-        await asyncio.sleep(0)
+    await async_wait_until(lambda: len(passes) == 2, describe=lambda: "waited for the second pass")
     assert not second.done()
     go.release()
     assert await second is True
@@ -77,7 +77,7 @@ async def test_a_call_during_a_pass_waits_for_the_next_one() -> None:
 
 async def test_nobody_waits_when_no_watch_runs_or_a_pass_takes_too_long() -> None:
     wake = DeclarationWake()
-    assert await wake.run_pass(_NEVER) is False
+    assert await wake.run_pass(_BOUND) is False
 
     task = await _started(wake, asyncio.Event().wait)
     assert await wake.run_pass(0) is False
@@ -87,10 +87,10 @@ async def test_nobody_waits_when_no_watch_runs_or_a_pass_takes_too_long() -> Non
 async def test_a_watch_that_ends_lets_its_waiters_go() -> None:
     wake = DeclarationWake()
     task = await _started(wake, AsyncMock())
-    caller = asyncio.create_task(wake.run_pass(_NEVER))
+    caller = asyncio.create_task(wake.run_pass(_BOUND))
     task.cancel()
     assert await caller is False
-    assert await wake.run_pass(_NEVER) is False
+    assert await wake.run_pass(_BOUND) is False
 
 
 async def test_the_watch_waits_on_the_wake_the_dashboard_calls(monkeypatch) -> None:
@@ -108,11 +108,25 @@ async def test_the_watch_waits_on_the_wake_the_dashboard_calls(monkeypatch) -> N
     )
     assert await GatewayOrchestrator._apply_mcp_declarations_now(orch) is False
     task = asyncio.create_task(GatewayOrchestrator._watch_mcp_declarations(orch, _NEVER))
-    while orch._mcp_declaration_wake is None or not orch._mcp_declaration_wake._watching:
-        await asyncio.sleep(0)
+    await async_wait_until(
+        lambda: orch._mcp_declaration_wake is not None and orch._mcp_declaration_wake._watching,
+        describe=lambda: "waited for the watch to pause",
+    )
     assert await GatewayOrchestrator._apply_mcp_declarations_now(orch) is True
     passes.assert_awaited_once()
+
+    # A stop during a pass answers who waits for it.
+    running = asyncio.Event()
+
+    async def hang():
+        running.set()
+        await asyncio.Event().wait()
+
+    passes.side_effect = hang
+    caller = asyncio.create_task(orch._mcp_declaration_wake.run_pass(_BOUND))
+    await async_wait_until(running.is_set, describe=lambda: "waited for the pass to run")
     await _stop(task)
+    assert await caller is False
 
 
 @pytest.mark.parametrize("answer", [True, False, RuntimeError("no broker")])

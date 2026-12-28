@@ -884,6 +884,9 @@ def rebuild_agent_config(
         sources.kirocrew, sources.kiro_global, sources.provider_global
     )
     _mount_only |= _stamped | {mounted[n] for n in _stamped if n in mounted}
+    from kiro_crew.platform import operator_deny_grants
+
+    operator_deny_grants.spec_build_started()
     mcp_sources.sync_shared_server_refs(config, sources, mounted, mount_only=_mount_only)
     managed_mcp.register_managed_refs(
         config, fresh_install=fresh_install, gated_off=gated_off, mounted_aliases=mounted
@@ -944,6 +947,7 @@ def rebuild_agent_config(
                     app_owned_at_start=_app_owned_at_start,
                     mounted=mounted,
                 )
+            operator_deny_grants.spec_written()
             from kiro_crew import mcp_dropped_servers
 
             # Keep the report ordered with spec writes; aliases can still be mounted.

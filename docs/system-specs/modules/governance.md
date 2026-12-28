@@ -5388,7 +5388,9 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   remembered and `ensure_agent_materialized` rebuilds the spec at the next start
   once it has one (`newly_listed`). The same check asks for a rebuild when a server
   lists other tools than the spec was written from, as an edited server can, so its new
-  tools get their grant before the next chat starts; the KAS projection reads the rebuilt spec. Until
+  tools get their grant before the next chat starts. The list counts as written from
+  once the spec is on disk (`spec_written`), so a rebuild that failed is asked for
+  again; the KAS projection reads the rebuilt spec. Until
   then the user-server sync (`add_sibling_grants`, the only caller passing
   `remembered=True`) reads the tool names the server's last successful probe listed,
   kept in `mcp-tool-names.json` under the data home (`mcp_tool_names_store`, written

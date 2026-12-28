@@ -296,6 +296,7 @@ async def _watch_mcp_declarations(
     # The share pass found a source it could not read: it runs again on every
     # poll, past the change gates, until a complete read decides.
     census_pending = False
+    wake = None
     if wait is None:
         from kiro_crew.mcp_gateway.declaration_wake import DeclarationWake
 
@@ -438,6 +439,8 @@ async def _watch_mcp_declarations(
             # Kept only once the pass landed, so a failed one is retried next poll.
             stat, launches, was_on, retry = now, current, True, False
         except asyncio.CancelledError:
+            if wake is not None:
+                wake.stopped()
             raise
         except Exception:  # noqa: BLE001 -- the next poll, or the next start, retries
             logger.warning("mcp auto-share: declaration watch pass failed", exc_info=True)

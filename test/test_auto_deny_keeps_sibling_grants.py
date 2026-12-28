@@ -193,18 +193,36 @@ def test_a_server_that_lists_other_tools_later_is_rebuilt_for_once(tmp_path, mon
 
     def write() -> list[str]:
         config: dict = {"allowedTools": []}
+        odg.spec_build_started()
         odg.add_sibling_grants(config, [], lambda r: True, split=["notes"])
         return config["allowedTools"]
 
     assert write() == ["@notes/add"]
+    odg.spec_written()
     assert not odg.newly_listed()
 
     listed["notes"] = []  # It did not answer: it did not lose its tools.
     assert not odg.newly_listed()
     listed["notes"] = ["add", "later"]
     assert odg.newly_listed()
-    assert not odg.newly_listed()
+    # A rebuild that did not reach the disk leaves the need for one.
     assert write() == ["@notes/add", "@notes/later"]
+    assert odg.newly_listed()
+    odg.spec_written()
+    assert not odg.newly_listed()
+
+
+def test_a_server_the_last_spec_does_not_grant_by_tool_is_forgotten(tmp_path, monkeypatch) -> None:
+    from kiro_crew.platform import operator_deny_grants as odg
+
+    listed = {"notes": ["add"]}
+    _hooks(tmp_path, monkeypatch, {}, tools=listed)
+    odg.spec_build_started()
+    odg.add_sibling_grants({}, [], lambda r: True, split=["notes"])
+    odg.spec_written()
+    odg.spec_build_started()
+    odg.spec_written()
+    listed["notes"] = ["add", "later"]
     assert not odg.newly_listed()
 
 

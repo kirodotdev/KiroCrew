@@ -43,6 +43,34 @@ _UNLISTED_LOCK = threading.Lock()
 _WRITTEN_FROM: dict[str, frozenset[str]] = {}
 
 
+class _SpecBuild(threading.local):
+    """The lists the rebuild on this thread read, until its spec is on disk."""
+
+    lists: dict[str, frozenset[str]] | None = None
+
+
+_BUILD = _SpecBuild()
+
+
+def spec_build_started() -> None:
+    """The rebuild on this thread starts to grant tools: keep the lists it reads."""
+    _BUILD.lists = {}
+
+
+def spec_written() -> None:
+    """That rebuild's spec is on disk: compare later lists with the ones it read.
+
+    Called under the agent-spec lock, so the last record is the last write's. A rebuild
+    that writes nothing leaves the record as it was, and :func:`newly_listed` keeps asking.
+    """
+    lists, _BUILD.lists = _BUILD.lists, None
+    if lists is None:
+        return
+    with _UNLISTED_LOCK:
+        _WRITTEN_FROM.clear()
+        _WRITTEN_FROM.update(lists)
+
+
 def sibling_tool_grants(
     ref: str, permits: Callable[[str], bool], *, remembered: bool = False
 ) -> list[str]:
@@ -88,13 +116,9 @@ def exact_tool_grants(
     from kiro_crew.agent_sdk import cached_mcp_tool_names
 
     listed = cached_mcp_tool_names(server)
-    if remembered:
+    if listed and remembered and _BUILD.lists is not None:
         # Only the writer of the agent spec passes *remembered*.
-        with _UNLISTED_LOCK:
-            if listed:
-                _WRITTEN_FROM[server] = frozenset(listed)
-            else:
-                _WRITTEN_FROM.pop(server, None)
+        _BUILD.lists[server] = frozenset(listed)
     if not listed:
         # Kiro Crew's own server: the tools it declares, read in-process. The deny
         # judgment above already imported its module (``server_pattern_reach``).
@@ -126,9 +150,10 @@ def exact_tool_grants(
 def newly_listed() -> bool:
     """Whether a server whose exact grants the spec holds, or lacks, has a new tool list.
 
-    True when a server :func:`exact_tool_grants` found unlisted now has a list, and
-    when one lists other tools than the spec was written from. Each such server is
-    answered once: it leaves the record here, and the rebuild puts it back.
+    True when a server :func:`exact_tool_grants` found unlisted now has a list. Each such
+    server is answered once: it leaves the set here, and a rebuild that still finds no
+    list puts it back. True as well while a server lists other tools than the spec on
+    disk was written from (:func:`spec_written`).
     """
     with _UNLISTED_LOCK:
         if not _UNLISTED and not _WRITTEN_FROM:
@@ -140,16 +165,13 @@ def newly_listed() -> bool:
 
     ready = {server for server in pending if cached_mcp_tool_names(server)}
     # An empty list is a server that did not answer, not one that lost its tools.
-    changed = {
-        server
+    changed = any(
+        (now := cached_mcp_tool_names(server)) and frozenset(now) != names
         for server, names in written.items()
-        if (now := cached_mcp_tool_names(server)) and frozenset(now) != names
-    }
+    )
     with _UNLISTED_LOCK:
         _UNLISTED.difference_update(ready)
-        for server in changed:
-            _WRITTEN_FROM.pop(server, None)
-    return bool(ready or changed)
+    return bool(ready) or changed
 
 
 def stand_in_note(stand_ins: list[str]) -> str:

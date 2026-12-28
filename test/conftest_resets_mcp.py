@@ -286,6 +286,7 @@ def _reset_operator_deny_unlisted_servers():
             with module._UNLISTED_LOCK:
                 module._UNLISTED.clear()
                 module._WRITTEN_FROM.clear()
+            module._BUILD.lists = None
 
     clear()
     try:
