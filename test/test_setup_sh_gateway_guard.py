@@ -48,11 +48,13 @@ def _guard_pattern() -> str:
     return match.group(1)
 
 
-@pytest.fixture
-def stand_in_gateway():
+@pytest.fixture(params=["kirocrew gateway", "-m kiro_crew gateway"])
+def stand_in_gateway(request):
     tag = f"guard-test-{uuid.uuid4().hex}"
+    # The phrase rides as a trailing argument: an `exec -a` argv[0] is lost when
+    # `sleep` is a shebang script (coreutils-single), but argv tails are kept.
     proc = subprocess.Popen(
-        ["bash", "-c", f'exec -a "kirocrew gateway {tag}" sleep 120'],
+        [sys.executable, "-c", "import time; time.sleep(120)", f"{request.param} {tag}"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
