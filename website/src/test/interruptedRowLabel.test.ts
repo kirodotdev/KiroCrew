@@ -38,6 +38,10 @@ describe('useInterruptedRowLabel', () => {
     expect(label({ interrupted_by_sign_in: true, executor: 'remote' })).toBe('Turn interrupted')
   })
 
+  it('says it is waiting when the gateway marks the row as held by a resume run', () => {
+    expect(label({ resume_waiting: true })).toBe('Turn interrupted · Waiting to resume')
+  })
+
   it('says it is waiting while a Resume-all run is about to reach it', () => {
     act(() => setResumeAllWaiting(['chat-1']))
     try {

@@ -21,7 +21,7 @@ import type { Slot } from './types'
  *  to make. A turn that ended on a sign-in error names the sign-in first, as
  *  the composer's hint does; it stays true once the sign-in lands. */
 export function useInterruptedRowLabel(s: Slot): string {
-  const waiting = useResumeAllWaiting(s.key)
+  const waiting = useResumeAllWaiting(s.key) || s.resume_waiting === true
   const interrupted = i18nT('pages.chat.recoveryCard.turn_interrupted')
   const resume = s.interrupted_by_sign_in ? i18nT('pages.chatSidebar.sign_in_then_resume') : i18nT('components.chatInput.resume')
   const next = waiting ? i18nT('pages.chatSidebar.resume_all_waiting') : resume
