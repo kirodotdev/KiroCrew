@@ -630,7 +630,7 @@ def _safe_directory_allowed(dest: Path) -> bool:
             return windows_acl.owner_is_trusted_allocator(
                 security.owner_sid, windows_acl.volume_is_local(probe), me
             )
-        return probe.stat().st_uid == os.geteuid()
+        return platform_compat.stat_owned_by_current_user(probe.stat())
     except (OSError, AttributeError):
         return False
 
