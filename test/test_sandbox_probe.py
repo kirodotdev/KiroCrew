@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import functools
 import json
 import os
 import subprocess
@@ -911,6 +912,11 @@ class TestUsernsCapZeroVerdict:
     ):
         calls = self._counting_reader(monkeypatch)
         monkeypatch.setattr(sb, "_probe_write_identity_maps", lambda *_a: None)
+        # A WSL test host would turn the EINVAL case into the WSL token. Cached,
+        # like the real one, so the autouse teardown's cache_clear() still works.
+        monkeypatch.setattr(
+            "kiro_crew.sandbox_probe.is_wsl", functools.lru_cache(maxsize=1)(lambda: False)
+        )
 
         verdict = self._parent(monkeypatch, pipe_fds, *reports)
 

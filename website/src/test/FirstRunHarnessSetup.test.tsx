@@ -205,6 +205,20 @@ describe('FirstRunHarnessSetup', () => {
     expect(fix).toHaveTextContent('kirocrew service install')
   })
 
+  it('names the WSL 2 switch on a harness the WSL user-namespace block refuses', async () => {
+    renderStep({
+      installed: true,
+      authenticated: true,
+      sandbox_backend_available: false,
+      sandbox_blocked_backends: ['strands'],
+      sandbox_remedy: 'wsl_no_user_ns',
+    })
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
+    const fix = await screen.findByTestId('sandbox-blocked-wsl-fix', {}, WAIT)
+    expect(fix).toHaveTextContent('wsl --set-version <distribution name> 2')
+  })
+
   it('starts Bring your harness on a harness saved before the first chat, and Continue keeps it', async () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'claude' } } as never)
     backends(kiroInstalled, probe(), strands)

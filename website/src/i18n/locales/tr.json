@@ -4851,6 +4851,7 @@
       "remedy_spec_rejected_update": "{{productName}} uygulamasını güncelleyin. Kiro CLI, bu sürümün yazmayı bilmediği bir belirtim biçimine geçtiyse çözüm budur.",
       "remedy_userns_cap_zero": "Sınırı yükseltin, ardından yeniden başlatmadan sonra da geçerli kalması için /etc/sysctl.d/ içinde kalıcı hale getirin.",
       "remedy_userns_denied": "Çekirdek, kullanıcı ad alanını oluşturmayı reddetti. Debian ailesi ana makinelerde bu eski ayarı denetleyin ve yeniden başlatmadan sonra da geçerli kalması için değeri /etc/sysctl.d/ içinde kalıcı hale getirin. Kapsayıcı içinde ise genellikle kapsayıcının kendi seccomp filtresi unshare çağrısını engeller; bu, ana makine ayarlarıyla değil kapsayıcı çalıştırma bayraklarıyla düzeltilir.",
+      "remedy_wsl_no_user_ns": "WSL 1 kullanıcı ad alanlarını desteklemez. Dosyalarınızı yedekledikten sonra Windows'ta `wsl --set-version <distribution name> 2` komutuyla WSL 2'ye geçin. Özel çekirdekli WSL 2'de bu çekirdeğin CONFIG_USER_NS içermesi gerekir.",
       "remote_only_failed": "Bağlantı formu açılamadı. Yeniden deneyin.",
       "remote_only_question": "Ekipleriniz başka bir bilgisayarda mı çalışıyor?",
       "remote_only_skip": "Başka bir makinedeki ekibe bağlan",

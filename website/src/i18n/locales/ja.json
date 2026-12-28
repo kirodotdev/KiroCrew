@@ -3669,6 +3669,7 @@
       "remedy_spec_rejected_rewrite": "ゲートウェイホストで仕様を一から書き直します。{{productName}} の MCP ツール選択は破棄され、既定値から再構築されます。",
       "remedy_spec_rejected_update": "{{productName}} を更新します。Kiro CLI がこのバージョンでは書き出せない仕様形式に移行した場合の対処です。",
       "remedy_userns_denied": "カーネルがユーザー名前空間の作成を拒否しました。Debian 系のホストではこのレガシー設定を確認し、再起動後も維持されるように /etc/sysctl.d/ に永続化してください。コンテナ内では通常、コンテナ自身の seccomp フィルターが unshare を拒否しています。これはホストの設定ではなく、コンテナの実行フラグで解決します。",
+      "remedy_wsl_no_user_ns": "WSL 1はユーザー名前空間をサポートしていません。ファイルをバックアップしてから、Windowsで `wsl --set-version <distribution name> 2` を実行してWSL 2に切り替えてください。カスタムカーネルのWSL 2では、そのカーネルにCONFIG_USER_NSが必要です。",
       "repair_rewrites_the_specs_kiro_crew_owns": "「再確認」は Kiro CLI に仕様の再読み込みを求めます。仕様は書き直しません。すでにあるファイルを上書きすると、変更した MCP ツールの許可が失われるためです。再確認で解消しない場合は、下の二つの対処のいずれかで解消します。",
       "retry_the_gateway_check_before_starting_a_sessio": "セッションを開始する前に、ゲートウェイチェックを再試行してください。",
       "run_kirocrew_doctor_on_the_gateway_host_for_a_ful": "ゲートウェイホストでこれを実行すると、どのサンドボックス手順が失敗したかを含む、前提条件の完全なレポートが得られます。",

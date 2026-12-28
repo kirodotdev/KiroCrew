@@ -3669,6 +3669,7 @@
       "remedy_spec_rejected_rewrite": "게이트웨이 호스트에서 스펙을 처음부터 다시 씁니다. {{productName}}의 MCP 도구 선택은 사라지고 기본값에서 다시 구성됩니다.",
       "remedy_spec_rejected_update": "{{productName}}을(를) 업데이트하세요. Kiro CLI가 이 버전에서 쓸 수 없는 스펙 형식으로 바뀐 경우의 해결책입니다.",
       "remedy_userns_denied": "커널이 사용자 네임스페이스 생성을 거부했습니다. Debian 계열 호스트에서는 이 레거시 설정을 확인하고, 재부팅 후에도 유지되도록 값을 /etc/sysctl.d/에 저장하세요. 컨테이너 내부라면 대개 컨테이너 자체의 seccomp 필터가 unshare를 거부하는 것이며, 호스트 설정이 아니라 컨테이너 실행 플래그로 해결합니다.",
+      "remedy_wsl_no_user_ns": "WSL 1은 사용자 네임스페이스를 지원하지 않습니다. 파일을 백업한 뒤 Windows에서 `wsl --set-version <distribution name> 2`를 실행해 WSL 2로 전환하세요. 사용자 지정 커널을 쓰는 WSL 2에서는 그 커널에 CONFIG_USER_NS가 필요합니다.",
       "repair_rewrites_the_specs_kiro_crew_owns": "'다시 확인'은 Kiro CLI에 스펙을 다시 불러오도록 요청합니다. 스펙을 다시 쓰지는 않습니다. 디스크에 이미 있는 파일을 덮어쓰면 변경한 MCP 도구 권한이 사라질 수 있기 때문입니다. 다시 확인해도 해결되지 않으면 아래 두 가지 방법 중 하나로 해결됩니다.",
       "retry_the_gateway_check_before_starting_a_sessio": "세션을 시작하기 전에 게이트웨이 확인을 다시 시도하세요.",
       "run_kirocrew_doctor_on_the_gateway_host_for_a_ful": "어떤 샌드박스 단계가 실패했는지를 포함한 전체 사전 요구 사항 보고서를 보려면 게이트웨이 호스트에서 이 명령을 실행하세요.",

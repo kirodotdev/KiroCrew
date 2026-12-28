@@ -130,6 +130,11 @@ export function AgentNotReadyDetail({
                 : <><p>{i18nT('components.kiroPrerequisiteGate.sandbox_fix_needs_administrator')}</p><CopyCommand><code>kirocrew service install</code></CopyCommand></>}
             </div>
           )}
+          {sandboxRemedy === 'wsl_no_user_ns' && (
+            <p data-testid="sandbox-blocked-wsl-fix">
+              {i18nT('components.kiroPrerequisiteGate.remedy_wsl_no_user_ns')}
+            </p>
+          )}
           {/* An AppImage puts no `kirocrew` on the PATH: only its own command can run there. */}
           {!(sandboxFixCommand && sandboxRemedy === 'apparmor_userns') && (
             <>

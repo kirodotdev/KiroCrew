@@ -368,6 +368,18 @@ def test_a_named_linux_refusal_is_an_issue(monkeypatch, capsys, guidance) -> Non
     assert issues == ["sandbox backend"]
 
 
+def test_the_wsl_switch_command_prints_on_one_line(monkeypatch, capsys) -> None:
+    """The 80-column wrap must not split `wsl --set-version <name> 2` from its arguments."""
+    _backend(monkeypatch, kind="permanent", remedy=cli_doctor.sandbox.REMEDY_WSL_NO_USER_NS)
+    monkeypatch.setattr(cli_doctor, "_process_userns_vantage_confined", lambda: None)
+    issues: list[str] = []
+
+    cli_doctor._doctor_sandbox_backend(issues)
+
+    assert "wsl --set-version <distribution name> 2" in capsys.readouterr().out
+    assert issues == ["sandbox backend"]
+
+
 @pytest.mark.parametrize("kind", ["transient", "permanent"])
 def test_a_disabled_userns_cap_is_an_issue(monkeypatch, capsys, kind) -> None:
     """A cap read as 0 is a broken backend with its fix, even on the uncached verdict."""
