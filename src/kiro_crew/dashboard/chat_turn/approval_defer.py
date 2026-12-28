@@ -322,7 +322,7 @@ async def _keep_deferred(
     Returns the answer and what the agent is told; ``None`` when nobody answered, or the
     work the card was for has ended.
     """
-    from kiro_crew.dashboard import approval_news, session_approvals
+    from kiro_crew.dashboard import session_approvals
 
     card, key = entry.card, entry.key
     chat, future = card.slot, card.future
@@ -353,6 +353,9 @@ async def _keep_deferred(
         decided = override_decision(answered)[0] if is_override else answered
         # Before the close, which can wait on Slack.
         _log_card_end(entry, decided, by_session=any(by_session), cancelled=cancelled)
+        if not (cancelled or entry.retired):
+            # Now: the close can wait on Slack, and the next prompt may not.
+            _tell_ended(entry, decided)
         reason, stopped = await _close_approval(
             card, decided, host_cancelled=cancelled or entry.retired
         )
@@ -370,9 +373,6 @@ async def _keep_deferred(
                 **native_resolution_target(row_mid(card.row)),
             },
         )
-        if not entry.retired:
-            approval_news.tell_stopped(card.state, chat, entry)
-            approval_news.tell_conductor(card.state, chat, approval_news.BY_STOP)
         card.state.push_slots_update()
         return None
     turn._approval_deferred = False
@@ -385,8 +385,6 @@ async def _keep_deferred(
         # The work ended after the answer: before this woke, or while the card closed
         # (that can wait on Slack).
         return None
-    if not allowed:
-        approval_news.tell_conductor(card.state, chat, approval_news.BY_REJECTION)
     if allowed and session_approvals.is_session_yes(future) and not is_override:
         # Now, not when the call is made again: it answers the other open cards of the
         # same kinds. An override's scope is kept once its call is judged again.
@@ -404,6 +402,25 @@ async def _keep_deferred(
         written=_redact_display_text(reason),
         by_person=not answer.by_mode,
     )
+
+
+def _tell_ended(entry: deferred_approvals.DeferredApproval, decided: str) -> None:
+    """Tell who read that *entry*'s card is open that a Stop or a rejection closed it.
+
+    The chat's own agent hears of a rejection with the answer (:func:`_pass_on_answer`).
+    Never raises: the card must still be closed.
+    """
+    from kiro_crew.dashboard import approval_news
+
+    card = entry.card
+    try:
+        if card.request_id in card.slot._approval_stopped:
+            approval_news.tell_stopped(card.state, card.slot, entry)
+            approval_news.tell_conductor(card.state, card.slot, approval_news.BY_STOP)
+        elif decided not in ("approved", "approved_trust_reads"):
+            approval_news.tell_conductor(card.state, card.slot, approval_news.BY_REJECTION)
+    except Exception:
+        logger.warning("Telling that an approval card closed failed", exc_info=True)
 
 
 def _session_stopped(turn: _ChatTurn) -> bool:
@@ -484,6 +501,10 @@ async def _pass_on_answer(
     from the click: past it, the call made again draws a new card. A plain rejection the
     card's turn was not told starts none in an ordinary chat (``approval_news``).
     """
+    from kiro_crew.dashboard import approval_news
+
+    if not answer.allowed:
+        text = approval_news.ask_for_report(state, slot, text)
     asked_by = entry.asked_by
     task = slot.task
     told = False
@@ -504,10 +525,6 @@ async def _pass_on_answer(
         return
     if slot.is_closing or state._slots.get(slot.key) is not slot:
         return
-    from kiro_crew.dashboard import approval_news
-
-    if not answer.allowed:
-        text = approval_news.ask_for_report(state, slot, text)
     if not answer.allowed and not answer.reason:
         approval_news.tell_rejected(state, slot, entry, text)
         return

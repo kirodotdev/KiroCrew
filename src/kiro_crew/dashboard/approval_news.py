@@ -79,7 +79,7 @@ _CLOSED_UNNAMED = (
 )
 
 #: What ended a worker's card, as its conductor is told (:func:`tell_conductor`).
-BY_REJECTION = "the person rejected the call"
+BY_REJECTION = "the call was rejected"
 BY_STOP = "that chat was stopped and nobody answered the card"
 BY_RESTART = "Kiro Crew restarted and nobody answered the card"
 #: Asked of a worker with a rejection: its conductor waits on what it last reported.
@@ -194,7 +194,8 @@ def conductor_of(state: Any, slot: Any) -> Any:
     if not is_worker(state, slot):
         return None
     parent = (_frame_parents(state) or {}).get(slot.key)
-    key = parent.get("key") if isinstance(parent, dict) else None
+    # With the crew log off no parent is on record, only who made the chat.
+    key = (parent or {}).get("key") or slot._created_by
     return state._slots.get(key) if key else None
 
 
@@ -270,15 +271,23 @@ async def record_stop(state: Any, *, restart: bool, woken: Collection[str] = ())
     Bounded; never raises.
     """
     try:
-        items = _close_cards(state, frozenset(woken))
+        rows: list[tuple[Any, str]] = []
+        items = _close_cards(state, frozenset(woken), rows)
         items += _untold(state)
         await asyncio.wait_for(asyncio.to_thread(_save, items, restart), timeout=2.0)
+        if rows:
+            await asyncio.wait_for(_write_conductor_rows(state, rows), timeout=2.0)
     except Exception:  # noqa: BLE001 -- on a stop path: the rows still tell the person
         logger.warning("closed approval cards: the stop was not fully recorded", exc_info=True)
 
 
-def _close_cards(state: Any, woken: frozenset[str]) -> list[dict[str, Any]]:
-    """Close each open card with a row in its chat; what the agents are to hear."""
+def _close_cards(
+    state: Any, woken: frozenset[str], conductor_rows: list[tuple[Any, str]]
+) -> list[dict[str, Any]]:
+    """Close each open card with a row in its chat; what the agents are to hear.
+
+    The rows due in a worker's conductor go to *conductor_rows*, each with its chat.
+    """
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
     from kiro_crew.dashboard.slot_projection import turn_in_flight
     from kiro_crew.dashboard.state import _cut_streamed_segment, append_and_surface
@@ -292,7 +301,9 @@ def _close_cards(state: Any, woken: frozenset[str]) -> list[dict[str, Any]]:
         _cut_streamed_segment(slot)
         worker = is_worker(state, slot)
         turn = worker and slot.key not in woken and not turn_in_flight(slot)
-        _close_for_conductor(state, slot)
+        if worker and (conductor := conductor_of(state, slot)) is not None:
+            tell_conductor(state, slot, BY_RESTART)
+            conductor_rows.append((conductor, _conductor_row(slot)))
         for entry in cards:
             # Its Slack post closes too: a click there after the start would find no card.
             deferred_approvals.retire(slot, entry.request_id)
@@ -318,24 +329,27 @@ def _close_cards(state: Any, woken: frozenset[str]) -> list[dict[str, Any]]:
     return items
 
 
-def _close_for_conductor(state: Any, slot: Any) -> None:
-    """Tell the conductor of *slot*, when it is a worker, that a stop closed its card.
-
-    The note is kept with the others no prompt took (:func:`_untold`). The row stands below
-    the conductor's own words about a card that waits, which the person reads first.
-    """
-    from kiro_crew.dashboard.state import _cut_streamed_segment, append_and_surface
-
-    conductor = conductor_of(state, slot)
-    if conductor is None:
-        return
-    tell_conductor(state, slot, BY_RESTART)
-    _cut_streamed_segment(conductor)
-    row = (
+def _conductor_row(slot: Any) -> str:
+    """The row the conductor of the worker *slot* shows of a card a stop closed."""
+    return (
         f'⚠ The approval card in the chat "{slot.title or slot.key}" closed when Kiro Crew '
         "restarted. The call did not run."
     )
-    append_and_surface(state, conductor, "notice", row, "msg msg-warn")
+
+
+async def _write_conductor_rows(state: Any, rows: list[tuple[Any, str]]) -> None:
+    """Write each row in its conductor's chat, below its own words about a card that waits,
+    which the person reads first. A chat nobody opened is read from the disk off the loop."""
+    from kiro_crew.dashboard.state import (
+        _cut_streamed_segment,
+        append_and_surface,
+        load_window_off_loop,
+    )
+
+    for conductor, row in rows:
+        await load_window_off_loop(conductor)
+        _cut_streamed_segment(conductor)
+        append_and_surface(state, conductor, "notice", row, "msg msg-warn")
 
 
 def _untold(state: Any) -> list[dict[str, Any]]:
@@ -354,7 +368,12 @@ def _untold(state: Any) -> list[dict[str, Any]]:
         queues += [("", session, lines) for session, lines in held.items()]
     for slot_key, session, lines in queues:
         items += [
-            {"slot": slot_key, "session": session, "text": line}
+            # A build before the Stop's note knows no form of it to show a linked channel.
+            {
+                "slot": slot_key,
+                "session": session,
+                "text": _STOPPED_UNNAMED if line.startswith(_STOPPED) else line,
+            }
             for line in lines
             if line.startswith(APPROVAL_ANSWERED_RECOVERY_PREFIX)
         ]

@@ -70,12 +70,15 @@ def _workers(monkeypatch: pytest.MonkeyPatch, *keys: str) -> None:
     monkeypatch.setattr(approval_news, "is_worker", lambda _state, slot: slot.key in keys)
 
 
-def _conducted(monkeypatch: pytest.MonkeyPatch, worker: str, conductor: str) -> None:
-    """*worker* is a worker that the chat *conductor* dispatched."""
+def _conducted(
+    monkeypatch: pytest.MonkeyPatch, worker: str, conductor: str, *, on_record: bool = True
+) -> None:
+    """*worker* is a worker that the chat *conductor* dispatched, as the crew log has it
+    when it is *on_record*."""
     from kiro_crew.dashboard.session_control_parts import crew_filing
 
     _workers(monkeypatch, worker)
-    parents = {worker: {"slot": conductor, "key": conductor}}
+    parents = {worker: {"slot": conductor, "key": conductor}} if on_record else {}
     monkeypatch.setattr(crew_filing, "_frame_parents", lambda _state: parents)
 
 
@@ -138,7 +141,11 @@ async def test_a_plain_no_after_a_workers_turn_starts_the_turn_that_tells_it(
 
 
 @pytest.mark.asyncio
-async def test_a_no_the_turn_itself_was_told_is_told_once(prompts: list) -> None:
+@pytest.mark.parametrize("worker", [False, True])
+async def test_a_no_the_turn_itself_was_told_is_told_once(
+    prompts: list, monkeypatch: pytest.MonkeyPatch, worker: bool
+) -> None:
+    _workers(monkeypatch, *(["chat-1"] if worker else []))
     held: list[TurnContext] = []
 
     def steerable(ctx: TurnContext) -> None:
@@ -150,6 +157,7 @@ async def test_a_no_the_turn_itself_was_told_is_told_once(prompts: list) -> None
     )
     told = [c for c in record.calls("steer") if "The person rejected the call" in str(c.args[0])]
     assert len(told) == 1
+    assert ("work_report" in str(told[0].args[0])) is worker, "its conductor goes by its report"
     assert prompts == [] and not held[0].slot._pending_subagent_failures
 
 
@@ -255,12 +263,28 @@ async def test_a_conductor_hears_that_its_workers_card_ended_without_a_yes(
 
 
 @pytest.mark.asyncio
+async def test_a_stopped_chats_note_is_kept_without_its_call(home: Path) -> None:
+    """The build before that note would show the call to a linked channel's turn."""
+    slot = _ChatSlot("chat-1")
+    state = _state(home, slot)
+    approval_news.tell_stopped(state, slot, _open_card(slot))
+    slot._deferred_approvals.clear()
+    await approval_news.record_stop(state, restart=True)
+    fresh = _ChatSlot("chat-1")
+    await _next_start(home, fresh)
+    [note] = fresh._pending_subagent_failures
+    assert "chat was stopped" in note and "make deploy" not in note
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on_record", [True, False])
 async def test_a_stop_tells_the_conductor_that_its_workers_card_is_closed(
-    home: Path, prompts: list, monkeypatch: pytest.MonkeyPatch
+    home: Path, prompts: list, monkeypatch: pytest.MonkeyPatch, on_record: bool
 ) -> None:
-    """Its last words to the person can be that a card waits, which no longer does."""
-    _conducted(monkeypatch, "chat-1", "chat-c")
+    """Its last words to the person can be that a card waits."""
+    _conducted(monkeypatch, "chat-1", "chat-c", on_record=on_record)
     worker, conductor = _ChatSlot("chat-1"), _ChatSlot("chat-c")
+    worker._created_by = "chat-c"
     _open_card(worker)
     await interrupted_job_turns.record_stop(_state(home, worker, conductor), restart=False)
     [row] = _notices(conductor)
