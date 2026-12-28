@@ -614,6 +614,7 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     "ax_frame": (lambda: macos_ffi.ax_frame(_d()), None),
     "ax_children": (lambda: macos_ffi.ax_children(_d()), []),
     "ax_retained_elements": (lambda: macos_ffi.ax_retained_elements(_d(), "AXWindows"), []),
+    "ax_pid": (lambda: macos_ffi.ax_pid(_d()), 0),
     "retain": (lambda: macos_ffi.retain(_d()), _UNGRANTED),
     "ax_attr_error": (
         lambda: macos_ffi.ax_attr_error(_d(), "AXWindows"),
@@ -632,6 +633,7 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     ),
     "ax_set_str": (lambda: macos_ffi.ax_set_str(_d(), "AXValue", "text"), _API_DISABLED),
     "ax_set_true": (lambda: macos_ffi.ax_set_true(_d(), "AXFocused"), _API_DISABLED),
+    "ax_set_bool": (lambda: macos_ffi.ax_set_bool(_d(), "AXHidden", False), _API_DISABLED),
     "ax_window_id": (lambda: macos_ffi.ax_window_id(_d()), 0),
     "ax_element_at": (lambda: macos_ffi.ax_element_at(_d(), 10.0, 20.0, _APP.pid), None),
 }

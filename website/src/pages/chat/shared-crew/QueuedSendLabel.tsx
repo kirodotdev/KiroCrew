@@ -17,6 +17,7 @@ import ErrorNotice from '../../../components/ErrorNotice'
 import { sharedCrewKeys } from '../../../hooks/sharedCrew/sharedCrewSocket'
 import { useSessionWork, useSharedCrewCapabilities, useSharedCrewCapacity, useViewerIsNotOwner } from '../../../hooks/sharedCrew/useSharedCrew'
 import { i18nT } from '../../../i18n/t'
+import { reportForError, type ErrorReport } from '../../../utils/errorReport'
 import { queuedReason } from './overloadCopy'
 import { useOwnMessage } from './MessageByline'
 import { StartNowButton } from './StartNowButton'
@@ -54,7 +55,8 @@ export function QueuedSendLabel({
   const { notOwner } = useViewerIsNotOwner()
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  // Kept untranslated, so the line follows a language change while it is shown.
+  const [failed, setFailed] = useState<{ report?: ErrorReport } | null>(null)
   const [notice, setNotice] = useState('')
   const [startNowSlot, setStartNowSlot] = useState<HTMLDivElement | null>(null)
   const workItems = work.data?.items ?? []
@@ -70,12 +72,12 @@ export function QueuedSendLabel({
     </>
   )
   if (!item) {
-    return <>{readErrors}{notice && <p className="text-[12px] text-muted mb-1 pr-1" role="status">{notice}</p>}</>
+    return <>{readErrors}{notice && <p className="text-[12px] text-muted mb-1 pr-1" role="status">{i18nT(notice)}</p>}</>
   }
   const cancel = async () => {
     if (busy) return
     setBusy(true)
-    setError('')
+    setFailed(null)
     setNotice('')
     try {
       const result = await api.sharedCrewCancelWork(item.work_id, item.revision)
@@ -87,11 +89,11 @@ export function QueuedSendLabel({
       }
       // The notice names what the other side did: started, or ended without running. Work someone else cancelled just leaves the queue.
       if (!result.ok && next) {
-        if (STARTED.has(next.state)) setNotice(i18nT('sharedCrew.cancel_conflict'))
-        else if (ENDED.has(next.state)) setNotice(i18nT('sharedCrew.cancel_conflict_ended'))
+        if (STARTED.has(next.state)) setNotice('sharedCrew.cancel_conflict')
+        else if (ENDED.has(next.state)) setNotice('sharedCrew.cancel_conflict_ended')
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : i18nT('sharedCrew.cancel_failed'))
+      setFailed({ report: reportForError(e) })
     } finally {
       setBusy(false)
     }
@@ -119,7 +121,7 @@ export function QueuedSendLabel({
       {why && <p className="text-[12px] leading-4 text-muted text-right break-words" data-testid="queued-send-why">{why}</p>}
       {startedAhead && <p className="text-[12px] leading-4 text-muted text-right break-words" data-testid="queued-send-started-ahead">{i18nT('sharedCrew.started_ahead')}</p>}
       {readErrors}
-      <ErrorNotice message={error} variant="inline" askAgent testId="queued-send-cancel-error" />
+      {failed && <ErrorNotice message={i18nT('sharedCrew.cancel_failed')} report={failed.report} variant="inline" askAgent testId="queued-send-cancel-error" />}
     </div>
   )
 }

@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         _sanitize_open_slot_key,
         _sync_dashboard_slots,
         _transcripts_may_be_remote_only,
+        _unsaved_notice,
         _window_tail,
         crew_bound_on_disk,
         effective_session_key,
@@ -1352,7 +1353,8 @@ async def _recent_by_name(
 ) -> dict[str, dict]:
     """The rows of *sessions* the recent-session restore builds (``recent_candidates``), in
     order, by the name of their slot. None of a chat the open-tab restore still reads, nor of
-    one that gave it no answer: that one is told and kept already."""
+    one that gave it no answer: that one is told and kept already. Of two such rows that
+    open as one slot, the one whose file the slot saves to wins."""
     candidates = await run.files.read(
         recent_candidates,
         run.conv_log,
@@ -1361,11 +1363,16 @@ async def _recent_by_name(
         cutoff=cutoff,
         skip=frozenset(run.files.unanswered | run.files.beside | run.being_deleted),
     )
+    from kiro_crew.history import transcript_stem
+
     found: dict[str, dict] = {}
     for candidate in candidates:
-        name = _recent_session_slot_name(candidate.get("key", ""))
-        if name is not None:
-            found.setdefault(name, candidate)
+        key = candidate.get("key", "")
+        name = _recent_session_slot_name(key)
+        if name is None:
+            continue
+        if name not in found or transcript_stem(slot_transcript_key(name)) == transcript_stem(key):
+            found[name] = candidate
     return found
 
 
@@ -1524,4 +1531,5 @@ async def _build_recent_session(
             pending_backfills=run.pending_backfills,
             lazy_tail=tail,
         )
+    await _unsaved_notice.note(state, state._slots.get(slot_name), key, read=files.read)
     return slot_name in state._slots

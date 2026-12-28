@@ -1509,19 +1509,16 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
   read opens only the transcripts of the session it reads. A log built for each call would read
   every transcript's metadata line. A read the tool-reply cut would tear (the cut keeps the first
   `MAX_RESPONSE_LEN` characters of the sanitized reply, here its oldest messages) is fitted by
-  `_transcript_reply`: it keeps the oldest messages, sized by raw length to `MAX_READ_REPLY_CHARS`
+  `_transcript_reply`: it keeps the oldest messages, sized by raw length to `page_limit`
   and checked against the cut after redaction and sanitizing by `fit_page_reply`, and a line under
   the title names the newer ones left out and the `max_messages` that reads them (a message added
   between the two reads moves that window, and the line says so). A reply the cut keeps whole, and
   a one-message read, are not fitted. A `crew=` read renders the peer's messages through the same
   `_transcript_reply`, under its own title. KAS saves a tool result at or past its own cut (30,000
-  characters) to a file and shows the model its first and last 500 characters, so for a caller whose
-  session runs on KAS the gateway's `POST /api/sessions/history-access` answer adds `read_budget`
-  (`KAS_SKILL_READ_CAPACITY`, 29,000 characters, the bound `work_ledger_read` and
-  `session_ledger_read` use there), and both reads fit to it in place of the cut and
-  `MAX_READ_REPLY_CHARS`. A caller on another engine gets no `read_budget`. Still sent whole on KAS:
-  a one-message read and an oldest message past the budget alone (the tool layer cuts at its own
-  cut), and any read by a session the gateway's session manager does not hold (no budget is named).
+  characters) to a file and shows the model its first and last 500 characters, so there both reads
+  fit to that engine's limit (`mcp_reply_limit`, a sub-agent's read included). A one-message read
+  and an oldest message past the limit alone are sent whole to the tool layer, which saves them and
+  keeps both ends.
 - `list_sessions` — browse/overview counterpart to search: returns recent
   sessions newest-first (title, owning agent, transcript size, last-active and created times in UTC) built
   on `ConversationLog.list_sessions()`, with `limit` (default 20, max 100). The process keeps one
@@ -1833,7 +1830,8 @@ the slot detail page read, a fork and a peer transfer). A bounded open (`GET
 /api/chat/slots/{slot}` with `limit`) of a row whose window has not loaded does not
 load it: the row holds nothing in memory, so `slot_window_tail.read_row_page`
 serves the page as a ranged read of the transcript, decoding only the rows it
-returns, behind the same transient-role byte search. A hit, a failed read, a load
+returns, behind the same transient-role byte search. A hit, a failed read, a row that owes
+its "not saved" notice (*A chat stored only under an old file name*), a load
 that lands during the read, or a rotated archive whose rows the page needs or
 whose row count is not stored sends the open down the usual
 path, which loads the window first. A read that reaches a pending
@@ -3823,6 +3821,46 @@ public so callers that account for or reclaim a session's disk usage
 re-deriving the sanitization. A second copy of that rule would drift the moment
 this one changed, and the failure is silent and destructive: the pairing misses,
 and a caller deleting "the session" removes one half and leaves the other behind.
+
+### A chat stored only under an old file name
+
+A tab saves to `dashboard_<tab name>.jsonl`. An earlier version could store a chat as
+`dashboard_dashboard_<name>.jsonl`, or under letters a tab name does not keep
+(`dashboard_café.jsonl` opens as the tab `caf-`). The chat is read from its file, but
+`write_guards.delete_won` finds no file at the tab's own name, takes the chat for a deleted one
+and drops the rows. **Such a chat says so when it opens**: `dashboard/unsaved_notice.py` adds
+a `notice` row after the owner's reopen and after the start has built the tab. The dashboard
+draws it from its token `chat_not_saved` in the reader's language (`gatewayNotice.ts`).
+
+It asks `delete_won` itself about the built slot, so the row shows when the saves are
+refused and only then. A failed read is tried once more and then adds no row: the save
+that meets it is tried again too. At the start the check has the start's own limits (*No file
+can hold the restore*), and one that runs out of time adds no row and is not tried again. A
+persistent chat whose old file records no `created_at` gets no row: its first turn writes the
+plain file's metadata line (`bind_session_execution`), and with no creation time to compare
+`delete_won` then lets its saves through. A tab
+whose rows still wait on disk gets the row when they load, so the start reads none of them,
+and a bounded open of such a tab loads its window. The row carries the time of the row before
+it, or none, is not sent live and is skipped by the sidebar's activity and unread scans
+(`slot_row_memo`), so it moves no sidebar time and marks nothing unread. It does not count as a row that waits to be
+saved, so a close that a new message interrupts does not fail over it, and a clear leaves it in
+the window (`unsaved_notice.row_index`). Only a tab that saves to another file than the
+one it was opened from is asked about (`unsaved_notice.saves_elsewhere`), so any
+other chat costs one string test. A task run's transcript that names no session is such a tab too.
+A read-only chat (`relay_archive.py`) takes no message and gets no row. No file of the chat is changed. The row points to a new chat, because a fork of such a chat is refused too.
+
+**The start adds no row of such a file to a tab that is already open.**
+`_recent_session_slot_name` gives each file the name of the tab it opens as, so the second pass
+finds the open tab and leaves it alone. With no tab open, the session listing names only the
+newer of a plain file and its stacked copy, and the start builds that one. It names both
+`dashboard_caf-` and `dashboard_café`, and when the start is to build both, it builds the one the
+tab saves to. No file is changed: the other of these two stays in history, and the older of a
+plain file and its stacked copy stays on disk unlisted. In a Bot's thread the row's token is
+`bot_chat_not_saved`, because a Bot has no second chat; neither door gives a Bot's thread the row
+now. The Bot's own chat page draws no notice
+rows (`isCrewmateChatRow`, decision 2026-10-09), so that row shows where Sessions draws the
+thread. A stacked copy never opens as a Bot's thread, and the start does not count it as a chat it
+could not bring back.
 
 - `set_title(key, title)` — persists a title into the session's metadata line (first line of JSONL)
 

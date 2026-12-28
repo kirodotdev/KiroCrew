@@ -204,6 +204,14 @@ ERR_LAUNCH_AMBIGUOUS = (
 ERR_LAUNCH_ALREADY_RUNNING = (
     "'{app}' already has a window on screen ('{title}'), so it was NOT launched again."
 )
+#: ``AppRef.off_screen``: the app is hidden, its window is minimized, or it has none.
+OFF_HIDDEN = "hidden"
+OFF_MINIMIZED = "minimized"
+OFF_NO_WINDOW = "no_window"
+#: Refuses a launch of an app whose window is there and off the screen.
+ERR_LAUNCH_RUNNING_OFF_SCREEN = (
+    "'{app}' already has a window ('{title}'), which is {state}, so it was NOT launched again."
+)
 #: The two for a window on another macOS desktop, which can be read and driven there.
 LAUNCH_RESULT_OTHER_SPACE = (
     "launched {app}; its window '{title}' opened after {secs:.1f}s on another desktop, not on "
@@ -240,6 +248,11 @@ ERR_APP_SILENT = (
 ERR_APP_REFUSED = (
     "'{app}' is open on another desktop, and each window it has there has a title that computer "
     "use may not drive. Nothing was done. Ask the user to open the window you need"
+)
+#: The same for a hidden app, a minimized window and an app that runs without one.
+ERR_APP_REFUSED_OFF_SCREEN = (
+    "'{app}' is running, and it or the title of its window is one that computer use may not "
+    "drive. Nothing was done. Ask the user to do this step"
 )
 NOTE_APPS_SILENT = (
     "{count} application(s) on another desktop did not answer in time and are left out of this "
@@ -552,6 +565,8 @@ OMITTED_LAYERED = "layered_window"
 OMITTED_CAPTURE_FAILED = "capture_failed"
 OMITTED_OBSCURED = "obscured"
 OMITTED_WINDOW_CHANGED = "window_changed"
+#: macOS: the app is hidden or its window is minimized, and no window is shown for a picture.
+OMITTED_OFF_SCREEN = "off_screen"
 #: macOS: the title of the window was a refused one, or not read, right before or after.
 OMITTED_TITLE = "title"
 #: The one code stamped with no capture attempted: the session has no capture route.
@@ -588,6 +603,10 @@ WINDOW_CHANGED_NOTE = (
     "Screenshot unavailable: the window moved, changed size, closed or could not be read "
     "while it was captured, so the frame was dropped; the tree above is complete."
 )
+OFF_SCREEN_NOTE = (
+    "Screenshot not taken: there is no picture of a window that is not on the screen; the "
+    "tree above is complete."
+)
 TITLE_NOTE = (
     "Screenshot not taken: the window shows something else now, with a title that computer use "
     "may not drive, or its title could not be read. Read the window again."
@@ -619,6 +638,7 @@ IMAGE_OMITTED_NOTES: dict[str, str] = {
     OMITTED_CAPTURE_FAILED: CAPTURE_FAILED_NOTE,
     OMITTED_OBSCURED: OBSCURED_WINDOW_NOTE,
     OMITTED_WINDOW_CHANGED: WINDOW_CHANGED_NOTE,
+    OMITTED_OFF_SCREEN: OFF_SCREEN_NOTE,
     OMITTED_TITLE: TITLE_NOTE,
     OMITTED_NO_CAPTURE_ROUTE: NO_CAPTURE_ROUTE_NOTE,
 }
@@ -1064,6 +1084,8 @@ class AppRef:
     program_bundle_id: str = ""
     #: Its window is on another macOS Space: a desktop the person does not have on screen.
     other_space: bool = False
+    #: Why its window is on no desktop at all: an ``OFF_*`` value, or ``""``. macOS only.
+    off_screen: str = ""
 
     @property
     def key(self) -> str:

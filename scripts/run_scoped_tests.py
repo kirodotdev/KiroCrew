@@ -244,8 +244,9 @@ _WORKER_CEILING = 12
 # broad-impact prefix survived four review rounds here.
 _BACKEND_TEST_ROOTS = ("test", "src/kiro_crew/apps/builtins", "src/kiro_crew/crew_image")
 _BACKEND_TEST_NAME = re.compile(r"^test_[A-Za-z0-9_]+\.py$")
-# `website/electron/` is deliberately absent: those specs belong to the
-# `node --test` lane and vitest cannot collect them.
+# The frontend roots are `vite.config.ts`'s `test.include` roots.
+# `website/electron/` (the `node --test` lane) and `website/playwright/` (the
+# Playwright lane) are deliberately absent: vitest cannot collect their specs.
 _FRONTEND_SPEC_ROOTS = ("website/src", "website/integration")
 _FRONTEND_SPEC_NAME = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")
 _FRONTEND_MODULE_NAME = re.compile(r"\.[cm]?[jt]sx?$")
@@ -782,7 +783,9 @@ def _diff_tests(surface: str, paths: list[str]) -> list[str]:
         if surface == "backend":
             if path.startswith(tuple(f"{r}/" for r in _BACKEND_TEST_ROOTS)) and _BACKEND_TEST_NAME.search(name):
                 out.append(path)
-        elif path.startswith("website/") and not path.startswith("website/electron/"):
+        elif path.startswith(tuple(f"{r}/" for r in _FRONTEND_SPEC_ROOTS)):
+            # Only vitest's own roots: a Playwright spec under `website/playwright/`
+            # handed to vitest as a filter collects nothing and fails the run.
             if _FRONTEND_SPEC_NAME.search(name):
                 out.append(path[len("website/") :])
     return out

@@ -570,6 +570,7 @@ from kiro_crew.slack.gateway_runtime.cron_dispatch import (
     _defer_cron_before_dispatch,
     _posttoken_fallback_state,
     _pre_create_cron_slot,
+    _run_cancelled_reader,
     _vet_at_claim_then,
     claim_vet_bound,
     cron_job_env_without_reserved,
@@ -593,6 +594,8 @@ from kiro_crew.slack.gateway_runtime.cron_fire import (
     _job_is_an_apps,
     _job_owning_app,
     _skips_for_paused_bot,
+    _start_scoped_out,
+    _worker_run_pick,
 )
 from kiro_crew.slack.gateway_runtime.cron_verdict import (
     _CRON_FAILURE_DETAIL_CAP,

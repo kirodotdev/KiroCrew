@@ -93,10 +93,11 @@ def _win(window_id: int, title: str = "Plan", *, pid: int = _PID, layer: int = 0
 
 @pytest.fixture
 def desk(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """``shown``, ``hidden`` (off the screen) and ``elsewhere``, the ids on another Space.
+    """``shown``, ``hidden`` (off the screen), ``elsewhere``, the ids on another Space, and
+    ``nowhere``, those on none.
 
     Over the fake frameworks: a list asks accessibility for the apps elsewhere."""
-    staged = SimpleNamespace(shown=[], hidden=[], elsewhere=set())
+    staged = SimpleNamespace(shown=[], hidden=[], elsewhere=set(), nowhere=set())
     monkeypatch.setattr(macos_ffi, "window_list", lambda titles=True: list(staged.shown))
     monkeypatch.setattr(
         macos_ffi,
@@ -110,9 +111,24 @@ def desk(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         lambda ids: frozenset(ids) & staged.elsewhere,
         raising=False,
     )
+    monkeypatch.setattr(
+        macos_skylight,
+        "on_current_space",
+        lambda ids: frozenset(ids) - staged.elsewhere - staged.nowhere,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        macos_skylight, "on_no_space", lambda ids: frozenset(ids) & staged.nowhere, raising=False
+    )
     monkeypatch.setattr(apps_macos, "resolve_identity", lambda pid: apps_macos.AppIdentity())
     monkeypatch.setattr(pointer_toolkit_macos, "pointer_toolkit", lambda *_: None)
     return staged
+
+
+def _no_space_is_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    """macOS answers none of the three questions about a window's Space."""
+    for name in ("on_other_spaces", "on_current_space", "on_no_space"):
+        monkeypatch.setattr(macos_skylight, name, lambda _ids: frozenset(), raising=False)
 
 
 @pytest.fixture
@@ -212,6 +228,28 @@ class TestListing:
         parked.shown.append(_win(11, "Kiro Crew"))
         app = next(a for a in apps_macos.list_apps() if a.pid == _PID)
         assert policy.check_app(app, PolicyConfig()) is not None
+
+
+@pytest.mark.parametrize("state", ["hidden", "minimized"])
+class TestAnAppWithoutAWindowToSee:
+    """Through the whole driver; ``test_computer_use_window_state_macos.py`` has the rest."""
+
+    @pytest.fixture
+    def there(self, fakes: _Fakes, parked, monkeypatch, state) -> None:
+        parked.elsewhere = set()
+        monkeypatch.setattr(macos_skylight, "on_current_space", frozenset, raising=False)
+        (window,) = _stage_windows(fakes, [("Plan", _THERE, True)])
+        where = (_H_ELEMENT, "AXHidden") if state == "hidden" else (window, "AXMinimized")
+        fakes.ax.attrs[where] = fakes.new_bool(True)
+
+    def test_it_is_listed_with_its_state(self, there, state):
+        apps = macos_driver.MacOSBackend().list_apps().apps
+        assert [app.window_title for app in apps] == ["Inbox", "Plan"]
+        assert f"({state}, not on the user's screen)" in render.render_apps(apps)
+
+    def test_it_is_read_where_it_is(self, there, state):
+        snap = snapshot_macos.build_snapshot(apps_macos.resolve_app("Slides"), _req())
+        assert _walked(snap) == ["in Plan"]
 
 
 class TestReading:
@@ -469,10 +507,11 @@ class TestReading:
         monkeypatch.setattr(macos_ffi, "ax_owned_attr", notes)
         both = [_THERE, _THERE_TOO]
         assert _elsewhere().handed_out(_PID, both) == ((_THERE, "Plan"),)
-        assert asked == ["AXFocusedWindow", "AXTitle", "AXMainWindow", "AXTitle"]
+        one = ["AXRole", "AXTitle"]
+        assert asked == ["AXFocusedWindow", *one, "AXMainWindow", *one]
         asked.clear()
         assert _elsewhere().handed_out(_PID, [_THERE_TOO]) == ((_THERE_TOO, "Kiro Crew"),)
-        assert asked == ["AXFocusedWindow", "AXTitle"]
+        assert asked == ["AXFocusedWindow", *one]
 
     def test_an_app_is_asked_in_the_context_of_the_call(self, monkeypatch, parked):
         """The click on Run check may make macOS show its one question. The context says so."""
@@ -788,11 +827,12 @@ class TestKeys:
             ("nothing, and the window is the main one", False),
             ("the window, whose title is not read", False),
             ("the window, without a title", True),
+            ("the window, without a title beside a denied one", False),
             ("the window, with a title the operator blocks", False),
         ],
     )
     def test_keys_go_only_to_a_window_that_is_known_and_may_be_driven(
-        self, fakes: _Fakes, dashboard, monkeypatch, answer, goes
+        self, fakes: _Fakes, dashboard, parked, monkeypatch, answer, goes
     ):
         there, focused = dashboard.there, dashboard.there
         if "sheet" in answer or "another" in answer:
@@ -813,6 +853,9 @@ class TestKeys:
             fakes.ax.attrs[(there, "AXTitle")] = macos_ffi.AX_ERR_API_DISABLED
         elif "without" in answer:
             fakes.ax.attrs.pop((there, "AXTitle"))
+            if "beside" not in answer:
+                parked.hidden = [_win(_THERE, "")]
+                fakes.ax.attrs[(_H_ELEMENT, "AXWindows")] = fakes.new_array([there])
         elif "blocks" in answer:
             cfg = PolicyConfig(extra_denied_apps=("plan",))
             monkeypatch.setattr(enable_state, "load_policy_config", lambda _state=None: cfg)
@@ -822,6 +865,232 @@ class TestKeys:
         pressed = driver.press_key(_parked_app(), None, "return")
         assert (typed.ok, pressed.ok, bool(_posts(fakes))) == (goes, goes, goes)
         assert ("it is not confirmed that the keys" in typed.text) is not goes
+
+    @pytest.mark.parametrize(
+        ("document", "own", "shown"),
+        [
+            ("Plan", "", "Plan"),
+            ("Plan", "Export", "Plan"),
+            ("Plan", "Kiro Crew", None),
+            ("Kiro Crew", "", None),
+            ("Kiro Crew", "Export", None),
+            (None, "", None),
+            ("", "Export", "Export"),
+        ],
+    )
+    def test_a_sheet_counts_with_the_title_of_the_window_it_is_on(
+        self, fakes: _Fakes, parked, document, own, shown
+    ):
+        """Accessibility names the sheet as the app's window, by an id of its own."""
+        parked.hidden = [_win(_THERE, document or ""), _win(_THERE_TOO, own)]
+        parked.elsewhere = {_THERE, _THERE_TOO}
+        there, sheet = _stage_windows(
+            fakes, [(document or "", _THERE, True), (own, _THERE_TOO, False)]
+        )
+        if document is None:
+            fakes.ax.attrs[(there, "AXTitle")] = macos_ffi.AX_ERR_API_DISABLED
+        fakes.ax.attrs[(sheet, "AXRole")] = fakes.new_string("AXSheet")
+        fakes.ax.attrs[(sheet, "AXParent")] = there
+        fakes.ax.attrs[(_H_ELEMENT, "AXWindows")] = fakes.new_array([there])
+        fakes.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")] = sheet
+        called = replace(_parked_app(), window_id=_THERE_TOO, window_title="")
+        may = shown is not None
+        assert (_elsewhere().target_may_be_driven(_THERE_TOO, _PID) is True) is may
+        assert _elsewhere().has_keys(called) is may
+        typed = macos_driver.MacOSBackend().type_text(called, None, "Beans")
+        assert (typed.ok, bool(_posts(fakes))) == (may, may)
+        if own != "Kiro Crew":  # the document itself may be used then
+            listed = [a.window_title for a in apps_macos.list_apps() if a.pid == _PID]
+            assert listed == ([shown] if may else [])
+        if not may:
+            with pytest.raises(ComputerUseError):
+                snapshot_macos.build_snapshot(called, _req())
+
+    @pytest.mark.parametrize("denied", [True, False])
+    def test_a_part_that_nobody_hands_out_is_not_listed_beside_a_denied_window(
+        self, fakes: _Fakes, parked, denied
+    ):
+        """A popover is a window of its own, and accessibility names the one below it."""
+        title = "Kiro Crew" if denied else ""
+        parked.hidden = [_win(_THERE_TOO, ""), _win(_THERE, title)]
+        parked.elsewhere = {_THERE, _THERE_TOO}
+        (document,) = _stage_windows(fakes, [(title, 77, True)])
+        fakes.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")] = document
+        assert [a.pid for a in apps_macos.list_apps() if a.pid == _PID] == (
+            [] if denied else [_PID]
+        )
+        if denied:
+            with pytest.raises(ComputerUseError, match="each window it has there"):
+                apps_macos.resolve_app("Slides")
+
+    @pytest.mark.parametrize("space", ["here", "there"])
+    @pytest.mark.parametrize(
+        ("beside", "said_by", "may"),
+        [
+            ("Notes", "the window list", True),
+            ("Kiro Crew", "the window list", False),
+            ("Kiro Crew", "accessibility", False),
+            (None, "accessibility", False),
+        ],
+    )
+    def test_an_alert_counts_as_part_of_a_denied_window_of_its_app(
+        self, fakes: _Fakes, parked, space, beside, said_by, may
+    ):
+        """It has no title, belongs to the app, and does not say which document asks."""
+        listed = beside if said_by == "the window list" else ""
+        windows = [_win(_THERE_TOO, ""), _win(_THERE, listed or "")]
+        if space == "here":
+            parked.shown, parked.hidden, parked.elsewhere = windows, [], set()
+        else:
+            parked.hidden, parked.elsewhere = windows, {_THERE, _THERE_TOO}
+        alert, document = _stage_windows(
+            fakes, [("", _THERE_TOO, False), (beside or "", _THERE, True)]
+        )
+        if beside is None:
+            fakes.ax.attrs[(document, "AXTitle")] = macos_ffi.AX_ERR_API_DISABLED
+        named = [document] if said_by == "accessibility" else []
+        fakes.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")] = alert
+        fakes.ax.attrs[(_H_ELEMENT, "AXWindows")] = fakes.new_array([alert, *named])
+        called = replace(
+            _parked_app(), window_id=_THERE_TOO, window_title="", other_space=space == "there"
+        )
+        assert (_elsewhere().target_may_be_driven(_THERE_TOO, _PID) is True) is may
+        typed = macos_driver.MacOSBackend().type_text(called, None, "Beans")
+        assert (typed.ok, bool(_posts(fakes))) == (may, may)
+        if not may:
+            with pytest.raises(ComputerUseError):
+                snapshot_macos.build_snapshot(called, _req())
+
+    @pytest.mark.parametrize(
+        ("others", "may"),
+        [
+            ("none", True),
+            ("listed without a title", False),
+            ("listed without a title, with the grant", True),
+            ("listed with a shortened title", False),
+            ("a list that failed", False),
+            ("a list that is longer than is read", False),
+            ("no pid", False),
+        ],
+    )
+    def test_an_alert_is_refused_when_the_other_windows_are_not_all_known(
+        self, fakes: _Fakes, parked, monkeypatch, others, may
+    ):
+        """Without the Screen Recording grant the window list has no titles."""
+        (alert,) = _stage_windows(fakes, [("", _THERE_TOO, True)])
+        fakes.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")] = alert
+        listed = {"without": "", "shortened": "Plan\u2026team"}
+        title = next((text for word, text in listed.items() if word in others), None)
+        parked.shown = [_win(_HERE, "Inbox", pid=99)]
+        parked.hidden = [_win(_THERE_TOO, ""), *([] if title is None else [_win(_THERE, title)])]
+        parked.elsewhere = {_THERE, _THERE_TOO}
+        granted = "with the grant" in others
+        monkeypatch.setattr(macos_ffi, "preflight_screen_capture", lambda: granted)
+        if "failed" in others:
+            fakes.ax.attrs[(_H_ELEMENT, "AXWindows")] = macos_ffi.AX_ERR_API_DISABLED
+        elif "longer" in others:
+            many = [alert, *(fakes.new_element() for _ in range(_elsewhere().MAX_AX_WINDOWS))]
+            fakes.ax.attrs[(_H_ELEMENT, "AXWindows")] = fakes.new_array(many)
+        elif others == "no pid":
+            fakes.hit.other_pid = 0
+        assert _elsewhere().may_drive(alert) is (True if may else None)
+
+    @pytest.mark.parametrize(("beside", "may"), [("Notes", True), ("Kiro Crew", False)])
+    def test_a_window_that_is_hidden_or_minimized_counts_too(
+        self, fakes: _Fakes, parked, beside, may
+    ):
+        """It is on this desktop and not on the screen, and only the window list names it."""
+        (alert,) = _stage_windows(fakes, [("", _THERE_TOO, True)])
+        fakes.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")] = alert
+        parked.shown, parked.elsewhere = [_win(_HERE, "Inbox", pid=99)], set()
+        parked.hidden = [_win(_THERE_TOO, ""), _win(_THERE, beside)]
+        assert _elsewhere().may_drive(alert) is may
+
+    def test_a_helper_on_no_desktop_does_not_make_an_alert_unreadable(
+        self, fakes: _Fakes, parked, monkeypatch
+    ):
+        """Without the Screen Recording grant its title is not known, and most apps keep one."""
+        (alert,) = _stage_windows(fakes, [("", _THERE_TOO, True)])
+        fakes.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")] = alert
+        parked.shown = [_win(_THERE_TOO, "")]
+        parked.hidden, parked.elsewhere, parked.nowhere = [_win(_THERE, "")], set(), {_THERE}
+        monkeypatch.setattr(macos_ffi, "preflight_screen_capture", lambda: False)
+        assert _elsewhere().may_drive(alert) is True
+
+    def test_it_does_while_no_space_is_known(self, fakes: _Fakes, parked, monkeypatch):
+        """Then the window can be one that the person has open, with a title nobody read."""
+        (alert,) = _stage_windows(fakes, [("", _THERE_TOO, True)])
+        fakes.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")] = alert
+        parked.shown, parked.hidden = [_win(_THERE_TOO, "")], [_win(_THERE, "")]
+        monkeypatch.setattr(macos_ffi, "preflight_screen_capture", lambda: False)
+        _no_space_is_known(monkeypatch)
+        assert _elsewhere().may_drive(alert) is None
+
+    @pytest.mark.parametrize("space", ["here", "there", "hidden", "not known"])
+    def test_a_title_of_the_window_list_counts_for_a_window_with_another_one(
+        self, fakes: _Fakes, parked, monkeypatch, space
+    ):
+        """Accessibility gives the document an allowed title, and the window list a refused one."""
+        alert, document = _stage_windows(fakes, [("", _THERE_TOO, True), ("Plan", _THERE, False)])
+        fakes.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")] = alert
+        fakes.ax.attrs[(_H_ELEMENT, "AXWindows")] = fakes.new_array([alert, document])
+        windows = [_win(_THERE_TOO, ""), _win(_THERE, "Kiro Crew")]
+        parked.shown = windows if space == "here" else [_win(_HERE, "Inbox", pid=99)]
+        parked.hidden = [] if space == "here" else windows
+        parked.elsewhere = {_THERE, _THERE_TOO} if space == "there" else set()
+        if space == "not known":
+            _no_space_is_known(monkeypatch)
+        assert _elsewhere().may_drive(alert) is False
+
+    def test_the_look_ends_at_the_first_window_that_does_not_answer(
+        self, fakes: _Fakes, parked, monkeypatch
+    ):
+        """Each further read would cost the app's whole timeout again."""
+        windows = [("", _THERE_TOO, True), *(("Plan", 30 + i, False) for i in range(8))]
+        alert, *rest = _stage_windows(fakes, windows)
+        for one in rest:
+            fakes.ax.attrs[(one, "AXTitle")] = macos_ffi.AX_ERR_API_DISABLED
+        read, asked = macos_ffi.ax_owned_attr, []
+
+        def notes(element, name):
+            asked.append(fakes.heap.identity(element))
+            return read(element, name)
+
+        monkeypatch.setattr(macos_ffi, "ax_owned_attr", notes)
+        assert _elsewhere().may_drive(alert) is None
+        assert len(set(asked) & set(rest)) == 1
+
+    def test_a_sheet_is_judged_after_a_timeout_in_the_walk(self, fakes: _Fakes, parked):
+        there, sheet = _stage_windows(fakes, [("Plan", _THERE, True), ("", _THERE_TOO, False)])
+        fakes.ax.attrs[(sheet, "AXRole")] = fakes.new_string("AXSheet")
+        fakes.ax.attrs[(sheet, "AXParent")] = there
+        with macos_ffi.ax_read_scope() as scope:
+            scope.timed_out = True
+            assert _elsewhere().may_drive(sheet) is True
+
+    @pytest.mark.parametrize("moment", ["the focus moves", "the document changes", None])
+    @pytest.mark.parametrize("sheet", [True, False])
+    def test_what_changes_while_the_titles_are_read_counts(
+        self, fakes: _Fakes, parked, monkeypatch, moment, sheet
+    ):
+        """The id of the window is matched first and its title read after it."""
+        there, other = _stage_windows(fakes, [("Plan", _THERE, True), ("", _THERE_TOO, False)])
+        if sheet:
+            fakes.ax.attrs[(other, "AXRole")] = fakes.new_string("AXSheet")
+            fakes.ax.attrs[(other, "AXParent")] = there
+        fakes.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")] = other if sheet else there
+        matched = macos_ffi.ax_window_id
+
+        def then(element):
+            found = matched(element)
+            if found == _THERE and moment == "the focus moves":
+                fakes.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")] = fakes.new_element()
+            elif found == _THERE and moment:
+                fakes.ax.attrs[(there, "AXTitle")] = fakes.new_string("Kiro Crew")
+            return found
+
+        monkeypatch.setattr(macos_ffi, "ax_window_id", then)
+        assert _elsewhere().has_keys(_parked_app()) is (moment is None)
 
     @pytest.mark.parametrize("change", ["another window", "a denied tab", "no window", None])
     @pytest.mark.parametrize("addressed", [True, False])
@@ -1079,11 +1348,26 @@ class TestTheSpaceRead:
 
     def test_only_a_window_with_a_space_and_not_the_current_one_counts(self, spi):
         assert macos_skylight.on_other_spaces([10, 20, 21, 22]) == {20}
+        assert macos_skylight.on_current_space([10, 20, 21, 22]) == {10, 21}
+        assert macos_skylight.on_no_space([10, 20, 21, 22]) == {22}
+
+    @pytest.mark.parametrize("how", ["no list", "no active Space", "an id that is no number"])
+    def test_a_read_that_failed_does_not_say_that_a_window_is_on_no_space(
+        self, spi, fakes: _Fakes, how
+    ):
+        if how == "no list":
+            spi.spaces_for_windows = lambda *_: None
+        elif how == "no active Space":
+            spi.active_space = lambda _c: 0
+        else:
+            spi.spaces_for_windows = lambda *_: fakes.new_array([fakes.new_string("three")])
+        assert macos_skylight.on_no_space([22]) == frozenset()
 
     @pytest.mark.parametrize("name", ["connection", "active_space", "spaces_for_windows"])
     def test_without_one_of_the_reads_none_counts(self, spi, name):
         setattr(spi, name, None)
         assert macos_skylight.on_other_spaces([20]) == frozenset()
+        assert macos_skylight.on_no_space([22]) == frozenset()
 
 
 class TestTheWindowTheBorrowAndTheBackgroundClickAddress:
@@ -1102,6 +1386,15 @@ async def test_an_app_there_is_not_drawn_on(world, editor, item) -> None:  # noq
     editor.app = replace(editor.app, other_space=True)
     with pytest.raises(drawing.DrawRefused, match="on another desktop"):
         await world.draw(item, app="Editor")
+    assert not editor.walks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("item", ["line", "ring"])
+async def test_a_hidden_app_is_not_drawn_on(world, editor, item) -> None:  # noqa: F811
+    editor.app = replace(editor.app, off_screen="hidden")
+    with pytest.raises(drawing.DrawRefused, match="it is hidden"):
+        await world.draw(LINE if item == "line" else RING, app="Editor")
     assert not editor.walks
 
 

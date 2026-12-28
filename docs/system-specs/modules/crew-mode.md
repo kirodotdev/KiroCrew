@@ -4022,7 +4022,7 @@ view: a stage opened for another of its sessions closes the older one.
   `last_accessed_at`, or on V2 any kind with a `memory_usage` entry, which also gives
   `uses`). A page that would render past the 100,000-character tool cut keeps the rows
   that fit and answers `has_more` true with `next_offset` at the first row left out
-  (`mcp_page_fit.fit_page_reply`). The card carries up to 20 changes, each `delete` or `edit`
+  (`mcp_page_fit.fit_page_reply`; a session on KAS has a lower cut, `mcp_reply_limit`). The card carries up to 20 changes, each `delete` or `edit`
   of one memory by id with a one-line reason, and is raised only from a turn the
   user sent. The gateway fills `member` and `store` from the Bot's own thread: the
   store its configuration binds (`member_memory_records.own_store`), never the
@@ -6937,11 +6937,21 @@ create allocates afresh, so a Bot re-made under a deleted Bot's slug has another
 and is never given them. A re-create that adopts the deleted Bot's kept store
 (`adopt_memory_store`) takes its thread, and with it the reports the delete did not
 drop (below). A delete made from the CLI while a gateway runs drops nothing that
-gateway holds, so a re-create that adopts the store before that gateway restarts is
-given them.
+gateway holds, so the adopt, which the gateway runs, drops the reports it still holds
+for the thread before the new Bot is made, and fences the open sessions that thread
+created: what they report later is never held (`mate_thread_wakes.hand_over_thread`,
+from `retire_stale_member_slot`). The adopt is refused with the reports unchanged while
+boot is still restoring slots, the thread key is being built or closed, or its live
+thread cannot be closed without another live, building or closing thread taking the
+key. Once those checks pass, the hand-over reserves the key against a resume until its
+record write finishes, releasing the reservation on every outcome. The fence takes
+every worker the thread started before its close ended, including one held outside the
+live slot table by a close in flight, and every restored worker whose creator the
+session tree has yet to confirm as that thread.
 A flush whose thread's reports were dropped while it read the thread's page starts
 no wake.
-At start the writer merges the kept reports back before its first write. For the same worker, the newer in-memory reply, cut flag and unusable-server
+`start_dashboard`'s start passes (`server_runtime/start_around_tabs._start_after_tabs`) read the kept reports back only after the upgrade-notice pass
+(`offer_notices_then_restore_reports`), so a thread owed a notice gets it first. At start the writer merges the kept reports back before its first write. For the same worker, the newer in-memory reply, cut flag and unusable-server
 metadata stay, while its turn count includes the stored turns. Each thread's
 delivery is scheduled: a busy thread waits for its turn, a paused Bot for Resume,
 and a person's Stop, which is held in memory, does not outlast the
@@ -6949,7 +6959,14 @@ restart. A kept report whose thread had no slot at read-back is scheduled when
 `rehydrate_slot_from_history_async` publishes that slot, whether the user opens
 it, a check-in loads it, or the deferred-slot retry builds it. A restored parked
 send that is still held does not hold the reports back, so they can be delivered
-before it. A missing or closed slot leaves the report pending. Deleting a Bot drops the reports
+before it. One the startup drain accepted keeps the thread busy, and when that drain ends
+(`_release_boot_acceptance`), the reports of every thread it accepted a card in are
+scheduled, outside the drain's accepted card ids, so a report turn never sends a card
+the start let go. While memory is not prepared no report is taken for delivery: a
+preparation under way is waited for, and a failed or stopped one leaves the reports
+pending and kept for the next start. A missing or closed slot leaves the report pending, and
+so does a thread its slug's DM binding no longer names (a Bot deleted and made again
+under its name while the old thread stayed open): no report turn starts there. Deleting a Bot drops the reports
 held for its threads once its workers have closed (`crew_removal._forget_reports`,
 the `worker report` rows of the delete's report), and a start drops the kept reports of
 a thread whose slug no crew on disk derives (`mate_pending_writer._claimed_threads`, for
@@ -7615,7 +7632,8 @@ skips the hook auto-approve rung, asks the caller's approver inside `held_call` 
 surface has no approver, a READ_ONLY turn (a Side Chat) included. The other approval ladders do the same: the native Slack
 ladder (`slack/handler_runtime/permission_ladder.py`), the channel transports'
 `messaging.driver.TurnDriver` (which asks its decider inside `held_call`), agent channels (`channel.py`), the shared ladder
-`tool_permission.settle` (sub-agents, the task runner) and the background approver
+`tool_permission.settle` (sub-agents, the task runner; each names the agent its run started, so the Bot
+that name resolves to is found for a run whose record carries no member id) and the background approver
 (`slack/gateway_runtime/turn_approvals._interactive_approval`) skip every
 auto-approve rung but YOLO for a held call and ask a person, or refuse with no one to ask.
 A held `subagent` limit also makes Crew's own spawns ask, at spawn admission: every
@@ -8569,8 +8587,8 @@ One text says when a crew agent stops for a person. It lives in
   request can take, a clearly best option, a ruling already made, a done
   report even when the next step is the person's), and the safety
   holds (another spelling of a blocked effect is the same block; the reroute
-  path must not hit (a)-(e) itself; no bypassing an approval or review, no ask
-  to loosen a rule, sandbox or approval mode).
+  path must not hit (a)-(e) itself). The rules name no approval mode and no
+  bypass of an approval: the gateway enforces approvals from outside.
 - `CONDUCTOR_ASK_TAIL`: a worker's ask is a claim the conductor checks against
   (a)-(e).
 - `WORKER_ASK_TAIL`: try an allowed path before `blocked` or `question`;

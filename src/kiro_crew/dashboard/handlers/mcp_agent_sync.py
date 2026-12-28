@@ -326,7 +326,7 @@ async def _builtin_apply_refusal(
 
     Taken for the whole request before the apply's Phase 1, which uninstalls companion
     packages ahead of every scope write. The off test is the one Phase 2 applies (an
-    absent ``kirocrew`` means on), and it counts only a change that turns the server
+    absent ``kirocrew`` turns nothing off), and it counts only a change that turns the server
     off: the table sends a row's current presence with every edit, so a built-in the
     store already mutes keeps its tool and Globals edits. That store read is taken only
     for a built-in name, under *lock*, the MCP config file lock the caller holds for its

@@ -2523,6 +2523,20 @@
         ],
         "type": "object"
       },
+      "BotWaitingFor": {
+        "description": "What a Bot's running turn waits for. Open enum. approval and question wait for a person. workers: the turn called for Kiro Crew sub-agents and waits for them. timer: the turn set itself a wait that has not ended. rate_limit: the model provider limits requests and the turn is tried again. retry: the turn is tried again for another reason. Either may still show for a few seconds after the engine has started again. engine: the engine has sent nothing yet in this turn. none: none of these was seen; an engine that goes silent later shows as stalled.",
+        "enum": [
+          "none",
+          "approval",
+          "question",
+          "workers",
+          "timer",
+          "rate_limit",
+          "retry",
+          "engine"
+        ],
+        "type": "string"
+      },
       "BotWake": {
         "properties": {
           "bot": {
@@ -2681,6 +2695,10 @@
                 "type": "boolean"
               },
               "background": {
+                "type": "boolean"
+              },
+              "bot_health": {
+                "description": "Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8137011300: whether GET /v1/crew/owner/bots/{slug}/health is served. False to an app credential.",
                 "type": "boolean"
               },
               "chat_close": {
@@ -3648,8 +3666,20 @@
         ],
         "type": "object"
       },
+      "CreateResponseCrew": {
+        "additionalProperties": false,
+        "description": "Crew's own settings for this turn. Amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667.",
+        "properties": {
+          "max_credits": {
+            "description": "A soft cap on the credits this request's own turns are billed; omit for none. It is not a limit on what the request costs in total. It counts the first turn, each continuation of it, and a second json_schema attempt. With a cap, an error or a refusal is not retried automatically: the first failure ends the request as `failed`, with the error and what was billed, and the caller decides whether to send it again. A turn that ended normally with its work unfinished, such as an empty reply or a promise to act with no action, is no error: it is continued as without a cap, until the cap is spent. The engine reports credits when a prompt ends, so a running prompt is not cut and the request can pass the cap by any amount. Once its turns were billed the cap or more the request sends no further prompt, and one that still needed one is `incomplete` with reason `budget_exceeded`. The two are compared to nine decimal places. The cap stops nothing else: what a sub-agent spends, and a sub-agent's report, a workflow's result or a wake that comes later, is handled as without a cap, and whatever of it runs is billed and not counted. One exception: a message steered into a prompt the request is already running is part of that prompt, so what it costs counts. Helpers the engine runs inside that prompt and bills with it count toward the cap. (amendment, 2026-12-25, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541). A request whose answer was finished is `completed`, over the cap or not; `usage.credits` says what was billed up to the answer. A background turn the cap stopped ends with a response.incomplete event, which does not say why; read the turn for the reason. The cap holds for this request alone. On an agent whose engine does not report credits it is 422 capability_unavailable and nothing runs. When the engine is changed to such a one while the request waits, its next prompt is not sent and the response is `failed`; a json_schema result already handed in is given all the same, as `completed`.",
+            "exclusiveMinimum": 0,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
       "CreateResponseRequest": {
-        "description": "Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).",
+        "description": "Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. `crew` takes `max_credits` alone (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667). A null `crew` and any other field in it are 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).",
         "properties": {
           "background": {
             "default": false,
@@ -3660,6 +3690,9 @@
             "description": "Omit to create a new conversation.",
             "pattern": "^conv_",
             "type": "string"
+          },
+          "crew": {
+            "$ref": "#/components/schemas/CreateResponseCrew"
           },
           "input": {
             "oneOf": [
@@ -4287,6 +4320,18 @@
                 "bot": {
                   "type": "string"
                 },
+                "engine": {
+                  "description": "Amendment, 2026-12-27, accepted: the harness that ran the turn, in the words of the Bot's acp_backend, or claude_code when that is the machine's provider. Absent when it is not known.",
+                  "type": "string"
+                },
+                "engine_version": {
+                  "description": "Amendment, 2026-12-27, accepted: the version the engine reported when it started; for one reached through an adapter, the adapter's. Absent when it is not known.",
+                  "type": "string"
+                },
+                "model": {
+                  "description": "Amendment, 2026-12-27, accepted: the model that served the turn, the last one after a continuation; never one that was only asked for. Absent when it is not known, or when the engine chose it and did not say which, did not end the turn itself, or is Claude Code and moved to another model by itself.",
+                  "type": "string"
+                },
                 "result": {
                   "description": "For a wake of the owner's own program (POST /v1/crew/owner/bots/{slug}/wake): cancelled when a person stopped, paused or closed it, or its Bot, approval mode or chat is gone; incomplete when its time limit or the engine ended it, or its continuation was held back. After either, check the state of the work before you send it again.",
                   "enum": [
@@ -4296,7 +4341,15 @@
                     "incomplete"
                   ]
                 },
+                "turn_refs": {
+                  "description": "Amendment, 2026-12-27, accepted: every ref the wake's turn took, in order, the same on each of their events. Absent when no turn ran.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "usage": {
+                  "description": "Amendment, 2026-12-27, accepted: on the event of the first ref in turn_refs alone, so a sum over the events counts each turn once. Absent there, what the turn used is not known; it is not 0. It holds only what the engine reported, continuations included; a figure that one of the wake's own turns did not report whole is left out, and so is credits, not null, when the engine reported none.",
                   "properties": {
                     "credits": {
                       "description": "null when the engine does not bill in credits.",
@@ -4310,6 +4363,10 @@
                     },
                     "output_tokens": {
                       "type": "integer"
+                    },
+                    "total_tokens": {
+                      "description": "Amendment, 2026-12-27, accepted: input_tokens plus output_tokens.",
+                      "type": "integer"
                     }
                   },
                   "type": "object"
@@ -4320,7 +4377,7 @@
               },
               "type": "object"
             },
-            "description": "One event per ref. It says the turn ended, not that the work did: workers the turn started may still run. usage is not reported yet.",
+            "description": "One event per ref. It says the turn ended, not that the work did: workers the turn started may still run. usage is not reported yet. Amendment, 2026-12-27, accepted by maintainer buluoray on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/60827#issuecomment-8132690549: for a wake of the owner's own program (POST /v1/crew/owner/bots/{slug}/wake) whose turn ran, the event carries turn_refs, and usage, model, engine and engine_version when they are known. Workers the Bot started are not in usage, nor are the sub-agents that Claude Code runs itself. The wake of POST /v1/crew/bots/{bot_id}/wake still reports none of them.",
             "stream": "instance stream, only to the grant that woke this turn; to the owner for a wake of the owner's"
           },
           "chat.closed": {
@@ -5706,13 +5763,14 @@
         "type": "object"
       },
       "IncompleteReason": {
-        "description": "Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message.",
+        "description": "Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message.",
         "enum": [
           "turn_token_limit",
           "tool_call_limit",
           "turn_time_limit",
           "grant_unverified",
-          "output_schema_mismatch"
+          "output_schema_mismatch",
+          "budget_exceeded"
         ]
       },
       "InputContentPart": {
@@ -7314,6 +7372,83 @@
           "removed_key_result",
           "removed_goal",
           "limits"
+        ],
+        "type": "object"
+      },
+      "OwnerBotHealth": {
+        "properties": {
+          "bot": {
+            "description": "The Bot's name.",
+            "type": "string"
+          },
+          "engine": {
+            "description": "The engine session of the Bot's chat. stopped: its process has ended. not_started: none is held, so the next message starts one. unknown: the engine could not be asked.",
+            "enum": [
+              "running",
+              "stopped",
+              "starting",
+              "not_started",
+              "unknown"
+            ]
+          },
+          "object": {
+            "const": "bot.health"
+          },
+          "queued": {
+            "description": "Messages that wait for the running turn to end. null when the chat is not open or could not be read.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stall_after_seconds": {
+            "description": "How long a turn may go without progress before stalled is true.",
+            "type": "integer"
+          },
+          "status": {
+            "description": "running: a turn runs. idle: no turn runs, and no Kiro Crew sub-agent or workflow of the chat runs, waits to start or still hands back its result. A Bot that asked a question and ended its turn is idle. unknown: one of those runs or cannot be ruled out, the Bot's chat could not be read, or the gateway started again and has not brought it back yet. The engine's own background sub-agents make it unknown when the gateway knows of them; it does not know of all of them, so idle does not rule them out. Each field answers unknown, or null, when it was not read; idle and 0 only after a real read. Treat unknown, and any value you do not know, as work may be running: do not end or replace the Bot's session on it.",
+            "enum": [
+              "idle",
+              "running",
+              "unknown"
+            ]
+          },
+          "turn": {
+            "description": "null when no turn runs.",
+            "properties": {
+              "last_activity_at": {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              "stalled": {
+                "type": "boolean"
+              },
+              "started_at": {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              "waiting_for": {
+                "$ref": "#/components/schemas/BotWaitingFor"
+              }
+            },
+            "required": [
+              "started_at",
+              "last_activity_at",
+              "waiting_for",
+              "stalled"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "object",
+          "bot",
+          "status",
+          "engine",
+          "queued",
+          "stall_after_seconds",
+          "turn"
         ],
         "type": "object"
       },
@@ -8946,7 +9081,7 @@
     }
   },
   "info": {
-    "description": "The 106 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 107 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -18509,9 +18644,95 @@
         "x-crew-wraps": "PUT /api/members/{slug}/goals/long-term"
       }
     },
+    "/v1/crew/owner/bots/{slug}/health": {
+      "get": {
+        "description": "Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8137011300. The state of the Bot's own chat, of its engine and, while a turn runs, when that turn started, when something last happened in it and what it waits for. stalled is the verdict of the dashboard's session health: no progress for stall_after_seconds. A turn that waits for a person is never stalled. A turn cut by the end of the gateway process does not read as running after the gateway starts again. Nothing is started or changed by this read, and no Crew API route ends a stuck turn: the owner does that on the dashboard, with Stop if a turn runs and then Reload session. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.",
+        "operationId": "getOwnerBotHealth",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).",
+            "in": "query",
+            "name": "member",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotHealth"
+                }
+              }
+            },
+            "description": "The state of the Bot's own chat",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Whether a Bot's own chat is moving (Owner view)",
+        "tags": [
+          "bots"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:manage",
+        "x-crew-spec-operation-id": "get_v1_crew_owner_bots_slug_health",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner"
+      }
+    },
     "/v1/crew/owner/bots/{slug}/wake": {
       "post": {
-        "description": "Amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713. A program of the owner's on this machine tells a Bot there is work for it, by a ref alone. The Bot reads a fixed text the gateway writes, in its own chat, with its memory, its workers and the approval mode the owner chose. POST /v1/crew/bots/{bot_id}/wake is unchanged: it runs on a session of its own, writes no memory and asks for every tool. A chat that was never opened, or was closed, is opened first; when it cannot be, the 409 carries the code the open gave. A Bot with no approval mode is 409 approval_mode_unset, and nothing runs or is saved: set one with approval_mode (normal, trust_reads or trust) on PATCH /v1/crew/owner/bots/{slug}. The built-in default agent has no Bot chat and is 422 capability_unavailable. A Bot that is busy, stopped or paused keeps up to 10 refs waiting, and one turn takes them all: after Resume when it is paused, and after the next turn in its chat when a person stopped it. Past 10 the answer is 429 wake_queue_full and the refs already waiting stay. At most 20 wakes of one Bot in any 5 minutes, else 429 rate_limited with a Retry-After of 300 seconds. Both numbers are the App SDK's wake limits, counted apart from every App's. Each ref ends with one bot.turn.completed on the owner's instance stream; one whose Bot, approval mode or chat is gone before its turn ends cancelled. A turn's end is not the end of the work: workers it started may still run. A failed wake is not tried again: send it again with a new Idempotency-Key, and check the state of the work first, because what the turn already did is not undone. A turn the gateway continues, for example after it compacted the context, ends when the continuation has run; one that a pause holds back does not run, and the ref ends incomplete. When a pause stops the wake's own turn, the ref ends cancelled. A turn that waits for an approval or an answer, or is compacting its context, can go on through a pause, and the ref then ends with that turn's result. Resume normally continues a stopped turn in the chat, or runs a message queued meanwhile instead, and no second event is sent, so check the state of the work before you send a cancelled ref again. An approval mode cleared while the turn runs does not stop that turn: a Bot without one runs the rest of its tools without asking. Stop in the Bot's chat ends it. The turn uses the approval mode its chat has now: one set with PATCH /v1/crew/owner/bots/{slug} reaches an open chat at once, one written into config.json by hand does not reach a chat that is already open. A wake has no spend cap. A restart loses the refs that wait and the owner's stream then answers 410 resync_required; a kept Idempotency-Key still answers its first 202, so a wake sent again needs a new key. Amendment, 2026-12-24, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8047871783: when the gateway stopped after it recorded the key and before it kept the answer, or could not keep the answer and then restarted, a retry with the same key is 404 idempotency_result_gone and runs nothing: whether the wake ran is not known. The program checks the state of the work, then sends the ref with a new key. When the gateway stopped before it recorded the key, nothing was queued, and the same key runs. The two limits are proposals with no measured data behind them. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before the body is read, and so does the host owner's own request when a proxy or the relay forwarded it: the program runs on this machine. Four checks in front of this route answer in the gateway's older shapes, not in the Error schema, and without X-Request-Id or Crew-API-Version: a Host the gateway does not serve, and a cross-site write that does not come over loopback, are 403 in plain text; a Host that is an app's or a relayed Crew's web address is 404 in plain text; a compressed body is 415 with error, code unsupported_content_encoding and message at the top level; the relay's own refusals are 403, or 400 for a bad header, with error and code at the top level. None of them runs or saves anything.",
+        "description": "Amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713. A program of the owner's on this machine tells a Bot there is work for it, by a ref alone. The Bot reads a fixed text the gateway writes, in its own chat, with its memory, its workers and the approval mode the owner chose. POST /v1/crew/bots/{bot_id}/wake is unchanged: it runs on a session of its own, writes no memory and asks for every tool. A chat that was never opened, or was closed, is opened first; when it cannot be, the 409 carries the code the open gave. A Bot with no approval mode is 409 approval_mode_unset, and nothing runs or is saved: set one with approval_mode (normal, trust_reads or trust) on PATCH /v1/crew/owner/bots/{slug}. The built-in default agent has no Bot chat and is 422 capability_unavailable. A Bot that is busy, stopped or paused keeps up to 10 refs waiting, and one turn takes them all: after Resume when it is paused, and after the next turn in its chat when a person stopped it. Past 10 the answer is 429 wake_queue_full and the refs already waiting stay. At most 20 wakes of one Bot in any 5 minutes, else 429 rate_limited with a Retry-After of 300 seconds. Both numbers are the App SDK's wake limits, counted apart from every App's. Each ref ends with one bot.turn.completed on the owner's instance stream; one whose Bot, approval mode or chat is gone before its turn ends cancelled. Amendment, 2026-12-27, accepted by maintainer buluoray on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/60827#issuecomment-8132690549: the event also says what the turn used, once per turn, and the model and the engine that ran it; workers the Bot started are not counted. A turn's end is not the end of the work: workers it started may still run. A failed wake is not tried again: send it again with a new Idempotency-Key, and check the state of the work first, because what the turn already did is not undone. A turn the gateway continues, for example after it compacted the context, ends when the continuation has run; one that a pause holds back does not run, and the ref ends incomplete. When a pause stops the wake's own turn, the ref ends cancelled. A turn that waits for an approval or an answer, or is compacting its context, can go on through a pause, and the ref then ends with that turn's result. Resume normally continues a stopped turn in the chat, or runs a message queued meanwhile instead, and no second event is sent, so check the state of the work before you send a cancelled ref again. An approval mode cleared while the turn runs does not stop that turn: a Bot without one runs the rest of its tools without asking. Stop in the Bot's chat ends it. The turn uses the approval mode its chat has now: one set with PATCH /v1/crew/owner/bots/{slug} reaches an open chat at once, one written into config.json by hand does not reach a chat that is already open. A wake has no spend cap. A restart loses the refs that wait and the owner's stream then answers 410 resync_required; a kept Idempotency-Key still answers its first 202, so a wake sent again needs a new key. Amendment, 2026-12-24, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8047871783: when the gateway stopped after it recorded the key and before it kept the answer, or could not keep the answer and then restarted, a retry with the same key is 404 idempotency_result_gone and runs nothing: whether the wake ran is not known. The program checks the state of the work, then sends the ref with a new key. When the gateway stopped before it recorded the key, nothing was queued, and the same key runs. The two limits are proposals with no measured data behind them. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before the body is read, and so does the host owner's own request when a proxy or the relay forwarded it: the program runs on this machine. Four checks in front of this route answer in the gateway's older shapes, not in the Error schema, and without X-Request-Id or Crew-API-Version: a Host the gateway does not serve, and a cross-site write that does not come over loopback, are 403 in plain text; a Host that is an app's or a relayed Crew's web address is 404 in plain text; a compressed body is 415 with error, code unsupported_content_encoding and message at the top level; the relay's own refusals are 403, or 400 for a bad header, with error and code at the top level. None of them runs or saves anything.",
         "operationId": "createOwnerBotWake",
         "parameters": [
           {
@@ -20478,7 +20699,7 @@
     },
     "/v1/crew/schedules/{schedule_id}/run": {
       "post": {
-        "description": "Spends credits against the grant quota; a retry with the same Idempotency-Key is not charged again. Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) The response id is drawn before the run starts and reads 404 until its turn starts; a run refused before its turn starts, by the grant or by a gate of the gateway, is kept as a failed Response under that id. (2) While the schedule is running, or an earlier run has not reached its turn, the answer is 409 schedule_running. A model the grant may no longer run is 404 model_not_found. (3) A paused schedule runs too. (4) Idempotency-Key is honoured: a retry with the same key answers the first run and starts none. Spending against a quota is not served yet.",
+        "description": "Spends credits against the grant quota; a retry with the same Idempotency-Key is not charged again. Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) The response id is drawn before the run starts and reads 404 until its turn starts; a run refused before its turn starts, by the grant or by a gate of the gateway, is kept as a failed Response under that id. (2) While the schedule is running, or an earlier run has not reached its turn, the answer is 409 schedule_running. A model the grant may no longer run is 404 model_not_found. (3) A paused schedule runs too. (4) Idempotency-Key is honoured: a retry with the same key answers the first run and starts none. One key starts at most one run of the schedule within its 24 hours, a gateway restart included (amendment, 2026-12-27, accepted by maintainer buluoray on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/60879#issuecomment-8133277159), as the key and the id of the run's Response are on disk before the run starts. When the first request kept no answer, a retry with the same key is 202 with that first run's response while the gateway holds the run or its Response, also after the schedule is deleted. When the gateway holds neither, the retry is 404 idempotency_result_gone. Neither retry starts a run. After that 404 it is not known whether the run did its work, so the caller checks the state of its work, then sends a new key. A Response that cannot be read right now is 503 instance_unavailable, and the key keeps its result. A key that cannot be written is 503 instance_unavailable too, no run started, and the same key can be sent again. The caller's access, the schedule and whether it is running are judged again once the key is written, and a refusal starts nothing and frees the key. When the gateway cannot remove the key of a run it refused, a retry with that key can be 404 idempotency_result_gone too, though no run started. After a power cut, a key starts at most one run only where the disk can confirm that the key's folder was written. Spending against a quota is not served yet.",
         "operationId": "runSchedule",
         "parameters": [
           {
@@ -21421,7 +21642,7 @@
     },
     "/v1/responses": {
       "post": {
-        "description": "stream=true returns text/event-stream; background=true returns queued at once. Delegated credential: model must be the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a Bot the grant allows, and conversation must be one opened under this grant. Spends credits against the grant quota; a retry with the same Idempotency-Key is not charged again. Phase 1 accepts text only; `input_image`, `input_file`, `text.format: json_schema` and `reasoning.summary` are phase 2 and open per agent as capabilities reports; when the agent does not support one, 422 capability_unavailable. When json_schema validation fails the whole turn is failed with error.code structured_output_invalid. In the preview, a turn that fair admission refuses answers 200 with status failed and the capacity message. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A turn that continues a conversation is given the conversation's earlier turns as context ahead of its input: the turns that completed and are stored, with their texts as stored (redacted), and without the `instructions` of an earlier turn. A turn that failed, was cancelled, was cut short or was not stored is not given. (2) The earlier turns and the new input together must fit one prompt, 100 KiB (UTF-8), the limit one request's input already has; past it the turn is 413 payload_too_large and the conversation cannot be continued. (3) The stored response of a turn that ran in a conversation is kept as long as that conversation is: 30 days after the conversation's latest turn ended, not 30 days after the turn itself. So a conversation in use keeps every turn it gives. What it gives a later turn is bounded by the 100 KiB of (2). What it keeps is not: each stored turn stays within the limits a stored response already has (1 MiB of request, 1 MiB of reply), and a turn that did not complete is stored with the conversation although it is not given. (4) `previous_response_id` continues the conversation that response ran in, at its end; it does not branch from that response. A response stored before conversations were served ran in none, and naming it is 400 invalid_request. (5) The turns of one conversation may name different models; each turn's `model` is judged on its own. (6) In a conversation, a request whose input texts and ignored field names together are larger than 1 MiB is 413 payload_too_large and is not run: it could not be stored, so no later turn could be given it. A request that large which names no conversation is run as before and starts none: its Response carries no `conversation`. Amendments, 2026-12-03, accepted by a maintainer on 2026-12-07: (1) A locally authorized app credential runs a turn only with a Bot of its grant as `model`, and only while its grant holds `bots:chat`; without that scope the answer is 403 `insufficient_scope`, and a Bot outside the grant is 404 `model_not_found`, the answer for a name nobody has. (2) The turn runs on a session that belongs to the grant. Every tool call in it waits for the owner's answer, which the owner gives on the Owner approval routes; no route lets the app read or answer an approval. After a session loses its grant ownership, stored app-authored messages cannot be rerun. Regenerate, edit-and-resend, rewind and continuation requests return 409 app_message_replay_refused. The owner can send a new message instead. (3) The turn uses the Bot's memory as the grant's memory setting says: `read` reads it and writes none, `read_write` can also add to it, `none` does neither. (4) The turn's conversation belongs to the grant: the same grant continues it with `conversation` or `previous_response_id`, and on the Crew API routes it reads as absent to every other caller, the owner included. The owner's dashboard still shows the session and can stop it. No route reads a conversation back to an app yet; a turn is read back only as the answer to a retry with its own `Idempotency-Key`. (5) A request from an app credential that is too large to be kept is 413 `payload_too_large`. Accepted amendment, 2026-12-22: so is such a request from a remote owner credential. (6) A grant that ends has the turns it is running stopped: when the owner revokes it, when the app gives it up, and when it is revoked because an authorization code or a rotated-out refresh token came back. A turn the stop cuts short reads `cancelled`; one that ends first keeps its own status. Installed Apps (the Crew API RFC, \"Installed Apps\", 10.3 item 2, accepted by a maintainer on 2026-12-10, as recorded in #50485): a turn of a grant of kind `installed` that holds the entitlement `turns.unattended` is the one exception to (2), and only for a tool call on that grant's list, the tools the owner approved for the App. Such a call runs without asking. Every other call waits for the owner as (2) says. The approval-mode policy and the owner's security policy still apply, and the app still never answers an approval. Amendment, 2026-12-16, proposed: (1) An `input_file` part names one `file_id` a caller uploaded with POST /v1/files, and takes no other field; any other is 400 invalid_request, and so is one outside a user message. (2) The agent reads the file's UTF-8 text as context ahead of the conversation, headed by its file id and filename, with `[file: <file_id>]` in the part's place. Neither a file's name nor its text attaches anything. The text counts toward the input limit of one turn (413 payload_too_large past it). The stored response, its input items and a later turn of the conversation keep the `[file: <file_id>]` line alone, never the file's name or content; the owner's History of the turn's session shows the turn as the agent read it, file text included. (3) A file the caller did not upload, an expired or deleted one and an id no file has are 404 not_found, the owner included for an app's file; a file whose bytes cannot be read now is 503 instance_unavailable. (4) An image file in an `input_file` part, and every `input_image` part, are 422 capability_unavailable: no turn takes an image yet. Capabilities report `input_modalities` [text, file] for every agent. Accepted amendment, 2026-12-22: a remote owner credential's every `input_file` part is 422 capability_unavailable in place of the 404 of (3). Amendment, 2026-12-18, proposed, in place of the sentence on structured_output_invalid: (1) `text.format` of type `json_schema` is served for every agent, and capabilities report `structured_output` true. (2) The gateway gives the turn's session one tool, `submit_result`, whose input schema is the request's `schema`, and ends the prompt with a line that tells the agent to call it. Arguments that do not match the schema are answered as the tool's error, so the agent can call again in the same turn. The call runs without asking the owner, also in an app's turn: the tool only hands the result to this turn, so it is the one exception to item (2) of the 2026-12-03 amendment, for that tool on that turn alone. A call only a person may approve (an operator confirm pattern or an ask rule) still asks. (3) The answer's `output_text` is the last matching arguments, as JSON, with each string in it redacted as reply text is; a result whose redaction would change a property name or break the schema is answered as the tool's error instead. The reply's own text is not sent, and a stream sends the result as one delta once the turn has ended. (4) A turn that ends without a result is asked once more, on the same session; with still none it is `incomplete`, `incomplete_details.reason` `output_schema_mismatch`, with no output; an agent whose own spec withholds the kirocrew-core server cannot call the tool, so its turn ends this way. A turn that is cancelled, fails or runs out of time keeps its status and has no output, and a turn whose stop was asked for between its two attempts is `cancelled` and starts no second one. (5) A format with an unknown field, a `name` that is not 1 to 64 letters, digits, `_` or `-`, a `schema` outside the subset the gateway checks, or a `schema` and `description` larger than 64 KiB together as JSON (a proposed limit) is 400 invalid_request. Amendment, 2026-12-18, proposed: (1) The Response's `output` is what the turn did, in order: one `message` item per run of reply text, one `mcp_call` item per tool call and one `mcp_approval_request` item per approval the turn raised, with the approval's `apr_` id. A tool call or an approval ends the text before it, so the text after it is a new `message` item. The same holds for the stream (ResponseStreamEvent). (2) What an app credential is given of a call and an approval is in McpCallItem and McpApprovalRequestItem: never its arguments or its output. (3) The tool items are in the live answer only. The stored response is what earlier builds store, the reply only: GET /v1/responses/{response_id}, its stream read back, the conversation's items and a later turn of the conversation give the reply's text as one `message` item, with the status the turn's outcome gives, and none of the turn's tool calls or approvals. The reply's text is the same in the live answer. A live answer that ended `incomplete` at a bound of its tool items, with `tool_call_limit` or `turn_token_limit`, belongs to a turn that ran to its end: it reads back `completed`, without `crew.omitted_tool_items`. (4) In a turn whose `text.format` is `json_schema`, the `submit_result` call is the gateway's own: it is no `mcp_call` or `mcp_approval_request` item, and no bound or `crew.omitted_tool_items` counts it. The output is the turn's other tool items, then its result as one `message` item once the turn completed with one; the reply's own text is no item. Accepted amendment, 2026-12-22: a remote owner credential (RFC, \"Remote owner credential\") is served too, with responses:write. It uploads no file, so its input_file part is 422 whatever the id is.",
+        "description": "stream=true returns text/event-stream; background=true returns queued at once. Delegated credential: model must be the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a Bot the grant allows, and conversation must be one opened under this grant. Spends credits against the grant quota; a retry with the same Idempotency-Key is not charged again. Phase 1 accepts text only; `input_image`, `input_file`, `text.format: json_schema` and `reasoning.summary` are phase 2 and open per agent as capabilities reports; when the agent does not support one, 422 capability_unavailable. When json_schema validation fails the whole turn is failed with error.code structured_output_invalid. In the preview, a turn that fair admission refuses answers 200 with status failed and the capacity message. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A turn that continues a conversation is given the conversation's earlier turns as context ahead of its input: the turns that completed and are stored, with their texts as stored (redacted), and without the `instructions` of an earlier turn. A turn that failed, was cancelled, was cut short or was not stored is not given. (2) The earlier turns and the new input together must fit one prompt, 100 KiB (UTF-8), the limit one request's input already has; past it the turn is 413 payload_too_large and the conversation cannot be continued. (3) The stored response of a turn that ran in a conversation is kept as long as that conversation is: 30 days after the conversation's latest turn ended, not 30 days after the turn itself. So a conversation in use keeps every turn it gives. What it gives a later turn is bounded by the 100 KiB of (2). What it keeps is not: each stored turn stays within the limits a stored response already has (1 MiB of request, 1 MiB of reply), and a turn that did not complete is stored with the conversation although it is not given. (4) `previous_response_id` continues the conversation that response ran in, at its end; it does not branch from that response. A response stored before conversations were served ran in none, and naming it is 400 invalid_request. (5) The turns of one conversation may name different models; each turn's `model` is judged on its own. (6) In a conversation, a request whose input texts and ignored field names together are larger than 1 MiB is 413 payload_too_large and is not run: it could not be stored, so no later turn could be given it. A request that large which names no conversation is run as before and starts none: its Response carries no `conversation`. Amendments, 2026-12-03, accepted by a maintainer on 2026-12-07: (1) A locally authorized app credential runs a turn only with a Bot of its grant as `model`, and only while its grant holds `bots:chat`; without that scope the answer is 403 `insufficient_scope`, and a Bot outside the grant is 404 `model_not_found`, the answer for a name nobody has. (2) The turn runs on a session that belongs to the grant. Every tool call in it waits for the owner's answer, which the owner gives on the Owner approval routes; no route lets the app read or answer an approval. After a session loses its grant ownership, stored app-authored messages cannot be rerun. Regenerate, edit-and-resend, rewind and continuation requests return 409 app_message_replay_refused. The owner can send a new message instead. (3) The turn uses the Bot's memory as the grant's memory setting says: `read` reads it and writes none, `read_write` can also add to it, `none` does neither. (4) The turn's conversation belongs to the grant: the same grant continues it with `conversation` or `previous_response_id`, and on the Crew API routes it reads as absent to every other caller, the owner included. The owner's dashboard still shows the session and can stop it. No route reads a conversation back to an app yet; a turn is read back only as the answer to a retry with its own `Idempotency-Key`. (5) A request from an app credential that is too large to be kept is 413 `payload_too_large`. Accepted amendment, 2026-12-22: so is such a request from a remote owner credential. (6) A grant that ends has the turns it is running stopped: when the owner revokes it, when the app gives it up, and when it is revoked because an authorization code or a rotated-out refresh token came back. A turn the stop cuts short reads `cancelled`; one that ends first keeps its own status. Installed Apps (the Crew API RFC, \"Installed Apps\", 10.3 item 2, accepted by a maintainer on 2026-12-10, as recorded in #50485): a turn of a grant of kind `installed` that holds the entitlement `turns.unattended` is the one exception to (2), and only for a tool call on that grant's list, the tools the owner approved for the App. Such a call runs without asking. Every other call waits for the owner as (2) says. The approval-mode policy and the owner's security policy still apply, and the app still never answers an approval. Amendment, 2026-12-16, proposed: (1) An `input_file` part names one `file_id` a caller uploaded with POST /v1/files, and takes no other field; any other is 400 invalid_request, and so is one outside a user message. (2) The agent reads the file's UTF-8 text as context ahead of the conversation, headed by its file id and filename, with `[file: <file_id>]` in the part's place. Neither a file's name nor its text attaches anything. The text counts toward the input limit of one turn (413 payload_too_large past it). The stored response, its input items and a later turn of the conversation keep the `[file: <file_id>]` line alone, never the file's name or content; the owner's History of the turn's session shows the turn as the agent read it, file text included. (3) A file the caller did not upload, an expired or deleted one and an id no file has are 404 not_found, the owner included for an app's file; a file whose bytes cannot be read now is 503 instance_unavailable. (4) An image file in an `input_file` part, and every `input_image` part, are 422 capability_unavailable: no turn takes an image yet. Capabilities report `input_modalities` [text, file] for every agent. Accepted amendment, 2026-12-22: a remote owner credential's every `input_file` part is 422 capability_unavailable in place of the 404 of (3). Amendment, 2026-12-18, proposed, in place of the sentence on structured_output_invalid: (1) `text.format` of type `json_schema` is served for every agent, and capabilities report `structured_output` true. (2) The gateway gives the turn's session one tool, `submit_result`, whose input schema is the request's `schema`, and ends the prompt with a line that tells the agent to call it. Arguments that do not match the schema are answered as the tool's error, so the agent can call again in the same turn. The call runs without asking the owner, also in an app's turn: the tool only hands the result to this turn, so it is the one exception to item (2) of the 2026-12-03 amendment, for that tool on that turn alone. A call only a person may approve (an operator confirm pattern or an ask rule) still asks. (3) The answer's `output_text` is the last matching arguments, as JSON, with each string in it redacted as reply text is; a result whose redaction would change a property name or break the schema is answered as the tool's error instead. The reply's own text is not sent, and a stream sends the result as one delta once the turn has ended. (4) A turn that ends without a result is asked once more, on the same session; with still none it is `incomplete`, `incomplete_details.reason` `output_schema_mismatch`, with no output; an agent whose own spec withholds the kirocrew-core server cannot call the tool, so its turn ends this way. A turn that is cancelled, fails or runs out of time keeps its status and has no output, and a turn whose stop was asked for between its two attempts is `cancelled` and starts no second one. (5) A format with an unknown field, a `name` that is not 1 to 64 letters, digits, `_` or `-`, a `schema` outside the subset the gateway checks, or a `schema` and `description` larger than 64 KiB together as JSON (a proposed limit) is 400 invalid_request. Amendment, 2026-12-18, proposed: (1) The Response's `output` is what the turn did, in order: one `message` item per run of reply text, one `mcp_call` item per tool call and one `mcp_approval_request` item per approval the turn raised, with the approval's `apr_` id. A tool call or an approval ends the text before it, so the text after it is a new `message` item. The same holds for the stream (ResponseStreamEvent). (2) What an app credential is given of a call and an approval is in McpCallItem and McpApprovalRequestItem: never its arguments or its output. (3) The tool items are in the live answer only. The stored response is what earlier builds store, the reply only: GET /v1/responses/{response_id}, its stream read back, the conversation's items and a later turn of the conversation give the reply's text as one `message` item, with the status the turn's outcome gives, and none of the turn's tool calls or approvals. The reply's text is the same in the live answer. A live answer that ended `incomplete` at a bound of its tool items, with `tool_call_limit` or `turn_token_limit`, belongs to a turn that ran to its end: it reads back `completed`, without `crew.omitted_tool_items`. (4) In a turn whose `text.format` is `json_schema`, the `submit_result` call is the gateway's own: it is no `mcp_call` or `mcp_approval_request` item, and no bound or `crew.omitted_tool_items` counts it. The output is the turn's other tool items, then its result as one `message` item once the turn completed with one; the reply's own text is no item. Accepted amendment, 2026-12-22: a remote owner credential (RFC, \"Remote owner credential\") is served too, with responses:write. It uploads no file, so its input_file part is 422 whatever the id is.\nAmendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667: `crew.max_credits` is a soft cap on the credits the request's own turns are billed, checked between its prompts, and no limit on its total cost (CreateResponseCrew): a late sub-agent report, workflow result or wake is not stopped by it and not counted. A request with a cap is not retried automatically after an error or a refusal; work a turn left unfinished is continued until the cap is spent. A turn it stops is `incomplete`, `incomplete_details.reason` `budget_exceeded`, and like every turn that did not complete it is not given to a later turn of the conversation. A turn that was stopped by a person is `cancelled`.",
         "operationId": "createResponse",
         "parameters": [
           {

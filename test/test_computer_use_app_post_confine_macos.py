@@ -658,3 +658,31 @@ class TestASkyClickChecksTheRectUnderItsLock:
         assert result.ok is True, result.text
         assert sky.log == ["focus", "post", "release"]
         assert held == [True]
+
+
+@pytest.mark.parametrize("front", [False, None])
+@pytest.mark.parametrize("count", [1, 2])
+def test_a_click_posted_to_an_app_behind_names_the_click_that_reaches_it(
+    fakes: _Fakes, bounds_asked, monkeypatch: pytest.MonkeyPatch, front: "bool | None", count: int
+) -> None:
+    monkeypatch.setattr(apps_macos, "is_frontmost", lambda _pid: front)
+    req = ClickRequest(method=CLICK_METHOD_APP_POST, point=_INSIDE, count=count)
+    result = macos_driver.MacOSBackend().click(_APP, None, req)
+    assert result.ok is True
+    assert 'click_method "sky_click"' in result.text
+
+
+@pytest.mark.parametrize(
+    "front, button, count", [(True, "left", 1), (False, "right", 1), (False, "left", 3)]
+)
+def test_a_click_that_sky_click_would_not_serve_better_does_not_name_it(
+    fakes: _Fakes, bounds_asked, monkeypatch: pytest.MonkeyPatch, front, button, count
+) -> None:
+    asked: list[int] = []
+    monkeypatch.setattr(apps_macos, "is_frontmost", lambda pid: asked.append(pid) or front)
+    req = ClickRequest(method=CLICK_METHOD_APP_POST, point=_INSIDE, button=button, count=count)
+    result = macos_driver.MacOSBackend().click(_APP, None, req)
+    assert result.ok is True
+    assert "sky_click" not in result.text
+    # A busy app can take two seconds to say it, so it is asked only where it matters.
+    assert bool(asked) is front

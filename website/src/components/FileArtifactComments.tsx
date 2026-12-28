@@ -93,6 +93,15 @@ export function useFileArtifactComments({
    *  passage's persisted copy too. The host wraps its own toolbar-unmounting
    *  actions (full screen, close) in it. */
   guardCommentDraft: (proceed: () => void) => Promise<void>
+  /** The host's close of the artifact: `guardCommentDraft` over every draft
+   *  this artifact has stored, not only the open box's (see
+   *  `useSelectionComposerAnchor`). */
+  guardCommentClose: (proceed: () => void) => Promise<void>
+  /** Whether closing the artifact would leave a comment draft behind, for a
+   *  host that asks once for many (a batch close). */
+  hasUnsavedDraft: () => boolean
+  /** Drop what `hasUnsavedDraft` reports, after the host's own confirmation. */
+  discardDrafts: () => void
   /** Pass to the same toolbar as `externalSelection`: the latest in-iframe
    *  selection, for a body the DOM toolbar cannot see into. Null otherwise. */
   iframeSelection: { text: string; x: number; y: number; start?: number } | null
@@ -302,6 +311,7 @@ export function useFileArtifactComments({
   // chat-slot switch replaces the whole side panel. Per artifact, per passage.
   const {
     selectionComposer, iframeSelection, stageIframeSelection, isComposerOpen, guardCommentDraft,
+    guardCommentClose, hasUnsavedDraft, discardDrafts,
   } = useSelectionComposerAnchor<PendingAnchor>({
     resolveDomAnchor: resolveSelectionAnchor, quoteOf, quoteOnly, submit: submitAnchored,
     draftKey: `mc-artifact-composer-draft:${slug ?? ''}`, confirmDiscard: confirmDiscardDraft, onRefusedAfterClose,
@@ -402,7 +412,8 @@ export function useFileArtifactComments({
   ) : null
 
   return {
-    overlay, popovers, sidebar, selectionComposer, isComposerOpen, guardCommentDraft, iframeSelection, toggleSidebar, sidebarOpen,
+    overlay, popovers, sidebar, selectionComposer, isComposerOpen, guardCommentDraft, guardCommentClose, hasUnsavedDraft, discardDrafts,
+    iframeSelection, toggleSidebar, sidebarOpen,
     commentCount: durableComments.length,
     comments: durableComments,
     pendingSubmit,
