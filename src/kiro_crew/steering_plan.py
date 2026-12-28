@@ -697,6 +697,7 @@ def chat_steering_plan(
     is_member: bool,
     folder_cut: Sequence[str] = (),
     loader_documents: Sequence[tuple[str, Path, bool]] = (),
+    loader_omitted: Collection[Path] = frozenset(),
     folder_resolved: Mapping[str, str] | None = None,
     steering_off: Collection[str] = frozenset(),
     harness_loaded: Collection[Path] | None = None,
@@ -709,7 +710,8 @@ def chat_steering_plan(
     the same spelling. A listed file the folder delivers (a folder that declares a
     tree the harness does not load) keeps one row, marked ``yes``.
     *loader_documents* is ``(display path, resolved path, kept)`` for each document
-    Crew's steering load admits, one the harness loads itself included.
+    Crew's steering load admits, one the harness loads itself included, and
+    *loader_omitted* the resolved paths of the kept ones its budget leaves out.
     *folder_resolved* maps a folder document's display path to its resolved path, and
     *steering_off* holds the resolved paths this chat switched off (:mod:`kiro_crew.steering_off`); the caller still lists those.
     *harness_loaded* is :func:`tree_verdict`'s, ``None`` for a chat with no live session.
@@ -787,6 +789,9 @@ def chat_steering_plan(
             # The folder would have carried it, and its section cap is why it does not.
             if reaches == REACHES_NO and path in cut_by_folder:
                 reason = REASON_FOLDER_CAP
+            # Crew's load keeps it, but past the load's own budget.
+            if reaches == REACHES_YES and target in loader_omitted:
+                reaches, reason = REACHES_NO, REASON_NOT_LOADED
         # What Crew leaves out, the session's own start still brings.
         if reaches == REACHES_NO and target is not None and target in user_rules:
             reaches, reason = REACHES_HARNESS, REASON_HARNESS_NATIVE
@@ -832,6 +837,8 @@ def chat_steering_plan(
         seen.add(display)
         if resolved in harness_loaded:
             verdict = (REACHES_HARNESS, REASON_HARNESS_NATIVE)
+        elif kept and resolved in loader_omitted:
+            verdict = (REACHES_NO, REASON_NOT_LOADED)
         elif kept:
             verdict = (REACHES_YES, "")
         else:

@@ -1061,7 +1061,9 @@ each pattern as kiro-cli does (a relative one at the session's project, or at
 `$HOME` with none bound; `~/` at `$HOME`; an absolute one at its glob-free
 prefix), adds kiro-cli's inherited defaults (global steering, and the project's
 steering and `AGENTS.md`), and admits only `*.md` files that stay under their
-entry's anchor and are not sensitive locations.
+entry's anchor and are not sensitive locations. The load keeps at most 64
+documents and 65,000 characters, whole documents in load order, and names the
+documents it left out.
 
 A knowledge base is the one entry that is an **object**, not a URI: kiro-cli
 documents `{"type": "knowledgeBase", "source": "file://./docs", "name": ...}` in
