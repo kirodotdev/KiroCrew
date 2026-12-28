@@ -1096,11 +1096,12 @@ def is_denied(
         if _rules._GIT_PUBLISH_UNGATED in floor_tags and '"' in lower and "$(" in lower:
             # Bash runs a double-quoted ``$( )`` body as a new command line, so it
             # ends at its own ``)``; the shared walk runs it to the end of the line
-            # and fuses the next command into it. Re-read with each such
-            # body closed; the text after it is still judged in the line itself.
+            # and fuses the next command into it. Re-read with each such body closed
+            # (the text after it is still judged in the line itself); that reading
+            # decides only the ungated tag, every gated tag read above is kept.
             try:
                 fresh = _argv._shell_payload_sources(lower, fresh_quoted=True)
-                floor_tags = frozenset().union(
+                floor_tags = (floor_tags - {_rules._GIT_PUBLISH_UNGATED}).union(
                     *(
                         _argv._git_publish_floor_tags(source, posix_shell, posix_shell_only)
                         for source in fresh

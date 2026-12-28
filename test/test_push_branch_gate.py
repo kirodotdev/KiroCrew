@@ -396,9 +396,20 @@ class TestGitPushEnforcement:
             f'echo "$(echo ")")"; {PUSH} origin feature/x',
         ):
             assert is_denied(cmd) is None, cmd
+        # A ``"`` the body holds as data flips the flat quote walk, so a live ``<(``
+        # or ``>(`` after the body looks quoted: it keeps main's long body.
+        for opener in ("<(", ">("):
+            for body in ("echo '\"'", 'echo \\"', "echo '\"' \\'"):
+                for target in ("ma${x}in", "main"):
+                    cmd = f"echo \"$({body})\" {opener}bash -c '{PUSH} origin {target}')"
+                    for line in (cmd, f'{cmd} # "'):  # the second one's quotes balance
+                        assert "rule=git-publish-" in (is_denied(line) or ""), line
         for cmd in (
             f'git commit -m "x $(date)" && {PUSH} origin main',
-            f'echo "$(date)"; {PUSH} origin master',
+            f'echo "$(date)"; {PUSH} origin mainline',
+            f'git commit -m "a <( b $(date)" && {PUSH} origin main',
+            f'git commit -m "a <( b $(date)" && {PUSH} origin feature/x',
+            f'echo "<($({PUSH} origin main))"',
             f'echo "$(echo ")")"; {PUSH} origin main',
             f'echo "$({PUSH} origin main)"; {PUSH} origin feature/x',
             f'echo "$(echo ")"; {PUSH} origin main)"',
@@ -408,6 +419,22 @@ class TestGitPushEnforcement:
             f'echo "$(date)"; {PUSH} origin',
         ):
             assert "rule=git-publish-" in (is_denied(cmd) or ""), cmd
+
+    def test_the_fresh_reading_keeps_the_first_readings_gated_tags(
+        self, captured_sel_events, monkeypatch
+    ) -> None:
+        """The fresh reading decides only the ungated tag: even when it finds no
+        push at all, a protected push the first reading found stays refused."""
+        from kiro_crew.security import argv_floor
+
+        first = argv_floor._shell_payload_sources
+        monkeypatch.setattr(
+            argv_floor,
+            "_shell_payload_sources",
+            lambda text, *, fresh_quoted=False: [] if fresh_quoted else first(text),
+        )
+        denial = is_denied(f'echo "$(date)"; {PUSH} origin main') or ""
+        assert "git-publish-push-protected-branch-name" in denial, denial
 
     def test_an_unquoted_expansion_before_the_subcommand_is_unverifiable(
         self, captured_sel_events, monkeypatch
