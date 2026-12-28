@@ -24,7 +24,8 @@ namespace. The first round registers the instance before sending any items. It l
 server-derived owner binding before exchanging memory. A registration the service
 did not finish is finished only by the sign-in that began it; its token may have
 been renewed since. A restored home verifies its source before registering its own
-fresh instance.
+fresh instance, and any sign-in the service confirms as the source's owner may
+register it: the owner signing in again does not strand the home.
 
 **A registration the service has not enrolled.** The service refuses item writes
 (``forbidden``) under a registration made before it published snapshots, and enrolls
@@ -247,7 +248,10 @@ async def _verify_registration(
         source = await registry.registration(instance.source_id)
         if source.owner_binding != instance.owner_binding:
             raise CloudError("BindUpload", KIND_ACCOUNT_UNVERIFIED)
-        if instance.first_sign_in is None:
+        if (instance.first_sign_in, instance.credential_pin) != (sign_in, session.credential_pin):
+            # This sign-in read the source as the owner the home was restored for, so
+            # it may begin the registration, or begin it again: one a sign-in since
+            # replaced never reached the service, or is read and owner-verified below.
             instance = await asyncio.to_thread(
                 instance.pin_first_login, _dir(), session.credential_pin, sign_in
             )

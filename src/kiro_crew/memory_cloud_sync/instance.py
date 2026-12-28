@@ -53,7 +53,11 @@ class Instance:
     source_id: str | None = None
 
     def pin_first_login(self, directory: Path, credential_pin: str, sign_in: str) -> Instance:
-        """Remember which sign-in may retry the new restored registration after a crash."""
+        """Remember which sign-in registers the new restored instance.
+
+        The caller verified this sign-in as the owner of the home's source first; a
+        later sign-in that passes the same check replaces it.
+        """
         return _save(directory, replace(self, first_sign_in=sign_in, credential_pin=credential_pin))
 
     def confirm_owner(self, directory: Path, binding: str) -> None:

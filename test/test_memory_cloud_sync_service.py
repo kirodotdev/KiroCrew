@@ -1136,16 +1136,70 @@ def test_restored_home_compares_destination_proof_before_releasing_items(account
     )
 
 
-def test_interrupted_restored_registration_does_not_recreate_missing_record_on_relogin(
+def test_interrupted_restored_registration_is_finished_by_the_owner_signing_in_again(
     account, restored, monkeypatch
 ) -> None:
+    """The first write never reached the service; the same account signs in again."""
     account.bff.fail_next["PutMemory"] = bff_error(503, "ServiceUnavailableException")
     assert asyncio.run(service.run_round())["stopped"] == cloud.KIND_UNAVAILABLE
     assert account.bff.calls == [("GetMemory", account.iid), ("PutMemory", restored.id)]
     account.bff.calls.clear()
+    fake_login(monkeypatch, account.bff, pin="c" * 64)
     monkeypatch.setattr(service, "_sign_in", lambda: "gen-2")
+
+    result = asyncio.run(service.run_round())
+
+    assert "error" not in result and result["stopped"] == "", result
+    # The source's owner is verified first, then the absent record is created, read
+    # back for its owner, and only then is an item sent.
+    assert account.bff.calls == [
+        ("GetMemory", account.iid),
+        ("PutMemory", restored.id),
+        ("GetMemory", restored.id),
+        ("PutMemory", "r"),
+    ]
+    saved = json.loads((service._dir() / instance.INSTANCE_FILE).read_text())
+    assert saved["owner_binding"] == account.bff.owner_binding and "source_id" not in saved
+
+
+def test_interrupted_restored_registration_is_never_finished_by_another_account(
+    account, restored, monkeypatch
+) -> None:
+    account.bff.fail_next["PutMemory"] = bff_error(503, "ServiceUnavailableException")
+    assert asyncio.run(service.run_round())["stopped"] == cloud.KIND_UNAVAILABLE
+    other = FakeBff(owner_binding="2" * 64)
+    other.records = account.bff.records.copy()
+    fake_login(monkeypatch, other, pin="c" * 64)
+    monkeypatch.setattr(service, "_sign_in", lambda: "gen-2")
+    before = (service._dir() / instance.INSTANCE_FILE).read_bytes()
+
     assert asyncio.run(service.run_round())["stopped"] == cloud.KIND_ACCOUNT_UNVERIFIED
-    assert account.bff.calls == [("GetMemory", account.iid), ("GetMemory", restored.id)]
+    assert other.calls == [("GetMemory", account.iid)]
+    assert (service._dir() / instance.INSTANCE_FILE).read_bytes() == before
+
+
+def test_a_restored_registration_removed_in_the_account_is_not_created_again_on_relogin(
+    account, restored, monkeypatch
+) -> None:
+    """The create landed and its reply was lost; the owner then deleted the record."""
+    whole = account.session.call
+
+    async def lose_the_reply(operation, payload):
+        answer = await whole(operation, payload)
+        if operation == "PutMemory":
+            raise bff_error(503, "ServiceUnavailableException")
+        return answer
+
+    account.session.call = lose_the_reply
+    assert asyncio.run(service.run_round())["stopped"] == cloud.KIND_UNAVAILABLE
+    account.bff.records[records.INSTANCES_NAMESPACE][restored.id]["retired"] = True
+    account.bff.calls.clear()
+    fake_login(monkeypatch, account.bff, pin="c" * 64)
+    monkeypatch.setattr(service, "_sign_in", lambda: "gen-2")
+
+    assert asyncio.run(service.run_round())["stopped"] == cloud.KIND_ACCOUNT_UNVERIFIED
+    assert not account.bff.live(records.INSTANCES_NAMESPACE).get(restored.id)
+    assert ("PutMemory", "r") not in account.bff.calls
 
 
 @pytest.mark.parametrize(
