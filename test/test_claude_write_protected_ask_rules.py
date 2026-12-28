@@ -64,6 +64,7 @@ _HOME_WRITE_ASKS = [
 _PROJECT_WRITE_ASKS = [
     "Edit(//**/.claude/settings.json)",
     "Edit(//**/.claude/settings.local.json)",
+    "Edit(//**/.codex/config.toml)",
     "Edit(//**/opencode.json)",
     "Edit(//**/opencode.jsonc)",
     "Edit(//**/.opencode/**)",
