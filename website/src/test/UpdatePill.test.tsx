@@ -50,6 +50,24 @@ describe('UpdatePill', () => {
     await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.downloading_percent', { percent: 40 })))
   })
 
+  it('says the failure in its description, which a focus reads after its name', async () => {
+    const { queryClient } = await mount()
+    await act(async () => { queryClient.setQueryData(['update-info'], { version: '1.0.0', installRetryFailed: '2.0.0' }) })
+    await waitFor(() => expect(pill()).toHaveAccessibleDescription(i18nT('components.updatePill.did_not_install')))
+    expect(pill()).toHaveAccessibleName(i18nT('components.updatePill.open_update_settings'))
+  })
+
+  it('a newer version that is ready replaces the failed one', async () => {
+    const { queryClient } = await mount({ desktop: true, state: { state: 'downloaded', version: '3.0.0' } })
+    await act(async () => { queryClient.setQueryData(['update-info'], { version: '1.0.0', installRetryFailed: '2.0.0' }) })
+    expect(pill()).toHaveTextContent(i18nT('components.updatePill.update_ready'))
+  })
+
+  it('an install undone without a restart shows too', async () => {
+    await mount({ state: { state: 'error', phase: 'install', message: 'rejected' } })
+    await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.did_not_install')))
+  })
+
   it('a null gateway verdict never shows it', async () => {
     await mount({ status: { update_available: null } })
     expect(pill()).not.toBeInTheDocument()

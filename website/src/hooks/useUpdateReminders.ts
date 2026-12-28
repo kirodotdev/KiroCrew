@@ -60,11 +60,18 @@ export function useUpdateRemindersShown(opts: { enabled?: boolean } = {}): boole
 }
 
 /**
- * The version whose install did not land while the app still runs the one it
- * left, or ''. Desktop only. A cache-only read: `useUpdateSubscription` seeds
- * the shared query at boot, and the next install clears it.
+ * Whether the desktop app's last install did not land and nothing newer has
+ * come since. Two sources, both cache-only and filled by
+ * `useUpdateSubscription`: the failed version that `getInfo()` reports after the
+ * app opened again on the old one, and an install error in the live state, for
+ * an install that was undone without a restart.
  */
-export function useFailedInstall(): string {
-  const { data } = useQuery({ ...updateInfoQuery, enabled: false })
-  return data?.installRetryFailed ?? ''
+export function useFailedInstall(): boolean {
+  const { data: failed } = useQuery({ ...updateInfoQuery, enabled: false, select: info => info?.installRetryFailed })
+  const { data: live } = useQuery<UpdateState | null>({
+    queryKey: ['update-state'], queryFn: () => null, enabled: false, staleTime: Infinity,
+  })
+  if (live?.state === 'error' && live.phase === 'install') return true
+  // Another version on offer: nobody tried that one yet.
+  return !!failed && !(live?.version && live.version !== failed)
 }

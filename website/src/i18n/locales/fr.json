@@ -5133,7 +5133,7 @@
       "run_anyway": "Exécuter quand même",
       "title": "Exécuter dans le terminal",
       "title_copy": "Copier dans le terminal",
-      "written_for_shell": "Ce bloc est écrit pour {{shell}}. Un terminal Windows peut l'exécuter différemment."
+      "written_for_linux_or_macos": "Ce bloc est écrit pour Linux ou macOS. Un terminal Windows peut l'exécuter différemment."
     },
     "scheduleTemplateGallery": {
       "subtitle": "Partez d’une planification prédéfinie — vous la relisez et l’enregistrez avant que quoi que ce soit ne s’exécute.",

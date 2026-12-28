@@ -21,9 +21,9 @@ function open(platform: string, lang?: string) {
 const note = () => screen.queryByTestId('run-in-terminal-shell-note')
 
 describe('Run in terminal on a Windows gateway', () => {
-  it('names the shell the block is written for', () => {
+  it('says that the block is written for another system', () => {
     open('Windows', 'bash')
-    expect(note()).toHaveTextContent(i18nT('components.runInTerminalConfirm.written_for_shell', { shell: 'bash' }))
+    expect(note()).toHaveTextContent(i18nT('components.runInTerminalConfirm.written_for_linux_or_macos'))
   })
 
   it.each([['Windows', 'shell'], ['Windows', undefined], ['macOS', 'bash'], ['Linux', 'bash']])(

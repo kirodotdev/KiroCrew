@@ -39,6 +39,16 @@ describe('HTML in a typed message', () => {
     expect(box).not.toHaveTextContent('plan_task_id')
   })
 
+  it('hides only the comment, not the tags on its line', () => {
+    const box = show('<!-- note --><b>name</b>')
+    expect(box).toHaveTextContent('<b>name</b>')
+    expect(box).not.toHaveTextContent('note')
+  })
+
+  it('keeps a protocol tag that a person wrote about', () => {
+    expect(show('Why did <tool_use>lookup</tool_use> appear?')).toHaveTextContent('Why did <tool_use>lookup</tool_use> appear?')
+  })
+
   it('shows it as typed in an opened paste too', () => {
     const block: PasteBlock = { id: 'p1', seq: 1, lines: 1, content: 'pasted <b>tag</b>' }
     const box = show(`see\n${formatToken(block)}`, { pastes: [block] })

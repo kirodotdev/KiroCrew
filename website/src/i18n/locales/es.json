@@ -5133,7 +5133,7 @@
       "run_anyway": "Ejecutar de todos modos",
       "title": "Ejecutar en el terminal",
       "title_copy": "Copiar al terminal",
-      "written_for_shell": "Este bloque está escrito para {{shell}}. Un terminal de Windows puede ejecutarlo de otra forma."
+      "written_for_linux_or_macos": "Este bloque está escrito para Linux o macOS. Un terminal de Windows puede ejecutarlo de otra forma."
     },
     "scheduleTemplateGallery": {
       "subtitle": "Empieza con una programación predefinida — tú la revisas y la guardas antes de que se ejecute nada.",

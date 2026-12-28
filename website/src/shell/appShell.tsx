@@ -1073,7 +1073,7 @@ export function useAppShell() {
   // update exists and the switch has not hidden it, or the last install failed. The nav dot keeps reading
   // `updateAvailable`.
   const remindersShown = useUpdateRemindersShown()
-  const updatePillShown = useFailedInstall() !== '' || (remindersShown && updateAvailable)
+  const updatePillShown = useFailedInstall() || (remindersShown && updateAvailable)
   const metrics = useMetricsReadout(isMobile, updatePillShown, topbarLevels.right)
   const { capsuleCollapsed, setCapsuleCollapsed, capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef } = metrics
   const capsuleFold = useCapsuleFold({ isMobile, updatePillShown, actionsLevel: topbarLevels.right, groupRef: metricsGroupRef, onOpen: metrics.closeMetricsPopover })

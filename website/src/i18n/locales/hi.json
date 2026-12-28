@@ -5032,7 +5032,7 @@
       "run_anyway": "फिर भी चलाएँ",
       "title": "टर्मिनल में चलाएँ",
       "title_copy": "टर्मिनल में कॉपी करो",
-      "written_for_shell": "यह ब्लॉक {{shell}} के लिए लिखा गया है। Windows टर्मिनल इसे अलग तरह से चला सकता है।"
+      "written_for_linux_or_macos": "यह ब्लॉक Linux या macOS के लिए लिखा गया है। Windows टर्मिनल इसे अलग तरह से चला सकता है।"
     },
     "scheduleTemplateGallery": {
       "subtitle": "पहले से बने शेड्यूल से शुरू करें — कुछ भी चलने से पहले समीक्षा करके सहेजें।",

@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { CircleAlert, Download, RefreshCw } from 'lucide-react'
+import { Download, RefreshCw } from 'lucide-react'
 
 import { useAppDispatch, useAppSelector, type RootState } from '../store'
 import { setActiveId } from '../store/instancesSlice'
@@ -11,6 +11,7 @@ import { useFailedInstall, useUpdateRemindersShown } from '../hooks/useUpdateRem
 import { DropdownMenuItem } from './ui/dropdown-menu'
 import { useGuardedLeave } from './NavigationLeaveGuard'
 import HoverTip from './HoverTip'
+import ErrorNotice from './ErrorNotice'
 import { containerImageUpdateDue } from '../utils/releaseVersion'
 
 /**
@@ -96,7 +97,7 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
     staleTime: Infinity,
   })
 
-  const installFailed = useFailedInstall() !== ''
+  const installFailed = useFailedInstall()
 
   // Read only while there is a pill to hide.
   const remindersShown = useUpdateRemindersShown({ enabled: updateAvailable && !installFailed })
@@ -110,6 +111,7 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
   // fall into once per release.
   let label = i18nT('components.updatePill.update_available')
   let Icon = Download
+  let failed = false
   if (desktop?.state === 'downloading' && desktop.stage === 'preparing') {
     // The bytes are here and Windows unpacks them, in the About card's own words.
     label = i18nT('pages.settings.aboutPanel.install_stage_preparing')
@@ -125,7 +127,7 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
     Icon = RefreshCw
   } else if (installFailed) {
     label = i18nT('components.updatePill.did_not_install')
-    Icon = CircleAlert
+    failed = true
   } else if (desktop?.state === 'downloaded' || restartReady) {
     label = i18nT('components.updatePill.update_ready')
     Icon = RefreshCw
@@ -138,6 +140,12 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
     label = i18nT('components.updatePill.update_when_i_restart')
     Icon = RefreshCw
   }
+
+  // No hand-off: this sits inside the control that opens Settings › About,
+  // whose own notice of the failure asks the agent.
+  const status = (labelClass: string, size: number) => failed
+    ? <ErrorNotice variant="inline" announce={false} message={label} className="min-w-0" messageClassName={labelClass} />
+    : <><Icon size={size} className="lucide-inline shrink-0" /><span className={labelClass}>{label}</span></>
 
   if (variant === 'menu-item') {
     // A menu row reads as an ACTION, and "Update available" alone promised a
@@ -153,8 +161,7 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
         {/* Accent on the row's own content, not on the DropdownMenuItem
             primitive (restyle ratchet): the primitive keeps its palette. */}
         <span className="flex items-center gap-2 text-accent">
-          <Icon size={14} className="shrink-0" />
-          <span>{label}</span>
+          {status('', 14)}
           <span aria-hidden="true" className="text-muted">—</span>
           <span className="text-muted">{i18nT('components.updatePill.open_update_settings')}</span>
         </span>
@@ -165,7 +172,7 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
   return (
     // An in-page hint, not a native `title`: the pill sits in the desktop
     // window's drag band, where a `title` never paints.
-    <HoverTip label={showLabel ? label : i18nT('components.updatePill.open_update_settings')}>
+    <HoverTip label={showLabel || failed ? label : i18nT('components.updatePill.open_update_settings')}>
     <button
       type="button"
       data-testid="update-pill"
@@ -176,13 +183,12 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
       onClick={openAbout}
       aria-label={i18nT('components.updatePill.open_update_settings')}
     >
-      <Icon size={13} className="lucide-inline shrink-0" />
       {/* The text label yields at narrow widths (the icon + aria-label carry
           the meaning) so the pill cannot push the notification control out of
           a 320px top bar. On desktop the actions group's last collapse rung
           hides it for the same reason (`tb-drop-update-label`, index.css).
           With `showLabel` it stays, truncated to the capped pill. */}
-      <span className={showLabel ? 'min-w-0 truncate' : 'tb-drop-update-label hidden sm:inline'}>{label}</span>
+      {status(showLabel ? 'min-w-0 truncate' : 'tb-drop-update-label hidden sm:inline', 13)}
     </button>
     </HoverTip>
   )

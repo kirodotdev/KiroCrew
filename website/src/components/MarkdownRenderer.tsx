@@ -1141,8 +1141,10 @@ const MarkdownBlock = memo(function MarkdownBlock({ content, sourcePos, startLin
   const gatewayPlatform = useGatewayPlatform()
   // Strip any <mcwidget> or <tool_use> tags that leak through during
   // streaming transitions or when the agent emits protocol markup as text.
-  // Both passes preserve mentions inside inline-code spans.
-  let clean = stripStrayToolUseTags(stripStrayWidgetTags(content))
+  // Both passes preserve mentions inside inline-code spans. In a person's own
+  // message they are text the person typed, and stay.
+  const typed = useContext(LiteralHtmlCtx)
+  let clean = typed ? content : stripStrayToolUseTags(stripStrayWidgetTags(content))
   // Cap whitespace runs before parsing. Tree depth is bounded on the parsed
   // tree (see markdownDepthBound), but the parser's own per-line container
   // scan is O(depth), so a list indented to hundreds of levels costs seconds

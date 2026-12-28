@@ -4931,7 +4931,7 @@
       "run_anyway": "그래도 실행",
       "title": "터미널에서 실행",
       "title_copy": "터미널에 복사",
-      "written_for_shell": "이 블록은 {{shell}}용으로 작성되었습니다. Windows 터미널에서는 다르게 실행될 수 있습니다."
+      "written_for_linux_or_macos": "이 블록은 Linux 또는 macOS 용으로 작성되었습니다. Windows 터미널에서는 다르게 실행될 수 있습니다."
     },
     "scheduleTemplateGallery": {
       "subtitle": "미리 만들어진 스케줄에서 시작합니다 — 실행되기 전에 직접 검토하고 저장합니다.",

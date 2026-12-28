@@ -4931,7 +4931,7 @@
       "run_anyway": "仍然运行",
       "title": "在终端中运行",
       "title_copy": "复制到终端",
-      "written_for_shell": "这段代码是为 {{shell}} 写的，在 Windows 终端里运行结果可能不同。"
+      "written_for_linux_or_macos": "这段代码是为 Linux 或 macOS 写的，在 Windows 终端里运行结果可能不同。"
     },
     "scheduleTemplateGallery": {
       "subtitle": "从预设计划开始 — 在任何任务运行前，你先审阅并保存。",

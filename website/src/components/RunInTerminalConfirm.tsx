@@ -43,7 +43,7 @@ export default function RunInTerminalConfirm(
   const sensitive = !!warnReason
   // The terminal runs on the gateway, and on Windows it opens PowerShell or cmd.
   const onWindows = useGatewayPlatform() === 'windows'
-  const foreignShell = onWindows ? shellForFenceLang(lang) : undefined
+  const foreignShell = onWindows && !!shellForFenceLang(lang)
   const cancelRef = useRef<HTMLButtonElement>(null)
 
   // Composer submission and the native code-block button can both open via Enter.
@@ -108,7 +108,7 @@ export default function RunInTerminalConfirm(
 
       {foreignShell && (
         <p className="text-[12px] text-warn mb-2.5" data-testid="run-in-terminal-shell-note">
-          {i18nT('components.runInTerminalConfirm.written_for_shell', { shell: foreignShell })}
+          {i18nT('components.runInTerminalConfirm.written_for_linux_or_macos')}
         </p>
       )}
 
