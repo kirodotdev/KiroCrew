@@ -232,7 +232,7 @@ def _mark_live(state: Any, conv_key: str, backend: str) -> bool:
     is not re-projected under it, and does so at a later turn. One still loaded anywhere
     else keeps the servers it loaded with until it next loads: no reload is built for it.
     """
-    from kiro_crew.acp import grant_reinject_fabric
+    from kiro_crew.agent_sdk import grant_reinject_fabric
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MCP_WIRE_REINJECT
 
     provider = state.sessions.get_provider(conv_key)

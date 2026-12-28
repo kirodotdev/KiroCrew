@@ -377,6 +377,7 @@ class TestResourceStatusTool:
             return SimpleNamespace(
                 posture="tight",
                 available_gb=3.0,
+                critical_gb=2.0,
                 under_pressure=True,
                 memory_pressure_level=None,
                 memory_pressure_held=False,

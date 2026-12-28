@@ -28,7 +28,7 @@ call, by the two mechanisms main already has: on KAS the wire re-injection
 (``mark_mcp_config_changed``, applied at the next turn by
 ``apply_pending_mcp_reinjection``), elsewhere the idle reload a Bot's worker uses
 (``crewmate_worker_reload.reload_if_idle``). The re-injection ends the session's
-background commands, so on KAS a grant waits for them (``acp.grant_reinject_fabric``)
+background commands, so on KAS a grant waits for them (``agent_sdk.grant_reinject_fabric``)
 and the worker is told that it does. Either way the worker is told by a
 fixed automation notice built from the names, and an idle worker is woken by it,
 so the grant holds whether or not its conductor messages it. The conductor's
@@ -242,7 +242,7 @@ async def deliver(
     (:data:`GRANTED_ROW` or :data:`WITHDRAWN_ROW`). Returns when it lands: :data:`NOW`,
     :data:`AT_TURN_END`, :data:`AT_NEXT_START` or :data:`NOT_DELIVERED`.
     """
-    from kiro_crew.acp import grant_reinject_fabric
+    from kiro_crew.agent_sdk import grant_reinject_fabric
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MCP_WIRE_REINJECT
     from kiro_crew.dashboard import crewmate_worker_reload as reload_mod
 
@@ -312,7 +312,7 @@ async def _tell_when_free(state: Any, slot: Any, session_key: str, owed: list[st
     worker runs for as long as it works, and only the worker knows. Ends when the notices
     are taken back (:func:`_take_back`) or the slot is gone.
     """
-    from kiro_crew.acp import grant_reinject_fabric
+    from kiro_crew.agent_sdk import grant_reinject_fabric
 
     key = getattr(slot, "key", "")
     told_to_wait: set[str] = set()
@@ -356,7 +356,7 @@ async def _mark_once_started(sessions: Any, session_key: str) -> None:
     """Mark the session a start under way registers: that start may have read the record
     before it changed. A start is over in the step that shows its session, so each look
     asks for the session after the start: none then means the start left none."""
-    from kiro_crew.acp import grant_reinject_fabric
+    from kiro_crew.agent_sdk import grant_reinject_fabric
 
     loop = asyncio.get_running_loop()
     end = loop.time() + START_FOLLOW_SECS

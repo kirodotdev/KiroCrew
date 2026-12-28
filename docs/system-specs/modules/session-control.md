@@ -1394,7 +1394,7 @@ Delivery is at a turn boundary: KAS marks the provider
 turn), claude, codex and pi go through `crewmate_worker_reload.reload_if_idle`. The
 re-injection closes the session, which ends every command it runs in the background, so
 on KAS a grant, or its withdrawal, to a busy worker is owed instead
-(`acp/grant_reinject_fabric.py`): it becomes main's mark at the first turn that finds no
+(`agent_sdk/grant_reinject_fabric.py`): it becomes main's mark at the first turn that finds no
 background command running and no turn that reports one still to come. A settings change
 in between is applied as main does it and pays the grant too. The worker's notice waits
 with it (`_tell_when_free`), so no turn is told of servers it does not have; a worker

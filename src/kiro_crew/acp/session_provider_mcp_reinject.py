@@ -489,7 +489,7 @@ async def apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
         from kiro_crew.acp import front_upgrade_fabric
 
         await front_upgrade_fabric.upgrade_at_turn(self)
-        from kiro_crew.acp import grant_reinject_fabric
+        from kiro_crew.agent_sdk import grant_reinject_fabric
 
         grant_reinject_fabric.settle(self)
     if not getattr(self, "_mcp_reinject_pending", False):

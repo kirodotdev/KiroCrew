@@ -193,7 +193,7 @@ async def test_a_grant_during_a_start_marks_the_session_that_start_registers(mon
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
-    from kiro_crew.acp import grant_reinject_fabric
+    from kiro_crew.agent_sdk import grant_reinject_fabric
 
     owed: list[object] = []
     monkeypatch.setattr(grant_reinject_fabric, "owe", owed.append)
@@ -215,7 +215,7 @@ async def test_a_start_that_ends_between_two_looks_is_marked_too(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
-    from kiro_crew.acp import grant_reinject_fabric
+    from kiro_crew.agent_sdk import grant_reinject_fabric
 
     owed: list[object] = []
     monkeypatch.setattr(grant_reinject_fabric, "owe", owed.append)

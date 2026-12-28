@@ -15,8 +15,8 @@ from typing import Any
 import pytest
 from test_kas_mcp_live_reinject import _SID, _handle, _provider, _runtime
 
-from kiro_crew.acp import grant_reinject_fabric as owed
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.agent_sdk import grant_reinject_fabric as owed
 from kiro_crew.dashboard import continue_mcp_grant, queue_edit_hold
 from kiro_crew.dashboard.handlers import work_grant_mcp as grant
 from kiro_crew.testing.wait import async_wait_until
@@ -28,17 +28,17 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture(autouse=True)
-def _on(monkeypatch):
+def _on(_floor_monkeypatch):
     from kiro_crew.acp import session_provider_mcp_reinject
 
-    monkeypatch.setattr(session_provider_mcp_reinject, "runtime_fabric_on", lambda: True)
-    monkeypatch.setattr(bt, "STORE", type(bt.STORE)())
-    monkeypatch.setattr(grant, "_FREE_LOOK_SECS", 0)
+    _floor_monkeypatch.setattr(session_provider_mcp_reinject, "runtime_fabric_on", lambda: True)
+    _floor_monkeypatch.setattr(bt, "STORE", type(bt.STORE)())
+    _floor_monkeypatch.setattr(grant, "_FREE_LOOK_SECS", 0)
 
     async def drain(state, slot):
         return None
 
-    monkeypatch.setattr(queue_edit_hold, "drain_if_idle", drain)
+    _floor_monkeypatch.setattr(queue_edit_hold, "drain_if_idle", drain)
 
 
 def _job(status: str = bt.STATUS_RUNNING) -> None:

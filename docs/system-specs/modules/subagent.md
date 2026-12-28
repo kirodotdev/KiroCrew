@@ -2037,7 +2037,7 @@ execution record is derived and before the manager counts the submission:
   disk reads them at `session/load`, a kept KAS session still loaded is marked for
   wire re-injection, and the run's "not given" block reads the new set. A kept KAS
   session whose background command still runs takes them at its first turn after that
-  command (`acp/grant_reinject_fabric.py`), since the re-injection would end it. A kept
+  command (`agent_sdk/grant_reinject_fabric.py`), since the re-injection would end it. A kept
   session still loaded on any other backend keeps the servers it loaded with until it
   next loads: no reload is built for it. In both cases the reply's `mcp_note`
   (`continue_mcp_grant.NEXT_LOAD`) says this run continues without them. A child the
