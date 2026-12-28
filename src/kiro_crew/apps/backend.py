@@ -243,7 +243,7 @@ def _find_node_tool(name: str) -> str | None:
         return found
     from kiro_crew import env, soffice_discovery
 
-    for directory in env_wsl.without_windows_drives(env.augmented_path("").split(os.pathsep)):
+    for directory in env.augmented_path("").split(os.pathsep):
         if directory and os.path.isabs(directory):
             hit = soffice_discovery.which_within(os.path.join(directory, name), directory)
             if hit:

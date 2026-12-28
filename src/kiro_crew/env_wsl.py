@@ -39,5 +39,5 @@ def without_windows_drives(entries: Iterable[str]) -> list[str]:
 def path_without_windows_drives(path: str | None = None) -> str:
     """*path* (default: the inherited ``PATH``) minus its ``/mnt/<drive>`` folders on WSL."""
     if path is None:
-        path = os.environ.get("PATH", "")
+        path = os.environ.get("PATH", os.defpath)  # as shutil.which does when PATH is unset
     return os.pathsep.join(without_windows_drives(path.split(os.pathsep)))
