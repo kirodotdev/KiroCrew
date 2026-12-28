@@ -995,7 +995,9 @@ class TestCreate:
         monkeypatch.setattr(
             artifact_source,
             "windows_known_folder",
-            lambda fid, verify=True: str(moved) if fid == artifact_source._FOLDERID_DOWNLOADS else None,
+            lambda fid, verify=True: (
+                str(moved) if fid == artifact_source._FOLDERID_DOWNLOADS else None
+            ),
         )
         body = {
             "name": "moved",
