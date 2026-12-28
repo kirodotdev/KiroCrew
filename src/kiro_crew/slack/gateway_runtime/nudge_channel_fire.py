@@ -221,6 +221,7 @@ async def _fire_slack_inner_nudge(
         # unattended turn for a channel the policy does not admit.
         logger.warning("AutoNudge: slack channel refused by policy for loop %s", loop.id)
         return _delivery_result(wake_message, MonitorDispatchResult.UNAVAILABLE)
+    from kiro_crew.llm_helpers import _billing_stats
     from kiro_crew.messaging import privacy_mode
 
     class _ThreadPrivate(Exception):
@@ -232,11 +233,7 @@ async def _fire_slack_inner_nudge(
             raise _ThreadPrivate
 
     _prompt_ran = False
-
-    def _saw_event(_event: object = None) -> None:
-        # A provider event: a prompt of this wake was written and the engine answered it.
-        nonlocal _prompt_ran
-        _prompt_ran = True
+    _ran_stats: object = None
 
     async def _refusal(*, restore: bool = True) -> MonitorDispatchResult | None:
         """How to answer a wake in a Temporary or Incognito thread, or None; SEL-recorded.
@@ -330,6 +327,14 @@ async def _fire_slack_inner_nudge(
         else:
             client, is_new, _resumed = await self.sessions.get_or_create(key, wait_if_busy=False)
         _acquired = True
+
+        def _saw_event(_event: object = None) -> None:
+            # A provider event: a prompt of this wake was written and the engine answered it.
+            # Its stats object is kept: a refused next prompt leaves fresh, empty ones behind.
+            nonlocal _prompt_ran, _ran_stats
+            _prompt_ran = True
+            _ran_stats = _billing_stats(client)
+
         _provider = self._cfg.agent.provider if hasattr(self, "_cfg") else "acp"
         # An auto-nudge cycle continues the NUDGED session's own conversation,
         # so it reads that session's silo — resolved from its recorded binding,
@@ -581,7 +586,14 @@ async def _fire_slack_inner_nudge(
                 loop.id,
             )
         _open_bookkeeping()
-        _turn_usage = provider_last_turn_usage(client)
+        if isinstance(cut, _ThreadPrivate) and wake_message is not None:
+            # A structured wake records its last prompt's stats. Here that is the last
+            # prompt that ran, not the refused one's empty counters.
+            from types import SimpleNamespace
+
+            _turn_usage = provider_last_turn_usage(SimpleNamespace(last_prompt_stats=_ran_stats))
+        else:
+            _turn_usage = provider_last_turn_usage(client)
         if _raw_dispositions:
             await self._report_monitor_completion(
                 loop,

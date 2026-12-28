@@ -385,9 +385,12 @@ CUTS = [
     (None, "first", False, 0, None, ["monitor_fire"]),
     (None, "busy", False, 0, None, ["monitor_fire"]),
     (None, "continuation", False, 1, 2.0, ["drain", "monitor_fire"]),
+    (None, "third", False, 1, 3.0, ["drain", "monitor_fire"]),
     (None, "timeout", False, 1, 2.0, ["drain"]),
     (MONITOR_WAKE, "first", DENIED, 0, None, ["monitor_fire"]),
-    (MONITOR_WAKE, "continuation", SENT, 1, 0.0, ["drain", "monitor_fire"]),
+    (MONITOR_WAKE, "continuation", SENT, 1, 2.0, ["drain", "monitor_fire"]),
+    (MONITOR_WAKE, "late_reset", SENT, 1, 2.0, ["drain", "monitor_fire"]),
+    (MONITOR_WAKE, "third", SENT, 1, 1.0, ["drain", "monitor_fire"]),
     (MONITOR_WAKE, "timeout", SENT, 1, 0.0, ["drain"]),
 ]
 
@@ -398,7 +401,10 @@ async def test_a_cut_turn_is_settled_by_whether_a_prompt_ran(
     monkeypatch, caplog, audits, wake, case, answer, rows, credits, order
 ):
     """The real collector and driver: a refused first prompt, prompt-busy retry and
-    continuation, and a real timeout on a continuation, which takes the path main has."""
+    continuation, and a real timeout on a continuation, which takes the path main has.
+
+    A refused continuation's row is the plain wake's sum, and for a structured wake the
+    stats of the last prompt that ran: 1.0 when a second prompt ran before the refusal."""
     orch, _calls = _wake(monkeypatch)
     monkeypatch.setattr(gw, "stream_and_collect", llm_helpers.stream_and_collect)
     monkeypatch.setattr(llm_helpers, "_PROMPT_BUSY_DELAY", 0)
@@ -413,33 +419,40 @@ async def test_a_cut_turn_is_settled_by_whether_a_prompt_ran(
     claim = AsyncMock(return_value=True)
     hook = MonitorCompletionHook("loop-1", "fp", AsyncMock(), authorization_callback=claim)
     orch._monitor_completion_hook = lambda loop: hook if wake else None
-    sent = []
+    sent, ran = [], 2 if case == "third" else 1
 
     class _Client:
-        """Resets its per-turn counters before each prompt, as the session handle does."""
+        """Resets its per-turn counters before each prompt, as the session handle does;
+        ``late_reset`` resets them after the gate, as the direct client does."""
 
         last_prompt_stats = AcpPromptStats()
+
+        def _reset(self, late):
+            if late is (case == "late_reset"):
+                self.last_prompt_stats = self.last_prompt_stats.carry_over()
 
         async def cancel(self):
             return None
 
         async def stream(self, message, *, prompt_gate=lambda: None, **_kw):
-            self.last_prompt_stats = self.last_prompt_stats.carry_over()
-            if case == "first" or (sent and case != "timeout"):
+            self._reset(False)
+            if case == "first" or (len(sent) >= ran and case != "timeout"):
                 privacy_mode.mark_temporary(THREAD)  # lands before this write
             prompt_gate()
+            self._reset(True)
             sent.append(message)
             if case == "busy":
                 raise AcpPromptBusy("prompt already in progress")
             if case == "timeout" and len(sent) == 2:
                 await asyncio.Event().wait()
-            self.last_prompt_stats.credits = 2.0
+            self.last_prompt_stats.credits = [2.0, 1.0][len(sent) - 1]
             yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="partial")
             yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_TOOL_STALL, text=STALL)
 
     orch.sessions.get_or_create = AsyncMock(return_value=(_Client(), True, False))
     assert await orch._fire_slack_nudge(_loop(THREAD), wake) is answer
-    assert len(sent) == {"first": 0, "timeout": 2}.get(case, 1) and usage_row.await_count == rows
+    assert len(sent) == {"first": 0, "timeout": 2, "third": 2}.get(case, 1)
+    assert usage_row.await_count == rows
     assert credits is None or usage_row.await_args.kwargs["usage"].credits == credits
     assert [a["tool_name"] for a in audits] == order
     assert ("timed out after" in caplog.text) is (case == "timeout")
