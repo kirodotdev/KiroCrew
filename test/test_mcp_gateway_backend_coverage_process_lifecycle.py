@@ -442,14 +442,16 @@ class TestBackgroundTasksAndShutdown:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("argv", "warns"),
+        ("argv", "distro"),
         [
-            (("wsl.exe", "-d", "Ubuntu", "--", "python3", "s.py", "--api-key", "tok"), True),
-            (("C:\\Windows\\System32\\WSL.EXE", "--", "python3", "s.py"), True),
-            (("python3", "s.py"), False),
-            ((), False),
-            (("wsl.exe", "--exec", "python3", "-d", "server.py"), True),
-            (("wsl.exe", "--shell-type", "login", "-d", "Ubuntu", "python3", "s.py"), True),
+            (("wsl.exe", "-d", "Ubuntu", "--", "python3", "s.py", "--api-key", "tok"), "Ubuntu"),
+            (("C:\\Windows\\System32\\WSL.EXE", "--", "python3", "s.py"), "default"),
+            (("python3", "s.py"), None),
+            ((), None),
+            (("wsl.exe", "--exec", "python3", "-d", "server.py"), "default"),
+            (("wsl.exe", "--shell-type", "login", "-d", "Ubuntu", "python3", "s.py"), "Ubuntu"),
+            (("wsl.exe", "--distribution-id", "{0a1b}", "--exec", "python3"), "id {0a1b}"),
+            (("wsl.exe", "--system", "--exec", "python3"), "system"),
         ],
     )
     async def test_forced_stop_of_wsl_launch_warns_linux_side_may_survive(
@@ -457,7 +459,7 @@ class TestBackgroundTasksAndShutdown:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
         argv: tuple[str, ...],
-        warns: bool,
+        distro: str | None,
     ) -> None:
         monkeypatch.setattr(
             backend_mod.platform_compat, "kill_process_tree_async", AsyncMock(return_value=True)
@@ -465,10 +467,9 @@ class TestBackgroundTasksAndShutdown:
         backend = _make_backend()
         backend.launch_argv = argv
         await backend.shutdown(timeout=0)
-        assert ("stop acted on the Windows launcher" in caplog.text) is warns
-        if warns:
-            expected = "Ubuntu" if "Ubuntu" in argv else "default"
-            assert f"distribution={expected}" in caplog.text
+        assert ("stop acted on the Windows launcher" in caplog.text) is (distro is not None)
+        if distro is not None:
+            assert f"distribution={distro})" in caplog.text
         assert "--api-key" not in caplog.text
 
     @pytest.mark.asyncio

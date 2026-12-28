@@ -25,7 +25,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import ntpath
 import time
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
@@ -767,7 +766,8 @@ async def recycle_if_idle(self: Backend) -> bool:
 
 
 def _wsl_distribution(argv: tuple[str, ...]) -> str:
-    """The ``-d`` / ``--distribution`` value among ``wsl.exe``'s own options, else ``""``.
+    """The distribution ``wsl.exe``'s own options pick (``-d``, ``--distribution-id``,
+    ``--system``), else ``""`` for the default one.
 
     Reading stops at ``--``, ``-e``, ``--exec`` or the first bare word: past those
     the args are the Linux command's, whose ``-d`` is not a distribution.
@@ -777,6 +777,10 @@ def _wsl_distribution(argv: tuple[str, ...]) -> str:
         arg = argv[i]
         if arg in ("-d", "--distribution"):
             return argv[i + 1] if i + 1 < len(argv) else ""
+        if arg == "--distribution-id":
+            return f"id {argv[i + 1]}" if i + 1 < len(argv) else ""
+        if arg == "--system":
+            return "system"
         if arg in ("-u", "--user", "--cd", "--shell-type"):
             i += 2
         elif arg.startswith("-") and arg not in ("--", "-e", "--exec"):
@@ -795,8 +799,10 @@ def _warn_wsl_survivor(pid: int, argv: tuple[str, ...]) -> None:
     args are left out of the line: they can carry a credential.
     """
     # Same test as ``doctor_deadpath._runs_in_wsl``, spelled here: that module is not
-    # loaded in the daemon, and a late import after the kill can raise mid-stop.
-    if not argv or ntpath.basename(argv[0]).casefold().removesuffix(".exe") != "wsl":
+    # loaded in the daemon, and a late import after the kill can raise mid-stop. No
+    # ``ntpath`` import either: the facade re-exports this module's bindings.
+    name = argv[0].replace("\\", "/").rsplit("/", 1)[-1] if argv else ""
+    if name.casefold().removesuffix(".exe") != "wsl":
         return
     logger.warning(
         "backend pid=%s was a wsl.exe launch (distribution=%s): the stop acted on the "
