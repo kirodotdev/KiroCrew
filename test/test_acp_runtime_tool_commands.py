@@ -55,7 +55,10 @@ runner = subprocess.Popen(["sh", "-c", "while :; do sleep 0.05; done"],
 print(runner.pid, flush=True)
 time.sleep(600)
 """
-_TIMEOUT_JOB = "timeout 600 sh -c 'while :; do sleep 0.05; done' & wait"
+# A job that moves itself to a process group of its own inside the command's
+# session, as ``timeout`` does, written out so no host tool decides it.
+_JOB = "import os, time\n" "os.setpgid(0, 0)\n" "while True:\n" "    time.sleep(0.05)\n"
+_GROUP_JOB = f"{sys.executable} -c '{_JOB}' & wait"
 _ENGINE = """
 import subprocess, sys, time
 server = subprocess.Popen([sys.executable, "-c", {server!r}],
@@ -136,7 +139,7 @@ def _reap_instance(instance: str) -> None:
             continue
 
 
-async def _start_engine(tmp_path, instance: str, command: str = _TIMEOUT_JOB):
+async def _start_engine(tmp_path, instance: str, command: str = _GROUP_JOB):
     env = {
         **os.environ,
         KIROCREW_SPAWNED_ENV: KIROCREW_SPAWNED_VALUE,
@@ -158,8 +161,9 @@ async def _start_engine(tmp_path, instance: str, command: str = _TIMEOUT_JOB):
         line = await finished(proc.stdout.readline(), "the engine handshake")
         cmd, runner = (int(p) for p in line.split())
     except BaseException:
+        # A handshake that never named the pids: the token still finds them.
         _reap_instance(instance)
-        _reap_session(cmd)
+        _kill_group(proc.pid)
         await finished(proc.wait(), "the engine reap")
         raise
     return proc, cmd, runner
@@ -319,13 +323,13 @@ async def test_a_member_the_vouch_cannot_reach_is_reported_left(tmp_path):
     """A job started with a clean environment carries no token: it is left, not ended."""
     instance = secrets.token_hex(8)
     rt, _, _ = _make_runtime()
-    command = "env -i timeout 600 sh -c 'while :; do sleep 0.05; done' & wait"
+    command = f"env -i {_GROUP_JOB}"
     proc, cmd, runner = await _start_engine(tmp_path, instance, command)
     reader = None
     try:
         reader = await _recorded(rt, proc, instance, cmd)
         await _stop_reader(reader)
-        # The ``timeout`` process lives for the whole test; its ``sleep`` children churn.
+        # The job's own group: its leader lives for the whole test.
         (job,) = (p for p in _session_groups(cmd) if p != cmd)
         os.kill(proc.pid, signal.SIGKILL)
         await finished(proc.wait(), "the engine reap")

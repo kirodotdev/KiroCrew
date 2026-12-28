@@ -112,11 +112,18 @@ def find_tool_commands(root: int) -> dict[int, str]:
 
 
 def _still_running(commands: Mapping[int, str]) -> dict[int, str]:
-    """The entries of *commands* whose leader is still the process recorded, not a zombie."""
+    """The entries of *commands* whose leader is still the process recorded, not a zombie.
+
+    A record that cannot be read while the pid still answers is kept: an unread
+    leader is unresolved, never proof that it ended.
+    """
     running: dict[int, str] = {}
     for pid, start in commands.items():
         stat = platform_compat.read_proc_stat(pid)
-        if stat is not None and str(stat.start_ticks) == start and stat.state not in ("Z", "X"):
+        if stat is None:
+            if platform_compat.pid_exists(pid):
+                running[pid] = start
+        elif str(stat.start_ticks) == start and stat.state not in ("Z", "X"):
             running[pid] = start
     return running
 
@@ -192,33 +199,58 @@ def end_tool_commands_sync(
     return [pid for pid in ended if pid not in left], left
 
 
+def _read_commands(root: int, record: Mapping[int, str]) -> tuple[dict[int, str], dict[int, str]]:
+    """``(kept, found)``: the recorded commands still running, then the ones running now."""
+    return _still_running(record), find_tool_commands(root)
+
+
+async def _woken(runtime: AcpRuntime, delay: float) -> bool:
+    """Wait *delay*; True as soon as a new tool frame arrives instead."""
+    wake = _wake_event(runtime)
+    try:
+        await asyncio.wait_for(wake.wait(), delay)
+    except asyncio.TimeoutError:
+        return False
+    wake.clear()
+    return True
+
+
+def _wake_event(runtime: AcpRuntime) -> asyncio.Event:
+    wake = getattr(runtime, "_tool_command_wake", None)
+    if wake is None:
+        wake = runtime._tool_command_wake = asyncio.Event()
+    return wake
+
+
 async def _capture(runtime: AcpRuntime) -> None:
     """Add the commands the engine runs now to the record, under the root's identity."""
     pid = runtime._pid  # pid-owner-ok: the runtime reads its own root
     if pid is None or not runtime._root_identity_holds():
         return
-    loop = asyncio.get_running_loop()
-    found = await loop.run_in_executor(subprocess_executor(), find_tool_commands, pid)
-    # The identity holds for the same number, so the walk was this root's.
-    if not runtime._root_identity_holds():
-        return
-    kept = await loop.run_in_executor(
-        subprocess_executor(), _still_running, dict(getattr(runtime, "_tool_commands", {}))
+    record = dict(getattr(runtime, "_tool_commands", {}))
+    kept, found = await asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(), _read_commands, pid, record
     )
-    runtime._tool_commands = {**kept, **found}
+    # The identity holds for the same number, so the walk was this root's. Published
+    # with no await in between, so a cancel cannot drop a command already found.
+    if runtime._root_identity_holds():
+        runtime._tool_commands = {**kept, **found}
 
 
 async def _scan(runtime: AcpRuntime) -> None:
     """Read the tree at a tool frame and at each follow-up, while frames keep coming."""
     try:
-        while True:
-            runtime._tool_command_rescan = False
+        restart = True
+        while restart:
+            restart = False
+            _wake_event(runtime).clear()
             await _capture(runtime)
             for delay in _FOLLOW_UPS_SECS:
-                await asyncio.sleep(delay)
+                # A new frame reads the tree at once and starts the follow-ups again.
+                if await _woken(runtime, delay):
+                    restart = True
+                    break
                 await _capture(runtime)
-            if not getattr(runtime, "_tool_command_rescan", False):
-                return
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -231,7 +263,7 @@ def note_tool_call(runtime: AcpRuntime) -> None:
         return
     task = getattr(runtime, "_tool_command_scan", None)
     if task is not None and not task.done():
-        runtime._tool_command_rescan = True
+        _wake_event(runtime).set()
         return
     runtime._tool_command_scan = asyncio.ensure_future(_scan(runtime))
 
