@@ -841,9 +841,9 @@ says, and nothing its turn writes, becomes something Crew remembers
   display-only ones (`history_consolidation_span._never_prompted`). They stay in the snapshot
   and the offset passes them.
 - **Writes during the turn.** The routes that write lessons, memories, memory ratings, pinned
-  memory, a Bot's own notes and Library documents answer 403 `external_message_turn` while the
-  slot's `_turn_out_of_memory` is set (`external_turns.external_turn_active`). Memory reads
-  work as usual.
+  memory, waiting-on-you cards, a Bot's own notes and Library documents answer 403
+  `external_message_turn` while the slot's `_turn_out_of_memory` is set
+  (`external_turns.external_turn_active`). Memory reads work as usual.
 - **Not covered.** `kirocrew learn add` run in the agent's own shell, a direct file edit, and
   the text quoted in a later message of the person's own, and a background job's end that
   the agent reads inside a turn of the person's. A message the turn sends to

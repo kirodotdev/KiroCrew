@@ -11,16 +11,17 @@ or drops it.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.chat_handlers import logger
+    from kiro_crew.dashboard.chat_handlers import _api_chat_send, logger
 
 
 #: Request key the send path stamps when the person typed into a Crew Mode worker:
-#: ``(root, worker, message)``, read by ``chat_send.api_chat`` once the send succeeded.
+#: ``(root, worker, message)``, read by :func:`api_chat` once the send succeeded.
 _CREW_PERSON_STEER = "kirocrew_crew_person_steer"
 
 #: Queue-entry key naming ``(root, worker)`` on a person's queued send into a
@@ -217,3 +218,72 @@ def _person_crew_worker_root(request: web.Request, state: Any, slot: Any, app: s
     except Exception:
         logger.debug("crew steer: could not tell whether this send is to a worker", exc_info=True)
         return ""
+
+
+async def api_chat(request: web.Request) -> web.StreamResponse:
+    """POST /api/chat — send message to a slot, stream response via SSE.
+
+    A send the person types into a Crew Mode worker's own composer is a steer, the
+    same as the side panel's steer route: once it was accepted, the one person-steer
+    transaction (``crew_workers.person_steer``) writes its ``steer`` event on the
+    ledger that holds the worker's item. The JSON receipt answers once the message
+    is delivered or queued, with ``ledger_pending``: the record is written in the
+    background (``record_crew_steer_later``), and a failed one reaches the composer
+    over the socket, so it never shows a recorded steer that was only delivered.
+    """
+    from kiro_crew.dashboard.waiting_on_you_events import RESERVATION_REQUEST_KEY, release_answer
+
+    try:
+        resp = await _api_chat_send(request)
+    finally:
+        release_answer(request.get(RESERVATION_REQUEST_KEY))
+    pending = request.get(_CREW_PERSON_STEER)
+    # Only an accepted send is a steer; its receipt is always a plain 200.
+    if not pending or resp.status != 200:
+        return resp
+    root, worker, message = pending
+
+    receipt: Any = None
+    if isinstance(resp, web.Response) and resp.content_type == "application/json":
+        try:
+            receipt = json.loads(resp.text or "{}")
+        except ValueError:
+            receipt = None
+    if isinstance(receipt, dict) and receipt.get("stopped"):
+        # Stop landed while the send was held: nothing reached the crew member.
+        return resp
+    if isinstance(receipt, dict) and receipt.get("steered") is True:
+        # Written into the running turn, not read yet: recorded when the turn reads
+        # it (``crew_steer_consumed``), never if the person takes it back first.
+        receipt.update(ledger_event=None, ledger_error=None, ledger_pending=True)
+        return web.json_response(receipt)
+    state = request.app["state"]
+    queue_id = receipt.get("queue_id") if isinstance(receipt, dict) else None
+    if isinstance(receipt, dict) and receipt.get("queued") is True and not queue_id:
+        # The turn's teardown requeued the steer while it was being written. The
+        # hold set before the write already moved onto its entry
+        # (``crew_steer_requeued``), and the drain may have delivered and recorded
+        # it by now: record nothing here, and never look the entry up by its text.
+        receipt.update(ledger_event=None, ledger_error=None, ledger_pending=True)
+        return web.json_response(receipt)
+    if isinstance(queue_id, str) and queue_id:
+        # Queued, not delivered: the steer is recorded when the drain hands the
+        # entry to the worker (with its text as edited then), and never when the
+        # person cancels it first (edge review R2 F5).
+        slot = (getattr(state, "_slots", None) or {}).get(worker)
+        entry = next(
+            (e for e in (getattr(slot, "_queue", None) or []) if e.get("id") == queue_id),
+            None,
+        )
+        if entry is not None:
+            mark_crew_steer(entry, root, worker)
+            receipt.update(ledger_event=None, ledger_error=None, ledger_pending=True)
+            return web.json_response(receipt)
+    # Delivered now. The record waits on the board lock and the crew-log writer,
+    # which a busy writer holds past the client's send timeout, so it runs in the
+    # background in send order; a failure reaches the composer over the socket.
+    record_crew_steer_later(state, root, worker, message)
+    if isinstance(receipt, dict):
+        receipt.update(ledger_event=None, ledger_error=None, ledger_pending=True)
+        return web.json_response(receipt)
+    return resp

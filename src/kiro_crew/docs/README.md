@@ -41,6 +41,7 @@ organized for someone browsing the repository.
 | [knowledge-library-how-it-works.md](knowledge-library-how-it-works.md) | How the knowledge graph is built from your documents. |
 | [dashboard.md](dashboard.md) | The web dashboard: multi-session chat, memory management, live metrics. |
 | [agent-questions.md](agent-questions.md) | Letting an agent pause mid-turn to ask a clickable question. |
+| [waiting-on-you.md](waiting-on-you.md) | Letting an agent pin what it needs from you above the composer until you answer it. |
 | [followup-suggestions.md](followup-suggestions.md) | Agent-proposed next steps above the composer. |
 | [feature-tips.md](feature-tips.md) | Personalized tips pointing at features you have not used. |
 | [feature-videos.md](feature-videos.md) | Short intro clips for features this install has not used yet. |

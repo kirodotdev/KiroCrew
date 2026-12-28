@@ -242,6 +242,7 @@ class TestFirstAnswerDropsTheMarker:
             _irreversible_consumption_reported=False,
             _consumed_reported=True,
             _first_turn_history_assembled=assembled,
+            _waiting_on_you_shown=None,
             slot=SimpleNamespace(key="chat-1-abc"),
             session_key=KEY,
             state=SimpleNamespace(sessions=sessions),

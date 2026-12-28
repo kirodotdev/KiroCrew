@@ -528,5 +528,6 @@
   "pages.mcpServers.staged",
   "pages.mcpServers.own_add_many",
   "pages.mcpServers.own_ignored",
-  "pages.connectionsPage.copy_addresses"
+  "pages.connectionsPage.copy_addresses",
+  "components.waitingOnYou.more_count"
 ]

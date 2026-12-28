@@ -121,6 +121,8 @@ export type {
   CrewTimelineMark,
   CrewTimelineSegment,
   PersonAsk,
+  WaitingOnYouAsk,
+  WaitingOnYouOption,
 } from './index.chat'
 export type {
   PullRequestCommit,
