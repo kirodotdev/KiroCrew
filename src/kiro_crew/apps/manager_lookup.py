@@ -291,10 +291,22 @@ def _app_agent_names(
     marks a shipped builtin's package root: its hardlinked ``app.json`` and the
     specs that pass the path screen are admitted by their RECORD digest.
     """
+    stems = _app_agent_stems(app_name, manifest, app_root, shipped=shipped)
+    return {*stems, *stems.values()}
+
+
+def _app_agent_stems(
+    app_name: str, manifest: AppManifest, app_root: Path, *, shipped: bool = False
+) -> dict[str, str]:
+    """The ``<app>--<name>`` stem registration files each agent of *app_name* under, and that name.
+
+    The one screened pass over the app's own agent entries; :func:`_app_agent_names` is its
+    stems and its names together.
+    """
     from kiro_crew.apps import bridges  # bridges imports this module
     from kiro_crew.apps.manifest import _app_path_refusal, screen_app_path
 
-    names: set[str] = set()
+    stems: dict[str, str] = {}
     screened_root = screen_app_path(app_root) if manifest.agents else None
     accepted = [
         rel
@@ -312,9 +324,8 @@ def _app_agent_names(
             continue
         name = data.get("name", Path(rel.replace("\\", "/")).stem)
         if isinstance(name, str) and name:
-            names.add(name)
-            names.add(bridges._safe_link_name(bridges._namespace(app_name, name)))
-    return names
+            stems[bridges._safe_link_name(bridges._namespace(app_name, name))] = name
+    return stems
 
 
 def owning_app_for_agent(
@@ -390,6 +401,20 @@ def _declared_agents(entry: Path) -> tuple[str, bool, frozenset[str]] | None:
     reads it. An app that declares no agent answers no names, and its label and
     state are not read.
     """
+    return _entry_agents(entry, _app_agent_names)
+
+
+def _registration_targets(entry: Path) -> frozenset[str] | None:
+    """The file stems registration writes *entry*'s own agents under, or ``None`` when
+    *entry* is not a readable app. Read as :func:`_declared_agents` reads its names."""
+    read = _entry_agents(entry, _app_agent_stems)
+    return None if read is None else read[2]
+
+
+def _entry_agents(
+    entry: Path, collect: Callable[..., Any]
+) -> tuple[str, bool, frozenset[str]] | None:
+    """:func:`_declared_agents`' read of *entry*, its agents gathered by *collect*."""
     raw_meta = _owner_json(entry / INSTALLED_META_FILENAME)
     if raw_meta is None:
         return None
@@ -407,7 +432,7 @@ def _declared_agents(entry: Path) -> tuple[str, bool, frozenset[str]] | None:
     manifest = AppManifest.from_dict(raw_manifest)
     if not manifest.agents:
         return "", False, frozenset()
-    names = frozenset(_app_agent_names(entry.name, manifest, root, shipped=shipped))
+    names = frozenset(collect(entry.name, manifest, root, shipped=shipped))
     if not names:
         return "", False, names
     label = manifest.displayName.strip() or entry.name

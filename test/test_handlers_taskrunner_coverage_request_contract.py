@@ -595,11 +595,12 @@ async def test_a_caller_with_no_app_claim_names_any_agent(
 
 #: Names ``exampleapp`` sends, and whether each is its own. ``helper`` is the nameless spec's
 #: bare stem: the resolver picks no file for it, so only the filed stem reaches that agent.
-_OWN = ["named", "exampleapp--named", "exampleapp--helper", "exampleapp--foo"]
+_OWN = (
+    "named exampleapp--named exampleapp--helper exampleapp--foo exampleapp--exampleapp--foo".split()
+)
 _STEMS = dict.fromkeys(_OWN, True) | dict.fromkeys(
     "helper x nb otherapp--x otherapp--nb exampleapp--x exampleapp--otherapp--x "
-    "exampleapp--exampleapp--helper exampleapp--exampleapp--foo EXAMPLEAPP--helper exampleapp--Helper "
-    "exampleapp--helper.json "
+    "exampleapp--exampleapp--helper EXAMPLEAPP--helper exampleapp--Helper exampleapp--helper.json "
     "exampleapp/helper ownerbot exampleapp--ownerbot exampleapp--notes exampleapp--secret topsecret "
     "exampleapp--handmade".split(),
     False,
@@ -652,7 +653,7 @@ async def test_a_filed_stem_that_cannot_be_proved_is_refused(
     elif case == "no-install-record":
         (manager.app_dir("exampleapp") / manager.INSTALLED_META_FILENAME).unlink()
     else:  # through the facade, as the handler reads it
-        monkeypatch.setattr(manager, "_declared_agents", MagicMock(side_effect=OSError()))
+        monkeypatch.setattr(manager, "_registration_targets", MagicMock(side_effect=OSError()))
     req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": sent})
     resp = await handler(req)
     assert (resp.status, _body(resp)["code"]) == (403, "not_own_agent")

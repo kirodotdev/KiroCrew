@@ -62,23 +62,17 @@ def _own_filed_stem(app: str, agent: str) -> bool:
     """Whether *agent* is the ``<app>--<name>`` stem the app bridge filed an agent of *app* under.
 
     The only name of a spec that declares none: the session resolver picks its file by stem.
-    Own only when *app*'s manifest lists the stem, read where registration reads it, and the
-    resolver picks ``<agent>.json`` in the user agents folder. Blocking; a fault is not own.
+    Own only when the stem is a registration target of *app*'s own agent entries, read where
+    registration reads them, and the resolver picks ``<agent>.json`` in the user agents folder.
+    Blocking; a fault is not own.
     """
     from kiro_crew.agent import session_agent_spec_path
-    from kiro_crew.apps.manager import _declared_agents, app_dir
+    from kiro_crew.apps.manager import _registration_targets, app_dir
     from kiro_crew.config.paths import kiro_agents_dir
 
     try:
-        # The declared set holds names and stems alike, and a declared name is never read as
-        # a stem: the part after the prefix must be a declared name that is itself no stem.
-        # shortcut: a no-name spec whose file stem starts with ``<app>--`` is refused by its
-        # filed stem; upgrade when ``_declared_agents`` tells names from stems.
-        name = agent.removeprefix(f"{app}--")
-        if name == agent or name.startswith(f"{app}--"):
-            return False
-        declared = _declared_agents(app_dir(app))
-        if declared is None or name not in declared[2]:
+        targets = _registration_targets(app_dir(app))
+        if targets is None or agent not in targets:
             return False
         path = session_agent_spec_path(agent)
         return (
