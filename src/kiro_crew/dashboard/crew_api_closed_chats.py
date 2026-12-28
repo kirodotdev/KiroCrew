@@ -1,7 +1,8 @@
 """Which closed dashboard chat a Crew API chat id names, for the close and reopen routes
 (``crew_api_chat_close``), the machine owner only. No route lists the closed chats.
 
-A closed chat is a saved transcript no open chat holds. A close marks its line ``closed``;
+A closed chat is a saved transcript no open chat holds; a workflow's result tab that shows
+the transcript is not that chat. A close marks its line ``closed``;
 for such a line the open list's own rule is the only one, so every chat the open list
 shows is found once it is closed. A line without the mark, of a chat a restart did not
 open again or one saved before the mark existed, must also pass the stricter test of the
@@ -189,7 +190,14 @@ async def closed_chats(state: Any, ctx: _Context) -> tuple[list[ClosedChat], boo
     )
     found, complete = await asyncio.to_thread(_scan, log, ctx, restoring=restoring)
     # On the loop and after the read: a chat reopened during it is open, not closed.
-    is_open = _open_row_test(state)
+    is_open = _open_row_test(
+        state,
+        [
+            slot
+            for slot in state._slots.values()
+            if not crew_api_chat_rows.is_result_tab(slot.key, slot)
+        ],
+    )
     return [chat for chat in found if not is_open(chat.stem)], complete
 
 

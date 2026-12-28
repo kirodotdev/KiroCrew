@@ -241,12 +241,12 @@ function NeedsMeCard({ identity, drafts, inFlight, row, focusReply, cardRef, dra
 
   const summary = useQuery({
     queryKey: ['session-summary', slotKey],
-    queryFn: () => api.sessionSummary(slotKey),
+    queryFn: ({ signal }) => api.sessionSummary(slotKey, signal),
     enabled: needsMe, staleTime: 30_000, retry: false,
   })
   const detail = useQuery({
     queryKey: ['needs-me-asks', slotKey, slot?.messages ?? 0, !!slot?.pending_approval],
-    queryFn: () => api.chatSlotDetail(slotKey, 80),
+    queryFn: ({ signal }) => api.chatSlotDetail(slotKey, 80, undefined, signal),
     // Also for an options reply: the row only carries a short preview of it.
     enabled: needsMe && (!!slot?.pending_approval || options.length > 0), staleTime: 0, retry: false,
   })

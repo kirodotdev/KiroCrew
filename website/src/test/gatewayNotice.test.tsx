@@ -504,7 +504,7 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       resolveGatewayNotice(row('notice', 'background_job_memory_stopped', { description: 'build', mb: 1024 }), [], 0),
     ).toEqual({
       card: 'notice',
-      text: 'Memory is critically low, so Kiro Crew is stopping the background task "build" in this chat. Of the background tasks it could measure and stop, this one used the most memory (1,024 MB).',
+      text: 'Memory is critically low, so Kiro Crew is stopping the background task "build" in this chat. It was one of the background tasks using the most memory (1,024 MB).',
       tone: 'warn',
     })
     // Where a harness behind the Windows mask can write, said before its first card.

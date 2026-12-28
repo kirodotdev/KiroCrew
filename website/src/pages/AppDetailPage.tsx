@@ -60,6 +60,7 @@ import { useGitMissingRefusal } from './AppDetailPageGitMissingNotice'
 import AppDetailPageMcpServers from './AppDetailPageMcpServers'
 import { openLocalSourceSwitch } from './appDetailPageLocalSwitch'
 import { StagedBotScopes } from './AppDetailBotGrants'
+import AppDetailServerDown from './AppDetailServerDown'
 import AppDetailStartup from './AppDetailStartup'
 import { selectionActionGrantLabel } from '../selectionActions/selectionActionRegistry'
 import type { AppInfo, NormalizedRegistryEntry, RegistryEntry } from './appDetailPageTypes'
@@ -1274,6 +1275,7 @@ export default function AppDetailPage() {
             <span className="text-ok text-sm block">{grantsApprovedMsg}</span>
           </div>
         )}
+        {app.installed && <AppDetailServerDown name={app.name} label={appDisplayName(app)} />}
         {app.installed && <AppDetailStartup key={app.name} name={app.name} />}
         {app.installed && <LinkOpenChoices appName={app.name} label={appDisplayName(app)} />}
 

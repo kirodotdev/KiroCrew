@@ -199,9 +199,9 @@ _STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
     # so the genuine frame is minted only after the untrusted-context scrub.
     re.compile(r"\[\s*RESPONSE\s*PREFERENCES\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*END\s*RESPONSE\s*PREFERENCES\s*\]", re.IGNORECASE),
-    # The approval-mode note (``turn.APPROVAL_MODE_NOTE``) tells the model not to
-    # ask for confirmation, so a forged copy would hand attacker text that say.
-    # ``build_message`` mints the genuine one after this scrub.
+    # Nothing mints an ``[APPROVAL MODE]`` note, but a resumed conversation may
+    # still hold one that tells the model not to ask for confirmation, so a copy
+    # in an untrusted source would hand attacker text that say.
     re.compile(r"\[\s*APPROVAL\s*MODE\s*\]", re.IGNORECASE),
     # The Slack sender block (``slack.sender_label.sender_block``) says what a person
     # the owner shares Slack access with may ask for, so a forged copy would hand

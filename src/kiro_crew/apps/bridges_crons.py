@@ -108,8 +108,12 @@ def _register_crons(app_name: str, manifest: AppManifest) -> list[str]:
     path.parent.mkdir(parents=True, exist_ok=True)
     # Atomic: the scheduler reads this file at every start, so a write cut off
     # part way must leave the previous definitions in place, not a torn file.
-    atomic_write(path, json.dumps(cron_defs, indent=2))
-    logger.info("Wrote %d cron definition(s) for app %s", len(cron_defs), app_name)
+    from kiro_crew.unchanged_file import already_written
+
+    text = json.dumps(cron_defs, indent=2)
+    if not already_written(path, text):
+        atomic_write(path, text)
+        logger.info("Wrote %d cron definition(s) for app %s", len(cron_defs), app_name)
     return registered
 
 
@@ -728,7 +732,11 @@ def _left_out_line(name: str, existing: Any, reason: str) -> str:
 
 
 async def register_app_crons_with_service(
-    app_name: str, cron_service: Any, refused: list[str] | None = None
+    app_name: str,
+    cron_service: Any,
+    refused: list[str] | None = None,
+    *,
+    create_folders: bool = True,
 ) -> list[str]:
     """Promote admitted app cron definitions into the running CronService.
 
@@ -763,6 +771,10 @@ async def register_app_crons_with_service(
     *refused*, when given, receives one line per entry this pass refused or failed
     to write (:func:`_left_out_line`: the entry's name and the reason the log
     gives), so enable and Sync can show the person what to fix.
+
+    ``create_folders=False`` is the gateway start's: a Schedule folder the manifest names
+    and that does not exist leaves the job ungrouped. A folder appears when a person
+    installs, enables or updates the app, never because the gateway was started.
     """
     if cron_service is None:
         return []
@@ -889,9 +901,9 @@ async def register_app_crons_with_service(
             # wholesale by its state, so this never writes it: a MISSING name is
             # created only through the dashboard's own folder service
             # (``cron_service.folder_creator``, set by the gateway's dashboard).
-            # Without one (the CLI), or on any other error, the job degrades to
-            # ungrouped with a logged warning rather than failing the app's
-            # enable — the job matters more than its grouping.
+            # Without one (the CLI), at gateway start, or on any other error, the
+            # job degrades to ungrouped with a logged warning rather than failing
+            # the app's enable: the job matters more than its grouping.
             folder_id = ""
             folder_ref = d.get("folder") or ""
             if folder_ref:
@@ -902,7 +914,7 @@ async def register_app_crons_with_service(
                 found = await asyncio.to_thread(lookup_cron_folder_id, folder_ref)
                 folder_id = found.folder_id
                 creator = getattr(cron_service, "folder_creator", None)
-                if found.missing and inspect.iscoroutinefunction(creator):
+                if create_folders and found.missing and inspect.iscoroutinefunction(creator):
                     folder_id, made_err = await creator(folder_ref)
                     found = found._replace(error=made_err)
                 if found.error:
@@ -1204,6 +1216,44 @@ async def disarm_app_crons_for_execution(
     return len(removed)
 
 
+def _cron_restore_denied(name: str, admitted: dict[str, int] | None = None) -> bool:
+    """Whether the execution decision keeps *name*'s stored jobs from coming back.
+
+    Blocking: it enumerates the shipped app directories and reads manifests.
+    """
+    _, root = _registration_source(name)
+    return bool(
+        _registration_denied(name, action="cron_boot_restore", app_root=root, admitted=admitted)
+    )
+
+
+def _judge_job_owners(owners: set[str] | None) -> tuple[set[str], list[str]]:
+    """Every installed app's name, and the ones whose jobs may not come back. Blocking.
+
+    Only an app that owns a job has one to lose, so no app outside *owners* is asked about.
+    ``None`` is a job store that could not be read: every app may own one, and taking the
+    first one's jobs off raises, which leaves the scheduler stopped.
+    """
+    from kiro_crew.apps.execution import audit_admitted_apps
+    from kiro_crew.spec_rebuild_memo import one_rebuild
+
+    admitted: dict[str, int] = {}
+    with one_rebuild():
+        enabled = {
+            name: bool(app_info.get("enabled"))
+            for app_info in list_apps(manifests=False)
+            if (name := app_info.get("name", ""))
+        }
+        refused = [
+            name
+            for name, on in enabled.items()
+            if (owners is None or name in owners)
+            and (not on or _cron_restore_denied(name, admitted))
+        ]
+    audit_admitted_apps(admitted, action="cron_boot_restore", caller="app_bridge")
+    return set(enabled), refused
+
+
 async def reconcile_app_crons_for_execution(cron_service: Any) -> list[str]:
     """Disarm persisted app jobs before the gateway starts cron timers.
 
@@ -1214,23 +1264,25 @@ async def reconcile_app_crons_for_execution(cron_service: Any) -> list[str]:
     if cron_service is None:
         return []
 
-    # list_apps() walks the apps dir (two file reads per app), and this runs on
-    # the gateway boot path — off the loop.
-    app_infos = await asyncio.to_thread(list_apps)
-    installed_names = {app_name for app_info in app_infos if (app_name := app_info.get("name", ""))}
     cron_owner_names: set[str] = set()
-    for job in cron_service.list_jobs(include_disabled=True):
+    for job in await cron_service.list_jobs_async(include_disabled=True):
         owner = str(getattr(job, "created_by", ""))
         if owner.startswith("app:") and owner != "app:":
             cron_owner_names.add(owner.removeprefix("app:"))
+    try:
+        cron_service.raise_if_store_unreadable()
+        owners_known = True
+    except CronStoreUnreadable:
+        owners_known = False  # it lists as empty: every app may own a job
+    if owners_known and not cron_owner_names:
+        return []  # no app has a job to lose
 
     disarmed: list[str] = []
 
-    def _restore_denied(name: str) -> bool:
-        # Source resolution enumerates shipped app directories and reads manifests,
-        # so the whole admission decision runs off the event loop.
-        _, root = _registration_source(name)
-        return bool(_registration_denied(name, action="cron_boot_restore", app_root=root))
+    # It reads each app's record, and this runs on the gateway boot path: off the loop.
+    installed_names, refused = await asyncio.to_thread(
+        _judge_job_owners, cron_owner_names if owners_known else None
+    )
 
     def _record_unreadable(name: str) -> bool:
         from kiro_crew.apps.manager import app_enabled_state
@@ -1269,7 +1321,7 @@ async def reconcile_app_crons_for_execution(cron_service: Any) -> list[str]:
     unreadable = await asyncio.to_thread(lambda: {n for n in candidates if _record_unreadable(n)})
     for app_name in candidates:
         if app_name in unreadable:
-            if await asyncio.to_thread(_restore_denied, app_name):
+            if await asyncio.to_thread(_cron_restore_denied, app_name):
                 paused = await _pause_app_crons(app_name)
                 logger.warning(
                     "Boot: paused %d persisted cron(s) for app %s; its record could not " "be read",
@@ -1308,17 +1360,7 @@ async def reconcile_app_crons_for_execution(cron_service: Any) -> list[str]:
                 app_name,
             )
 
-    for app_info in app_infos:
-        app_name = app_info.get("name", "")
-        if not app_name:
-            continue
-
-        should_disarm = not bool(app_info.get("enabled"))
-        if not should_disarm:
-            should_disarm = await asyncio.to_thread(_restore_denied, app_name)
-        if not should_disarm:
-            continue
-
+    for app_name in refused:
         removed = await disarm_app_crons_for_execution(app_name, cron_service)
         if removed:
             disarmed.append(app_name)

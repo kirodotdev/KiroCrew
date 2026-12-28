@@ -6765,7 +6765,9 @@ provider: it runs at `_prompt_depth` 1 to keep recovery inside the watch's one
 turn, but no outer frame ends it (`_TurnExit.monitor_wake`). When the slot's `_created_by` names a live Bot thread and
 this process witnessed the link (`_lineage_minted`, or `_reports_to_creator`
 stamped by `session_send`), the thread is woken with ONE hidden turn
-(`mate_welcome.dispatch_hidden_turn`, `human_seen=False`) built by
+(`mate_welcome.dispatch_hidden_turn`, `human_seen=False`). A thread that is still coming
+back after a restart gets the report once it is there; the record on disk has it from the
+turn's end, so a stop before that loses nothing. The turn is built by
 `report_prompt`: the `[Worker report]` envelope, the worker's title and key, and
 its reply scrubbed (`member_goals.scrub_text`), capped at 4,000 characters (held
 cut, with its cut flag) and fenced between `<<<worker reply` / `>>>end of worker
@@ -6930,14 +6932,17 @@ when that attempt failed, leaving the report held for the writer retry.
 The file holds at most 8 MiB. A report admitted as durable is never evicted to
 make room for another report. A report that does not fit stays in memory, so a
 restart before it is delivered can lose it, as it did before persistence.
-Deleting a Bot does not remove its kept reports. They are keyed by the thread key,
-which carries the private memory store every create allocates afresh, so a Bot
-re-made under a deleted Bot's slug has another thread and is never given them; they
-stay in the file under its size cap. A re-create that adopts the deleted Bot's kept
-store (`adopt_memory_store`) takes its thread, and so its kept reports, with it.
+Kept reports are keyed by the thread key, which carries the private memory store every
+create allocates afresh, so a Bot re-made under a deleted Bot's slug has another thread
+and is never given them. A re-create that adopts the deleted Bot's kept store
+(`adopt_memory_store`) takes its thread, and with it the reports the delete did not
+drop (below). A delete made from the CLI while a gateway runs drops nothing that
+gateway holds, so a re-create that adopts the store before that gateway restarts is
+given them.
 A flush whose thread's reports were dropped while it read the thread's page starts
 no wake.
-At start the writer merges the kept reports back before its first write. For the same worker, the newer in-memory reply, cut flag and unusable-server
+`start_dashboard`'s start passes (`server_runtime/start_around_tabs._start_after_tabs`) read the kept reports back only after the upgrade-notice pass
+(`offer_notices_then_restore_reports`), so a thread owed a notice gets it first. At start the writer merges the kept reports back before its first write. For the same worker, the newer in-memory reply, cut flag and unusable-server
 metadata stay, while its turn count includes the stored turns. Each thread's
 delivery is scheduled: a busy thread waits for its turn, a paused Bot for Resume,
 and a person's Stop, which is held in memory, does not outlast the
@@ -6945,7 +6950,19 @@ restart. A kept report whose thread had no slot at read-back is scheduled when
 `rehydrate_slot_from_history_async` publishes that slot, whether the user opens
 it, a check-in loads it, or the deferred-slot retry builds it. A restored parked
 send that is still held does not hold the reports back, so they can be delivered
-before it. A missing or closed slot leaves the report pending. The same flush delivers the refs an installed app sent
+before it. One the startup drain accepted keeps the thread busy, and when that drain ends
+(`_release_boot_acceptance`), the reports of every thread it accepted a card in are
+scheduled, outside the drain's accepted card ids, so a report turn never sends a card
+the start let go. While memory is not prepared no report is taken for delivery: a
+preparation under way is waited for, and a failed or stopped one leaves the reports
+pending and kept for the next start. A missing or closed slot leaves the report pending, and
+so does a thread its slug's DM binding no longer names (a Bot deleted and made again
+under its name while the old thread stayed open): no report turn starts there. Deleting a Bot drops the reports
+held for its threads once its workers have closed (`crew_removal._forget_reports`,
+the `worker report` rows of the delete's report), and a start drops the kept reports of
+a thread whose slug no crew on disk derives (`mate_pending_writer._claimed_threads`, for
+a delete no gateway saw). Both keep every report while another live crew derives the
+slug or the roster cannot be read whole (`member_roster.roster_slugs`). The same flush delivers the refs an installed app sent
 the Bot (`app_wakes`, written by `dashboard/app_bot_wake.py`, see
 [app-kit-platform](app-kit-platform.md) §32c) as one turn with crew-log actor
 `app`, after an owed upgrade notice and after the reports. The refs of the machine
@@ -7777,6 +7794,14 @@ left as it is, with one WARNING, until it is fixed or removed
 and the next write would drop the thread passes it still owes. Nothing is deleted: setting `kiro_agent` back rolls the Bot's
 new chats back; threads already moved stay on the conductor.
 
+**A start with nothing to move is cheap.** The pass runs before the chats come back, so
+its scan reads the user-level agents folder once whatever the number of Bots
+(`agent.claimed_agent_names`; a name no spec claims is shadowed by none, and one that is
+claimed still gets the full lookup), and asks whether a synced row was ever chatted with
+before it looks up that row's spec. The scan, and only the scan, runs inside
+`build_reuse.one_build`: a move grants tools by governance answers it must read fresh.
+The channel transcript pass before it tests each file's name before its link status.
+
 **Its pre-upgrade threads move with it**
 (`mate_config_migration.repoint_moved_threads`, after the repoints and on every
 boot that still owes it). A thread's own execution record names its old agent,
@@ -8599,8 +8624,8 @@ A sub-agent never gets a twin. The policy is never weakened: the copy that stays
 agent-rank one.
 
 Every other ask list (the `work_report` schema, the goal-conductor skill, the
-worker-debate guide, the Bot conductor and worker pieces, `config/prompt.md`, the
-`ask_question` nudge and the `[APPROVAL MODE]` note) points at "(a)-(e)" instead
+worker-debate guide, the Bot conductor and worker pieces, `config/prompt.md`, and the
+`ask_question` nudge) points at "(a)-(e)" instead
 of repeating it, and names no place for it. The lesson headers say a lesson
 that forbids an action still binds, and a lesson that says to wait or ask adds
 no ask case. `deny_notice.POLICY_REROUTE_TEXT` is the one reroute line a

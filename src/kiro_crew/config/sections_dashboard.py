@@ -77,6 +77,7 @@ LEGACY_FEATURE_PREVIEW_ALIASES: dict[str, str] = {"channel_servers": "slack_v2"}
 
 FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
     "slack_v2": ("mcp_events",),
+    "wecom_v2": ("mcp_events",),
 }
 
 #: Feature previews that read as on while the config does not name them. A person's
@@ -205,6 +206,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # (channel_servers.servers) at gateway start only while it and mcp_events are on.
     "slack_v2",
     "visual_refresh",
+    # Has server behavior: kiro_crew.channel_host.app_previews starts the WeCom
+    # channel servers (channel_servers.servers) at gateway start only while it and
+    # mcp_events are on.
+    "wecom_v2",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on
     # dashboard_save (schema, tool and save route) and the guide agents read.
     "widgets",
@@ -771,8 +776,8 @@ class DashboardConfig:
             "Cautious Boot After Crash",
             "When the gateway starts and finds a recent loop-stall crash dump "
             "(under 30 minutes old) from the previous instance, stagger the "
-            "startup burst — MCP servers, cron scheduler, app backends, "
-            "session restores — with short pauses instead of launching "
+            "startup burst (MCP servers, cron scheduler, app backends) "
+            "with short pauses instead of launching "
             "everything at once, so a host still under memory pressure is "
             "not pushed straight back into the same collapse.",
             restart=True,

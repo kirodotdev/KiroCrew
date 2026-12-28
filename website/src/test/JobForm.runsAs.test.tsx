@@ -117,7 +117,8 @@ describe('cron JobForm "Runs as" switch', () => {
     expect(screen.getByLabelText('Switch agent')).toHaveTextContent('kiro-review')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
-    expect(api.updateCron).toHaveBeenCalledWith('j1', expect.objectContaining({ agent: 'kiro-review' }))
+    // A reset pick would have moved `agent` and been sent; nothing moved.
+    expect(api.updateCron).not.toHaveBeenCalled()
   })
 
   it('clicking Mate again keeps the mate picked', () => {

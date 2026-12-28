@@ -545,7 +545,8 @@ async def test_however_many_jobs_run_a_steered_command_moves(monkeypatch):
             ]
             for n in range(25):
                 bt.STORE.get("other", f"j{n}").started_awake += limits.MAX_RUN_SECS
-            bt.STORE.get(sid, "moved").started_awake -= limits.MAX_RUN_SECS
+            # A second past it: exactly at it, a float can read as not due yet.
+            bt.STORE.get(sid, "moved").started_awake -= limits.MAX_RUN_SECS + 1
             limit.check()
             assert stopped == [("moved", bt.STOP_TIME_LIMIT)]
         finally:

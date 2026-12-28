@@ -54,6 +54,7 @@ import os
 import plistlib
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, replace
 from typing import Callable, NamedTuple
 
@@ -229,6 +230,8 @@ class _Unasked(NamedTuple):
     #: The windows on another Space that may be used.
     elsewhere: "tuple[macos_ffi.WindowInfo, ...]"
     cfg: PolicyConfig
+    #: The processes that have a window with a denied title there.
+    denied: "frozenset[int]"
 
 
 def _unasked() -> _Unasked:
@@ -296,12 +299,13 @@ def _unasked() -> _Unasked:
             program_bundle_id=_program_bundle_id(identity.executable),
         )
         apps.append(app)
-    return _Unasked(tuple(apps), tuple(refused), elsewhere, cfg)
+    denied = frozenset(w.pid for w in everything if policy.title_is_refused(w.title, cfg))
+    return _Unasked(tuple(apps), tuple(refused), elsewhere, cfg, denied)
 
 
 def _asked(seen: _Unasked) -> Listing:
     """:func:`listing` for the apps of *seen*: those on another Space are asked, all at once."""
-    apps, _, elsewhere, cfg = seen
+    apps, _, elsewhere, cfg, denied = seen
     silent: list[AppRef] = []
     refused = list(seen.refused)
     answers = _answers([a for a in apps if a.other_space and _may_be_asked(a, cfg)], elsewhere)
@@ -313,7 +317,9 @@ def _asked(seen: _Unasked) -> Listing:
                 silent.append(app)
                 continue
             app = _handed_out(app, elsewhere, handed)
-            if policy.title_is_refused(app.window_title, cfg):
+            # Without a title it can be a part, such as a popover, of one that is refused.
+            unknown = not app.window_title and app.pid in denied
+            if unknown or policy.title_is_refused(app.window_title, cfg):
                 refused.append(app)
                 continue
         kept.append(app)
@@ -497,13 +503,73 @@ def list_windows(app: AppRef) -> "tuple[WindowRef, ...]":
     their size rather than guessing which one is "real".
     A window whose title could not be read (``WindowInfo.title_read``) is left out: the
     target policy judges each listed window by its title, and "" there is unknown, not
-    untitled.
+    untitled. So is one whose title the window list shortened, unless accessibility gives
+    its full title now and the policy allows that one (:func:`_spelled_out`): what the list
+    left out of it is not known. Its row keeps the list's title.
+    A window without a title can be a part of another window of its app, as a sheet or
+    an alert is. So it is listed only when accessibility hands it out now with the title
+    of the window it is a part of, or with none, and the policy allows that one.
     """
+    own = [info for info in _windows_of(app.pid) if info.title_read]
+    unknown = [info for info in own if not info.title or other_space_macos.ELIDED in info.title]
+    known = _spelled_out(app, unknown)
     return tuple(
         WindowRef(window_id=info.window_id, title=info.title, bounds=info.bounds)
-        for info in _windows_of(app.pid)
-        if info.title_read
+        for info in own
+        if info not in unknown or info.window_id in known
     )
+
+
+def _spelled_out(app: AppRef, unknown: "list[macos_ffi.WindowInfo]") -> "frozenset[int]":
+    """The ids of those of *unknown*, windows of *app* with a shortened title or none, to list.
+
+    A window is listed when accessibility hands it out now with a title that spells the
+    list's title out (:func:`_spells_out`) and that the policy does not refuse. A window
+    without a title has the one ``other_space_macos.title_now`` gives it: that of the window
+    a sheet is on, a refused one of another window of its app, or none. One that is
+    handed out to nobody, whose title was not read or is another one, or that the policy
+    refuses is left out. The app is asked as :func:`_answers` asks it, for one window at a
+    time, front to back, and no more once :data:`ASK_SECS` are over. An app that does not
+    answer uses them up with its first window, so it costs one wait.
+    """
+    if not unknown:
+        return frozenset()
+    known: set[int] = set()
+    cfg = enable_state.load_policy_config()
+    ends = time.monotonic() + ASK_SECS
+    for info in unknown:
+        handed = _answers([app], (info,))[app.pid]
+        full = handed[0][1] if handed else ""
+        if (
+            handed
+            and (full or not info.title)
+            and _spells_out(full, info.title)
+            and not policy.title_is_refused(full, cfg)
+        ):
+            known.add(info.window_id)
+        if time.monotonic() >= ends:
+            break
+    return frozenset(known)
+
+
+def _spells_out(full: str, shortened: str) -> bool:
+    """Does *full* begin as *shortened* does and hold its other parts in their order?
+
+    The title accessibility gives a window can hold more than the window list's, such as
+    the app's name after it, so only the parts the list kept are looked for. The two
+    sources can give one title in two Unicode normal forms, so both are compared in NFC.
+    """
+    full, shortened = (unicodedata.normalize("NFC", text) for text in (full, shortened))
+    start, *rest = shortened.split(other_space_macos.ELIDED)
+    if not full.startswith(start):
+        return False
+    at = len(start)
+    for part in rest:
+        found = full.find(part, at)
+        if found < 0:
+            return False
+        at = found + len(part)
+    return True
 
 
 class MacOSWindows:

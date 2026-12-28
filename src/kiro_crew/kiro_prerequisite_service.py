@@ -67,15 +67,24 @@ def _holds_a_message(path: Path) -> bool:
     """Whether *path* is a transcript with a message row, not only its metadata line.
 
     An unreadable transcript counts, so a read error never demotes a returning
-    user to first-run setup.
+    user to first-run setup. So does one that gives no answer: the start goes on
+    without it after the time a pass gives a file.
     """
+    from kiro_crew import history_patience
     from kiro_crew.transcript_count import message_row
+
+    def _read(transcript: Path) -> bool:
+        with (
+            history_patience.asked(transcript) as ask,
+            transcript.open(encoding="utf-8", errors="replace") as lines,
+        ):
+            ask.heard_from(lines)
+            return any(message_row(line) is not None for line in lines)
 
     if path.suffix != ".jsonl":
         return False
     try:
-        with path.open(encoding="utf-8", errors="replace") as lines:
-            return any(message_row(line) is not None for line in lines)
+        return all(held for _path, held in history_patience.read_each(_read, [path]))
     except OSError:
         return True
 

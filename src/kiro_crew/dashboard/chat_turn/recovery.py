@@ -763,12 +763,11 @@ async def _drop_revoked_replays(state: DashboardState, slot: _ChatSlot) -> bool:
         _rearm_allowances(
             slot, policy.drain_refunds, discard_one_shot=policy.refunds_discard_one_shot
         )
-        slot.append(
-            "notice",
-            cancel_notice(family, revocation),
-            "msg msg-info",
-            meta=cancel_notice_meta(family, revocation),
-        )
+        notice = cancel_notice(family, revocation)
+        if notice:
+            slot.append(
+                "notice", notice, "msg msg-info", meta=cancel_notice_meta(family, revocation)
+            )
         logger.info(policy.drain_log, slot.key, *log_args(family, revocation))
         if not slot._queue:
             return True
@@ -811,12 +810,11 @@ async def _replay_vetoed_at_consume(
             _rearm_allowances(
                 slot, policy.consume_refunds, discard_one_shot=policy.refunds_discard_one_shot
             )
-            slot.append(
-                "notice",
-                cancel_notice(family, revocation),
-                "msg msg-info",
-                meta=cancel_notice_meta(family, revocation),
-            )
+            notice = cancel_notice(family, revocation)
+            if notice:
+                slot.append(
+                    "notice", notice, "msg msg-info", meta=cancel_notice_meta(family, revocation)
+                )
             logger.info(policy.consume_log, slot.key, *log_args(family, revocation))
             return True
     return False

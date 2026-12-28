@@ -121,19 +121,45 @@ def test_boot_keeps_a_denied_apps_foreign_owned_shared_dir_untouched(
     files = _app_files(spec_path.parent)
     before = {path: path.read_bytes() for path in [spec_path, *files]}
     monkeypatch.setattr(
-        backend_mod, "list_apps", lambda: [{"name": "test-app", "enabled": True, "manifest": {}}]
+        backend_mod,
+        "list_apps",
+        lambda **_kw: [{"name": "test-app", "enabled": True, "manifest": {}}],
     )
-    monkeypatch.setattr(backend_mod, "_app_activation_denied", lambda _name, **_kw: "denied")
+    monkeypatch.setattr(
+        "kiro_crew.apps.manager._app_activation_denied", lambda _name, **_kw: "denied"
+    )
     monkeypatch.setattr(
         backend_mod, "start_app_backend", lambda *_a, **_k: pytest.fail("denied app started")
     )
 
     with caplog.at_level(logging.WARNING):
-        backend_mod.start_enabled_app_backends()
+        backend_mod.vet_enabled_apps()
 
     assert {path: path.read_bytes() for path in before} == before
     assert "its specs belong to another data home" in caplog.text
     assert "revoked executable resources for denied app test-app: denied" in caplog.text
+
+
+def test_boot_registers_no_app_server_in_a_foreign_owned_shared_spec(
+    tmp_path, app_env, monkeypatch, caplog
+):
+    """The start's pass over every app makes one write at its end; the owner of the file is
+    asked before it, so an app is told that its servers were not registered."""
+    import kiro_crew.apps.backend as backend_mod
+    from kiro_crew.apps.manager import enable_app
+
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    foreign = _spec_pinned_to(tmp_path / "someone-elses-home")
+    spec_path.write_text(foreign, encoding="utf-8")
+    _installed_manifest(tmp_path, app_env)
+    assert enable_app("test-app").ok
+    caplog.clear()
+
+    with caplog.at_level(logging.INFO):
+        assert [row["name"] for row in backend_mod.vet_enabled_apps()] == ["test-app"]
+
+    assert spec_path.read_bytes() == foreign.encode("utf-8")
+    assert "App test-app: MCP server registration skipped" in caplog.text
 
 
 def test_a_foreign_owned_shared_spec_keeps_its_app_entries_through_deregistration(
@@ -601,14 +627,16 @@ def test_an_agent_spec_lock_that_cannot_be_taken_still_lets_boot_revoke_a_denied
     monkeypatch.setattr(
         backend_mod,
         "list_apps",
-        lambda: [{"name": "test-app", "enabled": True, "manifest": {}}],
+        lambda **_kw: [{"name": "test-app", "enabled": True, "manifest": {}}],
     )
-    monkeypatch.setattr(backend_mod, "_app_activation_denied", lambda _name, **_kw: "denied")
+    monkeypatch.setattr(
+        "kiro_crew.apps.manager._app_activation_denied", lambda _name, **_kw: "denied"
+    )
     monkeypatch.setattr(
         backend_mod, "start_app_backend", lambda *_a, **_k: pytest.fail("denied app started")
     )
 
-    backend_mod.start_enabled_app_backends()
+    backend_mod.vet_enabled_apps()
 
     assert not skill_link.exists()
     assert (
@@ -730,14 +758,18 @@ def test_a_default_home_gateway_in_a_linked_worktree_revokes_a_denied_app(
 
     spec_path, files = _default_home_in_a_linked_worktree(tmp_path, app_env, monkeypatch)
     monkeypatch.setattr(
-        backend_mod, "list_apps", lambda: [{"name": "test-app", "enabled": True, "manifest": {}}]
+        backend_mod,
+        "list_apps",
+        lambda **_kw: [{"name": "test-app", "enabled": True, "manifest": {}}],
     )
-    monkeypatch.setattr(backend_mod, "_app_activation_denied", lambda _name, **_kw: "denied")
+    monkeypatch.setattr(
+        "kiro_crew.apps.manager._app_activation_denied", lambda _name, **_kw: "denied"
+    )
     monkeypatch.setattr(
         backend_mod, "start_app_backend", lambda *_a, **_k: pytest.fail("denied app started")
     )
 
-    backend_mod.start_enabled_app_backends()
+    backend_mod.vet_enabled_apps()
 
     assert not any(f.exists() for f in files)
     assert "test-app:srv" not in json.loads(spec_path.read_text(encoding="utf-8"))["mcpServers"]
