@@ -118,7 +118,7 @@ async def _tell(provider: Any, session_id: str, task: bt.BackgroundTask, text: s
     (``held_job_notices``), so a Stop or a failed turn does not lose it.
     """
     note_id = f"{bt.NOTE_ID_PREFIX}{uuid.uuid4().hex}"
-    held_job_notices.note_held(session_id, note_id, task.id, text, ends_wait=False)
+    held_job_notices.note_held(session_id, note_id, text, ends_wait=False)
     queued = False
     try:
         call = bt.provider_job_call(
@@ -130,6 +130,8 @@ async def _tell(provider: Any, session_id: str, task: bt.BackgroundTask, text: s
         # The call's own limit starts once the engine took the message.
         answer = await asyncio.wait_for(call, _NOTE_TIMEOUT_SECS)
         queued = isinstance(answer, dict) and answer.get("queued") is True
+        if not queued:
+            logger.warning("background job %s: the model was not told", task.id)
     except Exception:  # noqa: BLE001 -- the stop matters more than its note
         logger.warning("background job %s: the model was not told", task.id, exc_info=True)
     if not queued:

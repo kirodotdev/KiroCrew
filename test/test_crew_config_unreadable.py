@@ -57,6 +57,7 @@ READERS = {
     ("agent_materialization/mcp_aliases.py", "_connection_tool_aliases_enabled"): "default",
     ("agent_parts/spec_upgrades.py", "_global_agent_model"): "default",
     ("cli_commands_security.py", "_security"): "default",
+    ("config/config_put_back.py", "local_overlay"): "default",
     ("dashboard/state_parts/dashboard_services.py", "effective_max_background_turns"): "default",
     ("dashboard/handlers/tailnet_mobile.py", "_overlay_overrides"): "default",
     ("dashboard/handlers_channel.py", "_load_presets"): "default",
@@ -485,6 +486,16 @@ def test_the_import_reads_an_unreadable_overlay_as_absent(tmp_path: Path) -> Non
     assert onboarding_apply._overlay_document(tmp_path) == {"timezone": "Europe/Berlin"}
     with _unreadable(overlay):
         assert onboarding_apply._overlay_document(tmp_path) == {}
+
+
+def test_a_put_back_reads_an_unreadable_overlay_as_absent() -> None:
+    """The template a put back names: an unreadable overlay sets nothing, as on load."""
+    from kiro_crew.config import config_local_path, config_put_back
+
+    overlay = _write(config_local_path(), {"agent": {"default_agent": "mine"}})
+    assert config_put_back.local_overlay() == {"agent": {"default_agent": "mine"}}
+    with _unreadable(overlay):
+        assert config_put_back.local_overlay() == {}
 
 
 def test_the_channel_presets_are_the_built_ins_from_an_unreadable_config() -> None:

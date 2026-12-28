@@ -634,6 +634,9 @@ async def resume_slot_from_history(
         from kiro_crew.dashboard import chat_trust_restart
 
         await chat_trust_restart.chat_opened_late(state, noted_key)
+    from kiro_crew.dashboard import unsaved_notice
+
+    outcome = await unsaved_notice.after_reopen(state, outcome, history_key)
     if registered and state._slots.get(noted_key) is not outcome.slot:  # after the last await
         deleted = "the session was deleted while it was being resumed"
         return ResumeOutcome(refusal=ResumeRefusal(deleted, "resume_session_deleted", 409))
