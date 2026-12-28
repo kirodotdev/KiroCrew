@@ -367,7 +367,7 @@ def test_an_addition_the_gateway_cannot_vouch_for_is_refused(
     state = FakeState()
     _thread(state)
     status, body = _ask(state, draft)
-    assert (status, body["code"]) == (400, code)
+    assert (status, body.get("code")) == (400, code)
     assert proposed == []
 
 
@@ -375,7 +375,7 @@ def test_a_slash_named_gateway_server_is_refused_by_name(slash_servers, proposed
     state = FakeState()
     _thread(state)
     status, body = _ask(state, {"additions": [{"server": "acme/tools", "source": "gateway"}]})
-    assert (status, body["code"]) == (400, "slash_name")
+    assert (status, body.get("code")) == (400, "slash_name")
     # Named, so the conductor can ask again without it.
     assert body["error"].startswith("acme/tools has a '/' in its name")
     assert "remediation" not in body
