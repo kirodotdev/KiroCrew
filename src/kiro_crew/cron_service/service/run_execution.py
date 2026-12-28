@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import functools
 import logging
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING
@@ -125,6 +126,23 @@ def _withdrawal(live: CronJob | None, *, load_failed: bool) -> str:
     return ""
 
 
+def _withdraw_at_worker(service: CronService, job: CronJob, claim: _RunClaim) -> bool:
+    """Whether *job*'s run, which now has its cron worker, must not start. WORKER-THREAD ONLY.
+
+    A script or command run can wait minutes for one of the few workers. So the job is judged
+    here as it is stored now, by the rule of the jitter wait (``_withdrawal``), and as in
+    ``_once_its_app_is_up`` a pause does not stop a manual run, which works on a paused job.
+    """
+    _reread_store(service)
+    withdrawn = _withdrawal(service.get_job(job.id), load_failed=service._load_failed)
+    if withdrawn == WITHDRAWN_PAUSED and claim.trigger == "manual":
+        return False
+    if withdrawn:
+        logger.info("Cron: job '%s' was %s before a worker started its run", job.name, withdrawn)
+    claim.withdrawn = withdrawn
+    return bool(withdrawn)
+
+
 async def _once_its_app_is_up(self: CronService, job: CronJob, claim: _RunClaim) -> CronJob | None:
     """*job* as it is stored once the app that owns it is up, or None when it must not run.
 
@@ -221,9 +239,10 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
     # The last completed run's outcome, which a stopped run hands back (close_run).
     prior_status, prior_error = job.last_status, job.last_error
     prior_error_kind = job.last_error_kind
+    prior_stamps = job.last_run_ts, job.last_retry_run_ts
     being_cancelled = False
-    # Set when the job was paused or removed during this run's jitter wait, so
-    # the run starts nothing (_withdrawal).
+    # Set when the job was paused or removed during this run's jitter wait or its
+    # wait for a cron worker, so the run starts nothing (_withdrawal).
     withdrawn = ""
     marker_write: "asyncio.Future[None] | None" = None
     # The phase of the marker last written, which a cut run's rewrite keeps.
@@ -334,7 +353,9 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 self._push_refresh("crons")
         except Exception:
             logger.debug("push_refresh failed on job start", exc_info=True)
+        claim.withdraw = functools.partial(_withdraw_at_worker, self, job, claim)
         await self._execute_with_timeout(job, claim)
+        withdrawn = claim.withdrawn
     except asyncio.CancelledError:
         # stop() cancels this task WITHOUT setting claim.cancelled, so the
         # finally must know not to clear the last completed run's result.
@@ -368,14 +389,19 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 started_at=started_at,
                 generation=claim.generation,
                 # A withdrawn run ran nothing, like one stop() cancelled in its
-                # wait: its row is ``cancelled`` and the job keeps the last
-                # completed run's outcome.
+                # wait, wherever it waited: its row is ``cancelled`` and the job
+                # keeps the last completed run's outcome.
                 being_cancelled=being_cancelled or bool(withdrawn),
                 prior_status=prior_status,
                 prior_error=prior_error,
                 prior_error_kind=prior_error_kind,
-                dispatched=claim.outcome_reset,
+                dispatched=claim.outcome_reset and not withdrawn,
             )
+            if withdrawn:
+                # close_run stamps an interval job with this run's start, and a resumed job
+                # would then wait an interval for a run that never was.
+                for held in (job, terminal):
+                    held.last_run_ts, held.last_retry_run_ts = prior_stamps
         interrupted = terminal is not None and being_cancelled and status == "cancelled"
         if not interrupted:
             # A run that ended on its own, or that cancel() or the reaper filed:
@@ -762,6 +788,12 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
                 RUN_CLAIM.reset(run_claim)
                 retries = int(getattr(job, "_transient_attempts", 0) or 0)
                 job._transient_attempts = 0  # type: ignore[attr-defined]
+        if claim is not None and claim.withdrawn:
+            # Nothing ran: the last run's outcome and its time stand, so a resumed job is
+            # due as if this run had not been, and a one-shot stays due.
+            job.run_never_started = True
+            job.last_status, job.last_error, job.last_error_kind = previous
+            return
         # Command/script paths return normally and report failure by setting
         # last_status="error"; only the LLM path raises. Keep that error.
         if job.run_skipped:

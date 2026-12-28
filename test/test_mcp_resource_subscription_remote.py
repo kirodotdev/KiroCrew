@@ -1157,6 +1157,8 @@ async def test_a_confirmed_uri_removed_before_the_link_is_live_is_taken_back(tmp
 def test_any_engine_s_session_can_use_a_provider_sign_in(monkeypatch, backend, refused):
     from types import SimpleNamespace
 
+    from kiro_crew.mcp_gateway import resource_holder_stored as rh_stored
+
     seen: list[tuple[str, str, str]] = []
 
     def fake_stored_entry(agent, server, work_dir, session_key="", engine=""):
@@ -1164,7 +1166,7 @@ def test_any_engine_s_session_can_use_a_provider_sign_in(monkeypatch, backend, r
         assert engine == backend  # the session's engine picks the spec it is read from
         return RemoteEntry(url="https://files.example/mcp", agent=agent, work_dir=work_dir)
 
-    monkeypatch.setattr(rh, "stored_entry", fake_stored_entry)
+    monkeypatch.setattr(rh_stored, "stored_entry", fake_stored_entry)
     inner = SimpleNamespace(
         _session_agent="worker", cwd="/session/checkout", _work_dir="/runtime", backend=backend
     )

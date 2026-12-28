@@ -819,6 +819,7 @@ class SessionManager:
     get_channel = _links.get_channel
     find_key_by_sid = _links.find_key_by_sid
     reserve_generation = _links.reserve_generation
+    supersede = _links.supersede
     max_generation = _links.max_generation
     set_thread = _links.set_thread
     get_thread = _links.get_thread

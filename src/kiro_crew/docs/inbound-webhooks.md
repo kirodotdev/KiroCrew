@@ -466,6 +466,10 @@ the specific cause:
    the signed string keyed with that token's signing secret.
 5. The exact signature must not have been seen before inside the window. A
    captured request cannot be replayed even while its timestamp is still valid.
+   A call on `/api/hooks/agent` refused with 409 `session_busy`, 429 capacity or
+   503 `memory_unavailable` started nothing, so its signature does not count as
+   seen: the same signed request can be sent again unchanged once the reason is
+   gone, while its timestamp is still inside the window.
 
 The seen-signature set is held **in memory, per gateway process**, so its scope
 is worth stating exactly: within the life of the process that accepted a request,
@@ -840,9 +844,9 @@ as the rest of the gateway reads a bearer; the token itself must match exactly.
 | `403` | `{"code": "token_has_a_target", …}` | The token is a connection's: call `/api/hooks/send`. |
 | `409` | `{"code": "agent_conflict", …}` | The request body names an agent different from the source's operator-owned destination. |
 | `409` | `{"code": "destination_agent_unavailable", …}` | The mapped destination agent is no longer installed. |
-| `409` | `{"code": "session_busy", …}` | A turn with the same `sessionKey` is still running. |
+| `409` | `{"code": "session_busy", …}` | A turn with the same `sessionKey` is still running. The same signed request can be resent unchanged once it ends. |
 | `413` | `{"error": "request body exceeds 262144 bytes"}` | The raw request body is larger than the endpoint-local 256 KiB limit. Fixed-length and chunked bodies are both bounded before JSON parsing. |
-| `429` | `{"error": "hook capacity reached (6)"}` | All six concurrent slots are in use. Retry with backoff. |
+| `429` | `{"error": "hook capacity reached (6)"}` | All six concurrent slots are in use. Retry with backoff; the same signed request can be resent unchanged inside its timestamp window. |
 | `429` | `{"error": "too many failed attempts"}` | This source sent 10 failed authentications — bad tokens or bad signatures — within a minute, and is blocked for five. |
 | `503` | `{"error": "inbound webhooks are disabled"}` | The global kill switch is off. Returned before the token is checked. |
 | `503` | `{"code": "source_disabled", …}` | This authenticated source is paused. Returned before its body is read. |

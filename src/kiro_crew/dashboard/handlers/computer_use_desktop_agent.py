@@ -141,6 +141,8 @@ TITLE_MAX_CHARS = 120
 SCREEN_TEXT_ONLY = "on-screen text only"
 SCREEN_SCREENSHOTS_ON = "screenshots on"
 
+#: How long the session of the chat that New left stays idle before the sweep ends it.
+LEFT_CHAT_IDLE_SECS = 300
 #: The ask body is ``{"new": bool, "send_id": str}`` at most.
 MAX_BODY_BYTES = 4 * 1024
 
@@ -759,6 +761,8 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
             return _error(ERR_BUSY, 409)
         created = True
     agent.slot_name = str(slot.key)
+    if created and current is not None:
+        agent.state.sessions.supersede(_session_key(current), grace_secs=LEFT_CHAT_IDLE_SECS)
     if created:
         _push_slots(agent.state)
     slot._desktop_ask = None
