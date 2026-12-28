@@ -266,7 +266,6 @@ def _functions_reading_facade_globals():
                 yield fn
 
 
-@source_corpus.untraced()
 def _facade_global_reads() -> set[str]:
     return {
         name for fn in _functions_reading_facade_globals() for name in _global_reads(fn.__code__)

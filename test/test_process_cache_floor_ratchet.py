@@ -38,7 +38,6 @@ import sys
 from pathlib import Path
 
 import pytest
-import source_corpus
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src" / "kiro_crew"
@@ -356,7 +355,6 @@ def _is_reset(rel: str, name: str, floor: str) -> bool:
 
 
 @functools.lru_cache(maxsize=1)
-@source_corpus.untraced()
 def unreset() -> frozenset[str]:
     floor = _floor_text()
     found: set[str] = set()

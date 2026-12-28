@@ -13,6 +13,7 @@ import logging
 import os
 import subprocess
 import sys
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -302,11 +303,9 @@ def _whole_unit_callers() -> "Counter[str]":
                 continue
             source = path.read_text(encoding="utf-8")
             # The ``.get(`` shape also needs an argument whose name ends in ``seq``.
-            if not (
-                "page(" in source
-                or "iter_from" in source
-                or (".get(" in source and "seq" in source)
-            ):
+            # Python NFKC-folds identifiers, so the text is folded the same way.
+            text = unicodedata.normalize("NFKC", source)
+            if not ("page(" in text or "iter_from" in text or (".get(" in text and "seq" in text)):
                 continue
             for node in ast.walk(ast.parse(source)):
                 if isinstance(node, ast.Call) and _whole_unit_read(node):
