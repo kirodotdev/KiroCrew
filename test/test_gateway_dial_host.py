@@ -74,6 +74,7 @@ def v6_only_gateway(monkeypatch: pytest.MonkeyPatch):
         ("::1", None, 5476, "127.0.0.1"),
         ("10.0.0.7", "5476", 5476, "127.0.0.1"),
         ("::1", "not-a-port", 5476, "127.0.0.1"),
+        ("::1", "\u00b2", 5476, "127.0.0.1"),
     ],
 )
 def test_dial_host_follows_the_bound_host_for_its_own_port(

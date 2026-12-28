@@ -637,9 +637,13 @@ def gateway_dial_host(port: int) -> str:
     """
     bound_host = os.environ.get("KIROCREW_BOUND_HOST", "").strip()
     bound_port = os.environ.get("KIROCREW_BOUND_PORT", "").strip()
-    if bound_host == "::1" and bound_port.isdigit() and int(bound_port) == int(port):
-        return "[::1]"
-    return "127.0.0.1"
+    if bound_host != "::1":
+        return "127.0.0.1"
+    try:
+        same_port = int(bound_port) == int(port)
+    except ValueError:
+        return "127.0.0.1"
+    return "[::1]" if same_port else "127.0.0.1"
 
 
 def stale_socket_refused(exc: BaseException) -> bool:
