@@ -661,7 +661,7 @@ def _ensure_builtin_skills(base: Path, only: str | None = None) -> list[tuple[st
             # (``_settle_claim``): a failed copy must not leave the name empty.
             claim: Path | None = None
             verified: str | None = None
-            if dest_dir.exists() or is_link_or_junction(dest_dir):
+            if is_link_or_junction(dest_dir) or dest_dir.exists():
                 claim = _claim_dir_for_replacement(dest_dir)
                 if claim is None:
                     continue

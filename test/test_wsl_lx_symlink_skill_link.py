@@ -58,3 +58,46 @@ def test_registration_tests_the_link_before_exists_raises(tmp_path, app_home, mo
 
     assert bridges._register_skills("tapp", manifest, app_dir("tapp")) == ["tapp/sk1"]
     assert os.path.realpath(stale) == os.path.realpath(app_dir("tapp") / "skills" / "sk1")
+
+
+def _stand_in_lx_links(monkeypatch, *paths: Path) -> None:
+    """Make *paths* read as links whose target Windows cannot read, as a WSL LX link does."""
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("stand-in for an LX link")
+    real_is_link = platform_compat.is_link_or_junction
+    real_readlink = os.readlink
+
+    def readlink(p, *a, **k):
+        if Path(p) in paths:
+            raise ValueError("not a symbolic link")
+        return real_readlink(p, *a, **k)
+
+    monkeypatch.setattr(
+        platform_compat, "is_link_or_junction", lambda p: Path(p) in paths or real_is_link(p)
+    )
+    monkeypatch.setattr(os, "readlink", readlink)
+
+
+def test_deregister_keeps_a_link_whose_target_cannot_be_read(app_home, monkeypatch):
+    namespaced = _skills_dir() / "tapp" / "old"
+    flat = _skills_dir() / "old"
+    _stand_in_lx_links(monkeypatch, namespaced, flat)
+
+    bridges._deregister_skills("tapp")
+
+    assert namespaced.is_file() and flat.is_file()
+
+
+def test_reconcile_keeps_a_stale_link_whose_target_cannot_be_read(tmp_path, app_home, monkeypatch):
+    src = _make_app_source(tmp_path, name="tapp", skills=["skills/sk1"])
+    (src / "skills" / "sk1").mkdir(parents=True)
+    (src / "skills" / "sk1" / "SKILL.md").write_text("---\nname: sk1\n---\n")
+    assert install_app(src).ok
+    namespaced = _skills_dir() / "tapp" / "old"
+    flat = _skills_dir() / "old"
+    _stand_in_lx_links(monkeypatch, namespaced, flat)
+
+    bridges.reconcile_app_skills("tapp", relink=False)
+
+    assert namespaced.is_file() and flat.is_file()

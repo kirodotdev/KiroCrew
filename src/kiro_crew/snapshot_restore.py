@@ -1764,7 +1764,7 @@ def _restore_everything_from_rollback(
                     on_skip=pinned_fs.fatal_skip_reporter(f"rollback of {rel!r}"),
                 )
             elif rel in installed and (
-                target.exists() or platform_compat.is_link_or_junction(target)
+                platform_compat.is_link_or_junction(target) or target.exists()
             ):
                 # Nothing saved, so delete only what this run created. `rel in installed` is
                 # recorded before the save, and a DIRECTORY at a core file's path is never

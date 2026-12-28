@@ -59,6 +59,22 @@ def _links_to(link: Path, target: Path) -> bool:
         return False
 
 
+def _cleanup_left_to_other_os(link: Path, flat_link: Path) -> bool:
+    """Whether cleanup must keep *link*: it or its flat link has a target this OS cannot read.
+
+    A WSL-made LX link seen from Windows is a link whose target ``os.readlink`` cannot
+    return, so whether the flat link points at the same skill is unknown. The namespaced
+    entry is what lets a later WSL pass find and remove both, so it stays.
+    """
+    for path in (link, flat_link):
+        if path is link or platform_compat.is_link_or_junction(path):
+            try:
+                os.readlink(path)
+            except (OSError, ValueError):
+                return True
+    return False
+
+
 def _register_skills(
     app_name: str,
     manifest: AppManifest,
@@ -251,8 +267,10 @@ def _deregister_skills(app_name: str) -> int:
             if platform_compat.is_link_or_junction(item):
                 if item.name in _RESERVED_SKILL_DIRS:
                     continue
-                target = item.resolve()
                 flat_link = skills_root / item.name
+                if _cleanup_left_to_other_os(item, flat_link):
+                    continue
+                target = item.resolve()
                 # is_link_or_junction: a junction (non-admin Windows) is not a
                 # symlink, and unlink_link_or_junction removes the link, never
                 # the target it points at.
@@ -385,10 +403,12 @@ def reconcile_app_skills(app_name: str, *, relink: bool = True) -> list[str]:
                 entry.name not in manifest_skill_names
             ):
                 # Stale link — skill was removed from manifest
+                flat_link = skills_root / entry.name
+                if _cleanup_left_to_other_os(entry, flat_link):
+                    continue
                 target = entry.resolve()
                 platform_compat.unlink_link_or_junction(entry)
                 # Also remove the flat link if it points to the same target
-                flat_link = skills_root / entry.name
                 if platform_compat.is_link_or_junction(flat_link):
                     try:
                         if flat_link.resolve() == target:

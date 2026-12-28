@@ -2242,7 +2242,9 @@ that indexes app skills through their trusted-provider root).
 `platform_compat.unlink_link_or_junction`. On Windows `is_link_or_junction` also reads
 any name-surrogate reparse point as a link, such as the LX symlink (tag `0xA000001D`)
 a WSL process makes on `/mnt/c`: `Path.exists()` raises on it, so registration asks
-`is_link_or_junction` before `exists()`. Two failure modes follow from getting this
+`is_link_or_junction` before `exists()`. Deregistration and the stale-link
+reconcile keep a namespaced link when it or its flat link has a target `os.readlink`
+cannot read there, so the WSL side can still find and remove both. Two failure modes follow from getting this
 wrong, and both are Windows-only and silent:
 
 - `is_symlink()` on re-registration classifies our own junction as a real
