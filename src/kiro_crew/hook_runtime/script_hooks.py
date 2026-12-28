@@ -556,7 +556,7 @@ async def run_script_hook(
             # The shell has exited, so ``taskkill /T`` finds no tree, but a child
             # it left running (``start /b``) is still in the shell's tree Job,
             # whose pin keeps the shell's pid from naming another process.
-            return platform_compat._end_tree_job(proc.pid)
+            return await timing.hop("end_tree_job", platform_compat._end_tree_job, proc.pid)
         return False
 
     try:

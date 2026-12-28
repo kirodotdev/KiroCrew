@@ -12142,10 +12142,10 @@ first (`start /b`) is out of its reach. Both Windows spawns start the shell
 A timeout or a cancel while the shell runs ends the Job after `taskkill /T`; once
 the shell has exited it ends the Job alone, whose pin keeps the shell's pid from
 naming another process. The Job has no `KILL_ON_JOB_CLOSE`, so a hook that ends on
-its own keeps any child it detached, as on POSIX; a child that broke away from the
-Job is not killed. Pinned by `test_the_tree_job_ends_when_the_shell_already_exited`
-on every platform and `test_a_start_b_child_ends_with_the_hook_on_windows` on
-Windows.
+its own keeps any child it detached, as on POSIX; the Job-only end after the shell
+has exited does not kill a child that broke away from the Job. Pinned by
+`test_the_tree_job_ends_when_the_shell_already_exited` on every platform and
+`test_a_start_b_child_ends_with_the_hook_on_windows` on Windows.
 
 On Windows both wrappers are pass-throughs whenever they return at all — there is
 no sandbox backend and no cgroup v2 — but `wrap_argv` **fail-closes** rather than

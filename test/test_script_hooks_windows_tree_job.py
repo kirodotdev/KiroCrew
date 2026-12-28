@@ -43,8 +43,12 @@ async def test_the_tree_job_ends_when_the_shell_already_exited(monkeypatch, stop
     """Given the platform view the runner has on win32, the shell starts suspended
     and in a tree Job; a timeout or a cancel once the shell has exited ends that
     Job. Runs on every platform, so a POSIX CI catches a regression too."""
+    from threading import get_ident
+
     import kiro_crew.hooks as hooks_mod
 
+    loop_thread = get_ident()
+    end_threads: list[int] = []
     win_suspended = 0x00000004  # winbase.h CREATE_SUSPENDED
     jobs_started: list[object] = []
     jobs_ended: list[int] = []
@@ -61,6 +65,7 @@ async def test_the_tree_job_ends_when_the_shell_already_exited(monkeypatch, stop
 
         @staticmethod
         def _end_tree_job(pid: int) -> bool:
+            end_threads.append(get_ident())
             jobs_ended.append(pid)
             return True
 
@@ -126,6 +131,7 @@ async def test_the_tree_job_ends_when_the_shell_already_exited(monkeypatch, stop
     assert jobs_started == [shell]
     assert trees_killed == []
     assert jobs_ended == [_SHELL_PID]
+    assert len(end_threads) == 1 and end_threads[0] != loop_thread
 
 
 def _sleeper(tmp_path: Path) -> str:
