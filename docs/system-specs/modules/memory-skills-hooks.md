@@ -9844,9 +9844,10 @@ fingerprint; a new loader can reuse both without reading unchanged skill files.
 A skill folder whose name is not valid UTF-8 reaches Python as a lone surrogate that
 SQLite cannot bind: `store_metadata` then rolls the whole write back and returns
 `False` (the listing marks every row it was storing in that call unindexed), and `sync` defers a
-row whose id or fingerprint cannot be bound (a mapped row's fingerprint ends with its
-resolved root, which can be such a path) so the caller reads the body directly; neither
-raises, and every other skill is listed and searched.
+row whose id or fingerprint cannot be bound so the caller reads the body directly; neither
+raises, and every other skill is listed and searched. A mapped row's fingerprint ends with
+its resolved root, which the listing writes escaped (`escape_surrogates`, unchanged for valid
+text), so a symlinked root whose target is such a path does not defer its other rows.
 Text that enters the prompt or a log shows such a name escaped (`caf\udce9`), never raw: the
 startup context (pinned heading, discovery pointer, summary and legacy lines), the
 trigger-time pointer, body heading and log line, and the unreadable-skill and body-read refusal warnings, since a raw surrogate cannot be encoded for the model or shipped

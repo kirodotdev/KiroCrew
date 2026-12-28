@@ -256,6 +256,33 @@ class TestBodyIndex:
         assert outcome.deferred == frozenset({"odd"})
         assert index.body_hits(["k"], ["alpha"]) == {"k": 1}
 
+    def test_a_mapped_row_under_a_surrogate_root_stays_indexable(
+        self, tmp_path, monkeypatch, opened
+    ):
+        """A mapping root whose target is not UTF-8 must not keep its rows out of the index.
+
+        Every child of that root carries it in its fingerprint, so an unencodable root
+        would defer them all, and a repeated search could never move past them.
+        """
+        path = _skill(tmp_path / "external", "valid", body="zirconium")
+        loader = _loader(tmp_path, opened=opened)
+        ascii_root = "/root/external"
+        bad_root = "/root/caf\udce9"
+        rows = []
+        for root in (ascii_root, bad_root):
+            monkeypatch.setattr(
+                loader, "_iter_visible", lambda _project, root=root: [("valid", path, None, root)]
+            )
+            rows.append(loader.list_skills()[0])
+
+        assert rows[0]["fingerprint"].endswith(f":{ascii_root}")
+        assert rows[1]["fingerprint"].endswith(":/root/caf\\udce9")
+        assert _encodable(rows[1]["fingerprint"])
+        outcome = loader._search_index.sync(
+            [(str(path), str(path), rows[1]["fingerprint"])], live_keys=[str(path)]
+        )
+        assert outcome is not None and not outcome.deferred
+
     @pytest.mark.parametrize("budget", [4000, None], ids=["budgeted", "legacy"])
     def test_context_text_for_a_surrogate_key_can_be_encoded(
         self, tmp_path, monkeypatch, opened, budget

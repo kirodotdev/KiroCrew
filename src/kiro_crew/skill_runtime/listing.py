@@ -333,7 +333,9 @@ def list_skills(
                     f"{st.st_dev}:{st.st_ino}:{st.st_ctime_ns}:{st.st_mtime_ns}:{st.st_size}"
                 )
                 if mapping_root:
-                    fingerprint += f":{mapping_root}"
+                    # Escaped, so a root that is not valid UTF-8 still binds: valid text
+                    # is unchanged, hence so is every stored fingerprint.
+                    fingerprint += f":{escape_surrogates(mapping_root)}"
                 mtime = st.st_mtime
                 size_bytes = st.st_size
             stored = stored_metadata(name, skill_file, fingerprint)
