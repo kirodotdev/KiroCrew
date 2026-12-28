@@ -7,7 +7,7 @@ layer   unit            trigger                                 cleanup deadline
 ======  ==============  ======================================  =================  =========  ===============
 L1      tool call       JSON-RPC error classed                  none               3          L2
                         ``recoverable_infra`` (``-32001``
-                        capacity, backend gone, queued timeout)
+                        capacity, queued timeout)
 L2      backend         ``BackendGone``, initialize timeout,    per-backend        2          L3
                         breaker OPEN                            shutdown budget
 L3      ACP runtime     ``AcpRuntimeDead``, stall past the      shutdown budget +  2          L4
@@ -128,7 +128,7 @@ LADDER: RecoveryPolicy = RecoveryPolicy(
             layer=L1_TOOL_CALL,
             trigger=(
                 "JSON-RPC error classed recoverable_infra: -32001 capacity, "
-                "backend gone, spawn-queue timeout"
+                "spawn-queue timeout"
             ),
             max_attempts=3,
             cleanup_deadline_secs=None,
@@ -212,10 +212,11 @@ _RETRY_AFTER_RE = re.compile(
 )
 
 #: The gateway's own ``recoverable_infra`` markers. Closed set; each is the
-#: exact phrase the emitting site logs or serves, not a paraphrase.
+#: exact phrase the emitting site logs or serves, not a paraphrase. Each names a
+#: call that never reached its server. ``backend gone`` is not one: the server died
+#: while it ran the call, so a second call could act twice, and the model gets that
+#: error as an ordinary tool failure.
 _RECOVERABLE_INFRA_MARKERS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bBackendGone\b"),
-    re.compile(r"\bbackend (?:is )?gone\b", re.IGNORECASE),
     re.compile(r"\bSpawnGateTimeout\b"),
     re.compile(r"\bspawn[- ]queue (?:wait )?timed? ?out\b", re.IGNORECASE),
     re.compile(r"\bqueued timeout\b", re.IGNORECASE),
