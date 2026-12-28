@@ -10,7 +10,9 @@ Providers are faked end-to-end — no network, no edition capability manager.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -737,6 +739,30 @@ class TestDiscoverInstall:
             )
             assert resp.status == 409
             assert (await resp.json()).get("code") == "mcp_server_name_ambiguous"
+        finally:
+            await client.close()
+
+    async def test_an_install_that_cannot_be_written_names_the_file(
+        self, sandbox, fake_sel, reset_registry, monkeypatch
+    ):
+        """A full disk: the answer the page shows says which file and why."""
+        from kiro_crew.dashboard.handlers import mcp_discover
+
+        def full(*_a, **_k):
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(sandbox.kirocrew_json))
+
+        monkeypatch.setattr(mcp_discover, "_set_kirocrew_entry", full)
+        client = await _client(FakeOfficialProvider())
+        try:
+            resp = await client.post(
+                "/api/mcp/discover/install",
+                json={"provider": "official", "id": _WEATHER_ID},
+            )
+            assert resp.status == 500
+            answer = await resp.json(content_type=None)
+            assert answer["code"] == "config_write_failed"
+            assert sandbox.kirocrew_json.name in answer["error"]
+            assert os.strerror(errno.ENOSPC) in answer["error"]
         finally:
             await client.close()
 

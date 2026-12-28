@@ -1623,6 +1623,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             else section.default("update_nudge")
         ),
         update_reminders=section.read("update_reminders", _safe_bool),
+        note_feedback=section.read("note_feedback", _safe_bool),
         # Read raw: the branding endpoint drops any editor or host outside the
         # schema before the browser sees it.
         remote_editor=(
@@ -1688,6 +1689,11 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             _sections._coerce_link_patterns(dashboard_data["link_patterns"])
             if "link_patterns" in dashboard_data
             else section.default("link_patterns")
+        ),
+        session_favorites=(
+            _sections._coerce_session_favorites(dashboard_data["session_favorites"])
+            if "session_favorites" in dashboard_data
+            else section.default("session_favorites")
         ),
         jira_auth=(
             [

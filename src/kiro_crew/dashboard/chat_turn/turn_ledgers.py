@@ -75,6 +75,7 @@ if TYPE_CHECKING:
         _directive_reply_optional,
         _session_stop_generation,
     )
+    from kiro_crew.dashboard.chat_turn.turn_marker import reopen_turn_end
     from kiro_crew.dashboard.session_directive_apply import DirectiveOutcome
 
 
@@ -210,6 +211,7 @@ def _queue_recovery(
         # announced nothing, such as a Stop hook's block.
         logger.info("No recovery queued for agent-started turn on slot %s", turn.slot.key)
         return ""
+    reopen_turn_end(turn)
     _commands_off = turn._commands_off
     _crew_log_actor = turn._crew_log_actor
     _current_message = turn._current_message

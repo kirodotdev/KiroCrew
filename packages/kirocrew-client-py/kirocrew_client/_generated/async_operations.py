@@ -1326,6 +1326,45 @@ async def update_chat(
     return result
 
 
+async def cancel_chat_turn(
+    t: AsyncTransport,
+    chat_id: str,
+    body: m.ChatCancelRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.ChatCancel:
+    """Stop the running turn of one of the user's chats
+
+    Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831: Stops the running turn of one of the user's dashboard chats, as Stop in the dashboard does. For the machine owner only; no scope reaches it yet. (1) response_id names the one turn it may stop. When that turn is not the one that runs, because it ended, another one runs or none does, the answer is 410 response_ended, as on the chat's stream, and nothing is stopped. A message that still waits in the chat has no response_id, so this route cannot stop it. A chat the list does not show the machine owner is 404 not_found. (2) An approval or a question the turn waits on is closed: the approval is refused. Queued messages stay queued, so the next one then starts. The turn's sub-agents keep running, and their reports wait for the chat's next turn. A Bot's own chat starts no turn by itself until its next message. (3) The answer comes once the agent confirms the stop. An agent that does not confirm within the engine's stop limit (`agent.soft_stop_budget_secs`, 10 seconds unless set) has its session restarted, as in the dashboard, and the sub-agents that share its process end with it. A scheduled job's run in its tab is cancelled as Cancel on the Schedule page does, without that wait. When a stop is already on its way the answer comes at once. (4) How the turn ended is on GET /v1/crew/chats/{chat_id}/stream: response.incomplete with status cancelled, or response.completed when it ended by itself while the stop was on its way. (5) Repeating the call is safe: it never becomes the dashboard's second press, which restarts the session and empties the queue. Stop pressed in the dashboard while this stop is on its way is that second press. The route does not read Idempotency-Key. (6) While the chat compacts its context the answer is 409 chat_busy and the turn runs on. (7) A turn whose stream ended because it passed 8 MiB of text is 410 response_ended here although it runs; stop it in the dashboard. (8) A body whose Content-Type is not JSON is 415 unsupported_media_type.
+    """
+    result: m.ChatCancel = await t.call(
+        "POST",
+        "/v1/crew/chats/{chat_id}/cancel",
+        path_params={"chat_id": chat_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.ChatCancel},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            410: m.Error,
+            413: m.Error,
+            415: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 async def close_chat(
     t: AsyncTransport,
     chat_id: str,
@@ -1335,7 +1374,7 @@ async def close_chat(
 ) -> m.ChatClosed:
     """Close one of the user's chats
 
-    Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner closes an open chat the way the dashboard's close button does. The conversation moves to the chat history. Nothing is deleted, and this API has no route that deletes a chat. (2) A turn that runs in the chat is cancelled, and its stream ends with response.incomplete and status cancelled. A cron job's run in the job's chat belongs to the scheduler and goes on: its stream ends with response.incomplete and status incomplete. (3) Closing a chat that manages workers, a Crew Mode conductor or a Bot's own chat, also closes the workers it still manages: closed_workers names them, and failed_workers those that stayed open. (4) Closing a closed chat is 200 with already_closed true. (5) The chat id stays the same for a reopen, also after a gateway restart: keep it, since no route lists the closed chats. (6) A chat that was never saved, such as one opened in the dashboard and never used, leaves no history: once closed, its id is 404 not_found. (7) 503 instance_unavailable: the close did not finish, and the message says whether the chat is still open; or the id was not found while not every saved chat could be read, and nothing changed. The request has no body.
+    Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner closes an open chat the way the dashboard's close button does. The conversation moves to the chat history. Nothing is deleted, and this API has no route that deletes a chat. (2) A turn that runs in the chat is cancelled, and its stream ends with response.incomplete and status cancelled. A cron job's run in the job's chat belongs to the scheduler and goes on: its stream ends with response.incomplete and status incomplete. (3) Closing a chat that manages workers, a Crew Mode conductor or a Bot's own chat, also closes the workers it still manages: closed_workers names them, and failed_workers those that stayed open. (4) Closing a closed chat is 200 with already_closed true. (5) The chat id stays the same for a reopen, also after a gateway restart: keep it, since no route lists the closed chats. (6) A chat that was never saved, such as one opened in the dashboard and never used, leaves no history: once closed, its id is 404 not_found. (7) 503 instance_unavailable: the close did not finish, and the message says whether the chat is still open; or the id was not found and the lookup failed to read, or had not yet read, a saved chat that may have it, and nothing changed. The request has no body.
     """
     result: m.ChatClosed = await t.call(
         "POST",
@@ -1451,7 +1490,7 @@ async def reopen_chat(
 ) -> m.ChatReopened:
     """Open one of the user's closed chats again
 
-    Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner opens a closed chat again with its history, as the dashboard does from its older sessions. (2) The chat id is the one it had before the close. (3) Reopening an open chat is 200 with already_open true. (4) When the history is gone, the id is 404 not_found, the same answer as an id nobody made; no empty chat is made. (5) Workers that closed with a chat stay closed: each is reopened by its own id. (6) 503 instance_unavailable: the saved chat could not be read or opened, or the id was not found while not every saved chat could be read. A closed chat stays closed. The request has no body.
+    Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner opens a closed chat again with its history, as the dashboard does from its older sessions. (2) The chat id is the one it had before the close. (3) Reopening an open chat is 200 with already_open true. (4) When the history is gone, the id is 404 not_found, the same answer as an id nobody made; no empty chat is made. (5) Workers that closed with a chat stay closed: each is reopened by its own id. (6) 503 instance_unavailable: the saved chat could not be read or opened, or the id was not found and the lookup failed to read, or had not yet read, a saved chat that may have it. A closed chat stays closed. The request has no body.
     """
     result: m.ChatReopened = await t.call(
         "POST",

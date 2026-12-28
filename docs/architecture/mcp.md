@@ -366,6 +366,13 @@ PATH, even one that already lists it behind nvm's bin. The glibc-2.17 tree
 per-version dirs: it is an unsealed data-home dir, so it never outranks
 `~/.local/bin` or the toolbox. Each counts only when it holds an executable
 `node`, and a caller that pins another account's home gets neither.
+Where a PATH is passed, a Node unpacked by hand into `~/.local/node` or
+`~/.local/share/node` comes behind it, also only with an executable `node`: a coding
+agent installed with it is found, and nothing in it replaces a program that is found
+ahead of it. A gateway looks for the two at its start, which does not wait for it, and
+at **Check again**, each in a thread beside the event loop. A launch on the loop only
+reads the kept answer, as does any other caller while a look runs; before the first
+answer they get neither.
 `mcp_search_path`, `mcp_runtime_path` and the agent child's PATH all inherit
 this order. `kirocrew service install` bakes the override into the unit
 ([cli](../system-specs/modules/cli.md)).
@@ -899,7 +906,10 @@ one (`test/test_mcp_probe_stale_error.py`).
   whole lines, at most 500 characters: a server prints its start-up warnings
   first and the reason it stopped last, and the redactors know a private key by
   its first line, so the text is never cut at its start before they run
-  (`_stderr_text`, `_last_lines`; `test/test_mcp_probe_past_listing.py`). No
+  (`_stderr_text`, `_last_lines`; `test/test_mcp_probe_past_listing.py`). A
+  program that refuses its arguments or setup prints the reason first and its
+  usage text after it, so when the cut leaves out the first line that opens with
+  `error`, `fatal` or `panic`, that line leads what is shown (`_end_and_cause`). No
   other server is sent the request. A server whose output ends, or whose input
   closes, before it answers gets a second to exit (`_stopped_or`); once it has,
   the error reads `the server stopped before it answered (exit code N)`, after
@@ -929,6 +939,10 @@ one (`test/test_mcp_probe_stale_error.py`).
   print a registry address that carries a password. Kiro Crew never opens the
   settings holding the registry (`~/.npmrc`), and never a file whose path a
   child printed (`test/test_mcp_probe_npm_sign_in.py`).
+  A probe ends its server's whole process group in its own `finally`. The gateway's
+  exit and its in-place restart can come first, while a server has yet to answer, so
+  `_stop_running_checks` is registered with `pre_exec_stops` for both and ends every
+  server a probe still waits on, and one a queued probe starts after that.
 - **HTTP** servers get the same two JSON-RPC calls over POST. The configured url
   is first SSRF-vetted off the event loop through `link_unfurl.vet_unfurl_url`
   (the vet the link preview, calendar, WeCom and OAuth-discovery fetches share)
@@ -950,7 +964,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   address must have the configured url's own origin, so the entry's headers never
   leave it. No stream, or one that names no address in 5 seconds, keeps the
   POST's status; a `401` or `403` at the stream reads as a sign-in needed. Pinned
-  by `test/test_mcp_discovery_probe_sse.py`.
+  by `test/test_mcp_discovery_probe_sse.py`. On either transport an answer over 8 MB
+  (`MAX_STREAM_CHARS`) fails the probe before it is read whole, because the probe
+  runs in the gateway's own process. The probe asks for no compression and counts what
+  a server compresses anyway as it grows. Only the probe has this limit: the event
+  client (`channel_host/mcp_http.py`) shares the parser and not the limit.
   The remote probe
   offers `MCP_CLIENT_PROTOCOL_VERSION` (`2025-06-18`) in `initialize`. A `-32602`
   refusal of that offer whose `data.supported` lists an older revision makes it
@@ -1814,6 +1832,13 @@ with `500` and `"code": "config_unreadable"`; the Discover install and the batch
 apply answer the same two codes, and the store's bytes stay as they were. A file holding
 comments blocks only a toggle that would rewrite it.
 
+A settings file that cannot be written (the disk is full, or the file is read-only)
+answers `500` with `"code": "config_write_failed"`. From the batch apply, the custom
+add and edit, and the Discover install, `error` names the file and the system's own words for the cause, such as
+`could not write ~/.kiro/settings/mcp.json (No space left on device)`
+(`McpConfigWriteFailed`). An apply stops at that file: `error` lists the changes that
+were not saved, and the ones saved before it still go to new sessions.
+
 Each write of a server's `disabled` flag is audited. `POST /api/mcp/toggle` logs one
 `mcp_toggle` security event per file it sets the flag in, and `POST /api/mcp/toggle-all`
 one `mcp_toggle_all` event per server, each as `<name> file=<path> enabled=<before>-><after>`.
@@ -2642,7 +2667,8 @@ and fails its outstanding calls saying the server stopped being shared
 (`StubSession.target_withdrawn`), not that the gateway stopped responding. Every
 broker restart resets open chats through `reset_sessions`, including additions
 and approved launches; removing a served target also resets them. Busy chats
-reset when their turn ends (`defer_busy=True`, `keep_busy=True`), and the response
+reset when their turn ends, and an idle chat with a running KAS background job
+when that job's wake turn has been read (`defer_busy=True`, `keep_busy=True`), and the response
 reports `sessions_reset`. This applies even when an `mcp.server` card leaves
 **Restart open chats to use it** unchecked. Starting the first broker only
 refreshes defaults; the card's checked option resets open chats so they pick up
@@ -4420,7 +4446,8 @@ included), requires method, path and canonical body to equal the step (a
 equal what an earlier step's real response returned, and one marked `in: path`
 replaces its placeholder segment in the path only with a plain identifier,
 `change_card_catalog.PATH_FILL_VALUE`), re-reads the state before
-the first write (`409 changed_since_preview`; `changed_since_apply` for undo),
+the first write (`409 changed_since_preview`; `changed_since_apply` for undo;
+`goal_has_milestones` for the undo of an added goal a milestone serves now),
 runs the handler unchanged and records the step only from its own 2xx. A card
 applies once; undo restores the state before the change, and is refused once the
 thing the card made was edited afterwards: the post-apply snapshot carries a
@@ -4793,8 +4820,11 @@ answers `tools/list` from):
   `mcp_gateway.resource_subscriptions.event_service` on (default off) and
   `channel_servers.wakes` set, `resource_subscribe` stays as it is and each of its
   wakes is one event the Event service (`kiro_crew.events`) sends to the chat's
-  durable inbox, so an owed or waiting wake survives a restart; the 60 s fold
-  and 48 a day stay (`events/resource_source.py`). An update the store fails to
+  durable inbox, so an owed or waiting wake survives a restart; the fold window
+  (`mcp_gateway.resource_subscriptions.wake_window_secs`, 60 s by default,
+  0 = none) and the daily limit
+  (`mcp_gateway.resource_subscriptions.wakes_per_day`, 48 by default, 0 = none)
+  stay (`events/resource_source.py`). An update the store fails to
   take (reading, making or writing its row, or the row limit) stays at the head of
   its URI's queue (256 at most, then one "may have changed" mark, queued the same
   way) and is retried with backoff from 1 s to 60 s while its subscription is held;
@@ -5226,6 +5256,35 @@ change card, and the server is written to the template's additions record
   (`mcp_page_grant.row_maps_to_one_mount`).
   Removing the server removes the stamp with it; to approve the whole server, remove it
   and add it again on the MCP page.
+- **The tool lists show the grant a page add writes, and Ask takes it away.**
+  `GET /api/security/tool-grants?server=` answers `agentAllows`, the tool patterns the
+  default agent's `allowedTools` holds for the server (`*` for the bare `@server`), so the
+  MCP Servers and Connections pages show **Always allow** for a tool that runs with no card
+  (`toolGrantState` in `McpToolAlwaysAllow.tsx`, the one reading both use). An entry the
+  governance ceiling withholds, and a server a Connection bridges, are left out. Where
+  `agent.acp_backend` is not KAS the list is empty: the other harnesses take no grant from
+  the spec, so each call asks; `/remove` still edits the spec, for a chat on KAS. Choosing Ask for one tool (`/remove`,
+  `dashboard/agent_spec_grants.py` `ask_first`) stamps the store entry
+  `x-kirocrew-mount-only` with the tool in `x-kirocrew-ask-tools`
+  (`mcp_provenance.ASK_TOOLS_KEY`), and rebuilds. For a stamped entry with that list the
+  rebuild grants every other known tool by name (`operator_deny_grants.exact_tool_grants`:
+  the probe cache's list, or the remembered one after a restart), so switching the server
+  off and on, an edit, a deny rule on another tool or a tool the server gains later adds no
+  card for a tool nobody set to Ask. A card-added entry has the stamp and no list, and an
+  add body cannot carry the key (`_ALLOWED_SPEC_KEYS`). A spec somebody narrowed by hand to
+  some of the server's tools gets the stamp and no list, so it is never widened; beside a
+  deny rule, where a rebuild grants the other tools by name, a tool that asks already joins
+  the list, and the denied one does not. With no tool list at all the route
+  writes nothing. Where something else allows the tool, a rebuild would write the grant
+  back or the tool would run all the same: the store does not install the server (Kiro
+  Crew's own, an app's, one from another config file), or the entry's own `autoApprove`
+  names the tool. The route then answers 409 `allowed_elsewhere`; for the first,
+  `askRefusal` says so and Ask is greyed out with the reason. An entry of the grant list
+  still goes. The route answers 500 when the spec cannot be read or the tool would still
+  run after the rebuild. `agentAllows` also holds the tools the entry's own `autoApprove`
+  names; another agent's grants are not shown. Switching the server off drops its grants, and only
+  the rebuild knows the ones to give back, so switching on a server with that list runs it
+  (`mcp_agent_sync._rebuild_for_ask_lists`).
 - **The default agent and the worker get a mount-only card.** Both normally
   take their servers from the MCP page
   (`template_mcp_additions.DEFAULT_TEMPLATES`), whose add also approves every

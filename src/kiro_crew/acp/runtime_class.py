@@ -865,6 +865,8 @@ class AcpRuntime:
         # The mask set this spawn asked for, so a trusted corroboration run can
         # exercise the same mounts rather than a weaker profile.
         self._sandbox_hidden_dirs: tuple[str, ...] = ()
+        # The folders this spawn handed its wrap as its own (project, scratch).
+        self._spawn_write_dirs: tuple[str, ...] = ()  # set by the launch tail
         self._spawn_sandbox_tier = ""  # set by the launch tail
         self._ssh_auth_sock_forwarded = False  # set by the launch tail
         self._child_env_names: frozenset[str] = frozenset()  # set by the launch tail
@@ -891,6 +893,8 @@ class AcpRuntime:
         # them satisfy the cap would let a burst of ordinary audits trip a
         # false mark_dead that kills every multiplexed session.
         self._answer_tasks: set[asyncio.Task] = set()
+        # Set while the engine's first answer about the account is late (``kas_hung_start``).
+        self._account_read_hung: asyncio.Event | None = None
         # Volume bound for in-flight auto-answer tasks. Each task can block
         # on stdin drain() against a backend that floods permission frames
         # while never reading its stdin — unbounded, that grows the task set

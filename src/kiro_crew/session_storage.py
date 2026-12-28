@@ -261,7 +261,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: the unsplit module's public names, and TYPE_CHECKING.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # each kiro_crew name in _EXPORTS from its home, for type checkers and IDEs
-    from kiro_crew import hooks, pinned_fs, platform_compat  # noqa: F401
+    from kiro_crew import history_turn_state, hooks, pinned_fs, platform_compat  # noqa: F401
     from kiro_crew.agent_sdk.claude_transcripts import claude_session_paths  # noqa: F401
     from kiro_crew.atomic_write import atomic_write, fsync_dir, replace_with_retry  # noqa: F401
     from kiro_crew.chat_attachments import ATTACHMENTS_DIR_SUFFIX, attachments_dir  # noqa: F401

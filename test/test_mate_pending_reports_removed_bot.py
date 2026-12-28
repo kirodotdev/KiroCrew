@@ -17,6 +17,7 @@ from test_mate_pending_reports_restart import (  # noqa: F401  (``woken`` is a f
     THREAD,
     _kept,
     _report,
+    _restart,
     _settle,
     _State,
     woken,
@@ -323,6 +324,366 @@ async def test_a_restored_worker_whose_creator_is_confirmed_after_the_adopt_is_f
     await _settle()
 
     assert not wakes._pending(gateway).get(THREAD)
+
+
+@pytest.mark.asyncio
+async def test_a_fenced_worker_stays_fenced_after_a_restart(woken, monkeypatch):  # noqa: F811
+    # The restart restores the deleted Bot's worker still naming the thread as its
+    # creator, and a resume of its interrupted turn ends with a report.
+    gateway = _State(running=True)
+    gateway._slots["chat-w5"] = SimpleNamespace(key="chat-w5", _created_by=THREAD)
+    assert await _adopt(gateway, monkeypatch)
+    await _settle()
+
+    restarted = await _restart(running=True)
+    _report(restarted, worker="chat-w5", reply="old work")
+    await _settle()
+
+    assert not wakes._pending(restarted).get(THREAD)
+
+
+@pytest.mark.asyncio
+async def test_a_fenced_workers_report_before_the_read_back_is_dropped(
+    woken, monkeypatch  # noqa: F811
+):
+    # The worker's turn ends after the restart but before the writer has read the record,
+    # so the fence is not known yet when the report is recorded.
+    gateway = _State(running=True)
+    gateway._slots["chat-w5"] = SimpleNamespace(key="chat-w5", _created_by=THREAD)
+    assert await _adopt(gateway, monkeypatch)
+    await _settle()
+
+    restarted = _State(running=True)
+    _report(restarted, worker="chat-w5", reply="old work")
+    _report(restarted, worker="chat-w2", reply="new work")
+    await wakes.restore_pending_reports(restarted)
+    await _settle()
+
+    assert list(wakes._pending(restarted)[THREAD]) == ["chat-w2"]
+    assert list(_kept()[THREAD]) == ["chat-w2"]
+
+
+@pytest.mark.asyncio
+async def test_a_fence_lifted_before_the_read_back_stays_lifted(woken, monkeypatch):  # noqa: F811
+    # The adopting thread sends to the worker after the restart but before the writer has
+    # read the record, so the fence the send lifts is not known yet.
+    gateway = _State(running=True)
+    gateway._slots["chat-w5"] = SimpleNamespace(key="chat-w5", _created_by=THREAD)
+    assert await _adopt(gateway, monkeypatch)
+    await _settle()
+
+    restarted = _State(running=True)
+    wakes.lift_fence(restarted, "chat-w5")
+    await wakes.restore_pending_reports(restarted)
+    await _settle()
+
+    again = await _restart(running=True)
+    _report(again, worker="chat-w5", reply="new work")
+    await _settle()
+
+    assert list(wakes._pending(again)[THREAD]) == ["chat-w5"]
+    assert "chat-w5" not in store.load_record(store.record_path())[1]
+
+
+@pytest.mark.asyncio
+async def test_an_accepted_send_keeps_its_fence_lift_before_returning(
+    woken, tmp_path, monkeypatch  # noqa: F811
+):
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+
+    store.save(store.record_path(), {}, ["chat-w5"])
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    worker = state.get_or_create_slot("chat-w5")
+    worker._created_by = caller.key
+
+    async def _fake_run_chat(_state, slot, prompt):
+        return None
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
+
+    result = await sc.send_to_target(
+        state,
+        caller_session_key=slot_history_key(caller),
+        target=worker.key,
+        message="continue the new work",
+    )
+
+    assert result["ok"] is True
+    assert "chat-w5" not in store.load_record(store.record_path())[1]
+
+
+@pytest.mark.asyncio
+async def test_a_lift_before_the_read_back_still_drops_another_fenced_workers_report(
+    woken, monkeypatch  # noqa: F811
+):
+    # One fenced worker is lifted and another reports, both before the read-back.
+    gateway = _State(running=True)
+    gateway._slots["chat-w5"] = SimpleNamespace(key="chat-w5", _created_by=THREAD)
+    gateway._slots["chat-w6"] = SimpleNamespace(key="chat-w6", _created_by=THREAD)
+    assert await _adopt(gateway, monkeypatch)
+    await _settle()
+
+    restarted = _State(running=True)
+    wakes.lift_fence(restarted, "chat-w5")
+    _report(restarted, worker="chat-w6", reply="old work")
+    await wakes.restore_pending_reports(restarted)
+    await _settle()
+
+    assert not wakes._pending(restarted).get(THREAD)
+    assert not _kept().get(THREAD)
+
+
+@pytest.mark.asyncio
+async def test_an_accepted_send_says_when_its_fence_lift_was_not_kept(
+    woken, tmp_path, monkeypatch  # noqa: F811
+):
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+
+    store.save(store.record_path(), {}, ["chat-w5"])
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    worker = state.get_or_create_slot("chat-w5")
+    worker._created_by = caller.key
+
+    async def _fake_run_chat(_state, slot, prompt):
+        return None
+
+    async def _not_written(_state, _generation):
+        return False
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
+    monkeypatch.setattr(mate_pending_writer, "written", _not_written)
+
+    result = await sc.send_to_target(
+        state,
+        caller_session_key=slot_history_key(caller),
+        target=worker.key,
+        message="continue the new work",
+    )
+
+    assert result["ok"] is True
+    assert result["fence_lift_unconfirmed"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_send_in_flight_across_a_hand_over_keeps_the_new_fence(
+    woken, tmp_path, monkeypatch  # noqa: F811
+):
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard import session_deliver
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    worker = state.get_or_create_slot("chat-w5")
+    worker._created_by = caller.key
+
+    async def _handed_over_while_delivering(_state, *_args, **_kwargs):
+        # The old Bot's thread is adopted while its send is still being delivered.
+        await wakes.hand_over_thread(_state, caller.key)
+        return session_deliver.DELIVERED_TURN
+
+    monkeypatch.setattr(session_deliver, "deliver", _handed_over_while_delivering)
+
+    result = await sc.send_to_target(
+        state,
+        caller_session_key=slot_history_key(caller),
+        target=worker.key,
+        message="continue the old work",
+    )
+
+    assert result["ok"] is True
+    assert "chat-w5" in wakes._fenced_workers(state)
+    assert "chat-w5" in store.load_record(store.record_path())[1]
+
+
+@pytest.mark.asyncio
+async def test_a_send_cancelled_while_its_lift_is_written_keeps_its_audit_row(
+    woken, tmp_path, monkeypatch  # noqa: F811
+):
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.testing.wait import async_wait_until
+
+    store.save(store.record_path(), {}, ["chat-w5"])
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    worker = state.get_or_create_slot("chat-w5")
+    worker._created_by = caller.key
+
+    async def _fake_run_chat(_state, slot, prompt):
+        return None
+
+    async def _never_written(_state, _generation):
+        await asyncio.Event().wait()
+
+    rows: list[str] = []
+    real_audit = sc._audit
+
+    def _recorded(**kwargs):
+        rows.append(kwargs["outcome"])
+        return real_audit(**kwargs)
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
+    monkeypatch.setattr(mate_pending_writer, "written", _never_written)
+    monkeypatch.setattr(sc, "_audit", _recorded)
+
+    send = asyncio.create_task(
+        sc.send_to_target(
+            state,
+            caller_session_key=slot_history_key(caller),
+            target=worker.key,
+            message="continue the new work",
+        )
+    )
+    await async_wait_until(lambda: "allowed" in rows)
+    send.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await send
+
+
+@pytest.mark.asyncio
+async def test_a_repeat_lift_before_the_read_back_waits_on_the_same_write(
+    woken,  # noqa: F811
+):
+    state = _State(running=True)
+
+    first = wakes.lift_fence(state, "chat-w5")
+    again = wakes.lift_fence(state, "chat-w5")
+
+    assert first is not None
+    assert again == first
+
+
+def test_the_fence_has_its_own_space_beside_the_report_cap(tmp_path, monkeypatch):
+    path = tmp_path / "pending.json"
+    entry = {**_KEPT, "turns": 1, "unusable": {}}
+    pending = {THREAD: {"chat-w9": entry}}
+    monkeypatch.setattr(store, "_MAX_BYTES", len(store._serialized(pending).encode("utf-8")))
+
+    assert store.fits(pending)
+    assert store.save(path, pending, ["chat-w5"])
+    assert store.load_record(path) == (pending, {"chat-w5"})
+
+
+@pytest.mark.asyncio
+async def test_a_hand_over_whose_fence_does_not_fit_the_record_is_refused(
+    woken, monkeypatch  # noqa: F811
+):
+    # Keys past the bound still fence in memory, but they would not outlive a restart,
+    # so the hand-over is not acknowledged.
+    state = _State(running=True)
+    state._slots["chat-w1"] = SimpleNamespace(key="chat-w1", _created_by=THREAD)
+    state._slots["chat-w2"] = SimpleNamespace(key="chat-w2", _created_by=THREAD)
+    state._slots["long-worker-key"] = SimpleNamespace(key="long-worker-key", _created_by=THREAD)
+    monkeypatch.setattr(store, "MAX_FENCED_KEYS", 1, raising=False)
+    monkeypatch.setattr(store, "MAX_FENCE_KEY_CHARS", 8, raising=False)
+
+    assert not await wakes.hand_over_thread(state, THREAD)
+    await _settle()
+
+    assert wakes._fenced_workers(state) == {"chat-w1", "chat-w2", "long-worker-key"}
+    assert store.load_record(store.record_path())[1] == {"chat-w1"}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_hand_over_retried_once_the_fence_has_room_goes_through(
+    woken, monkeypatch  # noqa: F811
+):
+    state = _State(running=True)
+    state._slots["chat-other"] = SimpleNamespace(key="chat-other", _created_by="chat-old-bot")
+    state._slots["chat-w2"] = SimpleNamespace(key="chat-w2", _created_by=THREAD)
+    monkeypatch.setattr(store, "MAX_FENCED_KEYS", 1, raising=False)
+    assert await wakes.hand_over_thread(state, "chat-old-bot")
+    assert not await wakes.hand_over_thread(state, THREAD)
+
+    wakes.lift_fence(state, "chat-other")
+
+    assert await wakes.hand_over_thread(state, THREAD)
+    await _settle()
+    assert store.load_record(store.record_path())[1] == {"chat-w2"}
+
+
+@pytest.mark.asyncio
+async def test_a_lift_whose_write_landed_keeps_no_record_of_it(woken):  # noqa: F811
+    state = _State(running=True)
+    state._slots["chat-w5"] = SimpleNamespace(key="chat-w5", _created_by=THREAD)
+    assert await wakes.hand_over_thread(state, THREAD)
+    await _settle()
+
+    generation = wakes.lift_fence(state, "chat-w5")
+
+    assert generation is not None
+    assert await mate_pending_writer.written(state, generation)
+    assert "chat-w5" not in wakes._lift_generations(state)
+
+
+@pytest.mark.asyncio
+async def test_a_report_admitted_before_fence_read_back_still_reaches_disk(
+    woken, monkeypatch  # noqa: F811
+):
+    store.save(store.record_path(), {}, ["chat-w5"])
+    state = _State(running=True)
+    _report(state, worker="chat-w2", reply="new work")
+    snapshot = mate_pending_writer._copy(wakes._pending(state))
+    monkeypatch.setattr(store, "_MAX_BYTES", len(store._serialized(snapshot).encode("utf-8")))
+
+    await _settle()
+
+    reports, fenced = store.load_record(store.record_path())
+    assert list(reports[THREAD]) == ["chat-w2"]
+    assert fenced == {"chat-w5"}
+
+
+@pytest.mark.asyncio
+async def test_a_lift_before_the_read_back_is_written_with_no_report(
+    woken, monkeypatch  # noqa: F811
+):
+    # Nothing else changes after the read-back, so only the lift itself can write the
+    # record that a later restart reads.
+    gateway = _State(running=True)
+    gateway._slots["chat-w5"] = SimpleNamespace(key="chat-w5", _created_by=THREAD)
+    assert await _adopt(gateway, monkeypatch)
+    await _settle()
+
+    restarted = _State(running=True)
+    wakes.lift_fence(restarted, "chat-w5")
+    await wakes.restore_pending_reports(restarted)
+    await _settle()
+
+    assert "chat-w5" not in store.load_record(store.record_path())[1]
+
+
+@pytest.mark.asyncio
+async def test_a_lifted_fence_stays_lifted_after_a_restart(woken, monkeypatch):  # noqa: F811
+    gateway = _State(running=True)
+    gateway._slots["chat-w5"] = SimpleNamespace(key="chat-w5", _created_by=THREAD)
+    assert await _adopt(gateway, monkeypatch)
+    await _settle()
+
+    restarted = await _restart(running=True)
+    wakes.lift_fence(restarted, "chat-w5")
+    _report(restarted, worker="chat-w5", reply="new work")
+    await _settle()
+
+    assert list(wakes._pending(restarted)[THREAD]) == ["chat-w5"]
+    again = await _restart(running=True)
+    assert "chat-w5" not in wakes._fenced_workers(again)
 
 
 @pytest.mark.asyncio

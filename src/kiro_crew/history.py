@@ -42,10 +42,12 @@ from kiro_crew import _facade_mirror
 from kiro_crew import history_append as _history_append
 from kiro_crew import history_archive_tail
 from kiro_crew import history_derivation as _history_derivation
+from kiro_crew import history_line_writes as _history_line_writes
 from kiro_crew import history_locks as _history_locks
 from kiro_crew import history_marker as _history_marker
 from kiro_crew import history_summaries as _history_summaries
 from kiro_crew import history_threads as _history_threads
+from kiro_crew import history_turn_state as _history_turn_state
 from kiro_crew.atomic_write import (  # noqa: F401 - facade re-export
     append_line,
     atomic_write,
@@ -465,6 +467,9 @@ class ConversationLog:
             max_weight=_METADATA_CACHE_MAX_BYTES,
             weigh=metadata_entry_weight,
         )
+        #: The stems whose damaged first line ``crew_api_closed_chats`` has put in the log,
+        #: at most its ``MAX_DAMAGED_TOLD``.
+        self._damaged_told: set[str] = set()
         #: ``((identity, size), gen, (title_or_None, has_messages))`` — the
         #: first-user-message title ``list_sessions`` derives for a session whose
         #: metadata line carries no title, and what the same head read says about
@@ -1038,8 +1043,12 @@ class ConversationLog:
             from kiro_crew._durable_vouch import forget_durable_vouch
 
             forget_durable_vouch(key)
-            # And its persisted page index, so the sidecars track live transcripts.
+            # And its persisted page index and turn state, so the sidecars track live
+            # transcripts.
             self._read_projection.forget_page_index(transcript)
+            _history_line_writes.forget(transcript)
+            if not transcript.exists():  # not a chat created again meanwhile
+                _history_turn_state.forget(transcript)
             # And its row in the saved heads, which holds its title. After the unlink:
             # a save that took the row before it is then cut, and a later one has none.
             forget_saved_heads(self._dir, (transcript.stem,))
@@ -1266,7 +1275,13 @@ class ConversationLog:
         return self._read_projection._read_metadata(key)
 
     def _read_metadata_status(self, key: str) -> tuple[dict, bool]:
-        return self._read_projection._read_metadata_status(key)
+        # The one place every reader of a session's metadata passes, so none has to
+        # know that a few per-turn fields are kept beside the transcript. A writer
+        # of the first line merges into that line's own bytes instead.
+        metadata, readable = self._read_projection._read_metadata_status(key)
+        if metadata:
+            metadata = _history_turn_state.overlay(metadata, self._path(key))
+        return metadata, readable
 
     def _read_metadata_state(self, key: str) -> tuple[dict, str]:
         return self._read_projection._read_metadata_state(key)

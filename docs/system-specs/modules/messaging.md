@@ -1960,7 +1960,7 @@ the facade reaches moved code. New work goes to the owner of its responsibility:
 | `proactive_send.py` | what `POST /api/send-message` reads and refuses (`_read_send_message`, which also delivers a configured `channel_type` + `target_id`), its fallback legs, audit row and answer; `update_message` and `delete_message` |
 | `channel_delivery.py` | the channel legs: a channel owner's DM (`_deliver_channel_dm`), a configured target (`_send_to_channel_target`), the session's conversation (`_deliver_to_channel`) |
 | `spawn.py`, `run_control.py`, `run_views.py` | spawn admission and continue; the run controls and their session fence; the status and list views |
-| `notifications.py` | the notification feed and the per-channel notification settings |
+| `notifications.py` | the notification feed, the per-channel notification settings, Do Not Disturb, and answers on a Bot's note with the rules they make (`POST /api/notifications/feedback`, `GET` and `DELETE /api/notifications/bot-rules`) |
 | `agent_push.py` | `POST /api/notifications/agent`, an agent session's `send_notification` push, and `POST /api/notifications/agent/dismiss`, its `dismiss_notification` |
 | `*_settings.py`, one per channel | that channel's settings API |
 | `channel_config_writes.py` | the channel-config transaction every channel saver commits through: `_LockedSectionWrite`, and `_write_env_or_roll_back`, the one `.env` write (with an optional `check` run on the file text under the `.env` lock, which the owner claim's confirm uses), rollback and environment sync (its off-loop drain, `_write_env_off_loop`, stays in `handlers/messaging.py`); plus `_mask_secret`, `_clean_id_list` and `_threshold_pct_rejection` |
@@ -5073,7 +5073,8 @@ keeps the dispatcher's state and live config, the inbound front door (`handle_me
 admission, governance, activation, resume routing, the command ladder, the busy check,
 rotation and the turn-path privacy apply), `/stop`, `/title`, the restriction predicates,
 the conversation-identity helpers (route, session key, `_rotated_session_key`, agent,
-origin mirror) and `_user_safe_failure_reason`. Repository guards read those constructs
+origin mirror) and `_user_safe_failure_reason` (a host that can start no agent gets the
+fixed `host_sandbox_refusal.CHANNEL_TEXT` there). Repository guards read those constructs
 in this file by path: the single rotation site, `/title`'s write, `/stop`'s owner, the
 admission order and the "Telegram failure reason" redaction sink. The turn engine
 `handle_message` hands an admitted message to is `dispatch/turn_engine.py`, and the
@@ -5717,8 +5718,9 @@ startups, the dashboard credential checks, the Discord intent probe and the WeCh
 QR sign-in run it in
 `asyncio.to_thread` and pass the result in, `""` for "connect directly". The
 channel clients' own requests and WebSockets check their
-destination against `NO_PROXY` through `kiro_crew.http_proxy.proxy_for_url`
-(environment only, so it is cheap on the event loop) and go direct to a host listed
+destination against `NO_PROXY` and the OS bypass rules captured alongside an
+OS-sourced proxy through `kiro_crew.http_proxy.proxy_for_url` (pure Python on
+the event loop, with no registry or DNS I/O) and go direct to a host listed
 there; for any other host, a proxy whose scheme is not HTTP or HTTPS raises the
 credential-redacted `ProxyUnavailable` instead of connecting around it. WeCom's media download (`wecom.media.download_media`, handed
 `WeComClient.proxy` by the attachment ingest) checks the media URL the same way and

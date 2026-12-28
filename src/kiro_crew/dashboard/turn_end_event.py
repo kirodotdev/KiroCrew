@@ -46,6 +46,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     STOP_REASON_TIMEOUT,
     classify_stop_reason,
 )
+from kiro_crew.llm_helpers import usage_has_billing
 from kiro_crew.session import process_shutdown_requested
 
 if TYPE_CHECKING:
@@ -93,16 +94,16 @@ def ran_result(stop_reason: str, *, terminal: bool) -> str:
     return RESULT_COMPLETED if stop_class.is_success else RESULT_FAILED
 
 
-def _engine_ended(turn: _ChatTurn) -> bool:
-    """Whether the engine itself ended the prompt, so its figures and model are whole.
+def _engine_ended(event: Any) -> bool:
+    """Whether the engine itself ended the prompt with *event*, the turn's terminal, so its
+    figures and model are whole.
 
     The gateway ends one it gave up on with a stop reason of its own, with none, or with
-    ``end_turn`` marked synthetic. The terminal's own reason is read: a cancel that lands
-    while the turn settles overwrites ``_stop_reason``.
+    ``end_turn`` marked synthetic.
     """
-    if turn._crew_log_terminal is None or turn._terminal_synthetic:
+    if event.synthetic_completion:
         return False
-    reason = str(turn._crew_log_terminal.get("stop_reason") or "")
+    reason = str(event.stop_reason or "")
     if reason in ("", STOP_REASON_STALE_RECOVER, STOP_REASON_TIMEOUT):
         return False
     return not reason.startswith("error:")
@@ -163,6 +164,20 @@ def served_by(client: object) -> dict[str, str]:
         return {}
 
 
+def note_engine_end(turn: _ChatTurn, event: Any) -> None:
+    """Keep what *event*, the turn's terminal, says the prompt used and what served it, when
+    the engine itself ended it.
+
+    The turn's stream loop calls it as *event* arrives, before any await: a cancel that lands
+    while the turn's usage is saved then loses neither.
+    """
+    if not _engine_ended(event):
+        return
+    turn.turn_exit.engine_ended = True
+    turn.turn_exit.billed = event.usage if usage_has_billing(event.usage) else None
+    turn.turn_exit.ran_on = served_by(turn.client)
+
+
 def note_turn_closed(turn: _ChatTurn) -> None:
     """Record how a turn that ran ended and what served it; a turn that never opened
     records nothing.
@@ -175,12 +190,13 @@ def note_turn_closed(turn: _ChatTurn) -> None:
         return
     reason = turn._stop_reason or str((terminal or {}).get("stop_reason") or "")
     turn.turn_exit.ended = ran_result(reason, terminal=terminal is not None)
+    if turn.turn_exit.engine_ended:
+        # ``note_engine_end`` read it as the prompt ended.
+        return
     ran_on = served_by(getattr(turn, "client", None))
-    turn.turn_exit.engine_ended = _engine_ended(turn)
-    if not turn.turn_exit.engine_ended:
-        # What then recovers the session may have put it on another model already: that
-        # one did not serve this turn.
-        ran_on.pop("model", None)
+    # What then recovers the session may have put it on another model already: that one did
+    # not serve this turn.
+    ran_on.pop("model", None)
     turn.turn_exit.ran_on = ran_on
 
 

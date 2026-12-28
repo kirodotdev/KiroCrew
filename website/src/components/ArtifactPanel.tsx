@@ -22,6 +22,7 @@ import { useArtifactLiveReload } from '../hooks/useArtifactLiveReload'
 import { useSentCommentIds } from '../hooks/useSentCommentIds'
 import type { Artifact } from '../types'
 import type { MarkdownPanelHandle } from './MarkdownPanel'
+import type { OtherDrafts } from '../hooks/useSelectionComposerAnchor'
 
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
@@ -225,16 +226,32 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   // A close drops the artifact, so it asks about every draft stored for it,
   // not only the open box's: one a chat switch stored would otherwise come
   // back the next time its passage is selected.
+  // The Submit bar's typed instruction is lost with the tab too. In full
+  // screen both bars are mounted, each with its own text.
+  const submitDraftDirtyRef = useRef({ panel: false, fullscreen: false })
+  const onPanelSubmitDraftChange = useCallback((dirty: boolean) => { submitDraftDirtyRef.current.panel = dirty }, [])
+  const onFullscreenSubmitDraftChange = useCallback((dirty: boolean) => { submitDraftDirtyRef.current.fullscreen = dirty }, [])
+  const [submitDiscardSignal, setSubmitDiscardSignal] = useState(0)
+  const submitDraft: OtherDrafts = useMemo(() => ({
+    unsaved: () => submitDraftDirtyRef.current.panel || submitDraftDirtyRef.current.fullscreen,
+    discard: () => {
+      submitDraftDirtyRef.current = { panel: false, fullscreen: false }
+      setSubmitDiscardSignal(n => n + 1)
+    },
+  }), [])
   const guardClose = active.guardCommentClose
-  const requestClose = useCallback(() => { void guardClose(onClose) }, [guardClose, onClose])
+  const requestClose = useCallback(() => { void guardClose(onClose, submitDraft) }, [guardClose, onClose, submitDraft])
+  const hasUnsavedDraft = active.hasUnsavedDraft
+  const discardDrafts = active.discardDrafts
   useImperativeHandle(ref, () => ({
     requestClose: (opts) => {
       beforePromptRef.current = opts?.beforePrompt
-      void guardClose(onClose).finally(() => { beforePromptRef.current = undefined })
+      void guardClose(onClose, submitDraft).finally(() => { beforePromptRef.current = undefined })
     },
-    hasUnsavedComments: active.hasUnsavedDraft,
-    discardComments: active.discardDrafts,
-  }), [guardClose, onClose, active.hasUnsavedDraft, active.discardDrafts])
+    // Both run, in order: `hasUnsavedDraft` records the stored drafts `discardDrafts` drops.
+    hasUnsavedComments: () => hasUnsavedDraft() || submitDraft.unsaved(),
+    discardComments: () => { discardDrafts(); submitDraft.discard() },
+  }), [guardClose, onClose, submitDraft, hasUnsavedDraft, discardDrafts])
 
   // Selecting text opens the layer's type-first comment composer (see
   // `useFileArtifactComments().selectionComposer`). No row action beside it:
@@ -500,7 +517,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
           <div className="mt-3 pr-2 shrink-0">{fa.sidebar}</div>
         )}
         {showSubmitBar && (
-          <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal bleed shortcut={visible && !fullscreen} />
+          <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal bleed shortcut={visible && !fullscreen} onDraftDirtyChange={onPanelSubmitDraftChange} discardSignal={submitDiscardSignal} />
         )}
       </div>
       {/* Listens on the preview itself, not the scroll box around it, so the
@@ -574,7 +591,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
         {faFull.popovers}
         {showSubmitBar && (
           <div className="shrink-0 px-16 pb-3">
-            <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal shortcut={visible} />
+            <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal shortcut={visible} onDraftDirtyChange={onFullscreenSubmitDraftChange} discardSignal={submitDiscardSignal} />
           </div>
         )}
         <Clickable className="shrink-0 flex items-center px-16 h-6 text-[11px] text-muted font-mono truncate cursor-pointer hover:text-text transition-colors" title={i18nT('components.artifactPanel.click_to_copy_slug')} onClick={() => copyToClipboard(slug)}>{i18nT('components.artifactPanel.artifacts')}{slug}</Clickable>

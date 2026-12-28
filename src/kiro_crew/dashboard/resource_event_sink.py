@@ -26,6 +26,7 @@ from kiro_crew.events.local import LocalEvents, source_key
 from kiro_crew.events.resource_source import ResourceSource
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from kiro_crew.channel_host.bot_inbox import BotInbox
     from kiro_crew.dashboard.state import DashboardState
     from kiro_crew.mcp_gateway.resource_subscriptions import EventSink, ResourceSubscriptionService
     from kiro_crew.scheduling.chat_wakes import ChatWakes
@@ -50,14 +51,21 @@ class ChatInbox:
     through the chat wakes, so a reader takes it. Awaited on the loop, so a send holds no
     worker thread while the inbox works (:meth:`ResourceSource._deliver`)."""
 
-    def __init__(self, wakes: Callable[[], "ChatWakes | None"]):
+    def __init__(
+        self, wakes: Callable[[], "ChatWakes | None"], bots: Optional["BotInbox"] = None
+    ) -> None:
         self._wakes = wakes
+        #: The Bot handler, which takes a Bot's address (``channel_host.bot_inbox``).
+        self._bots = bots
 
     async def __call__(self, address: str, event: dict[str, Any]) -> dict[str, Any]:
         from kiro_crew.portable_events.api import Fault
         from kiro_crew.scheduling.chat_wakes import conversation_in
 
         chat = conversation_in(address)
+        if chat is None and self._bots is not None:
+            await asyncio.wait_for(self._bots.send(address, event), SEND_TIMEOUT_SECS)
+            return {"delivery_id": ""}
         if chat is None:
             raise Fault("forbidden")
         wakes = self._wakes()

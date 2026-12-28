@@ -63,6 +63,7 @@ from kiro_crew.dashboard.handlers.mcp_agent_sync import (
     _builtin_stays_on,
     _mark_live_sessions,
     _mcp_hot_reload_active,
+    _rebuild_for_ask_lists,
     _shared_token_refusal,
     _sync_mcp_to_agent,
     _sync_mcp_to_agent_batch,
@@ -79,6 +80,7 @@ from kiro_crew.dashboard.handlers.mcp_config_entries import (
     _set_kirocrew_entry,
     _set_scope_entry,
     _set_tool_overrides,
+    saved_a_part,
 )
 from kiro_crew.dashboard.handlers.mcp_config_files import (  # noqa: F401 -- the hooks are patch seams
     _GLOBAL_MCP_JSON,
@@ -86,6 +88,8 @@ from kiro_crew.dashboard.handlers.mcp_config_files import (  # noqa: F401 -- the
     _MCP_LOCK_PATH,
     AmbiguousServerKey,
     McpConfigHasComments,
+    McpConfigWriteFailed,
+    _change_names,
     _config_key_for,
     _enabled_field,
     _extra_mcp_scopes,
@@ -98,10 +102,12 @@ from kiro_crew.dashboard.handlers.mcp_config_files import (  # noqa: F401 -- the
     _mcp_config_corrupt,
     _mcp_config_unreadable,
     _mcp_lock_path,
+    _mcp_not_saved,
     _mcp_server_not_found,
     _mcp_spec_invalid,
     _mcp_write_failed,
     _offload_config_write,
+    _offload_named_write,
     _read_global_mcp_text,
     _refuse_commented_config,
     _string_identifier,
@@ -741,6 +747,8 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
             except OSError:
                 return _mcp_write_failed("mcp toggle", "kirocrew.json")
 
+    if enabled:
+        await _rebuild_for_ask_lists([name])
     _mark_live_sessions(request)
     return web.json_response({"ok": True, "name": name, "enabled": enabled, "applied": True})
 
@@ -922,6 +930,8 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
             except OSError:
                 return _mcp_write_failed("mcp toggle-all", "kirocrew.json")
 
+    if enabled:
+        await _rebuild_for_ask_lists(was_enabled)
     _mark_live_sessions(request)
     return web.json_response({"ok": True, "enabled": enabled, "count": len(servers)})
 
@@ -1267,6 +1277,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
             except OSError:
                 return _mcp_write_failed("mcp server register", "kirocrew.json")
 
+    await _rebuild_for_ask_lists([name])
     _mark_live_sessions(request)
     logger.info("MCP register via REST: %s command=%r", name, command)
     if warnings:
@@ -1328,6 +1339,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _VALID_MCP_NAME_RE,
         MCP_CONFIG_HAS_COMMENTS,
         _atomic_write,
+        _change_refused_text,
         _config_entry_for,
         _get_mcp_lock_sync,
         _has_json_comments_on_disk,
@@ -1335,7 +1347,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _load_config_or_reason,
         _load_json_or_empty,
         _McpFileLockSync,
+        _publish,
         _resolve_key_from_read,
+        _shown_path,
         _unreadable_mcp_files,
         api_mcp_global_scopes,
         api_mcp_unreadable_files,
@@ -1516,6 +1530,9 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
     corrupt = False  # a scope file broke mid-batch: stop and refuse
     unreadable = False  # the store could not be read mid-batch: stop and refuse
     not_taken: list[str] = []  # names a file could not take: the rest of the batch goes on
+    write_failed: McpConfigWriteFailed | None = None  # a file could not be written: stop
+    unsaved: list[Any] = []  # that change and every one after it
+    partly: str | None = None  # the server whose failed change was saved in another file
 
     # ── Phase 1 (BEFORE the MCP file lock): companion package uninstalls ──
     # Run capability-manager uninstalls FIRST, off the lock, so:
@@ -1539,16 +1556,7 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
     # Deduped, bounded-concurrent, under ONE phase-level deadline; results are
     # merged into each uninstall change's outcome inside the locked loop.
     capability_results: dict[str, dict[str, str]] = {}
-    uninstall_names = sorted(
-        {
-            n
-            for c in changes
-            if isinstance(c, dict)
-            and c.get("uninstall")
-            and (n := str(c.get("name", "")).strip())
-            and _is_valid_mcp_name(n)
-        }
-    )
+    uninstall_names = _change_names(changes, uninstall=True)
     # Names whose config the locked loop has already purged — so the
     # guaranteed-cleanup sweep does not redundantly re-purge them.
     purged_names: set[str] = set()
@@ -1566,15 +1574,7 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
     # applied. Presence is NOT carried forward from here: Phase 2's writers are
     # each one locked read-modify-write that decides from the read they write
     # back; the preflight's resolved key travels only as their tiebreaker.
-    change_names = sorted(
-        {
-            n
-            for c in changes
-            if isinstance(c, dict)
-            and (n := str(c.get("name", "")).strip())
-            and _is_valid_mcp_name(n)
-        }
-    )
+    change_names = _change_names(changes)
     change_keys: dict[str, PreflightKeys] = {}
     if change_names:
         # Ownership first, because an apply's own ordering puts the companion
@@ -1692,7 +1692,7 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                         capability_results.setdefault(uname, {"capability": "timed_out"})
 
         async with _get_mcp_lock():
-            for change in changes:
+            for position, change in enumerate(changes):
                 # Phases 0 and 1 skip a non-object change; this loop read it
                 # with `.get` and raised (500). Reported like an empty name.
                 if not isinstance(change, dict):
@@ -1725,10 +1725,11 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                     # file idempotently -- exactly the entries Phase 0 pinned, so
                     # nothing is resolved (or refused) after the package is gone.
                     try:
-                        outcome["actions"].update(
-                            await _offload_config_write(
-                                _purge_server_config, name, preferred=uninstall_keys.get(name, {})
-                            )
+                        await _offload_named_write(
+                            _purge_server_config,
+                            name,
+                            preferred=uninstall_keys.get(name, {}),
+                            actions=outcome["actions"],
                         )
                     except SharedAgentHomeRefused:
                         # Ownership was claimed after Phase 0's preflight. The
@@ -1768,7 +1769,7 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                 # Apply MC first: it also takes over what only a shared entry removed below
                 # says. A store that could not take it leaves the shared files as they are.
                 keys = change_keys.get(name, {})
-                desired_mc, stored = await _offload_config_write(
+                desired_mc, stored = await _offload_named_write(
                     _apply_kirocrew_change,
                     name,
                     change,
@@ -1793,7 +1794,7 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                 acts = outcome["actions"]
                 acts.update(dict.fromkeys(holds, "noop"))
                 for field, path, enabled in writes:
-                    acts[field] = await _offload_config_write(
+                    acts[field] = await _offload_named_write(
                         _set_scope_entry,
                         path,
                         name,
@@ -1833,7 +1834,7 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                             resources=f"{name}:{','.join(rejected)[:128]}",
                         )
                     if sanitized:
-                        changed_tools = await _offload_config_write(
+                        changed_tools = await _offload_named_write(
                             _set_tool_overrides, name, sanitized
                         )
                         if changed_tools:
@@ -1860,6 +1861,16 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                 )
 
                 results.append(outcome)
+    except McpConfigWriteFailed as exc:
+        # What the earlier changes saved still goes to new sessions, by the rebuild below.
+        write_failed, unsaved = exc, changes[position:]
+        partly = name if saved_a_part(outcome["actions"]) else None
+        sel().log_api_access(
+            caller="dashboard",
+            operation="mcp_scope_apply",
+            outcome="error",
+            resources=f"{name} {exc.reason_text}",
+        )
     finally:
         # Guaranteed cleanup for the package-first crash window: sweep the config
         # of every REQUESTED uninstall the loop did NOT purge. This finally pairs
@@ -1932,8 +1943,12 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
         logger.warning("rebuild_agent_config failed after apply: %s", exc)
     if unreadable:
         return _mcp_config_unreadable("the Kiro Crew mcp.json")
-    if rebuild_ok and results:
+    if rebuild_ok and (results or partly or uninstalled):
         _mark_live_sessions(request)
+    if write_failed is not None:
+        left = {*_change_names(unsaved, uninstall=True)} - uninstalled
+        if left := left.union(_change_names(unsaved, uninstall=False)):
+            return _mcp_not_saved(sorted(left), write_failed, partly=partly, changed=not_taken)
     if corrupt:
         return _mcp_config_corrupt()
     if not_taken:

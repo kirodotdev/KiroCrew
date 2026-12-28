@@ -418,7 +418,11 @@ class LimitClock:
         it answers in no time of the clock."""
         return math.inf
 
-    async def _wait_for_a_read(self, answer: asyncio.Future, seconds: float) -> None:
+    async def _wait_for_a_read(self, answer: asyncio.Future, seconds: float | None) -> None:
+        if seconds is None:
+            # No limit, as in ``restore_files._wait``: only the answer ends the wait.
+            await finished(asyncio.wait({answer}), "a read with no limit")
+            return
         me = _WAITER.get()
         due = self.now + seconds
         await async_wait_until(

@@ -367,6 +367,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // from the `<LinkPatternsEditor>` use in ChatPanel.tsx; mapped so a static control added
   // to the editor lands on the Transcript page's deep link.
   'ChatPanelLinkPatternsEditor.tsx': { tab: 'chat', params: { sub: 'transcript' } },
+  // The favorite-session editor ChatPanel's Favorites page mounts. Its row is indexed
+  // from the `<SessionFavoritesEditor>` use in ChatPanel.tsx.
+  'ChatPanelSessionFavoritesEditor.tsx': { tab: 'chat', params: { sub: 'favorite-sessions' } },
   // The default-folder picker ChatPanel's Sessions page mounts.
   'DefaultSessionFolderSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The default approval mode picker ChatPanel's Sessions page mounts.
@@ -386,6 +389,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // is labelled with the app's own name, a dynamic label the extractor skips;
   // mapped so a static control added to it lands on the Sources deep link.
   'AppSessionMuteSection.tsx': { tab: 'notifications', params: { sub: 'sources' } },
+  // The "Learn when to ping from my answers" switch and the learned-rules list
+  // NotificationsPanel's Sources page mounts.
+  'NotificationsLearnedRules.tsx': { tab: 'notifications', params: { sub: 'sources' } },
   // The Web Push toggle NotificationsPanel's Desktop alerts page mounts.
   'NotificationsPushSection.tsx': { tab: 'notifications', params: { sub: 'alerts' } },
   // The Do not disturb select NotificationsPanel's Desktop alerts page mounts.
@@ -435,6 +441,9 @@ const PRIMITIVE_MAP: Record<string, SettingPrimitiveType> = {
   // Prompt-instructions editor: the same composite contract, a text box with
   // Save and Fill with default text.
   PromptInstructionsEditor: 'input',
+  // Saved-favorites list editor (ChatPanel Sessions page). Same composite
+  // contract: `label` prop, `data-setting-label` on its SettingsField frame.
+  SessionFavoritesEditor: 'input',
 }
 
 const PRIMITIVES = Object.keys(PRIMITIVE_MAP)
