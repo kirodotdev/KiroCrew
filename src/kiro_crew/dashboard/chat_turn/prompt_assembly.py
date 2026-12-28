@@ -1002,12 +1002,14 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                     turn._carries_others_words = True
         # A turn that CONTINUES an interrupted one, on a natively resumed session
         # (session/load), which may have come back without that turn
-        # (``dashboard.cut_turn``). Read here, while ``message`` is still the bare
-        # continuation text.
+        # (``dashboard.cut_turn``). Read here, while ``message`` is the continuation
+        # text, or a retry's, with the notices its first attempt picked up in front.
         _continues_cut_turn = (
             _provider_has_history
             and _synthetic_recovery_turn
-            and message in (_MANUAL_RESUME_MSG, _CONN_RECOVER_MSG, _BUSY_RECOVER_MSG)
+            and any(
+                one in message for one in (_MANUAL_RESUME_MSG, _CONN_RECOVER_MSG, _BUSY_RECOVER_MSG)
+            )
         )
         logger.info("Chat slot=%s is_new=%s mode=%r", slot.key, is_new, slot.mode)
         # Drain any pending subagent delivery failures so the LLM knows
@@ -1276,16 +1278,14 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # here so this turn re-injects the index exactly once.
         _needs_reinjection = consume_reinjection(state.sessions, session_key)
         turn._needs_reinjection = _needs_reinjection
-        # The cut turn is owed until a prompt that carried it lands: an attempt the
-        # model refused (a throttle, a dropped connection) is rewound with it, and
-        # ``_turn_settle_debts`` re-arms the flag above for exactly that case.
-        if _continues_cut_turn and (is_new or _needs_reinjection):
+        if _continues_cut_turn:
             from kiro_crew.dashboard.cut_turn import cut_turn_preamble
 
             _interrupted_turn_preamble = cut_turn_preamble(
-                slot.key,
+                slot,
                 rows_before_regenerate_target(slot, list(slot.messages)),
                 resume_row=_current_replay_message,
+                resumed=is_new,
             )
             turn._interrupted_turn_preamble = _interrupted_turn_preamble
         # A Slack Conductor thread's conductor gets that surface's patrol-reply
@@ -1757,6 +1757,11 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
         # A slash command's prompt is its own text, so a resume that ran one
         # delivered none of the owed blocks, landed or not.
         landed=_copy_landed(turn) and not (turn._slim_resume_pending and turn.is_slash),
+    )
+    from kiro_crew.dashboard.cut_turn import settle_cut_turn
+
+    settle_cut_turn(
+        turn.slot, carried=bool(turn._interrupted_turn_preamble), landed=_copy_landed(turn)
     )
     rollback_skill_bodies(state.context_builder, session_key, landed=turn._turn_landed)
     # An observe turn sent no prompt, so the interrupted work stays for the next one.
