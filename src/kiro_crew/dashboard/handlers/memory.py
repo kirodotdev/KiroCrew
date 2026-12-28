@@ -272,10 +272,19 @@ async def _memory_write_gate(
     return None
 
 
-def _store_unavailable_response(store: str, error: Exception | None = None) -> web.Response:
-    """A redacted, named 503 for unavailable memory, including startup recovery."""
+def _store_unavailable_response(
+    store: str, error: Exception | None = None, *, document: str = ""
+) -> web.Response:
+    """A redacted, named 503 for unavailable memory, including startup recovery.
+
+    *document* is the file the call was about. An OSError's own text names it only by
+    its path, which the redaction hides, so the answer names the file itself.
+    """
     message = f"the vector store for memory store {store!r} is unavailable"
-    if error is not None:
+    if document and isinstance(error, OSError):
+        reason = error.strerror or type(error).__name__
+        message = f"{document} of memory store {store or 'default'!r} can't be opened: {reason}"
+    elif error is not None:
         message = f"memory store {store or 'default'!r} is unavailable: {error}"
     message, _ = redact_local_paths(message)
     return web.json_response(
@@ -477,14 +486,14 @@ async def api_memory_preferences(request: web.Request) -> web.Response:
                 except UnicodeDecodeError:
                     return _memory_document_undecodable_response("preferences.md")
                 except (UnknownMemoryStore, OSError) as exc:
-                    return _store_unavailable_response(store, exc)
+                    return _store_unavailable_response(store, exc, document="preferences.md")
         return web.json_response({"ok": True})
     try:
         content = await asyncio.to_thread(mem.read_preferences)
     except UnicodeDecodeError:
         return _memory_document_undecodable_response("preferences.md")
     except (UnknownMemoryStore, OSError) as exc:
-        return _store_unavailable_response(store, exc)
+        return _store_unavailable_response(store, exc, document="preferences.md")
     return _memory_document_response(content)
 
 
@@ -575,7 +584,7 @@ async def api_memory_projects(request: web.Request) -> web.Response:
                 except UnicodeDecodeError:
                     return _memory_document_undecodable_response("projects.md")
                 except (UnknownMemoryStore, OSError) as exc:
-                    return _store_unavailable_response(store, exc)
+                    return _store_unavailable_response(store, exc, document="projects.md")
                 from kiro_crew.memory import memory_now
 
                 # Off the loop: finding the zone can read the host's zone files.
@@ -597,7 +606,7 @@ async def api_memory_projects(request: web.Request) -> web.Response:
     except UnicodeDecodeError:
         return _memory_document_undecodable_response("projects.md")
     except (UnknownMemoryStore, OSError) as exc:
-        return _store_unavailable_response(store, exc)
+        return _store_unavailable_response(store, exc, document="projects.md")
     return _memory_document_response(content)
 
 
@@ -1290,7 +1299,13 @@ async def api_memory_stats(request: web.Request) -> web.Response:
     # Offload: it reads two markdown files, globs history/ and stats lessons.jsonl.
     from kiro_crew.memory import legacy_memory_present  # noqa: F811
 
-    stats["has_legacy_memory"] = await asyncio.to_thread(legacy_memory_present)
+    try:
+        stats["has_legacy_memory"] = await asyncio.to_thread(legacy_memory_present)
+    except OSError:
+        # A markdown file that is there but can't be opened. It fails its own card on
+        # the page, by name; the rest of the statistics still hold.
+        logger.warning("could not read the markdown memory files for the statistics", exc_info=True)
+        stats["has_legacy_memory"] = True
     # Every markdown reader skips such a file with only a log line; the Memory
     # page names them from this. Offloaded like the probe above: it reads each file.
     from kiro_crew.memory_undecodable import undecodable_memory_files

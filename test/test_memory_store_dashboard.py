@@ -1269,6 +1269,43 @@ class TestAnUndecodableDocumentIsRefused:
         assert target.read_bytes() == b"\xff"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "route,filename,handler",
+    [
+        ("/api/memory/preferences", "preferences.md", memory_handlers.api_memory_preferences),
+        ("/api/memory/projects", "projects.md", memory_handlers.api_memory_projects),
+    ],
+)
+async def test_a_document_that_cannot_be_opened_is_named_and_the_stats_still_answer(
+    env, monkeypatch, route, filename, handler
+) -> None:
+    mem = env.markdown(DEFAULT_MEMORY_STORE)
+    target = mem._preferences_file if filename == "preferences.md" else mem._projects_file
+    target.write_text("- kept\n", encoding="utf-8")
+
+    def refuse(self, *_a, **_k):
+        if self.name == filename:
+            raise PermissionError(13, "Permission denied", str(self))
+        return b""
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    monkeypatch.setattr(
+        type(mem), "read_" + filename.removesuffix(".md"), lambda _self: refuse(target)
+    )
+    answer = await handler(_request("GET", route, env.state()))
+    assert answer.status == 503
+    assert _body(answer) == {
+        "error": f"{filename} of memory store 'default' can't be opened: Permission denied",
+        "code": "store_unavailable",
+    }
+    stats = await memory_handlers.api_memory_stats(
+        _request("GET", "/api/memory/stats", env.state())
+    )
+    assert stats.status == 200
+    assert _body(stats)["has_legacy_memory"] is True
+
+
 # ── 11. The stats probe for legacy markdown runs off the event loop ──────────
 
 
