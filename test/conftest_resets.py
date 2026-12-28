@@ -1324,27 +1324,6 @@ def _reset_subagent_not_due_memo():
 
 
 @per_test_guard
-def _reset_worker_tools_records():
-    """Start each test with no conductor-created stamp and no worker-tools mount record.
-
-    ``worker_tools`` keys both by session; tests reuse slot keys, so a stamp or a
-    mount one test left would select or narrow a later test's unrelated session.
-    """
-
-    def clear():
-        module = sys.modules.get("kiro_crew.worker_tools")
-        if module is not None:
-            module._stamps.clear()
-            module._mounts.clear()
-
-    clear()
-    try:
-        yield
-    finally:
-        clear()
-
-
-@per_test_guard
 def _reset_ws_close_log_budget():
     """Start each test with the minute budget of ``/api/ws`` open and close lines unspent."""
 
