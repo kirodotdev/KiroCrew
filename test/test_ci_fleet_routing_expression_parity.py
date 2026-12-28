@@ -847,8 +847,8 @@ def test_merge_queue_readiness_budget_covers_ci_critical_path() -> None:
 def test_new_test_stability_sets_each_legs_own_limit() -> None:
     """Each leg of New-test stability fits three passes over a large test PR.
 
-    One Windows pass over about 400 files takes about 32 minutes, and one pass
-    on a slow Ubuntu runner takes 22-24 (about 15 of them collecting), so
+    One Windows pass over about 400 files takes about 32 minutes. One Ubuntu
+    pass over about 750 files takes 21-28, and over 30 on a slow runner, so
     neither leg may fall back to the shared 60-minute default.
     """
     job = yaml.safe_load((_WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))["jobs"][
@@ -856,7 +856,7 @@ def test_new_test_stability_sets_each_legs_own_limit() -> None:
     ]
     assert job["timeout-minutes"] == "${{ matrix.timeout_minutes || 60 }}"
     caps = {leg["os"]: leg.get("timeout_minutes") for leg in job["strategy"]["matrix"]["include"]}
-    assert caps == {"ubuntu-latest": 90, "windows-latest": 150}
+    assert caps == {"ubuntu-latest": 120, "windows-latest": 150}
 
 
 def test_new_test_stability_collects_its_files_without_the_sibling_walk() -> None:

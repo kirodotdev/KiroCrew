@@ -37,16 +37,16 @@ from kiro_crew import (
 #: rendering at that first parent instead (``mains_at_parent``).
 HASHES = {
     "conductor_spec": (
-        "b90f69730666bd84f4debae02a31ca32b31f3d0ad90c96de5832f513687b43d1",
-        "27cd1867b4c4b6e720b5742f2b29235d8545ee40cbc725633559a240dcfdfa7d",
+        "27bdb7aa75fe4ce60d068f26582a798f7befce494ee4bf1e3df4c8886d04a4ff",
+        "84cb0d57fe1ccebddeb874a7454465881d8157e6eeaf0e70548e006e09b25f5b",
     ),
     "team_lead_spec": (
-        "9e715f62a57d6c7332d886cb3149c4720d1da709cd75e3aa59d994bf33793f8f",
-        "8d63b0dd413a381a141322369cf66f091307431d7f9cd908dbe7d5b1e2e9dd2a",
+        "05fc6e136594acae91b96658879833ed6c8ac96ebb339a46b406d294cc75eac1",
+        "028250d0597ef9605577bb7002d6ae5fe003f9024dcdcab1dab1235ae942cba5",
     ),
     "worker_spec": (
-        "9c1103e3f27d30f8e16ee077c9f4b06a3b51d831ff305eba33428a5b5b7a90bc",
-        "906fa9f71768abc0fd118ef1db36f9c06df8a819153c9b77f2d5615eee8c5285",
+        "66442cdec0c0d485767c9385001789227c2533df93c0f16b09fda285dffed889",
+        "f5c0c0f0768b57208b7305f8891f79928ed71404e08fcfdff5110f8c43060e95",
     ),
     "member:conductor.patrol": (
         "4f3de90adce39be16a0fa8dfd4a2f5c202be99e7c180489e70d1ec630fd00ce1",
