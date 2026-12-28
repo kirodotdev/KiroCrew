@@ -329,7 +329,8 @@ class TestGptDowngradeFenceTable:
         anchor_re = re.compile(
             match.group(1)
             + r"|\bsecurity\b|residual/|harness-parity|no-test-side-effects"
-            + r"|yolo-and-trust-stay-unbound|built-in-deny-rules-stay-opt-in",
+            + r"|yolo-and-trust-stay-unbound|built-in-deny-rules-stay-opt-in"
+            + r"|recorded-decisions-are-not-regressions",
             re.IGNORECASE,
         )
         start = workflow.index("#   - NOT fenced (downgrade adjudication is the intended path):")
@@ -352,6 +353,7 @@ class TestGptDowngradeFenceTable:
                 "no-test-side-effects",
                 "yolo-and-trust-stay-unbound",
                 "built-in-deny-rules-stay-opt-in",
+                "recorded-decisions-are-not-regressions",
             ):
                 assert fenced, rid  # fenced by name, documented above the table
             elif fenced:

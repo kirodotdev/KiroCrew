@@ -1352,7 +1352,7 @@ jobs:
           # keyword hit cannot ride the fence out of adjudication (#8693). Bare
           # `token` is excluded ON PURPOSE: in this repo it overwhelmingly means
           # an LLM token budget, and fencing on it would fence nearly everything.
-          SECURITY_RE: 'residual/security|credential|passwd|password|\bsecret|api[ _-]?key|access[ _-]?key|private[ _-]?key|signing[ _-]?key|AKIA|ASIA|bearer|(access|session|auth|api|security|refresh)[ _-]?token|\bjwt\b|\bcookie|authentic|authoriz|\bauthn\b|\bauthz\b|\bauth\b|privileg|escalat|sandbox|traversal|\.\./|symlink|exfil|\bssrf\b|\bcsrf\b|\bxss\b|injection|subprocess|os\.system|shell=True|\beval\(|\bexec\(|egress|\biam\b|\bkms\b|encrypt|decrypt|\bhmac\b|signature|\bsudo\b|chmod|world-readable|corrupt|crash[ _-]?loop|data[ _-]?loss|lose[ _-]?data|data[ _-]?destr|irreversib|unrecoverab'
+          SECURITY_RE: 'residual/security|credential|passwd|password|\bsecret|api[ _-]?key|access[ _-]?key|private[ _-]?key|signing[ _-]?key|AKIA|ASIA|bearer|(access|session|auth|api|security|refresh)[ _-]?token|\bjwt\b|\bcookie|authentic|authoriz|\bauthn\b|\bauthz\b|\bauth\b|privileg|escalat|sandbox|traversal|\.\./|symlink|exfil|\bssrf\b|\bcsrf\b|\bxss\b|injection|subprocess|os\.system|shell=True|\beval\(|\bexec\(|\begress|\biam\b|\bkms\b|encrypt|decrypt|\bhmac\b|signature|\bsudo\b|chmod|world-readable|corrupt|crash[ _-]?loop|data[ _-]?loss|lose[ _-]?data|data[ _-]?destr|irreversib|unrecoverab'
           # The consequence-chain lines of a BLOCKING item: its Trigger: and
           # Outcome: lines, or (older bodies) an arrow line.
           CHAIN_RE: '->|→|^[[:space:]]*[-*]?[[:space:]]*(\*\*)?(Trigger|Outcome):'
@@ -1512,9 +1512,10 @@ jobs:
             #     backend-security-controls, frontend-security and
             #     teammate-security-rules-live-in-one-table (bare
             #     `security`), a-sandbox-widening-is-not-incidental-scope
-            #     (`sandbox`), and recorded-decisions-are-not-regressions
-            #     (`egress` inside "regressions" -- an accidental match that
-            #     errs fail-closed, see below).
+            #     (`sandbox`).
+            #   - fenced by name on the Anchor line:
+            #     recorded-decisions-are-not-regressions, whose findings
+            #     guard recorded security decisions.
             #   - a NEW AUTOSDE rule id defaults to NOT fenced unless it
             #     carries a *security* token, is a residual class, or is
             #     added here with a rationale.
@@ -1527,7 +1528,7 @@ jobs:
             # upstream grep and misread a real security finding as unfenced.
             if grep -qiE -- "$CHAIN_RE" "$f" \
                && { grep -iE -- "$CHAIN_RE" "$f" | grep -Ei "$SECURITY_RE" >/dev/null \
-                    || grep -Ei '^[[:space:]]*[-*]?[[:space:]]*(\*\*)?Anchor:' "$f" | grep -Ei "$SECURITY_RE|\bsecurity\b|residual/|harness-parity|no-test-side-effects|yolo-and-trust-stay-unbound|built-in-deny-rules-stay-opt-in" >/dev/null; }; then
+                    || grep -Ei '^[[:space:]]*[-*]?[[:space:]]*(\*\*)?Anchor:' "$f" | grep -Ei "$SECURITY_RE|\bsecurity\b|residual/|harness-parity|no-test-side-effects|yolo-and-trust-stay-unbound|built-in-deny-rules-stay-opt-in|recorded-decisions-are-not-regressions" >/dev/null; }; then
               fenced=$((fenced + 1))
               fenced_ids="$fenced_ids F$count"
               { printf -- '--- F%s (security class -- withheld from adjudication) ---\n' "$count"; cat "$f"; } \

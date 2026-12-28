@@ -1790,7 +1790,7 @@ jobs:
           # AND the data-corruption/irreversible-loss rungs, why bare `token` is
           # excluded, and why a fenced match must also STATE its consequence
           # chain (#8693). KEEP IN SYNC with that lane.
-          SECURITY_RE: 'residual/security|credential|passwd|password|\bsecret|api[ _-]?key|access[ _-]?key|private[ _-]?key|signing[ _-]?key|AKIA|ASIA|bearer|(access|session|auth|api|security|refresh)[ _-]?token|\bjwt\b|\bcookie|authentic|authoriz|\bauthn\b|\bauthz\b|\bauth\b|privileg|escalat|sandbox|traversal|\.\./|symlink|exfil|\bssrf\b|\bcsrf\b|\bxss\b|injection|subprocess|os\.system|shell=True|\beval\(|\bexec\(|egress|\biam\b|\bkms\b|encrypt|decrypt|\bhmac\b|signature|\bsudo\b|chmod|world-readable|corrupt|crash[ _-]?loop|data[ _-]?loss|lose[ _-]?data|data[ _-]?destr|irreversib|unrecoverab'
+          SECURITY_RE: 'residual/security|credential|passwd|password|\bsecret|api[ _-]?key|access[ _-]?key|private[ _-]?key|signing[ _-]?key|AKIA|ASIA|bearer|(access|session|auth|api|security|refresh)[ _-]?token|\bjwt\b|\bcookie|authentic|authoriz|\bauthn\b|\bauthz\b|\bauth\b|privileg|escalat|sandbox|traversal|\.\./|symlink|exfil|\bssrf\b|\bcsrf\b|\bxss\b|injection|subprocess|os\.system|shell=True|\beval\(|\bexec\(|\begress|\biam\b|\bkms\b|encrypt|decrypt|\bhmac\b|signature|\bsudo\b|chmod|world-readable|corrupt|crash[ _-]?loop|data[ _-]?loss|lose[ _-]?data|data[ _-]?destr|irreversib|unrecoverab'
           # The consequence-chain lines of a BLOCKING item: its Trigger: and
           # Outcome: lines, or (older bodies) an arrow line.
           CHAIN_RE: '->|→|^[[:space:]]*[-*]?[[:space:]]*(\*\*)?(Trigger|Outcome):'
@@ -1881,6 +1881,9 @@ jobs:
             #   - `built-in-deny-rules-stay-opt-in` -- its findings include a
             #     floor, a governance pin or an owner's own rule that stops
             #     being enforced; a wrong downgrade auto-clears that hole.
+            #   - `recorded-decisions-are-not-regressions` -- guards recorded
+            #     security decisions; a wrong downgrade auto-clears a
+            #     reopened decision.
             #   - NOT fenced (downgrade adjudication is the intended path):
             #     no-blocking-call-on-event-loop, no-new-work-on-gateway-boot-
             #     path, top-level-imports, changelog-is-written-at-version-
@@ -1899,7 +1902,7 @@ jobs:
             # upstream grep and misread a real security finding as unfenced.
             if grep -qiE -- "$CHAIN_RE" "$f" \
                && { grep -iE -- "$CHAIN_RE" "$f" | grep -Ei "$SECURITY_RE" >/dev/null \
-                    || grep -Ei '^[[:space:]]*[-*]?[[:space:]]*(\*\*)?Anchor:' "$f" | grep -Ei "$SECURITY_RE|\bsecurity\b|residual/|harness-parity|no-test-side-effects|yolo-and-trust-stay-unbound|built-in-deny-rules-stay-opt-in" >/dev/null; }; then
+                    || grep -Ei '^[[:space:]]*[-*]?[[:space:]]*(\*\*)?Anchor:' "$f" | grep -Ei "$SECURITY_RE|\bsecurity\b|residual/|harness-parity|no-test-side-effects|yolo-and-trust-stay-unbound|built-in-deny-rules-stay-opt-in|recorded-decisions-are-not-regressions" >/dev/null; }; then
               fenced=$((fenced + 1))
               fenced_ids="$fenced_ids F$count"
               { printf -- '--- F%s (security class -- withheld from adjudication) ---\n' "$count"; cat "$f"; } \

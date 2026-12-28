@@ -321,7 +321,8 @@ class TestBlockAdjudicationContract:
             # own, since the regex's `security` requires a trailing `token`.
             assert (
                 '"$SECURITY_RE|\\bsecurity\\b|residual/'
-                '|harness-parity|no-test-side-effects|yolo-and-trust-stay-unbound|built-in-deny-rules-stay-opt-in"'
+                '|harness-parity|no-test-side-effects|yolo-and-trust-stay-unbound|built-in-deny-rules-stay-opt-in'
+                '|recorded-decisions-are-not-regressions"'
                 in fence
             ), lane
             assert 'grep -qEi "$SECURITY_RE" "$f"' not in script, lane
@@ -472,7 +473,33 @@ class TestBlockAdjudicationContract:
             "No consequence chain stated.\n",
             encoding="utf-8",
         )
+        # "regression" contains the letters `egress`; only the word `egress`
+        # is a security signal.
+        regression_word = tmp_path / "regression_word.md"
+        regression_word.write_text(
+            "BLOCKING test/test_a.py:5 -- a launcher regression.\n"
+            "Chain: temp dir -> launcher fails -> the test reports a regression.\n"
+            "Anchor: defect\n",
+            encoding="utf-8",
+        )
+        network_egress = tmp_path / "network_egress.md"
+        network_egress.write_text(
+            "BLOCKING src/net.py:5 -- a new outbound call.\n"
+            "Chain: task run -> new socket -> network egress to an unlisted host.\n"
+            "Anchor: defect\n",
+            encoding="utf-8",
+        )
+        recorded = tmp_path / "recorded.md"
+        recorded.write_text(
+            "BLOCKING src/x.py:5 -- a recorded decision is reopened.\n"
+            "Chain: change -> decision undone -> behavior changes.\n"
+            "Anchor: recorded-decisions-are-not-regressions\n",
+            encoding="utf-8",
+        )
         cases = (
+            (regression_word, False),
+            (network_egress, True),
+            (recorded, True),
             (incidental, False),
             (genuine, True),
             (anchored, True),
