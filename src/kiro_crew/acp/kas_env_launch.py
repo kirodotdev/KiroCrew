@@ -868,6 +868,59 @@ def is_crew_bridge_launch(element: Any) -> bool:
     )
 
 
+def launched_from(entry: Any) -> dict[str, Any] | None:
+    """The ``command``, ``args`` and ``env`` an entry that starts through the launcher
+    runs, read from the snapshot its reference names, or ``None`` for any other entry.
+
+    The entry must be exactly what :func:`_shim_entry` writes for this gateway (the
+    launcher's executable, its arguments and nothing else, this data home), and the
+    snapshot an owner-only regular file for that same reference. Blocking."""
+    from kiro_crew.config.loosening_provenance import read_regular_with_retry
+
+    args = entry.get("args") if isinstance(entry, dict) else None
+    if not isinstance(args, list) or SHIM_MODULE not in args:
+        return None
+    ref = [_flag(args, f) for f in ("--session", "--agent", "--server", "--version")]
+    if not all(ref):
+        return None
+    home = str(snapshot_dir().parent)
+    shim = _shim_entry({"env": {}}, ref[0], ref[1], ref[2], ref[3])
+    raw_env = entry.get("env")
+    # A map in a block entry; ``[{"name", "value"}]`` pairs once hoisted to the array.
+    env = (
+        raw_env
+        if isinstance(raw_env, dict)
+        else {
+            str(p["name"]): p.get("value")
+            for p in (raw_env if isinstance(raw_env, list) else [])
+            if isinstance(p, dict) and isinstance(p.get("name"), str)
+        }
+    )
+    if (
+        entry.get("command") != shim["command"]
+        or args != shim["args"]
+        or env.get("KIROCREW_HOME") != home
+    ):
+        return None
+    path = snapshot_dir() / snapshot_name(*ref)
+    try:
+        info = path.lstat()
+        if os.name == "posix" and (
+            info.st_uid != platform_compat.effective_uid() or info.st_mode & 0o077
+        ):
+            return None
+        doc = json.loads(read_regular_with_retry(path))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    if [doc.get("session"), doc.get("agent"), doc.get("server"), doc.get("version")] != ref:
+        return None
+    launch_env = doc.get("env")
+    merged = {**env, **(launch_env if isinstance(launch_env, dict) else {})}
+    return {"command": doc.get("command"), "args": doc.get("args"), "env": merged}
+
+
 def batch_snapshot_names(custom_agents: Any) -> list[str]:
     """The snapshot file names a projected ``customAgents`` batch references."""
     names: list[str] = []

@@ -8,7 +8,6 @@ import AgentSpecNotRewrittenNotice from '../../components/AgentSpecNotRewrittenN
 import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
 import { NativeSelect } from '../../components/ui/native-select'
-import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { fmtNumber } from '../../i18n/format'
 import { reportForError } from '../../utils/errorReport'
 import { refusalText } from '../../utils/toolGrantRefusal'
@@ -25,10 +24,10 @@ export function ConnectionTools({ server }: { server: ConnectionServerRow }) {
   const { t } = useTranslation()
   const [all, setAll] = useState(false)
   const { data: grants, error: grantsError } = useToolGrants(server.name)
-  const held = useOwnerOnlyAction('security_policy.write')
   const tools = server.tools ?? []
   if (tools.length === 0) return null
-  const refusal = held ? t('sharedCrew.owner_only') : refusalText(grants?.refusal)
+  // A teammate writes a tool grant as the owner does (no owner-only row covers it).
+  const refusal = refusalText(grants?.refusal)
   const shown = all ? tools : tools.slice(0, FIRST_TOOLS)
   return (
     <section aria-label={t('pages.connectionsPage.tools')}>
@@ -76,8 +75,7 @@ function ToolRow({ server, tool }: { server: ConnectionServerRow; tool: string }
   const granted = !!ref && !!data?.grants.some(grant => grant.ref.toLowerCase() === ref.toLowerCase())
   const current: ToolChoice = off ? 'off' : granted ? 'always' : 'ask'
   // `set_elsewhere` is a list this page may not change in either direction.
-  const held = useOwnerOnlyAction('security_policy.write')
-  const locked = held || data?.refusal === 'set_elsewhere'
+  const locked = data?.refusal === 'set_elsewhere'
   const set = useMutation({
     mutationFn: async (next: ToolChoice) => {
       // The permission goes first when it is taken away and last when it is given,
@@ -109,7 +107,7 @@ function ToolRow({ server, tool }: { server: ConnectionServerRow; tool: string }
           wrapperStyle={{ flexShrink: 0 }}
           variant="compact"
         >
-          <option value="always" disabled={offInFile || (!granted && (!ref || !data || held || !!data.refusal))}>{t('pages.connectionsPage.tool_always')}</option>
+          <option value="always" disabled={offInFile || (!granted && (!ref || !data || !!data.refusal))}>{t('pages.connectionsPage.tool_always')}</option>
           {/* A tool that is off can still hold an Always allow. While the list of
               those is not read, On with "ask" could let it run without asking. */}
           <option value="ask" disabled={offInFile || (granted && locked) || (off && !data)}>{t('pages.connectionsPage.tool_ask')}</option>

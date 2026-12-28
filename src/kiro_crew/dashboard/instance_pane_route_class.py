@@ -350,6 +350,7 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/relay-viewer/crews"),
         ("POST", "/api/relay-viewer/browser-open"),
         ("POST", "/api/relay-viewer/crews/seen"),
+        ("POST", "/api/relay-viewer/redact"),
         # The first-run memory load reads the account's Crew instances and one
         # instance's memory with the remote's own Kiro sign-in. That is the machine
         # owner's act; a capability holder must not start it or read the list.

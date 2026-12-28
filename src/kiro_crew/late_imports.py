@@ -134,6 +134,7 @@ REST_OF_A_TURN = (
     "kiro_crew.subagent_manager.health_notice",
     "kiro_crew.undelivered_call_watch",
     "kiro_crew.channel_host.card_notice",
+    "kiro_crew.channel_host.reply_grant",
 )
 #: The first start of an app that nobody has used yet, on the gateway's side.
 FIRST_START_OF_AN_APP = (

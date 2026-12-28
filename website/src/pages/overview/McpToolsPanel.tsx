@@ -10,7 +10,6 @@ import { i18nT } from '../../i18n/t'
 import { reportForError } from '../../utils/errorReport'
 import { refusalText } from '../../utils/toolGrantRefusal'
 import { useMcpHandoffHint, useMcpHandoffWouldLoseEdits } from '../connections/mcpStagedEditsContext'
-import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { McpToolOffInFile } from './McpDisabledWhere'
 import { McpToolGrantsNote, revokeToolGrant, toolGrantRef, toolGrantsKey, toolGrantsPrefix, useToolGrants } from './McpToolAlwaysAllow'
 
@@ -96,12 +95,12 @@ function ToolLine({ server, tool, enabled, offInFile, staged, locked, onToggle }
   const handoffHint = useMcpHandoffHint()
   const ref = toolGrantRef(server, tool)
   const granted = !!ref && !!data?.grants.some(g => g.ref.toLowerCase() === ref.toLowerCase())
-  const held = useOwnerOnlyAction('security_policy.write')
+  // A teammate writes a tool grant as the owner does (no owner-only row covers it).
   const refusal = refusalText(data?.refusal)
   // A grant that exists can be taken back even where a new one is refused; a list
   // another file owns cannot be changed from here either way.
-  const canGrant = !!ref && !!data && (granted || (!refusal && !held))
-  const canRevoke = !granted || (data?.refusal !== 'set_elsewhere' && !held)
+  const canGrant = !!ref && !!data && (granted || !refusal)
+  const canRevoke = !granted || data?.refusal !== 'set_elsewhere'
   const grant = useMutation({
     mutationFn: ({ next }: { next: boolean; thenOn?: boolean }) => next ? api.mcpToolGrantSet(ref, true) : revokeToolGrant(server, ref),
     // `thenOn` is staged here and not where the choice is made: details closed before the

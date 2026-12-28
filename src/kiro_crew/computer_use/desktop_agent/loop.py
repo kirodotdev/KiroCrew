@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Mapping, Protocol
 
-from kiro_crew.computer_use import focus_guard
+from kiro_crew.computer_use import focus_guard, structured
 from kiro_crew.computer_use.desktop_agent import decide, hold, moves, never
 from kiro_crew.computer_use.desktop_agent.moves import AppName, Move
 from kiro_crew.computer_use.structured import (
@@ -196,6 +196,8 @@ class _Run:
     still: "Window | None" = None
     #: The last move, and the window it was made in.
     used: "tuple[Move, Window] | None" = None
+    #: The places of the rows that changed with no move made.
+    restless: "frozenset[int]" = frozenset()
     #: The window shows that the last move did what it should: a fact, so nobody is asked.
     took: bool = False
     #: The switches this run has seen to, by ``Row.what``, and whether each should be on.
@@ -287,19 +289,28 @@ class _Run:
     # ── the app ──
 
     async def call(
-        self, tool: str, args: "dict[str, Any]", move: str = "", title: "int | None" = None
+        self,
+        tool: str,
+        args: "dict[str, Any]",
+        move: str = "",
+        judged: "Window | None" = None,
     ) -> Result:
         """One Computer Use call as a step the person sees. *move*: what it does, when it is
-        not only a read; kept as :attr:`flying` when it was sent and nobody saw it end. *title*:
-        ``Window.title_mark`` of the window it was judged in."""
+        not only a read; kept as :attr:`flying` when it was sent and nobody saw it end. *judged*:
+        the window it was judged in."""
         self.check()
         step = self.env.step_started(tool, {**args, ARG_APP: self.app.name})
         self.dispatched, error = True, ROW_REFUSED
         leave = Leave(self.may_act, self.env.settle)
         try:
             only = (
-                replace(self.only, title_mark=title)
-                if self.only and title is not None
+                replace(
+                    self.only,
+                    title_mark=judged.title_mark,
+                    rows=judged.rows,
+                    restless=self.restless,
+                )
+                if self.only and judged is not None
                 else self.only
             )
             result = await self.env.call(tool, args, only, leave)
@@ -377,10 +388,14 @@ class _Run:
         else:
             tool = TOOL_CLICK
             args[ARG_CLICK_METHOD] = CLICK_METHOD_ACCESSIBILITY
-        result = await self.call(tool, args, decide.said(move), window.title_mark)
+        result = await self.call(tool, args, decide.said(move), window)
         if not result.ok:
             self.rest()
-            return result.window or await self.read()
+            now = result.window or await self.read()
+            # What changed by itself once is not waited for again. Other rows have other places.
+            since = structured.changed(window.rows, now.rows)
+            self.restless = frozenset() if since is None else self.restless | since
+            return now
         after = result.window
         assert after is not None
         if move.kind == moves.TYPE:

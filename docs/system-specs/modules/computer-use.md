@@ -8938,7 +8938,17 @@ later links to the same editor and machine (one SSH host, or local files) until
 the app quits; the choice is held in memory only. A local link whose decoded
 path starts with two slashes and has no drive letter
 (`vscode://file//<host>/<share>/<path>`) names a share on another machine, so it
-is remembered for that one path and no other choice covers it. `isEditorLink`
+is remembered for that one path and no other choice covers it. The handler hands
+the dialog what `editorLinkTarget` read from the link, and for a share the dialog
+(`runtime/window/contents.js`) says so: it asks about a file on the network share
+`\\<host>\<share>`, says that on Windows opening it signs in to that host, and
+its box reads "Don't ask again for this path". The host and the share are named
+only when both are plain names of at most 80 characters (ASCII letters, digits,
+`.`, `_`, `-`, and `$` in the share). Any other spelling, such as a device
+prefix (`//./UNC/…`), an empty segment, a space or a non-ASCII character, gets
+the same warning without a name, so the question never shows a name that hides
+the host the link reaches or reads as another one. The full URL, the buttons and
+the default button are the same for every link. `isEditorLink`
 checks the raw string, requires the host to pass `HOSTNAME_RE`, and refuses a
 `..` segment after decoding. Every
 other editor URL, such as an extension URI handler
@@ -10969,6 +10979,12 @@ looks an index up (`structured.require`). Another window ends the run with nothi
 each change the live window is read once more, in full (`structured.confirm`): a password field
 in it leaves the rest to the person, a read that was cut hands over, and with another title than
 the judged one (`Window.title_mark`) nothing is done and the window is judged again: it can show another document.
+The same holds when any row says something else than when the move was judged, or the window has
+other rows (`structured.changed`): the button or the field is the same, and what it is about can
+be another song or another chat by then. Letters count, and whether a switch is on. Digits and
+signs do not, so a time that runs on stops nothing. A row that changed once with no move made
+counts as one that changes by itself (`_Run.restless`) and stops no later move, and a run looks
+again at most `MAX_IDLE` times in a row before it hands over.
 
 **The gate.** The driver itself asks last, right before its native
 action: the press, the focus and the text it types, and the start of an app (`structured.gate`).

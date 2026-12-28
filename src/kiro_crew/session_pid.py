@@ -1199,7 +1199,7 @@ def kill_orphan_mcps(pids: list[int]) -> int:
                 # walk needs are gone.
                 if child_map is None:
                     child_map = _build_child_map()
-                subtree = _orphan_descendants(pid, child_map)
+                subtree = _orphan_descendants(pid, root_token, child_map)
                 # ── Descendants FIRST, root LAST ───────────────────────
                 # The root is the handle on this tree: it is marked and
                 # sweepable, so while it lives the whole tree stays
