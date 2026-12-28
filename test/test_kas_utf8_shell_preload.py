@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 import subprocess
 
 import pytest
@@ -64,3 +65,33 @@ def test_preload_sets_utf8_output_for_powershell_only():
     assert cmd == ["cmd.exe", "/c", "dir"]
     assert stdin_form == ["pwsh.exe", "-Command", "-"]
     assert script_form == ["pwsh.exe", "-File", "s.ps1", "-c", "settings.json"]
+
+
+_REAL_SHELL = """
+const { spawn } = require('child_process');
+const args = ['-NoProfile', '-Command',
+  "Write-Output ('h' + [char]0xE9 + 'llo [x] ' + [char]0x65E5 + [char]0x672C)"];
+console.error('engine-shape argv: powershell.exe ' + JSON.stringify(args));
+const child = spawn('powershell.exe', args);
+const out = [];
+child.stdout.on('data', (b) => out.push(b));
+child.on('close', () => process.stdout.write(Buffer.concat(out)));
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32" or shutil.which("node") is None, reason="Windows lane")
+def test_real_windows_powershell_output_survives_as_utf8():
+    """The engine's own call shape (`-NoProfile -Command <text>`, stdout read as UTF-8)."""
+    expected = "h\u00e9llo [x] \u65e5\u672c"
+    run = lambda *flags: subprocess.run(  # noqa: E731
+        ["node", *flags, "-e", _REAL_SHELL],
+        capture_output=True,
+        timeout=120,  # flake-ok: bounds the node child, not a wait on state
+        check=True,
+    )
+    before = run()
+    after = run("--require", str(KAS_UTF8_SHELL_PRELOAD))
+    print("without preload:", before.stdout.decode("utf-8", "replace").strip())
+    print("with preload:", after.stdout.decode("utf-8", "replace").strip())
+    print(after.stderr.decode("utf-8", "replace").strip())
+    assert after.stdout.decode("utf-8").strip() == expected
