@@ -210,6 +210,7 @@ def test_a_leaving_session_reads_no_workflow_step_map() -> None:
         _session_activity_at={},
         _mcp_sign_in_ended_hooks={},
         _mcp_consent_hooks={},
+        _mcp_sign_in_offers={},
         _routed_requests={},
         _turn_active_sessions={"sess-1"},
         _announced_children={"child": "sess-1"},
