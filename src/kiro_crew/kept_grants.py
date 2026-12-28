@@ -136,6 +136,8 @@ def _ensure_dir(home: Path | None = None) -> Path | None:
             return None
         # Never the parents: a data home that is gone (a removed home, a write landing
         # after its owner went away) must not be recreated just to hold a record.
+        if not path.parent.is_dir():
+            return None
         path.mkdir(mode=0o700, exist_ok=True)
         info = os.lstat(path)
         if not stat.S_ISDIR(info.st_mode):

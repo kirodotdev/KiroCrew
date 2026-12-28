@@ -47,6 +47,12 @@ DATA_HOME_NOT_OWNED = "data_home_not_owned"
 #: ``stop`` is the documented remedy for a gateway another account started.
 ROOT_ALLOWED_COMMANDS = frozenset({"service", "stop"})
 
+#: Set for a POSIX root run of a :data:`ROOT_ALLOWED_COMMANDS` command whose
+#: data home is still missing. ``config_dir()`` then returns the path without
+#: creating it, so ``stop`` and ``service`` cannot leave a root-owned home in
+#: the person's ``HOME``.
+_skip_data_home_create = False
+
 #: The section of the shipped docs that explains how a person gives the files
 #: back to their own account by hand.
 HELP_URL = (
@@ -223,6 +229,47 @@ def _nearest_owner(path: Path) -> int | None:
         except OSError:
             return None
     return None
+
+
+def posix_root_allowed_command(command: str | None) -> bool:
+    """Whether this process is a POSIX root run of a command allowed as root."""
+    return IS_POSIX and os.geteuid() == 0 and command in ROOT_ALLOWED_COMMANDS
+
+
+def set_data_home_create_skipped(skipped: bool) -> None:
+    """Record whether this process must leave a missing data home uncreated."""
+    global _skip_data_home_create
+    _skip_data_home_create = skipped
+
+
+def data_home_create_skipped() -> bool:
+    """Whether :func:`config_dir` must not create a missing data home."""
+    return _skip_data_home_create
+
+
+def missing_data_home_blocks_mkdir(path: str | os.PathLike[str]) -> bool:
+    """Whether creating *path* would establish a data home this run must leave absent.
+
+    True only while :func:`data_home_create_skipped` is set and the peeked home
+    is still missing. Creating the home, a folder under it, or a missing parent
+    of it (``~/.kiro``) all count: each is how a root ``stop`` or ``service``
+    would otherwise leave a root-owned tree in the person's ``HOME``.
+    """
+    if not _skip_data_home_create:
+        return False
+    from kiro_crew.config.paths import peek_data_home
+
+    home = peek_data_home()
+    try:
+        if home.exists():
+            return False
+    except OSError:
+        return False
+    target = Path(os.path.abspath(os.fspath(path)))
+    home_abs = Path(os.path.abspath(home))
+    if target == home_abs or home_abs in target.parents:
+        return True
+    return target in home_abs.parents and target != Path.home() and not target.exists()
 
 
 def root_run_refusal(home: Path, command: str | None, argv: list[str]) -> str:

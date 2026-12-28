@@ -756,7 +756,10 @@ newly added factory is covered without editing the test.
 recovery breadcrumb (a stat + a read). That work belongs to process start —
 `ensure_data_home()` is the startup hook — and the distinction did not matter
 while callers froze the result in a module constant, because the maintenance
-then ran exactly once, at import.
+then ran exactly once, at import. A POSIX root run of `stop` or `service` whose
+data home is still missing is the exception: `config_dir()` then returns the
+path and creates neither the home nor the breadcrumb, so that run cannot leave
+a root-owned home in the person's `HOME`.
 
 Resolving per call makes it load-bearing: a request handler would otherwise
 refresh the breadcrumb **on the event loop** as a side effect of asking where a

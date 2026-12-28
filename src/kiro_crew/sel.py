@@ -172,8 +172,7 @@ _AWS_KEY_ANYCASE_RE = re.compile(
     # Prefixes come from the shared home; the BODY deliberately does not. This net
     # is mixed-case and boundary-bounded, so it is a different pattern from the
     # scrubber's uppercase-only one rather than another spelling of it.
-    f"(?<![A-Za-z0-9])(?:{AWS_KEY_ID_PREFIXES})"
-    r"[A-Za-z0-9]{16}(?![A-Za-z0-9])",
+    f"(?<![A-Za-z0-9])(?:{AWS_KEY_ID_PREFIXES})" r"[A-Za-z0-9]{16}(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
@@ -611,11 +610,20 @@ class SecurityEventLog:
             with self._chain_lock():
                 with self._lock:
                     try:
+                        # Creating the data home is ``config_dir()``'s job. A
+                        # root ``stop`` or ``service`` whose home is still
+                        # missing must not have an audit write establish it.
+                        from kiro_crew.data_home_owner import missing_data_home_blocks_mkdir
+
+                        if missing_data_home_blocks_mkdir(self._dir):
+                            raise FileNotFoundError(self._dir)
                         self._dir.mkdir(parents=True, exist_ok=True)
                     except OSError as exc:
                         if raise_on_error:
                             raise
-                        logger.warning("SEL dir create failed for %d events", len(events), exc_info=True)
+                        logger.warning(
+                            "SEL dir create failed for %d events", len(events), exc_info=True
+                        )
                         return exc
                     # Close the live log first when it is already at the size cap, so
                     # this batch lands in a fresh segment, and keep the cross-process
@@ -656,9 +664,7 @@ class SecurityEventLog:
             # best-effort caller drops the batch with a warning.
             if raise_on_error:
                 raise
-            logger.warning(
-                "SEL chain lock unavailable for %d events", len(events), exc_info=True
-            )
+            logger.warning("SEL chain lock unavailable for %d events", len(events), exc_info=True)
             return exc
         if callback:
             for event in events:
@@ -875,8 +881,7 @@ class SecurityEventLog:
             self._drop_streak = True  # until an event lands, this one's direct write included
             if _on_event_loop():
                 logger.warning(
-                    "SEL writer enqueue failed on the event loop; "
-                    "dropping non-critical event",
+                    "SEL writer enqueue failed on the event loop; " "dropping non-critical event",
                     exc_info=True,
                 )
                 return

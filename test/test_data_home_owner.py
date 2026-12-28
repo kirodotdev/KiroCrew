@@ -162,6 +162,100 @@ def test_the_documented_root_commands_are_left_alone(tmp_path, monkeypatch, comm
     assert data_home_owner.root_run_refusal(_home(tmp_path), command, [command]) == ""
 
 
+def _fresh_home(monkeypatch, tmp_path: Path) -> Path:
+    """A throwaway ``HOME`` with no data home, caches kept on the real account."""
+    real_home = Path.home()
+    home = tmp_path / "fresh-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(real_home / ".cache"))
+    monkeypatch.setenv("UV_CACHE_DIR", str(real_home / ".cache" / "uv"))
+    monkeypatch.setenv("npm_config_cache", str(real_home / ".npm"))
+    monkeypatch.delenv("KIROCREW_HOME", raising=False)
+    monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
+    from kiro_crew.config import paths
+
+    paths._resolved_home = None
+    paths._config_dir_memo = None
+    paths._override_home_pin = None
+    data_home_owner.set_data_home_create_skipped(False)
+    return home
+
+
+def _assert_home_untouched(home: Path) -> None:
+    from kiro_crew.config.paths import (
+        CONFIG_DIR_LEAF,
+        KIRO_BASE_DIR_NAME,
+        RECOVERY_BREADCRUMB_NAME,
+    )
+
+    assert not (home / KIRO_BASE_DIR_NAME).exists()
+    assert not (home / KIRO_BASE_DIR_NAME / CONFIG_DIR_LEAF).exists()
+    assert not (home / RECOVERY_BREADCRUMB_NAME).exists()
+
+
+def _run_cli(monkeypatch, argv: list[str]) -> int:
+    from kiro_crew import cli
+
+    monkeypatch.setattr(sys, "argv", ["kirocrew", *argv])
+    try:
+        cli.main()
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    return 0
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="needs a home root does not own")
+@pytest.mark.parametrize("argv", [["stop"], ["service", "status"]], ids=["stop", "service-status"])
+def test_root_stop_and_service_leave_a_missing_data_home_absent(
+    monkeypatch, tmp_path, capsys, argv
+):
+    home = _fresh_home(monkeypatch, tmp_path)
+    monkeypatch.setenv("KIROCREW_PORT", "59991")
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(data_home_owner.os, "geteuid", lambda: 0)
+    # The suite redirects SEL to a session tmp dir. Point it back at the data
+    # home so a trust-root create would show up under this throwaway HOME.
+    from kiro_crew import sel as sel_mod
+    from kiro_crew.config.paths import peek_data_home
+
+    monkeypatch.setattr(sel_mod, "_default_dir", peek_data_home)
+    monkeypatch.setattr(sel_mod.SecurityEventLog, "_instance", None)
+    _run_cli(monkeypatch, argv)
+    _assert_home_untouched(home)
+    assert "running as root" not in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="needs a home root does not own")
+def test_root_gateway_still_refuses_before_creating_the_data_home(monkeypatch, tmp_path, capsys):
+    home = _fresh_home(monkeypatch, tmp_path)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(data_home_owner.os, "geteuid", lambda: 0)
+    assert _run_cli(monkeypatch, ["gateway"]) == 1
+    err = capsys.readouterr().err
+    assert "running as root" in err
+    assert "Run it without sudo: kirocrew gateway" in err
+    _assert_home_untouched(home)
+
+
+def test_non_root_project_detection_still_runs_for_stop(monkeypatch, tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("this host runs the suite as root")
+    _fresh_home(monkeypatch, tmp_path)
+    monkeypatch.setenv("KIROCREW_PORT", "59991")
+    seen: list[bool] = []
+
+    def detect():
+        seen.append(True)
+        return None
+
+    from kiro_crew import cli
+
+    monkeypatch.setattr(cli, "_detect_project_dir", detect)
+    _run_cli(monkeypatch, ["stop"])
+    assert seen == [True]
+
+
 @pytest.mark.parametrize("argv", [["status"], []], ids=["subcommand", "bare"])
 def test_the_cli_refuses_before_it_touches_the_data_home(monkeypatch, capsys, argv):
     from kiro_crew import cli

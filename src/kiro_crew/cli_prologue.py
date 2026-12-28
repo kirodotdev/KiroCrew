@@ -90,14 +90,26 @@ def after_arguments(args: argparse.Namespace) -> None:
     # Before anything can write into the data home, project detection included
     # (its saved-path lookup creates the home): a root run aimed at a person's
     # own home would leave files that person cannot read.
-    from kiro_crew.data_home_owner import root_run_refusal
+    from kiro_crew.data_home_owner import (
+        posix_root_allowed_command,
+        root_run_refusal,
+        set_data_home_create_skipped,
+    )
 
+    set_data_home_create_skipped(False)
     refusal = root_run_refusal(peek_data_home(), args.command, sys.argv[1:])
     if refusal:
         print(refusal, file=sys.stderr)
         sys.exit(1)
 
-    if not os.environ.get("KIROCREW_PROJECT_DIR"):
+    # ``stop`` and ``service`` may run as root, but they must not create a
+    # missing data home: project detection's saved-path lookup would do that
+    # through ``config_dir()``. A later ``config_dir()`` on the same run is
+    # held to the same rule while the home is still absent.
+    root_allowed = posix_root_allowed_command(args.command)
+    set_data_home_create_skipped(root_allowed and not peek_data_home().exists())
+
+    if not root_allowed and not os.environ.get("KIROCREW_PROJECT_DIR"):
         detected = _detect_project_dir()
         if detected:
             os.environ["KIROCREW_PROJECT_DIR"] = detected

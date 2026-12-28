@@ -860,6 +860,19 @@ def shared_kiro_agents_writable() -> bool:
     return override == _resolve_default_home().resolve()
 
 
+def _leave_missing_home_uncreated(home: Path) -> bool:
+    """Whether *home* is absent and this process must not create it.
+
+    A POSIX root ``stop`` or ``service`` sets that rule while the data home is
+    still missing, so a first run under ``sudo`` cannot leave a root-owned home
+    in the person's ``HOME``. Imported here: this module imports no
+    ``kiro_crew`` package at load.
+    """
+    from kiro_crew.data_home_owner import data_home_create_skipped
+
+    return data_home_create_skipped() and not home.exists()
+
+
 def config_dir() -> Path:
     global _config_dir_memo
     # Before the memo, which is process-wide: a thread's pin must not enter it.
@@ -875,6 +888,8 @@ def config_dir() -> Path:
         # not only after ``ensure_data_home`` tightens it. Applies to the leaf
         # only -- an override's missing parents are the operator's layout and
         # keep their default.
+        if _leave_missing_home_uncreated(p):
+            return p
         p.mkdir(parents=True, exist_ok=True, mode=_HOME_CREATE_MODE)
         _config_dir_memo = (override_raw, _resolved_home, p)
         return p
@@ -884,6 +899,8 @@ def config_dir() -> Path:
             os.environ.get("KIROCREW_HOME"),
         )
     d = _resolve_default_home()
+    if _leave_missing_home_uncreated(d):
+        return d
     # Unlike an override, the missing parent here is ``~/.kiro``, which then
     # holds the agent specs and ``mcp.json`` kiro-cli runs commands from, so it
     # is born owner-only too. An existing ``~/.kiro`` keeps its mode. Imported
@@ -1019,6 +1036,8 @@ def ensure_data_home() -> Path:
     A home that could not be locked skips it: its one warning already says so.
     """
     home = config_dir()
+    if _leave_missing_home_uncreated(home):
+        return home
     from kiro_crew.platform_compat import IS_POSIX, restrict_dir_to_owner
 
     cannot_restrict = (

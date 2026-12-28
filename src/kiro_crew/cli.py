@@ -333,21 +333,26 @@ def main() -> None:
     # thread before any asyncio loop: the legacy→~/.kiro/crew migration blocks
     # (copytree under a file lock) and would stall the loop if a lazy first
     # config_dir() ran it there. Process-cached, so later calls are cheap.
-    ensure_data_home()
-    # Registry discovery reads installed app files and distribution metadata.
-    # Prime it before the first config load. (Gateway startup keeps this growing
-    # work off its socket-readiness path and refreshes apps on the dashboard
-    # executor plus plugins from companion admission.)
-    from kiro_crew.config.validation import prime_extension_config_keys
+    # A root ``stop`` or ``service`` whose home is still missing skips this
+    # and the file log: both create the home, and that run must leave it absent.
+    from kiro_crew.data_home_owner import data_home_create_skipped
 
-    prime_extension_config_keys()
-    if args.command == "config" and args.config_action == "defaults" and not args.adopt:
-        # Where the auto-adopting superseded defaults are answered by name: no load
-        # before ``--keep`` or the listing may adopt one, or restamp the file
-        # (released by ``run``). ``--adopt`` writes, and its write restamps the file,
-        # so its boot load adopts every row first, as any other command's does.
-        hold_auto_adoption()
-    _setup_cli_logging(args.command, args.verbose)
+    if not data_home_create_skipped():
+        ensure_data_home()
+        # Registry discovery reads installed app files and distribution metadata.
+        # Prime it before the first config load. (Gateway startup keeps this growing
+        # work off its socket-readiness path and refreshes apps on the dashboard
+        # executor plus plugins from companion admission.)
+        from kiro_crew.config.validation import prime_extension_config_keys
+
+        prime_extension_config_keys()
+        if args.command == "config" and args.config_action == "defaults" and not args.adopt:
+            # Where the auto-adopting superseded defaults are answered by name: no load
+            # before ``--keep`` or the listing may adopt one, or restamp the file
+            # (released by ``run``). ``--adopt`` writes, and its write restamps the file,
+            # so its boot load adopts every row first, as any other command's does.
+            hold_auto_adoption()
+        _setup_cli_logging(args.command, args.verbose)
 
     # No subcommand: show banner + help. Later ``args.command.startswith`` calls
     # would raise on None.

@@ -122,6 +122,10 @@ def _load_or_create_hmac_key(self: SecurityEventLog) -> bytes:
     trust_dir = self._dir / _TRUST_SUBDIR
     key_path = trust_dir / _HMAC_KEY_FILE
     legacy_path = self._dir / _HMAC_KEY_FILE
+    from kiro_crew.data_home_owner import missing_data_home_blocks_mkdir
+
+    if missing_data_home_blocks_mkdir(self._dir):
+        raise FileNotFoundError(self._dir)
     self._dir.mkdir(parents=True, exist_ok=True)
     # The upgrade boundary is hostile ground: BEFORE this release, ``trust``
     # was not on the sensitive-path deny list, so an agent could have
