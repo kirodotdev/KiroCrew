@@ -47,6 +47,8 @@ ROWS_BEFORE_WINDOW_KEY = "rows_before_window"
 # restore) treats an empty result as "session never existed" and drops the tab.
 METADATA_READ_ATTEMPTS = 3
 METADATA_READ_RETRY_SECS = 0.02
+#: How long one retry waits for a Windows program that opened the file without sharing it.
+METADATA_HELD_WAIT_SECS = 1.0
 
 
 def parse_metadata_line(raw_first: bytes) -> tuple[dict[str, Any], str]:
@@ -95,9 +97,10 @@ def read_metadata_state(directory: Path, stems: Sequence[str]) -> tuple[dict[str
             # damaged line no retry will ever read, not a read in flight.
             with open(path, "rb") as handle:
                 raw_first = handle.readline()
-        except OSError:
+        except OSError as exc:
             if attempt + 1 < METADATA_READ_ATTEMPTS:
                 _pause_between_attempts()
+                wait_out_hold(path, exc)
                 continue
             logger.warning(
                 "history: could not read a session's metadata after %d attempts; "
@@ -115,4 +118,24 @@ def _pause_between_attempts() -> None:
     try:
         asyncio.get_running_loop()
     except RuntimeError:
+        time.sleep(METADATA_READ_RETRY_SECS)
+
+
+def wait_out_hold(path: Path, exc: OSError) -> None:
+    """After a read of *path* failed with *exc*, wait while another program holds it.
+
+    A backup or sync program that opens a transcript without sharing it refuses every
+    read until it lets go, which can outlast :data:`METADATA_READ_ATTEMPTS` short pauses.
+    Windows only, off the event loop only, at most :data:`METADATA_HELD_WAIT_SECS`, and
+    only while ``platform_compat.file_held_open_elsewhere`` sees the hold.
+    """
+    if not isinstance(exc, PermissionError):
+        return
+    from kiro_crew import platform_compat
+    from kiro_crew.atomic_write import on_event_loop
+
+    if not platform_compat.IS_WINDOWS or on_event_loop():
+        return
+    deadline = time.monotonic() + METADATA_HELD_WAIT_SECS
+    while platform_compat.file_held_open_elsewhere(path) and time.monotonic() < deadline:
         time.sleep(METADATA_READ_RETRY_SECS)

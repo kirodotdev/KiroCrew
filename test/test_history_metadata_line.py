@@ -9,6 +9,7 @@ reads its session's execution record for a tool description before it loads its 
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from pathlib import Path
 import pytest
 from test_mcp_slim_entry import _child_env
 
-from kiro_crew import execution_context, history_metadata_line
+from kiro_crew import execution_context, history_metadata_line, platform_compat
 from kiro_crew.history import ConversationLog
 from kiro_crew.history_files import transcript_stems
 from kiro_crew.history_metadata_line import (
@@ -28,6 +29,7 @@ from kiro_crew.history_metadata_line import (
     read_metadata_state,
 )
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _RECORD = {"_type": "metadata", "title": "a session"}
@@ -109,6 +111,67 @@ def test_a_read_that_succeeds_on_a_retry_returns_the_record(
         _RECORD,
         METADATA_LINE_READABLE,
     )
+
+
+def _windows_hold(monkeypatch: pytest.MonkeyPatch, lasts: float) -> ManualClock:
+    """A Windows program holds every file for *lasts* seconds of a manual clock."""
+    clock = ManualClock()
+    clock.install(monkeypatch, history_metadata_line)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(
+        platform_compat, "file_held_open_elsewhere", lambda _path: sum(clock.sleeps) < lasts
+    )
+    return clock
+
+
+@pytest.mark.parametrize(
+    ("lasts", "waited"), [(0.15, 0.15), (60.0, history_metadata_line.METADATA_HELD_WAIT_SECS)]
+)
+def test_a_held_file_is_waited_for_while_the_hold_lasts_and_no_longer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lasts: float, waited: float
+) -> None:
+    clock = _windows_hold(monkeypatch, lasts)
+    history_metadata_line.wait_out_hold(tmp_path / "t.jsonl", PermissionError("held"))
+    poll = history_metadata_line.METADATA_READ_RETRY_SECS
+    assert sum(clock.sleeps) == pytest.approx(waited, abs=poll)
+
+
+def test_a_transcript_held_past_the_short_retries_is_still_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = ConversationLog(tmp_path)._path(_KEY)
+    path.write_bytes(json.dumps(_RECORD).encode() + b"\n")
+    clock = _windows_hold(monkeypatch, 0.15)
+
+    def _open(*args: object, **kwargs: object) -> object:
+        if sum(clock.sleeps) < 0.15:
+            raise PermissionError("held by another process")
+        return open(*args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(history_metadata_line, "open", _open, raising=False)
+    assert read_metadata_state(tmp_path, transcript_stems(_KEY)) == (
+        _RECORD,
+        METADATA_LINE_READABLE,
+    )
+
+
+@pytest.mark.parametrize("case", ["posix", "another_error", "event_loop"])
+def test_no_other_failed_read_waits_for_a_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    clock = _windows_hold(monkeypatch, 60.0)
+    if case == "posix":
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    error = OSError("disk") if case == "another_error" else PermissionError("held")
+
+    async def _on_the_loop() -> None:
+        history_metadata_line.wait_out_hold(tmp_path / "t.jsonl", error)
+
+    if case == "event_loop":
+        asyncio.run(_on_the_loop())
+    else:
+        history_metadata_line.wait_out_hold(tmp_path / "t.jsonl", error)
+    assert clock.sleeps == ()
 
 
 def test_the_store_and_the_light_reader_share_the_retry_bounds() -> None:
