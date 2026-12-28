@@ -11,6 +11,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.dashboard.chat import api_chat_slot_project
+from kiro_crew.dashboard.chat_handlers import probe_project_dir
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.security import paths
 
@@ -162,6 +163,60 @@ class TestChatSlotProject:
             with monkeypatch.context() as mp:
                 mp.setattr(os.path, "realpath", _fails_for_the_pick)
                 resp = await client.post("/api/chat/slots/test/project", json={"project": "proj"})
+            assert resp.status == 400
+            assert await resp.json() == {"error": "Not a directory", "code": "not_a_directory"}
+        assert slot.project == ""
+
+    def test_probe_project_dir_oserror_from_realpath_is_not_a_directory(self, monkeypatch, caplog):
+        """An unreachable share can raise OSError from realpath (WinError 64)."""
+        raw = r"\\wsl$\NoSuchDistro\p"
+        real = os.path.realpath
+
+        def _fails_for_the_wsl_path(path, *args, **kwargs):
+            if "NoSuchDistro" in str(path):
+                raise OSError(64, "The specified network name is no longer available")
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os.path, "realpath", _fails_for_the_wsl_path)
+        with caplog.at_level("WARNING"):
+            assert probe_project_dir(raw) is None
+        assert "A project folder could not be looked up" in caplog.text
+
+    def test_probe_project_dir_oserror_from_isdir_is_not_a_directory(self, monkeypatch, caplog):
+        def _isdir_fails(_path):
+            raise OSError(64, "The specified network name is no longer available")
+
+        monkeypatch.setattr(os.path, "isdir", _isdir_fails)
+        with caplog.at_level("WARNING"):
+            assert probe_project_dir("/tmp") is None
+        assert "A project folder could not be looked up" in caplog.text
+
+    def test_probe_project_dir_keeps_directory_and_missing_results(self, tmp_path):
+        present = probe_project_dir(str(tmp_path))
+        assert present == (os.path.realpath(tmp_path), True, False)
+        missing = str(tmp_path / "missing")
+        probed_missing = probe_project_dir(missing)
+        assert probed_missing is not None
+        resolved, is_dir, sensitive = probed_missing
+        assert resolved == os.path.realpath(missing)
+        assert is_dir is False
+        assert sensitive is False
+
+    @pytest.mark.asyncio
+    async def test_a_wsl_path_whose_realpath_raises_oserror_returns_400(self, monkeypatch):
+        slot = _ChatSlot("test")
+        real = os.path.realpath
+        project = r"\\wsl$\NoSuchDistro\p"
+
+        def _fails_for_the_wsl_path(path, *args, **kwargs):
+            if "NoSuchDistro" in str(path):
+                raise OSError(64, "The specified network name is no longer available")
+            return real(path, *args, **kwargs)
+
+        async with TestClient(TestServer(_make_app(_mock_state(slot)))) as client:
+            with monkeypatch.context() as mp:
+                mp.setattr(os.path, "realpath", _fails_for_the_wsl_path)
+                resp = await client.post("/api/chat/slots/test/project", json={"project": project})
             assert resp.status == 400
             assert await resp.json() == {"error": "Not a directory", "code": "not_a_directory"}
         assert slot.project == ""

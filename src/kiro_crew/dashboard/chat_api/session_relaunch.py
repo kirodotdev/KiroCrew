@@ -708,11 +708,11 @@ def probe_project_dir(raw: str) -> tuple[str, bool, bool] | None:
         return None
     try:
         resolved = os.path.realpath(os.path.expanduser(raw))
+        is_dir = os.path.isdir(resolved)
     except OSError:
-        # Such as a relative path once the gateway's own start folder is deleted.
+        # A deleted start folder, or a path the OS cannot look up (an unreachable share).
         logger.warning("A project folder could not be looked up", exc_info=True)
         return None
-    is_dir = os.path.isdir(resolved)
     # *resolved* is canonical, so the canonical gate judges it: it answers
     # inline off the loop, where a resolver stall cannot read as a match.
     return resolved, is_dir, is_dir and is_sensitive_canonical_path(resolved)
