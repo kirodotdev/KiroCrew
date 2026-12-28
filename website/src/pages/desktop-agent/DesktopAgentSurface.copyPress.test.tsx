@@ -24,7 +24,7 @@ import type { IslandFit } from './useIslandWindow'
 
 const fn = vi.hoisted(() => ({
   stop: vi.fn(), stopListening: vi.fn(), stopReply: vi.fn(), pause: vi.fn(), resume: vi.fn(), startNew: vi.fn(), submit: vi.fn(), takeHeard: vi.fn(),
-  toggleMode: vi.fn(), startInput: vi.fn(), openVoiceSettings: vi.fn(), expand: vi.fn(), collapse: vi.fn(), ask: vi.fn(),
+  toggleMode: vi.fn(), startInput: vi.fn(), openVoiceSettings: vi.fn(), expand: vi.fn(), collapse: vi.fn(), ask: vi.fn(), closePanel: vi.fn(),
 }))
 
 const UNTIL = 1_000
@@ -58,7 +58,8 @@ const ROWS: Record<Act, Row> = {
   type: { face: 'pill', copy: field({ mode: 'voice' }), live: field({ mode: 'voice' }), does: fn.toggleMode, stale: field({}) },
   retry: { face: 'pill', copy: field({ mode: 'voice', voiceError: 'No.' }, true), live: field({ mode: 'voice', voiceError: 'No.' }, true), does: fn.startInput },
   'voice-settings': { face: 'pill', copy: field({ mode: 'voice', voiceError: 'No.', voiceNeedsSettings: true }, true), live: field({ mode: 'voice', voiceError: 'No.', voiceNeedsSettings: true }, true), does: fn.openVoiceSettings },
-  ask: { face: 'orb', copy: <RestOrb onOpen={fn.ask} />, live: <RestOrb onOpen={fn.ask} />, does: fn.ask },
+  ask: { face: 'orb', copy: <RestOrb panel={panelOf()} revealed onOpen={fn.ask} />, live: <RestOrb panel={panelOf()} revealed onOpen={fn.ask} />, does: fn.ask },
+  hide: { face: 'orb', copy: <RestOrb panel={panelOf()} revealed onOpen={fn.ask} />, live: field({}), does: fn.closePanel, stale: mark(RUNNING) },
   open: { face: 'pill', copy: <OrbButton label="Steps" onPress={fn.expand} act="open" testId="orb" />, live: <OrbButton label="Steps" onPress={fn.expand} act="open" testId="orb" />, does: fn.expand },
   close: { face: 'island', copy: head(RUNNING), live: head(RUNNING), does: fn.collapse, stale: mark(RUNNING) },
 }
@@ -128,6 +129,17 @@ describe('a press on the copy of the last face', () => {
     shown.rerender(at('island', false, ROWS.stop.live))
     up(screen.getByTestId('desktop-agent-stop'))
     expect(fn.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['ask', 'open'] as const)('the icon (%s) opens its face by its own press, with no control of that name on the face that comes', act => {
+    target = named(act)
+    const at = (now: IslandView, held: boolean, content: ReactNode) => <DesktopAgentSurface face={now} fit={fit(held)} still={false} ghost={null} coverPress={{ orb: fn.expand }}>{content}</DesktopAgentSurface>
+    const shown = render(at('orb', false, <RestOrb panel={panelOf()} revealed={false} label="Ask" act={act} onOpen={fn.ask} />))
+    shown.rerender(at('pill', true, field({ text: 'open Notes' })))
+    const layer = screen.getByTestId('desktop-agent-leaving')
+    down(layer)
+    up(layer)
+    expect(fn.expand).toHaveBeenCalledTimes(1)
   })
 
   // A key's click carries a `detail` of 0, as a screen reader's does.

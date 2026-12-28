@@ -119,8 +119,8 @@ _BUNDLES = {
     _NOTES_PID: "com.apple.Notes",
     _MAIL_PID: "com.apple.mail",
 }
-_NOTES_FRONT = desktop_agent.FrontApp("Notes", "com.apple.Notes", "Groceries", _NOTES_PID)
-_MAIL_FRONT = desktop_agent.FrontApp("Mail", "com.apple.mail", "Inbox", _MAIL_PID)
+_NOTES_FRONT = desktop_agent.FrontApp("Notes", "com.apple.Notes", "Groceries", _NOTES_PID, 2)
+_MAIL_FRONT = desktop_agent.FrontApp("Mail", "com.apple.mail", "Inbox", _MAIL_PID, 3)
 
 
 class ElementCalls:
@@ -605,6 +605,7 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     "ax_str": (lambda: macos_ffi.ax_str(_d(), "AXTitle"), ""),
     "ax_bool": (lambda: macos_ffi.ax_bool(_d(), "AXEnabled"), True),
     "ax_bool_opt": (lambda: macos_ffi.ax_bool_opt(_d(), "AXFrontmost"), None),
+    "ax_switch_opt": (lambda: macos_ffi.ax_switch_opt(_d(), "AXValue"), None),
     "ax_is_settable": (lambda: macos_ffi.ax_is_settable(_d(), "AXValue"), False),
     "ax_settable_opt": (lambda: macos_ffi.ax_settable_opt(_d(), "AXValue"), None),
     "ax_parent": (lambda: macos_ffi.ax_parent(_d()), None),
@@ -613,6 +614,7 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     "ax_frame": (lambda: macos_ffi.ax_frame(_d()), None),
     "ax_children": (lambda: macos_ffi.ax_children(_d()), []),
     "ax_retained_elements": (lambda: macos_ffi.ax_retained_elements(_d(), "AXWindows"), []),
+    "ax_pid": (lambda: macos_ffi.ax_pid(_d()), 0),
     "retain": (lambda: macos_ffi.retain(_d()), _UNGRANTED),
     "ax_attr_error": (
         lambda: macos_ffi.ax_attr_error(_d(), "AXWindows"),
@@ -631,6 +633,7 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     ),
     "ax_set_str": (lambda: macos_ffi.ax_set_str(_d(), "AXValue", "text"), _API_DISABLED),
     "ax_set_true": (lambda: macos_ffi.ax_set_true(_d(), "AXFocused"), _API_DISABLED),
+    "ax_set_bool": (lambda: macos_ffi.ax_set_bool(_d(), "AXHidden", False), _API_DISABLED),
     "ax_window_id": (lambda: macos_ffi.ax_window_id(_d()), 0),
     "ax_element_at": (lambda: macos_ffi.ax_element_at(_d(), 10.0, 20.0, _APP.pid), None),
 }
@@ -812,15 +815,17 @@ async def test_the_summon_route_sends_nothing_without_the_grant(
 
 
 def test_the_takeover_poll_reads_the_target_as_unknown_without_the_grant(
-    fakes: _Fakes, calls: ElementCalls
+    monkeypatch: pytest.MonkeyPatch, fakes: _Fakes, calls: ElementCalls
 ) -> None:
     """Unknown is the poll's own answer to a read that fails: input decides a takeover."""
+    # The app runs: its number is made up, and may be no process or any on this machine.
+    monkeypatch.setattr(hold_mod.platform_compat, "pid_exists", lambda _pid: True)
     _stage_front(fakes, calls, {_MAIL_PID: False})
     poll = hold_mod.Hold(idle_reader=lambda _type: 1_000.0, clock=lambda: 50.0)
-    assert poll._target_frontmost(_MAIL_PID) is None
+    assert poll._app_frontmost(_MAIL_PID) is None
     assert calls.made == []
     fakes.ax.trusted = True
-    assert poll._target_frontmost(_MAIL_PID) is False
+    assert poll._app_frontmost(_MAIL_PID) is False
 
 
 def test_the_live_stream_holds_its_frame_without_the_grant(

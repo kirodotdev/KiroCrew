@@ -41,14 +41,22 @@ const fx = vi.hoisted(() => ({
   placed: true as boolean | null,
   /** The face waits out of view for the window's room. */
   held: false,
+  /** The person attends to the panel, and asked for it, whatever the pointer
+   *  and the keys do: these cases are about the faces. false leaves it to the
+   *  page's own `useAttention`, whose panel is an icon until then. */
+  attends: true,
   /** How the fake's next start fails, as the engine can for a microphone that
    *  opened with no audio track: it reports the error and records nothing, or
    *  it rejects. */
   startFails: null as null | 'error' | 'reject',
   approval: {} as Record<string, unknown>,
+  /** What the page last told the approval hook of the notice's clock. */
+  noticeWaits: undefined as boolean | undefined,
   handleApprovalAction: vi.fn(),
   setApprovalNotice: vi.fn(),
   forwardToMain: vi.fn(),
+  /** A release waits for its transcript, to send it (`sendWaits`). */
+  sendWaits: false,
 }))
 
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('./__mocks__/@radix-ui/react-dropdown-menu'))
@@ -101,11 +109,12 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
         run.current = null
         setRecording(true)
       }, [])
-      const stopVoice = React.useCallback((intent?: string) => { fx.stopVoice(intent); setRecording(false) }, [])
+      const stopVoice = React.useCallback((intent?: string) => { fx.stopVoice(intent); if (intent !== 'send') fx.sendWaits = false; setRecording(false) }, [])
       const cancelVoice = React.useCallback(() => { fx.cancelVoice(); setRecording(false) }, [])
       // A duplex capture is one stream: an utterance's end cuts it, and it records on.
       const cutUtterance = React.useCallback(() => { fx.cutUtterance(); run.current = null; return true }, [])
       const disarmForSend = React.useCallback(() => { fx.disarmForSend(); run.current = null }, [])
+      const sendWaits = React.useCallback(() => fx.sendWaits, [])
       const lastWrite = React.useCallback(() => run.current, [])
       return {
         startVoice,
@@ -113,6 +122,7 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
         cancelVoice,
         cutUtterance,
         disarmForSend,
+        sendWaits,
         lastWrite,
         noteComposerValue: () => {},
         noteUserInput: () => {},
@@ -139,21 +149,26 @@ vi.mock('../components/chat-input/approval', async () => {
   const { selectSlotPendingApproval } = await import('../store/chatSlice')
   return {
     approvalBtnClass: '',
-    useToolApproval: ({ slotId }: { slotId: string | null }) => ({
+    useToolApproval: ({ slotId, noticeWaits }: { slotId: string | null; noticeWaits?: boolean }) => {
+      fx.noticeWaits = noticeWaits
       // The card the chat's store holds, as the real hook reads it.
-      pendingApproval: useAppSelector(s => selectSlotPendingApproval(s, slotId)),
-      approvalNotice: null,
-      approvalNoticeKind: 'status',
-      approvalLabel: '',
-      approvalSubmitting: false,
-      approvalDenyRule: '',
-      approvalDenyFamily: '',
-      approvalDenyDetail: '',
-      approvalDenyCommand: '',
-      handleApprovalAction: fx.handleApprovalAction,
-      setApprovalNotice: fx.setApprovalNotice,
-      ...fx.approval,
-    }),
+      const pendingApproval = useAppSelector(s => selectSlotPendingApproval(s, slotId))
+      return {
+        pendingApproval,
+        approvalKey: pendingApproval?.meta?.approval_id ?? '',
+        approvalNotice: null,
+        approvalNoticeKind: 'status',
+        approvalLabel: '',
+        approvalSubmitting: false,
+        approvalDenyRule: '',
+        approvalDenyFamily: '',
+        approvalDenyDetail: '',
+        approvalDenyCommand: '',
+        handleApprovalAction: fx.handleApprovalAction,
+        setApprovalNotice: fx.setApprovalNotice,
+        ...fx.approval,
+      }
+    },
   }
 })
 // A card's arm takes every press at once on these pages; the card tests
@@ -162,6 +177,10 @@ vi.mock('../components/chat-input/approval', async () => {
 vi.mock('../pages/desktop-agent/useIslandWindow', async importOriginal => {
   const own = await importOriginal<typeof import('../pages/desktop-agent/useIslandWindow')>()
   return { ...own, useIslandFit: (...args: Parameters<typeof own.useIslandFit>) => { const fit = own.useIslandFit(...args); return { ...fit, placed: fx.placed ?? fit.placed, ...(fx.held ? { held: true, check: () => ({ held: true, clamp: null, box: null }) } : undefined) } } }
+})
+vi.mock('../pages/desktop-agent/useAttention', async importOriginal => {
+  const own = await importOriginal<typeof import('../pages/desktop-agent/useAttention')>()
+  return { ...own, useAttention: (...args: Parameters<typeof own.useAttention>) => { const attention = own.useAttention(...args); return fx.attends ? { ...attention, attended: true, held: true } : attention } }
 })
 vi.mock('../components/pressArm', async importOriginal => ({
   ...(await importOriginal<typeof import('../components/pressArm')>()),
@@ -205,6 +224,9 @@ export let bridge: Bridge
 export let shortcut: () => void = () => {}
 export let summon: () => void = () => {}
 export let shellStop: () => void = () => {}
+type FirstClick = (at: { down: boolean; x: number; y: number }) => void
+/** The click that activated the panel's window went down, or came up, at these CSS pixels. */
+export let firstClick: FirstClick = () => {}
 export let panelHidden: () => void = () => {}
 /** The panel's window shows again. */
 export let panelShown: () => void = () => {}
@@ -220,10 +242,11 @@ export type Report = { live: boolean; listening: boolean; tray?: DesktopAgentTra
 export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerReport: (state: Report) => Promise<boolean> = async () => true) {
   panelHidden = () => {}
   panelShown = () => {}
+  firstClick = () => {}
   bridge = {
     // This shell keeps the panel's top-left corner (preload.js).
     pinsPanelOrigin: true,
-    getConfig: vi.fn(async () => ({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true })),
+    getConfig: vi.fn(async () => ({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true, registered: 'Alt+Space', menuBarIcon: true })),
     setConfig: vi.fn(async () => ({ ok: true, error: '' })),
     openAskApp: vi.fn(async () => true),
     onShortcut: vi.fn((cb: () => void) => { shortcut = cb; return () => {} }),
@@ -236,6 +259,8 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
     // The page and its panel hook each listen.
     onPanelHidden: vi.fn((cb: () => void) => { const before = panelHidden; panelHidden = () => { before(); cb() }; return () => { panelHidden = before } }),
     onPanelShown: vi.fn((cb: () => void) => { const before = panelShown; panelShown = () => { before(); cb() }; return () => { panelShown = before } }),
+    // The page marks it as input, and the surface finds what it is on.
+    onFirstClick: vi.fn((cb: FirstClick) => { const before = firstClick; firstClick = at => { before(at); cb(at) }; return () => { firstClick = before } }),
     onStopOtherVoice: vi.fn(() => () => {}),
     claimMic: vi.fn(() => { calls.push('claimMic') }),
     setPanelSize: vi.fn(),
@@ -264,6 +289,11 @@ export const commandD = () => press({ key: 'd', code: 'KeyD', metaKey: true })
 export const ready = () => waitFor(() => expect(panel()).toHaveAttribute('data-ready', 'true'))
 /** The face the panel shows: `orb`, `pill`, `mark` or `island`. */
 export const viewIs = (view: string) => waitFor(() => expect(panel()).toHaveAttribute('data-view', view))
+/** The panel is the icon, and a run is live behind it. */
+export const iconRuns = async () => {
+  await waitFor(() => expect(screen.getByTestId('desktop-agent-ring')).toHaveAttribute('data-ring', 'working'))
+  expect(panel()).toHaveAttribute('data-view', 'orb')
+}
 /** A primary press and release on *el* and no `click`, as when the browser drops it. */
 export const pressOn = (el: Element) => { fireEvent.pointerDown(el, { pointerId: 1, button: 0 }); fireEvent.pointerUp(el, { pointerId: 1, button: 0 }) }
 /** Opens the run's mark into the island: by its orb, or by the face's own key
@@ -307,11 +337,13 @@ export function resetDesktopAgentPageCase() {
   fx.voiceError = null
   fx.placed = true
   fx.held = false
+  fx.attends = true
   fx.startFails = null
   fx.approval = {}
   fx.handleApprovalAction.mockReset()
   fx.setApprovalNotice.mockReset()
   fx.forwardToMain.mockReset()
+  fx.sendWaits = false
   fx.startVoice.mockReset().mockImplementation(() => { calls.push('startVoice') })
   fx.stopVoice.mockReset()
   fx.cancelVoice.mockReset()
@@ -322,8 +354,8 @@ export function resetDesktopAgentPageCase() {
   windowKeys.here = true
   vi.spyOn(document, 'hasFocus').mockImplementation(() => windowKeys.here)
   vi.spyOn(api, 'summonDesktopAgent').mockImplementation(async () => { calls.push('summon'); return { front_app: null } })
-  vi.spyOn(api, 'askDesktopAgent').mockImplementation(async () => { calls.push('ask'); return { ok: true, slot: SLOT, session_key: 'session-1' } })
-  vi.spyOn(api, 'stopDesktopAgent').mockImplementation(async () => { calls.push('stop'); return state('stopped') })
+  vi.spyOn(api, 'askDesktopAgent').mockImplementation(async () => { calls.push('ask'); return { ok: true, slot: SLOT, session_key: 'session-1', stops: 0 } })
+  vi.spyOn(api, 'stopDesktopAgent').mockImplementation(async () => { calls.push('stop'); return { ...state('stopped'), run: { ...state('stopped').run, stops: 1 } } })
   vi.spyOn(api, 'pauseDesktopAgent').mockResolvedValue(state('paused'))
   vi.spyOn(api, 'resumeDesktopAgent').mockResolvedValue(state('running'))
   vi.spyOn(api, 'noteDesktopAgentPanelInput').mockResolvedValue({ ok: true })

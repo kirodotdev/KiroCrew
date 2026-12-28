@@ -1,4 +1,4 @@
-"""The featured starting list of the Add Skill / Add Server dialogs.
+"""The featured starting list of the Add Skill dialog and the MCP Browse view.
 
 Instead of an empty "Type at least 2 characters to search" screen, with
 ``featured=1`` and no query the discover routes return a bundled list,

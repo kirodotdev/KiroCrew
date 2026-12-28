@@ -89,6 +89,9 @@ async def _running_host(
     release = asyncio.Event()
 
     class FakeHost:
+        def signed_in(self) -> dict[str, str]:
+            return {}
+
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             captured.extend(args)
 

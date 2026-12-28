@@ -336,8 +336,14 @@ plain text: neither is loaded.
 `202` with `{"ok": true, "status": "started"}` or `"status": "queued"`. It means
 the chat has the message, not that the agent has finished. A queued message is
 held in memory: if Kiro Crew restarts before its turn starts, it is lost, so send
-again anything that must arrive. It is also dropped when its connection is removed,
-paused or expired before then, or when you turn webhooks off.
+again anything that must arrive. To keep it across a restart, turn on
+`channel_servers.webhook_inbox` in `config.json` and restart Kiro Crew: a message
+answered `queued` is then written to disk first, and runs after the restart. The
+chat shows one waiting webhook message at a time; the others wait on disk, in order.
+Cancelling the card, or a hard Stop of the chat, drops them for good. A message is
+also dropped when its connection is removed, paused or expired before its turn, or
+when you turn webhooks off. If the webhook settings cannot be read at that moment, it
+waits, the chat says so, and it runs once they can be read.
 
 ### Errors and what to do
 
@@ -359,13 +365,14 @@ plain-text `403`s.
 | `403` | none: `Host header not allowed.` | Call `127.0.0.1` or `localhost`, not another name. |
 | `410` | `target_unavailable` | The chat is closed, read-only or deleted, the Bot or agent is gone, or an app made the connection and the chat or Bot is no longer that app's. Open the chat again, or make a new connection. |
 | `413` | `body_too_large` | The body is over 256 KiB. |
+| `413` | `too_large_to_keep` | Only with `channel_servers.webhook_inbox` on: the chat is busy and the message is too large to keep on disk until it is free. Send a shorter one. |
 | `429` | `queue_full` | 50 messages already wait in that chat. Try again later. |
 | `429` | `rate_limited` | Over the connection's limit below. Wait, and join small messages into one. |
 | `429` | `chat_limit_reached` | The connection starts a new chat for each message, and Kiro Crew has 500 chats open. Close some. |
 | `429` | `auth_throttled` | Ten bad tokens or signatures came from this computer within a minute. Fix the caller; every webhook call from here waits five minutes. |
 | `503` | `webhooks_disabled` | Webhooks are switched off in Settings, or your organization's policy does not allow them. |
 | `503` | `source_disabled` | This connection is paused in Settings. |
-| `503` | `try_again` | The chat or Bot could not take the message at that moment, for example because Kiro Crew was stopping or the connection was turned off as it came in. Send it again. |
+| `503` | `try_again` | The chat or Bot could not take the message at that moment, for example because Kiro Crew was stopping, the connection was turned off as it came in, or the message could not be kept on disk. Send it again. |
 | `503` | `webhooks_unavailable` | Kiro Crew cannot read its webhook file. Its log says why. |
 
 Try again only on `429` and `503`, and after a wait. The same request gets the
@@ -459,6 +466,10 @@ the specific cause:
    the signed string keyed with that token's signing secret.
 5. The exact signature must not have been seen before inside the window. A
    captured request cannot be replayed even while its timestamp is still valid.
+   A call on `/api/hooks/agent` refused with 409 `session_busy`, 429 capacity or
+   503 `memory_unavailable` started nothing, so its signature does not count as
+   seen: the same signed request can be sent again unchanged once the reason is
+   gone, while its timestamp is still inside the window.
 
 The seen-signature set is held **in memory, per gateway process**, so its scope
 is worth stating exactly: within the life of the process that accepted a request,
@@ -833,9 +844,9 @@ as the rest of the gateway reads a bearer; the token itself must match exactly.
 | `403` | `{"code": "token_has_a_target", …}` | The token is a connection's: call `/api/hooks/send`. |
 | `409` | `{"code": "agent_conflict", …}` | The request body names an agent different from the source's operator-owned destination. |
 | `409` | `{"code": "destination_agent_unavailable", …}` | The mapped destination agent is no longer installed. |
-| `409` | `{"code": "session_busy", …}` | A turn with the same `sessionKey` is still running. |
+| `409` | `{"code": "session_busy", …}` | A turn with the same `sessionKey` is still running. The same signed request can be resent unchanged once it ends. |
 | `413` | `{"error": "request body exceeds 262144 bytes"}` | The raw request body is larger than the endpoint-local 256 KiB limit. Fixed-length and chunked bodies are both bounded before JSON parsing. |
-| `429` | `{"error": "hook capacity reached (6)"}` | All six concurrent slots are in use. Retry with backoff. |
+| `429` | `{"error": "hook capacity reached (6)"}` | All six concurrent slots are in use. Retry with backoff; the same signed request can be resent unchanged inside its timestamp window. |
 | `429` | `{"error": "too many failed attempts"}` | This source sent 10 failed authentications — bad tokens or bad signatures — within a minute, and is blocked for five. |
 | `503` | `{"error": "inbound webhooks are disabled"}` | The global kill switch is off. Returned before the token is checked. |
 | `503` | `{"code": "source_disabled", …}` | This authenticated source is paused. Returned before its body is read. |
@@ -1069,6 +1080,10 @@ or a pytest run banner, because two of them can frame a title between them.
 (`hook:<hook_id>`; from a Bot's session, `hook:<store_id>:<hook_id>`) and
 the webhook URL to hand to the external system. An Incognito or Temporary session
 is refused: `hook registration is disabled for Incognito and Temporary sessions`.
+On a gateway that has a remote credential on record (`kirocrew grants create-remote`;
+an expired one counts until you revoke it), a call that names no session is refused
+too, with `remote_credential_caller`. So is one made while the gateway cannot be asked.
+With no such credential, a call that names no session registers an ordinary hook.
 Registrations live in `~/.kiro/crew/hooks.json`, written under an exclusive lock
 with an atomic replace, and are keyed by hook id — registering the same id again
 overwrites the previous summary. A registration is not consumed by a call; it
@@ -1213,6 +1228,7 @@ That is why the transport gate exists, and why you should not dismantle it:
 
 ## See also
 
+- [Watches](event-watches.md): for a system that cannot call you, Kiro Crew checks it
 - [Security model](security-model.md#what-trust-and-yolo-ask): what Trust and YOLO still ask for
 - [Memory and learning](memory-and-learning.md): what Kiro Crew remembers otherwise
 - [Scheduled jobs](cron-and-scheduling.md): the same wake-up, on a clock

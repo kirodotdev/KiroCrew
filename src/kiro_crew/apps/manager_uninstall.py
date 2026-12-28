@@ -329,6 +329,11 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         from kiro_crew.apps.sel_routes import forget_app  # noqa: PLC0415
 
         forget_app(name)
+        # And its standing owner-action grants, held by it or naming it as the app
+        # attached for, for the same name-reuse reason.
+        from kiro_crew.owner_actions.grants import shared_store
+
+        shared_store().revoke_app(name)
     except Exception as exc:  # noqa: BLE001 - refuse rather than half-uninstall
         logger.warning("trust-grant cleanup on uninstall of %r failed", name, exc_info=True)
         # The app stays installed: put back the approvals a removal took.
@@ -823,6 +828,15 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         purge_uninstalled_agent_residue(name)
     except Exception:
         logger.debug("agent residue cleanup on uninstall of %r failed", name, exc_info=True)
+    # Copies of its agent files go too. One that stays names this install, so a later app
+    # under the name does not take the edits in it.
+    agent_copies_left: list[str] = []
+    try:
+        from kiro_crew.apps.bridges import discard_agent_copies
+
+        agent_copies_left = discard_agent_copies(name)
+    except Exception:  # noqa: BLE001 - the app is gone; its leftovers never fail that
+        logger.warning("agent copy cleanup on uninstall of %r failed", name, exc_info=True)
     # The orphan set may have named this app; a successor installed under the
     # same name must not inherit its stale `orphaned` flag.
     invalidate_orphan_cache()
@@ -843,6 +857,10 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         left_by_hand.append(
             f"Its grant could not be withdrawn: delete {still_granted} before "
             "installing an app under this name."
+        )
+    if agent_copies_left:
+        left_by_hand.append(
+            f"Copies of its agent files could not be removed: {', '.join(agent_copies_left)}."
         )
     if left_by_hand:
         residual += " WARNING: " + " ".join(left_by_hand)

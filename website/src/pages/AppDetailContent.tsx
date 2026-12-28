@@ -6,7 +6,7 @@ import type { AppContributor } from '../types'
 import { isRegistrySourced, type InstalledApp, type RegistryApp, type StagedGrantRows } from '../components/appstore/types'
 import type { BrowserVerb } from '../components/appstore/browserVerbs'
 import type { DesktopCapability } from '../components/appstore/desktopCapabilities'
-import { appDescription, appHighlights, appUseCases, appConfiguration } from '../components/appstore/appManifest'
+import { appDescription, appDisplayName, appHighlights, appUseCases, appConfiguration } from '../components/appstore/appManifest'
 import { memoryAccessLabel, memoryRequested } from '../components/appstore/memoryAccessLabel'
 import SessionApprovalModes from '../components/appstore/SessionApprovalModes'
 import AppAutoUpdateCard from '../components/appstore/AppAutoUpdateCard'
@@ -18,6 +18,7 @@ import { findReport } from '../utils/errorReport'
 import AppDetailBotGrants from './AppDetailBotGrants'
 import AppDetailUnattendedTools from './AppDetailUnattendedTools'
 import AppDetailOwnerCeilings from './AppDetailOwnerCeilings'
+import AppDetailOwnerActionGrants from './AppDetailOwnerActionGrants'
 import AppDetailBrowserSites from './AppDetailBrowserSites'
 import AppDetailLinks, { appRepoLinks } from './AppDetailLinks'
 import AppDetailTags from './AppDetailTags'
@@ -28,7 +29,7 @@ import {
 } from './AppDetailGrantBoxes'
 
 type AppDetailContentApp = RegistryApp
-  & Pick<StagedGrantRows, 'agentToolsGrant' | 'browserGrant' | 'browserRecipesGrant' | 'kiroOperationsGrant' | 'harnessRequirementsGrant' | 'crewApiGrant'>
+  & Pick<StagedGrantRows, 'agentToolsGrant' | 'browserGrant' | 'browserRecipesGrant' | 'kiroOperationsGrant' | 'harnessRequirementsGrant' | 'crewApiGrant' | 'ownerActionsGrant'>
   & Partial<Pick<InstalledApp, 'installedAt' | 'source'>> & {
     manifest?: Pick<InstalledApp['manifest'], 'agents' | 'skills' | 'crons' | 'repo' | 'minKiroCrewVersion'> & {
       permissions?: InstalledApp['manifest']['permissions'] & { memory?: boolean | string }
@@ -153,10 +154,14 @@ interface AppDetailContentProps {
   screenshots: ReactNode
   mcpServers: ReactNode
   originDetails: ReactNode
+  /** This page has no Disable button for the App. */
+  offInLibrary?: boolean
+  /** The approval notice already says the approval could not be read. */
+  unreadableSaidAbove?: boolean
 }
 
 export default function AppDetailContent({
-  app, state, canUpdate, staged, onGrantsChanged, screenshots, mcpServers, originDetails,
+  app, state, canUpdate, staged, onGrantsChanged, screenshots, mcpServers, originDetails, offInLibrary, unreadableSaidAbove,
 }: AppDetailContentProps) {
   const { repoUrl, contributors, contribLoading, contribError, retryContributors } = state
   const { stagedApi, stagedEvents, stagedWorkerAutoApprove, stagedUserSessionReach, stagedDesktopCapabilities, stagedBrowser } = staged
@@ -329,7 +334,7 @@ export default function AppDetailContent({
           </Card>
         )}
 
-        {app.installed && <><AppDetailBotGrants appName={app.name} declared={app.manifest?.permissions?.bots} crewApi={app.manifest?.permissions?.crewApi} /><AppDetailBrowserSites appName={app.name} onChanged={onGrantsChanged} /><AppDetailOwnerCeilings appName={app.name} declared={app.manifest?.ownerCeilings} /><AppDetailUnattendedTools approved={app.crewApiGrant?.approved} /><AppDetailAgentTools appName={app.name} enabled={!!app.enabled} grant={app.agentToolsGrant} onChanged={onGrantsChanged} /></>}
+        {app.installed && <><AppDetailBotGrants appName={app.name} declared={app.manifest?.permissions?.bots} crewApi={app.manifest?.permissions?.crewApi} /><AppDetailBrowserSites appName={app.name} onChanged={onGrantsChanged} /><AppDetailOwnerCeilings appName={app.name} declared={app.manifest?.ownerCeilings} /><AppDetailUnattendedTools label={appDisplayName(app)} enabled={!!app.enabled} approved={app.crewApiGrant?.approved} unknown={app.crewApiGrant?.unknown} declared={app.manifest?.permissions} ownBots={app.crewApiGrant?.ownBots} offInLibrary={offInLibrary} unreadableSaidAbove={unreadableSaidAbove} /><AppDetailOwnerActionGrants appName={app.name} declared={!!app.ownerActionsGrant} /><AppDetailAgentTools appName={app.name} enabled={!!app.enabled} grant={app.agentToolsGrant} onChanged={onGrantsChanged} /></>}
 
         {mcpServers}
 

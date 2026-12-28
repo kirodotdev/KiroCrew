@@ -51,7 +51,12 @@ from typing import Final
 
 from aiohttp import web
 
-from kiro_crew.dashboard import crew_api_chat_names, crew_api_scopes, local_authorization
+from kiro_crew.dashboard import (
+    crew_api_chat_names,
+    crew_api_owner_remote,
+    crew_api_scopes,
+    local_authorization,
+)
 from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
 from kiro_crew.dashboard.crew_api_errors import contract_error, is_crew_api_path, request_id_for
 from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
@@ -120,7 +125,8 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     "/v1/crew/bots/{bot_id}/reports": "crew_api.bots.reports.resolve",
     "/v1/crew/bots/{bot_id}/wake": "crew_api.bots.wake",
     crew_api_chat_names.PATH: "crew_api.chats.list",
-    # The machine owner alone: no app is served it (not in APP_SERVED_ROUTES).
+    # The machine owner or a Shared Crew teammate (crew_api_teammate): no app is served it
+    # (not in APP_SERVED_ROUTES).
     crew_api_chat_names.ITEMS_PATH: "crew_api.chats.items.list",
     # One change to one chat (crew_api_chat_edit), the owner only.
     crew_api_chat_names.CHAT_PATH: "crew_api.chats.update",
@@ -384,9 +390,30 @@ async def verify_bearer(credential: str) -> tuple[bool, str, str, str]:
     return await validate_token_with_app_off_loop(credential, use_session_exp=True)
 
 
-def _audit_text(value: str) -> str:
-    """*value* for an audit row: printable ASCII only, at most ``_AUDIT_TEXT_MAX`` long."""
-    return "".join(c for c in value if " " <= c <= "~")[:_AUDIT_TEXT_MAX]
+def _audit_text(value: str, limit: int = _AUDIT_TEXT_MAX) -> str:
+    """*value* for an audit row: printable ASCII only, at most *limit* long.
+
+    A stored field passes the limit its own check allows, so a valid value is
+    written whole."""
+    return "".join(c for c in value if " " <= c <= "~")[:limit]
+
+
+def _audit_client(found: local_authorization.LocalCredential) -> str:
+    return _audit_text(found.client_id, local_authorization.CLIENT_ID_MAX)
+
+
+def remote_audit(
+    request: web.Request, found: local_authorization.LocalCredential
+) -> tuple[str, str]:
+    """``(caller, resources)`` of an audit row for a use of an ``owner_remote`` credential.
+
+    The identity is written first: the row is clipped, and the path is as long as the caller
+    likes."""
+    return crew_api_owner_remote.source_of(found), (
+        f"client_id={_audit_client(found)}"
+        f" name={_audit_text(found.client_name, local_authorization.CLIENT_NAME_MAX)}"
+        f" {request.method} {request.path}"
+    )
 
 
 async def _audit_app_credential(
@@ -659,12 +686,12 @@ def _installed_preview_off() -> bool:
 def _wrong_path(request: web.Request, found: local_authorization.LocalCredential) -> str | None:
     """Why *found* is not honoured on the way *request* reached the gateway, else ``None``.
 
-    An entry grant's token is honoured only on a request that arrived on the entry port;
+    An entry or ``owner_remote`` token is honoured only on a request that arrived on the entry port;
     every other app credential only on a request made directly from this machine. No app
     credential is honoured on a request the relay delivered.
     """
     relayed = published_relay_caller(request) is not None
-    if found.kind == local_authorization.KIND_ENTRY:
+    if found.kind in (local_authorization.KIND_ENTRY, local_authorization.KIND_OWNER_REMOTE):
         return None if is_entry_request(request) and not relayed else "not-entry-port"
     return None if is_direct_local_request(request) and not relayed else "not-direct-local"
 
@@ -701,6 +728,9 @@ async def judge_app_credential(
     and for the audit middleware outside token auth. It is built from the gateway's own
     grant id. The ``client_id`` is the calling program's choice, so it is recorded as
     audit text only and never becomes part of an identity.
+
+    An ``owner_remote`` credential is judged by its own route list
+    (:mod:`crew_api_owner_remote`) in place of the scope table and of the preview's 404.
     """
     if credential.count(".") != 2:
         return None
@@ -713,8 +743,12 @@ async def judge_app_credential(
         return None
     if found is None:
         return await _refused_app_credential(request, credential)
-    caller = f"{APP_CREDENTIAL_USER_PREFIX}{found.grant_id}"
-    resources = f"{request.path} client_id={_audit_text(found.client_id)}"
+    remote = found.kind == local_authorization.KIND_OWNER_REMOTE
+    if remote:
+        caller, resources = remote_audit(request, found)
+    else:
+        caller = f"{APP_CREDENTIAL_USER_PREFIX}{found.grant_id}"
+        resources = f"{request.path} client_id={_audit_client(found)}"
     if (wrong_path := _wrong_path(request, found)) is not None:
         # Answered as any credential that does not verify: only the audit row says why.
         await _audit_app_credential(request, caller, wrong_path, resources)
@@ -722,22 +756,26 @@ async def judge_app_credential(
     # A second judgement of this same request (recheck_app_credential) is not counted.
     first = crew_api_scopes.CREDENTIAL_KEY not in request
     request["user"] = caller
-    request["app"] = f"{APP_CREDENTIAL_APP_PREFIX}{found.grant_id}"
+    # Never an app's, so never taken for one: its own prefix and its own request key.
+    request["app"] = caller if remote else f"{APP_CREDENTIAL_APP_PREFIX}{found.grant_id}"
     request["is_dashboard_user"] = False
-    request[crew_api_scopes.CREDENTIAL_KEY] = found
     key = crew_api_scopes.route_key(request)
-    if (
-        key in INSTALLED_PREVIEW_ROUTES
-        and found.kind != local_authorization.KIND_INSTALLED
-        and await asyncio.to_thread(_installed_preview_off)
-    ):
-        await _audit_app_credential(request, caller, "preview_off", resources)
-        return contract_error(404, "not_found", "not found", request_id_for(request))
-    refusal = crew_api_scopes.refusal_for(
-        key, found.scopes, app_owner_only_routes(), found.entitlements
-    )
-    if refusal is None and key not in APP_SERVED_ROUTES:
-        refusal = crew_api_scopes.Refusal("owner_only", APP_CREDENTIAL_REFUSED, NO_APP_ROUTE)
+    if remote:
+        refusal = crew_api_owner_remote.refusal_for(key, found.scopes)
+    else:
+        request[crew_api_scopes.CREDENTIAL_KEY] = found
+        if (
+            key in INSTALLED_PREVIEW_ROUTES
+            and found.kind != local_authorization.KIND_INSTALLED
+            and await asyncio.to_thread(_installed_preview_off)
+        ):
+            await _audit_app_credential(request, caller, "preview_off", resources)
+            return contract_error(404, "not_found", "not found", request_id_for(request))
+        refusal = crew_api_scopes.refusal_for(
+            key, found.scopes, app_owner_only_routes(), found.entitlements
+        )
+        if refusal is None and key not in APP_SERVED_ROUTES:
+            refusal = crew_api_scopes.Refusal("owner_only", APP_CREDENTIAL_REFUSED, NO_APP_ROUTE)
     # After every refusal, so a paused grant is told grant_paused only where it would be
     # let in, and before any handler reads the path: the answer is the same for every
     # resource.
@@ -760,6 +798,9 @@ async def judge_app_credential(
             {"retry_after": wait},
         )
     if refusal is None:
+        if remote:
+            # Set on a request that is let in alone: the owner checks read it.
+            request[crew_api_owner_remote.REMOTE_KEY] = found
         return ADMITTED
     # Signing in again cures no missing scope or entitlement, so only the tier
     # refusal carries the header every other token auth refusal has.

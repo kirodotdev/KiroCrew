@@ -1,9 +1,8 @@
 /**
- * The line the MCP servers list shows for each MCP config file it skipped
- * because the file is saved as UTF-16 or UTF-32 (Windows PowerShell 5.1's `>`
- * writes UTF-16). Such a file adds no rows, so without this line its servers
- * are just missing. The reason is the gateway's fixed repair text, the same
- * one the chat's session-start notice gives.
+ * The line the MCP servers list shows for each MCP config file it skipped:
+ * one that is not UTF-8 text (Windows PowerShell 5.1's `>` writes UTF-16), is
+ * not JSON, or cannot be opened. Such a file adds no rows, so without this line
+ * its servers are just missing. The reason is the gateway's own text.
  */
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
@@ -20,7 +19,7 @@ export default function McpUnreadableFilesNotice({
   /**
    * When the servers list was last read (its query's `dataUpdatedAt`, 0 before
    * the first read). Keyed on it, so a re-read of the list re-reads this too and
-   * a file re-saved as UTF-8 drops its line when its servers appear.
+   * a repaired file drops its line when its servers appear.
    */
   listReadAt: number
   className?: string
@@ -39,6 +38,7 @@ export default function McpUnreadableFilesNotice({
       <ErrorNotice
         className={className}
         message={i18nT('pages.overview.mcpTab.unreadable_files_failed')}
+        read
         askAgent={!stagedChanges}
         testId="mcp-unreadable-files-error"
       />

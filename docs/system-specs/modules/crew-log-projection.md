@@ -970,7 +970,7 @@ at 4N units with the same delta: entries read and writer jobs queued must be equ
 `crew_log/read_budget.py` counts what a read on the gateway really decodes, so a read
 that walks a unit from its first record shows up. It counts decoded records per read at
 a call site; it does not count the writer jobs a read queues, so those are held to the
-rule by review and by that test, not by the budget. Only the gateway process counts: `cli.py`'s gateway dispatch calls
+rule by review and by that test, not by the budget. Only the gateway process counts: `gateway_entry.start` calls
 `mark_gateway_process()`, and a child process (a fresh interpreter) or another
 subcommand never does.
 

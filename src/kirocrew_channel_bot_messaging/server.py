@@ -3,8 +3,8 @@
 Kiro Crew's channel host starts it and talks to it over Streamable HTTP on
 loopback, as it does the Slack server. There is no chat app behind it: the
 SQLite store (:mod:`store`) is the chat. Bots reach it with their action key,
-Kiro Crew's channel host (its events shim and ``set_posting``) with each bot's
-events key, and the Crew API's routes for the Bot page with a UI key.
+Kiro Crew's channel host (its events shim, over the SEP-3415 Events extension
+``events.py``, and ``set_posting``) with each bot's events key, and the Crew API's routes for the Bot page with a UI key.
 
 Membership is the gate: every bot tool checks, against the store and on every
 call, that the bot is a member of the channel it names; a person's post or
@@ -53,7 +53,8 @@ from kirocrew_channel_bot_messaging.common import (
     checked_text,
 )
 from kirocrew_channel_bot_messaging.common import message_id as message_id_of
-from kirocrew_channel_bot_messaging.feed import MAX_TIMEOUT_MS, Feed, names_for
+from kirocrew_channel_bot_messaging.events import FeedSource
+from kirocrew_channel_bot_messaging.feed import Feed
 from kirocrew_channel_bot_messaging.guard import (
     AUDIENCE,
     AUDIENCE_HARNESS,
@@ -66,6 +67,7 @@ from kirocrew_channel_bot_messaging.guard import (
 )
 from kirocrew_channel_bot_messaging.posture import PostureGate, parse_gate
 from kirocrew_channel_bot_messaging.store import Store
+from kirocrew_channel_kit.events import ChannelEvents
 
 INSTRUCTIONS = (
     "Bot messaging, Kiro Crew's own chat. A conversation is a channel id (your home "
@@ -127,11 +129,17 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         return await anyio.to_thread.run_sync(gate.conversation, conversation)
 
     posting = Posting(allowed if gate is not None else None)
+
+    def events_bot(ctx: Any) -> str | None:
+        who = keys.lookup(request_headers(ctx))
+        return who[0] if who is not None and who[1] == AUDIENCE_HARNESS else None
+
     mcp: MCPServer[Any] = MCPServer(
         "kirocrew-channel-bot-messaging",
         version="0.1.0",
         instructions=INSTRUCTIONS,
         middleware=[Guard(keys, schemas, posting, store.home_of)],
+        extensions=[ChannelEvents(FeedSource(feed), events_bot)],
     )
 
     w = Writer(store, keys, feed.wake)
@@ -218,26 +226,6 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         return w.react(conversation, bot, "bot", message_id, emoji, False)
 
     # -- harness (events key) -----------------------------------------------
-
-    @mcp.tool(
-        name="events_poll",
-        meta={AUDIENCE: AUDIENCE_HARNESS},
-        annotations=READ_ONLY,
-        description="Kiro Crew's events shim only (SEP-3415 events/poll shape): new events "
-        "after cursor. name: message.posted, reaction.added, member.changed, "
-        "'*' for all, or message.received (all, under that one name).",
-    )
-    async def events_poll(
-        ctx: Context, name: str = "message.received", cursor: str = "0", timeoutMs: int = 30_000
-    ) -> dict[str, Any]:
-        bot = w.caller(ctx, AUDIENCE_HARNESS)
-        if names_for(name) is None:
-            raise ToolError(f"no event {name!r}")
-        given = cursor or "0"
-        if not (given.isascii() and given.isdigit()) or len(cursor) > 18:
-            raise ToolError("cursor must be a number")
-        wait = max(0, min(int(timeoutMs), MAX_TIMEOUT_MS)) / 1000
-        return await feed.poll(bot, name, int(cursor or 0), wait)
 
     @mcp.tool(
         meta={AUDIENCE: AUDIENCE_HARNESS},

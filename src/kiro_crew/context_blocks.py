@@ -66,7 +66,6 @@ _MARKERS: Final[tuple[tuple[str, str], ...]] = (
     ("mcp_servers", r"\[MCP SERVERS\]"),
     ("aws_access", r"\[AWS ACCESS\]"),
     ("worker_mcp", r"\[WORKER MCP\]"),
-    ("approval_mode", r"\[APPROVAL MODE\]"),
     ("slack_sender", r"\[SLACK SENDER --"),
     ("user_display", r"\[CURRENT USER\]"),
     ("user_profile", r"\[USER PROFILE\]"),

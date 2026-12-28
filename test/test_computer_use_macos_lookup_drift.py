@@ -32,6 +32,7 @@ from typing import Any, Callable, Iterator
 import pytest
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
     _APP,
+    _name_no_window,
     _req,
     _stage_window,
     fakes_fixture,
@@ -339,6 +340,7 @@ class TestAWindowTheLookupCannotRead:
         snap = snapshot_macos.build_snapshot(_APP, _req())
         rec = next(r for r in snap.elements if r.title == "b5")
         fakes.ax.attrs[(_H_ELEMENT, "AXWindows")] = fakes.new_array([])
+        _name_no_window(fakes)
         monkeypatch.setattr(macos_ffi, "session_screen_locked", lambda: True)
 
         result = _VERBS["click"](macos_driver.MacOSBackend(), rec)
@@ -359,6 +361,7 @@ class TestAWindowTheLookupCannotRead:
         rec = next(r for r in snap.elements if r.title == "b5")
         itself = fakes.heap.new(_TID_ELEMENT, None, origin=_H_ELEMENT)
         fakes.ax.attrs[(_H_ELEMENT, "AXWindows")] = fakes.new_array([itself])
+        _name_no_window(fakes)
         monkeypatch.setattr(macos_ffi, "session_screen_locked", lambda: True)
 
         result = _VERBS[verb](macos_driver.MacOSBackend(), rec)

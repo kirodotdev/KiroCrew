@@ -394,6 +394,9 @@ export interface CommentsSidebarProps {
   /** The most recent comment write (post / reply / resolve / edit / delete) was rejected. */
   mutationError?: string | null
   onDismissMutationError?: () => void
+  /** Whether selecting text in the body opens a comment. `false` leaves that advice
+   *  out of the empty list. Defaults true. */
+  selectable?: boolean
   /** Doc-level add (no anchor). Anchored adds happen via the inline popover. */
   onAdd: (text: string) => CommentWrite
   onReply: (parentId: string, text: string) => CommentWrite
@@ -488,7 +491,7 @@ export const CommentsSidebar = memo(function CommentsSidebar(props: CommentsSide
     comments, loading, remoteSyncError, loadError, mutationError, onDismissMutationError, onAdd, onReply, onResolve,
     onMarkReview, onDelete, onRefresh, onAskAgent, submitBar, pendingSubmitIds, onClose, restrictActions, hideResolve, hideDelete,
     onCommentClick, onReopen, activeCommentId, flashCommentId,
-    containerClassName, containerStyle, onEditComment, onDraftDirtyChange, discardSignal,
+    containerClassName, containerStyle, onEditComment, onDraftDirtyChange, discardSignal, selectable = true,
   } = props
   // Which comment (if any) is currently being edited in place.
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -658,7 +661,9 @@ export const CommentsSidebar = memo(function CommentsSidebar(props: CommentsSide
       <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-3">
         {roots.length === 0 && !loading && (
           <div className="text-[12px] text-muted py-4 text-center">
-            {i18nT('components.commentsSidebar.no_comments_yet_select_text_in_the_content_to_an')}
+            {selectable
+              ? i18nT('components.commentsSidebar.no_comments_yet_select_text_in_the_content_to_an')
+              : i18nT('components.commentThreads.no_comments_yet')}
           </div>
         )}
         {visibleRoots.map(root => (

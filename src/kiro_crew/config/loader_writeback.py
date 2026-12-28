@@ -10,8 +10,10 @@ import logging
 import shutil
 from pathlib import Path
 
+from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.config import loosening_provenance
 from kiro_crew.config import migration as _migration
+from kiro_crew.config import write_provenance
 from kiro_crew.config.loader_document import (
     _invalidate_config_cache,
     _lock_target,
@@ -126,7 +128,7 @@ def _overlay_kiro_agent() -> str | None:
         local_path = config_local_path()
         # Read as the load reads it; FileNotFoundError: neither file nor endorsed copy.
         raw = json.loads(read_endorsed_config_text(local_path))
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+    except (ValueError, RecursionError, OSError):
         return None
     if not isinstance(raw, dict):
         return None
@@ -137,6 +139,7 @@ def _overlay_kiro_agent() -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+@write_provenance.upkeep()
 def _persist_config_migration(
     path: Path,
     pending: frozenset[str],
@@ -187,16 +190,20 @@ def _persist_config_migration(
     keys -- and a redirected config has no gateway writing it, since the dashboard
     and CLI paths write ``config_path()``.
 
-    The lock is taken WITHOUT waiting. ``load()`` is called from the event loop
-    all over the tree, and a POSIX ``flock`` wait there would stall the gateway
-    for as long as the holder keeps the lock -- so this asks once and gives up.
+    The lock is taken WITHOUT waiting: a load must not take as long as another
+    writer keeps the lock -- so this asks once and gives up.
     Giving up costs nothing, because a held lock means another writer is mid-write
     and that writer's bytes are precisely what must not be clobbered: declining is
     the correct outcome, not a compromise. The migration is already
     retry-on-next-load by construction (the degraded-sections branch in
     :func:`persist_write_back` relies on the same property), so the next uncontended load
-    performs it. The remaining file I/O on the loop -- one read, one atomic
-    rename -- is what ``cfg.save()`` did here before, unchanged.
+    performs it.
+
+    On the event loop nothing is read or written here: keeping the version being
+    replaced lists a folder, and a slow disk would hold up every chat. The load has
+    its upgraded values in memory, except those that wait for a confirmed write, and
+    a later load in a thread writes them down. Both ways of giving up ask the config
+    watcher to read again on its next tick, also when the file does not change.
 
     The backup is taken immediately before the write -- inside the lock hold where
     there is one -- so it is the bytes being replaced rather than whatever was
@@ -206,6 +213,15 @@ def _persist_config_migration(
 
     Returns True when a write happened.
     """
+    # Lazy, as in ``_notify_live_watch``: ``config.live`` loads through this module.
+    from kiro_crew.config import live
+
+    if on_event_loop():
+        # As after a write: the next load reads the file again. An edit in place of the
+        # same length within one tick of the file clock looks unchanged to the cache.
+        _invalidate_config_cache()
+        live.reread_on_next_tick()
+        return False
     wrote = False
     # The overlay is user-owned and never written back, so it is read OUTSIDE the
     # lock: there is no update of ours to lose against it, and a concurrent edit
@@ -263,6 +279,7 @@ def _persist_config_migration(
                     "the next load will migrate",
                     path.name,
                 )
+                live.reread_on_next_tick()
                 return False
             # Reached only when the locked read-modify-write completed, so an
             # ``applied`` delta is now on disk.

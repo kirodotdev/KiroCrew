@@ -436,6 +436,7 @@ async def _chat(
                 raise result.fail(BACKEND, str(exc)) from None
             sys.exit(1)
     session_key = run_session_key(crew_agent, memory_store)
+    work_dir = str(_session_work_dir(_CLI_SESSION_KEY))
     provider: LLMProvider = build_provider_factory(cfg)(
         session_key,
         agent=kiro_agent,
@@ -443,7 +444,7 @@ async def _chat(
         channel_id=channel_id,
         # Named, not derived from the key: a Bot run's own key would otherwise move
         # the chat into a new directory per run. Every run shares this one.
-        cwd=str(_session_work_dir(_CLI_SESSION_KEY)),
+        cwd=work_dir,
         # A member's session takes ``--model`` first, then the member's pin, as a
         # dashboard session does; a plain kiro agent keeps the global model path.
         model_override=(model or member_model or None) if crew_agent else None,
@@ -537,7 +538,17 @@ async def _chat(
             )
             await note_turn(run, provider, message)
         else:
-            await _interactive(provider, cfg, gate=gate, agent=agent_name, context=context, run=run)
+            await _interactive(
+                provider,
+                cfg,
+                gate=gate,
+                agent=agent_name,
+                context=context,
+                run=run,
+                # The started agent's own answer: resolving the workspace again could
+                # name another root, such as a volume mounted during the start.
+                work_dir=str(provider.cwd or work_dir),
+            )
     finally:
         try:
             await provider.shutdown()
@@ -1742,8 +1753,11 @@ async def _interactive(
     agent: str = "",
     context: CliSessionContext | None = None,
     run: ChatRun | None = None,
+    work_dir: str = "",
 ) -> None:
     """REPL loop — read user input, stream responses, auto-compact at configured threshold.
+
+    *work_dir* is the folder the agent works in, which the start text names.
 
     The threshold is the one the run's crew declares (``agents.<name>.autocompact_pct``),
     resolved from *agent* by the same rule the provider factory keys the run on,
@@ -1757,6 +1771,11 @@ async def _interactive(
     print(BANNER)
     print()
 
+    if work_dir:
+        # An escape, not the "?" an ASCII-only stdout prints, still says which folder it is.
+        encoding = sys.stdout.encoding or "utf-8"
+        shown = safe_terminal_line(work_dir).encode(encoding, "backslashreplace").decode(encoding)
+        print(f"Working directory: {shown}")
     print("Type your message (Ctrl+D or 'exit' to quit)\n")
 
     # ``provider.context_incarnation`` after the last turn that carried the

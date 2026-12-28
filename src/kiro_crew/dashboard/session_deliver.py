@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery import SOUND_AUTOMATION_META_KEY
-from kiro_crew.dashboard.slot_queue_repository import stamp_live_sender
+from kiro_crew.dashboard.slot_queue_repository import stamp_channel_replies, stamp_live_sender
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
@@ -115,8 +115,15 @@ class Origin:
     #: The id of the webhook connection the text came on, so what it queued ends with it
     #: (``dashboard.webhook_queue``).
     connection: str = ""
-    #: When that call came in, before its token was checked.
-    admitted_at: float = 0.0
+    #: That connection's ``webhooks.cut_mark``, read before the call's token was checked.
+    cut_mark: str = ""
+    #: The id the webhook inbox keeps a waiting message under (``webhook_inbox``): its
+    #: queue entry and the row its turn writes carry it, so a restart can tell a message
+    #: whose turn started from one still owed.
+    delivery_id: str = ""
+    #: Asked at the moment the webhook message would join the queue, with nothing
+    #: between: False takes nothing (the webhook inbox's drop rule, ``webhook_inbox``).
+    admit: "Callable[[], bool] | None" = field(default=None, compare=False, repr=False)
     #: The host owner's own words, verified by the gateway that posted them for the
     #: owner (a Bot's home channel post, ``channel_host.bot_messaging_boot``): the
     #: turn it starts now, or the running turn it steers, carries the owner's
@@ -124,6 +131,11 @@ class Origin:
     #: chat's own approval mode. A queue entry carries no such mark, so its drain
     #: runs it as any peer's.
     owner: bool = False
+    #: The ``(server, bot, conversation)`` a channel message came from: the turn it
+    #: starts, or the turn a drain starts for it, may reply there in text without
+    #: asking (``channel_host.reply_grant``). Host-set only; a queue entry carries it
+    #: in memory only.
+    replies_to: frozenset = frozenset()
 
 
 def cron(label: str, *, steer: bool = False) -> Origin:
@@ -149,6 +161,7 @@ def peer(
     caller_key: str = "",
     outside_text: bool = False,
     owner: bool = False,
+    replies_to: frozenset = frozenset(),
 ) -> Origin:
     """A peer session's text.
 
@@ -163,6 +176,7 @@ def peer(
     *caller_key* is the sender's gateway-resolved slot key (:attr:`Origin.caller_key`).
     *outside_text* marks text the owner's crew did not write (:attr:`Origin.outside_text`).
     *owner* marks the host owner's own verified words (:attr:`Origin.owner`).
+    *replies_to* is where a channel message came from (:attr:`Origin.replies_to`).
     """
     return Origin(
         ORIGIN_PEER,
@@ -177,6 +191,7 @@ def peer(
         caller_key=caller_key,
         outside_text=outside_text,
         owner=owner,
+        replies_to=replies_to,
     )
 
 
@@ -199,19 +214,29 @@ def resource(server: str, subscription_id: str, *, delta: bool = False) -> Origi
 
 
 def webhook(
-    label: str, *, connection: str = "", admitted_at: float = 0.0, untrusted: bool = False
+    label: str,
+    *,
+    connection: str = "",
+    cut_mark: str = "",
+    untrusted: bool = False,
+    delivery_id: str = "",
+    admit: "Callable[[], bool] | None" = None,
 ) -> Origin:
     """A message a program sent on the webhook connection called *label*.
 
-    *connection* is its id and *admitted_at* when the call came in. *untrusted*: an app
+    *connection* is its id and *cut_mark* its cuts as the call came in. *untrusted*: an app
     made it, so its turn takes no Trust or YOLO, as the app's own wake takes none.
+    *delivery_id*: the id the webhook inbox keeps it under, or ``""``; *admit*, when
+    given, is asked right before the message joins the queue.
     """
     return Origin(
         ORIGIN_WEBHOOK,
         label=label,
         connection=connection,
-        admitted_at=admitted_at,
+        cut_mark=cut_mark,
         untrusted=untrusted,
+        delivery_id=delivery_id,
+        admit=admit,
     )
 
 
@@ -553,11 +578,13 @@ def _queue_entry(
             WEBHOOK_MESSAGE_KIND,
         )
         from kiro_crew.dashboard.slot_queue_repository import MAX_LIVE_QUEUE_ENTRIES
-        from kiro_crew.dashboard.webhook_queue import ADMITTED_META_KEY, CONNECTION_META_KEY
+        from kiro_crew.dashboard.webhook_queue import CONNECTION_META_KEY, CUT_META_KEY
         from kiro_crew.external_message_contract import with_out_of_memory
 
         if len(slot._queue) >= MAX_LIVE_QUEUE_ENTRIES:
             return QUEUE_FULL
+        if origin.admit is not None and not origin.admit():
+            return NOT_DELIVERED
         # Both keys ride the entry onto the row the drain writes: the name the card
         # shows, and the mark that keeps the row and its whole turn out of memory.
         named = with_out_of_memory({"webhookLabel": origin.label})
@@ -567,9 +594,12 @@ def _queue_entry(
         entry_meta = {**named, **literal, **(admission or {})}
         if origin.connection:
             entry_meta[CONNECTION_META_KEY] = origin.connection
-            entry_meta[ADMITTED_META_KEY] = origin.admitted_at
+            entry_meta[CUT_META_KEY] = origin.cut_mark
         if origin.untrusted:
             entry_meta[CARD_ORIGIN_META_KEY] = True
+        if origin.delivery_id:
+            # Rides onto the row the drain writes, as every entry meta key does.
+            entry_meta[DELIVERY_ID_META_KEY] = origin.delivery_id
         qid = slot.queue_append(text, kind=WEBHOOK_MESSAGE_KIND, meta=entry_meta)
         slot.append(
             "queued",
@@ -726,7 +756,14 @@ async def _deliver_peer(
 
     async def _run_peer_chat(run_state, run_slot, prompt: str) -> None:
         if origin.untrusted:
-            await _run_chat(run_state, run_slot, prompt, _sound_automation=True, _card_origin=True)
+            await _run_chat(
+                run_state,
+                run_slot,
+                prompt,
+                _sound_automation=True,
+                _card_origin=True,
+                _channel_replies=origin.replies_to,
+            )
         elif origin.owner:
             # The owner's own words: a turn of the chat's mode, as a typed send's.
             await _run_chat(
@@ -735,6 +772,7 @@ async def _deliver_peer(
                 prompt,
                 _directive_user_origin=True,
                 _directive_owner_origin=True,
+                _channel_replies=origin.replies_to,
             )
         else:
             await _run_chat(
@@ -744,6 +782,7 @@ async def _deliver_peer(
                 _sound_automation=True,
                 _live_sender_key=origin.caller_key,
                 _outside_text=origin.outside_text,
+                _channel_replies=origin.replies_to,
             )
 
     if origin.start_only:
@@ -774,6 +813,9 @@ async def _deliver_peer(
     if not started and creator_vouches(state, slot, origin.caller_key):
         for queue_id in {item["id"] for item in slot._queue} - ids_before:
             stamp_live_sender(slot, queue_id, origin.caller_key)
+    if not started and origin.replies_to:
+        for queue_id in {item["id"] for item in slot._queue} - ids_before:
+            stamp_channel_replies(slot, queue_id, origin.replies_to)
     if not started and not slot.running:
         started = await drain_behind_waiting(state, slot, ids_before)
     return DELIVERED_TURN if started else DELIVERED_QUEUED

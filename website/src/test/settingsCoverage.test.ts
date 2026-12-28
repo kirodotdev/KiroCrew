@@ -116,6 +116,9 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'SlackOwnerClaim.tsx': "the Slack Identity & access card's Claim in Slack block (open window, candidates, This is me, Clear owner); it acts on the owner the Owner Slack member ID setting beside it already indexes, and holds no setting of its own",
   'SttRetentionNote.tsx': "read-only \"Is my audio kept?\" line under SttSettings' provider picker; an info tip and a docs link, zero controls",
   'ThemeDroppedRulesNotice.tsx': 'informational notice, zero controls',
+  'WatchesSection.tsx': "the Webhooks tab's list of watches, each a record with its own switch, Test and Delete; no control writes a config path",
+  'NewWatchDialog.tsx': 'the New watch form the Webhooks tab opens; it creates one watch record and holds no setting',
+  'WatchTestOutcome.tsx': 'what a test check of one watch found; read-only text, zero controls',
   'TranslucentPanelsPreview.tsx': 'aria-hidden illustration under the Translucent panels switch (registry id display.translucent-panels, on DisplayPanel); it holds no control of its own',
 }
 
@@ -461,6 +464,16 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     reason:
       'the per-connection on/off switch rendered once per saved connection, a field of that ' +
       'connection\'s record, not a global setting',
+  },
+  'WatchesSection.tsx': {
+    counts: { Toggle: 1 },
+    reason:
+      'the per-watch on/off switch rendered once per saved watch, a field of that ' +
+      'watch\'s record, not a global setting',
+  },
+  'NewWatchDialog.tsx': {
+    counts: { Checkbox: 1, Input: 2, SearchableSelect: 5, SegmentedControl: 1, Textarea: 2 },
+    reason: 'the New watch form: it creates one watch record, so its fields are not persistent settings',
   },
   'WhatsAppPanel.tsx': {
     counts: { SimpleSelect: 1 },

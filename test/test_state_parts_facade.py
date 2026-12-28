@@ -182,8 +182,7 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, role: 'str', content: 'str', cls: 'str' = '', ts: 'str' = '', *, "
         "broadcast: 'bool' = True, broadcast_user: 'bool' = False, meta: 'dict | None' = "
-        "None, mint_mid: 'bool' = True, note_participant: 'bool' = True) -> "
-        "'dict[str, Any]'",
+        "None, mint_mid: 'bool' = True, retires_questions: 'bool' = True) -> 'dict[str, Any]'",
     ),
     "append_pending_context": (
         "function",
@@ -302,8 +301,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, content: 'str', kind: 'str' = '', meta: 'dict | None' = None, *, "
         "directive_user_origin: 'bool' = False, directive_channel_origin: 'bool' = "
-        "False, directive_owner_origin: 'bool' = False, source_channels: "
-        "'tuple[str, ...]' = ()) -> 'str'",
+        "False, directive_owner_origin: 'bool' = False, directive_teammate_origin: "
+        "'tuple[str, ...]' = (), source_channels: 'tuple[str, ...]' = ()) -> 'str'",
     ),
     "queue_depth": ("property", False, False, "(self) -> 'int'"),
     "queue_edit_by_id": (
@@ -312,7 +311,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, queue_id: 'str', content: 'str', *, directive_user_origin: "
         "'bool' = False, directive_channel_origin: 'bool' = False, "
-        "directive_owner_origin: 'bool' = False) -> 'bool'",
+        "directive_owner_origin: 'bool' = False, directive_teammate_origin: "
+        "'tuple[str, ...]' = ()) -> 'bool'",
     ),
     "queue_insert": (
         "function",
@@ -323,7 +323,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "None, on_irreversibly_consumed: 'Callable[[], Awaitable[None] | None] | "
         "None' = None, directive_user_origin: 'bool' = False, "
         "directive_channel_origin: 'bool' = False, directive_owner_origin: 'bool' = "
-        "False, source_channels: 'tuple[str, ...]' = ()) -> 'str'",
+        "False, directive_teammate_origin: 'tuple[str, ...]' = (), source_channels: "
+        "'tuple[str, ...]' = ()) -> 'str'",
     ),
     "queue_persist_pending": ("property", False, False, "(self) -> 'bool'"),
     "queue_pop": ("function", False, False, "(self, index: 'int' = 0) -> 'dict[str, Any]'"),
@@ -466,6 +467,10 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_batch_rejected_cause": ("value", "''"),
     "_background_waits": ("value", "0"),
     "_billed_usage": ("value", "None"),
+    "_max_credits": ("value", "None"),
+    "_credit_stopped": ("value", "False"),
+    "_request_credits": ("value", "0.0"),
+    "_request_error": ("value", "None"),
     "_buffers": ("type", "kiro_crew.dashboard.slot_buffers.SlotBufferCoordinator"),
     "_carried_ttft_clock": ("value", "None"),
     "_prev_turn_ctx_used": ("value", "0"),
@@ -512,6 +517,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_disk_tab_files": ("value", "{}"),
     "_disk_older_rebases": ("value", "0"),
     "_rotation_owed": ("value", "False"),
+    "_rotation_retry_at": ("value", "0.0"),
     "_disk_older_generation": ("value", "0"),
     "_disk_tail_ts": ("value", "None"),
     "_disk_window_len": ("value", "0"),
@@ -615,6 +621,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_pending_consumers": ("value", "0"),
     "_pending_context": ("value", "[]"),
     "_inflight_merge_contexts": ("value", "[]"),
+    "_desktop_run": ("value", "()"),
     "_pending_discard_conversation_key": ("value", "None"),
     "_pending_discard_from_wake": ("value", "False"),
     "_pending_discard_drops_plan": ("value", "False"),
@@ -635,6 +642,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_participants": ("value", "[]"),
     "_participants_dropped": ("type", "builtins.dict"),
     "_poisoned_reset_used": ("value", "False"),
+    "_overflow_images_stripped": ("value", "False"),
     "_posttoken_retry_used": ("value", "False"),
     "_prefetch_ttl_task": ("value", "None"),
     "_prestream_exhausted_cycles": ("value", "0"),
@@ -667,6 +675,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_row_redacted_memo": ("value", "None"),
     "_row_summary_memo": ("value", "None"),
     "_saved_created_by": ("value", "''"),
+    "_sandboxed_opener": ("value", "''"),
     "_unconfirmed_creator": ("value", "''"),
     "_session_not_found_retry_used": ("value", "False"),
     "_session_notice_marks": ("value", "[]"),
@@ -696,6 +705,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_steer_channel_origin": ("value", "{}"),
     "_steer_clear": ("value", "None"),
     "_steer_owner_origin": ("value", "{}"),
+    "_steer_teammate_origin": ("value", "{}"),
     "_steer_confirmed": ("value", "set()"),
     "_steer_decision_strips": ("value", "{}"),
     "_steer_delivery_ids": ("value", "{}"),
@@ -762,6 +772,8 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_deny_waivers": ("value", "set()"),
     "_session_approvals": ("value", "set()"),
     "_turn_admission_reserved": ("value", "False"),
+    "_desktop_ask": ("value", "None"),
+    "_desktop_stopping": ("value", "False"),
     "_turn_channel_narrowed": ("value", "False"),
     "_turn_out_of_memory": ("value", "False"),
     "_turn_foreign_steered": ("value", "False"),
@@ -780,6 +792,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_turn_in_flight_generation": ("value", "0"),
     "_turn_in_flight_prompt": ("value", "None"),
     "_restored_turn_marker": ("value", "None"),
+    "_running_turn": ("value", "None"),
     "_run_started_at": ("value", "None"),
     "_run_started_turns": ("value", "-1"),
     "_run_automation_started": ("value", "True"),
@@ -788,6 +801,12 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_replaced_turn_started_wall": ("value", "None"),
     "_run_started_wall": ("value", "None"),
     "_turn_owner_sent": ("value", "False"),
+    "_turn_teammate_sent": ("value", "False"),
+    "_turn_teammate_who": ("value", "()"),
+    "_turn_contributors": ("value", "()"),
+    "_row_senders": ("value", "{}"),
+    "_turn_steer_holds": ("value", "{}"),
+    "_turn_pre_steer": ("value", "None"),
     "_turn_goal_checkin": ("value", "False"),
     "_turn_agent_started": ("value", "False"),
     "_turn_kas_wake_sid": ("value", "''"),

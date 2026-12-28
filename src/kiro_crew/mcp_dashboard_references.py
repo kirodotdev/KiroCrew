@@ -11,6 +11,7 @@ reads, imports and patches as ``kiro_crew.mcp_dashboard.<name>``.
 from __future__ import annotations
 
 import re as _re
+import unicodedata
 from collections.abc import Callable
 
 from kiro_crew.mcp_dashboard_folder_tree import _chat_folder_children, _chat_folder_paths
@@ -474,6 +475,13 @@ def _resolve_chat_tag_ids(refs: list[str], tags: list[dict]) -> tuple[list[str],
         nm = str(t.get("name") or "").strip().lower()
         if nm and isinstance(t.get("id"), str) and t["id"]:
             by_name.setdefault(nm, []).append(str(t["id"]))
+    # A tool's text arrives composed (NFC), so a name stored in another spelling
+    # is listed composed too. A name's own spelling goes first.
+    own = dict(by_name)
+    for nm, ids in own.items():
+        composed = unicodedata.normalize("NFC", nm)
+        if composed not in own:
+            by_name[composed] = by_name.get(composed, []) + ids
     out: list[str] = []
     for raw in refs:
         ref = str(raw or "").strip()
@@ -483,7 +491,8 @@ def _resolve_chat_tag_ids(refs: list[str], tags: list[dict]) -> tuple[list[str],
         if ref in by_id:
             tid = ref
         else:
-            named = by_name.get(ref.lower(), [])
+            low = ref.lower()  # lowering can leave a composed text decomposed
+            named = by_name.get(low) or by_name.get(unicodedata.normalize("NFC", low), [])
             if len(named) > 1:
                 return [], (
                     f"{len(named)} tags share the name {redact(ref)} "

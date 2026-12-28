@@ -216,19 +216,19 @@ describe('desktop agent panel: the run\'s face in a session', () => {
     expect(api.resumeDesktopAgent).not.toHaveBeenCalled()
   })
 
-  it('no row of a listening face holds more than two buttons: kept words have a row of their own', async () => {
+  it('no row of a listening face holds more than three buttons, the one that hides the panel last in its row: kept words have a row of their own', async () => {
     vi.spyOn(api, 'desktopAgentAddressed').mockResolvedValue('none')
     const view = await openSession()
     const buttons = () => screen.getAllByRole('button').map(b => b.dataset.testid)
-    expect(buttons()).toEqual(['desktop-agent-stop-listening', 'desktop-agent-orb'])
+    expect(buttons()).toEqual(['desktop-agent-stop-listening', 'desktop-agent-hide', 'desktop-agent-orb'])
     act(() => { view.store.dispatch(setVoicePlaying(true)) })
-    expect(buttons()).toEqual(['desktop-agent-stop-listening', 'desktop-agent-orb'])
+    expect(buttons()).toEqual(['desktop-agent-stop-listening', 'desktop-agent-hide', 'desktop-agent-orb'])
     act(() => { view.store.dispatch(setVoicePlaying(false)) })
     await keepWords()
-    expect(buttons()).toEqual(['desktop-agent-stop-listening', 'desktop-agent-take-heard', 'desktop-agent-orb'])
+    expect(buttons()).toEqual(['desktop-agent-stop-listening', 'desktop-agent-hide', 'desktop-agent-take-heard', 'desktop-agent-orb'])
     voiceFails()
     await screen.findByTestId('desktop-agent-voice-failed')
-    expect(buttons()).toEqual(['desktop-agent-voice-retry', 'desktop-agent-type-instead'])
+    expect(buttons()).toEqual(['desktop-agent-voice-retry', 'desktop-agent-type-instead', 'desktop-agent-hide'])
   })
 })
 

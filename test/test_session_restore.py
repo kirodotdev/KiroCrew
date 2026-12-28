@@ -16,6 +16,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
 from redaction_structured_cases import github_classic
 
+from kiro_crew.dashboard import chat_persistence
 from kiro_crew.dashboard.chat import restore_recent_sessions, restore_recent_sessions_async
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import ConversationLog
@@ -84,6 +85,65 @@ def _make_config_app(tmp_path):
 
 
 # ── restore_recent_sessions tests ──
+
+
+class TestRestoreRecentReadsOnlyWhatItKeeps:
+    """A home keeps thousands of old chats and restores a few: the rest cost no hop."""
+
+    @staticmethod
+    def _chat(tmp_path, name: str, age_secs: float, **meta) -> None:
+        path = _write_session(
+            tmp_path,
+            f"dashboard_{name}",
+            [{"role": "user", "content": "hi", "ts": "2026-03-23T10:00:00"}],
+            meta={"title": name, **meta},
+        )
+        path = path or tmp_path / f"dashboard_{name}.jsonl"
+        stamp = time.time() - age_secs
+        os.utime(path, (stamp, stamp))
+
+    @pytest.mark.parametrize(
+        ("folders_only", "kept"),
+        [(False, {"fresh", "pinned", "foldered"}), (True, {"pinned", "foldered"})],
+    )
+    def test_only_candidates_are_read(self, tmp_path, monkeypatch, folders_only, kept):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        day = 86_400
+        for i in range(30):
+            self._chat(tmp_path, f"old{i}", 9 * day)
+        self._chat(tmp_path, "fresh", 60)
+        self._chat(tmp_path, "pinned", 9 * day, pinned=True)
+        self._chat(tmp_path, "foldered", 9 * day, folder_id="f1")
+        self._chat(tmp_path, "closed", 60, closed=True, pinned=True)
+        state = _make_state(tmp_path)
+        read: list[str] = []
+        real = chat_persistence._prefetch_recent_session
+
+        def _prefetch(conv_log, key, *args, **kwargs):
+            read.append(key.removeprefix("dashboard_"))
+            return real(conv_log, key, *args, **kwargs)
+
+        monkeypatch.setattr(chat_persistence, "_prefetch_recent_session", _prefetch)
+        restored = asyncio.run(
+            restore_recent_sessions_async(state, window_minutes=60, folders_only=folders_only)
+        )
+        assert set(read) == kept and restored == len(kept)
+        assert set(state._slots) == kept
+
+    def test_the_two_drivers_restore_the_same_chats(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        for i, meta in enumerate(({}, {"pinned": True}, {"closed": True}, {"folder_id": "f"})):
+            self._chat(tmp_path, f"now{i}", 60, **meta)
+            self._chat(tmp_path, f"old{i}", 900_000, **meta)
+        slots = []
+        for restore in (
+            restore_recent_sessions,
+            lambda *a, **k: asyncio.run(restore_recent_sessions_async(*a, **k)),
+        ):
+            state = _make_state(tmp_path)
+            restore(state, window_minutes=60)
+            slots.append(set(state._slots))
+        assert slots[0] == slots[1] == {"now0", "now1", "now3", "old1", "old3"}
 
 
 class TestRestoreRecentSessions:
@@ -1374,7 +1434,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
         reads: list[str] = []
         builds: list[str] = []
 
-        real_list = log.list_sessions_indexed
+        real_list = log.list_sessions_status
         real_meta = log.get_metadata
         real_chained = log.read_messages_chained
         real_apply = chat_persistence._apply_recent_session
@@ -1395,7 +1455,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
             builds.append(threading.current_thread().name)
             return real_apply(*a, **kw)
 
-        monkeypatch.setattr(log, "list_sessions_indexed", _list)
+        monkeypatch.setattr(log, "list_sessions_status", _list)
         monkeypatch.setattr(log, "get_metadata", _meta)
         monkeypatch.setattr(log, "read_messages_chained", _chained)
         monkeypatch.setattr(chat_persistence, "_apply_recent_session", _apply)
@@ -1465,7 +1525,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
 
         state = _make_state(tmp_path)
         with patch.object(
-            state.conversation_log, "list_sessions_indexed", side_effect=RuntimeError("boom")
+            state.conversation_log, "list_sessions_status", side_effect=RuntimeError("boom")
         ):
             with pytest.raises(RuntimeError):
                 await restore_recent_sessions_async(state, window_minutes=60)
@@ -1696,7 +1756,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
 
         state = _make_state(tmp_path)
         log = state.conversation_log
-        real_list = log.list_sessions_indexed
+        real_list = log.list_sessions_status
 
         def _list_then_delete():
             listed = real_list()
@@ -1704,7 +1764,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
             log.delete_session("dashboard:vanished")
             return listed
 
-        monkeypatch.setattr(log, "list_sessions_indexed", _list_then_delete)
+        monkeypatch.setattr(log, "list_sessions_status", _list_then_delete)
 
         restored = await restore_recent_sessions_async(state, window_minutes=60)
 

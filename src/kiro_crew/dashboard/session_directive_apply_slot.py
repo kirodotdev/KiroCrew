@@ -16,6 +16,7 @@ import asyncio
 import logging
 import os
 import time
+import unicodedata
 import uuid
 from typing import Any
 
@@ -364,13 +365,21 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
         # Every tag id behind a name: a rename can give two tags one name.
         ids_by_name: dict[str, list[str]] = {}
         for t in state._tags:
-            tname = t.get("name")
-            if isinstance(tname, str) and tname.strip():
-                vocab_by_lower.setdefault(tname.lower(), t)
+            tname = str(t.get("name") or "").strip().lower()
+            if tname:
+                vocab_by_lower.setdefault(tname, t)
                 named_id = t.get("id")
-                named_ids = ids_by_name.setdefault(tname.lower(), [])
+                named_ids = ids_by_name.setdefault(tname, [])
                 if isinstance(named_id, str) and named_id not in named_ids:
                     named_ids.append(named_id)
+        # A tool's text arrives composed (NFC), so a name stored in another
+        # spelling is listed composed too. A name's own spelling goes first.
+        own = dict(ids_by_name)
+        for tname, named_ids in own.items():
+            composed = unicodedata.normalize("NFC", tname)
+            if composed not in own:
+                vocab_by_lower.setdefault(composed, vocab_by_lower[tname])
+                ids_by_name[composed] = ids_by_name.get(composed, []) + named_ids
         for t in state._tags:
             tid = t.get("id")
             if isinstance(tid, str):
@@ -378,8 +387,12 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
                 # The id wins, so a name spelled like it is not ambiguous.
                 ids_by_name.pop(tid.lower(), None)
 
+        def _handle(requested: str) -> str:
+            low = requested.lower()  # lowering can leave a composed text decomposed
+            return low if low in vocab_by_lower else unicodedata.normalize("NFC", low)
+
         def _resolve(requested: str) -> dict[str, Any] | None:
-            return vocab_by_lower.get(requested.lower())
+            return vocab_by_lower.get(_handle(requested))
 
         def _available() -> str:
             names = [str(t.get("name") or t.get("id")) for t in state._tags if isinstance(t, dict)]
@@ -398,7 +411,7 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
             # A name two tags carry is refused, never guessed, as the board tools
             # do (``_resolve_chat_tag_ids``). It comes before every grant check:
             # those judge one tag, and the name does not say which.
-            sharing = ids_by_name.get(requested.lower(), [])
+            sharing = ids_by_name.get(_handle(requested), [])
             if len(sharing) > 1:
                 _sel_self_tag("denied", requested)
                 return (

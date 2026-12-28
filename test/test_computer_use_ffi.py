@@ -595,6 +595,7 @@ class _FakeCG:
         self.CGEventSetLocation = _FakeFn(self._set_location)
         self.CGEventPost = _FakeFn(self._post_global)
         self.CGWarpMouseCursorPosition = _FakeFn(self._warp)
+        self.CGGetActiveDisplayList = _FakeFn(lambda _most, _ids, _count: 0)
         self.warp_result = 0
         self._event_seq = _H_EVENT
 
@@ -1334,6 +1335,15 @@ def test_manual_accessibility_sets_the_boolean_true(fakes: _Fakes):
     assert (element, macos_ffi.AX_MANUAL_ACCESSIBILITY, None) in [
         (elem, name, payload) for (elem, name, payload) in sets
     ]
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_a_boolean_attribute_is_written_as_the_boolean_asked_for(fakes: _Fakes, value):
+    sent: list[int] = []
+    fakes.cf.kCFBooleanFalse = _H_BOOL + 1
+    fakes.ax.AXUIElementSetAttributeValue = _FakeFn(lambda _e, _k, v: sent.append(_addr(v)) or 0)
+    assert macos_ffi.ax_set_bool(fakes.new_element(), "AXHidden", value) == 0
+    assert sent == [_H_BOOL if value else _H_BOOL + 1]
 
 
 def test_cannot_complete_triggers_the_opt_in_and_exactly_one_retry(fakes: _Fakes):

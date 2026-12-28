@@ -141,6 +141,7 @@ def test_the_sample_reads_disk_in_the_worker_thread_and_publishes(monkeypatch):
             decision_posture=POSTURE_AMPLE,
             available_gb=9.0,
             agent_ceiling=None,
+            memory_pressure_level=None,
         ),
         disk_fn=lambda: (POSTURE_TIGHT, "/tmp 7% free"),
         on_posture_change=lambda: pulls.append(1),

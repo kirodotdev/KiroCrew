@@ -52,6 +52,9 @@ class ReplayFamily(enum.Enum):
     #: The backend rejected an image retained in native history; the conversation
     #: is discarded and the turn replayed without it.
     IMAGE_HISTORY = "image_history"
+    #: The conversation was too big for one request; it was compacted in place and
+    #: the turn goes on once.
+    CONTEXT_OVERFLOW = "context_overflow"
     #: Preserved thinking was bound to another conversation prefix; the native
     #: conversation is discarded and the turn replayed once from the transcript.
     THINKING_BINDING = "thinking_binding"
@@ -139,7 +142,7 @@ class ReplayPolicy:
     #: Where the consume seam re-checks a claimed replay of the family.
     consume_phase: ConsumePhase | None = None
     #: The notice a cancellation appends: fixed wording, or ``"{label} retry
-    #: cancelled -- <reason>"`` when ``label`` is set.
+    #: cancelled -- <reason>"`` when ``label`` is set. Neither means no row.
     notice: str = ""
     label: str = ""
     #: The one-shot allowances a cancellation re-arms, as ``(slot attribute,
@@ -232,6 +235,14 @@ POLICIES: dict[ReplayFamily, ReplayPolicy] = {
         refunds_discard_one_shot=True,
         drain_log="Dropped unsupported-image recovery before dispatch for slot %s (%s)",
         consume_log="Unsupported-image recovery aborted at consume for slot %s (%s)",
+    ),
+    ReplayFamily.CONTEXT_OVERFLOW: ReplayPolicy(
+        consume_phase="before_allowances",
+        # No notice: the person's Stop already shows, and nothing else changed.
+        # The compaction stays; only the shared one-shot is refunded.
+        refunds_discard_one_shot=True,
+        drain_log="Dropped oversized-conversation recovery before dispatch for slot %s (%s)",
+        consume_log="Oversized-conversation recovery aborted at consume for slot %s (%s)",
     ),
     ReplayFamily.THINKING_BINDING: ReplayPolicy(
         consume_phase="before_allowances",

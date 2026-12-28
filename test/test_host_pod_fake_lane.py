@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 import subprocess
 import sys
 import urllib.request
@@ -27,9 +28,11 @@ from typing import Any
 import pytest
 from fake_pod_lane import FAKE_POD_TOKEN, FakeHost, FakeLaneEngine, FakeLaneTransport
 from host_pod_git_helpers import git as _git
+from host_pod_port_helpers import direct_browser_forward
 
 from kiro_crew.apps import hosts_sdk as hosts
 from kiro_crew.apps import pods_sdk
+from kiro_crew.cloud import host_pod_job_env as job_env
 from kiro_crew.cloud import launch_job as lj
 from kiro_crew.platform import provisioner_listing
 from kiro_crew.platform.defaults import BUILTIN_REMOTE_PROVISIONER
@@ -149,9 +152,7 @@ def test_a_pod_goes_up_reads_opens_and_goes_down_on_a_second_lane(
 
     # Both ends are on this one machine, where the pod already holds its own port, so
     # the browser forward takes a free one here (``test_app_host_pods_sdk`` pins the port).
-    monkeypatch.setattr(
-        tr, "open_browser_forward", lambda lane, port, _host: tr.open_forward(lane, port)
-    )
+    monkeypatch.setattr(tr, "open_browser_forward", direct_browser_forward)
     transport = FakeLaneTransport(world.host)
     engine = FakeLaneEngine(transport)
     state = _state(tmp_path, engine)
@@ -232,7 +233,10 @@ def test_a_run_only_lane_runs_a_fetchable_commit_and_refuses_send_and_open(world
     with pytest.raises(hosts.AppHostRefused) as refused:
         _run(sdk.pod(jid, "up", POD, checkout=str(world.work), commit=world.head))
     assert refused.value.code == "pod_send_unsupported"
-    assert transport.scripts == [] and state.cloud_launch_store.get(jid).app_pods == []
+    # The up only asked whether the host keeps the commit (a start of size 0): nothing ran.
+    assert [shlex.split(s.strip().splitlines()[-1])[3] for s in transport.scripts] == ["start"]
+    assert not (world.host.home / "kirocrew-host-pods" / "wt" / POD).exists()
+    assert state.cloud_launch_store.get(jid).app_pods == []
 
     _git(world.work, "checkout", "-q", world.main)
     view = _run(sdk.pod(jid, "up", POD, checkout=str(world.work), commit=world.main))
@@ -259,6 +263,62 @@ def test_a_run_only_lane_runs_a_fetchable_commit_and_refuses_send_and_open(world
     assert transport.relays == []
 
 
+def test_a_run_only_lane_runs_a_commit_the_host_keeps_from_an_earlier_send(world, tmp_path) -> None:
+    sender = _state(tmp_path, FakeLaneEngine(FakeLaneTransport(world.host)))
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": sender})
+    assert (
+        _run(sdk.pod(sender.job_id, "up", POD, checkout=str(world.work), commit=world.head))["mode"]
+        == "bundle"
+    )
+    wait_until(lambda: _phase(sdk, sender.job_id) in ("up", "failed"), timeout=default_timeout())
+    # A second record of the same host, on a lane with no forward, that names no send.
+    world.lanes["parts"] = ("run",)
+    state = _state(tmp_path, FakeLaneEngine(FakeLaneTransport(world.host, forwards=False)))
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": state})
+    view = _run(sdk.pod(state.job_id, "up", "pod-two", checkout=str(world.work), commit=world.head))
+    assert view["mode"] == "present" and view["sent_bytes"] == 0
+    marker = world.host.home / "kirocrew-host-pods" / "pods" / "pod-two" / "state.json"
+    wait_until(
+        lambda: marker.exists() and json.loads(marker.read_text("utf-8")).get("phase") == "up",
+        timeout=default_timeout(),
+    )
+    assert _run(sdk.pod(state.job_id, "down", "pod-two"))["outcome"] == "reclaimed"
+    world.lanes["parts"] = ("run", "forward")
+    assert (
+        _run(hosts.AppHostsSDK(APP, http_app={"state": sender}).pod(sender.job_id, "down", POD))[
+            "outcome"
+        ]
+        == "reclaimed"
+    )
+
+
+def test_a_commit_the_upstream_lost_since_the_checkout_fetched_is_sent(world, tmp_path) -> None:
+    state = _state(tmp_path, FakeLaneEngine(FakeLaneTransport(world.host)))
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": state})
+    jid = state.job_id
+    _git(world.work, "checkout", "-q", world.main)
+    assert (
+        _run(sdk.pod(jid, "up", POD, checkout=str(world.work), commit=world.main))["mode"]
+        == "github"
+    )
+    wait_until(lambda: _phase(sdk, jid) in ("up", "failed"), timeout=default_timeout())
+    # The checkout's copy of main says the upstream has the commit: main was force-pushed back.
+    _git(world.work, "checkout", "-q", world.head)
+    _git(world.work, "update-ref", "refs/remotes/origin/main", world.head)
+    view = _run(sdk.pod(jid, "up", "pod-two", checkout=str(world.work), commit=world.head))
+    assert view["mode"] == "bundle" and view["sent_bytes"] > 0
+
+    def _two() -> str:
+        return str(_run(sdk.pod(jid, "status", "pod-two"))["phase"])
+
+    wait_until(lambda: _two() in ("up", "failed"), timeout=default_timeout())
+    assert _two() == "up"
+    tree = world.host.home / "kirocrew-host-pods" / "wt" / "pod-two"
+    assert (tree / "change.txt").read_text(encoding="utf-8") == MARKER + "\n"
+    for name in (POD, "pod-two"):
+        assert _run(sdk.pod(jid, "down", name))["outcome"] == "reclaimed"
+
+
 def test_the_host_fetches_from_the_checkouts_own_upstream(world, tmp_path) -> None:
     _git(world.work, "remote", "set-url", "origin", FORK_URL)
     transport = FakeLaneTransport(world.host)
@@ -268,10 +328,12 @@ def test_the_host_fetches_from_the_checkouts_own_upstream(world, tmp_path) -> No
 
     view = _run(sdk.pod(jid, "up", POD, checkout=str(world.work), commit=world.head))
     assert view["upstream"] == "git.example.test/team/fork.git" and view["branch"] == "main"
-    assert FORK_URL in transport.scripts[-1] and PUBLIC_URL not in transport.scripts[-1]
+    # Another upstream's URL crosses the forward; the script names it by its SHA-256.
+    assert FORK_URL not in transport.scripts[-1] and PUBLIC_URL not in transport.scripts[-1]
     wait_until(lambda: _phase(sdk, jid) in ("up", "failed"), timeout=default_timeout())
     assert _phase(sdk, jid) == "up"
-    clone = world.host.home / "kirocrew-host-pods" / "repo"
+    # The fork's own clone on the host (``host_pod_job_env.clone_dir``).
+    clone = Path(job_env.clone_dir(str(world.host.home / "kirocrew-host-pods"), FORK_URL))
     assert _git(clone, "config", "--get", "remote.origin.url") == FORK_URL
     assert _run(sdk.pod(jid, "down", POD))["outcome"] == "reclaimed"
 
@@ -426,6 +488,29 @@ def test_the_clean_keeps_a_pod_an_earlier_detach_could_not_stop(tmp_path) -> Non
     )
     assert '"code": "pods_left"' in done.stdout and done.returncode == 1
     assert state.is_file() and (home / "kirocrew-host-pods" / "wt" / "left").is_dir()
+    assert (units / "kchp-pod@.service").is_file()
+
+
+def test_the_clean_refuses_a_file_where_the_pods_folder_was(tmp_path) -> None:
+    """Something other than a folder at the pods folder's path is not this product's: the
+    clean deletes neither it nor the pod units."""
+    from kiro_crew.cloud import host_pod_scripts as hps
+
+    home = tmp_path / "home"
+    units = home / ".config" / "systemd" / "user"
+    units.mkdir(parents=True)
+    (units / "kchp-pod@.service").write_text("x", encoding="utf-8")
+    (home / "kirocrew-host-pods").write_text("the owner's own", encoding="utf-8")
+    done = subprocess.run(
+        ["sh", "-c", hps.CLEAN_SCRIPT],
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+    )
+    assert '"code": "clean_refused"' in done.stdout and done.returncode == 1
+    assert (home / "kirocrew-host-pods").read_text(encoding="utf-8") == "the owner's own"
     assert (units / "kchp-pod@.service").is_file()
 
 

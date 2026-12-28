@@ -520,12 +520,16 @@ figure and the unreadable-host fallback), dispatched per operating system (see
   any memory accounting is in view or the view's `cgroup.controllers` or
   `cgroup.events` is unreadable; the stall reading is also None when
   `memory.pressure` is unreadable or its `full` `total=` is missing or malformed.
-- **macOS** — the kernel's own available figure (free + active + inactive
-  pages: everything not wired and not in the compressor) via the Mach
-  `host_statistics64` syscall through `ctypes`/`libSystem`
-  (`_macos_vm_reclaimable_pages`), combined with the `os.sysconf` page size.
-  It is what `memory_pressure` prints as the free percentage. The spawn floor
-  reads the same figure (below).
+- **macOS** — Crew's one macOS figure, `platform_compat.macos_available_pages`
+  (`_macos_vm_reclaimable_pages` delegates to it), from the Mach
+  `host_statistics64` syscall through `ctypes`/`libSystem` with the `os.sysconf`
+  page size: free, file-backed and purgeable pages, and the anonymous active and
+  inactive pages as far as swap can still take them
+  (`platform_compat.macos_swap_headroom_bytes`). While swap can grow that is free +
+  active + inactive, the kernel's own figure, which `memory_pressure` prints as the
+  free percentage; when the swap volume fills it falls to what can be reclaimed
+  without swap. `platform_compat.host_available_mib` and the spawn floor read the
+  same figure (below).
   This is **in-process, non-blocking, no subprocess** — required because the
   probe runs on the gateway event loop at startup and the spawn-audit guard
   rejects unrouted subprocess spawns. A reload re-runs it off the loop
@@ -1260,9 +1264,11 @@ contract.
 
 The level never rewrites the figure and never moves the posture, which stays
 figure-based. It is reported beside them: `summary_lines` (the
-`resource_status` tool, whose guidance then names the pressure instead of
-"ample headroom right now"), the `[RESOURCES]` context line, and the diagnostics
-bundle. The eager-spawn admission (`chat_turn.prewarm_allowance._pressure_hold_blocks_prewarm`)
+`resource_status` tool) and the diagnostics bundle. It decides the advice, never
+a gate: the tool's guidance, the `[RESOURCES]` context line and the memory bell
+notes follow it instead of the figure
+([resource-protection](../../architecture/resource-protection.md), "On macOS the
+advice follows the kernel's pressure level"). The eager-spawn admission (`chat_turn.prewarm_allowance._pressure_hold_blocks_prewarm`)
 admits no new speculative pre-warm while the hold applies, and leaves the idle
 ones already live to the host bands; the re-probe after a
 pre-warm registered does not read it. The cron, runner and adaptive-controller
@@ -2646,8 +2652,59 @@ ladder decides it in strict priority order and answers it on the wire:
    The gateway's `on_tool_approval` returns a `HostSpawnDecision` for an answer
    it gave with nobody asked ([slack-gateway](slack-gateway.md), background
    approvals item 7), and `CallbackResponder` records that prompt's crew-log
-   decision as `by: host` with its `cause`
+   decision as `by: host` with its `cause`. The run does not wait the prompt out:
+   see *A card outlives its turn's wait* below
 5. **Deny by default** — none of the above matched → reject
+
+**A card outlives its turn's wait** (`late_approvals.LateApprovals`, one per execution of a
+run, `SubagentInfo._late_approvals`, handed to the ladder as `Policy.late`). The run waits
+`APPROVAL_FOREGROUND_SECS` (30 s) for a person, on rung 4 and on a deny rule's override card
+alike, while `agent.tool_approval_timeout_secs` holds its default; when the owner chose
+another value the run waits each card out. With no answer by then:
+
+- The call is refused for now with cause `approval_deferred` (SEL reason `approval_deferred`),
+  whose text says the card is open, nobody refused the call and its other steps can go on in
+  calls of their own, and the run goes on. The
+  approver keeps waiting in a task of its own, with its own window (2 h), so the card, its
+  Slack post, its crew-log pair and every surface that answers it are unchanged. The same call
+  made again meanwhile draws no second card.
+- An answer is told to the agent in its running prompt where the harness takes a steer, and at
+  the turn's end otherwise (`LateApprovals.prompt_runs`: one that comes after the prompt's
+  completion is told at the end, and ends the wait for the run's background jobs, which is
+  taken up again after that prompt: a job may wait for what the approved call does). A person's yes is kept for the call it is for
+  (`deferred_approvals.agents_call_key`), the held limits or the rule its card named, and the
+  run's authority then (`owner_grants` mark, `_deny_follows_chat_mode`, and how often a
+  caller without that authority steered it, `LateApprovals.note_redirected`): the same call made
+  again walks the whole ladder first and takes the yes in place of a card, once, within
+  `LATE_ANSWER_TTL_SECS` (1 h) of the click. A yes to a deny rule counts only while that rule
+  may still be overridden (`child_deny_override.offered_key`). A call can meet more than one
+  card: the yeses it had by then wait on the open one (`_Card.earlier`), come back with a yes to
+  it, each with its own hour, and end with a no or an expiry. A yes a mode gave by being turned on, or one
+  for the session on another card, is not kept: it answers the call made again itself. A call approved by any other route closes its card and
+  drops its yes.
+- The call made again after a late approval is the turn its first ask was counted as
+  (`LateApprovals.counted`, once for each approved card, by the call's first request: KAS
+  asks for a command and then for its folder), so a run at its `max_turns` still
+  makes it. A repeat while the card is open, and one after a no, count as any other call.
+- A run keeps at most `LATE_ANSWERS_MAX` cards, yeses and answers to tell, and the yeses of
+  an open call until its result. A run that is full waits a new card out.
+- A turn that ended well is followed by the open cards (`turn_support.late_answer`, after the
+  Stop hooks and the run's background jobs): the run waits there with `_awaiting_approval` set,
+  and each answer, a no and an expiry included, is its next prompt. A yes told in the turn and
+  not used is told once more. A run over its credit budget waits for none. The agent that
+  started the run gets its result after that wait, so it still waits for the last card, for up
+  to that card's window. The ended prompt's usage row is written before the wait,
+  and before the wait for background jobs while a card is open. A gateway restart
+  drops the open cards: a run that is resumed asks again (`subagent_restart_resume.py`), and
+  one that is not reports to its parent as any run a restart cut.
+- A Stop, a reap, a deadline or any other end of the execution closes the run's open cards and
+  forgets its yeses (`_run_impl`); a Slack card then reads "Closed", without buttons, and
+  the dashboard's is retired as expired: nobody's no is recorded.
+
+A call that cannot be told from another (a native child's, one whose arguments the harness did
+not state whole, one that acts on a screen Crew cannot name, a Claude shell command:
+`deferred_approvals.agents_call_key`) keeps the whole wait.
+Pinned by `test_late_approvals.py`.
 
 **The mode the run follows.** Beside that ladder, `Policy.mode`
 (`answering_mode.of_run`) reads on each request the mode of what the run's spawn
@@ -2891,6 +2948,11 @@ again; reading "landed" for a parked one rebuilds a retired conversation.
 set from those modules' AST and fails when it stops matching the table, so a new
 parked state cannot be added by a producer without a teardown rule. A companion test drives
 each rule in the table on its own, so a classification nothing reads cannot go unchecked.
+
+The desktop agent's one Stop uses the same gate and the same disarming of follow-ups with no
+parent that ends (`subagent_manager/spawn_tree.py`, `TreeStop`; see `computer-use.md`, "The run
+and its helpers"): it owns the ids of a chat's spawn tree taken at the press, stops those and drops each report of them, the tab
+route's too, which asks the gate again once it has waited for the tab's turn.
 
 ### `cancel_for_teardown(agent_ids) -> stopped`
 The CANCELLATION half. Takes ids rather than a parent key, because a key would be
@@ -3675,7 +3737,7 @@ A record's terminal outcome is three-way, with a **single canonical source**: th
 | `error: tool stall` | `stalled` | yes | continue-nudge in place ×`STOP_RECOVERY_MAX_RETRIES`, then `failed` (partial flagged) | `slot._tool_stall_retries` continue-nudge ×`STOP_RECOVERY_MAX_RETRIES`, then "Session stuck"; skipped while a Stop is pressed or was pressed during the turn | attempt fails → existing bounded retry ladder (retry prompt names the stall) | same as `max_turn_requests`: a cron turn has no continue-nudge of its own, so `_cron_stopped_early` records "a tool call hung and the tool-stall watchdog ended it" with the stop reason in `last_error` and the alert |
 | `stale_recover` | `recovering` | yes | same budget as `stalled` (the sub-agent has no reset+resume ladder; a truly wedged session stalls again and exhausts the budget); a run that streamed nothing yet (no text, tool call or native sub-agent activity) re-sends the prompt that was probed instead of the nudge | session reset + resume + continue-nudge, `slot._stale_recovery_retries`; the nudge is the tool-stall one when the terminal names a stalled call; a turn that streamed nothing, not even native sub-agent activity, re-sends the message verbatim; the continue-nudge, like the verbatim re-send, is not queued while a Stop is pressed or was pressed during the turn | attempt fails → retry ladder | the stream raises (`unfinished_turn_error`): the failed-run path |
 | `cancelled` | `cancelled` | no | `user_stopped` → neutral `stopped` (error unset); otherwise `error="cancelled (stop_reason=cancelled)…"`, tombstone `cancelled` | user stop | attempt fails → retry ladder | a Schedule-page cancel files `cancelled`; otherwise the gate verdict decides |
-| `error: compaction failed` | `failed`; `recovering` only with `compaction_transient=True` | only transient | terminal `failed` (verdict not passed: no in-place replay is safe) | passes the ACP verdict; transient + no model text or tool call yet (a control notice such as claude's "Compacting..." does not count) → re-queue | attempt fails | same as `max_turn_requests` (no transient verdict is passed) |
+| `error: compaction failed` | `failed`; `recovering` only with `compaction_transient=True` | only transient | terminal `failed` (verdict not passed: no in-place replay is safe) | passes the ACP verdict; transient + no model text or tool call yet (a control notice such as claude's "Compacting..." does not count) → re-queue; otherwise, unless the person stopped the turn, a terminal `compaction_failed_turn_ended` row says the turn ended and a message continues it | attempt fails | same as `max_turn_requests` (no transient verdict is passed) |
 | `refusal` | `failed` (`retryable=False`) | no | `failed` | actionable refusal notice, no retry | attempt fails | same as `max_turn_requests` |
 | `max_turn_requests`, `max_tokens` | `failed` (`retryable=False`) | no | `failed` | `max_turn_requests`: the step-limit card (`turn_step_limit`, an error row offering Continue), no retry and no empty-turn continue; a channel turn ends on the same sentence | attempt fails | `error` and one alert, text kept behind the reason; one `record_failure` for a clean tally, else the gate verdict's own count and exemptions; a sequence step is the run's last |
 | other `error:*` | `failed` (`retryable=True`) | no | `failed` | pipe-death re-queue (`_acp_pipe_death_retries`), skipped while a Stop is pressed or was pressed during the turn (so `error: cancel unacked` never re-runs the stopped turn) | attempt fails | same as `max_turn_requests`, not re-run; not read as a failure when a cancel or the reaper already took the run (`error: cancel unacked`) |
@@ -3885,7 +3947,7 @@ The verdict and its evidence are recorded in the reaper's log line but are delib
 
 The slow-command record (`record_slow_command`, `subagent_persistence_tombstones.py`) is append-only and deliberately NOT a tombstone: a tombstone marks an agent dead and is consumed by orphan-reconciliation / TTL cleanup, whereas a stalled subagent is still running. Fields: `id`, `flagged` (ts), `last_tool` (redacted), `tool_count`, `turns`, `idle_secs`, `elapsed_secs`, `parent_session`, `session_sharing`.
 
-`_awaiting_approval` is set around **both** human approval awaits — the mid-run tool approval in the `EVENT_PERMISSION_REQUEST` branch (reset in `finally`, which also refreshes `last_activity`) and the pre-execution spawn gate in `_spawn_with_approval` (also reset in `finally`) — so a slow approval never looks stalled. The two are told apart by `_exec_started`: it is set for the mid-run prompt and `None` at the spawn gate, which is what lets the reaper name the right cause (see Reaper Loop).
+`_awaiting_approval` is set around **both** human approval awaits — the mid-run tool approval in the `EVENT_PERMISSION_REQUEST` branch (reset in `finally`, which also refreshes `last_activity`) and the pre-execution spawn gate in `_spawn_with_approval` (also reset in `finally`) — so a slow approval never looks stalled. It is cleared when the run goes on without the answer and set again while the run waits for its open cards at a turn's end. The two are told apart by `_exec_started`: it is set for the mid-run prompt and `None` at the spawn gate, which is what lets the reaper name the right cause (see Reaper Loop).
 
 A run blocked in its own `spawn_sub_agents` wave is not flagged either while a child it started (`parent_session_key` equal to the run's own session key, `conversation_key` or `subagent:<id>`) is running and not itself stalled (`OrphanStallMonitor._waits_on_moving_children`, keyed on the in-flight call's trusted tool name as `taskq_child_registered` is): the children stream on their own sessions, so the parent's silence is their work. Once no child is moving, idle time decides again from a fresh two-sweep suspicion.
 
@@ -4138,7 +4200,7 @@ On timeout (inner or outer):
 
 **Person-only directives are refused out loud.** A completion's turn is not a person's, and no session applier reads its stream, so `_inject_with_retry` streams with `person_only_directive_refuser` (`dashboard/session_directive_apply.py`, the observer the cron turn and workflow steps use) on the parent's key: each completed `set_project`, `reset_conversation`, `chat_tag` or `suggest_followup` call is refused with `refuse_user_origin_directive` (its wording, and a SEL `denied` row), and the refusals of every attempt lead the reply the channel or cron route delivers. Nothing is applied. The reply itself loses each line that only quotes a directive marker (`session_directive.strip_quoted_markers`), which the model read in a tool result.
 
-**The report turn is gated with the parent's session key.** Every attempt hands `stream_and_collect` the parent's session key, so the tool gate judges each call by the profile bound to the parent's surface (and the held limits of the Bot the parent session runs as), the identity the spawn gate gives that turn's spawns. A child that registers while a cron turn streams on its parent key records the agent that turn is judged as (`parent_agent`, from `cron_turn_agents`); its report turn hands the gate that name and notes it for its own spawns, so a `task` profile bound to it judges the turn in place of the surface profile, as on the cron turn. A child that waits in the queue until that turn has ended records the note held on the key when it is registered at its drain, usually none; a child that registers with no noted turn records none. A wave's flush-only record names the agent a held member of its wave recorded, so the turn that hands back those held reports is judged as theirs would be. A cron parent whose job shows in chat gets its report as a queued turn of the job's tab instead; the queued completion carries the recorded agent, and the turn drained from it notes it for that turn's spawns until a person's words reach the card or the turn ([governance.md](governance.md)). With no profile bound there, the call is approved as before. It is marked unattended only under `hooks.fail_closed_unattended` ([governance.md](governance.md)).
+**The report turn is gated with the parent's session key.** Every attempt hands `stream_and_collect` the parent's session key, so the tool gate judges each call by the profile bound to the parent's surface (and the held limits of the Bot the parent session runs as), the identity the spawn gate gives that turn's spawns. A child that registers while a cron turn streams on its parent key records the agent that turn is judged as (`parent_agent`, from `cron_turn_agents`); its report turn hands the gate that name and notes it for its own spawns, so a `task` profile bound to it judges the turn in place of the surface profile, as on the cron turn. A child that waits in the queue until that turn has ended records the note held on the key when it is registered at its drain, usually none; a child that registers with no noted turn records none. A wave's flush-only record names the agent a held member of its wave recorded, so the turn that hands back those held reports is judged as theirs would be. A cron parent whose job shows in chat gets its report as a queued turn of the job's tab instead, except a run beside that chat (`cron_run_principal`); the queued completion carries the recorded agent, and the turn drained from it notes it for that turn's spawns until a person's words reach the card or the turn ([governance.md](governance.md)). With no profile bound there, the call is approved as before. It is marked unattended only under `hooks.fail_closed_unattended` ([governance.md](governance.md)).
 
 **Reconnect recovery**: `subscribe_subagents` in `ws.py` restores both managed and native subagent cards. Managed subagents are authoritative in `SubagentManager` while the gateway that ran them is alive: running records replay as `subagent_snapshot`, and recently completed records replay as `subagent_done`, including terminal `elapsed` and cumulative `credits`. Managed results remain disk-backed and are not copied into inline Redux card payloads. The `agent` on those frames, on the live `subagent_done`, and in the crew log's `subagent/spawned` entry a restarted gateway folds the panel from (`admission/gate_reporting.py`) is `SubagentInfo.run_agent`: the spawn's own `agent`, else the execution record's `template_id`, the same name the `subagent_spawn` frame and the run's `state.json` carry, so a `crew=` or inherited spawn keeps its agent chip instead of the client's `kirocrew` default.
 
@@ -5454,12 +5516,14 @@ when the parent's own call already returned every member it carries:
   (next bullet).
   `spawn_sub_agents` POSTs `mark-collected` from `on_answered` on True, for the
   members whose whole block the reply carries (`_carried_in_reply`; a member
-  whose block ends past the `MAX_RESPONSE_LEN` cut is left out). A cancelled,
+  whose block ends past the cut, `MAX_RESPONSE_LEN` or what the calling engine takes
+  (`mcp_reply_limit`), is left out, and with such an engine every member is when
+  the call's closing records alone pass its limit). A cancelled,
   refused, abandoned, crashed or torn answer marks nothing.
   `spawn_status` sends the same mark for its one run when the read is a full
   read of a finished run (`done: true`, `outcome: "completed"`, no
   `offset`/`limit`/`grep`, no `result_meta`) and the whole reply after
-  `sanitize_string` fits within `MAX_RESPONSE_LEN`, because that reply holds
+  `sanitize_string` fits within that same cut, because that reply holds
   the result the completion event carries: it answers through
   `subagent_read_collected.StatusReadAnswer`, whose `on_answered(True)` POSTs
   it. A running, paged, grepped, over-cap or failed read, a stopped or failed
@@ -5972,7 +6036,7 @@ streamed a fragment first (which is what a long run usually has done), therefore
 carry the run's progress (`turns`, `last_tool`) and the
 resume handle (`spawn_continue(conversation="<owner>", task=...)`, where the owner is
 the `conversation_key`'s subagent id when the run was itself minted by `spawn_continue`,
-else the run's own id — one session-map key per sid) — `orphan_resume_hint` — but ONLY when the conversation is resumable by the one rule
+else the run's own id — one session-map key per sid; an owner holding a quote, backtick, backslash, space or control is not quoted, and the run's own id is, `_QUOTABLE_OWNER`; a backtick in `last_tool` is written as U+02CB so the command cannot close its code span) — `orphan_resume_hint` — but ONLY when the conversation is resumable by the one rule
 `SessionMap.get` applies before it hands a sid out, `session_map.session_files_resumable`
 (for kiro-cli the `.json` present and the `.jsonl` holding at least
 `_RESUMABLE_JSONL_MIN_BYTES`; for any other backend `session/load` decides, so the
@@ -6001,7 +6065,12 @@ a run on its parent's shared runtime, whose kill its tenancy refuses, is cut by
 [learn-cron-dashboard](learn-cron-dashboard.md), "A planned restart stops the
 sub-agent runs after the sessions close"). Either way a run under an open tab is
 left for this sweep with no tombstone. The next start's `_reconcile_orphans` takes the
-record once (`take_for_boot`: read, then deleted), and resumes from it only what the
+record once (`take_for_boot`: read, then deleted), after the notice hold is released, or at
+once when there is no orphan. A stop while the notices are held therefore leaves the record,
+and a run that stop cuts is recorded beside it, each judged by what cut it
+(`write_record(owed=True)`): the runs this start still had to resume move to
+`<data home>/resume-subagents-carried-over.json` as a restart's record that keeps their
+time, and the stop's own runs take the record's place. `take_record` takes both. The sweep resumes from it only what the
 chats' record would, by the same function (`restart_resume.record_resumes`): a restart's record while it is 30 minutes old or less, a
 stop's only when this start runs another build. A crash writes no record. After the
 notice hold is released, each recorded orphan goes to `resume_and_settle` before
@@ -6982,7 +7051,8 @@ Ownership names every user. Each process that mounts a tree it did not allocate
 ADDS itself to the tree's `.owner` marker once live (`agent_scratch.adopt_owner`;
 one pid per line, read-modify-write under a process-wide lock, dead pids pruned
 on the way, and `sweep_dead_scratch` keeps a directory while ANY named pgroup
-lives). Naming only one side is wrong whichever process dies first: a parent
+lives, asked before it walks the tree and again after the walk).
+Naming only one side is wrong whichever process dies first: a parent
 that crashes under running dedicated children, or a successor that fails beside
 its draining predecessor, would leave a dead-only marker over a live user and
 the sweep reads dead-plus-idle as reclaimable. Outcomes: `"refused"` (a link
@@ -7007,14 +7077,31 @@ passes the link check and `O_NOFOLLOW`, and a blocking open with no writer
 would park the sweep or a spawn's adopt forever; non-blocking, the open returns
 and the `fstat` regular-file check rejects it.
 
-A quarantined tree keeps the work, not what tools rebuild: each sweep strips
+A dead, idle tree that holds a git repository keeps only its work, in `<data home>/rescue`, which no sandbox tier masks (`agent_scratch_rescue`). Before the final look under `_SWEEP_LOCK`, `agent_scratch._plan_rescue` lists the repositories by the walk `holds_git_repository` uses (`_repositories`) and `agent_scratch_rescue.save_work` runs git on each into a random `.saving-*` staging entry: a `git bundle` of `--all --not --remotes` for an independent repository (for a linked worktree, only a detached `HEAD` no branch, tag or remote-tracking ref reaches), and two `git diff --binary` patches over a copy of the index: `--cached` against `HEAD`, and the work tree against that index with the untracked text files added intent-to-add (any object `add` writes goes to a throwaway object store); `--ignore-submodules=dirty` keeps gitlink changes. A write anywhere in the tree while git ran discards the save for this sweep. A tree with nothing to save is deleted outright. Under the lock `agent_scratch_rescue.finish` publishes the entry as `<UTC time>-<name>` first, then runs `git worktree remove --force --force` in the repository of each linked worktree whose repository is outside the tree, then deletes the tree; a spawn that touched the tree since the idle reading discards the staging entry. Git on agent-written repositories runs only through `sandboxed_spawn_argv` (strict, `extra_private_dirs` naming the tree, `popen_limited`/`run_limited`); with no sandbox backend (Windows, a Linux without user namespaces) the save fails and the tree takes the whole-tree quarantine. Every call also carries `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `protocol.allow=never`, `--no-pager`, `--no-replace-objects`, `--literal-pathspecs`, an empty value for every `filter.<name>.*`, `diff.<name>.*`, `merge.<name>.driver` and `hook.<name>.command` the repository's resolved config lists, and an environment with no `GIT_*` value of the gateway's plus `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL` at the null device; each call is killed at `GIT_TIMEOUT_SECONDS` or past its output limit. The git directory and every pointer file (`.git`, `commondir`, the worktree's `gitdir`) are read by hand with `lstat`; a git directory outside the tree, `objects/info/alternates`, a `.git` link, a link (or a path leading outside the tree) at any of `_GIT_DIR_PARTS`, a linked worktree its repository does not record at this path, more than one stash, an unreadable untracked file, unmerged index entries, assume-unchanged or skip-worktree entries, local `lfs/objects`, a `.git/modules` repository no checkout uses, a registered worktree outside the tree, or a bare repository holding worktrees raises `RescueFailed`; so does an `OSError` (`_plan_rescue` turns one into it), and so does any git failure, a timeout, or work larger than the cap: the tree then takes the whole-tree quarantine below and its name joins `_UNSAVEABLE`. `enforce_limits` deletes entries `RESCUE_TTL_SECONDS` after their time and the oldest first while the folder is over `agent.scratch_rescue_cap_gb`. Each sweep converts a quarantined tree that holds a repository and had no write for the grace window the same way (`_convert_quarantined`, reading git's recorded paths against `scratch/<original name>` and running `git worktree repair` before the remove), and removes `.quarantine` once empty. An ownerless tree with no repository is still moved whole.
+
+The rescue folder is shared: every sandbox tier can read, change and delete the saved work of every session in it, by the owner's choice (#59086), so a saved entry is the operator's copy of a dead tree's work, not a private one.
+
+A quarantined tree keeps the work, not what tools rebuild: the sweep strips
 its regenerable subtrees (`agent_scratch._strip_regenerable`). Those are the
 names in `_REGENERABLE_DIRNAMES`, venvs, top-level pytest basetemps, native
 build output (`agent_scratch_build_output`) and tool caches
 (`agent_scratch_tool_caches`: npm's `_cacache` holding `content-v2` or
 `index-v5`, `node-compile-cache`, and a directory whose `CACHEDIR.TAG` starts
 with the convention's signature). The tag is the only file read, without
-following a link and only the signature's bytes. Each move into the quarantine
+following a link and only the signature's bytes. The sweep does not walk a
+young tree again on every pass (`agent_scratch._strip_unless_unchanged`): it
+walks one in full at least once per `_STRIP_RECHECK_SECONDS` (24 hours), and
+also on the first sweep after its top folder changes (an entry added, removed
+or renamed there, or its times set), after a walk that removed something or
+could not list a folder or read or remove an entry, after a walk that began within
+`_STRIP_MARK_SETTLE_SECONDS` (2 seconds) of a change to its top folder, and
+after a gateway start, since the mark of a complete walk (its top folder's
+device, inode, mtime and ctime, read before the walk) is kept only in memory.
+A change below the top folder moves none of the times the mark holds, so it
+waits for the next full walk. Nothing works in the quarantine, so a
+re-walk of an unchanged tree removes nothing, and it was most of the sweep's
+`lstat` cost. Marks of trees that left the quarantine are dropped each pass.
+Each move into the quarantine
 and each expiry delete logs a WARNING, the gateway's default level, because
 the line is the user's only notice of the delete date.
 
@@ -7027,9 +7114,17 @@ directory. So before the sweep reclaims a tree whose named groups are all dead,
 it reads the process table once per pass (`agent_scratch_users.scratch_users`,
 Linux `/proc`) and keeps any tree that a live process still uses: a
 `SCRATCH_ENV_KEYS` value in its exec-time environment, its working directory or
-an open descriptor names a path inside it. Each pass that keeps such a tree logs
-a WARNING naming the tree and the pid; the first pass after that process is gone
-reclaims it. The exec-time environment of the sweeping process and of each exec
+an open descriptor names a path inside it. The first pass that keeps such a tree
+for a pid logs a WARNING naming the tree and the pid, and so does the first pass
+`_KEPT_REWARN_SECONDS` (24 hours) after that WARNING, so the line comes back
+about once a day while the tree is held; the passes between log it at
+DEBUG (`agent_scratch._log_kept`). A different pid on the tree warns at once,
+and so does the same pid with another start id (`platform_compat.get_process_start_id`),
+since that is a recycled pid.
+The memo (`_KEPT_WARNED`, in memory only, one entry per tree) drops a tree when
+a pass finds no live user of it, and at the end of each full pass once the tree
+is gone or its pid has exited. The first pass after that process is gone
+reclaims the tree. The exec-time environment of the sweeping process and of each exec
 supervisor above it (`platform_compat.is_exec_supervisor_of_this_process`, such
 as the `toolbox-exec` launcher that runs the gateway as its child) is not read:
 a gateway started from an agent shell keeps that shell's exports there after it

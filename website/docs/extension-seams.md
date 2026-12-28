@@ -627,6 +627,8 @@ step and the QR mint still refuses a pinned install with `governance_pinned`), s
 hiding a card cannot grant access the backend would otherwise deny. At the render
 site the gate sits outside both the `ErrorBoundary` and the spacing wrapper, so a
 suppressed build emits no element at all rather than an empty, still-spaced one.
+`settingEntryOffered` reads the same registry, so Settings search and the command
+palette do not offer a card the build removed.
 
 **Non-app route prefixes.** `registerNonAppPrefix(prefix)` tells `MigrationCheck`
 that a route can never host a migratable app, so the migration banner does not
@@ -890,7 +892,7 @@ are core-only and deliberately absent from `ApiTransport` above: each opts one
 specific benign denial on one core route out of the error journal (a disabled
 instances control plane's 403, a conductor with no ledger's 404 `no_ledger`, a
 remote-artifact provider's 400 `scope_unsupported` for a browse scope it does not list, and
-the slot-environment, Shared Crew preview, members roster, config-pending and Kiro sign-in reads' 403 `owner_only`
+the slot-environment, Shared Crew preview, members roster, config-pending, bots-missing and Kiro sign-in reads' 403 `owner_only`
 for a caller that is not the dashboard owner, the app list's 403
 `relay_apps_teammate` for a teammate reaching the Crew through the relay, the
 relay viewer's routine refusals of `GET /api/relay-viewer/crews`, and the 503

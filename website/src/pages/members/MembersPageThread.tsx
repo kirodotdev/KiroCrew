@@ -14,7 +14,7 @@
  * a component's effects in registration order, so moving one is a behaviour
  * change even when every test of the moved code still passes.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type Dispatch, type SetStateAction, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type Dispatch, type SetStateAction, type RefObject } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
 import { RotateCw } from 'lucide-react'
 import { useReducedMotion } from 'framer-motion'
@@ -33,6 +33,8 @@ import { findReport, type ErrorReport } from '../../utils/errorReport'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { selectSlotStreamState } from '../../store/chatSlice'
 import { markSlotRead, confirmOrphanUnread } from '../../store/dashboardSlice'
+import { localCovered } from '../../store/instancesSlice'
+import { sheetHoldsRead, subscribeSheetCover } from '../../lib/sheetCover'
 import { selectSlotLastTs } from '../../store/slotLastTs'
 import { emitSlotRead, flushSlotRead } from '../../lib/slotReadRelay'
 import { setViewedThreadSlot, clearViewedThreadSlot } from '../../lib/viewedThread'
@@ -46,11 +48,13 @@ import MateEntrance from './MateEntrance'
 import CrewmateImportDialog from './CrewmateImportDialog'
 import CrewComposer from './CrewComposer'
 import ErrorBoundary from '../../components/ErrorBoundary'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { useConnected } from '../../hooks/useConnected'
 import { closeAppTabs } from '../../hooks/usePanelTabs'
 import { hasNoCrewmates } from './rosterFilter'
+import { useNoticeHidden } from '../../hooks/useOutageStand'
+import { getTransportOutage, subscribeTransportOutage } from '../../api/transportHealth'
 import { useShellSlot } from '../../hooks/useShellSlot'
 import { useMeasuredHeight } from '../../hooks/useMeasuredHeight'
 import TeamView from './TeamView'
@@ -71,8 +75,7 @@ import { slotRowByKey } from '../../store/slotIndex'
 import { showsSubagentWork } from '../chat/sessionLane'
 import { CREW_GROUP_LABEL_KEY, isWakeOf } from '../../lib/crewWorkers'
 import { BotMessagingColumn } from './botMessaging/BotMessagingColumn'
-import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, useBotHomeStream } from './botMessaging/BotHomeStream'
-import { botMessagingView, useOpenChannel, useOwnChatEndsOnBotSwitch } from './botMessaging/useBotMessaging'
+import { useOpenChannel } from './botMessaging/useBotMessaging'
 import { useMoveToBackgroundShortcut } from '../chat/backgroundTasks/moveAllToBackground'
 
 /** The notice for a refused Fresh start, by the route's refusal code: queued
@@ -344,11 +347,24 @@ export function useMembersPageThread({
   const hadConnectionRef = useRef(false)
   const activeRowRef = useRef<MemberRosterRow | undefined>(undefined)
   activeRowRef.current = active
+  const threadFailedRef = useRef(false)
+  // An owner-only refusal is an answer, not an outage: the return does not resend it.
+  threadFailedRef.current = activeThreadFailed && !threadOutcome?.ownerOnly
   useEffect(() => {
     if (!connected) return
-    if (hadConnectionRef.current && activeRowRef.current) postThread(activeRowRef.current)
+    if (hadConnectionRef.current && activeRowRef.current) {
+      threadFailedRef.current = false
+      postThread(activeRowRef.current)
+    }
     hadConnectionRef.current = true
   }, [connected, postThread])
+  // An open that failed while the gateway was away is sent again when it is back,
+  // also when the socket never dropped or this is the page's first connect. The
+  // reconnect above clears the flag, so one return sends one.
+  const gatewayAway = useSyncExternalStore(subscribeTransportOutage, getTransportOutage) !== null
+  useEffect(() => {
+    if (!gatewayAway && threadFailedRef.current && activeRowRef.current) postThread(activeRowRef.current)
+  }, [gatewayAway, postThread])
 
   // The member whose thread POST is IN FLIGHT — the mutation's own pending
   // reading, which follows the LATEST call: a fast re-click (two POSTs out)
@@ -472,6 +488,12 @@ export function useMembersPageThreadView({
     ? Math.max(0, threadHeaderH + PHONE_STACK_TOP_PX - (topbarSlot?.offsetHeight ?? 0))
     : threadHeaderH
   const [betweenHeaderRef, betweenHeaderH] = useMeasuredHeight<HTMLDivElement>()
+  // The ConnectionBanner starts at the page's top edge: tell it how far the stack hangs.
+  const barHang = headerInBar ? headerInset : 0
+  useEffect(() => {
+    document.documentElement.style.setProperty('--bar-hang', `${barHang}px`)
+    return () => { document.documentElement.style.removeProperty('--bar-hang') }
+  }, [barHang])
   const pillStreamState = useAppSelector((s) => (pillSlotKey ? selectSlotStreamState(s, pillSlotKey) : 'idle'))
   const pillLiveSlot = useAppSelector((s) => (pillSlotKey ? slotRowByKey(s.dashboard.slots, pillSlotKey) : undefined))
   const pillQueued = useAppSelector((s) => (pillSlotKey ? (s.chat.subagentQueued?.[pillSlotKey] ?? 0) > 0 : false))
@@ -530,25 +552,15 @@ export function useMembersPageThreadView({
       window.removeEventListener('blur', onVis)
     }
   }, [])
-  // The New crewmate card hides the chat while it stays mounted, and a relay
-  // Crew tab covers the whole page: hidden is not viewed, so it neither reads
-  // nor suppresses.
-  const relayCovered = useAppSelector(s => s.instances?.relayActive != null)
+  // The New crewmate card hides the chat while it stays mounted, and a remote
+  // Crew in front (an SSH Crew or a relay Crew tab) covers the whole page, and
+  // the detail card a banner tap opened over it the thread: hidden is not viewed,
+  // so it neither reads nor suppresses, and the read effect below reads once the cover goes.
+  const crewCovered = useAppSelector(localCovered)
+  const sheetCovers = useSyncExternalStore(subscribeSheetCover, sheetHoldsRead)
   // A bot messaging channel open over the column covers the thread too.
   const channelCovers = useOpenChannel() !== null
-  const threadShown = pageVisible && !createOpen && !relayCovered && !channelCovers
-  // The Bot's own chat is read only while it is on screen: its chat, or its
-  // Working transcript. The home stream does not draw the chat's rows (errors,
-  // replies with no post to pair with), so viewing it reads nothing there; the
-  // home channel keeps its own read mark. The loader shows nothing either.
-  // shortcut: so the chat's dot stays lit after a turn the home stream showed;
-  // the client cannot tell which chat rows the stream presented (#57097).
-  const homeStream = useBotHomeStream(active?.slug ?? '')
-  // A chat that stood in for a home channel stays this visit only: the next
-  // visit of the page opens each home channel as usual.
-  useEffect(() => () => botMessagingView.endVisit(), [])
-  useOwnChatEndsOnBotSwitch(active?.slug)
-  const workingChatShown = threadShown && !homeStream.pending && (!homeStream.channel || homeStream.transcript)
+  const threadShown = pageVisible && !createOpen && !crewCovered && !sheetCovers && !channelCovers
   // What the PANE may count as seen: the thread is shown AND nothing floats
   // over the chat. An overlay side panel (full width on a phone, a desktop overlay
   // under its scrim), a floating Profile card and the phone roster drawer all
@@ -565,21 +577,21 @@ export function useMembersPageThreadView({
     // thread earlier (locally clean) while another window's badge is still
     // lit, and a visible view here retires that too. Throttled per slot by
     // the relay module; watermarked at the slot's newest known message ts.
-    if (activeSlot && workingChatShown) {
+    if (activeSlot && threadShown) {
       if (activeSlotUnread) {
         dispatch(markSlotRead(activeSlot))
         void dispatch(confirmOrphanUnread(activeSlot))
       }
       emitSlotRead(activeSlot, activeSlotLastTs)
     }
-  }, [activeSlot, activeSlotUnread, workingChatShown, activeSlotLastTs, dispatch])
+  }, [activeSlot, activeSlotUnread, threadShown, activeSlotLastTs, dispatch])
   // Tell the unread-marker which thread is on screen, for exactly as long as
   // it is: registered while the thread is mounted AND this window is visible
   // and focused, retired on switch, hide, blur and unmount. A hidden window's
   // open thread therefore badges like any other slot, and the read effect
   // above drains it on reveal -- same visibility bar for both directions.
   useEffect(() => {
-    if (!activeSlot || !workingChatShown) return
+    if (!activeSlot || !threadShown) return
     setViewedThreadSlot(activeSlot)
     return () => {
       // Like switchSlot, flush before retiring the view so its trailing read
@@ -587,7 +599,7 @@ export function useMembersPageThreadView({
       flushSlotRead(activeSlot)
       clearViewedThreadSlot(activeSlot)
     }
-  }, [activeSlot, workingChatShown])
+  }, [activeSlot, threadShown])
 
   // Presence for return summaries is visible-mount based, not focus based.
   // The unread registry above keeps its stricter focused-window rule.
@@ -664,9 +676,6 @@ export function MembersPageThreadColumn({
   const { t } = useTranslation()
   // A bot messaging channel open with no Bot picked still needs the column on a phone.
   const channelOpen = useOpenChannel() !== null
-  // Bot messaging on: the stream under the header is the Bot's home channel,
-  // or its own chat read only while the Working transcript switch is on.
-  const home = useBotHomeStream(active?.slug ?? '')
   const { rosterQuery, loaded, loadError, members } = rosterRead
   const { crewAgentsQuery, closeCrewEditor, openCrewDangerZone, profileRegistryQuery } = crewEditing
   const { teamsNoticeShown, dismissTeamsNotice, activeTeam, setTeamDialog } = teamsRead
@@ -701,17 +710,18 @@ export function MembersPageThreadColumn({
     threadsFlagRetrying, threadsOn, threadsQuery, threadHooks, actionError, setActionError, actionInfo,
     openFileGuarded, openFolderGuarded, openSessionGuarded, closedSessionActions, openBotCapabilities,
   } = sidePanel
-  const { headerInset, betweenHeaderH, betweenHeaderRef, pillActivity } = threadView
+  const { headerInset, betweenHeaderH, betweenHeaderRef } = threadView
+  // Opening the picked Bot's chat is a request the page makes and repeats when
+  // the gateway is back, so while the ConnectionBanner is up the column says it is opening.
+  const threadOpenFailure = activeThreadFailed && !threadOutcome?.ownerOnly
+    ? t(activeSlot ? 'pages.membersPage.thread_repair_failed' : 'pages.membersPage.thread_open_failed')
+    : null
+  const threadOpenHidden = useNoticeHidden(threadOpenFailure, true)
   // The thread answers the move-to-background chord on its dictation key's
   // terms (`pushToTalk` below): its pane is not `focused`, and the Crew
   // composer has no stop key, so neither answers it there.
-  // Not over the read-only Working transcript, which moves nothing.
-  useMoveToBackgroundShortcut(activeSlot && threadView.chatUncovered && !sidePanel.panelSessionFocused && !home.transcript ? activeSlot : null)
-  const { patrol, isNeedsYou } = rosterSignals
-  // The Bot's turn waits on an approval or a question: the home stream says so,
-  // and its line opens the Working transcript at the card.
-  // shortcut: approvals do not post in the channel as cards; upgrade when they do.
-  const homeNeedsYou = !!active && !!home.channel && isNeedsYou(active)
+  useMoveToBackgroundShortcut(activeSlot && threadView.chatUncovered && !sidePanel.panelSessionFocused ? activeSlot : null)
+  const { patrol } = rosterSignals
   const { openMember, openArtifactInThread } = navigation
   const { closeTeamView, teamMembers } = teamView
   // Import from file on the empty roster's hero (the switcher is not shown yet).
@@ -862,9 +872,10 @@ export function MembersPageThreadColumn({
                   </div>
                 )}
                 {teamsNoticeShown && (
-                  <div className="px-4 pt-3 md:hidden">
+                  <div className="px-4 pt-3 md:hidden empty:hidden">
                     <ErrorNotice
                       message={t('pages.membersPage.teams_load_failed')}
+                      read
                       variant="inline"
                       askAgent
                       onDismiss={dismissTeamsNotice}
@@ -927,8 +938,6 @@ export function MembersPageThreadColumn({
                     pads nothing, and the pane takes the inset. */}
                 <div style={{ paddingTop: betweenHeaderH > 0 ? headerInset : 0 }}>
                 <div ref={betweenHeaderRef} className="flex flex-col">
-                {/* A failed home open (not a missing route): the Bot's own chat shows below, said here. */}
-                {(home.error || home.ready) && active && <BotHomeOpenFailed bot={active.slug} error={home.error} ready={home.ready} onRetry={home.retry} />}
                 {/* The roster is folded into the switcher while a DM is open, so
                     every roster-only failure also needs a visible copy above the
                     thread. When the roster is pinned back on desktop its own copy
@@ -937,7 +946,7 @@ export function MembersPageThreadColumn({
                     hold an unsaved schedule draft, and Ask the agent navigates away. */}
                 {(patrol.failed || teamsNoticeShown || starError || ownerCheckFailed) && (
                   <div
-                    className={`${rosterPinned ? 'md:hidden' : ''} flex flex-col gap-2 px-4 pb-2`}
+                    className={`${rosterPinned ? 'md:hidden' : ''} flex flex-col gap-2 px-4 pb-2 empty:hidden`}
                     data-testid="member-main-roster-errors"
                   >
                     {/* The owner check behind Import from file failed: the roster
@@ -946,6 +955,7 @@ export function MembersPageThreadColumn({
                     {ownerCheckFailed && (
                       <ErrorNotice
                         message={t('pages.membersPage.owner_check_failed')}
+                        read
                         variant="inline"
                         askAgent={false}
                         testId="member-thread-owner-check-error"
@@ -954,6 +964,7 @@ export function MembersPageThreadColumn({
                     {patrol.failed && (
                       <ErrorNotice
                         message={t('pages.membersPage.patrol_error_roster')}
+                        read
                         variant="inline"
                         askAgent={false}
                         testId="member-main-patrol-error"
@@ -962,6 +973,7 @@ export function MembersPageThreadColumn({
                     {teamsNoticeShown && (
                       <ErrorNotice
                         message={t('pages.membersPage.teams_load_failed')}
+                        read
                         variant="inline"
                         askAgent={false}
                         onDismiss={dismissTeamsNotice}
@@ -1100,22 +1112,25 @@ export function MembersPageThreadColumn({
                      a cached value the last reading stands; either way the user
                      can ask for the read again in place. No hand-off: the DM
                      composer below holds an unsaved draft. */
-                  <div className="px-4 py-2 flex items-start gap-2" data-testid="member-threads-flag-error-row">
+                  <div className="px-4 py-2 flex items-start gap-2 empty:hidden" data-testid="member-threads-flag-error-row">
                     <ErrorNotice
                       message={t('pages.chat.thread.err_flag_failed')}
+                      read
                       variant="inline"
                       className="flex-1 min-w-0"
                       testId="member-threads-flag-error"
                     />
-                    <Btn
-                      disabled={threadsFlagRetrying}
-                      onClick={retryThreadsFlag}
-                      className="shrink-0"
-                      data-testid="member-threads-flag-retry"
-                    >
-                      <RotateCw className="lucide-inline" aria-hidden />
-                      {t('pages.chat.thread.retry')}
-                    </Btn>
+                    <HiddenWhileWaiting message={t('pages.chat.thread.err_flag_failed')} read>
+                      <Btn
+                        disabled={threadsFlagRetrying}
+                        onClick={retryThreadsFlag}
+                        className="shrink-0"
+                        data-testid="member-threads-flag-retry"
+                      >
+                        <RotateCw className="lucide-inline" aria-hidden />
+                        {t('pages.chat.thread.retry')}
+                      </Btn>
+                    </HiddenWhileWaiting>
                   </div>
                 )}
                 {threadsOn && threadsQuery.isError && (
@@ -1124,22 +1139,25 @@ export function MembersPageThreadColumn({
                      missing (the footers) and offers the read again in place. No
                      hand-off, for the reason the notices around it give: the DM
                      composer below holds an unsaved draft. */
-                  <div className="px-4 py-2 flex items-start gap-2" data-testid="member-threads-error-row">
+                  <div className="px-4 py-2 flex items-start gap-2 empty:hidden" data-testid="member-threads-error-row">
                     <ErrorNotice
                       message={t('pages.chat.thread.err_summary_failed')}
+                      read
                       variant="inline"
                       className="flex-1 min-w-0"
                       testId="member-threads-error"
                     />
-                    <Btn
-                      disabled={threadsQuery.isFetching}
-                      onClick={() => { void threadsQuery.refetch() }}
-                      className="shrink-0"
-                      data-testid="member-threads-retry"
-                    >
-                      <RotateCw className="lucide-inline" aria-hidden />
-                      {t('pages.chat.thread.retry')}
-                    </Btn>
+                    <HiddenWhileWaiting message={t('pages.chat.thread.err_summary_failed')} read>
+                      <Btn
+                        disabled={threadsQuery.isFetching}
+                        onClick={() => { void threadsQuery.refetch() }}
+                        className="shrink-0"
+                        data-testid="member-threads-retry"
+                      >
+                        <RotateCw className="lucide-inline" aria-hidden />
+                        {t('pages.chat.thread.retry')}
+                      </Btn>
+                    </HiddenWhileWaiting>
                   </div>
                 )}
                 {activeThreadFailed && threadOutcome?.ownerOnly && (
@@ -1155,7 +1173,7 @@ export function MembersPageThreadColumn({
                     />
                   </div>
                 )}
-                {activeThreadFailed && !threadOutcome?.ownerOnly && (
+                {threadOpenFailure && !threadOpenHidden && (
                   /* No hand-off while a cached thread is mounted under this line:
                      its DM composer still holds whatever the user typed (ChatPane
                      keeps that draft in local state), and the hand-off navigates
@@ -1169,11 +1187,7 @@ export function MembersPageThreadColumn({
                         conversation the user is looking at — it is the REPAIR
                         that failed, and the copy says so. */}
                     <ErrorNotice
-                      message={t(
-                        activeSlot
-                          ? 'pages.membersPage.thread_repair_failed'
-                          : 'pages.membersPage.thread_open_failed',
-                      )}
+                      message={threadOpenFailure}
                       report={threadOutcome?.errorReport}
                       variant="inline"
                       askAgent={!activeSlot}
@@ -1221,11 +1235,6 @@ export function MembersPageThreadColumn({
                     data-entrance-veiled={entranceOnStage ? '' : undefined}
                   >
                     <ErrorBoundary>
-                      {home.pending ? (
-                        <div className="flex h-full items-center justify-center text-[12px] text-muted">{t('pages.membersPage.opening_thread')}</div>
-                      ) : home.channel && !home.transcript ? (
-                        <BotHomeStream key={home.channel} bot={active.slug} slotKey={activeSlot} channelId={home.channel} topInset={betweenHeaderH > 0 ? 0 : headerInset} activity={pillActivity} covered={!threadView.chatUncovered} needsYou={homeNeedsYou} />
-                      ) : (<>
                       {/* Same reading measure as the main chat transcript — the
                           pane resolves the user's Content width setting itself
                           (transcript and composer both). The DM column is the
@@ -1239,9 +1248,6 @@ export function MembersPageThreadColumn({
                         slotKey={activeSlot}
                         agentLocked
                         composerInput={CrewComposer}
-                        // The Working transcript is a read-only debug view.
-                        readOnly={home.transcript}
-                        readOnlyFooter={<TranscriptReadOnlyBar />}
                         frameless
                         followContentWidth
                         // The DM is this page's main composer, so it owns the
@@ -1292,11 +1298,10 @@ export function MembersPageThreadColumn({
                         appSessionControls
                       />
                       </ClosedSessionCtx.Provider>
-                      </>)}
                     </ErrorBoundary>
                   </div>
                 ) : (
-                  !activeCollision && !activeThreadFailed && (
+                  !activeCollision && (!activeThreadFailed || threadOpenHidden) && (
                     <div className="flex-1 flex items-center justify-center text-xs text-muted">
                       {t('pages.membersPage.opening_thread')}
                     </div>

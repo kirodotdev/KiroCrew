@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { ArrowRight, Plus, RefreshCw, Trash2, Webhook } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
+import { SETTINGS_CONTENT_MAX_W, SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
 import { Badge, Btn, EmptyState, FormSkeleton, Toggle } from '../../components/ui'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { tokenHasExpired } from '../../components/crew/wakesCrew'
@@ -15,6 +15,8 @@ import { timeAgo } from '../../utils/timeAgo'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { NewConnectionDialog, RotateTokenDialog } from '../webhooks/ConnectionDialogs'
 import { connectionErrorText, targetName } from '../webhooks/connectionText'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 
 /** Recent calls shown here; the Webhooks page (Advanced) lists all that are kept. */
 const RECENT_CALLS = 10
@@ -166,6 +168,7 @@ function ConnectionRow({ connection, switching, error, onSwitch, onRotate, onDel
     </div>
   )
 }
+import { WatchesSection } from './WatchesSection'
 
 /**
  * Settings > Webhooks: the connections (a token bound to one chat, Bot or new chat per
@@ -193,6 +196,7 @@ export function WebhooksPanel() {
   // Returned, so a write stays pending until the list shows it.
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['webhooks'] })
 
+  const switchHeld = useOwnerOnlyAction('webhooks.switch')
   const setSwitch = useMutation({
     mutationFn: (on: boolean) => api.setWebhooksEnabled(on),
     onSettled: refresh,
@@ -268,12 +272,14 @@ export function WebhooksPanel() {
     </>
   )
   const body = unreadable && !data ? (
-    <SettingsSection title={i18nT('nav.webhooks')}>
+    <div className={SETTINGS_CONTENT_MAX_W}>
       <SettingsCard>{unreadable}</SettingsCard>
-    </SettingsSection>
+    </div>
   ) : (
     <>
-      <SettingsSection title={i18nT('nav.webhooks')}>
+      {/* No heading: the page's own says the same word. */}
+      <div className={SETTINGS_CONTENT_MAX_W}>
+        {switchHeld && <OwnerOnlyNotice askAgent />}
         <SettingsCard>
           {/* no-config-key: the switch lives in the webhook store, not a config path */}
           <SettingsToggle
@@ -281,7 +287,7 @@ export function WebhooksPanel() {
             hint={i18nT('pages.settings.webhooksPanel.accept_webhooks_hint')}
             checked={setSwitch.isPending ? setSwitch.variables : data?.switch_on !== false}
             onChange={on => setSwitch.mutate(on)}
-            disabled={isLoading}
+            disabled={isLoading || switchHeld}
             busy={setSwitch.isPending}
           />
         </SettingsCard>
@@ -292,7 +298,7 @@ export function WebhooksPanel() {
           message={connectionErrorText(setSwitch.error)}
           testId="webhooks-action-error"
         />
-      </SettingsSection>
+      </div>
       <SettingsSection
         title={i18nT('pages.settings.webhooksPanel.connections')}
         hint={connections.length > 0 ? i18nT('pages.settings.webhooksPanel.connections_hint') : undefined}
@@ -304,6 +310,7 @@ export function WebhooksPanel() {
       >
         <SettingsCard>{list}</SettingsCard>
       </SettingsSection>
+      <WatchesSection />
       {calls.length > 0 && (
         <SettingsSection title={i18nT('pages.settings.webhooksPanel.recent_calls')}>
           <SettingsCard>

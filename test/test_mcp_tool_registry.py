@@ -133,7 +133,7 @@ def test_handler_signature(domain: str) -> None:
 
 #: Modules in the package that are not tool domains: the tool table and its
 #: dashboard port. Every other module must be a registered domain.
-_SUPPORT_MODULES = frozenset({"table", "dashboard_client"})
+_SUPPORT_MODULES = frozenset({"table", "dashboard_client", "app_tools_owner_actions"})
 
 
 def test_domain_modules_covers_the_package() -> None:

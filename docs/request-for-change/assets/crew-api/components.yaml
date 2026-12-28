@@ -81,6 +81,12 @@ components:
               type: object
               description: 'Only on approval_already_resolved: the final result.'
               additionalProperties: true
+            state:
+              type: string
+              description: 'Only on question_already_resolved: the state the question ended in.'
+            ended_reason:
+              type: string
+              description: 'Only on question_already_resolved: why it ended; left out when it was answered.'
     ErrorType:
       type: string
       description: 'Open enum: clients must accept unknown values. The examples are the known values, not all of
@@ -106,6 +112,7 @@ components:
       pattern: ^[a-z][a-z0-9_]*$
       examples:
       - invalid_request
+      - invalid_answer
       - unsupported_parameter
       - unsupported_tool_type
       - invalid_scope
@@ -128,6 +135,7 @@ components:
       - chat_busy
       - chat_read_only
       - approval_already_resolved
+      - question_already_resolved
       - grant_request_already_resolved
       - resync_required
       - payload_too_large
@@ -298,6 +306,35 @@ components:
       oneOf:
       - $ref: '#/components/schemas/FunctionTool'
       - $ref: '#/components/schemas/McpTool'
+    CreateResponseCrew:
+      type: object
+      additionalProperties: false
+      description: Crew's own settings for this turn. Amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667.
+      properties:
+        max_credits:
+          type: number
+          exclusiveMinimum: 0
+          description: 'A soft cap on the credits this request''s own turns are billed; omit for none. It is not
+            a limit on what the request costs in total. It counts the first turn, each continuation of it, and
+            a second json_schema attempt. With a cap, an error or a refusal is not retried automatically: the
+            first failure ends the request as `failed`, with the error and what was billed, and the caller
+            decides whether to send it again. A turn that ended normally with its work unfinished, such as an
+            empty reply or a promise to act with no action, is no error: it is continued as without a cap,
+            until the cap is spent. The engine reports credits when
+            a prompt ends, so a running prompt is not cut and the request can pass the cap by any amount. Once its turns were billed the cap or
+            more the request sends no further prompt, and one that still needed one is `incomplete` with reason
+            `budget_exceeded`. The two are compared to nine decimal places. The cap stops nothing else: what a sub-agent spends, and a sub-agent''s report,
+            a workflow''s result or a wake that comes later, is handled as without a cap, and whatever of it
+            runs is billed and not counted. One exception: a message steered into a prompt the request is
+            already running is part of that prompt, so what it costs counts. Helpers the engine runs inside that prompt and bills with
+            it count toward the cap. (amendment, 2026-12-25, accepted by maintainer buluoray on 2026-12-25,
+            as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541).
+            A request whose answer was finished is `completed`, over the cap or not; `usage.credits` says what
+            was billed up to the answer. A background turn the cap stopped ends with a response.incomplete event,
+            which does not say why; read the turn for the reason. The cap holds for this request alone. On an
+            agent whose engine does not report credits it is 422 capability_unavailable and nothing runs. When
+            the engine is changed to such a one while the request waits, its next prompt is not sent and the
+            response is `failed`; a json_schema result already handed in is given all the same, as `completed`.'
     CreateResponseRequest:
       type: object
       required:
@@ -307,14 +344,17 @@ components:
         (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields
         that only tune generation or do bookkeeping, and list them in the response''s `crew.ignored_parameters`.
         Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities`
-        reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null
-        included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its
+        reports; when the agent does not support one, 422 `capability_unavailable`. `crew` takes `max_credits`
+        alone (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667). A null `crew` and any other field in it are 400
+        unsupported_parameter, never ignored: a turn runs in the working directory of its
         conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).'
       properties:
+        crew:
+          $ref: '#/components/schemas/CreateResponseCrew'
         model:
           type: string
           description: 'For a delegated credential: the template id of the app''s capability bundle, <client_id>/<bundle.agent.id>,
-            or a bot id in the grant''s bots. The owner may also pass a template name. Anything else gets 404 model_not_found.'
+            or a bot id in the grant''s bots. The owner may also pass a template name. Anything else gets 404 model_not_found. Accepted amendment, 2026-12-22: a remote owner credential may pass any Bot or template name, as the owner may.'
         input:
           oneOf:
           - type: string
@@ -534,6 +574,8 @@ components:
         JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps;
         a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its
         `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused.
+        Accepted amendment, 2026-12-22 - a remote owner credential (RFC, "Remote owner credential") gets the
+        live output of its own turns as the owner does.
       properties:
         type:
           const: mcp_call
@@ -730,7 +772,7 @@ components:
       - name
       description: 'The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn''s
         output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not
-        given yet.'
+        given yet. Accepted amendment, 2026-12-22: a remote owner credential gets `name` and `arguments` as the owner does.'
       properties:
         type:
           const: mcp_approval_request
@@ -873,8 +915,10 @@ components:
       - turn_time_limit
       - grant_unverified
       - output_schema_mismatch
+      - budget_exceeded
       description: 'Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn
-        ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the
+        ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the
+        request''s own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the
         user took away what the turn needs while it ran, with or without background; when the turn may no
         longer be read, output is empty and an error keeps its code with a fixed message.'
     Response:
@@ -1223,6 +1267,21 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Model'
+    BotWaitingFor:
+      type: string
+      enum:
+      - none
+      - approval
+      - question
+      - workers
+      - timer
+      - rate_limit
+      - retry
+      - engine
+      description: 'What a Bot''s running turn waits for. Open enum. approval and question wait for a person. workers:
+        the turn called for Kiro Crew sub-agents and waits for them. timer: the turn set itself a wait that has not ended. rate_limit: the model
+        provider limits requests and the turn is tried again. retry: the turn is tried again for another reason. Either may still show for a few seconds after the engine has started again.
+        engine: the engine has sent nothing yet in this turn. none: none of these was seen; an engine that goes silent later shows as stalled.'
     Capabilities:
       type: object
       required:
@@ -1254,6 +1313,9 @@ components:
               type: boolean
             mid_turn_question:
               type: boolean
+              description: 'Amendment, 2026-12-23, proposed: whether the questions a chat waits on can be read
+                and answered at /v1/crew/owner/questions. False to an app credential: only the machine owner
+                answers them.'
             instance_events:
               type: boolean
             webhooks:
@@ -1284,6 +1346,10 @@ components:
               type: boolean
               description: 'Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be
                 used. False to an app credential: only the machine owner manages them.'
+            bot_health:
+              type: boolean
+              description: 'Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8137011300: whether GET /v1/crew/owner/bots/{slug}/health is served.
+                False to an app credential.'
         agents:
           type: object
           additionalProperties:
@@ -1421,6 +1487,8 @@ components:
           - chat.updated
           - chat.closed
           - chat.turn.started
+          - question.requested
+          - question.resolved
           - response.completed
           - response.failed
           - response.incomplete
@@ -1664,6 +1732,48 @@ components:
               turn:
                 type: integer
                 description: The number chat.turn.completed carries for the same turn.
+        question.requested:
+          stream: the machine owner's instance stream, and the chat's own stream (proposed amendment, 2026-12-23)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+                description: On the instance stream only.
+              question_id:
+                type: string
+                pattern: ^que_
+              kind:
+                type: string
+                description: choice, form or link; read the question at GET /v1/crew/owner/questions/{question_id}.
+              turn:
+                type: integer
+                description: On the chat's stream only, while a turn runs.
+        question.resolved:
+          stream: the machine owner's instance stream, and the chat's own stream (proposed amendment, 2026-12-23)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+                description: On the instance stream only.
+              question_id:
+                type: string
+                pattern: ^que_
+              state:
+                enum:
+                - answered
+                - declined
+                - expired
+                - withdrawn
+              ended_reason:
+                type: string
+                description: Why it ended; left out when it was answered.
+              turn:
+                type: integer
+                description: On the chat's stream only, while a turn runs.
         grant.revoked:
           stream: instance stream, only to the revoked grant and to the owner (proposed in the instance stream
             amendments, 2026-12-04)
@@ -1699,7 +1809,12 @@ components:
         bot.turn.completed:
           stream: instance stream, only to the grant that woke this turn; to the owner for a wake of the owner's
           description: 'One event per ref. It says the turn ended, not that the work did: workers the turn
-            started may still run. usage is not reported yet.'
+            started may still run. usage is not reported yet. Amendment, 2026-12-27,
+            accepted by maintainer buluoray on 2026-12-27, as recorded in
+            https://github.com/kirodotdev/KiroCrew/pull/60827#issuecomment-8132690549: for a wake of the
+            owner''s own program (POST /v1/crew/owner/bots/{slug}/wake) whose turn ran, the event carries turn_refs,
+            and usage, model, engine and engine_version when they are known. Workers the Bot started are not in
+            usage, nor are the sub-agents that Claude Code runs itself. The wake of POST /v1/crew/bots/{bot_id}/wake still reports none of them.'
           data:
             type: object
             properties:
@@ -1729,6 +1844,34 @@ components:
                     - number
                     - 'null'
                     description: null when the engine does not bill in credits.
+                  total_tokens:
+                    type: integer
+                    description: 'Amendment, 2026-12-27, accepted: input_tokens plus output_tokens.'
+                description: 'Amendment, 2026-12-27, accepted: on the event of the first ref in turn_refs alone, so a
+                  sum over the events counts each turn once. Absent there, what the turn used is not known; it is
+                  not 0. It holds only what the engine reported, continuations included; a figure that one of
+                  the wake''s own turns did not report whole is left out, and so is credits, not null, when the
+                  engine reported none.'
+              turn_refs:
+                type: array
+                items:
+                  type: string
+                description: 'Amendment, 2026-12-27, accepted: every ref the wake''s turn took, in order, the same on
+                  each of their events. Absent when no turn ran.'
+              model:
+                type: string
+                description: 'Amendment, 2026-12-27, accepted: the model that served the turn, the last one after a
+                  continuation; never one that was only asked for. Absent when it is not known, or when the engine
+                  chose it and did not say which, did not end the turn itself, or is Claude Code and moved to
+                  another model by itself.'
+              engine:
+                type: string
+                description: 'Amendment, 2026-12-27, accepted: the harness that ran the turn, in the words of the
+                  Bot''s acp_backend, or claude_code when that is the machine''s provider. Absent when it is not known.'
+              engine_version:
+                type: string
+                description: 'Amendment, 2026-12-27, accepted: the version the engine reported when it started; for
+                  one reached through an adapter, the adapter''s. Absent when it is not known.'
         response.completed:
           stream: instance stream, only to the caller that started this background turn
           description: 'The end of a POST /v1/responses turn sent with background: true, one type per status
@@ -2000,8 +2143,8 @@ components:
           - 'null'
           maxLength: 80
           description: Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a
-            path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with
-            no title yet.
+            path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with
+            no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved.
         model:
           type:
           - string
@@ -4486,7 +4629,8 @@ components:
         instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and
         its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429
         rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs
-        keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses
+        keeps no record of it, and the same key runs again after the restart, unless the route''s own description
+        says otherwise. (10) A turn of POST /v1/responses
         answered as JSON whose caller''s connection drops is stopped and answered 500; it is not kept, and a retry
         with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23,
         proposed: (11) An app''s access is judged again once its request holds the key and before it runs: a
@@ -5678,7 +5822,8 @@ components:
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     OwnerUnauthorized:
-      description: '401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.'
+      description: '401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+        Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.'
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'
@@ -5711,7 +5856,8 @@ components:
                   request_id: req_01JBXQ4K7Y2M
     OwnerForbidden:
       description: '403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard
-        session that is not the owner''s all get this on the Owner tier; /v1 does not hide routes behind 404.'
+        session that is not the owner''s all get this on the Owner tier; /v1 does not hide routes behind 404.
+        Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.'
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'

@@ -9,6 +9,7 @@ import asyncio
 import re
 from typing import TYPE_CHECKING, Literal
 
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_utils import (
     TRANSIENT_RETRY_KIND,
     RecoveryPayload,
@@ -154,8 +155,9 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
     _prompt_depth = turn._prompt_depth
     # A turn the agent started has no prompt to continue or replay, so it takes
     # the arms a nested turn takes below: it gives up with its notice, spends no
-    # retry budget and queues nothing.
-    _requeues = _prompt_depth == 0 and not turn._agent_started
+    # retry budget and queues nothing. So does a capped request's turn.
+    _single_attempt = turn_credit_cap.ends_on_error(turn)
+    _requeues = _prompt_depth == 0 and not turn._agent_started and not _single_attempt
     _stall_evidence = turn._stall_evidence
     _stop_class = turn._stop_class
     _stop_reason = turn._stop_reason
@@ -414,6 +416,19 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_COMPACTION_RETRYING),
                 },
             )
+        else:
+            if _single_attempt:
+                slot._request_error = "Compaction failed before the turn finished."
+            if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
+                # No retry is queued, so the turn ends here. The compaction row was
+                # written before the turn was abandoned and cannot say that it
+                # ended, so this row closes the turn and says how to go on. A Stop
+                # the person pressed already says the turn ended.
+                _emit_error(
+                    turn,
+                    gn.GATEWAY_COMPACTION_FAILED_TURN_ENDED_TEXT,
+                    notice=gn.GATEWAY_NOTICE_COMPACTION_FAILED_TURN_ENDED,
+                )
         return _Flow.END
 
     # CC process died mid-turn: re-queue message for automatic retry

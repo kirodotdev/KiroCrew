@@ -31,6 +31,7 @@ import { SessionRefStageContext } from './sessionRefStage'
 
 import { uiLocation } from '../uiLocations/uiLocation'
 import { i18nT } from '../i18n/t'
+import { isHostedDesktopWindow } from '../desktopWindow/desktopWindowTarget'
 import { slotRowByKey } from '../store/slotIndex'
 import { isMateManaged } from '../utils/mateFolders'
 export interface SessionActionsMenuProps {
@@ -522,7 +523,7 @@ export default function SessionActionsMenu({
         <Item key="focus-popout" onSelect={() => focusPopout(slotKey)}>
           <Monitor size={13} className="shrink-0 text-muted" /> {i18nT('components.sessionActionsMenu.focus_popped_out_window')}
         </Item>
-      ) : (
+      ) : isHostedDesktopWindow() ? null : (
         <Item key="popout" onSelect={() => openPopout(slotKey, slot?.title)}>
           <ExternalLink size={13} className="shrink-0 text-muted" /> {i18nT('components.sessionActionsMenu.pop_out_to_window')}
         </Item>

@@ -17,7 +17,7 @@ const SEG = 'seg'
 
 function chip(props: Partial<Parameters<typeof ResourcePostureChip>[0]> = {}) {
   return render(
-    <ResourcePostureChip posture="tight" availableGb={2.1} subagentCap={8} seg={SEG} {...props} />,
+    <ResourcePostureChip pill={{ level: 'tight', available_gb: 2.1 }} subagentCap={8} seg={SEG} {...props} />,
   )
 }
 
@@ -43,10 +43,24 @@ describe('ResourcePostureChip', () => {
   })
 
   it('uses the singular for a cap of one', () => {
-    chip({ posture: 'critical', availableGb: 0.5, subagentCap: 1 })
+    chip({ pill: { level: 'critical', available_gb: 0.5 }, subagentCap: 1 })
     expect(screen.getByRole('button', { name: 'Critical' })).toHaveAccessibleDescription(
       'Memory is very low on this computer (0.5 GB free). Avoid heavy parallel work. '
         + 'Up to 1 subagent can run at once right now. Others wait their turn.',
+    )
+  })
+
+  it('names no figure when the level was not judged on one', () => {
+    chip({ pill: { level: 'tight', available_gb: null }, subagentCap: null })
+    expect(screen.getByRole('button', { name: 'Tight' })).toHaveAccessibleDescription(
+      'Memory is low on this computer. Heavy work may be slower.',
+    )
+  })
+
+  it('names no figure for a critical level that was not judged on one', () => {
+    chip({ pill: { level: 'critical', available_gb: null }, subagentCap: null })
+    expect(screen.getByRole('button', { name: 'Critical' })).toHaveAccessibleDescription(
+      'Memory is very low on this computer. Avoid heavy parallel work.',
     )
   })
 
@@ -96,7 +110,7 @@ describe('ResourcePostureChip', () => {
     expect(screen.getByTestId('resource-health').className).toContain('text-warn')
     expect(screen.getByTestId('resource-health-dot').className).toContain('bg-warn')
     unmount()
-    chip({ posture: 'critical' })
+    chip({ pill: { level: 'critical', available_gb: 0.5 } })
     expect(screen.getByTestId('resource-health').className).toContain('text-danger')
     expect(screen.getByTestId('resource-health-dot').className).toContain('bg-danger')
   })

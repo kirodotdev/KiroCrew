@@ -42,6 +42,7 @@ from kiro_crew.channel_host.settings import (
     claim_conflict,
     valid_name,
 )
+from kiro_crew.owner_only_files import ensure_directory
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,10 @@ def _digest(*parts: str) -> bytes:
     return h.digest()
 
 
+#: Chat apps whose entries are never run as one server.
+NEVER_GROUPED = frozenset({"wecom"})
+
+
 def _identity(spec: ServerSpec, resolve: Resolve) -> tuple[bytes, frozenset[bytes]] | None:
     """*spec*'s whole start as one digest, and one digest per credential it holds.
 
@@ -73,6 +78,10 @@ def _identity(spec: ServerSpec, resolve: Resolve) -> tuple[bytes, frozenset[byte
     one that reads its tokens from a file), or one whose reference does not resolve:
     such an entry is never grouped.
     """
+    if spec.policy_member in NEVER_GROUPED:
+        # One WeCom AI bot per Bot: a second entry on the same bot is refused instead
+        # (``app_previews.held_back``), so a group never forms over it.
+        return None
     if spec.env.get("SLACK_RUST_SERVER") == "1":
         logger.warning(
             "channel host: server %r runs the Rust Slack server, which has no conversation "
@@ -278,7 +287,7 @@ def clear_stale(
     for name in sorted(stale):
         try:
             if name in live:
-                marks.mkdir(parents=True, exist_ok=True)
+                ensure_directory(marks)
                 # Not followed through a link: an agent can plant one in the data home.
                 flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
                 os.close(os.open(marks / name, flags, 0o600))

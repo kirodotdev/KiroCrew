@@ -1,17 +1,67 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { refetchWhileFailed } from '../../api/queryClient'
 import { shallowEqual } from 'react-redux'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
-import { ackNotification, ackNotificationByTs, approvalMarks, deleteNotification, isJobResult, isOneShotNote, refetchFullRing, restoreHeldPriorities, rowPhase } from '../../store/notificationsSlice'
+import { ackNotification, ackNotificationByTs, approvalMarks, clearNotifications, deleteNotification, DISMISS_BATCH, dismissInboxItems, isJobResult, isOneShotNote, refetchFullRing, restoreHeldPriorities, rowPhase } from '../../store/notificationsSlice'
 import { useSmartNotification } from '../../utils/smartNotification'
 import { useGuidePredicate } from '../../guide/guidePredicates'
+import useHeldWindow from '../../hooks/useHeldWindow'
+import { MOVE_UNDO_MS } from '../MoveUndoBar'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 import { noDrafts, useCommandCenter, type CommandCenterDrafts, type DraftState } from '../../pages/chat/command-center/useCommandCenter'
-import type { Notification } from '../../types'
-import { buildInboxItems } from './notificationInboxModel'
-import { joinInboxExtras, waitKey } from './inboxBriefModel'
+import type { ChatSlot, Notification } from '../../types'
+import { buildInboxItems, type InboxItem } from './notificationInboxModel'
+import { dismissedNotes, dismissIdsFor, joinInboxExtras, waitKey } from './inboxBriefModel'
+import { inboxWire } from './remoteInboxWire'
+import { mergeRemote, remoteRemovable, type RemoteCrew, type RemoteInboxItem } from './remoteInboxModel'
+import { remoteInboxKey, settleRemote, useRemoteInbox } from './useRemoteInbox'
+
+/** Take one crew's waits off its own list. The ones it had no room to remember stay. */
+async function dismissWaits(crew: RemoteCrew, waits: readonly RemoteInboxItem[]): Promise<{ full: boolean }> {
+  // Each wait names at most two ids (`dismissIds`).
+  const step = DISMISS_BATCH / 2
+  for (let at = 0; at < waits.length; at += step) {
+    const batch = waits.slice(at, at + step)
+    const { dismissed } = await inboxWire(crew).post('api/notifications/inbox/dismiss', { ids: batch.flatMap(item => item.remote.dismissIds) }) as { dismissed?: unknown }
+    const took = Array.isArray(dismissed) ? batch.filter(item => dismissed.includes(item.remote.dismissId)) : batch
+    settleRemote(took.map(item => item.id))
+    if (took.length < batch.length) return { full: true }
+  }
+  return { full: false }
+}
+
+/** Take other crews' items off each crew's own list, without answering them. */
+async function dismissRemote(items: readonly RemoteInboxItem[]): Promise<{ full: boolean }> {
+  const byCrew = new Map<string, RemoteInboxItem[]>()
+  for (const item of items) byCrew.set(item.crew.id, [...byCrew.get(item.crew.id) ?? [], item])
+  const done = await Promise.allSettled([...byCrew.values()].flatMap(own => {
+    const { crew } = own[0]
+    const notes = own.filter(item => item.remote.note)
+    return [
+      dismissWaits(crew, own.filter(item => item.remote.what !== 'note')),
+      ...notes.map(item => inboxWire(crew).del('api/notifications', { ts: item.remote.note!.ts }).then(() => { settleRemote([item.id]); return { full: false } })),
+    ]
+  }))
+  const failed = done.find(result => result.status === 'rejected')
+  if (failed) throw (failed as PromiseRejectedResult).reason
+  return { full: done.some(result => result.status === 'fulfilled' && result.value.full) }
+}
+
+/** One removal: the rows it hides, and what the gateway is told, both as they were at the press. */
+interface Removal { id: number; hides: ReadonlySet<string>; ids: string[]; notes: string[]; remote: RemoteInboxItem[]; chats: boolean }
+
+/** What a removal hides *item* by: the ids of the wait it shows, so the next wait in the same
+ *  chat is listed; a note by its row. The first is the item's own. */
+const hiddenBy = (item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot>): string[] => {
+  const ids = dismissIdsFor(item, slotByKey)
+  return ids.length ? ids : [item.id]
+}
+
+/** The list without the items *removals* hide. */
+const without = <T extends InboxItem>(items: readonly T[], removals: readonly Removal[], slotByKey: ReadonlyMap<string, ChatSlot>): readonly T[] =>
+  removals.length ? items.filter(item => !removals.some(r => r.hides.has(hiddenBy(item, slotByKey)[0]))) : items
 
 /**
  * The bell's inbox: the list (`buildInboxItems`) and what its rows need from the
@@ -28,12 +78,18 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
   const notes = useAppSelector(s => s.notifications.items)
   const marks = useAppSelector(s => approvalMarks(s.notifications), shallowEqual)
   const slots = useAppSelector(s => s.dashboard.slots)
+  const dismissed = useAppSelector(s => s.notifications.inboxDismissed)
+  const unsettled = useAppSelector(s => s.notifications.inboxDismissedPending === true)
   // A note folded into a live item is never read here when that item leaves:
   // leaving the list (the chat closed, ran on, or the connection dropped) is
   // not an answer. The gateway settles the stored note where the answer lands
   // (the person's reply or chosen option in that chat, or a newer reply from
   // the Bot), and its ack frame reaches every device.
-  const items = useMemo(() => buildInboxItems({ attention: cc.attention, notes, marks, slots }), [cc.attention, notes, marks, slots])
+  const listed = useMemo(() => unsettled ? [] : buildInboxItems({ attention: cc.attention, notes, marks, slots, dismissed }), [cc.attention, notes, marks, slots, dismissed, unsettled])
+  // A removal hides its rows at once. The last one can be taken back until it is sent, and a
+  // sent one stays hidden until the store has the gateway's answer.
+  const [undoable, setUndoable] = useState<Removal | null>(null)
+  const [sending, setSending] = useState<readonly Removal[]>([])
   // Each item's brief and chat context, from the gateway's own list. Read again
   // whenever the live list's membership changes, which the frames that refresh
   // the list already cause; a failed or slow read only leaves the rows without
@@ -42,6 +98,8 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
   // was made for: while the next read loads, a wait the last one did not cover gets
   // nothing from it, so a new wait in a chat never shows the one before it.
   const slotByKey = useMemo(() => new Map(slots.map(s => [s.key, s])), [slots])
+  const off = useMemo(() => undoable ? [...sending, undoable] : sending, [sending, undoable])
+  const items = useMemo(() => without(listed, off, slotByKey), [listed, off, slotByKey])
   const keys = useMemo(() => new Map(items.map(item => [item.id, waitKey(item, slotByKey)])), [items, slotByKey])
   const idsKey = [...keys.values()].join('\n')
   // A brief carries the chat's summary intent only while session summaries are on, so a
@@ -152,8 +210,78 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
       else dispatch(ackNotificationByTs(ts))
     }, failed)
   }, [dispatch, store, answerFailed])
+  // Take items off the list without answering them, here and on every other device: the
+  // agents still wait, each in its chat. The notes they stand for are deleted.
+  const [dismissFailed, setDismissFailed] = useState<false | 'failed' | 'full'>(false)
+  const send = useCallback(async (removal: Removal, leaving = false) => {
+    setSending(prev => [...prev, removal])
+    const remote = removal.remote.length ? dismissRemote(removal.remote).then(({ full }) => { if (full) setDismissFailed('full') }, () => setDismissFailed('failed')).then(() => {
+      for (const crewId of new Set(removal.remote.map(item => item.crew.id))) void queryClient.invalidateQueries({ queryKey: remoteInboxKey(crewId) })
+    }) : null
+    try {
+      // The notes first: a note left behind by a failed clear would have no row to retry from
+      // once its wait is off the list, while a wait left behind keeps its own.
+      const notes = removal.notes.length ? dispatch(clearNotifications({ listed: removal.notes, only: true })).unwrap() : null
+      // A page that goes away runs nothing after this, so there both leave at once.
+      if (!leaving) await notes
+      notes?.catch(() => {}) // read below; the wait's own failure may come first
+      if (removal.ids.length && (await dispatch(dismissInboxItems(removal.ids)).unwrap()).full) setDismissFailed('full')
+      await notes
+    } catch {
+      setDismissFailed('failed')
+    } finally {
+      await remote
+      setSending(prev => prev.filter(r => r !== removal))
+    }
+  }, [dispatch, queryClient])
+  // The removal that can still be taken back. Whoever takes it out of here sends it or drops it,
+  // so it is sent at most once: the clock, the next removal, or the bell or the page going away.
+  const held = useRef<Removal | null>(null)
+  const removals = useRef(0)
+  const hold = useCallback((next: Removal | null) => {
+    const last = held.current
+    held.current = next
+    setUndoable(next)
+    return last
+  }, [])
+  const flush = useCallback((next: Removal | null = null, leaving = false) => {
+    const last = hold(next)
+    if (last) void send(last, leaving)
+  }, [hold, send])
+  const dismiss = useCallback((gone: readonly InboxItem[]) => {
+    setDismissFailed(false)
+    flush({
+      id: ++removals.current,
+      hides: new Set(gone.flatMap(item => hiddenBy(item, slotByKey))),
+      ids: gone.flatMap(item => dismissIdsFor(item, slotByKey)),
+      notes: gone.flatMap(dismissedNotes),
+      remote: gone.filter((item): item is RemoteInboxItem => item.kind === 'remote' && remoteRemovable(item)),
+      chats: gone.some(item => item.kind === 'remote' ? item.remote.what !== 'note' : item.kind !== 'note'),
+    })
+  }, [flush, slotByKey])
+  const undoDismiss = useCallback(() => { hold(null) }, [hold])
+  // The product's one undo clock, stopped while the pointer or the focus is on the offer.
+  const [undoHeld, setUndoHeld] = useState(false)
+  const undoWindow = useHeldWindow(undoable, MOVE_UNDO_MS, undoHeld, () => flush())
+  useEffect(() => {
+    const leave = () => flush(null, true)
+    window.addEventListener('pagehide', leave)
+    return () => { window.removeEventListener('pagehide', leave); flush() }
+  }, [flush])
+  // The other crews' waits join the list last: every read above is of this gateway's own.
+  const remote = useRemoteInbox()
+  const all = useMemo(() => mergeRemote<InboxItem>(items, without(remote.items, off, slotByKey)), [items, remote.items, off, slotByKey])
   return {
-    items,
+    items: all,
+    /** The connected crews whose waits are not in the list, and why. */
+    crewGaps: remote.gaps,
+    dismiss,
+    /** The last removal, while it can be taken back: whether a chat still waits behind it. */
+    undoable,
+    undoDismiss,
+    undoWindow,
+    onUndoHold: setUndoHeld,
+    dismissFailed,
     // Each item's `waitKey`: the card is keyed on it, so the next wait in a chat
     // opens a new card rather than the last one's.
     keys,
@@ -166,7 +294,7 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
     markAnswered,
     answerFailed,
     wasAnswered,
-    loading: cc.loading,
+    loading: cc.loading || unsettled,
     stale: cc.stale,
     onQuestionDraftChange: cc.onQuestionDraftChange,
     onQuestionSend: cc.onQuestionSend,
@@ -179,8 +307,26 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
 
 export type NotificationInboxData = ReturnType<typeof useNotificationInbox>
 
+let published: NotificationInboxData | null = null
+const inboxReaders = new Set<() => void>()
+function publishInbox(inbox: NotificationInboxData | null) {
+  published = inbox
+  for (const read of inboxReaders) read()
+}
+const readInbox = (onChange: () => void) => { inboxReaders.add(onChange); return () => { inboxReaders.delete(onChange) } }
+
+/** The bell's inbox for a surface outside the bell; null while no bell is mounted with
+ *  Smart notification on. */
+export const useBellInbox = (): NotificationInboxData | null => useSyncExternalStore(readInbox, () => published)
+
 function InboxSource({ drafts, children }: { drafts: CommandCenterDrafts; children: (inbox: NotificationInboxData) => ReactNode }) {
   const inbox = useNotificationInbox(drafts)
+  // The Notifications page draws this same list, so the two never differ and an unsent
+  // answer that is handed back to its chat is handed back once.
+  const mine = useRef(inbox)
+  useLayoutEffect(() => { mine.current = inbox; publishInbox(inbox) }, [inbox])
+  // Another bell may have mounted before this one left: its list stays.
+  useLayoutEffect(() => () => { if (published === mine.current) publishInbox(null) }, [])
   return <>{children(inbox)}</>
 }
 

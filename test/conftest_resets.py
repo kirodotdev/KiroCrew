@@ -15,6 +15,7 @@ import warnings
 import pytest
 from conftest_guards import per_test_guard
 from conftest_opt_in import drain_breadcrumb_writes
+from conftest_resets_resource_subs import _reset_resource_subscription_state  # noqa: F401
 
 
 @per_test_guard
@@ -572,7 +573,8 @@ def _reset_kept_grants() -> None:
     if chat_trust_restart is not None:
         chat_trust_restart._reset_for_tests()
     for name in ("kiro_crew.dashboard.chat_yolo", "kiro_crew.dashboard.yolo_migration"):
-        if (module := sys.modules.get(name)) is not None:  # per-chat YOLO, _cached move
+        # Per-chat YOLO; the move's _cached record, _pressed, _generation, _skipped_mark.
+        if (module := sys.modules.get(name)) is not None:
             module._reset_for_tests()
 
 
@@ -628,6 +630,7 @@ def _forget_pinned_gateway_spec_path():
         module = sys.modules.get("kiro_crew.env")
         if module is not None:
             module._PINNED_GATEWAY_SPEC_PATH = None
+            module._RESCANNED_NODE_DIRS = ()
 
     forget()
     yield
@@ -1339,7 +1342,7 @@ def _reset_ws_close_log_budget():
 
 @per_test_guard
 def _reset_waiting_sends():
-    """Start each test with no dashboard send or channel message waiting in fair admission.
+    """Start each test with no send, channel message or turn tracked by fair admission.
 
     Each entry holds an admission bound to that test's own admission service, so an
     entry one test left would let a later test's Stop on the same key cancel work in
@@ -1349,7 +1352,13 @@ def _reset_waiting_sends():
     def clear():
         module = sys.modules.get("kiro_crew.shared_crew.admission_entry")
         # getattr: prove.py runs the tests on a tree with these maps reverted away.
-        for name in ("_WAITING_SENDS", "_WAITING_CHANNEL_TURNS"):
+        for name in (
+            "_WAITING_SENDS",
+            "_WAITING_CHANNEL_TURNS",
+            "_PENDING_SLOTS",
+            "_PENDING_QUEUE_IDS",
+            "_RUNNING_SLOTS",
+        ):
             getattr(module, name, {}).clear()
 
     clear()
@@ -1419,6 +1428,9 @@ def _reset_chromium_opt_in_record():
             record = getattr(module, name, None)
             if record is not None:
                 record.clear()
+        pages = sys.modules.get("kiro_crew.computer_use.chromium_page_macos")
+        if pages is not None:
+            pages._processes.clear()
 
     clear()
     try:
@@ -1450,38 +1462,6 @@ def _reset_code_channel_owner_only_notices():
         publishing = sys.modules.get("kiro_crew.slack.code_channels.workspace.publishing")
         if publishing is not None:
             publishing._pr_status_held.clear()
-
-    clear()
-    try:
-        yield
-    finally:
-        clear()
-
-
-@per_test_guard
-def _reset_resource_subscription_state():
-    """Start each test with no MCP resource-subscription state another test left.
-
-    A session whose store removal failed stays in ``_UNRETIRED``, and the next
-    service's start removes that key's records from its own store; a service left
-    in ``_ACTIVE`` answers ``retire_session`` for a later test. The late-close
-    sets and the daemon's live-connection table are process-wide the same way.
-    """
-    base = "kiro_crew.mcp_gateway."
-
-    def clear():
-        for module_name, name in (
-            ("resource_subscriptions", "_UNRETIRED"),
-            ("resource_subscriptions_retire", "_LATE_RETIRES"),
-            ("resource_subscriptions_budgets", "_LATE_HOLDER_CLOSES"),
-            ("daemon.session_describe", "_LIVE_CONNS"),
-        ):
-            module = sys.modules.get(base + module_name)
-            if module is not None:
-                getattr(module, name).clear()
-        retire = sys.modules.get(base + "resource_subscriptions_retire")
-        if retire is not None:
-            retire.set_active_service(None)
 
     clear()
     try:
@@ -1966,6 +1946,27 @@ def _reset_materialized_agents_snapshot():
         for name in ("_MATERIALIZED_SEEN", "_MATERIALIZED_STEMS"):
             if hasattr(loader_mod, name):
                 setattr(loader_mod, name, {})
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _no_mcp_server_check_left_running():
+    """No test inherits another test's running MCP server checks, or their shutdown.
+
+    The gateway's exit sets ``_CHECKS_CLOSED``; left set, every later check on the worker
+    would end the server it had just started.
+    """
+
+    def clear() -> None:
+        probe = sys.modules.get("kiro_crew.mcp_discovery_probe")
+        for name in ("_CHECKS_CLOSED", "_RUNNING_CHECKS"):
+            if hasattr(probe, name):
+                getattr(probe, name).clear()
 
     clear()
     try:

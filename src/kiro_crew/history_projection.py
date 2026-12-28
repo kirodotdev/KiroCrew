@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet, Any, Literal, overload
 
 import kiro_crew._facade_mirror as _facade_mirror
-from kiro_crew import owner_only_files, platform_compat
+from kiro_crew import history_patience, owner_only_files, platform_compat  # noqa: F401
 
 # ``replace_with_retry`` is facade surface with no reader here: its inventory,
 # test/campaign_facade_inventories/kiro_crew.history_projection.json, pins it.
@@ -77,6 +77,7 @@ from kiro_crew.history_rewrite import (
     rewrite_metadata_line,
     rewrite_transcript,
 )
+from kiro_crew.history_tab_chains import TabChainReads  # noqa: F401 - facade surface
 from kiro_crew.jsonl_util import (
     bounded_raw_records,
     raise_if_splitlines_boundary,
@@ -313,12 +314,19 @@ class SessionMetadataProjection:
                     return False
                 # The chunk store holds data derived from this text under the
                 # same contract: drop() succeeds when no store file exists and
-                # fails when one exists and cannot be opened or erased.
+                # fails when one exists and cannot be opened or erased. A store
+                # that is only busy fails too, so the warning states no damage.
+                # Its -wal or -journal can hold chat text and outlives the file, so
+                # the warning names them, and a linked store's target, not the link.
                 vector_store = self._log._catalog_projection.vector_store
                 if existed and not vector_store.drop(identities):
                     _HISTORY_LOGGER.warning(
-                        "delete_session: could not remove the session's chunk rows, "
-                        "not deleting key=%s",
+                        "delete_session: chunk store %s could not be opened or erased, "
+                        "so a copy of this session's text may remain; not deleting "
+                        "key=%s (with the gateway stopped, and together with any -wal, "
+                        "-shm or -journal file beside it: if the store is damaged, "
+                        "remove the file to proceed)",
+                        os.path.realpath(vector_store.db_path),
                         key,
                     )
                     return False
@@ -520,7 +528,7 @@ class SessionMetadataProjection:
                     # segment that retention removed. A stop in between leaves a record
                     # that can only make a later chat of this key stricter.
                     for stem in archive_stems:
-                        forget_rotated_record(adir, stem)
+                        forget_rotated_record(adir, stem, created_at)
                 except OSError:
                     self._log._note_tab_delete(key, undo=True)
                     restore_staged_archive(archive_staged)
