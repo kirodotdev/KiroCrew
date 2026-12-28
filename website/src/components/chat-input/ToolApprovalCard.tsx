@@ -313,6 +313,13 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   // the menus that open over this region print it themselves.
   // A call with no command is named by its kind and tool chips, also under the menu.
   const pendingCall = { command: shownCommand ?? '', input: payload, tool: { kind: kindLabel, name: approvalToolName } }
+  const inputBox = payload ? (
+    <CuedScrollBox key={approvalKey} className="max-h-[160px] [&>div]:my-0" testId="approval-input" label={i18nT('components.chatInput.approval_input_label')}>
+      <FormattedPayloadCard text={payload}>
+        <pre className={`m-0 px-2 py-2 rounded-md border border-border bg-bg-elevated text-[12px] leading-5 font-mono whitespace-pre-wrap ${COMMAND_WRAP}`}><CommandText text={payload} /></pre>
+      </FormattedPayloadCard>
+    </CuedScrollBox>
+  ) : null
   // Keyed per card row, as Trust and Reject are: a menu left open never acts for the next request.
   const denyAllow = <DenyOverrideDropdown key={`override:${activeSlot}:${approvalKey}`} modal disabled={approvalSubmitting || cramped} className={approvalBtnClass} family={approvalDenyFamily} only={approvalDenyOnly} covers={approvalDenySession} pendingCall={pendingCall} onAction={(action) => { handleApprovalAction(action) }} />
 
@@ -387,21 +394,17 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           )}
           {/* Keyed per request, so the next one opens at its own first line,
               closed, with its edges measured afresh. */}
-          {command && (
+          {/* A background request carries its command only as input: the reading
+              stands in its place, and the input shows while there is none. */}
+          {command || approvalReadingId ? (
             <ReadingView
               key={approvalKey}
               id={approvalReadingId}
               relayed={approvalIsUnattended}
-              fallback={<ApprovalCommand command={command} label={commandKey} id={commandBoxId} open={commandOpen} onCut={markCommandCut} rowRef={setCommandRowEl} />}
+              fallback={command ? <ApprovalCommand command={command} label={commandKey} id={commandBoxId} open={commandOpen} onCut={markCommandCut} rowRef={setCommandRowEl} /> : inputBox}
             />
-          )}
-          {payload && (
-            <CuedScrollBox key={approvalKey} className="max-h-[160px] [&>div]:my-0" testId="approval-input" label={i18nT('components.chatInput.approval_input_label')}>
-              <FormattedPayloadCard text={payload}>
-                <pre className={`m-0 px-2 py-2 rounded-md border border-border bg-bg-elevated text-[12px] leading-5 font-mono whitespace-pre-wrap ${COMMAND_WRAP}`}><CommandText text={payload} /></pre>
-              </FormattedPayloadCard>
-            </CuedScrollBox>
-          )}
+          ) : null}
+          {(command || !approvalReadingId || payload.startsWith('{')) && inputBox}
         </div>
       </div>
       {command && (commandCut || commandOpen) && (

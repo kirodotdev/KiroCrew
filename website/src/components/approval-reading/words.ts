@@ -43,7 +43,8 @@ export function riskText(reading: Extract<ApprovalReading, { ok: true }>): strin
   const known = reading.losses.length
     ? i18nT('components.approvalReading.risk_items', { items: lossList(reading.losses) })
     : i18nT('components.approvalReading.risk_none')
-  return reading.unchecked ? fmtList([known, i18nT('components.approvalReading.risk_unchecked')], { type: 'unit' }) : known
+  // Two sentences of their own, so each gets a line: a list joiner has none in every locale.
+  return reading.unchecked ? `${known}\n${i18nT('components.approvalReading.risk_unchecked')}` : known
 }
 
 export function whyText(why: string, relayed: boolean): string {

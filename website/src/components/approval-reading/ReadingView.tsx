@@ -50,7 +50,7 @@ function Loaded({ id, relayed = false, foldSteps = false, fallback }: ReadingVie
         {rows.map(([label, value]) => (
           <div key={label} className="contents">
             <dt className="text-muted">{label}</dt>
-            <dd className="m-0 min-w-0 break-words text-text">{value}</dd>
+            <dd className="m-0 min-w-0 whitespace-pre-line break-words text-text">{value}</dd>
           </div>
         ))}
       </dl>
