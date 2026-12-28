@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import cli_server, platform_compat
+from kiro_crew import cli_server
 from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.service import macos as svc_macos
 from kiro_crew.testing.wait import await_until, default_timeout, finished
@@ -235,8 +235,6 @@ def test_a_launcher_moved_onto_the_app_restarts_nothing(
     monkeypatch.setattr(cli_server, "_launchd_launcher_restore_allowed", lambda: restore_allowed)
     monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: calls.append("ensure"))
     monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: calls.append("adopt") or adopted)
-    monkeypatch.setattr(svc_macos, "_runs_as_launchd_job", lambda **kw: True)
-    monkeypatch.setattr(platform_compat, "trusted_system_bin", lambda name: f"/bin/{name}")
     monkeypatch.setattr(svc_macos, "restart", lambda **kw: calls.append("restart") or True)
     asyncio.run(cli_server._repair_launchd_launcher())
     assert calls == ["ensure", "adopt"]
@@ -257,6 +255,39 @@ def test_the_app_adoption_holds_the_make_live_lock(monkeypatch) -> None:
     monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: None)
     monkeypatch.setattr(svc_macos, "adopt_app_launch", _adopt)
     asyncio.run(cli_server._repair_launchd_launcher())
+    assert seen == [True]
+
+
+def test_a_cancelled_repair_waits_for_the_adoption_and_frees_the_lock(monkeypatch) -> None:
+    from kiro_crew.gateway_cutover import cutover
+    from kiro_crew.loop_lock import LoopBoundLock
+
+    monkeypatch.setattr(cutover, "_MAKE_LIVE_LOCK", LoopBoundLock())
+    release = threading.Event()
+    seen: list[bool] = []
+
+    async def scenario() -> tuple[bool, bool]:
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+
+        def _adopt() -> bool:
+            loop.call_soon_threadsafe(entered.set)
+            release.wait(default_timeout())
+            seen.append(cutover._MAKE_LIVE_LOCK.locked())
+            return False
+
+        monkeypatch.setattr(svc_macos, "adopt_app_launch", _adopt)
+        step = asyncio.create_task(cli_server._repair_launchd_launcher())
+        await await_until(entered, what="the adoption")
+        step.cancel()
+        loop.call_soon(release.set)
+        with pytest.raises(asyncio.CancelledError):
+            await step
+        return step.cancelled(), cutover._MAKE_LIVE_LOCK.locked()
+
+    monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+    monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: None)
+    assert asyncio.run(scenario()) == (True, False)
     assert seen == [True]
 
 
