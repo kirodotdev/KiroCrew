@@ -51,7 +51,21 @@ Respond with ONLY a JSON object: {{"score": <1-5>, "reason": "<brief explanation
 _JSON_DECODER = json.JSONDecoder()
 
 
-def _verdict_object(raw: str) -> dict[str, Any]:
+def _json_objects(text: str) -> list[dict[str, Any]]:
+    """Every JSON object that starts at a ``{`` in *text*, nested ones included."""
+    objects: list[dict[str, Any]] = []
+    for i, ch in enumerate(text):
+        if ch == "{":
+            try:
+                value, _ = _JSON_DECODER.raw_decode(text, i)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, dict):
+                objects.append(value)
+    return objects
+
+
+def _verdict_object(raw: str, quoted: str = "") -> dict[str, Any]:
     """Return the judge's verdict: the one top-level JSON object in *raw* holding a score.
 
     Prose around the verdict may hold braces of its own (``the {fruit}``, an
@@ -66,7 +80,11 @@ def _verdict_object(raw: str) -> dict[str, Any]:
     ``llm_helpers._extract_json_of_type`` is not used here because it retries at
     every brace and so would take a wrapper's inner object. Raises ``ValueError``
     when no such object exists or two different ones do.
+
+    An object equal to one inside *quoted* (the answer under test) is the
+    judge repeating it, not ruling on it, so it is skipped.
     """
+    skip = _json_objects(quoted)
     found: list[dict[str, Any]] = []
     open_prose_braces = 0
     in_string = False
@@ -88,7 +106,12 @@ def _verdict_object(raw: str) -> dict[str, Any]:
             except json.JSONDecodeError:
                 open_prose_braces += 1
             else:
-                if not open_prose_braces and isinstance(value, dict) and "score" in value:
+                if (
+                    not open_prose_braces
+                    and isinstance(value, dict)
+                    and "score" in value
+                    and value not in skip
+                ):
                     found.append(value)
                 i = end
                 continue
@@ -169,7 +192,7 @@ class LLMJudge:
 
         raw = strip_steering_markers("".join(chunks))
         try:
-            data = _verdict_object(raw)
+            data = _verdict_object(raw, assistant_msg)
             reason = data.get("reason")
             # Always text: the caller redacts the reason after recording the
             # verdict, and a null or non-string reason would fail that step.
