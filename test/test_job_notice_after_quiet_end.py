@@ -79,21 +79,22 @@ async def _run(tmp_path, monkeypatch, events, *, steer: str = ""):
 
 
 @pytest.mark.parametrize(
-    ("message_id", "expected"),
+    ("kind", "message_id", "expected"),
     [
-        ("notify-job-toolu_01", True),
-        ("notify-job-toolu_01-check-in-2", True),
-        ("notify-crew-stop-ab12", True),
-        ("steer-2", False),
-        (None, False),
+        ("steering_injected", "notify-job-toolu_01", True),
+        ("steering_injected", "notify-job-toolu_01-check-in-2", True),
+        ("steering_injected", "notify-crew-stop-ab12", True),
+        ("steering_injected", "steer-2", False),
+        ("steering_injected", None, False),
+        ("steering_queued", "notify-job-toolu_01", False),
     ],
 )
-def test_a_turn_is_told_of_a_job_notice_by_its_kas_id(message_id, expected):
-    kiro = {"kind": "steering_injected", "messageId": message_id, "content": _NOTICE}
+def test_a_turn_is_told_of_a_job_notice_it_read(kind, message_id, expected):
+    kiro = {"kind": kind, "messageId": message_id, "content": _NOTICE}
     frame = {"sessionUpdate": "session_info_update", "_meta": {"kiro": kiro}}
     (read,) = _update(_handle(ACP_BACKEND_KAS), frame)
     event = _to_llm_event(read)  # what the turn's runner is given
-    assert (event.kind, event.job_notice) == (EVENT_STEER_CONSUMED, expected)
+    assert event.job_notice is expected
 
 
 @pytest.mark.asyncio
@@ -137,6 +138,12 @@ async def test_a_report_keeps_its_leading_spaces(tmp_path, monkeypatch):
 async def test_a_report_that_only_opens_like_the_placeholder_is_shown(tmp_path, monkeypatch):
     events = [*_quiet(), _notice(), _text("("), _END]
     assert await _run(tmp_path, monkeypatch, events) == (["("], [])
+
+
+@pytest.mark.asyncio
+async def test_a_second_notice_keeps_the_reply_to_the_first(tmp_path, monkeypatch):
+    events = [*_quiet(), _notice(), _text("("), _notice(), _text(_REPORT), _END]
+    assert await _run(tmp_path, monkeypatch, events) == (["(", _REPORT], [])
 
 
 @pytest.mark.asyncio
@@ -195,6 +202,7 @@ _WORK = [_core_call("read", "r1"), _result("body", "r1")]
         ([*_WORK, _text(_REPORT)], [_REPORT]),
         (_WORK, []),
         ([_text(_FILLER)], []),
+        ([_text(" ")], []),
         ([], []),
     ],
 )

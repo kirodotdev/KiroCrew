@@ -368,7 +368,9 @@ async def _fire_slack_inner_nudge(
                 # Keep both Slack delivery and replay quiet. A job notice read
                 # after it lifts it and restarts the reply (``restarts_reply``).
                 response = ""
-            elif response.strip():
+            elif not response.strip():
+                response = ""  # blank text is no reply: no post, no history row
+            else:
                 response += _error_after_text_notice(_plain_stop)
         else:
 
