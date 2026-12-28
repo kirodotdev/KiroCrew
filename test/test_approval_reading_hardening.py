@@ -383,6 +383,8 @@ def test_a_partial_python_path_is_not_shown(code: str) -> None:
         "BASH_REMATCH=safe; [[ /data =~ /data ]]; rm -rf $BASH_REMATCH",
         "GROUPS=build; rm -rf $GROUPS",
         "status=build; rm -rf $status",
+        "argv=build; set -- /home/u/project; rm -rf $argv",
+        "dirstack=build; pushd /tmp; rm -rf $dirstack",
     ],
 )
 def test_a_value_the_shell_changes_is_not_named(command: str) -> None:
@@ -423,7 +425,12 @@ def test_an_attribute_store_leaves_no_constant() -> None:
 
 @pytest.mark.parametrize(
     "store",
-    ['__main__.__setattr__("p", "other")', 'getattr(__builtins__, "x")(__main__, "p", "other")'],
+    [
+        '__main__.__setattr__("p", "other")',
+        'getattr(__builtins__, "x")(__main__, "p", "other")',
+        'import sys; sys._getframe().f_globals["p"] = "other"',
+        'f.__globals__["p"] = "other"',
+    ],
 )
 def test_a_store_by_call_leaves_no_constant(store: str) -> None:
     code = f'import os, __main__\np="draft"\n{store}\nos.unlink(p)'
@@ -432,3 +439,19 @@ def test_a_store_by_call_leaves_no_constant(store: str) -> None:
 
 def test_a_value_glued_to_a_flag_is_not_a_delete() -> None:
     assert analyzer.analyze("git branch -uorigin/Dev topic")["losses"] == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<'E' >x.sh\necho hi\nE\nbash x.sh",
+        "cat >x.sh <<'E'\necho hi\nE\nbash x.sh",
+        "cat <<E 1>x.sh\necho hi\nE\nbash x.sh",
+    ],
+)
+def test_a_written_script_is_previewed_without_a_space_before_its_name(command: str) -> None:
+    assert analyzer.analyze(command)["steps"][-1]["title"]["k"] == "s.run_script"
+
+
+def test_track_bundled_with_delete_is_still_a_delete() -> None:
+    assert [loss["noun"] for loss in analyzer.analyze("git branch -tD old")["losses"]] == ["branch"]

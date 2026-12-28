@@ -97,7 +97,7 @@ _REBINDS = frozenset({"read", "unset", "declare", "local", "readonly", "typeset"
 #: With any of these, no variable's value is taken as certain.
 _UNFOLLOWED = re.compile(
     r"[`(|&]|(?<!\S)\.(?!\S)|\b(?:declare|eval|export|for|getopts|let|local|mapfile|printf"
-    r"|read|readarray|readonly|select|source|typeset|unset|wait)\b"
+    r"|popd|pushd|read|readarray|readonly|select|set|shift|source|typeset|unset|wait)\b"
 )
 #: One literal assignment, ended by ``;`` or a new line.
 _LEADING = re.compile(
@@ -455,7 +455,7 @@ class _Shell:
                     and (body.quoted or "$" not in body.body)
                     # Only this shape: the heredoc feeds stdin and stdout goes to this file.
                     and re.fullmatch(
-                        r"0?<<(?!<)[^ ]* 1?>\|?|1?>\|? 0?<<(?!<)[^ ]*",
+                        r"0?<<(?!<)[^ ]* 1?>\|?[^ &<>|]*|1?>\|?[^ &<>|]* 0?<<(?!<)[^ ]*",
                         " ".join(w.raw for w, _ in command.redirects),
                     )
                 )
@@ -793,7 +793,7 @@ class _Shell:
             step.say("s.clean_untracked", _DELETE, "bad")
             reading.lose(step, "untracked_files")
         elif sub == "branch" and (
-            "D" in (short := "".join(re.split("[ut]", f[1:])[0] for f in flags if f[1:2] != "-"))
+            "D" in (short := "".join(f[1:].split("u")[0] for f in flags if f[1:2] != "-"))
             or (("d" in short or "--delete" in flags) and force)
         ):
             step.say("s.delete_branch", _DELETE, "bad", name=_names(words[1:]))

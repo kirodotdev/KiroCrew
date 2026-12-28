@@ -194,7 +194,8 @@ def _constants(tree: ast.Module) -> dict[str, tuple[int, str]]:
                 return {}
             stores[node.id] += not isinstance(node.ctx, ast.Load)
         elif isinstance(node, ast.Attribute):
-            if node.attr in _REBINDERS:
+            # A frame's or a function's own namespace can store any name.
+            if node.attr in _REBINDERS or node.attr.startswith(("__", "f_")):
                 return {}
             # ``__main__.name = ...`` stores a module name too.
             stores[node.attr] += not isinstance(node.ctx, ast.Load)
