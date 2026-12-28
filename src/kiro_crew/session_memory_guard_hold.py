@@ -88,7 +88,7 @@ def session_engines(manager: Any) -> list[tuple[str, Any, int]]:
     The pid is the one the guard reads for the session (``session_runtime_pids``). The
     id is ``""`` before the session has one, and the runtime is None for a session that
     runs on a process of its own. A runtime no session entry holds (a sub-agent's
-    companion, the background runtime) follows as ``("", runtime, pid)``. On the loop.
+    companion, the background runtime, a process only a sub-agent's claim holds) follows as ``("", runtime, pid)``. On the loop.
     """
     found: list[tuple[str, Any, int]] = []
     for _key, pid, session in manager._cleanup_boundary().session_runtime_pids():
@@ -97,6 +97,16 @@ def session_engines(manager: Any) -> list[tuple[str, Any, int]]:
         runtime = getattr(client, "_runtime", None)
         found.append((acp_id if isinstance(acp_id, str) else "", runtime, pid))
     found.extend(("", runtime, pid) for runtime, pid in manager._companion_runtimes())
+    # A process only a sub-agent still holds: its principal's session is gone and it is
+    # no companion, so the tenancy claim is the one record of it.
+    from kiro_crew.runtime_ownership import RUNTIME_TENANCY
+
+    seen = {pid for _id, _runtime, pid in found}
+    found.extend(
+        ("", runtime, pid)
+        for runtime, pid in RUNTIME_TENANCY.claimed_session_runtimes()
+        if pid not in seen
+    )
     return found
 
 
