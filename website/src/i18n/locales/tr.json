@@ -7275,6 +7275,7 @@
       "discard_and_close_terminals_title": "Düzenlemeler atılıp terminaller kapatılsın mı?",
       "fixed_views_stay_open": "Değişiklikler, Yapıtlar ve Dosyalar görünümleri açık kalır",
       "last_copy_files_lost": "Bu dosyalar diskte yok; kapatırsanız kalan tek kopyaları da atılır.",
+      "unsaved_comments_lost": "Bu dosyalarda kaydedilmemiş yorumlar var; kapatmak bu yorumları siler.",
       "unread_files_error": "Bu dosyalar diskten okunamadı, bu nedenle tek kopya açık sekmelerinde olabilir.",
       "unsaved_files_lost": "Bu dosyalardaki kaydedilmemiş düzenlemeler kaybolacak."
     },

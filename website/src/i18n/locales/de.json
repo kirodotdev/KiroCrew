@@ -2305,6 +2305,7 @@
       "discard_and_close_terminals_title": "Änderungen verwerfen und Terminals schließen?",
       "fixed_views_stay_open": "Die Ansichten Änderungen, Artefakte und Dateien bleiben geöffnet",
       "last_copy_files_lost": "Diese Dateien sind nicht auf dem Datenträger; sie zu schließen verwirft ihre einzige verbleibende Kopie.",
+      "unsaved_comments_lost": "Diese Dateien haben nicht gespeicherte Kommentare; sie zu schließen verwirft diese Kommentare.",
       "unread_files_error": "Diese Dateien konnten nicht von der Festplatte gelesen werden; die offenen Tabs enthalten womöglich die einzige Kopie.",
       "unsaved_files_lost": "Diese Dateien enthalten nicht gespeicherte Änderungen, die verloren gehen."
     },
