@@ -377,6 +377,7 @@ def _calls_channel_approve(entries: object) -> bool:
     for another id, such as ``/api/channels/presets``, reaches no channel and is not counted.
     """
     from kiro_crew.dashboard.token_auth_app_scope import (
+        _URL_PATH_SEP,
         EXACT_API_ENTRY_MARK,
         _api_pattern_matches,
     )
@@ -386,7 +387,7 @@ def _calls_channel_approve(entries: object) -> bool:
             continue
         pattern = entry.strip()
         exact = pattern.startswith(EXACT_API_ENTRY_MARK)
-        parts = (pattern[len(EXACT_API_ENTRY_MARK) :] if exact else pattern).split("/")
+        parts = (pattern[len(EXACT_API_ENTRY_MARK) :] if exact else pattern).split(_URL_PATH_SEP)
         segments = []
         for i, fixed in enumerate(_CHANNEL_APPROVE_ROUTE):
             if fixed is not None:
@@ -397,7 +398,7 @@ def _calls_channel_approve(entries: object) -> bool:
                 part = part[:-1].ljust(8, "0")
             issued = len(part) == 8 and set(part) <= set("0123456789abcdef")
             segments.append(part if issued else "0" * 8)
-        if _api_pattern_matches(pattern, "/".join(segments)):
+        if _api_pattern_matches(pattern, _URL_PATH_SEP.join(segments)):
             return True
     return False
 
