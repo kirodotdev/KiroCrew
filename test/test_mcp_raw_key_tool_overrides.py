@@ -9,7 +9,9 @@ Kiro global that declares ``playwright-mcp`` itself the toggle must reach that
 declared mount rather than the raw key's ``playwright-mcp-2``. The last three cases
 drive ``POST /api/mcp/toggle-tool``, which a change card or a direct call sends: the
 alias edits the raw Kiro global entry, an alias of two raw keys is refused, and a
-name the store holds itself keeps its list under that name.
+name the store holds itself keeps its list under that name. The two cases after
+them drive ``POST /api/mcp/toggle``: a name the store or a provider global holds
+itself is switched off there, and the raw Kiro global key is left as it was.
 """
 
 from __future__ import annotations
@@ -352,3 +354,58 @@ async def test_toggle_tool_keeps_the_list_under_a_name_the_store_holds(
     assert response.status == 200
     servers = json.loads(home.kiro_global.read_text(encoding="utf-8"))["mcpServers"]
     assert servers == {RAW: raw, ALIAS: {"disabledTools": [TOOL]}}
+
+
+async def _toggle_server(name: str, *, enabled: bool) -> web.Response:
+    return await mcp_mod.api_mcp_toggle(_owner_request({"name": name, "enabled": enabled}))
+
+
+@pytest.mark.asyncio
+async def test_server_switch_off_lands_in_the_store_that_holds_the_name(
+    home: SimpleNamespace,
+) -> None:
+    """The store holds ``playwright-mcp`` and the Kiro global a different server under
+    the raw key, mounted beside it as ``playwright-mcp-2``. Switching the row off mutes
+    the store's entry, so it stays off after a rebuild, and the raw key is untouched."""
+    raw = {"command": home.commands["raw"]}
+    store_entry = {"command": home.commands["global"]}
+    _write(home.store, {ALIAS: store_entry})
+    _write(home.kiro_global, {RAW: raw})
+    before = home.kiro_global.read_bytes()
+
+    response = await _toggle_server(ALIAS, enabled=False)
+
+    assert response.status == 200
+    assert home.kiro_global.read_bytes() == before
+    stored = json.loads(home.store.read_text(encoding="utf-8"))["mcpServers"]
+    assert stored == {ALIAS: dict(store_entry, disabled=True)}
+    agent_mod.rebuild_agent_config(refresh_forks=False)
+    mounted = _mounted()
+    assert mounted[ALIAS]["command"] == home.commands["global"]
+    assert mounted[ALIAS].get("disabled") is True
+    others = [v for k, v in mounted.items() if k != ALIAS]
+    assert [v["command"] for v in others] == [home.commands["raw"]]
+    assert not [v for v in others if v.get("disabled")]
+
+
+@pytest.mark.asyncio
+async def test_server_switch_off_of_a_provider_held_name_leaves_the_raw_key(
+    home: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A provider global holds ``playwright-mcp``: the flag goes on a stub under that
+    name in the Kiro global, never on the raw key whose alias it is."""
+    from kiro_crew.dashboard.handlers import mcp_config_entries
+
+    provider = tmp_path / "provider-mcp.json"
+    _write(provider, {ALIAS: {"command": home.commands["global"]}})
+    scopes = [SimpleNamespace(id="provider", global_json=provider)]
+    monkeypatch.setattr(mcp_mod, "_extra_mcp_scopes", lambda: scopes)
+    monkeypatch.setattr(mcp_config_entries, "_extra_mcp_scopes", lambda: scopes)
+    raw = {"command": home.commands["raw"]}
+    _write(home.kiro_global, {RAW: raw})
+
+    response = await _toggle_server(ALIAS, enabled=False)
+
+    assert response.status == 200
+    servers = json.loads(home.kiro_global.read_text(encoding="utf-8"))["mcpServers"]
+    assert servers == {RAW: raw, ALIAS: {"disabled": True}}

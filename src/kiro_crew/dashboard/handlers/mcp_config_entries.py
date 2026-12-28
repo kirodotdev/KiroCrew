@@ -459,6 +459,19 @@ def _name_held_elsewhere(name: str) -> bool:
     return False
 
 
+def _kiro_global_key_for_row(servers: Any, name: str) -> str | None:
+    """The Kiro global key a switch on the row *name* edits, or ``None``.
+
+    The row's exact key, else the one raw key whose alias it is -- unless the Kiro
+    Crew store or a provider global holds *name* itself: that entry is the mount and
+    the raw key mounts beside it as another server (:func:`_name_held_elsewhere`).
+    Raises :class:`AmbiguousServerKey` for an alias of several raw keys.
+    """
+    if name in servers or not _name_held_elsewhere(name):
+        return _config_key_for(servers, name)
+    return None
+
+
 def _set_kirocrew_entry(
     name: str,
     *,

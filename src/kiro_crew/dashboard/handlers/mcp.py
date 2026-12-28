@@ -73,8 +73,8 @@ from kiro_crew.dashboard.handlers.mcp_config_entries import (
     STORE_NOT_WRITTEN,
     _apply_kirocrew_change,
     _find_server_spec_anywhere,
+    _kiro_global_key_for_row,
     _kirocrew_entry_is_muted,
-    _name_held_elsewhere,
     _plan_shared_files,
     _remove_kirocrew_entry,
     _set_kirocrew_entry,
@@ -643,9 +643,9 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
         # rebuild kept mounting the entry the flag never reached. A name that is
         # the alias of several raw keys is refused rather than guessed: the flag
         # would land on an entry the user did not name, or on a stub none of
-        # them reads.
+        # them reads. A name another store holds itself is switched in that store.
         try:
-            key = _config_key_for(servers, name)
+            key = await asyncio.to_thread(_kiro_global_key_for_row, servers, name)
         except AmbiguousServerKey as exc:
             return web.json_response(
                 {"error": str(exc), "code": "mcp_server_name_ambiguous"}, status=409
@@ -811,14 +811,12 @@ async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
         # disabledTools that the mounted entry never reads. An alias of
         # several raw keys is refused rather than guessed. A name another store
         # holds itself is that store's mount, so its list stays under the name.
-        key: str | None = None
-        if server in servers or not await asyncio.to_thread(_name_held_elsewhere, server):
-            try:
-                key = _config_key_for(servers, server)
-            except AmbiguousServerKey as exc:
-                return web.json_response(
-                    {"error": str(exc), "code": "mcp_server_name_ambiguous"}, status=409
-                )
+        try:
+            key = await asyncio.to_thread(_kiro_global_key_for_row, servers, server)
+        except AmbiguousServerKey as exc:
+            return web.json_response(
+                {"error": str(exc), "code": "mcp_server_name_ambiguous"}, status=409
+            )
         if key is None:
             # Server may exist in another scope (agent config, ~/.claude.json)
             # but not in kiro global mcp.json. Create a stub entry to hold
@@ -1320,6 +1318,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _laid_over,
         _mounted_shared_entry,
         _muted_raw_keys,
+        _name_held_elsewhere,
         _plan_kirocrew,
         _remove_from_agent_file,
         _replace_kirocrew_spec,
