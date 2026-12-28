@@ -10338,6 +10338,8 @@
         "throttle_resuming": "Anfragen werden gedrosselt — diese Antwort wird fertiggestellt…"
       },
       "gatewayNotice": {
+        "bot_chat_not_saved": "Neue Nachrichten in diesem Chat werden nicht gespeichert. Kopiere, was du behalten möchtest.",
+        "chat_not_saved": "Neue Nachrichten in diesem Chat werden nicht gespeichert. Starte einen neuen Chat, um Nachrichten zu schreiben, die gespeichert werden.",
         "context_overflow_compacting": "Dieser Chat ist zu groß zum Senden. Er wird komprimiert, damit es weitergeht.",
         "context_overflow_removing_images": "Dieser Chat ist zu groß zum Senden. Die Bilder werden entfernt, damit es weitergeht.",
         "terminal_output_not_read": "Der Agent kann die Ausgabe dieses Befehls nicht sehen. Füge sie in deine Nachricht ein, wenn der Agent sie braucht.",

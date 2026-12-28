@@ -10106,6 +10106,8 @@
         "throttle_resuming": "请求触发限流，正在完成此回答…"
       },
       "gatewayNotice": {
+        "bot_chat_not_saved": "此聊天中的新消息不会保存。请复制你想保留的内容。",
+        "chat_not_saved": "此聊天中的新消息不会保存。请开始一个新聊天，在那里写的消息会保存。",
         "context_overflow_compacting": "这个聊天太大，发不出去。为了继续，正在压缩它。",
         "context_overflow_removing_images": "这个聊天太大，发不出去。为了继续，正在去掉其中的图片。",
         "terminal_output_not_read": "智能体看不到这条命令的输出。如果智能体需要，请把它粘贴到你的消息里。",
