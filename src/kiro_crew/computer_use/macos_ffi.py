@@ -1204,6 +1204,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _dict_float,
         _dict_int,
         _dict_str,
+        _dict_text,
         _image_has_content,
         _listed,
         _pixel_layout,

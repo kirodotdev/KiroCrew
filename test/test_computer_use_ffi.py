@@ -46,6 +46,7 @@ What is asserted, and why each one is worth a test:
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import struct
 
@@ -277,15 +278,20 @@ class _FakeCF:
         text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
         return self.heap.new(_TID_STRING, text)
 
-    def _string_length(self, ref):
+    def _string_length(self, ref):  # in UTF-16 code units, as the real call counts
         payload = self.heap.payload(ref)
-        return len(payload) if isinstance(payload, str) else 0
+        if not isinstance(payload, str):
+            return 0
+        return len(payload.encode("utf-16-le", "surrogatepass")) // 2
 
     def _string_get(self, ref, buf, size, encoding):
         payload = self.heap.payload(ref)
         if not isinstance(payload, str):
             return False
-        encoded = payload.encode("utf-8")
+        try:
+            encoded = payload.encode("utf-8")
+        except UnicodeEncodeError:  # an unpaired surrogate: the real call fails too
+            return False
         if len(encoded) + 1 > _num(size):
             return False
         buf.value = encoded
@@ -1459,6 +1465,59 @@ def test_window_list_skips_entries_missing_an_id_or_pid(fakes: _Fakes):
     bad = fakes.new_dict({macos_ffi.CG_WINDOW_OWNER_NAME: fakes.new_string("Nameless")})
     fakes.cg.window_list_handle = fakes.new_array([bad, good])
     assert [w.pid for w in macos_ffi.window_list()] == [11]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [None, "", 7, "no key", "Payroll\ud83d", "\x00Payroll", "not asked"],
+    ids=["absent", "empty", "number", "no-key", "surrogate", "leading-nul", "not-asked"],
+)
+def test_window_list_keeps_an_unread_title_apart_from_an_empty_one(fakes, monkeypatch, name):
+    """macOS leaves ``kCGWindowName`` out of another app's windows without Screen
+    Recording, so only a name string read back is a title, the empty one included. A
+    name that does not decode, and one the caller did not ask for, are not read either."""
+    real = macos_ffi.cf_string
+
+    @contextlib.contextmanager
+    def no_name_key(key: str):
+        with real(key) as ref:
+            yield None if key == macos_ffi.CG_WINDOW_NAME else ref
+
+    if name == "no key":  # the key's own CFString could not be made
+        monkeypatch.setattr(macos_ffi, "cf_string", no_name_key)
+    entry = {
+        macos_ffi.CG_WINDOW_NUMBER: fakes.new_number(5),
+        macos_ffi.CG_WINDOW_OWNER_PID: fakes.new_number(11),
+    }
+    if name is not None:
+        value = fakes.new_string(name) if isinstance(name, str) else fakes.new_number(name)
+        entry[macos_ffi.CG_WINDOW_NAME] = value
+    fakes.cg.window_list_handle = fakes.new_array([fakes.new_dict(entry)])
+    (window,) = macos_ffi.window_list(titles=name != "not asked")
+    assert (window.title, window.title_read, window.owner_name) == ("", name == "", "")
+
+
+@pytest.mark.parametrize(
+    ("name", "title", "read"),
+    [
+        ("Agenda\x00Payroll", "Agenda", False),
+        ("Agenda\x00", "Agenda", False),
+        ("\U0001f600 Payroll", "\U0001f600 Payroll", True),
+    ],
+    ids=["nul-after-prefix", "nul-last", "surrogate-pair"],
+)
+def test_window_list_reads_a_title_cut_at_a_nul_as_not_read(fakes, name, title, read):
+    """A NUL ends the decode, so the text after it is never judged: that title is not
+    read, and ``title`` keeps the text before the NUL, as the other tools read it. A
+    character outside the BMP is two UTF-16 units on both sides, so it stays read."""
+    entry = {
+        macos_ffi.CG_WINDOW_NUMBER: fakes.new_number(5),
+        macos_ffi.CG_WINDOW_OWNER_PID: fakes.new_number(11),
+        macos_ffi.CG_WINDOW_NAME: fakes.new_string(name),
+    }
+    fakes.cg.window_list_handle = fakes.new_array([fakes.new_dict(entry)])
+    (window,) = macos_ffi.window_list()
+    assert (window.title, window.title_read) == (title, read)
 
 
 def test_window_list_of_null_is_empty(fakes: _Fakes):

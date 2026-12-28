@@ -206,9 +206,11 @@ def test_the_custom_agent_row_fits_its_budget():
 
 
 #: The same bound for :data:`DESKTOP_CHAT_TOOLS`, in every request of a desktop agent chat
-#: beside its agent's row: 4,643 measured with :func:`_schema_tokens` (3,137 for the eleven
+#: beside its agent's row: 4,643 measured with :func:`_schema_tokens` (3,137 for eleven
 #: Computer Use tools, 1,506 for the five the chat is given; ``computer_click`` 660,
-#: ``computer_drag`` 624, ``screen_draw`` 830), plus 5%, the next 50 up.
+#: ``computer_drag`` 624, ``screen_draw`` 830), plus 5%, the next 50 up; then +173 for
+#: ``computer_list_windows``, the twelfth Computer Use tool (4,643 -> 4,816, 3,310 for
+#: the twelve, inside the budget).
 DESKTOP_CHAT_TOOL_BUDGET = 4_900
 
 

@@ -224,7 +224,7 @@ _REASON_SKY_WINDOW_GONE = (
 )
 
 
-class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
+class MacOSBackend(live_capture_macos.MacOSLiveFrame, apps_macos.MacOSWindows, ComputerUseBackend):
     """Accessibility + CoreGraphics driver for macOS.
 
     Constructing this class does NOT load a framework: the FFI layer binds lazily

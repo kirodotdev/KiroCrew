@@ -3881,7 +3881,7 @@ Managed servers, registered by `agent._MANAGED_MCP_SERVERS` and installed into
 |--------|---------|-------|
 | `kirocrew-cron` | `kirocrew mcp-cron` (`mcp_cron.py` + `mcp_cron_*.py`) | `cron_add`, `cron_list`, `cron_update`, `cron_remove`, `cron_remove_all`, `cron_pause`, `cron_resume`, `cron_trigger`, `cron_secret_request` |
 | `kirocrew-core` | `kirocrew mcp-core` (`mcp_core.py` + `mcp_core_parts/` + `mcp_tools/`) | spawn/subagent, learn, task, messaging, artifact, workflow, knowledge and session-directive tools (see below) |
-| `kirocrew-computer` | `kirocrew mcp-computer` (`mcp_computer.py`) | `computer_list_apps`, `computer_launch_app`, `computer_get_state`, `computer_click`, `computer_drag`, `computer_type_text`, `computer_press_key`, `computer_set_value`, `computer_scroll`, `computer_perform_action`, `computer_end_turn` |
+| `kirocrew-computer` | `kirocrew mcp-computer` (`mcp_computer.py`) | `computer_list_apps`, `computer_list_windows`, `computer_launch_app`, `computer_get_state`, `computer_click`, `computer_drag`, `computer_type_text`, `computer_press_key`, `computer_set_value`, `computer_scroll`, `computer_perform_action`, `computer_end_turn` |
 | `kirocrew-dashboard` | `kirocrew mcp-dashboard` (`mcp_dashboard.py` + `mcp_dashboard_*.py`; its tool list in `mcp_dashboard_tool_list.py`) | `chat_folder_tree`, `chat_folder_create`, `chat_folder_move`, `chat_folder_update`, `chat_folder_move_session`, `chat_folder_delete`, `chat_tag_list`, `chat_tag_create`, `chat_tag_update`, `chat_tag_assign`, `chat_tag_column_list`, `chat_tag_column_create`, `chat_tag_column_move`, `session_move_to_column`, `chat_session_pin`, `chat_session_pin_move`, `session_create`, `session_fork`, `session_stop`, `session_end_wait`, `session_retry`, `session_continue`, `session_set_model`, `session_reload`, `session_rename`, `session_generate_title`, `session_set_color`, `session_set_note`, `session_close`, `session_revive`, `session_history_list`, `session_send`, `session_broadcast`, `session_status`, `session_adopt`, `session_handoff`, `session_release`, `session_read_message`, `session_summary`, `session_queue`, `work_dispatch`, `session_run_queued` |
 | `kirocrew-work` | `kirocrew mcp-work` (`mcp_work.py`) | `work_brief`, `work_report`, `work_ledger_read`, `work_ledger_rebuild`, `work_ask_record`, `work_ledger_record`, `accept_eval` |
 | `kirocrew-crew-log` | `kirocrew mcp-crew-log` (`mcp_crew_log.py`) | `crew_log_list`, `crew_log_read`, `crew_log_projection` |
@@ -7057,7 +7057,7 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 | a custom agent (`CUSTOM_AGENT_JOB_TOOLS`) | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait` | 3,050 (`CUSTOM_AGENT_JOB_TOOL_BUDGET`) |
 
 A desktop agent chat (Ask Kiro Crew) keeps `DESKTOP_CHAT_TOOLS` loaded beside its agent's
-row: the eleven `computer_*` tools and the five session and drawing tools only that chat is
+row: the twelve `computer_*` tools and the five session and drawing tools only that chat is
 given, of those its spec mounts (`desktop_chat_tool_ids`, budget 4,900). The handshake adds
 them for a process whose founding session is such a chat
 (`identity.is_desktop_chat_key`), with and without the loader in the spec. Nearly every
@@ -7066,7 +7066,7 @@ front of it cost 1.35 s (median). On KAS the chat founds and joins no shared cha
 (`desktop_agent_chat`, `chat_sharing_ineligible_reason`), so no other chat's list changes.
 Its own sub-agents and workflow steps on that process take the list too. The five are never
 given to them (`desktop_agent_sessions.with_desktop_tools`), so one that mounts
-`kirocrew-computer` carries the eleven, 3,137 schema tokens a request, against a process and
+`kirocrew-computer` carries the twelve, 3,310 schema tokens a request, against a process and
 a start of its own. A loaded tool gives no right: every call is judged by its caller as before.
 
 A row reaches the engine through the `initialize` request of the process the agent's
@@ -7626,11 +7626,11 @@ kept as a user-installed server.
 ### The one deliberate exception
 
 `kirocrew computer call <tool>` has **no MCP twin, on purpose.** It is not a
-capability; it is a human debug and repro harness that runs the eleven existing
+capability; it is a human debug and repro harness that runs the twelve existing
 `computer_*` tools through the same gated chokepoint (optionally a JSON array of
 them in one process, so `element_index` values stay resolvable across calls). The
 MCP-first rule exists so the model gets a structured tool instead of shelling
-out, and the model already has all eleven. A tool that runs other tools would let a
+out, and the model already has all twelve. A tool that runs other tools would let a
 model launder one per-call gate decision into many, so do NOT add an MCP tool
 for `kirocrew computer call`.
 
