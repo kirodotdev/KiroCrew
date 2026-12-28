@@ -1155,6 +1155,16 @@ def _materialized_kiro_agent(agent_name: str | None, project_dir: str | None = N
 # substituted" marker is worse than none at all.
 _CONFIG_AGENT_ALIAS_SNAPSHOT: tuple[frozenset[str], str, bool] = (frozenset(), "", False)
 
+# What the record decoder reads on the event loop instead of loading config:
+# roster keys, member ids, the default template, ready, the load's ticket.
+_DEFAULT_TEMPLATE_MEMBER_RECORD_SNAPSHOT: tuple[frozenset[str], frozenset[str], str, bool, int] = (
+    frozenset(),
+    frozenset(),
+    "",
+    False,
+    0,
+)
+
 
 def publish_agent_alias_snapshot(config: "KiroCrewConfig") -> None:
     """Publish *config*'s alias table for the filesystem-free display resolver.
@@ -1179,8 +1189,59 @@ def agent_alias_snapshot() -> tuple[frozenset[str], str, bool]:
     return _CONFIG_AGENT_ALIAS_SNAPSHOT
 
 
+#: Discarded sections that hold the roster or ``agent.default_agent``.
+_DEFAULT_TEMPLATE_ROSTER_SECTIONS = frozenset({"*", "agent", "agents"})
+
+
+def default_template_roster_unread(config: object) -> bool:
+    """Whether *config*'s load missed a layer or discarded a roster section.
+
+    The layer flags are ``read_as_defaults``'s, read here so a load imports
+    nothing more. Then a missing member row is no proof the member is gone.
+    """
+    degraded = getattr(config, "_read_degraded_sections", None) or frozenset()
+    return bool(
+        getattr(config, "_base_unreadable", False)
+        or getattr(config, "_overlay_unreadable", False)
+        or getattr(config, "_config_layer_unread", False)
+        or degraded & _DEFAULT_TEMPLATE_ROSTER_SECTIONS
+    )
+
+
+def publish_default_template_member_record_snapshot(config: "KiroCrewConfig", ticket: int) -> None:
+    """Publish the decoder's snapshot, not ready when the roster was not read whole.
+
+    A read that raises publishes it not ready too. A *ticket* older than the
+    published one is dropped.
+    """
+    global _DEFAULT_TEMPLATE_MEMBER_RECORD_SNAPSHOT
+    snapshot: tuple[frozenset[str], frozenset[str], str, bool, int]
+    snapshot = (frozenset(), frozenset(), "", False, ticket)
+    try:
+        snapshot = (
+            frozenset(config.agents),
+            frozenset(
+                i
+                for member in config.agents.values()
+                if isinstance(i := getattr(member, "member_id", None), str) and i
+            ),
+            default_template(config),
+            not default_template_roster_unread(config),
+            ticket,
+        )
+    finally:
+        with _CONFIG_AUTOCOMPACT_LOCK:
+            if ticket >= _DEFAULT_TEMPLATE_MEMBER_RECORD_SNAPSHOT[4]:
+                _DEFAULT_TEMPLATE_MEMBER_RECORD_SNAPSHOT = snapshot
+
+
+def default_template_member_record_snapshot() -> tuple[frozenset[str], frozenset[str], str, bool]:
+    """``(member_names, member_ids, default_template, ready)``."""
+    return _DEFAULT_TEMPLATE_MEMBER_RECORD_SNAPSHOT[:4]
+
+
 # Snapshot of the auto-compaction threshold, refreshed by every successful
-# :meth:`KiroCrewConfig.load`, for the same reason as the two snapshots above:
+# :meth:`KiroCrewConfig.load`, for the same reason as the snapshots above:
 # the read path (``SessionManager._compaction_gate_decision``) runs on the event
 # loop after every turn, so it must never stat/read/validate config.json itself.
 #
@@ -1195,8 +1256,10 @@ def agent_alias_snapshot() -> tuple[frozenset[str], str, bool]:
 # Loads run concurrently (prompt assembly, background threads), so without
 # ordering an older load finishing last would republish the value it read before
 # a newer write -- leaving live sessions compacting at an obsolete threshold
-# until something loaded again. The two snapshots above carry the same race; the
-# consequence there is a display marker, which is why only this one is ordered.
+# until something loaded again. The alias and materialized-agent snapshots above
+# carry the same race; the consequence there is a display marker, which is why
+# they are not ordered. The record decoder's snapshot is ordered the same way,
+# since a stale roster changes what a record decodes as.
 #
 # A ticket rather than the files' newest ``st_mtime_ns``, because this ordering
 # must be monotonic and an mtime is not. Deleting the newer of the two config
@@ -1216,9 +1279,10 @@ _CONFIG_AUTOCOMPACT_TICKET: int = 0
 _CONFIG_AUTOCOMPACT_ISSUED: int = 0
 
 #: Serializes the ticket draw and the compare-and-set in
-#: :func:`publish_autocompact_pct`. Held ONLY on those two write paths, each of
-#: which runs inside ``load()`` and is therefore already doing file I/O and schema
-#: validation -- the lock is free by comparison. The READ path
+#: :func:`publish_autocompact_pct`, and the decoder snapshot's compare-and-set in
+#: :func:`publish_default_template_member_record_snapshot`. Held ONLY on those
+#: write paths, each of which runs inside ``load()`` and is therefore already
+#: doing file I/O and schema validation -- the lock is free by comparison. The READ path
 #: (:func:`published_autocompact_pct`) never takes it, which is what keeps the
 #: event loop lock-free; that is the objection the alias snapshot above avoids by
 #: publishing one immutable tuple, and it does not apply to a write-side lock.
