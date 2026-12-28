@@ -7,22 +7,21 @@ custom agent). With ``work_ledger.mount_worker_tools`` on, Kiro Crew mounts the
 server for one session only, narrowed to those two tools
 (docs/request-for-change/rfc-dispatched-agent-worker-tools.md).
 
-This module answers the policy questions every mount site asks the same way:
+This module holds the state every site shares, and reads nothing of the ACP layer:
 
-* :func:`enabled` -- the setting, read on every call, failing closed.
-* :func:`note_conductor_created` / :func:`creator_holds_ledger` -- the in-memory
+* :func:`enabled` -- the setting, read on every call, failing closed. Only the
+  mount sites read it; nothing that judges a running session does.
+* :func:`note_conductor_created` / :func:`conductor_created` -- the in-memory
   stamp ``session_control.create_session`` sets when the creator held a ledger,
-  before the eager spawn (RFC §5.1, rule 2). Not persisted: after a restart the
-  binding (rule 1) covers a session that was bound by then.
-* :func:`selected` -- rule 1 or rule 2, for a session that is neither a Bot's
-  thread nor a channel session.
-* :func:`spec_lacks_work_server` -- the agent's own spec does not declare the
-  server in any shape. A spec that does keeps its own entry, grants and tools.
-* :func:`injected` -- all of the above: this session holds the injected mount.
-  The tool-policy route narrows it to :data:`WORKER_TOOLS`, the ledger routes
-  refuse it every conductor verb, and context assembly tells it to report.
-
-The mounting itself lives in :mod:`kiro_crew.acp.worker_tools_mount`.
+  before the eager spawn (RFC §5.1, rule 2).
+* :func:`selected` -- rule 1 (bound) or rule 2 (stamped), for a session that is
+  neither a Bot's thread nor a channel session. Asked by the mount sites only.
+* :func:`record_mount` / :func:`forget_mount` / :func:`mounted_tools` -- what the
+  session's CURRENT start actually received, written by the mount site that
+  composed it (:mod:`kiro_crew.acp.worker_tools_mount`) from the spec that start
+  consumed. The tool policy (:func:`with_worker_tools_include`), the ledger
+  routes and the ``[WORK ITEM]`` note read this record and nothing else, so they
+  cannot disagree with the mount about which spec file or setting applied.
 """
 
 from __future__ import annotations
@@ -30,37 +29,40 @@ from __future__ import annotations
 import logging
 import threading
 from collections import OrderedDict
-from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: The server mounted, and the only tools it lists and runs in such a session.
+#: The server mounted, and the most it lists and runs in such a session.
 WORK_SERVER = "kirocrew-work"
-WORKER_TOOLS: tuple[str, ...] = ("work_brief", "work_report")
-#: The KAS ``tools`` refs and ``allowedTools`` grants for :data:`WORKER_TOOLS`,
-#: the same grant every ``kirocrew-worker`` holds (``agent._WORKER_WORK_GRANTS``).
-WORKER_TOOL_REFS: tuple[str, ...] = tuple(f"@{WORK_SERVER}/{t}" for t in WORKER_TOOLS)
+WORKER_TOOLS: frozenset[str] = frozenset({"work_brief", "work_report"})
 
-#: Conductor-created sessions remembered. In memory, oldest evicted: a session
-#: past the bound keeps the tools only once it is bound (rule 1).
-_STAMPS_KEPT = 4096
+#: Sessions remembered, per record. In memory, oldest evicted: a stamp past the
+#: bound keeps the tools only once the session is bound (rule 1); a mount record
+#: past it is written again by that session's next start.
+_KEPT = 4096
+_lock = threading.Lock()
 _stamps: OrderedDict[str, None] = OrderedDict()
-_stamps_lock = threading.Lock()
+_mounts: OrderedDict[str, frozenset[str]] = OrderedDict()
 
 #: The opener of the context note (``context_blocks`` books it as ``work_item``).
 WORK_ITEM_HEADER = "[WORK ITEM]"
 
 _WORK_ITEM_NOTE = (
     f"{WORK_ITEM_HEADER}\n"
-    "A conductor bound this chat to one work item, and Kiro Crew gave it two tools "
-    "for it: `work_brief` and `work_report`. Call `work_brief` first: the title and "
-    "acceptance it returns are your definition of done. Report with `work_report` at "
-    "each real milestone (`progress`), when something outside the conductor stops "
-    "you (`blocked`), when you need the conductor's decision (`question`), and when "
-    "the acceptance is met (`done`, with the evidence in `artifacts`). Report before "
-    "you stop: a turn that ends without a report wakes nobody.\n"
+    "A conductor bound this chat to one work item, and Kiro Crew gave it {tools} for it. "
+    "Call `work_brief` first: the title and acceptance it returns are your definition "
+    "of done. Report with `work_report` at each real milestone (`progress`), when "
+    "something outside the conductor stops you (`blocked`), when you need the "
+    "conductor's decision (`question`), and when the acceptance is met (`done`, with "
+    "the evidence in `artifacts`). Report before you stop: a turn that ends without a "
+    "report wakes nobody.\n"
     "[End of work item]\n"
 )
+
+
+def worker_tool_refs(tools: frozenset[str] = WORKER_TOOLS) -> tuple[str, ...]:
+    """The ``@kirocrew-work/<tool>`` refs (and KAS grants) for *tools*, sorted."""
+    return tuple(f"@{WORK_SERVER}/{t}" for t in sorted(tools))
 
 
 def enabled() -> bool:
@@ -83,22 +85,25 @@ def _key(session_key: str | None) -> str:
     return ledger_key(session_key or "")
 
 
+def _remember(store: OrderedDict, key: str, value: object) -> None:
+    store[key] = value
+    store.move_to_end(key)
+    while len(store) > _KEPT:
+        store.popitem(last=False)
+
+
 def note_conductor_created(session_key: str) -> None:
     """Stamp *session_key* as created by a session that held a work ledger."""
     key = _key(session_key)
-    if not key:
-        return
-    with _stamps_lock:
-        _stamps[key] = None
-        _stamps.move_to_end(key)
-        while len(_stamps) > _STAMPS_KEPT:
-            _stamps.popitem(last=False)
+    if key:
+        with _lock:
+            _remember(_stamps, key, None)
 
 
 def conductor_created(session_key: str | None) -> bool:
     """Whether *session_key* carries the :func:`note_conductor_created` stamp."""
     key = _key(session_key)
-    with _stamps_lock:
+    with _lock:
         return bool(key) and key in _stamps
 
 
@@ -139,10 +144,11 @@ def _bound(session_key: str) -> bool:
 
 
 def selected(session_key: str | None) -> bool:
-    """Whether the session may get the worker tools: the setting is on and it is
-    bound (rule 1) or a ledger holder created it (rule 2). Blocking.
+    """Whether a start of *session_key* may mount the worker tools: the setting is on
+    and the session is bound (rule 1) or a ledger holder created it (rule 2).
 
-    A Bot's thread and a channel session never are.
+    A Bot's thread and a channel session never are. Blocking. For the mount sites
+    only: a running session is judged by :func:`mounted_tools`.
     """
     if not session_key or _excluded_session(session_key):
         return False
@@ -151,87 +157,68 @@ def selected(session_key: str | None) -> bool:
     return conductor_created(session_key) or _bound(session_key)
 
 
-def spec_lacks_work_server(spec: Any) -> bool:
-    """Whether *spec* declares no ``kirocrew-work`` entry in ``mcpServers``.
-
-    Any declared entry counts, a muted one included: it is the author's, and the
-    spec's own tools and grants stand. A spec that could not be read (``None``,
-    or not a mapping) answers False, so nothing is mounted on a spec nobody read.
-    """
-    if not isinstance(spec, dict):
-        return False
-    servers = spec.get("mcpServers")
-    return not (isinstance(servers, dict) and WORK_SERVER in servers)
+def record_mount(session_key: str, tools: frozenset[str]) -> None:
+    """Record that *session_key*'s current start received ``kirocrew-work`` with *tools*."""
+    key = _key(session_key)
+    granted = frozenset(tools) & WORKER_TOOLS
+    if key and granted:
+        with _lock:
+            _remember(_mounts, key, granted)
 
 
-def spec_withholds_work_server(spec: Any) -> bool:
-    """Whether *spec* withholds ``kirocrew-work`` whole (``excludedTools``,
-    ``managedToolPolicy.excludeServers``, a whole-server deny)."""
-    from kiro_crew.acp.default_crew_servers import withheld_whole
-
-    return bool(withheld_whole(spec, [WORK_SERVER]))
-
-
-def read_spec(agent: str | None, work_dir: Any = None) -> dict[str, Any] | None:
-    """The spec file *agent* runs, project scope first. Blocking."""
-    from kiro_crew.member_mate_tools import _read_template
-
-    if not agent:
-        return None
-    return _read_template(agent, "", work_dir or None)
+def forget_mount(session_key: str | None) -> None:
+    """Record that *session_key*'s current start received no injected ``kirocrew-work``."""
+    key = _key(session_key)
+    if key:
+        with _lock:
+            _mounts.pop(key, None)
 
 
-def _spec_qualifies(spec: Any) -> bool:
-    """*spec* declares no ``kirocrew-work``, does not withhold it, and grants tools."""
-    if not spec_lacks_work_server(spec) or spec_withholds_work_server(spec):
-        return False
-    # An agent that declares no tools at all stays tool-less.
-    return spec.get("tools") != []
+def mounted_tools(session_key: str | None) -> frozenset[str] | None:
+    """The worker tools *session_key*'s current start received, or ``None`` when it
+    holds no injected mount (its spec's own entry, or none at all)."""
+    key = _key(session_key)
+    with _lock:
+        return _mounts.get(key) if key else None
 
 
-def mounts_for(session_key: str | None, spec: Any) -> bool:
-    """Whether a session of *spec* under *session_key* gets the injected mount.
-
-    The switch-offs of the global settings file (``disabled``, ``disabledTools``)
-    are asked by each mount site, beside its own array. Blocking.
-    """
-    return _spec_qualifies(spec) and selected(session_key)
-
-
-def injected(session_key: str | None, agent: str | None, work_dir: Any = None) -> bool:
-    """Whether *session_key*, running *agent*, holds the injected mount. Blocking."""
-    return selected(session_key) and _spec_qualifies(read_spec(agent, work_dir))
-
-
-def with_worker_tools_include(
-    policy: dict[str, Any] | None, session_key: str, agent: str
-) -> dict[str, Any] | None:
+def with_worker_tools_include(policy: dict | None, session_key: str) -> dict | None:
     """*policy*, a session tool-policy answer, narrowed for an injected session.
 
-    The ``include`` entry for ``kirocrew-work`` names only :data:`WORKER_TOOLS`, so
-    the shared dispatcher lists and runs nothing else from that server on any
-    harness, those that mount a server whole included. Unchanged (``None``
-    included) for every other session. Blocking.
+    The ``include`` entry for ``kirocrew-work`` names only the tools the session's
+    mount received, intersected with any narrower entry the agent's own policy
+    already answers, so the shared dispatcher lists and runs nothing else from
+    that server on any harness. Unchanged (``None`` included) for every other
+    session.
     """
-    if not injected(session_key, agent):
+    tools = mounted_tools(session_key)
+    if tools is None:
         return policy
     out = dict(policy or {})
     include = dict(out.get("include") or {})
-    include[WORK_SERVER] = list(WORKER_TOOLS)
+    authored = include.get(WORK_SERVER)
+    if isinstance(authored, list):
+        tools = tools & frozenset(t for t in authored if isinstance(t, str))
+    include[WORK_SERVER] = sorted(tools)
     out["include"] = include
     return out
 
 
-def work_item_note(session_key: str | None, agent: str | None) -> str:
-    """The ``[WORK ITEM]`` note for an injected session that is bound, else ``""``.
-
-    Blocking: it reads the config, the binding and the spec.
-    """
-    if not session_key or not enabled() or not _bound(session_key):
+def work_item_note(session_key: str | None) -> str:
+    """The ``[WORK ITEM]`` note for a session that holds the injected mount and is
+    bound, else ``""``. Blocking: it reads the binding."""
+    tools = mounted_tools(session_key)
+    if not tools or not session_key or not _bound(session_key):
         return ""
-    return _WORK_ITEM_NOTE if injected(session_key, agent) else ""
+    names = " and ".join(f"`{t}`" for t in sorted(tools))
+    return _WORK_ITEM_NOTE.replace("{tools}", names)
 
 
-def _reset_for_tests() -> None:
-    with _stamps_lock:
+def reset_for_tests() -> None:
+    """Forget every stamp and mount record (the per-test guard's reset)."""
+    with _lock:
         _stamps.clear()
+        _mounts.clear()
+
+
+_reset_for_tests = reset_for_tests

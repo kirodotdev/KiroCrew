@@ -226,6 +226,12 @@ def post_compaction_parts(
         blocks.charge_held(_tool_names_part)
     elif _tool_names_part:
         blocks.append_required(_tool_names_part)
+    # The worker note comes back with the tool names it relies on (``worker_tools``).
+    from kiro_crew.worker_tools import work_item_note
+
+    _work_item = work_item_note(session_key)
+    if _work_item:
+        blocks.append_required(_work_item)
     from kiro_crew.config import load_memo
 
     # The reply-style block is session-start context too, and unlike

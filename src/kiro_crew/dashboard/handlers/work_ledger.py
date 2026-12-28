@@ -90,7 +90,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _refuse_non_internal,
         _refuse_unattested,
         _refuse_worker_tools_only,
-        _slot_agent,
         _worker_binding,
         caller_admission_with_route,
         contained_channel_caller,

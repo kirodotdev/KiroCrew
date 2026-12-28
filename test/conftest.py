@@ -338,6 +338,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _reset_subagent_memory_price_holders,
     _reset_subagent_not_due_memo,
     _reset_waiting_sends,
+    _reset_worker_tools_records,
     _reset_ws_close_log_budget,
     _restore_autonudge_singleton,
     _restore_default_child_watcher,

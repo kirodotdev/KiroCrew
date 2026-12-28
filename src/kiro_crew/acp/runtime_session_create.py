@@ -58,10 +58,10 @@ from kiro_crew.acp.mcp_projection_fingerprint import projection_fingerprint
 from kiro_crew.acp.mcp_prune import PruneResult, prune_session_servers, record_pruned
 from kiro_crew.acp.mcp_reattempt import retried_over_loopback
 from kiro_crew.acp.mcp_relay_note import record_stand_ins
+from kiro_crew.acp.mcp_settle_log import _log_mcp_settle_times  # noqa: F401
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
 from kiro_crew.acp.runtime_models import _substitute_model_from_advisory
-from kiro_crew.acp.runtime_session_mcp_settle import _log_mcp_settle_times  # noqa: F401
 from kiro_crew.acp.runtime_session_setup import (
     _as_sent,
     _disable_check_scope,
@@ -577,6 +577,10 @@ async def create_session(
         agent_name=agent or self._agent,
         session_work_dir=session_work_dir,
         stub_token=stub_token,
+        spec=consumed_spec if isinstance(consumed_spec, dict) else ref_spec,
+        permission_surface_owned=(
+            harness_state is not None and self._harness.permission_surface_owned(harness_state)
+        ),
     )
     _add_start_phase(compose_steps, "session_new.compose.mcp", compose_mcp_t0)
     mirror_used = mirrored is not None

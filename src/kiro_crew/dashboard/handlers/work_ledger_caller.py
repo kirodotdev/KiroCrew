@@ -137,7 +137,7 @@ async def _caller_key(
             "restricted_session",
             "The work ledger is not available in this session mode.",
         )
-    worker_only = await _refuse_worker_tools_only(state, sk, operation)
+    worker_only = _refuse_worker_tools_only(sk, operation)
     if worker_only is not None:
         return None, worker_only
     # Off the loop, right before the synchronous judgement: the code-channel store
@@ -199,38 +199,23 @@ async def _caller_key(
 _WORKER_TOOL_OPERATIONS = frozenset({"work_brief", "work_report"})
 
 
-def _slot_agent(state: DashboardState, sk: str) -> str:
-    """The agent the slot behind *sk* runs, or ``""``, under any of its spellings."""
-    folded = session_ledger.ledger_key(sk)
-    for candidate in (sk, folded, f"dashboard_{folded}"):
-        try:
-            slot = state.get_slot(candidate)
-        except Exception:  # pragma: no cover - a slot read must not 500
-            continue
-        if slot is not None:
-            return str(getattr(slot, "agent", "") or "")
-    return ""
-
-
-async def _refuse_worker_tools_only(
-    state: DashboardState, sk: str, operation: str
-) -> web.Response | None:
+def _refuse_worker_tools_only(sk: str, operation: str) -> web.Response | None:
     """Refuse a conductor route to a session that holds only the injected worker mount.
 
     The second line behind the ``include`` narrowing
     (rfc-dispatched-agent-worker-tools.md §6.2): a session Kiro Crew gave
-    ``work_brief`` and ``work_report`` (``worker_tools.injected``) reaches no other
+    ``work_brief`` and ``work_report`` (``worker_tools.mounted_tools``) reaches no other
     ledger route, by any server, so it can never open a ledger with ``goal`` and
     dispatch on its own. A spec that declares ``kirocrew-work`` itself is not
     such a session and keeps every route its spec gives it.
     """
     if operation in _WORKER_TOOL_OPERATIONS:
         return None
-    from kiro_crew import worker_tools
+    from kiro_crew.worker_tools import mounted_tools
 
-    # shortcut: the agent's user-level spec is read, not a project-level one of the
-    # same name; read the session's own folder too if a conductor ships a project spec.
-    if not await asyncio.to_thread(worker_tools.injected, sk, _slot_agent(state, sk)):
+    # The record the session's own mount wrote, so the refusal holds as long as the
+    # mount does, whatever the setting reads now.
+    if mounted_tools(sk) is None:
         return None
     _audit(sk, operation, "denied", error="worker_tools_only")
     return _refuse_403(

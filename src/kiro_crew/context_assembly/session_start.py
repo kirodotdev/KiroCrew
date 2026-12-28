@@ -425,10 +425,10 @@ def build_session_context(
     # A chat Kiro Crew gave the two worker tools, while it is bound: what to call
     # first and when to report (``worker_tools``). Required, for the reason the
     # tool names are: without it the agent may never report. Empty for every
-    # other session, and while ``work_ledger.mount_worker_tools`` is off.
+    # other session, and for one whose current start received no injected mount.
     from kiro_crew.worker_tools import work_item_note
 
-    work_item = work_item_note(session_key, agent)
+    work_item = work_item_note(session_key)
     if work_item:
         append_required(work_item)
 

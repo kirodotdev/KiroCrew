@@ -478,6 +478,10 @@ async def load_session(
         agent_name=active_agent,
         session_work_dir=session_work_dir,
         stub_token=stub_token,
+        spec=consumed_spec if isinstance(consumed_spec, dict) else ref_spec,
+        permission_surface_owned=(
+            harness_state is not None and self._harness.permission_surface_owned(harness_state)
+        ),
     )
     _add_start_phase(compose_steps, "session_load.compose.mcp", compose_mcp_t0)
     mirror_used = mirrored is not None

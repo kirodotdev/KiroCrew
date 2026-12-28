@@ -3,9 +3,8 @@
 rfc-dispatched-agent-worker-tools.md, Phase 1: with ``work_ledger.mount_worker_tools``
 on, a session a ledger holder created (or one that is bound) whose agent's spec does
 not mount ``kirocrew-work`` gets the server for that session only, on the array hosts
-and on KAS. The tool policy narrows it to the two worker tools, the ledger routes
-refuse the conductor verbs, and the ``[WORK ITEM]`` note appears only while bound.
-Off, or for any other session, nothing changes.
+and on KAS. Each mount site records what the session received; the tool policy, the
+ledger routes and the ``[WORK ITEM]`` note read that record and nothing else.
 """
 
 from __future__ import annotations
@@ -16,28 +15,40 @@ import json
 import pytest
 
 import kiro_crew.validation  # noqa: F401 - break the legacy import cycle first
-from kiro_crew import work_ledger, worker_tools
+from kiro_crew import worker_tools
 from kiro_crew.acp import worker_tools_mount as mount
 from kiro_crew.acp.client import AcpClient, ClaudeAcpClient
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 from kiro_crew.config.section_builders import _build_work_ledger_config
+from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
 
 CHAT_KEY = "dashboard:chat-42-1798000000"
+BOTH = frozenset({"work_brief", "work_report"})
 SPEC = {"tools": ["*"], "mcpServers": {"asana": {"command": "asana-mcp"}}}
 WORK_SPEC = {"tools": ["*"], "mcpServers": {"kirocrew-work": {"command": "k"}}}
 EXCLUDING_SPECS = [
     {"tools": ["*"], "excludedTools": ["@kirocrew-work"]},
     {"tools": ["*"], "managedToolPolicy": {"excludeServers": ["kirocrew-work"]}},
+    {"tools": ["*"], "excludedTools": ["@kirocrew-work/work_report"]},
+    {
+        "tools": ["*"],
+        "permissions": {
+            "rules": [
+                {"capability": "mcp", "effect": "deny", "match": ["kirocrew-work/work_report"]}
+            ]
+        },
+    },
 ]
+EXCLUDING_IDS = ["excludedTools", "excludeServers", "per-tool-exclude", "permissions-deny"]
 
 
-@pytest.fixture(autouse=True)
-def _clean(monkeypatch):
-    worker_tools._reset_for_tests()
+@pytest.fixture
+def on(monkeypatch):
+    """The setting on, no binding, and fresh records."""
+    worker_tools.reset_for_tests()
     monkeypatch.setattr(worker_tools, "enabled", lambda: True)
-    monkeypatch.setattr(work_ledger, "read_binding", lambda key, strict=False: None)
-    yield
-    worker_tools._reset_for_tests()
+    monkeypatch.setattr(worker_tools, "_bound", lambda key: False)
+    return monkeypatch
 
 
 def _off(monkeypatch):
@@ -46,11 +57,7 @@ def _off(monkeypatch):
 
 def _bind(monkeypatch, key=CHAT_KEY):
     bound = worker_tools._key(key)
-    monkeypatch.setattr(
-        work_ledger,
-        "read_binding",
-        lambda k, strict=False: {"conductor": "chat-1", "item_id": "it_1"} if k == bound else None,
-    )
+    monkeypatch.setattr(worker_tools, "_bound", lambda k: worker_tools._key(k) == bound)
 
 
 def _base() -> list[dict]:
@@ -67,108 +74,113 @@ class TestSetting:
         assert _build_work_ledger_config({"mount_worker_tools": True}).mount_worker_tools is True
         assert _build_work_ledger_config({"mount_worker_tools": "true"}).mount_worker_tools is False
 
-    def test_a_create_reads_no_ledger_while_off(self, monkeypatch):
-        _off(monkeypatch)
-        from kiro_crew.dashboard.handlers import work_ledger as handlers
+    def test_a_create_reads_no_ledger_while_off(self, on):
+        _off(on)
 
         async def _boom(key):
             raise AssertionError("ledger read while off")
 
-        monkeypatch.setattr(handlers, "holds_ledger", _boom)
+        on.setattr(ledger_routes, "holds_ledger", _boom)
         assert asyncio.run(worker_tools.creator_holds_ledger("dashboard:chat-1")) is False
 
 
 class TestSelection:
-    def test_a_conductor_created_chat_is_selected_under_both_spellings(self):
+    def test_a_conductor_created_chat_is_selected_under_both_spellings(self, on):
         worker_tools.note_conductor_created("chat-42-1798000000")
         assert worker_tools.selected(CHAT_KEY)
         assert worker_tools.selected("dashboard_chat-42-1798000000")
 
-    def test_a_bound_chat_is_selected_without_the_stamp(self, monkeypatch):
-        _bind(monkeypatch)
+    def test_a_bound_chat_is_selected_without_the_stamp(self, on):
+        _bind(on)
         assert worker_tools.selected(CHAT_KEY)
 
-    def test_off_nothing_is_selected(self, monkeypatch):
+    def test_off_nothing_is_selected(self, on):
         worker_tools.note_conductor_created(CHAT_KEY)
-        _off(monkeypatch)
+        _off(on)
         assert not worker_tools.selected(CHAT_KEY)
 
-    def test_a_spawn_run_child_of_a_mounted_chat_is_not_selected(self):
+    def test_a_spawn_run_child_of_a_mounted_chat_is_not_selected(self, on):
         """A Crew sub-agent has its own key, unstamped and unbound: it reads ``not_bound``."""
         worker_tools.note_conductor_created(CHAT_KEY)
         assert not worker_tools.selected("subagent:abc123")
 
     @pytest.mark.parametrize("key", ["dashboard_member-ar-tpm-bot", "slack:C1:1700000000.1"])
-    def test_a_bots_thread_and_a_channel_session_never_are(self, key):
+    def test_a_bots_thread_and_a_channel_session_never_are(self, on, key):
         worker_tools.note_conductor_created(key)
         assert not worker_tools.selected(key)
 
     def test_an_unreadable_binding_fails_closed(self, monkeypatch):
-        def _raise(key, strict=False):
+        monkeypatch.setattr(worker_tools, "enabled", lambda: True)
+
+        def _raise(key):
             raise OSError("EIO")
 
-        monkeypatch.setattr(work_ledger, "read_binding", _raise)
+        monkeypatch.setattr(ledger_routes, "session_is_bound_worker", _raise)
         assert not worker_tools.selected(CHAT_KEY)
 
-    def test_the_stamp_set_is_bounded(self, monkeypatch):
-        monkeypatch.setattr(worker_tools, "_STAMPS_KEPT", 3)
+    def test_the_stamp_set_is_bounded(self, on):
+        on.setattr(worker_tools, "_KEPT", 3)
         for n in range(5):
             worker_tools.note_conductor_created(f"chat-{n}")
         assert not worker_tools.conductor_created("chat-0")
         assert worker_tools.conductor_created("chat-4")
 
 
-class TestSpec:
+class TestSpecGrant:
     def test_a_spec_that_declares_the_server_keeps_its_own(self):
-        worker_tools.note_conductor_created(CHAT_KEY)
-        assert not worker_tools.mounts_for(CHAT_KEY, WORK_SPEC)
+        assert mount.granted_tools(WORK_SPEC) == frozenset()
         muted = {"tools": ["*"], "mcpServers": {"kirocrew-work": {"disabled": True}}}
-        assert not worker_tools.mounts_for(CHAT_KEY, muted)
+        assert mount.granted_tools(muted) == frozenset()
 
-    @pytest.mark.parametrize("spec", EXCLUDING_SPECS, ids=["excludedTools", "excludeServers"])
-    def test_a_spec_that_withholds_it_whole_gets_nothing(self, spec):
-        worker_tools.note_conductor_created(CHAT_KEY)
-        assert not worker_tools.mounts_for(CHAT_KEY, spec)
+    @pytest.mark.parametrize("spec", EXCLUDING_SPECS, ids=EXCLUDING_IDS)
+    def test_a_whole_or_per_tool_withhold_gets_nothing(self, spec):
+        """A per-tool deny counts too: Codex cannot enforce it on an injected server."""
+        assert mount.granted_tools(spec) == frozenset()
 
     def test_a_tool_less_or_unread_spec_gets_nothing(self):
-        worker_tools.note_conductor_created(CHAT_KEY)
-        assert not worker_tools.mounts_for(CHAT_KEY, {"tools": [], "mcpServers": {}})
-        assert not worker_tools.mounts_for(CHAT_KEY, None)
+        assert mount.granted_tools({"tools": [], "mcpServers": {}}) == frozenset()
+        assert mount.granted_tools(None) == frozenset()
+
+    def test_a_spec_that_names_one_worker_tool_gets_only_that_one(self):
+        spec = {"tools": ["@asana", "@kirocrew-work/work_brief"], "mcpServers": {}}
+        assert mount.granted_tools(spec) == frozenset({"work_brief"})
+        assert mount.granted_tools(SPEC) == BOTH
 
 
-class TestToolPolicy:
-    def test_only_the_two_worker_tools_are_included(self, monkeypatch):
-        worker_tools.note_conductor_created(CHAT_KEY)
-        monkeypatch.setattr(worker_tools, "read_spec", lambda agent, work_dir=None: SPEC)
-        policy = worker_tools.with_worker_tools_include(
-            {"exclude": ["x"], "include": {"kirocrew-core": ["wait"]}}, CHAT_KEY, "specialist"
-        )
-        assert policy == {
-            "exclude": ["x"],
-            "include": {"kirocrew-core": ["wait"], "kirocrew-work": ["work_brief", "work_report"]},
-        }
-        assert worker_tools.with_worker_tools_include(None, CHAT_KEY, "specialist") == {
+class TestRecordedMount:
+    """Item 2: everything that judges a running session reads the mount's record."""
+
+    def test_the_include_follows_the_record_not_the_setting(self, on):
+        worker_tools.record_mount(CHAT_KEY, BOTH)
+        _off(on)
+        assert worker_tools.with_worker_tools_include(None, CHAT_KEY) == {
             "include": {"kirocrew-work": ["work_brief", "work_report"]}
         }
 
-    def test_the_include_refuses_a_conductor_verb_at_call_time(self, monkeypatch):
-        """The shared dispatcher reads the include the way claude and codex reach it."""
+    def test_no_record_no_narrowing(self, on):
+        assert worker_tools.with_worker_tools_include({"exclude": []}, CHAT_KEY) == {"exclude": []}
+
+    def test_an_authors_narrower_include_is_intersected_not_replaced(self, on):
+        """Item 3: an author's ``["work_brief"]`` stays ``["work_brief"]``."""
+        worker_tools.record_mount(CHAT_KEY, BOTH)
+        policy = {"include": {"kirocrew-work": ["work_brief"], "kirocrew-core": ["wait"]}}
+        assert worker_tools.with_worker_tools_include(policy, CHAT_KEY) == {
+            "include": {"kirocrew-work": ["work_brief"], "kirocrew-core": ["wait"]}
+        }
+
+    def test_the_include_refuses_a_conductor_verb_at_call_time(self, on):
         from kiro_crew.mcp_shared_policy import _parse_policy_include
 
-        worker_tools.note_conductor_created(CHAT_KEY)
-        monkeypatch.setattr(worker_tools, "read_spec", lambda agent, work_dir=None: SPEC)
+        worker_tools.record_mount(CHAT_KEY, BOTH)
         include = _parse_policy_include(
-            worker_tools.with_worker_tools_include(None, CHAT_KEY, "specialist")["include"]
+            worker_tools.with_worker_tools_include(None, CHAT_KEY)["include"]
         )
-        assert include["kirocrew-work"] == frozenset({"work_brief", "work_report"})
-        assert "work_ledger_record" not in include["kirocrew-work"]
+        assert include["kirocrew-work"] == BOTH
 
-    def test_every_other_answer_is_unchanged(self, monkeypatch):
-        monkeypatch.setattr(worker_tools, "read_spec", lambda agent, work_dir=None: SPEC)
-        assert worker_tools.with_worker_tools_include(None, CHAT_KEY, "specialist") is None
-        worker_tools.note_conductor_created(CHAT_KEY)
-        monkeypatch.setattr(worker_tools, "read_spec", lambda agent, work_dir=None: WORK_SPEC)
-        assert worker_tools.with_worker_tools_include({}, CHAT_KEY, "kirocrew-conductor") == {}
+    def test_forget_clears_it(self, on):
+        worker_tools.record_mount(CHAT_KEY, BOTH)
+        worker_tools.forget_mount("chat-42-1798000000")
+        assert worker_tools.mounted_tools(CHAT_KEY) is None
 
 
 class _ClientStub:
@@ -188,53 +200,63 @@ class _ClientStub:
 
 
 class TestClientAppend:
-    def test_a_conductor_created_chat_gains_the_server_with_its_identity(self):
+    def test_a_conductor_created_chat_gains_the_server_and_a_record(self, on):
         worker_tools.note_conductor_created(CHAT_KEY)
         out = mount.append_worker_tools_server(_ClientStub(), _base(), SPEC)
         assert _names(out) == ["kirocrew-core", "kirocrew-work"]
         assert {"name": "KIROCREW_SESSION_KEY", "value": CHAT_KEY} in out[-1]["env"]
+        assert worker_tools.mounted_tools(CHAT_KEY) == BOTH
 
-    def test_a_bound_chat_gains_it_on_load(self, monkeypatch):
-        """``session/load`` composes the array again, and the binding alone selects it."""
-        _bind(monkeypatch)
+    def test_the_projected_spec_decides_so_a_project_spec_is_judged_as_mounted(self, on):
+        """Item 1: the client judges the spec its projection parsed, project or package
+        file alike, and the record carries that answer to the policy and routes."""
+        worker_tools.note_conductor_created(CHAT_KEY)
+        mount.append_worker_tools_server(_ClientStub(), _base(), SPEC)
+        assert worker_tools.with_worker_tools_include(None, CHAT_KEY)["include"] == {
+            "kirocrew-work": ["work_brief", "work_report"]
+        }
+        assert ledger_routes._refuse_worker_tools_only(CHAT_KEY, "work_ledger_record")
+
+    def test_a_bound_chat_gains_it_on_load(self, on):
+        _bind(on)
         assert _names(mount.append_worker_tools_server(_ClientStub(), _base(), SPEC))[-1] == (
             "kirocrew-work"
         )
 
-    def test_off_or_unselected_the_array_is_unchanged(self, monkeypatch):
-        assert mount.append_worker_tools_server(_ClientStub(), _base(), SPEC) == _base()
-        worker_tools.note_conductor_created(CHAT_KEY)
-        _off(monkeypatch)
-        assert mount.append_worker_tools_server(_ClientStub(), _base(), SPEC) == _base()
+    def test_a_start_that_withholds_it_forgets_an_earlier_record(self, on):
+        worker_tools.record_mount(CHAT_KEY, BOTH)
+        assert mount.append_worker_tools_server(_ClientStub(), _base(), WORK_SPEC) == _base()
+        assert worker_tools.mounted_tools(CHAT_KEY) is None
 
-    def test_kas_leaves_it_to_the_projection(self):
+    def test_kas_leaves_it_to_the_projection(self, on):
         worker_tools.note_conductor_created(CHAT_KEY)
         stub = _ClientStub()
         stub.backend = ACP_BACKEND_KAS
         assert mount.append_worker_tools_server(stub, _base(), SPEC) == _base()
 
-    def test_a_disabled_server_is_never_mounted(self):
+    @pytest.mark.parametrize("where", ["disabled", "restricted"])
+    def test_a_switched_off_server_or_tool_is_never_mounted(self, on, where):
         worker_tools.note_conductor_created(CHAT_KEY)
         out = mount.append_worker_tools_server(
-            _ClientStub(), _base(), SPEC, disabled={"kirocrew-work"}
+            _ClientStub(), _base(), SPEC, **{where: {"kirocrew-work"}}
         )
-        assert out == _base()
+        assert out == _base() and worker_tools.mounted_tools(CHAT_KEY) is None
 
-    @pytest.mark.parametrize("spec", EXCLUDING_SPECS, ids=["excludedTools", "excludeServers"])
-    def test_a_spec_opt_out_is_never_mounted(self, spec):
+    def test_an_ungoverned_claude_surface_is_never_mounted(self, on):
         worker_tools.note_conductor_created(CHAT_KEY)
-        assert mount.append_worker_tools_server(_ClientStub(), _base(), spec) == _base()
+        stub = _ClientStub()
+        stub._claude_settings_authored = False
+        assert mount.append_worker_tools_server(stub, _base(), SPEC) == _base()
 
 
 class TestRuntimeMount:
     @staticmethod
-    def _run(monkeypatch, backend, *, disabled=False, narrowed=frozenset(), spec=SPEC):
+    def _run(monkeypatch, backend, *, disabled=False, narrowed=frozenset(), spec=SPEC, owned=True):
         from kiro_crew.acp import runtime as runtime_mod
         from kiro_crew.acp import session_mcp
 
         rt = object.__new__(runtime_mod.AcpRuntime)
         rt._acp_backend = backend
-        monkeypatch.setattr(worker_tools, "read_spec", lambda agent, work_dir=None: spec)
         monkeypatch.setattr(session_mcp, "session_mcp_server_is_disabled", lambda *a, **k: disabled)
         monkeypatch.setattr(session_mcp, "session_mcp_disabled_tools", lambda *a, **k: narrowed)
         return asyncio.run(
@@ -245,31 +267,57 @@ class TestRuntimeMount:
                 agent_name="specialist",
                 session_work_dir="/work",
                 stub_token="t" * 64,
+                spec=spec,
+                permission_surface_owned=owned,
             )
         )
 
-    def test_codex_mounts_it(self, monkeypatch):
+    def test_codex_mounts_it_from_the_consumed_spec(self, on):
         worker_tools.note_conductor_created(CHAT_KEY)
-        assert _names(self._run(monkeypatch, ACP_BACKEND_CODEX))[-1] == "kirocrew-work"
+        assert _names(self._run(on, ACP_BACKEND_CODEX))[-1] == "kirocrew-work"
+        assert worker_tools.mounted_tools(CHAT_KEY) == BOTH
 
-    def test_kas_and_off_leave_the_array(self, monkeypatch):
+    def test_a_codex_per_tool_deny_withholds_it(self, on):
+        """Item 4: Codex cannot refuse one tool of an injected server, so none is mounted."""
         worker_tools.note_conductor_created(CHAT_KEY)
-        assert self._run(monkeypatch, ACP_BACKEND_KAS) == _base()
-        _off(monkeypatch)
-        assert self._run(monkeypatch, ACP_BACKEND_CODEX) == _base()
+        spec = EXCLUDING_SPECS[3]
+        assert self._run(on, ACP_BACKEND_CODEX, spec=spec) == _base()
+        assert worker_tools.mounted_tools(CHAT_KEY) is None
 
-    def test_a_switched_off_server_or_tool_withholds_it(self, monkeypatch):
+    def test_claude_without_an_owned_permission_surface_mounts_nothing(self, on):
+        """Item 4: the same check the client path makes, on runtime create and load."""
         worker_tools.note_conductor_created(CHAT_KEY)
-        assert self._run(monkeypatch, ACP_BACKEND_CODEX, disabled=True) == _base()
+        assert self._run(on, ACP_BACKEND_CLAUDE, owned=False) == _base()
+        assert _names(self._run(on, ACP_BACKEND_CLAUDE, owned=True))[-1] == "kirocrew-work"
+
+    def test_kas_and_off_leave_the_array(self, on):
+        worker_tools.note_conductor_created(CHAT_KEY)
+        assert self._run(on, ACP_BACKEND_KAS) == _base()
+        _off(on)
+        assert self._run(on, ACP_BACKEND_CODEX) == _base()
+
+    def test_a_switched_off_server_or_tool_withholds_it(self, on):
+        worker_tools.note_conductor_created(CHAT_KEY)
+        assert self._run(on, ACP_BACKEND_CODEX, disabled=True) == _base()
         narrowed = frozenset({("kirocrew-work", "work_report")})
-        assert self._run(monkeypatch, ACP_BACKEND_CODEX, narrowed=narrowed) == _base()
+        assert self._run(on, ACP_BACKEND_CODEX, narrowed=narrowed) == _base()
+
+    def test_with_no_consumed_spec_a_project_only_spec_is_found(self, on, tmp_path):
+        """Item 1: the session's project folder is read first."""
+        agents = tmp_path / ".kiro" / "agents"
+        agents.mkdir(parents=True)
+        (agents / "specialist.json").write_text(
+            json.dumps({"name": "specialist", "tools": ["*"], "mcpServers": {}})
+        )
+        found = mount._resolve_spec("specialist", str(tmp_path))
+        assert isinstance(found, dict) and found.get("name") == "specialist"
 
 
 class TestKasProjection:
     @staticmethod
     def _patch(monkeypatch, *, disabled=False, narrowed=frozenset()):
+        from kiro_crew import agent as managed_mcp
         from kiro_crew.acp import session_mcp
-        from kiro_crew.agent_materialization import managed_mcp
 
         monkeypatch.setattr(session_mcp, "session_mcp_server_is_disabled", lambda *a, **k: disabled)
         monkeypatch.setattr(session_mcp, "session_mcp_disabled_tools", lambda *a, **k: narrowed)
@@ -279,8 +327,8 @@ class TestKasProjection:
             lambda name, include_opt_in=False: {"command": "kirocrew", "args": ["mcp-work"]},
         )
 
-    def test_it_declares_refs_and_grants_only_the_two_tools(self, monkeypatch):
-        self._patch(monkeypatch)
+    def test_it_declares_refs_and_grants_only_the_granted_tools(self, on):
+        self._patch(on)
         worker_tools.note_conductor_created(CHAT_KEY)
         spec = {"tools": ["@asana"], "allowedTools": ["@asana/list"], "mcpServers": {}}
         out = mount.with_worker_tools(spec, "specialist", CHAT_KEY)
@@ -292,37 +340,23 @@ class TestKasProjection:
             "@kirocrew-work/work_report",
         ]
         assert spec == {"tools": ["@asana"], "allowedTools": ["@asana/list"], "mcpServers": {}}
+        assert worker_tools.mounted_tools(CHAT_KEY) == BOTH
 
-    def test_the_grant_is_absent_when_the_mount_is_withheld(self, monkeypatch):
-        self._patch(monkeypatch, disabled=True)
+    def test_the_grant_and_record_are_absent_when_the_mount_is_withheld(self, on):
+        self._patch(on, disabled=True)
         worker_tools.note_conductor_created(CHAT_KEY)
+        worker_tools.record_mount(CHAT_KEY, BOTH)
         spec = {"tools": ["*"], "allowedTools": [], "mcpServers": {}}
         assert mount.with_worker_tools(spec, "specialist", CHAT_KEY) is spec
-        self._patch(monkeypatch, narrowed=frozenset({("kirocrew-work", "work_brief")}))
-        assert mount.with_worker_tools(spec, "specialist", CHAT_KEY) is spec
+        assert worker_tools.mounted_tools(CHAT_KEY) is None
 
-    def test_unselected_spec_is_unchanged(self, monkeypatch):
-        self._patch(monkeypatch)
+    def test_unselected_spec_is_unchanged(self, on):
+        self._patch(on)
         spec = dict(SPEC)
         assert mount.with_worker_tools(spec, "specialist", CHAT_KEY) is spec
 
 
 class TestConductorRoutes:
-    @staticmethod
-    def _refusal(monkeypatch, operation, spec=SPEC):
-        from kiro_crew.dashboard.handlers import work_ledger as caller
-
-        class _Slot:
-            agent = "specialist"
-
-        class _State:
-            def get_slot(self, key):
-                return _Slot() if key == "chat-42-1798000000" else None
-
-        monkeypatch.setattr(worker_tools, "read_spec", lambda agent, work_dir=None: spec)
-        monkeypatch.setattr(caller, "_audit", lambda *a, **k: None)
-        return asyncio.run(caller._refuse_worker_tools_only(_State(), CHAT_KEY, operation))
-
     @pytest.mark.parametrize(
         "operation",
         [
@@ -332,46 +366,54 @@ class TestConductorRoutes:
             "work_ledger_accept_eval",
         ],
     )
-    def test_every_conductor_route_is_refused(self, monkeypatch, operation):
-        worker_tools.note_conductor_created(CHAT_KEY)
-        response = self._refusal(monkeypatch, operation)
+    def test_every_conductor_route_is_refused(self, on, operation):
+        on.setattr(ledger_routes, "_audit", lambda *a, **k: None)
+        worker_tools.record_mount(CHAT_KEY, BOTH)
+        response = ledger_routes._refuse_worker_tools_only(CHAT_KEY, operation)
         assert response is not None and response.status == 403
         assert json.loads(response.text)["code"] == "worker_tools_only"
 
     @pytest.mark.parametrize("operation", ["work_brief", "work_report"])
-    def test_the_two_worker_routes_stay_open(self, monkeypatch, operation):
-        worker_tools.note_conductor_created(CHAT_KEY)
-        assert self._refusal(monkeypatch, operation) is None
+    def test_the_two_worker_routes_stay_open(self, on, operation):
+        worker_tools.record_mount(CHAT_KEY, BOTH)
+        assert ledger_routes._refuse_worker_tools_only(CHAT_KEY, operation) is None
 
-    def test_a_spec_that_declares_the_server_keeps_its_conductor_routes(self, monkeypatch):
-        worker_tools.note_conductor_created(CHAT_KEY)
-        assert self._refusal(monkeypatch, "work_ledger_record", spec=WORK_SPEC) is None
+    def test_a_session_with_no_record_keeps_its_routes(self, on):
+        assert ledger_routes._refuse_worker_tools_only(CHAT_KEY, "work_ledger_record") is None
 
-    def test_off_nothing_is_refused(self, monkeypatch):
-        worker_tools.note_conductor_created(CHAT_KEY)
-        _off(monkeypatch)
-        assert self._refusal(monkeypatch, "work_ledger_record") is None
+    def test_turning_the_setting_off_keeps_the_refusal_for_a_mounted_session(self, on):
+        on.setattr(ledger_routes, "_audit", lambda *a, **k: None)
+        worker_tools.record_mount(CHAT_KEY, BOTH)
+        _off(on)
+        assert ledger_routes._refuse_worker_tools_only(CHAT_KEY, "work_ledger_record")
 
 
 class TestWorkItemNote:
-    def test_it_appears_only_while_bound(self, monkeypatch):
-        monkeypatch.setattr(worker_tools, "read_spec", lambda agent, work_dir=None: SPEC)
-        worker_tools.note_conductor_created(CHAT_KEY)
-        assert worker_tools.work_item_note(CHAT_KEY, "specialist") == ""
-        _bind(monkeypatch)
-        note = worker_tools.work_item_note(CHAT_KEY, "specialist")
+    def test_it_appears_only_while_mounted_and_bound(self, on):
+        worker_tools.record_mount(CHAT_KEY, BOTH)
+        assert worker_tools.work_item_note(CHAT_KEY) == ""
+        _bind(on)
+        note = worker_tools.work_item_note(CHAT_KEY)
         assert note.startswith("[WORK ITEM]\n") and "`work_brief` first" in note
 
-    def test_an_agent_that_mounts_the_server_itself_gets_none(self, monkeypatch):
-        monkeypatch.setattr(worker_tools, "read_spec", lambda agent, work_dir=None: WORK_SPEC)
-        _bind(monkeypatch)
-        assert worker_tools.work_item_note(CHAT_KEY, "kirocrew-worker") == ""
+    def test_a_bound_session_whose_mount_was_withheld_gets_none(self, on):
+        _bind(on)
+        assert worker_tools.work_item_note(CHAT_KEY) == ""
 
-    def test_off_it_never_appears(self, monkeypatch):
-        monkeypatch.setattr(worker_tools, "read_spec", lambda agent, work_dir=None: SPEC)
-        _bind(monkeypatch)
-        _off(monkeypatch)
-        assert worker_tools.work_item_note(CHAT_KEY, "specialist") == ""
+    def test_it_comes_back_after_compaction(self):
+        """Item 5: ``post_compaction_parts`` appends the note beside the tool names."""
+        import ast
+        import inspect
+
+        from kiro_crew.context_assembly import turn
+
+        tree = ast.parse(inspect.getsource(turn.post_compaction_parts))
+        calls = {
+            n.func.id
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        }
+        assert "work_item_note" in calls
 
     def test_the_note_is_booked_as_its_own_block(self):
         from kiro_crew.context_blocks import _MARKERS
