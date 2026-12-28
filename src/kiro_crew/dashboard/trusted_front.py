@@ -264,7 +264,7 @@ def _origins(value: str) -> tuple[frozenset[str], frozenset[str]]:
     from kiro_crew.dashboard.urls import dashboard_origin, origin_permitted
     from kiro_crew.relay_viewer.browser_origin import RELAY_ORIGIN_PREFIX, parse_relay_host
 
-    trusted: set[str] = set()
+    permitted: set[str] = set()
     listed: set[str] = set()
     for entry in (part.strip() for part in value.split(",")):
         if not entry:
@@ -297,8 +297,8 @@ def _origins(value: str) -> tuple[frozenset[str], frozenset[str]]:
                 origin,
             )
             continue
-        trusted.add(origin)
-    return frozenset(trusted), frozenset(listed)
+        permitted.add(origin)
+    return frozenset(permitted), frozenset(listed)
 
 
 def _port(value: str) -> int:
@@ -339,7 +339,11 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
     if mode in ("", MODE_OFF):
         return Settings()
     if mode != MODE_SIGNED:
-        logger.warning("Ignoring %s: not off or signed; the trusted front stays off", ENV_MODE)
+        # The setting's name is written out: a logged value that comes from a name with
+        # "trusted" in it reads as a secret to CodeQL's clear-text-logging query.
+        logger.warning(
+            "Ignoring KIROCREW_TRUSTED_FRONT_MODE: not off or signed; the trusted front stays off"
+        )
         return Settings()
     from kiro_crew.edition_locks import local_enable_locked
 

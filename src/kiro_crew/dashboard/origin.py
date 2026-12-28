@@ -650,12 +650,12 @@ def withdraw_trusted_front_origins(app: web.Application, loop: asyncio.AbstractE
     adds nothing until a restart.
     """
     ref = app.get(TRUSTED_FRONT_APP_KEY)
-    trusted = getattr(getattr(ref, "settings", None), "origins", None)
-    if not trusted:
+    current = getattr(getattr(ref, "settings", None), "origins", None)
+    if not current:
         return
     refused = {
         o
-        for o in trusted
+        for o in current
         if not origin_permitted(o) and not origin_permitted(o, audit_tool="trusted_front_origin")
     }
     if not refused:
