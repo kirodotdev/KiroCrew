@@ -350,6 +350,7 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/relay-viewer/crews"),
         ("POST", "/api/relay-viewer/browser-open"),
         ("POST", "/api/relay-viewer/crews/seen"),
+        ("POST", "/api/relay-viewer/redact"),
         # Re-sends a Tailscale invite, a sibling of the invite mint above.
         ("POST", "/api/shared-crew/tailscale/invites/{invite_id}/resend"),
         # The invite list, which carries each pending invite's own join link.

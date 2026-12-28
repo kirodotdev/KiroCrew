@@ -1134,6 +1134,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # gives each source to the callers its own read gives it. It first marks read the
     # notes whose wait has ended elsewhere (inbox_settle.settle_ended_waits).
     ("GET", "/api/notifications/inbox"): RouteAccess("notifications.inbox.refresh", UNSTABLE),
+    # Owner dashboard only: a relay Crew's inbox reply, read by the desktop app, redacted for
+    # that same bell. It stores nothing.
+    ("POST", "/api/relay-viewer/redact"): RouteAccess("relay_viewer.redact", UNSTABLE),
     # Takes waits off that list without answering them (messaging_api/notifications.py):
     # the owner or a teammate, as every other feed write.
     ("POST", "/api/notifications/inbox/dismiss"): RouteAccess(
