@@ -136,7 +136,9 @@ class TestTheRoundedWait:
     def test_waits_under_or_past_a_fractional_timeout_share_one_budget(
         self, monkeypatch, lefts, budget
     ):
-        cfg = _lane(monkeypatch, timeout_ms=5500)
+        cfg = _lane(
+            monkeypatch, timeout_ms=5500
+        )  # flake-ok: a config stand-in gate.timeout_secs converts, no wait rides on it
         timeout = gate.timeout_secs(cfg)
         waits = [min(timeout, prompt_budget.rounded_wait(left)) for left in lefts]
         assert _a_long_call_after_a_timed_out_probe(monkeypatch, *waits) is prompt_fit.SKIP
