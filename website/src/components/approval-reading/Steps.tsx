@@ -28,6 +28,9 @@ function Block({ block, children }: { block: ReadingBlock; children?: ReactNode 
   return (
     <div className="flex flex-col gap-1">
       <div className={`font-body text-[13px] font-medium leading-5 break-words ${tone(block.bad, block.warn)}`}>{say(block.title)}</div>
+      {block.notes?.map((note, n) => (
+        <div key={n} className={`font-body text-[12px] leading-4 break-words ${tone(note.tone === 'bad', note.tone === 'warn')}`}>{say(note)}</div>
+      ))}
       {children}
     </div>
   )
@@ -56,9 +59,6 @@ export function Steps({ steps }: { steps: ReadingStep[] }) {
       {steps.map((step, i) => (
         <li key={i} data-testid="approval-step">
           <Block block={step}>
-            {step.notes?.map((note, n) => (
-              <div key={n} className={`font-body text-[12px] leading-4 break-words ${tone(note.tone === 'bad', note.tone === 'warn')}`}>{say(note)}</div>
-            ))}
             <Code step={step} />
             {/* What the script removes, above its code: the headline's risk always has a step in view. */}
             {step.scripts?.flatMap(s => s.blocks?.filter(b => b.bad) ?? []).flatMap(b => [b.title, ...(b.notes?.filter(n => n.tone === 'bad') ?? [])]).map((message, m) => (

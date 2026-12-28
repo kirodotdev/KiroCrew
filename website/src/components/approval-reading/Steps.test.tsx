@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { MoreBelow } from './MoreBelow'
 import { Steps } from './Steps'
@@ -17,6 +17,12 @@ describe('approval reading', () => {
     render(<Steps steps={[step]} />)
     expect(screen.getAllByTestId('approval-script-loss')).toHaveLength(1)
     expect(screen.getByTestId('approval-script-loss').textContent).toContain('gone')
+  })
+
+  it("shows a script step's warnings", () => {
+    const warned: ReadingStep = { ...step, scripts: [{ name: 'a.py', blocks: [{ title: { k: 's.define', a: { name: 'x' } }, lines: [], notes: [{ k: 's.path_changed', a: { name: 'PATH' }, tone: 'warn' }] }] }] }
+    render(<Steps steps={[warned]} />)
+    expect(screen.getByText(/PATH/)).toBeTruthy()
   })
 
   it('names the verb once for the whole list', () => {
@@ -46,19 +52,20 @@ describe('more below', () => {
     }
   })
 
-  it('measures again when something moves it without an event', () => {
-    vi.useFakeTimers()
+  it('measures again when content elsewhere changes', async () => {
     let edge = 600
     const spy = layout(() => edge)
     try {
       render(card)
       expect(screen.queryByTestId('approval-more-below')).toBeNull()
       edge = 200
-      act(() => { vi.advanceTimersByTime(1000) })
-      expect(screen.getByTestId('approval-more-below')).toBeTruthy()
+      // Deep inside a neighbour, as a disclosure behind a boxless wrapper would be.
+      const neighbour = document.body.appendChild(document.createElement('div'))
+      neighbour.appendChild(document.createElement('div')).setAttribute('data-open', '')
+      await waitFor(() => expect(screen.getByTestId('approval-more-below')).toBeTruthy())
+      neighbour.remove()
     } finally {
       spy.mockRestore()
-      vi.useRealTimers()
     }
   })
 })

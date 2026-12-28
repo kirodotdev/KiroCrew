@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from test_owner_or_teammate_route_gates import (  # noqa: F401
-    TEAMMATES,
-    _app,
-    _fresh,
-    _routed_client,
-)
+from test_owner_or_teammate_route_gates import TEAMMATES, _app, _fresh, _routed_client  # noqa: F401
 
 from kiro_crew.approval_reading import gateway
 from kiro_crew.dashboard import server
 from kiro_crew.dashboard.handlers import api_approval_reading
+from kiro_crew.dashboard.instance_pane_route_class import PaneRouteClass, classify
 from kiro_crew.dashboard.routes import system
 from kiro_crew.dashboard.token_auth import token_auth_middleware
 
@@ -42,6 +39,32 @@ async def test_each_caller_gets_no_more_than_their_card(tmp_path) -> None:
             resp = await client.get(url, headers=headers)
             assert resp.status == 403, headers
             assert "s.sh" not in await resp.text(), headers
+
+
+@pytest.mark.asyncio
+async def test_an_app_is_told_there_is_nothing_there(tmp_path) -> None:
+    url = _kept(tmp_path)
+
+    @web.middleware
+    async def as_app(request: web.Request, handler):
+        request["app"], request["user"] = "notes", "app:notes"
+        return await handler(request)
+
+    app = _app()
+    app.middlewares.append(as_app)
+    app.router.add_get("/api/approvals/reading/{id}", api_approval_reading)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get(url)
+        assert resp.status == 404
+        assert "s.sh" not in await resp.text()
+
+
+def test_the_pane_relay_does_not_forward_it() -> None:
+    app = web.Application()
+    system.register(app)
+    path = "/api/approvals/reading/abc"
+    for method in ("GET", "HEAD"):
+        assert classify(app.router, method, path) is PaneRouteClass.DENY_OTHER
 
 
 @pytest.mark.asyncio

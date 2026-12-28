@@ -5,7 +5,6 @@ import { Btn } from '../ui'
 
 /** Room for the pill above the edge, clear of a host's bottom fade. */
 const LIFT = 44
-const RECHECK_MS = 300
 
 /** Where *node*'s visible part ends, from its own top, or null when nothing of
  *  it is cut off. Every box that clips counts, and so does the screen. */
@@ -29,13 +28,27 @@ export function MoreBelow() {
     if (!root) return
     const measure = () => setCut(cutAt(root))
     measure()
-    // A sibling, a disclosure or a wrapper can move the reading without any event
-    // of its own, so look again on a timer; scrolling is followed at once.
-    const timer = window.setInterval(measure, RECHECK_MS)
+    // Anything on the page can move the reading: a sibling, a disclosure, a wrapper
+    // with no box of its own. So watch the whole document, once per frame at most.
+    let frame = 0
+    const soon = () => { frame ||= requestAnimationFrame(() => { frame = 0; measure() }) }
+    const mutations = new MutationObserver(soon)
+    mutations.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true })
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(soon)
+    sizes?.observe(root)
+    sizes?.observe(document.body)
     document.addEventListener('scroll', measure, { capture: true, passive: true })
+    // Ends of loading and of motion change layout without touching the tree.
+    const late = ['load', 'transitionend', 'animationend'] as const
+    for (const name of late) document.addEventListener(name, soon, true)
+    window.addEventListener('resize', soon)
     return () => {
-      window.clearInterval(timer)
+      cancelAnimationFrame(frame)
+      mutations.disconnect()
+      sizes?.disconnect()
       document.removeEventListener('scroll', measure, { capture: true })
+      for (const name of late) document.removeEventListener(name, soon, true)
+      window.removeEventListener('resize', soon)
     }
   }, [])
   return (
