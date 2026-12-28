@@ -10535,7 +10535,11 @@ sibling row (a denial or a refusal before the call ran), a permission row resolv
 as a rejection or `expired`, a tool-log entry marked rejected, or an answer that
 starts with `Error: ` (`ERROR_PREFIX`, the hold's refusals and every failed call), in
 the row's `meta.output` or the live tool log, for a Computer Use call alone: another
-tool's answer is content, so for such a call the check says that it returned. The last step of a paused run has a
+tool's answer is content. Such a call has the cross when its row says so (`meta.tool_failed`,
+`_mark_call_failed`): its backend reported it as failed, cancelled or refused, its server answered
+with `isError`, or it was a
+change of the chat that Kiro Crew did not apply. That mark says nothing of how the run ended,
+since the agent goes on from there and its reply says it. The last step of a paused run has a
 pause glyph and of a stopped run a stop glyph, each with its word (`Paused`,
 `Stopped`) for a screen reader. Consecutive steps that read the same (the same tool,
 app and key, and the same mark) are one row with a count such as `×6`
