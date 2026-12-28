@@ -329,8 +329,8 @@ export function useMarkdownPanelDisk({ filePath, content, binary, partial, place
   // polls -- for as long as the streams stayed open (#14236). A hidden tab holds
   // no stream; it catches up in the effect below when it comes back. Nor does a
   // tab whose file is gone: `api_file_watch` answers 404 for a missing path and
-  // `useFileWatch` closes such a stream for good, so a watch armed while the
-  // file was gone would never see it recreated. The retry below covers that
+  // `useFileWatch` settles such a stream at 'error' after a few reopens, so a
+  // watch armed while the file was gone would never see it recreated. The retry below covers that
   // stretch, and the read that finds the file again arms the stream afresh.
   const watchArmable = !!liveWatch && !editing && !dirty && !missingOnDisk
   const onWatchFrame = useCallback(
@@ -408,6 +408,7 @@ export function useMarkdownPanelDisk({ filePath, content, binary, partial, place
     latch: catchUpRef,
     catchUp: adoptDisk,
     onFrame: onWatchFrame,
+    reconnect: true,
   })
 
   // While the file is gone, the stream cannot stand in for the disk (see the

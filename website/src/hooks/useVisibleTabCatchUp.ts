@@ -43,6 +43,9 @@ interface VisibleTabCatchUpOptions {
   catchUp: () => unknown
   /** One `/api/file-watch` frame; the surface decides whether it says anything new. */
   onFrame: (content: string, frame: FileWatchFrame) => void
+  /** Reopen a dropped stream (`useFileWatch`'s `reconnect`) and re-read once
+   *  the reopen settles. Off by default. */
+  reconnect?: boolean
 }
 
 /**
@@ -74,16 +77,28 @@ export function useVisibleTabCatchUp({
   latch,
   catchUp,
   onFrame,
+  reconnect = false,
 }: VisibleTabCatchUpOptions): void {
-  useFileWatch(watchArmable && active ? path : null, onFrame)
+  const { status } = useFileWatch(watchArmable && active ? path : null, onFrame, { reconnect })
 
   const wasEditingRef = useRef(editing)
+  // Whether the visible tab's stream dropped and is being reopened.
+  const droppedRef = useRef(false)
   useEffect(() => {
     if (wasEditingRef.current && !editing) latch.current = 'due'
     wasEditingRef.current = editing
-    if (!active) { latch.current = 'due'; return }
+    if (!active) { latch.current = 'due'; droppedRef.current = false; return }
+    // A dropped stream (gateway restart, network drop, a 503 at connect) heard
+    // nothing while it was down, so the tab owes a read (#57729). The read
+    // waits until the reopen settles, either way: while the gateway is down it
+    // would only fail and report, once per attempt. The stream opening again,
+    // or giving up (`error`), or being disarmed (`idle`: hidden, editing,
+    // dirty, file gone) ends the wait.
+    if (status === 'reconnecting') { latch.current = 'due'; droppedRef.current = true }
+    else if (status !== 'connecting') droppedRef.current = false
+    if (droppedRef.current) return
     if (latch.current !== 'due' || !catchUpArmable) return
     latch.current = 'reading'
     void catchUp()
-  }, [active, editing, catchUpArmable, catchUp, latch])
+  }, [active, editing, catchUpArmable, catchUp, latch, status])
 }
