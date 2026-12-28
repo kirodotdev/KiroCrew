@@ -1122,12 +1122,14 @@ class TestTerminalWsIntegration:
 
         async with TestClient(TestServer(app)) as client:
             async with client.ws_connect("/api/ws/terminal/winok-sess") as ws:
+                # The spawn runs off the loop after the handshake, and the
+                # session is published before its first frame is sent.
+                replayed = await ws.receive(timeout=default_timeout())
                 # A ConPTY session is registered (not refused).
                 assert "winok-sess" in registry
                 sess = registry["winok-sess"]
                 assert sess.winpty is not None
                 assert sess.proc is None  # Windows backend has no asyncio proc
-                replayed = await ws.receive(timeout=default_timeout())
                 prompt = await ws.receive(timeout=3)
                 ready = await ws.receive(timeout=3)
                 # The live-output boundary comes before any PTY output.
