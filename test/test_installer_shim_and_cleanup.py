@@ -1032,19 +1032,28 @@ def test_console_script_inside_a_venv_stays_usable(interpreter_root):
     assert agent._bin_is_usable(script) is True
 
 
-def test_console_script_is_judged_by_its_own_shebang(tmp_path, interpreter_root):
+def test_console_script_is_judged_by_its_own_shebang(tmp_path, monkeypatch):
     """A pip console script names its interpreter in the shebang, which is the only
     form that stays correct across install layouts -- a venv, a `python3.12 -m pip
     install` into ~/.local/bin, a distro package. Inferring sibling candidates from
     the launcher's directory instead would reject a wheel install whose interpreter
     is the system python."""
-    python = interpreter_root / "usr" / "bin" / "python3.12"
+    python = tmp_path / "usr" / "bin" / "python3.12"
     python.parent.mkdir(parents=True)
     python.write_text("")
     python.chmod(0o755)  # a real interpreter is executable
+    named = (
+        Path("C:/kc-planted" if os.name == "nt" else "/kc-planted") / "usr" / "bin" / "python3.12"
+    )
+    runnable = agent._interpreter_runnable
+    monkeypatch.setattr(
+        agent,
+        "_interpreter_runnable",
+        lambda candidate: runnable(python if candidate == named else candidate),
+    )
     script = tmp_path / "localbin" / "kirocrew"
     script.parent.mkdir(parents=True)
-    script.write_text(f"#!{python}\nfrom kiro_crew.cli import main\n")
+    script.write_text(f"#!{named}\nfrom kiro_crew.cli import main\n")
     script.chmod(0o755)
 
     assert agent._bin_is_usable(script) is True
