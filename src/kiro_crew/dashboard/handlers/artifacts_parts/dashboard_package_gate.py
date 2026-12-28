@@ -15,7 +15,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import hooks
-from kiro_crew.artifact_source import LINK, classify_source, redirected_folder_roots
+from kiro_crew.artifact_source import LINK, classify_source, is_marked_file_in_redirected_folder
 from kiro_crew.artifacts import (
     MAX_CONTENT_BYTES,
     ArtifactNotFoundError,
@@ -143,13 +143,9 @@ async def _promote_verdict(
             # tracker only recognises the containment guard in this shape.
             if p == r or p.is_relative_to(r):
                 return True
-        # A Windows Desktop or Downloads moved off the profile is the user's own
-        # folder: a copy of a file in it is read once, never linked.
-        for moved in redirected_folder_roots():
-            m = strip_extended_length_prefix(Path(moved))
-            if p == m or p.is_relative_to(m):
-                return True
-        return False
+        # A marked file in a Windows Desktop or Downloads moved off the profile is
+        # copied; the project root above it authorizes the one-time read.
+        return is_marked_file_in_redirected_folder(canonical_path)
 
     if not await _run_off_loop(_within_allowed):
         # REFUSE, rather than dropping the pointer and keeping the client's body.

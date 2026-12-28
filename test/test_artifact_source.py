@@ -26,8 +26,10 @@ from kiro_crew.artifact_source import (
     canonical_path,
     classify_source,
     disposable_roots,
+    is_marked_file_in_redirected_folder,
     is_verifiable_root,
     project_root_marker,
+    redirected_folder_roots,
 )
 
 
@@ -90,6 +92,33 @@ class TestRedirectedKnownFolders:
         monkeypatch.setattr(artifact_source, "windows_known_folder", lambda fid, verify=True: None)
         assert len(disposable_roots()) == 3
         assert classify_source(_file(fake_home / "Desktop" / "n.md")) == (COPY, "")
+
+    def test_a_folder_on_another_drive_is_never_resolved(self, monkeypatch) -> None:
+        import ntpath
+
+        monkeypatch.setattr(artifact_source.os.path, "splitdrive", ntpath.splitdrive)
+        monkeypatch.setattr(
+            artifact_source,
+            "windows_known_folder",
+            lambda fid, verify=True: "\\\\nas\\share\\Desktop",
+        )
+        monkeypatch.setattr(
+            artifact_source,
+            "canonical_path",
+            lambda p: pytest.fail("an unrelated share must not be resolved"),
+        )
+        assert redirected_folder_roots("C:\\proj\\x.md") == []
+
+    def test_an_unmarked_file_in_a_moved_folder_is_not_authorized(
+        self, narrow_tempdir, fake_home: Path, tmp_path: Path, monkeypatch
+    ) -> None:
+        moved = tmp_path / "moved"
+        monkeypatch.setattr(
+            artifact_source, "windows_known_folder", lambda fid, verify=True: str(moved)
+        )
+        assert not is_marked_file_in_redirected_folder(_file(moved / "x.md"))
+        (moved / "Makefile").write_text("all:\n", encoding="utf-8")
+        assert is_marked_file_in_redirected_folder(str(moved / "x.md"))
 
 
 class TestClassifySourceGuards:

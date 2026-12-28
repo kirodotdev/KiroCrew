@@ -977,13 +977,13 @@ class TestCreate:
 
     @pytest.mark.asyncio
     async def test_a_marked_file_in_a_moved_downloads_is_copied_not_refused(
-        self, isolated_store, patch_restricted, linkable_project, tmp_path_factory, monkeypatch
+        self, isolated_store, patch_restricted, linkable_project, tmp_path, monkeypatch
     ) -> None:
         """A moved Windows Downloads is the user's own folder: copy it, do not 400."""
         from kiro_crew import artifact_source
 
-        moved = tmp_path_factory.mktemp("moved") / "Downloads"
-        moved.mkdir()
+        moved = tmp_path / "moved" / "Downloads"
+        moved.mkdir(parents=True)
         (moved / "Makefile").write_text("all:\n", encoding="utf-8")
         note = moved / "notes.md"
         note.write_text("# notes", encoding="utf-8")
