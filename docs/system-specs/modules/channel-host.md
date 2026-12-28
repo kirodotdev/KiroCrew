@@ -1744,11 +1744,36 @@ that was busy through many changes of one resource gets one wake, the newest.
 A turn of several events carries all their ids on its user row, as a list, so
 its rows, handed over again after a crash, start no second turn.
 
+**A Bot's address.** A Bot has one address, `bot:<slug>`, named after its lasting id
+(`members.member_slug`) and nothing else, so it outlives a new chat, a restart and a rename
+(`channel_host/bot_inbox.py`). Only an MCP event subscription can send to it:
+`subscribe(…, to="bot")`, with `list(kind=subscriptions, to="bot")` and `cancel` beside it.
+The gateway takes the address from the calling tab it proved, never from an argument, and only
+when that tab is the Bot's own thread (a `member` slot whose live DM binding names its agent);
+any other chat, a worker of the Bot included, is refused `not_your_address`. The Event service
+stores and sends to the address as to a chat's, and never reads it. The Bot handler
+(`BotInbox`) reads each Bot inbox in which something waits and decides what it means, in one
+place (`_decide`). For now it wakes the Bot's own thread: once a row signed for that address
+waits (a row that is not is dropped first, before anything opens), it opens the thread when it
+is closed, as a check-in does, waits while a crew pause holds it, and then hands over through the chat
+reader's rules above (`wake_batch.Batcher`): after the running turn, one turn for what waited,
+a repeat starting none. Every MCP event's wake is untrusted, as in a chat. A row this gateway
+did not sign for that address is dropped with no turn. A Bot gone for good (every config layer
+reads whole and no crewmate has its id: the roster decides, never a DM binding alone) has what
+waits dropped, parked rows included, and its inbox removed; while a lease still holds a row the
+inbox stays and is tried again. Its rows end through the source's `gone` check. A Bot's
+subscribe that names a server its own chat does not have is refused naming it: its kit's and its
+workers' servers are never used, so until the gateway-owned `kirocrew-watch` server lands a Bot
+has few servers to subscribe to. It starts with MCP event subscriptions, so it is off
+while `mcp_gateway.event_subscriptions.enabled` is. Known limit: rows are listed and cancelled
+by the session that made them; after a memory-store generation change the older rows still
+wake the Bot.
+
 Known limits: a fire that waits when the gateway stops is filed `cancelled` by the engine,
 though its event still comes once after the start. Only this computer's cron engine is the
 clock.
 
-Tests: `test/test_schedule_wakes.py`, `test/test_wake_batch.py`, and on a real gateway with a
+Tests: `test/test_schedule_wakes.py`, `test/test_wake_batch.py`, `test/test_bot_inbox.py`, and on a real gateway with a
 restart before the time `test/e2e/test_schedule_wakes_gateway.py`.
 
 ## Tool approvals

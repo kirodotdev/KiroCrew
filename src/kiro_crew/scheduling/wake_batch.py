@@ -34,6 +34,7 @@ import contextlib
 import logging
 import sqlite3
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -229,9 +230,15 @@ def admits(
 class Batcher:
     """The look of one chat's reader: ``dispatch`` in place of ``worker.dispatch_one``."""
 
-    def __init__(self, wakes: ChatWakes, chat: Conversation) -> None:
+    def __init__(
+        self, wakes: ChatWakes, chat: Conversation, *, is_for: Callable[[Any], bool] | None = None
+    ) -> None:
+        from kiro_crew.scheduling.chat_wakes import conversation_of
+
         self._wakes = wakes
         self._chat = chat
+        #: Whether a tab shows the chat the rows are for: by default, this conversation.
+        self._is_for = is_for or (lambda slot: conversation_of(slot) == chat)
         self._restored = False
         #: The refusal of each row a look set aside again, by delivery id.
         self._refused: dict[str, str] = {}
@@ -270,6 +277,11 @@ class Batcher:
             if after is None:
                 self._restored = not missed
                 return
+
+    async def restore(self, port: Port, address: str) -> None:
+        """Put back what an earlier look set aside, once: before anything else claims."""
+        if not self._restored:
+            await self._restore(port, address)
 
     async def _take(self, port: Port, address: str, row: Row) -> dict | None:
         """Put *row* back and lease it. None when another row came first: then that one is
@@ -377,7 +389,6 @@ class Batcher:
         shows this conversation: otherwise the closed-chat rules decide."""
         from kiro_crew.channel_host.deliver import _resolve_tab
         from kiro_crew.dashboard.chat_utils import effective_session_key
-        from kiro_crew.scheduling.chat_wakes import conversation_of
 
         wanted = [row for row in rows if resource_subscription(row) is not None]
         state = self._wakes._orch.dashboard_state
@@ -386,7 +397,7 @@ class Batcher:
         if not wanted or state is None:
             return stale, unknown
         slot = await _resolve_tab(state, self._chat.tab)
-        if slot is None or conversation_of(slot) != self._chat:
+        if slot is None or not self._is_for(slot):
             return stale, unknown  # Closed, or another conversation's tab now.
         session_key = effective_session_key(slot)
         for row in wanted:
@@ -404,8 +415,7 @@ class Batcher:
         self._see_turns()
         if self._busy():
             return await self._wait_busy(port, address)
-        if not self._restored:
-            await self._restore(port, address)
+        await self.restore(port, address)
         held: dict[str, Row] = {}
         self._refused = {}
         refused: set[tuple[bool, bool]] = set()
@@ -671,7 +681,7 @@ class Batcher:
         """Start one turn with every event of *turn*: signed, one trust class, no job's.
         The answer, and the rows it covers."""
         from kiro_crew.channel_host import inbox_worker
-        from kiro_crew.scheduling.chat_wakes import conversation_of, wake_line
+        from kiro_crew.scheduling.chat_wakes import wake_line
 
         chat, now = self._chat, time.time()
         crew = turn[0].trusted
@@ -689,7 +699,7 @@ class Batcher:
             signed=True,
             crew=crew,
             tab=chat.tab,
-            is_for=lambda slot: conversation_of(slot) == chat,
+            is_for=self._is_for,
             turn_ids=ids,
             admit_also=admits(turn, self._wakes, chat),
         )
