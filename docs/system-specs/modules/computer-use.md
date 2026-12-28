@@ -11959,7 +11959,7 @@ spoken line (`5 sessions, 4 idle. Waiting for you: "Fix login page". 1 private
 session was not read.`), the
 count per state, at most 50 rows and how many more there are. Of more than 50 sessions the
 rows are those that wait for the person, then the newest, and the line says so ("This
-report names 50 of them, ..."). For an engine that cuts a long tool result (`kas_read_budget`) the answer holds the whole rows that fit, in that same order, and the line and `more` count them. A row's `state` is the line's own word (`waiting for you`).
+report names 50 of them, ..."). For an engine that cuts a long tool result (the tool names the room it has, `mcp_reply_limit`) the answer holds the whole rows that fit, in that same order, and the line and `more` count them. A row's `state` is the line's own word (`waiting for you`).
 The line names up to three sessions that wait for the person right after the counts,
 because the panel's small bubble cuts its end. When it names them all it does not count them too. The last sentences are the left-out count, so the line agrees with the sidebar, and the number of named sessions whose saved summary could not be read, each there only when it is not zero; such a row has `summary_unread`. The
 tool's description asks for the line in the person's language with titles unchanged, titles in quotes and a blank line between sessions the reply names: the open
