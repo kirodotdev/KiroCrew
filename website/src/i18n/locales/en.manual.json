@@ -7003,7 +7003,7 @@
         "stopped_session_close": "Stopped when the chat's session closed",
         "stopped_shutdown": "Stopped when Kiro shut down",
         "stopped_memory": "Stopped because it used too much memory",
-        "stopped_trust_expired": "Stopped because the trust grant that allowed it expired",
+        "stopped_trust_expired": "Stopped because the YOLO that allowed it ended",
         "stopped_time_limit": "Stopped at the 2-hour limit",
         "stopped_run_deadline": "Stopped because its run ended or reached a limit",
         "waiting_for_approval": "Waiting for your approval",

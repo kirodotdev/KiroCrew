@@ -5352,7 +5352,8 @@ with background jobs on read such a turn. Design record:
   that is not a shell command are never asked about, and no call is asked about twice
   by one loop. Nor is a call whose job Kiro Crew's own limits would stop as it starts
   (`bt.STORE.stops_at_once`, answered by `dashboard/background_move_limits.py`: the
-  time-limited grant that approved the call is over): it goes on in its turn. That is read
+  time-limited YOLO that approved the call is over and no Trust of the chat approves it): it goes
+  on in its turn. That is read
   again before each move; however many jobs run, none keeps a command in its turn, and a
   moved command's job has the 2-hour limit of any other. Each steer is noted as its frame
   is written, under
@@ -5385,7 +5386,8 @@ with background jobs on read such a turn. Design record:
   (`BackgroundTaskStore._trim`), and applies the bound again as rows end, the row that
   just ended kept. A Claude Code task has no run-time limit: Kiro Crew cannot stop one.
 - **Whom a stop of Kiro Crew's own reaches.** `dashboard/background_tasks.crew_stop` (the
-  time limit, the memory watchdog, the end of a Trust grant) asks the provider of the
+  time limit, the memory watchdog, the end of the time-limited YOLO that approved the job in
+  a chat whose Trust does not approve it, `dashboard/background_grant_end.py`) asks the provider of the
   chat's slot, of the admitted run, or of the session bound to the job's key when it is
   still the same session (`dashboard/background_thread_stop.bound_provider`), which is
   how a native Slack thread is reached. The notice is a row in the chat, or a message in

@@ -11123,7 +11123,7 @@
         "stopped_session_close": "チャットのセッションが閉じたときに停止しました",
         "stopped_shutdown": "Kiro の終了時に停止しました",
         "stopped_memory": "メモリを使いすぎたため停止しました",
-        "stopped_trust_expired": "許可していた信頼の付与が期限切れになったため停止しました",
+        "stopped_trust_expired": "許可していたYOLOが終了したため停止しました",
         "stopped_time_limit": "2時間の上限に達したため停止しました",
         "stopped_run_deadline": "実行が終了したか上限に達したため停止しました",
         "waiting_for_approval": "承認を待っています",

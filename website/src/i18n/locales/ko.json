@@ -11123,7 +11123,7 @@
         "stopped_session_close": "채팅 세션이 닫힐 때 중지됨",
         "stopped_shutdown": "Kiro가 종료될 때 중지됨",
         "stopped_memory": "메모리를 너무 많이 사용해 중지됨",
-        "stopped_trust_expired": "허용한 신뢰 부여가 만료되어 중지됨",
+        "stopped_trust_expired": "허용한 YOLO가 종료되어 중지됨",
         "stopped_time_limit": "2시간 제한에 도달해 중지됨",
         "stopped_run_deadline": "실행이 끝났거나 제한에 도달해 중지됨",
         "waiting_for_approval": "승인을 기다리는 중",
