@@ -19,10 +19,10 @@ from chat_test_helpers import _make_state
 
 from kiro_crew import mcp_session_once
 from kiro_crew.dashboard import chat_handlers as ch
+from kiro_crew.dashboard import chat_utils
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import session_control_replay
 from kiro_crew.dashboard.chat_utils import (
-    _AUTO_RESUME_MSG,
     SESSION_START_FAILED_KIND,
     SYNTHETIC_RECOVERY_KIND,
     slot_history_key,
@@ -102,7 +102,7 @@ def test_a_failed_turn_is_resumed_without_a_second_user_message(tmp_path, dispat
     assert _user_rows(target) == 1
     (entry,) = list(target._queue)
     assert entry["kind"] == SYNTHETIC_RECOVERY_KIND
-    assert entry["content"] == _AUTO_RESUME_MSG
+    assert entry["content"] == chat_utils._AUTO_RESUME_MSG
     assert entry["meta"][sc.SEND_ORIGIN_META_KEY]["slot"] == "chat-1"
     dispatched.started.assert_awaited_once()
     tool_line = dispatched.sel.log_tool_invocation.call_args.kwargs
@@ -158,7 +158,7 @@ def test_a_backend_error_after_partial_output_is_retried(tmp_path, dispatched, a
 
     assert _retry(state, caller)["ok"] is True
     (entry,) = list(target._queue)
-    assert entry["content"] == _AUTO_RESUME_MSG
+    assert entry["content"] == chat_utils._AUTO_RESUME_MSG
     dispatched.started.assert_awaited_once()
 
 

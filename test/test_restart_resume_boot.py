@@ -25,7 +25,7 @@ from chat_test_helpers import _make_state
 
 from kiro_crew.dashboard import chat_handlers as ch
 from kiro_crew.dashboard import chat_resume_all as mod
-from kiro_crew.dashboard.chat_utils import _AUTO_RESUME_MSG
+from kiro_crew.dashboard import chat_utils
 from kiro_crew.testing.clock import ManualClock
 
 
@@ -100,7 +100,7 @@ def test_a_planned_restart_resumes_a_bot_thread_it_recorded_once(tmp_path, dispa
     ((_event, outcome),) = [c.args for c in _boot(state).call_args_list]
 
     assert sorted(outcome["resumed"]) == ["chat", "dm"]
-    assert [e["content"] for e in dm._queue] == [_AUTO_RESUME_MSG]
+    assert [e["content"] for e in dm._queue] == [chat_utils._AUTO_RESUME_MSG]
     assert not path.exists()
     assert dispatched.started.await_count == 2
     _boot(state)
@@ -153,7 +153,7 @@ def test_a_planned_restart_resumes_no_chat_as_a_turn_the_person_sent(
 
     for slot in (chat, dm):
         (entry,) = list(slot._queue)
-        assert entry["content"] == _AUTO_RESUME_MSG
+        assert entry["content"] == chat_utils._AUTO_RESUME_MSG
         assert entry.get("_directive_user_origin") is not True, slot.key
 
 
@@ -177,7 +177,7 @@ def test_a_planned_restart_resumes_a_bot_threads_workers_and_a_listed_roots(
     ((_event, outcome),) = [c.args for c in _boot(state).call_args_list]
 
     assert sorted(outcome["resumed"]) == ["bot-worker", "conductor", "crew-worker", "dm"]
-    assert [e["content"] for e in crew_worker._queue] == [_AUTO_RESUME_MSG]
+    assert [e["content"] for e in crew_worker._queue] == [chat_utils._AUTO_RESUME_MSG]
 
 
 def _approval_pending(state, slot) -> None:
