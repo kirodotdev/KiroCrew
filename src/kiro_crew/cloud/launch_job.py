@@ -734,6 +734,12 @@ class LaunchJobStore:
                 step.detail = (
                     "Setup was interrupted. Memory import on the new Crew was not confirmed."
                 )
+                # As the interrupted branch below: no step of a failed job stays
+                # active, and the sign-in the restart ended is not offered again.
+                for other in job.steps:
+                    if other.state == STEP_ACTIVE:
+                        other.state = STEP_FAILED
+                job.signin = None
                 job.status = FAILED
                 job.error = step.detail + (
                     f" Check the stack {job.tag} before launching again." if job.tag else ""

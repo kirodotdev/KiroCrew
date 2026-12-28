@@ -161,6 +161,37 @@ def test_restart_never_replays_import_or_reports_completion(tmp_path):
     assert job.status == lj.FAILED and "not confirmed" in job.error
 
 
+@pytest.mark.parametrize("running", [lj.STEP_PREFLIGHT, lj.STEP_SIGNIN])
+def test_restart_leaves_no_step_of_a_failed_import_job_active_and_no_sign_in(tmp_path, running):
+    """A step left active draws a spinner on the failed card for good."""
+    store = _state(tmp_path).cloud_launch_store
+    job = store.create(
+        size_key="balanced",
+        profile="synthetic",
+        region="us-east-1",
+        memory_selection=(SOURCE, OWNER),
+    )
+    if running == lj.STEP_SIGNIN:
+        # A sign-in retry: the crew is created and connected, its code is on screen.
+        for done in (lj.STEP_PREFLIGHT, lj.STEP_PROVISION, lj.STEP_CONNECT):
+            job.step(done).state = lj.STEP_DONE
+        job.signin = lj.SigninPrompt(url="https://device.example", code="SYNTHETIC")
+    job.step(running).state = lj.STEP_ACTIVE
+    job.status = lj.RUNNING
+    store.save(job)
+    restarted = lj.LaunchJobStore(root=store.root)
+    assert not restarted.interrupted_launches()
+
+    assert restarted.reap_orphans() == [job.id]
+
+    job = restarted.get(job.id)
+    assert job.status == lj.FAILED and "not confirmed" in job.error
+    assert job.step(running).state == lj.STEP_FAILED
+    assert job.import_step.state == lj.STEP_FAILED
+    assert not [step.key for step in job.steps if step.state == lj.STEP_ACTIVE]
+    assert job.signin is None
+
+
 def test_interrupted_provision_still_registers_but_cannot_replay_import(tmp_path):
     store = _state(tmp_path).cloud_launch_store
     job = store.create(
