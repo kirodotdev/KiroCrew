@@ -370,21 +370,25 @@ def _windows_exit_with_parent(kernel32: Any) -> threading.Thread | None:
     The parent is opened now, before any child starts, and waited on by a daemon
     thread, which ends this process and so closes its job. A parent already gone
     before the open ends this process at once, before any server starts, and so
-    does one whose pid Windows already gave to a later process; one that cannot be
-    opened for another reason is not watched.
+    does one whose pid Windows already gave to a later process. A parent that
+    refuses the right to read its creation time is waited on unchecked, with
+    ``SYNCHRONIZE`` alone; one that cannot be opened even so is not watched.
     """
     kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
     kernel32.OpenProcess.restype = ctypes.c_void_p
     kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     kernel32.WaitForSingleObject.restype = ctypes.c_uint32
-    access = _SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
-    parent = kernel32.OpenProcess(access, False, _engine_pid())
+    engine = _engine_pid()
+    parent = kernel32.OpenProcess(_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, engine)
+    checked = bool(parent)
+    if not parent and _last_error() != _ERROR_INVALID_PARAMETER:
+        parent = kernel32.OpenProcess(_SYNCHRONIZE, False, engine)
     if not parent:
         if _last_error() == _ERROR_INVALID_PARAMETER:
             _exit_process(_EXIT_PARENT_GONE)
         return None
     # Checked on the open handle, so the pid cannot pass to another process between.
-    if not started_this_process(kernel32, parent, os.getppid()):
+    if checked and not started_this_process(kernel32, parent, os.getppid()):
         kernel32.CloseHandle(parent)
         _exit_process(_EXIT_PARENT_GONE)
         return None

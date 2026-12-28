@@ -3045,7 +3045,8 @@ gone; a parent already gone when the launcher looks ends the launcher before
 any server starts, and so does one whose pid Windows has already given to a
 process created after the launcher or its redirector
 (`windows_parent_identity.started_this_process`, which the channel servers'
-host watch shares). A server may still detach a process by
+host watch shares). An engine that refuses the right to read its creation time
+is still waited on, unchecked. A server may still detach a process by
 asking for `CREATE_BREAKAWAY_FROM_JOB`, and a host that cannot make the job
 starts the server without it. Each launcher then exits with its server's
 status read as signed 32-bit (`kas_env_shim._child_exit_status`): Windows reads

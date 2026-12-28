@@ -539,6 +539,7 @@ def test_the_launcher_joins_a_job_that_ends_its_children_with_it(monkeypatch):
         ("set", 0x1234, kas_env_shim._JOB_EXTENDED_LIMITS),
         ("assign", 0x1234, -1),
         _OPEN_ENGINE,
+        ("open", kas_env_shim._SYNCHRONIZE, ENGINE),
     ], "this process itself joins, before any child starts, and the handle stays open"
 
 
@@ -667,6 +668,31 @@ def test_a_parent_gone_before_the_launch_ends_the_launcher_first(monkeypatch, er
     monkeypatch.setattr(kas_env_shim.os, "getppid", lambda: OWN_PARENT)
     assert kas_env_shim._windows_exit_with_parent(_Kernel32(parent=0)) is None
     assert ended == exits
+
+
+def test_an_engine_that_refuses_the_query_right_is_still_waited_on(monkeypatch):
+    """SYNCHRONIZE alone still lets the launcher end with its engine, unchecked."""
+    kernel = _Kernel32(parent=0x99)
+
+    def _open(access, inherit, pid):
+        kernel.calls.append(("open", access, pid))
+        return 0 if access & 0x1000 else 0x99
+
+    kernel.OpenProcess = _open
+    exits: list[int] = []
+    monkeypatch.setattr(kas_env_shim, "_exit_process", exits.append)
+    monkeypatch.setattr(kas_env_shim, "_last_error", lambda: 5)  # ERROR_ACCESS_DENIED
+    monkeypatch.setattr(kas_env_shim, "_engine_pid", lambda: ENGINE)
+    monkeypatch.setattr(kas_env_shim.os, "getppid", lambda: OWN_PARENT)
+    watcher = kas_env_shim._windows_exit_with_parent(kernel)
+    assert watcher is not None
+    watcher.join(timeout=10)
+    assert kernel.calls == [
+        _OPEN_ENGINE,
+        ("open", kas_env_shim._SYNCHRONIZE, ENGINE),
+        ("wait", 0x99, kas_env_shim._INFINITE),
+    ]
+    assert exits == [kas_env_shim._EXIT_PARENT_GONE]
 
 
 def test_a_launcher_whose_engine_is_gone_never_starts_the_server(monkeypatch, tmp_path):
