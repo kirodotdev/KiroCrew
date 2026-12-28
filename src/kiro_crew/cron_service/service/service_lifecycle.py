@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Awaitable, Callable
 
@@ -30,7 +31,6 @@ from kiro_crew import host_timezone
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.store import CronStoreBusy, quarantine_unreadable_store
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
-from kiro_crew.executors import subprocess_executor
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -120,6 +120,7 @@ async def start(self: CronService) -> None:
     # Bind to the running loop (idempotent if create() already did) so any
     # off-loop re-arm during this service's lifetime self-heals to it.
     self._loop = asyncio.get_running_loop()
+    self._stopped = False
     await asyncio.to_thread(self._load)
     # The host zone a "local" schedule follows: read once now, off the loop, so
     # the first due check and the first prompt do not run before it is known.
@@ -154,8 +155,10 @@ async def stop(self: CronService) -> None:
     the next ``start()`` files (``_file_cut_run``).
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+    from kiro_crew import cron_script
 
     self._running = False
+    self._stopped = True
     if self._reaper_task:
         self._reaper_task.cancel()
         try:
@@ -168,15 +171,15 @@ async def stop(self: CronService) -> None:
         self._timer_task = None
     claims = [claim for claim in self._claims.values() if claim.task is not None]
     tasks = [claim.task for claim in claims if claim.task is not None]
-    children: asyncio.Future[None] | None = None
-    if claims:
-        from kiro_crew import cron_script
-
-        for claim in claims:
-            claim.stopped = True
-        children = asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), cron_script.end_children, list(self._claims)
-        )
+    for claim in claims:
+        claim.stopped = True
+    # A thread of its own: in a shared pool the first SIGTERM could wait behind other
+    # teardown work until a planned restart cuts this stop.
+    ender = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cron-stop")
+    children = asyncio.get_running_loop().run_in_executor(
+        ender, cron_script.end_children, list(self._claims)
+    )
+    ender.shutdown(wait=False)
     for claim in claims:
         # One already in its finally is settling its own outcome: a cancel there
         # would end it at its marker clear, before its row and its merge.
@@ -195,17 +198,17 @@ async def stop(self: CronService) -> None:
                 if not claim.settling and claim.task is not None:
                     claim.task.cancel()
             raise
-    if children is not None:
-        try:
-            # Shielded: a cut leaves the thread to send its SIGKILL.
-            await asyncio.shield(children)
-        except Exception:
-            logger.warning("Cron: could not end the running scripts at the stop", exc_info=True)
     self._claims.clear()
     # A record or a removal the store lock refused is held in memory only; save it before
     # this process goes, or the next one finds the job due again.
     if self._held_run_records or self._pending_removals:
         await asyncio.to_thread(self._flush_held_run_records)
+    try:
+        # After the flush, which a cut must not lose to a slow child. Shielded: a cut
+        # leaves the thread to send its SIGKILL.
+        await asyncio.shield(children)
+    except Exception:
+        logger.warning("Cron: could not end the running scripts at the stop", exc_info=True)
     notices = set(self._interrupt_alerts)
     if notices:
         _, late = await asyncio.wait(notices, timeout=seams._INTERRUPT_ALERT_WAIT_SECS)

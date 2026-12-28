@@ -301,25 +301,35 @@ def end_children(job_ids: list[str], grace: float = _CHILD_STOP_GRACE_SECS) -> N
     Each runs in a session (and, under systemd, a scope) of its own, so it outlives the
     gateway unless it is ended here. SIGTERM to each group as a cancel sends it, then
     SIGKILL to what still runs after *grace* seconds: ``kill_running_process``'s own
-    escalation comes later than a gateway exit. Blocks until every child was collected or
-    that SIGKILL was sent, so call it off the loop.
+    escalation comes later than a gateway exit. For the same reason a child that a cancel
+    has already signalled is ended here too, although its run holds no claim any more.
+    A group counts as ended when it is empty, not when its first process is: a worker that
+    ignores SIGTERM can outlive the shell that started it. Blocks until every group ended
+    or that SIGKILL was sent, so call it off the loop.
     """
     deadline = time.monotonic() + grace
     asked: set[str] = set()
+    groups: dict[int, subprocess.Popen] = {}
     while True:
         with _PROCS_LOCK:
-            running = {j: _RUNNING_PROCS.get(j) for j in job_ids if j in _RUNNING_PROCS}
-            live = [*running, *(j for j in job_ids if j in _SPAWNING_JOBS)]
-        if not live:
+            wanted = {*job_ids, *_CANCELLED_PROC_JOBS}
+            running = {j: proc for j, proc in _RUNNING_PROCS.items() if j in wanted}
+            live = {*running, *(_SPAWNING_JOBS & wanted)}
+        for job_id in live - asked:
+            asked.add(job_id)
+            pgid = _resolve_safe_pgid(running[job_id]) if job_id in running else None
+            if pgid is not None:
+                groups[pgid] = running[job_id]
+            kill_running_process(job_id)
+        groups = {g: proc for g, proc in groups.items() if platform_compat.pgroup_exists(g)}
+        if not live and not groups:
             return
-        for job_id in live:
-            if job_id not in asked:
-                asked.add(job_id)
-                kill_running_process(job_id)
         if time.monotonic() >= deadline:
             for proc in running.values():
-                if proc is not None and proc.returncode is None:
+                if proc.returncode is None and proc not in groups.values():
                     _kill_proc_group(proc)
+            for group, proc in groups.items():
+                _kill_proc_group(proc, pgid=group)
             return
         time.sleep(_CHILD_STOP_POLL_SECS)
 
