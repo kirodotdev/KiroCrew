@@ -1,11 +1,11 @@
 ---
 title: A remote crew whose machine is stopped reads Stopped and is retried slowly
-summary: "Nothing built; it changes no code. Answers [#46424](https://github.com/kirodotdev/KiroCrew/issues/46424), parked `tier:T3` pending a design. Verified at `7197907309`: the proxy's stopped-machine reply sets no `TunnelStatus.error_code`, so self-heal runs its full ladder and diagnoses against the machine and the row reads Disconnected. Proposes an in-memory `machine_stopped` error code, roughly one self-heal dial every 5 minutes inside the existing 1 hour window with no token mint or diagnosis, and a Stopped row whose main button is Connect."
+summary: "Nothing built; it changes no code. Answers [#46424](https://github.com/kirodotdev/KiroCrew/issues/46424), parked `tier:T3` pending a design. Verified at `ea3ebd8f19`: the proxy's stopped-machine reply sets no `TunnelStatus.error_code`, so self-heal runs its full ladder and diagnoses against the machine and the row reads Disconnected. Proposes an in-memory `machine_stopped` error code, roughly one self-heal dial every 5 minutes inside the existing 1 hour window with no token mint or diagnosis, a startup revive that stops dialing a non-chained crew once a dial reads that code (#55023 added the revive's later passes), and a Stopped row whose main button is Connect."
 status: draft
 author: neilieva
 created: 2026-12-03
-last-audited: 2026-12-04
-audited-at: 7197907309
+last-audited: 2026-12-28
+audited-at: ea3ebd8f19
 doc-pr: null
 implementation-prs: []
 tracking-issues: [46424]
@@ -23,8 +23,11 @@ section: the recorded state (§1), the reconnect schedule of self-heal (§2) and
 dashboard auto-connect (§3), the startup revive and the warm set (§4), and a
 Stopped row for crews that are not cloud crews (§5). I checked every claim at
 `upstream/main` `7197907309`, which includes
-[#47290](https://github.com/kirodotdev/KiroCrew/pull/47290). Citations name a
-file and a symbol.
+[#47290](https://github.com/kirodotdev/KiroCrew/pull/47290). I checked them
+again at `ea3ebd8f19` by reading every change since then to the files this RFC
+cites. Only [#55023](https://github.com/kirodotdev/KiroCrew/pull/55023), which
+gave the startup revive retry passes, changed a claim, and §4 now follows it.
+Citations name a file and a symbol.
 
 ## Summary
 
@@ -34,11 +37,12 @@ stopped. When it does, the tunnel's status gets a new error code,
 already names the cause. The crew's saved record doesn't change. When a self-heal
 rebuild reads the code, self-heal makes one ssh dial every 5 minutes inside its
 existing 1 hour window. It skips the fast retries, the token mint and the
-diagnosis. Dashboard auto-connect, the startup revive and the warm set keep
-their current rules, because #43215's backoff already makes auto-connect a slow
-probe. The crew row shows Stopped with the existing "start it, then Connect"
-advice, and its main button becomes Connect instead of Diagnose. A chained crew,
-whose tunnel runs through its parent, keeps today's handling.
+diagnosis. The startup revive stops dialing a crew once one of its dials reads
+stopped. Dashboard auto-connect and the warm set keep their current rules,
+because #43215's backoff already makes auto-connect a slow probe. The crew row
+shows Stopped with the existing "start it, then Connect" advice, and its main
+button becomes Connect instead of Diagnose. A chained crew, whose tunnel runs
+through its parent, keeps today's handling.
 
 ## Motivation
 
@@ -100,6 +104,16 @@ whose tunnel runs through its parent, keeps today's handling.
   while the crew's outage window is open leaves self-heal to run again from the
   crew's record (`_resume_if_superseding_connect_failed`, and the "runs from its
   record" branch of `_recover_tiers`).
+- **The startup revive retries.** Since #55023, `_revive_intended_instances`
+  (`dashboard/server_runtime/instances_lifecycle.py`) connects every crew with
+  `was_connected` set that isn't disabled or cloud-stopped, then tries the ones
+  that failed again, up to `instances.max_recovery_attempts` passes in all
+  (default 8). `_instances_startup` passes that cap and
+  `recover_backoff_max_secs` in. The wait between passes doubles from 1 s up to
+  the backoff cap, about 90 s in all at the defaults. A connect that returns any
+  state other than connected or disconnected counts as failed, whatever its
+  cause, and so does a connect that raises anything but the error for a
+  removed, disabled or cloud-stopped crew.
 - **Only cloud crews have a Stopped row.** `RemoteCrewPanelCrewRow.tsx` shows
   `state: 'stopped'` only when `isCloud && inst.cloud_stopped`. Any other row in
   `error` is `failing`: it reads Disconnected with a "Can't connect" badge, its
@@ -117,7 +131,8 @@ reported a crew whose machine was stopped. It logged a new tunnel 275 times in
 3.5 hours, and its row never said Stopped. Those logs have rotated out, so I
 can't confirm which caller made most of the attempts. #43215 has since cut the
 dashboard's share. Self-heal still runs its full ladder and its diagnoses against
-a machine that can't answer, and the row still shows an error.
+a machine that can't answer. Each gateway start also dials it up to 8 times in
+about 90 s (#55023). The row still shows an error.
 
 ## Goals
 
@@ -125,9 +140,13 @@ a machine that can't answer, and the row still shows an error.
 - The gateway stops spending fast retries and diagnoses on a machine it knows is
   stopped.
 - A machine started outside Kiro Crew still comes back on its own, as it does
-  today. Self-heal brings it back within the hour, and auto-connect does after
-  that while a dashboard is open. A gateway with no dashboard open stops retrying
-  after the hour today too, and that gap is out of scope.
+  today, with one new exception. Self-heal brings it back within the hour, and
+  auto-connect does after that while a dashboard is open. The exception is a
+  gateway start: once a startup revive dial reads stopped, a machine started
+  after it waits for auto-connect or a Connect (§4). With no dashboard
+  open, nothing dials it until the next gateway start. Today a gateway with no
+  dashboard open also stops retrying after the hour. This RFC accepts the first
+  gap and leaves the second as it is.
 - A revert undoes the whole change. It adds no field to `instances.json` and no
   setting.
 
@@ -171,9 +190,10 @@ line there is about the parent's machine, and the parent's row shows Stopped onc
 the parent's own tunnel reads it. The tunnel child doesn't know it is chained, and it classifies an exit in two
 places through `_exit_error`: a failed start (`_failed_on_child_exit`) and a monitored
 exit (`_monitor`). Clearing the code after each of those would leave a short
-window in which `_status_for` serves it. So the code is not cleared. Instead the two
-readers ignore it for a chained crew: the self-heal rule (§2) applies only when
-`params.is_chained` is false, and the row (§5) applies only when
+window in which `_status_for` serves it. So the code is not cleared. Instead the
+three readers ignore it for a chained crew: the self-heal rule (§2) applies only
+when `params.is_chained` is false, the startup revive rule (§4) only when the
+crew's `via_instance_id` is empty, and the row (§5) only when
 `inst.via_instance_id` is empty, which the row already reads as `reportedOnly`.
 A chained crew keeps today's error text, today's row and today's retries.
 
@@ -279,16 +299,37 @@ second backoff table for one error code, and the existing table already waits
 
 ### 4. Startup revive and warm set
 
-Both stay as they are.
+The startup revive gets one rule. The warm set stays as it is.
 
-- **Startup revive.** `_revive_intended_instances`
-  (`dashboard/server_runtime/instances_lifecycle.py`) makes one connect per
-  intended crew and doesn't retry. With no saved state there is nothing to skip
-  on, and that one attempt is how the gateway learns the machine is still
-  stopped. If someone started it while the gateway was down, the crew comes back.
+- **Startup revive.** The first pass of `_revive_intended_instances` still
+  makes one dial to every intended crew that isn't disabled or cloud-stopped.
+  With no saved state there is nothing to skip on, and that dial is how the
+  gateway learns the machine is still stopped. If someone started it while the
+  gateway was down, the crew comes back.
+
+  The new rule covers a connect that returns a status whose `error_code` is
+  `machine_stopped`, for a crew that isn't chained. The revive leaves that crew
+  out of `failed`, logs that its machine is stopped and doesn't dial it in a
+  later pass. It reads `via_instance_id` from `registry.list()` to tell whether
+  a crew is chained. A chained crew with the code keeps the passes, as in §1.
+  Every other result keeps today's handling: a failure that lands in `failed`
+  gets the later passes, and a removed, disabled, cloud-stopped or disconnected
+  crew stops as it does now.
+
+  The passes are there for a cause that clears on its own a minute after the
+  gateway starts, such as an SSH agent or a short-lived SSH certificate that
+  isn't ready yet. The stopped reply reports the machine's state, which this
+  host can't change by waiting. Without the new rule, each remaining pass would
+  get the same answer unless someone starts the machine during a wait.
+
   A failed startup connect pops its tunnel and opens no outage window, so
   self-heal doesn't run for it and §2 doesn't apply. #47290 leaves this path out
-  on purpose. Dashboard auto-connect is its only retry, as today.
+  on purpose. Once a revive dial reads stopped, the crew's only retry is
+  dashboard auto-connect, and only while the crew is in the warm set. A crew
+  still failing after the last pass is in the same place today. So a machine
+  started after the stopped dial waits for that probe or a Connect. With no
+  dashboard open, nothing dials it until the next gateway start, whose revive
+  dials it again because the failed connect left `was_connected` set.
 - **Warm set.** `useCrewWarmSet` lists the crews auto-connect may target. Leaving
   a stopped crew out would end the dashboard probe from §3, so a machine started
   outside Kiro Crew would wait for someone to click Connect. Today it comes back
@@ -358,26 +399,34 @@ codes stay the same. It removes nothing.
     rebuild that fails for another reason uses the ladder from zero. At the
     window's end no diagnosis runs while the crew reads stopped.
   - A later healthy connect clears the code.
+- Startup revive: once any pass reads stopped for a crew that isn't chained,
+  the crew isn't dialed in a later pass. Tests cover a stopped result on the
+  first pass, and one on a later pass after a different first-pass failure. A
+  chained crew with the code, and a crew with another failure that lands in
+  `failed`, get today's passes.
 - Frontend: a non-cloud row with that code reads Stopped, has no "Can't connect"
   badge, offers Connect, and shows the new sentence and the generic details
   label. A cloud-stopped row is unchanged. A chained row with the code, and a
   row with another code, still read Disconnected with Diagnose.
 - `docs/system-specs/modules/instances.md` §4 item 4 gets the code and the
-  self-heal rule. §13 ("The SSM connection method"), the only place a spec
-  names `ssm_start_session_denied` today, is not changed.
+  self-heal rule, and the "Startup revive" paragraph of §4 gets the revive
+  rule. §13 ("The SSM connection method"), the only place a spec names
+  `ssm_start_session_denied` today, is not changed.
 
 ## Security considerations
 
 None. The change reads an error the tunnel already classifies, adds no route,
-no stored data and no new process, and its self-heal path makes fewer ssh calls
-than today.
+no stored data and no new process, and its self-heal and startup revive paths
+make fewer ssh calls than today.
 
 ## Alternatives considered
 
 - **A saved `observed_stopped` field** (the issue's first suggestion). Rejected in
   §1: nothing can clear it reliably, and it makes the change a one-way door.
-- **Skipping the crew at startup and in the warm set, like `cloud_stopped`.**
-  Rejected in §4: the crew would no longer come back on its own.
+- **Skipping the crew's first startup dial, or leaving it out of the warm set,
+  like `cloud_stopped`.** Rejected in §4: the crew would no longer come back on
+  its own. The design skips only the revive's later passes, after a dial reads
+  `machine_stopped`.
 - **Probing past the 1 hour window.** Rejected in §2: auto-connect already covers
   that time, and the window isn't this issue's to change.
 - **A separate auto-connect schedule for the code.** Rejected in §3.
@@ -385,7 +434,8 @@ than today.
   tunnel child, or by clearing the code wherever a chained tunnel fails. Rejected
   because the flag changes the tunnel's constructor and the test fakes built on
   it, and the clears would have to cover a failed start and a monitored exit and
-  still leave a short window. Both readers already know the crew is chained.
+  still leave a short window. All three readers can already tell the crew is
+  chained.
 
 ## Open questions
 
@@ -393,5 +443,5 @@ None block the design. The two sentences in §5 can change in review.
 
 ## Rollout
 
-One pull request: the code in `_exit_error`, the self-heal rule, the row case
-and keys, the tests and the spec update.
+One pull request: the code in `_exit_error`, the self-heal rule, the revive rule,
+the row case and keys, the tests and the spec update.
