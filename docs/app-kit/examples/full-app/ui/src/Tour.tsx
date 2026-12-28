@@ -1,6 +1,6 @@
 /**
  * A tour of the page, in the dashboard's look or the app's own. Both exports are
- * read from the SDK namespace: a host below level 105 has neither.
+ * read from the SDK namespace: a host below level 127 has neither.
  */
 import * as sdk from '@kirocrew/app-sdk'
 import type { GuideStepProps } from '@kirocrew/app-sdk'

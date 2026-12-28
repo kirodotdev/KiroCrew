@@ -8190,7 +8190,7 @@ fence. The offer card and the pill name the app by its display name
 (`useGuideTitleVars`). A control the app draws inside its own frame
 (`ui.frameSources`) is not reached, and reads as a missing target.
 
-**The page's own guide, and the app's own drawing (seam level 105).** `AppHost` puts
+**The page's own guide, and the app's own drawing (seam level 127).** `AppHost` puts
 `AppGuideHost` around that root: one store per mounted routed page
 (`guide/appGuideStore.ts`), given to the page by context and found by app name from
 `GuideLayer`. `AppGuide` puts the page's steps in it and `PageGuide` draws them with

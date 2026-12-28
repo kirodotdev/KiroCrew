@@ -795,6 +795,6 @@ export type { ChatLinkClaim } from './chatLinkClaims'
 // A startup app's own box beside the docked composer's send button (level 99).
 export { useComposerSpots } from './composerSpots'
 export type { ComposerSpot } from './composerSpots'
-// The page's own guide steps, and the app's own drawing of a guide (level 105).
+// The page's own guide steps, and the app's own drawing of a guide (level 127).
 export { AppGuide, useGuideUi } from './appGuide'
 export type { AppGuideProps, AppGuideStep, GuideStepProps, GuideUi } from './appGuide'

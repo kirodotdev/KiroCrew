@@ -107,7 +107,8 @@ an installed app's own session may also start an `app.show` guide for its own
 app, and the person's own dashboard session may start one for any enabled app,
 checked against that app's declared targets.)
 (Amended 2026-12-22 for [#57252](https://github.com/kirodotdev/KiroCrew/issues/57252);
-acceptance by maintainer buluoray is pending on its pull request: an installed app's
+accepted by maintainer buluoray on 2026-12-28, after looking at the guide pictures
+in [#57294](https://github.com/kirodotdev/KiroCrew/pull/57294): an installed app's
 page may show its own steps on its own marked controls, with no agent and no gateway
 call. The app may also draw the outline and the step with its own components, for its
 own steps and for an agent's `app.show` on its page, and those components are handed

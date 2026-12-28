@@ -1632,7 +1632,7 @@ const claiming = sdk.useClaimChatLinks?.((sessionKey) => {
 
 Show people around your own page. You name the controls and write the steps; the
 dashboard draws the outline, the arrow and the card beside each control, scrolls to it,
-and handles phones, dark mode and screen readers. It needs `APP_SDK_LEVEL >= 105` and no
+and handles phones, dark mode and screen readers. It needs `APP_SDK_LEVEL >= 127` and no
 `permissions.api` entry. Use the namespace import: an older host lacks these names, and a
 named import of a missing one stops your whole app from loading.
 

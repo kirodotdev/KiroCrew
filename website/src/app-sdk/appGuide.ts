@@ -1,5 +1,5 @@
 /**
- * An app's guide on its own page (`@kirocrew/app-sdk`, level 105): the steps the
+ * An app's guide on its own page (`@kirocrew/app-sdk`, level 127): the steps the
  * page starts, and the app's own drawing of a guide.
  *
  * Both only register with the page's host (`guide/appGuideStore.ts`); the dashboard
