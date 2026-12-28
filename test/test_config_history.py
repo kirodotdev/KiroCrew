@@ -37,7 +37,7 @@ from kiro_crew.config.loader import ConfigWriteRefused, config_path, update_conf
 from kiro_crew.notifications import config_history_note
 from kiro_crew.notifications.bus import NotificationBus
 from kiro_crew.platform_compat import IS_POSIX
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, wait_until
 
 SECRET = "sk-not-a-real-key-0123456789"
 
@@ -89,9 +89,23 @@ def _on_disk() -> dict:
 
 
 def _written_after_the_newest() -> None:
-    """Say so in the file's time, which the kernel takes from a coarser clock than Python's."""
+    """Say so in the file's time, which the kernel takes from a coarser clock than Python's.
+
+    Returns once the clock the history reads is past that time: on Windows it can stand still
+    for 16 ms, and a version from the future counts as one from now.
+    """
     moment = config_history.copies()[0].since.timestamp() + 0.001
     os.utime(config_path(), (moment, moment))
+    wait_until(lambda: config_history.datetime.now(timezone.utc).timestamp() > moment)
+
+
+class _CoarseClock(datetime):
+    """A clock that stands still for 16 ms at a time, as on Windows."""
+
+    @classmethod
+    def now(cls, tz=None):
+        tick = 0.016
+        return cls.fromtimestamp(time.time() // tick * tick, tz)
 
 
 def _kept() -> list[dict]:
@@ -1079,12 +1093,15 @@ def test_no_writer_gets_in_during_a_restore(monkeypatch, fails) -> None:
     assert open_moments == []
 
 
+@pytest.mark.parametrize("clock", [datetime, _CoarseClock], ids=["fine clock", "coarse clock"])
 @pytest.mark.parametrize("landed", ["an outside write", "a save"])
 def test_the_version_a_load_read_is_kept_even_if_the_file_changes_at_once(
-    sealed, monkeypatch, landed
+    sealed, monkeypatch, landed, clock
 ) -> None:
     from kiro_crew.config.live import ConfigWatch
 
+    # The name this module reads, not the standard library's own clock.
+    monkeypatch.setattr(config_history, "datetime", clock)
     _save(_doc(note="first"))
     _write_outside(_doc(note="loaded"))
     _written_after_the_newest()

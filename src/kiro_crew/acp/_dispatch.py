@@ -860,6 +860,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mcp_result_text,
         _measure_tool_output,
         _omitted_marker,
+        _output_parts,
         _rendered_key_names,
         _rendered_shape_type,
         _scrub_binary_fields,

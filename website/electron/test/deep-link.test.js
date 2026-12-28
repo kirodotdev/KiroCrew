@@ -415,6 +415,72 @@ describe("isMemberName admits every name the gateway can hold", () => {
   });
 });
 
+describe("resolveDeepLink accepts a connect link", () => {
+  const nonce = "ccn_4Qm8aZ0x9Yb7Kc6Ld5Me4Nf3Og2Ph1Q";
+
+  it("connect/<provider>?n=<nonce> routes to that provider's connect page", () => {
+    assert.deepEqual(resolveDeepLink(`kirocrew://connect/notes-app?n=${nonce}`), {
+      ok: true,
+      route: `/connect/notes-app?n=${nonce}`,
+      slotKey: "",
+    });
+    assert.deepEqual(resolveDeepLink(`KIROCREW://CONNECT/demo?n=${"a".repeat(16)}`), {
+      ok: true,
+      route: `/connect/demo?n=${"a".repeat(16)}`,
+      slotKey: "",
+    });
+  });
+
+  it("takes the provider and the nonce at their bounds", () => {
+    const provider = "p".repeat(64);
+    assert.equal(resolveDeepLink(`kirocrew://connect/${provider}?n=${nonce}`).ok, true);
+    assert.equal(resolveDeepLink(`kirocrew://connect/demo?n=${"Z".repeat(128)}`).ok, true);
+  });
+
+  const refused = [
+    ["kirocrew://connect", "unknown route"],
+    [`kirocrew://connect?n=${nonce}`, "unknown route"],
+    [`kirocrew://connect/notes-app/extra?n=${nonce}`, "unknown route"],
+    [`kirocrew://connect//notes-app?n=${nonce}`, "unknown route"],
+    [`kirocrew://connect/Notes-App?n=${nonce}`, "invalid provider"],
+    [`kirocrew://connect/kiro--files?n=${nonce}`, "invalid provider"],
+    [`kirocrew://connect/kiro%2Dfiles?n=${nonce}`, "invalid provider"],
+    [`kirocrew://connect/${"p".repeat(65)}?n=${nonce}`, "invalid provider"],
+    ["kirocrew://connect/notes-app", "missing nonce"],
+    ["kirocrew://connect/notes-app?", "missing nonce"],
+    [`kirocrew://connect/notes-app?n=${nonce}&n=${nonce}`, "unknown query parameter"],
+    [`kirocrew://connect/notes-app?n=${nonce}&sid=k`, "unknown query parameter"],
+    [`kirocrew://connect/notes-app?token=${nonce}`, "unknown query parameter"],
+    ["kirocrew://connect/notes-app?n=", "invalid nonce"],
+    [`kirocrew://connect/notes-app?n=${"a".repeat(15)}`, "invalid nonce"],
+    [`kirocrew://connect/notes-app?n=${"a".repeat(129)}`, "invalid nonce"],
+    ["kirocrew://connect/notes-app?n=aaaaaaaa%41aaaaaaaa", "invalid nonce"],
+    ["kirocrew://connect/notes-app?n=aaaaaaaa+aaaaaaaa", "invalid nonce"],
+    ["kirocrew://connect/notes-app?n=aaaaaaaa.aaaaaaaa", "invalid nonce"],
+    [`kirocrew://connect/notes-app?n=${nonce}#x`, "fragment not allowed"],
+    [`kirocrew://connect:5476/notes-app?n=${nonce}`, "credentials or port in URL"],
+  ];
+  for (const [raw, reason] of refused) {
+    it(`${JSON.stringify(raw).slice(0, 60)} -> ${reason}`, () => {
+      const r = resolveDeepLink(raw);
+      assert.equal(r.ok, false);
+      assert.equal(r.reason, reason);
+    });
+  }
+
+  it("never returns a connect route outside the admitted characters", () => {
+    for (const raw of [
+      "kirocrew://connect/notes-app?n=%0D%0Ainjected-aaaaaaaa",
+      "kirocrew://connect/notes-app?n=..%2F..%2Fsettings-aaaa",
+      "kirocrew://connect/..%2Fsettings?n=aaaaaaaaaaaaaaaa",
+      "kirocrew://connect/notes-app/../../chat?n=aaaaaaaaaaaaaaaa",
+    ]) {
+      const r = resolveDeepLink(raw);
+      if (r.ok) assert.match(r.route, /^\/connect\/[a-z0-9-]+\?n=[A-Za-z0-9_-]{16,128}$/, raw);
+    }
+  });
+});
+
 describe("resolveDeepLink refuses everything else", () => {
   const refused = [
     ["", "empty"],
@@ -589,7 +655,13 @@ describe("resolveDeepLink: the desktop agent's link", () => {
   });
 
   it("no other link names the desktop agent", () => {
-    for (const raw of ["kirocrew://", "kirocrew://chat?sid=k", "kirocrew://members", "kirocrew://apps/detail/mochi"]) {
+    for (const raw of [
+      "kirocrew://",
+      "kirocrew://chat?sid=k",
+      "kirocrew://members",
+      "kirocrew://apps/detail/mochi",
+      "kirocrew://connect/demo?n=aaaaaaaaaaaaaaaa",
+    ]) {
       assert.equal("desktopAgent" in resolveDeepLink(raw), false, raw);
     }
   });
