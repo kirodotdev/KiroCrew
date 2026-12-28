@@ -1620,7 +1620,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Resource Pressure Threshold (GB)",
-      "help": "Available memory (GB) at or below which the agent is told host memory is 'tight' via a compact [RESOURCES] context line, so it can prefer the lighter path for heavy work (targeted tests, smaller sub-agent waves). On macOS the line also fires while the kernel reports memory pressure. Advisory only — not enforced. At the default 4.0 this is a floor under resource_pressure_pct; any other value is used exactly, and resource_pressure_pct 0 pins 4 GB. 0 disables the context line, that macOS case included. Lower this on small-memory hosts / memory-limited containers (e.g. a 2-4 GB pod) so the advisory only fires under genuine pressure.",
+      "help": "Available memory (GB) at or below which the agent is told host memory is 'tight' via a compact [RESOURCES] context line, so it can prefer the lighter path for heavy work (targeted tests, smaller sub-agent waves). On macOS the kernel's own memory pressure level decides instead, and this figure only when that level cannot be read. Advisory only — not enforced. At the default 4.0 this is a floor under resource_pressure_pct; any other value is used exactly, and resource_pressure_pct 0 pins 4 GB. 0 disables the context line, that macOS case included. Lower this on small-memory hosts / memory-limited containers (e.g. a 2-4 GB pod) so the advisory only fires under genuine pressure.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 4.0
@@ -1634,7 +1634,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Resource Critical Threshold (GB)",
-      "help": "Available memory (GB) at or below which the [RESOURCES] context line escalates to 'critically low' and advises against starting heavy work at all. At the default 2.0 this is a floor under resource_critical_pct; any other value is used exactly, and resource_critical_pct 0 pins 2 GB. Should be <= resource_pressure_gb; the posture lowers a higher figure to it, the adaptive spawn gate does not. It also arms the host memory guard, which on Linux stops the largest Crew tool or test tree at critical memory, or at tight memory with PSI full avg10 >= 10, or, with no memory controller in view, when the cgroup in view stalls 10% of the time between samples. 0 disables the critical tier and turns the memory guard off. When the container's memory limit is at or under it, the gateway logs one start-up warning naming the settings to lower.",
+      "help": "Available memory (GB) at or below which the [RESOURCES] context line escalates to 'critically low' and advises against starting heavy work at all; on macOS only when the kernel's memory pressure level cannot be read. At the default 2.0 this is a floor under resource_critical_pct; any other value is used exactly, and resource_critical_pct 0 pins 2 GB. Should be <= resource_pressure_gb; the posture lowers a higher figure to it, the adaptive spawn gate does not. It also arms the host memory guard, which on Linux stops the largest Crew tool or test tree at critical memory, or at tight memory with PSI full avg10 >= 10, or, with no memory controller in view, when the cgroup in view stalls 10% of the time between samples. 0 disables the critical tier and turns the memory guard off. When the container's memory limit is at or under it, the gateway logs one start-up warning naming the settings to lower.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 2.0
@@ -6046,7 +6046,7 @@
       "sensitive": true,
       "tags": [],
       "label": "Wakes",
-      "help": "Where the wake-ups a chat schedules for itself wait until it takes them: {path, account} for a local file, or {url, token} for an inbox service. token is a secret://NAME reference to a Settings -> Secrets entry, never a value. Empty (the default) turns the schedule, list and cancel tools off. Takes effect after a restart.",
+      "help": "Where the wake-ups a chat schedules for itself wait until it takes them: {path, account} for a local file, or {url, token} for an inbox service. token is a secret://NAME reference to a Settings -> Secrets entry, never a value. Empty (the default) keeps them in a local file made at the first schedule. KIROCREW_SCHEDULES=0 turns the schedule, list and cancel tools off. Takes effect after a restart.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {},
@@ -6808,7 +6808,13 @@
         "resource_subscriptions": {
           "enabled": false,
           "event_service": false,
-          "max_pinned_backends": 16
+          "max_pinned_backends": 16,
+          "wake_window_secs": 60.0,
+          "wakes_per_day": 48,
+          "remote_enabled": false
+        },
+        "event_subscriptions": {
+          "enabled": false
         }
       }
     },
@@ -7312,7 +7318,10 @@
       "defaultValue": {
         "enabled": false,
         "event_service": false,
-        "max_pinned_backends": 16
+        "max_pinned_backends": 16,
+        "wake_window_secs": 60.0,
+        "wakes_per_day": 48,
+        "remote_enabled": false
       }
     },
     {
@@ -7358,6 +7367,82 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 16
+    },
+    {
+      "path": "mcp_gateway.resource_subscriptions.wake_window_secs",
+      "kind": "core",
+      "type": "number",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Wake Coalescing Window",
+      "help": "Seconds a subscription's updates are folded into one wake. 0 removes the coalescing delay; text past the per-wake size limit is still folded, with a dropped-text notice. At most 86400 (one day); a larger value is ignored. Read when the gateway starts, so a change takes effect after a restart. Default 60.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 60.0,
+      "requiresRestart": true
+    },
+    {
+      "path": "mcp_gateway.resource_subscriptions.wakes_per_day",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Wakes Per Day",
+      "help": "How many wakes one subscription may deliver per UTC day before it pauses until the next day. 0 means no daily limit. Read when the gateway starts, so a change takes effect after a restart. Default 48.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 48,
+      "requiresRestart": true
+    },
+    {
+      "path": "mcp_gateway.resource_subscriptions.remote_enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Remote Server Subscriptions",
+      "help": "Also let a session subscribe on a remote (url) MCP server, not only on servers the gateway runs. Kiro Crew then holds one connection per server and sign-in, and presents, in this order, a bearer from this build's sign-in provider for that url, or one the server entry's own headersHelper prints (run in the sandbox stdio MCP servers run in; on POSIX hosts only, never on Windows), renewed when it expires; it never uses the chats' own sign-in. A server with neither is refused (not_signed_in). Needs Resource Subscriptions on, and at least one stdio MCP server routed through the gateway: remote subscriptions run in the service the gateway's broker starts. Takes effect after a restart; a subscribe made after turning it off is refused at once. Default False -- opt-in.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "mcp_gateway.event_subscriptions",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Event Subscriptions",
+      "help": "MCP event subscriptions a session keeps after its harness exits.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "enabled": false
+      }
+    },
+    {
+      "path": "mcp_gateway.event_subscriptions.enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Event Subscriptions",
+      "help": "Let an agent subscribe its chat to the events (SEP-3415) of a local MCP server the gateway fronts: subscribe(server, event, arguments, text), list(kind=sources), list(kind=event) and cancel. Kiro Crew then holds one gateway connection per session and server, and each event wakes the chat once, as an untrusted turn, also after a restart. Needs the chat wake inbox (channel_servers.wakes) set. Takes effect after a restart. Default False -- opt-in.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
     },
     {
       "path": "mcp",
@@ -9372,7 +9457,7 @@
         "setup_guide_url": "",
         "forward_to_agent_callback": "",
         "trusted_bot_ids": [],
-        "trusted_bot_turn_limit": 5,
+        "trusted_bot_turn_limit": 200,
         "allowed_enterprise_ids": [],
         "reactions": {},
         "reactions_enabled": true,
@@ -9566,10 +9651,10 @@
         "slack"
       ],
       "label": "Trusted Bot Turn Limit",
-      "help": "Maximum consecutive turns a thread may run on trusted-bot messages before a human message is required (loop guard for mutually trusted gateways). A message from an allowed human resets the count. Minimum 1; values below 1 are treated as 1. On a Bot connected to Slack through a channel server, the same limit bounds the turns in a row a thread takes from bots heard only through * in allow_senders.",
+      "help": "Maximum consecutive turns a thread may run on trusted-bot messages before a human message is required (loop guard for mutually trusted gateways). A message from an allowed human resets the count. Minimum 1; values below 1 are treated as 1. On a Bot connected to Slack through a channel server, the same limit bounds the turns in a row a thread takes from bots heard only through * in allow_senders. The first bot post refused at the limit posts one line in the thread saying so, and on a channel server also sends a dashboard notification.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": 5
+      "defaultValue": 200
     },
     {
       "path": "slack.allowed_enterprise_ids",
@@ -12278,6 +12363,7 @@
           "containment_enabled": true,
           "hard_limits": false,
           "tailnet_direct": false,
+          "tailnet_direct_https_port": 0,
           "ssm": false,
           "ssm_port": 5477,
           "typing_idle_seconds": 10
@@ -12359,6 +12445,7 @@
         "recent_tint_count": 0,
         "warm_task_brief_away_minutes": 30,
         "smart_notification": false,
+        "smart_notification_remote_crews": true,
         "show_unread_dot": true,
         "expand_linked_items": false,
         "command_bar_enabled": true,
@@ -12595,6 +12682,7 @@
         "containment_enabled": true,
         "hard_limits": false,
         "tailnet_direct": false,
+        "tailnet_direct_https_port": 0,
         "ssm": false,
         "ssm_port": 5477,
         "typing_idle_seconds": 10
@@ -12684,6 +12772,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "dashboard.shared_crew.tailnet_direct_https_port",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Direct Tailnet HTTPS Port",
+      "help": "Off at 0. From 1024 to 65535 (any other value reads as off), with the Direct Tailnet Link on: also listen at this port over HTTPS on this machine's own Tailscale addresses, with the certificate Tailscale issues for this machine's MagicDNS name (`tailscale cert`; HTTPS must be enabled for the tailnet). Everyone is admitted exactly as on the plain listener, by Tailscale naming the connection's own peer, so it works the same on macOS, Linux and Windows. Open https://<machine>.<tailnet>.ts.net:<port>/. A port equal to the dashboard's own port, or one that cannot be bound, leaves it off, as does a port `tailscale serve` already uses. On Linux `tailscale cert` needs root or `tailscale set --operator=$USER`. Needs Shared Crew turned on in Feature Previews; without it this reads as its default.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0,
       "requiresRestart": true
     },
     {
@@ -13511,7 +13614,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Cautious Boot After Crash",
-      "help": "When the gateway starts and finds a recent loop-stall crash dump (under 30 minutes old) from the previous instance, stagger the startup burst — MCP servers, cron scheduler, app backends, session restores — with short pauses instead of launching everything at once, so a host still under memory pressure is not pushed straight back into the same collapse.",
+      "help": "When the gateway starts and finds a recent loop-stall crash dump (under 30 minutes old) from the previous instance, stagger the startup burst (MCP servers, cron scheduler, app backends) with short pauses instead of launching everything at once, so a host still under memory pressure is not pushed straight back into the same collapse.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true,
@@ -14315,6 +14418,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.smart_notification_remote_crews",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Smart notification: remote crews",
+      "help": "While Smart notification is on, the bell also lists what waits on you on every connected remote crew, and you answer it there. Each crew needs its own Smart notification on. No restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "dashboard.show_unread_dot",

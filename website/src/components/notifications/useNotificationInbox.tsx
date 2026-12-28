@@ -4,7 +4,7 @@ import { shallowEqual } from 'react-redux'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
-import { ackNotification, ackNotificationByTs, approvalMarks, clearNotifications, deleteNotification, dismissInboxItems, isJobResult, isOneShotNote, refetchFullRing, restoreHeldPriorities, rowPhase } from '../../store/notificationsSlice'
+import { ackNotification, ackNotificationByTs, approvalMarks, clearNotifications, deleteNotification, DISMISS_BATCH, dismissInboxItems, isJobResult, isOneShotNote, refetchFullRing, restoreHeldPriorities, rowPhase } from '../../store/notificationsSlice'
 import { useSmartNotification } from '../../utils/smartNotification'
 import { useGuidePredicate } from '../../guide/guidePredicates'
 import useHeldWindow from '../../hooks/useHeldWindow'
@@ -14,16 +14,52 @@ import { noDrafts, useCommandCenter, type CommandCenterDrafts, type DraftState }
 import type { ChatSlot, Notification } from '../../types'
 import { buildInboxItems, type InboxItem } from './notificationInboxModel'
 import { dismissedNotes, dismissIdsFor, joinInboxExtras, waitKey } from './inboxBriefModel'
+import { mergeRemote, remoteRemovable, type RemoteInboxItem } from './remoteInboxModel'
+import { remoteInboxKey, settleRemote, useRemoteInbox } from './useRemoteInbox'
+
+/** Take one crew's waits off its own list. The ones it had no room to remember stay. */
+async function dismissWaits(crewId: string, waits: readonly RemoteInboxItem[]): Promise<{ full: boolean }> {
+  // Each wait names at most two ids (`dismissIds`).
+  const step = DISMISS_BATCH / 2
+  for (let at = 0; at < waits.length; at += step) {
+    const batch = waits.slice(at, at + step)
+    const { dismissed } = await api.crewPeerPost(crewId, 'api/notifications/inbox/dismiss', { ids: batch.flatMap(item => item.remote.dismissIds) }) as { dismissed?: unknown }
+    const took = Array.isArray(dismissed) ? batch.filter(item => dismissed.includes(item.remote.dismissId)) : batch
+    settleRemote(took.map(item => item.id))
+    if (took.length < batch.length) return { full: true }
+  }
+  return { full: false }
+}
+
+/** Take other crews' items off each crew's own list, without answering them. */
+async function dismissRemote(items: readonly RemoteInboxItem[]): Promise<{ full: boolean }> {
+  const byCrew = new Map<string, RemoteInboxItem[]>()
+  for (const item of items) byCrew.set(item.crew.id, [...byCrew.get(item.crew.id) ?? [], item])
+  const done = await Promise.allSettled([...byCrew].flatMap(([crewId, own]) => {
+    const notes = own.filter(item => item.remote.note)
+    return [
+      dismissWaits(crewId, own.filter(item => item.remote.what !== 'note')),
+      ...notes.map(item => api.crewPeerDelete(crewId, 'api/notifications', { ts: item.remote.note!.ts }).then(() => { settleRemote([item.id]); return { full: false } })),
+    ]
+  }))
+  const failed = done.find(result => result.status === 'rejected')
+  if (failed) throw (failed as PromiseRejectedResult).reason
+  return { full: done.some(result => result.status === 'fulfilled' && result.value.full) }
+}
 
 /** One removal: the rows it hides, and what the gateway is told, both as they were at the press. */
-interface Removal { id: number; hides: ReadonlySet<string>; ids: string[]; notes: string[]; chats: boolean }
+interface Removal { id: number; hides: ReadonlySet<string>; ids: string[]; notes: string[]; remote: RemoteInboxItem[]; chats: boolean }
 
 /** What a removal hides *item* by: the ids of the wait it shows, so the next wait in the same
- *  chat is listed; a note by its row. */
+ *  chat is listed; a note by its row. The first is the item's own. */
 const hiddenBy = (item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot>): string[] => {
   const ids = dismissIdsFor(item, slotByKey)
   return ids.length ? ids : [item.id]
 }
+
+/** The list without the items *removals* hide. */
+const without = <T extends InboxItem>(items: readonly T[], removals: readonly Removal[], slotByKey: ReadonlyMap<string, ChatSlot>): readonly T[] =>
+  removals.length ? items.filter(item => !removals.some(r => r.hides.has(hiddenBy(item, slotByKey)[0]))) : items
 
 /**
  * The bell's inbox: the list (`buildInboxItems`) and what its rows need from the
@@ -60,10 +96,8 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
   // was made for: while the next read loads, a wait the last one did not cover gets
   // nothing from it, so a new wait in a chat never shows the one before it.
   const slotByKey = useMemo(() => new Map(slots.map(s => [s.key, s])), [slots])
-  const items = useMemo(() => {
-    const removals = undoable ? [...sending, undoable] : sending
-    return removals.length ? listed.filter(item => !hiddenBy(item, slotByKey).some(id => removals.some(r => r.hides.has(id)))) : listed
-  }, [listed, undoable, sending, slotByKey])
+  const off = useMemo(() => undoable ? [...sending, undoable] : sending, [sending, undoable])
+  const items = useMemo(() => without(listed, off, slotByKey), [listed, off, slotByKey])
   const keys = useMemo(() => new Map(items.map(item => [item.id, waitKey(item, slotByKey)])), [items, slotByKey])
   const idsKey = [...keys.values()].join('\n')
   // A brief carries the chat's summary intent only while session summaries are on, so a
@@ -179,6 +213,9 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
   const [dismissFailed, setDismissFailed] = useState<false | 'failed' | 'full'>(false)
   const send = useCallback(async (removal: Removal, leaving = false) => {
     setSending(prev => [...prev, removal])
+    const remote = removal.remote.length ? dismissRemote(removal.remote).then(({ full }) => { if (full) setDismissFailed('full') }, () => setDismissFailed('failed')).then(() => {
+      for (const crewId of new Set(removal.remote.map(item => item.crew.id))) void queryClient.invalidateQueries({ queryKey: remoteInboxKey(crewId) })
+    }) : null
     try {
       // The notes first: a note left behind by a failed clear would have no row to retry from
       // once its wait is off the list, while a wait left behind keeps its own.
@@ -191,9 +228,10 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
     } catch {
       setDismissFailed('failed')
     } finally {
+      await remote
       setSending(prev => prev.filter(r => r !== removal))
     }
-  }, [dispatch])
+  }, [dispatch, queryClient])
   // The removal that can still be taken back. Whoever takes it out of here sends it or drops it,
   // so it is sent at most once: the clock, the next removal, or the bell or the page going away.
   const held = useRef<Removal | null>(null)
@@ -215,7 +253,8 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
       hides: new Set(gone.flatMap(item => hiddenBy(item, slotByKey))),
       ids: gone.flatMap(item => dismissIdsFor(item, slotByKey)),
       notes: gone.flatMap(dismissedNotes),
-      chats: gone.some(item => item.kind !== 'note'),
+      remote: gone.filter((item): item is RemoteInboxItem => item.kind === 'remote' && remoteRemovable(item)),
+      chats: gone.some(item => item.kind === 'remote' ? item.remote.what !== 'note' : item.kind !== 'note'),
     })
   }, [flush, slotByKey])
   const undoDismiss = useCallback(() => { hold(null) }, [hold])
@@ -227,8 +266,13 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
     window.addEventListener('pagehide', leave)
     return () => { window.removeEventListener('pagehide', leave); flush() }
   }, [flush])
+  // The other crews' waits join the list last: every read above is of this gateway's own.
+  const remote = useRemoteInbox()
+  const all = useMemo(() => mergeRemote<InboxItem>(items, without(remote.items, off, slotByKey)), [items, remote.items, off, slotByKey])
   return {
-    items,
+    items: all,
+    /** The connected crews whose waits are not in the list, and why. */
+    crewGaps: remote.gaps,
     dismiss,
     /** The last removal, while it can be taken back: whether a chat still waits behind it. */
     undoable,

@@ -68,7 +68,8 @@ async def api_notification_inbox_dismiss(request: web.Request) -> web.Response:
     names the ids taken (``dismissed``) and counts the ones there was no room for
     (``refused``): the record is full of waits that still go on.
     """
-    from kiro_crew.dashboard.handlers.notification_inbox import live_wait_ids
+    from kiro_crew.dashboard import tab_waits
+    from kiro_crew.dashboard.handlers.notification_inbox import live_wait_ids, with_replies
     from kiro_crew.notifications.inbox_dismissed import MAX_IDS, valid_ids
 
     denied = await _feed_write_refusal(request, "notifications.inbox_dismiss")
@@ -84,9 +85,16 @@ async def api_notification_inbox_dismiss(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": f"ids: 1 to {MAX_IDS} item ids", "code": "invalid_ids"}, status=400
         )
+    ids = await with_replies(state, request, ids)
     try:
-        full = await asyncio.to_thread(state.inbox_dismissed.needs_room, ids)
-        live = await live_wait_ids(state, request) if full else set()
+        live: set[str] = set()
+        if await asyncio.to_thread(state.inbox_dismissed.needs_room, ids):
+            # A chat that is still coming back after a restart may wait too, and only a wait
+            # that has ended is forgotten.
+            loading = await tab_waits.hold_for_every_chat(state)
+            if loading is not None:
+                return loading
+            live = await live_wait_ids(state, request)
         kept = await asyncio.to_thread(state.inbox_dismissed.add, ids, live)
     except OSError:
         return _persist_failed()

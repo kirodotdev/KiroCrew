@@ -17,7 +17,7 @@
  *    setting was off, is never listed (`noteShown`).
  */
 import type { ChatSlot, Notification } from '../../types'
-import { decidedInItsChat, offeredReplyOptions, slotKey, type AttentionItem } from '../../pages/chat/command-center/model'
+import { decidedInItsChat, offeredReplyOptions, sameAsk, slotKey, type AttentionItem } from '../../pages/chat/command-center/model'
 import { rowPhase } from '../../store/notificationsSlice'
 import { isLiveApprovalRow, isWaitingNote } from './notificationInboxCount'
 import { parseTs } from './notifMeta'
@@ -25,6 +25,7 @@ import { dismissIdsFor } from './inboxBriefModel'
 import { memberSlugOfSlot } from '../../hooks/unreadOnAttention'
 import { mateRootOf } from '../../lib/crewMode'
 import { noteMember, type NoteMember } from './CrewmateNoteFace'
+import type { RemoteInboxItem } from './remoteInboxModel'
 
 type Marks = Parameters<typeof rowPhase>[0]
 
@@ -38,6 +39,8 @@ export type InboxItem =
       noteTs: readonly string[] }
   | { id: string; kind: 'approval_row'; at: number | null; slot?: string; bot?: NoteMember; note: Notification }
   | { id: string; kind: 'note'; at: number | null; slot?: string; bot?: NoteMember; note: Notification }
+  /** One of another crew's own waits, answered over there (`remoteInboxModel.ts`). */
+  | RemoteInboxItem
 
 export interface InboxSources {
   attention: readonly AttentionItem[]
@@ -123,7 +126,7 @@ export function mirrorsChatWait(n: Notification, slot: string): boolean {
  */
 /** Whether Do Not Disturb or a mute silenced *item*'s note: the sheet lists it under
  *  Show muted, and nothing counts it. */
-export const isMutedItem = (item: InboxItem): boolean => item.kind === 'note' && !!item.note.silenced
+export const isMutedItem = (item: InboxItem): boolean => item.kind === 'remote' ? item.remote.silenced : item.kind === 'note' && !!item.note.silenced
 
 /** How many items count as waiting: every item but a muted one (`isMutedItem`). The
  *  bell's badge and the sheet's own count read this one rule. */
@@ -156,7 +159,8 @@ export function buildInboxItems({ attention, notes, marks, slots, dismissed = []
   // A wait only the chat can answer (a change card, a guide offer, a browser ask,
   // an MCP elicitation: `needs_full_chat`) has no attention row of its own, so it is
   // listed here with Open chat, as the gateway's route lists it (`chat:<slot>`).
-  const covered = new Set(attentionItems.map(a => a.slot))
+  // A question of the work ledger is another wait: answering it leaves the chat's own.
+  const covered = new Set(attentionItems.filter(a => !a.attention.question?.ledger_ask).map(a => a.slot))
   for (const s of slots) {
     if (!s.needs_full_chat || covered.has(s.key)) continue
     const attention: AttentionItem = { id: `full-chat:${s.key}`, slot: s.key, kind: 'open_session' }
@@ -177,7 +181,9 @@ export function buildInboxItems({ attention, notes, marks, slots, dismissed = []
       // item leaves. Any other note is another wait and stays an item of its own.
       const chatRow = n.slot ? slotByKey.get(slotKey(n.slot)) : undefined
       if (chatRow && sameWait(n, chatRow)) {
-        const live = attentionItems.find(a => a.attention.question?.followUp && a.slot === chatRow.key)
+        const live = attentionItems.find(a => a.slot === chatRow.key && a.attention.question && (a.attention.question.followUp
+          // The reply passes on a question of the work ledger, which is the item then.
+          || (a.attention.question.ledger_ask && sameAsk(a.attention.question, offeredReplyOptions({ ...chatRow, queue_depth: 0 })))))
         if (live) { live.noteTs.push(n.ts); continue }
         // With a message queued the chat offers no choice, for that message may be the
         // answer, so its note is no wait of its own either, as the route reads it.
@@ -193,7 +199,7 @@ export function buildInboxItems({ attention, notes, marks, slots, dismissed = []
   }
   // Left out last, so a note folded into a dismissed wait goes with it.
   return out
-    .filter(item => !gone.size || !dismissIdsFor(item, slotByKey).some(id => gone.has(id)))
+    .filter(item => !gone.size || !gone.has(dismissIdsFor(item, slotByKey)[0] ?? ''))
     .map((item, index) => ({ item, index }))
     .sort((a, b) => a.item.at === null || b.item.at === null
       ? (a.item.at === null ? 1 : 0) - (b.item.at === null ? 1 : 0) || a.index - b.index
@@ -203,5 +209,5 @@ export function buildInboxItems({ attention, notes, marks, slots, dismissed = []
 
 /** The inbox row a note opened from the banner or the approval toast stands for. */
 export function inboxItemForNote(items: readonly InboxItem[], ts: string): InboxItem | undefined {
-  return items.find(item => item.kind === 'attention' ? item.noteTs.includes(ts) : item.note.ts === ts)
+  return items.find(item => item.kind === 'remote' ? false : item.kind === 'attention' ? item.noteTs.includes(ts) : item.note.ts === ts)
 }

@@ -109,6 +109,7 @@ from kiro_crew.session_environment import (  # noqa: F401
     WORKSPACE_DENY_ALIASES,
     WORKSPACE_TOOL_KINDS,
 )
+from kiro_crew.user_json import exceeds_nesting  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -885,6 +886,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import posixpath  # noqa: F401
     import re  # noqa: F401
     import shlex  # noqa: F401
+    import sys  # noqa: F401
     import unicodedata  # noqa: F401
     from collections.abc import (  # noqa: F401
         Callable,

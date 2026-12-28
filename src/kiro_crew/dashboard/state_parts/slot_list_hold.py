@@ -9,14 +9,14 @@ name and keeps the fields on itself.
 
 Fields of ``DashboardState`` this module reads and writes:
 
-Writes: ``slot_list_rebuilding``, ``restore_progress``, ``mode_picks_held``, ``_slot_list_channel_held_keys``,
+Writes: ``slot_list_rebuilding``, ``restore_progress``, ``_slot_list_channel_held_keys``,
 ``_slot_list_released_keys``, ``_slot_list_hold_channels``,
 ``_slot_list_rebuild_finish_requested``, ``_slot_list_rebuild_began``,
 ``_slot_list_rebuild_deadline``, ``startup_tabs_rebuilt``.
 
 Reads: ``unrestored_slot_notice``, ``unrestored_slot_keys``,
 ``restore_deferred_slot_keys``, ``_slots``, ``_slots_under_construction``,
-``_slots_push_suspend``.
+``_slots_push_suspend``, ``restoring_open_slots``.
 
 ``_slot_list_released_keys`` holds reported keys (dropped or deferred) whose session
 was deleted from History since the restore reported them. The restore notice is
@@ -31,6 +31,8 @@ import logging
 import time
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
+
+from kiro_crew.dashboard import owed_tabs
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard import DashboardState
@@ -50,6 +52,7 @@ _SLOT_LIST_PARTIAL_DEADLINE_S: float = 600.0
 
 def begin_slot_list_rebuild(self: DashboardState) -> None:
     """Label lists partial and hold channel keys until their first discovery pass."""
+    owed_tabs.expect(self)
     self.slot_list_rebuilding = True
     self._slot_list_channel_held_keys = set()
     self._slot_list_released_keys = set()
@@ -58,7 +61,6 @@ def begin_slot_list_rebuild(self: DashboardState) -> None:
     self._slot_list_rebuild_began = time.monotonic()
     # Restoring, no count yet: the open-tab pass fills one in.
     self.restore_progress = (0, 0)
-    self.mode_picks_held = True
 
 
 def end_restore_progress(self: DashboardState) -> None:
@@ -190,12 +192,12 @@ def _complete_slot_list_rebuild_if_ready(
 ) -> bool:
     """Clear the partial label once every dropped tab is listed, or once the hold is overdue.
 
-    A suspended push always holds. Other causes hold globally until
-    ``_SLOT_LIST_PARTIAL_DEADLINE_S``; known keys remain protected individually
-    after that deadline. ``push_slots_update`` calls this before every list, so
-    an unrelated push clears the label only when no cause above remains.
+    A suspended push always holds, and so does a restore that is still building. Other
+    causes hold globally until ``_SLOT_LIST_PARTIAL_DEADLINE_S``; known keys remain
+    protected individually after that deadline. ``push_slots_update`` calls this before
+    every list, so an unrelated push clears the label only when no cause above remains.
     """
-    if not self.slot_list_rebuilding or self._slots_push_suspend:
+    if not self.slot_list_rebuilding or self._slots_push_suspend or self.restoring_open_slots:
         return False
     hold = self._persistent_slot_list_hold()
     if hold is not None:

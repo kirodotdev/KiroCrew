@@ -62,6 +62,7 @@ from kiro_crew.mcp_gateway.apps import strip_model_hidden_tools
 from kiro_crew.mcp_gateway.backend_mcp_apps import _inject_client_extensions
 from kiro_crew.mcp_gateway.read_limits import resolve_read_buffer_limit
 from kiro_crew.mcp_npm_sign_in import npm_sign_in_hint
+from kiro_crew.mcp_server_policy import policy_refuses
 from kiro_crew.sandbox import (
     CANONICAL_TEMP_KEYS,
     SandboxUnavailableError,
@@ -499,6 +500,14 @@ async def probe_server(
         # disabled the server. ``tools`` is left untouched for the same reason
         # (last known list, still worth showing); ``error`` is cleared because
         # a stale probe failure is not why this returned.
+        server.error = ""
+        return server
+
+    if await asyncio.to_thread(policy_refuses, server):
+        # Not started, so no verdict and nothing cached, like the row above. The page
+        # says why from ``policyBlocked`` (``mcp_server_policy.annotate_rows``).
+        _drop_temp_refusals(server)
+        server.status = "outdated"
         server.error = ""
         return server
 

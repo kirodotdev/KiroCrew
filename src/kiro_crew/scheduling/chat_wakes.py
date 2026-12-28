@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from kiro_crew.channel_host import inbox_worker, wake_rights
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.portable_events.worker import Message, NotNow
+from kiro_crew.scheduling import wake_batch
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -107,6 +108,73 @@ def conversation_in(inbox: str) -> Conversation | None:
     if not isinstance(names, list) or len(names) != len(Conversation._fields):
         return None
     return Conversation(*names) if all(name and isinstance(name, str) for name in names) else None
+
+
+def chat_session_key(state: Any, chat: Conversation) -> str:
+    """The session *chat*'s turns run on while its tab is open, else "". On the loop: it
+    reads the tabs."""
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    slot = state.get_slot(chat.tab) if state is not None else None
+    return effective_session_key(slot) if slot is not None and conversation_of(slot) == chat else ""
+
+
+def closed_chat_session_key(state: Any, chat: Conversation) -> str | None:
+    """The session a closed *chat* runs on when it opens again: the channel session whose
+    transcript it is, by the session map or by the link its transcript keeps, else its
+    dashboard one. A Slack thread may be saved under its older name, so both names are
+    read, and only the transcript this conversation began is taken. None when a
+    transcript cannot be read: then nothing can tell which profile decides. Blocking."""
+    from kiro_crew.dashboard.chat_utils_slots import session_key_for
+    from kiro_crew.dashboard.slot_persistence.metadata_codec import own_linked_session_key
+    from kiro_crew.history_files import transcript_lock_stems
+
+    sessions = getattr(state, "sessions", None)
+    linked = sessions.channel_key_for_stem(chat.history) if sessions is not None else ""
+    log = getattr(state, "conversation_log", None)
+    if not linked and log is not None:
+        for name in transcript_lock_stems(chat.history):
+            meta, readable = log.get_metadata_status(name)
+            if not readable:
+                return None
+            if meta.get("created_at") == chat.born:
+                linked = own_linked_session_key(meta, name)
+                break
+    return session_key_for(chat.tab, linked)
+
+
+async def session_key_of(state: Any, chat: Conversation) -> str | None:
+    """The session *chat*'s schedules are judged on: :func:`chat_session_key`, else
+    :func:`closed_chat_session_key`; None while that cannot be told."""
+    open_key = chat_session_key(state, chat)
+    if open_key:
+        return open_key
+    closed: str | None = await asyncio.to_thread(closed_chat_session_key, state, chat)
+    return closed
+
+
+def governance_refusal(session_key: str, job: CronJob | None = None) -> str | None:
+    """Why policy or a profile forbids the chat on *session_key* to schedule, by the
+    ``capabilities.cron`` gate ``cron_add`` runs; at a fire (*job*) also the gate a cron job's
+    fire runs. None when allowed. Both outcomes are audited. Blocking: it reads the profiles."""
+    from kiro_crew.mcp_cron import _vet_cron_capability_governance, vet_job_at_fire_time
+    from kiro_crew.sel import sel
+
+    # One tool name for the refusal and the permit.
+    tool = "schedule" if job is None else "schedule_fire"
+    refused = _vet_cron_capability_governance(session_key, tool_name=tool)
+    if refused:
+        return refused
+    try:
+        sel().log_governance_decision(
+            session_key=session_key,
+            tool_name=tool,
+            scope="capabilities.cron",
+            outcome="allowed",
+        )
+    except Exception:  # noqa: BLE001 - an audit must not stop the call it records
+        logger.debug("schedule governance audit failed", exc_info=True)
+    return vet_job_at_fire_time(job) if job is not None else None
 
 
 def utc(at: float) -> str:
@@ -204,7 +272,16 @@ class ChatWakes:
                     self._port = inbox_worker._open(self._entry)
         return self._port
 
-    async def start(self) -> None:
+    async def start(self, *, lazy: bool = False) -> None:
+        """Start the engine and the readers. With *lazy* and nothing stored yet, start
+        nothing: the first :meth:`schedule` does it, so an unused feature makes no file."""
+        from kiro_crew.scheduling import default_store
+
+        if lazy and not await asyncio.to_thread(default_store.has_local_state):
+            return
+        await self._start_engine()
+
+    async def _start_engine(self) -> None:
         from kiro_crew.cron import CronService
 
         directory = store_dir()
@@ -275,6 +352,18 @@ class ChatWakes:
         chat = conversation_in(job.target_session_key)
         if chat is None:
             job.last_status, job.last_error = "error", "this schedule names no chat"
+            return None
+        key = await session_key_of(self._orch.dashboard_state, chat)
+        if key is None:
+            # As a send that did not start: a one-shot stays due and is tried again.
+            job.run_never_started = True
+            job.last_status, job.last_error = "error", "the chat's transcript cannot be read now"
+            return None
+        refused = await asyncio.to_thread(governance_refusal, key, job)
+        if refused:
+            # A cron job's fire-time denial: a repeating one waits for its next time, a one-shot parks.
+            job.clear_carried_result()
+            job.last_status, job.last_error, job.fire_time_denied = "error", refused, True
             return None
         follows = await asyncio.to_thread(
             wake_rights.grant_follows,
@@ -439,6 +528,7 @@ class ChatWakes:
             self._open,
             functools.partial(self._receive, chat, audited={}),
             idle,
+            dispatch=wake_batch.Batcher(self, chat).dispatch,
         )
 
     async def _receive(
@@ -462,11 +552,15 @@ class ChatWakes:
             "",
             audited,
             message,
-            own_text=wake_line(message, crew=crew, now=time.time()),
+            # An outside sender's event is shown by the inbox's own formatter, whole.
+            own_text=wake_line(message, crew=crew, now=time.time()) if signed is not None else None,
             signed=signed is not None,
             crew=crew,
             tab=chat.tab,
             is_for=lambda slot: conversation_of(slot) == chat,
+            admit_also=wake_batch.admits(
+                [wake_batch.Row(message.delivery_id, message.sender, message.event, signed)]
+            ),
         )
         if left is None:
             self._taken(chat, str(message.event.get("id")))
@@ -537,25 +631,63 @@ class ChatWakes:
         """Store a schedule for *chat*: ``{id, next}``. *when* holds one of ``at_ts``,
         ``every_secs`` or ``cron_expr``, with ``timezone``. Raises ``ValueError`` with words
         for the model when the schedule is not valid."""
+        import sqlite3  # here: the tool listing imports this module and must not load it
+
+        from kiro_crew import milestones
         from kiro_crew.cron_service.schedule import compute_next_run_ts
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
-        if self.cron is None or self._stopping:
+        if self._stopping:
             raise Fault("unavailable")
+        key = await session_key_of(self._orch.dashboard_state, chat)
+        if key is None:
+            raise ValueError("this chat's transcript cannot be read now. Nothing was set.")
+        refused = await asyncio.to_thread(governance_refusal, key)
+        if refused:
+            raise ValueError(refused.removeprefix("Error: ") + ". Nothing was set.")
         # The store may be a service of somebody else.
         safe = redact_credentials(redact_exfiltration_urls(text)[0])[0]
         name = _NAME_PREFIX + secrets.token_hex(6)
-        # The chat's inbox exists before the schedule is confirmed: a store that is full or
-        # cannot be reached refuses it now, not at the first fire.
-        port = await asyncio.to_thread(self._open)
-        await asyncio.to_thread(port.ensure, key=chat.inbox)
+        # The chat's inbox exists before the schedule is confirmed, and before a first
+        # schedule starts the engine: a store that is full or cannot be reached refuses it
+        # now, with nothing set and no reader started.
+        try:
+            port = await asyncio.to_thread(self._open)
+            await asyncio.to_thread(port.ensure, key=chat.inbox)
+        except (Fault, OSError, sqlite3.Error) as exc:
+            code = exc.code if isinstance(exc, Fault) else type(exc).__name__
+            logger.warning("chat wakes: the inbox cannot be made: %s", code)
+            raise ValueError(f"the store cannot take it now ({code}). Nothing was set.") from exc
+        if self.cron is None:
+            async with self._lock:
+                if self.cron is None and not self._stopping:
+                    try:
+                        await self._start_engine()
+                    except OSError as exc:
+                        logger.warning("chat wakes: the store cannot be made: %s", exc.strerror)
+                        raise ValueError(
+                            "this computer cannot keep schedules now (its data folder "
+                            "cannot be written). Nothing was set."
+                        ) from exc
+                if self._stopping:
+                    # stop() may have run while the engine started, and found nothing to stop.
+                    await self._stop_locked()
+                    raise ValueError("Kiro Crew is stopping. Nothing was set.")
+        cron = self.cron
+        if cron is None:
+            raise Fault("unavailable")
         async with self._lock:
+            # stop() takes this lock: past this check the engine runs until the job is stored.
+            if self._stopping:
+                raise ValueError("Kiro Crew is stopping. Nothing was set.")
             if len(self._jobs_of(chat)) >= WAKES_MAX:
                 raise ValueError(f"This chat has {WAKES_MAX} schedules already. Cancel one first.")
             at_ts = when.get("at_ts")
-            job = await self.cron.add_job_async(
-                name=name,
-                message=safe,
+            # Built, signed and saved in one write, so no runnable job is ever on disk
+            # without its grant (as ``add_job_async`` saves its own fields).
+            job = cron._build_job(
+                name,
+                safe,
                 at_ts=at_ts,
                 every_secs=when.get("every_secs"),
                 cron_expr=when.get("cron_expr"),
@@ -566,10 +698,12 @@ class ChatWakes:
                 # On its minute: a wake-up names the time it is due, with no jitter.
                 strict_schedule=True,
             )
-            header = await asyncio.to_thread(
+            job.header = await asyncio.to_thread(
                 wake_rights.sign_grant, chat.inbox, name, [safe, time_rule(job)], follows=follows
             )
-            job = await self.cron.update_job_async(job.id, header=header) or job
+            await asyncio.to_thread(cron._persist_add_locked, job)
+            cron._arm_timer()
+        milestones.record("scheduled-task")  # as ``add_job_async`` records it
         return {"id": job.id, "next": compute_next_run_ts(job)}
 
     async def list(self, chat: Conversation) -> list[dict[str, Any]]:
@@ -577,7 +711,7 @@ class ChatWakes:
         from kiro_crew.cron_service.schedule import compute_next_run_ts, format_schedule
 
         if self.cron is None:
-            raise Fault("unavailable")
+            return []  # Nothing was ever scheduled here.
         jobs = self._jobs_of(chat)
 
         def rows() -> list[dict[str, Any]]:
@@ -599,13 +733,18 @@ class ChatWakes:
         """Whether *job_id* was a schedule of *chat*, and is gone now. An event its last fire
         sent still comes once."""
         if self.cron is None:
-            raise Fault("unavailable")
+            return False
         if job_id not in {job.id for job in self._jobs_of(chat)}:
             return False
         return await self.cron.remove_job_async(job_id, actor="agent", source="schedule tool")
 
     async def stop(self) -> None:
         self._stopping = True
+        # After a schedule that is being stored: it is kept, and the next start finds it.
+        async with self._lock:
+            await self._stop_locked()
+
+    async def _stop_locked(self) -> None:
         if self.cron is not None:
             await self.cron.stop()
         tasks = [*self._tasks.values(), *self._ends]
@@ -687,9 +826,10 @@ def _entry_problem(entry: object) -> str:
     return ""
 
 
-async def start_chat_wakes(orch: Any, entry: dict[str, Any]) -> None:
+async def start_chat_wakes(orch: Any, entry: dict[str, Any], *, lazy: bool = False) -> None:
     """Start *orch*'s schedules and their readers, and let its chats set them. A setting that
-    is wrong, or a start that fails, switches schedules off and nothing else."""
+    is wrong, or a start that fails, switches schedules off and nothing else. *lazy* is for
+    the default local store: nothing starts until something was scheduled."""
     problem = entry_error(entry)
     if problem:
         # The reason only, never the value: it may hold a URL or a secret reference.
@@ -703,7 +843,7 @@ async def start_chat_wakes(orch: Any, entry: dict[str, Any]) -> None:
         logger.warning("chat wakes: could not start; schedules are off until a restart")
         return
     try:
-        await wakes.start()
+        await (wakes.start(lazy=True) if lazy else wakes.start())
     except Exception as exc:  # noqa: BLE001 - one feature must not stop the gateway's start
         # The kind only: a message may quote the setting.
         logger.warning(

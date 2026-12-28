@@ -107,7 +107,6 @@ def test_the_wheel_ships_no_copy_of_the_app():
     import kiro_crew.apps.builtins as builtins_pkg
 
     assert not (Path(builtins_pkg.__file__).parent / "ops_mission_control" / "app.json").exists()
-    assert "ops_mission_control" not in builtins_pkg.BUILTIN_NAMES
 
 
 @pytest.mark.parametrize(
@@ -151,7 +150,7 @@ def test_the_scan_catches_every_import_form(source, importer, is_package):
     "source",
     [
         "from kiro_crew.apps import seams",
-        "from kiro_crew.apps.builtins import BUILTIN_NAMES",
+        "from kiro_crew.apps.builtins import _MIGRATED_BUILTINS",
         "import kiro_crew.apps.builtins.ops_mission_control_other",
     ],
 )

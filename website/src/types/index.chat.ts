@@ -35,6 +35,23 @@ export interface ConductorModeRun {
   patrol_on: boolean
 }
 
+/** One question a conductor or a Bot recorded for the person on its work ledger
+ *  (`work_ask_record`; `person_asks` on its slot row, `crew_work.person_asks_of`). */
+export interface PersonAsk {
+  item_id: string
+  /** The item's worker slot; `''` for a remote or unbound worker. */
+  worker: string
+  /** The work item's title. */
+  title: string
+  what: string
+  why: string
+  options: { label: string; outcome: string }[]
+  /** The label it recommends, or empty. */
+  pick: string
+  pick_why: string
+  written_at: string
+}
+
 /** A conductor's work ledger in brief (`crew_work` on its slot row). */
 export interface CrewWorkFacts {
   open: number
@@ -356,6 +373,9 @@ export interface ChatSlot extends TurnIdentityFields {
   /** Transcript session key this slot reads and writes, from the backend
    *  `slot_history_key` rule; what the resume endpoint reads. Absent on an older payload. */
   history_key?: string
+  /** A short row (`store/shortList.ts`) for a chat the gateway has not rebuilt yet since it
+   *  started. The live row that replaces it has no such field. */
+  restoring?: true
   /** Opaque id of the server's slot object, new each time a session is opened
    *  under this key. A failed close's restore keeps it; a reopen elsewhere does not.
    *  Absent on an older payload. */
@@ -491,6 +511,8 @@ export interface ChatSlot extends TurnIdentityFields {
    * stalled (`lib/crewWork.ts`). Absent before the gateway has folded the board
    * and from an older gateway, which leaves the row on its live-state reading. */
   crew_work?: CrewWorkFacts
+  /** What its work ledger asks the person now; absent when nothing. */
+  person_asks?: PersonAsk[]
   /** An unanswered question card the turn is parked on, so the row would
    * otherwise read "Thinking…" with nothing able to advance it. Narrower than
    * `waiting_for_input` (true of every finished turn, and therefore no signal)
@@ -522,6 +544,8 @@ export interface ChatSlot extends TurnIdentityFields {
   /** Shared Crew: the turn is accepted but still waits in fair admission, so it
    *  has not started. Only ever true while `running`; absent from an older gateway. */
   admission_queued?: boolean
+  /** The waiting turn's work id, which Start now names; "" when none waits. */
+  admission_work_id?: string
   /** The directory the running turn's process works in. `project` follows a
    * pick made mid-reply at once; this does not. Null when no turn has claimed
    * its session yet, absent from an older gateway. */
@@ -1009,6 +1033,8 @@ export interface Notification {
   /** A held note's priority from before it was held; with Smart notification off
    *  the note is shown and counted with it again (`restoreHeldPriorities`). */
   held_priority?: string | null
+  /** A waiting note that asks now, for a hub's Do Not Disturb (backend `inbox.ASKS_NOW_FIELD`). */
+  asks_now?: boolean
 }
 
 /** One row from GET /api/notifications/channels. */

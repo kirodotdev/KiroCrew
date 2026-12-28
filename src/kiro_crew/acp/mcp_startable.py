@@ -31,6 +31,7 @@ import os
 import shutil
 from typing import Any, Mapping, NamedTuple, Sequence
 
+from kiro_crew.acp.mcp_tool_relay import relayed_command
 from kiro_crew.env import mcp_search_path
 
 
@@ -59,11 +60,12 @@ def unstartable_reason(element: Any) -> str:
 
     ``""`` for anything that is not a stdio element with a string ``command``: a
     remote (``url``) element has no command to find, and a malformed one is the
-    translator's business, not this check's.
+    translator's business, not this check's. An element that starts through Crew's relay
+    is judged by the server's own command.
     """
     if not isinstance(element, Mapping) or element.get("url"):
         return ""
-    command = element.get("command")
+    command = relayed_command(element) or element.get("command")
     if not isinstance(command, str) or not command:
         return ""
     if os.path.isabs(command):

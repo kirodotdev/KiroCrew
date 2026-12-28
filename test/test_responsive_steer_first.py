@@ -336,6 +336,33 @@ async def test_a_steer_that_reaches_the_next_step_never_cancels_the_turn(env, cl
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("read", [True, False])
+async def test_a_command_on_its_way_to_the_background_holds_the_cancel_back(env, clock, read):
+    """The timer waits its time again while the command moves; after that a steer the
+    model read cancels nothing, and one it did not read cancels as before."""
+    state, slot, request, *_ = env
+    wires = _steerable(slot)
+    asked = []
+
+    def moving(client):
+        asked.append(client)
+        if len(asked) == 1:
+            return True
+        if read:
+            _consume(state, slot, wires[0])
+        return False
+
+    client = type("_Client", (SimpleNamespace,), {"steer_moving_command": property(moving)})
+    slot._acp_client = client(**vars(slot._acp_client))
+    await _send(request, slot, "Quick question", "send-move")
+    await _expire(clock, rc.turn_state(slot).grace)
+    assert asked == [slot._acp_client] * 2
+    assert clock.delays == [rc.STEER_GRACE_SECONDS] * 2
+    assert state.sessions.cancel_owned_turn.await_count == (0 if read else 1)
+    slot.task.cancel()
+
+
+@pytest.mark.asyncio
 async def test_a_cancel_claimed_during_grace_is_not_repeated(env, clock):
     state, slot, request, *_ = env
     _steerable(slot)

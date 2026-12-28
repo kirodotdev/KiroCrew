@@ -30,6 +30,7 @@ from test_crew_api_approvals import (
     _valid,
 )
 
+from kiro_crew.cron_service.claims import RUN_CLAIM, _RunClaim
 from kiro_crew.dashboard import crew_api_approvals as approvals
 from kiro_crew.dashboard import handlers
 from kiro_crew.dashboard.routes import crew_api
@@ -207,6 +208,22 @@ async def test_a_second_read_with_nothing_new_writes_nothing(tmp_path, monkeypat
         await _shadow_compare(client)
         assert len(saves) == first
         await _cancel(task)
+
+
+@pytest.mark.asyncio
+async def test_the_dashboards_list_names_the_job_whose_run_asks(tmp_path, monkeypatch):
+    state = _state(tmp_path, monkeypatch)
+
+    async def ask(request_id: str, source: str) -> bool:
+        RUN_CLAIM.set(("job-1", _RunClaim("manual", 0.0)))  # this task's own context
+        return await state.request_approval(request_id, source, "make deploy")
+
+    async with _serve_both(state) as client:
+        asks = [asyncio.create_task(ask(source, source)) for source in ("cron", "subagent")]
+        await async_wait_until(lambda: len(state._pending_approvals) == 2)
+        listed = {row["id"]: row.get("job_id") for row in await _dashboard_list(client)}
+        assert listed == {"cron": "job-1", "subagent": None}
+        await _cancel(*asks)
 
 
 @pytest.mark.asyncio

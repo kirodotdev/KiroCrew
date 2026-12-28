@@ -27,6 +27,12 @@ TOKEN = github_classic()
 FACTS = {"destination": "b@box", "user": "builder"}
 
 
+def _decl(name: str, *facts: str) -> Any:
+    """An app kind's declaration, as far as its facts are read."""
+    fields = {"name": name, "facts": list(facts)}
+    return SimpleNamespace(**fields, declaration=lambda: fields)
+
+
 def _req(**over: Any) -> flow.OwnerRequest:
     fields: dict[str, Any] = {
         "id": "0123456789ab",
@@ -190,7 +196,7 @@ def test_a_credential_in_the_raw_arguments_is_refused_before_any_check(monkeypat
 def test_a_credential_past_the_shown_cut_of_a_fact_is_refused() -> None:
     from kiro_crew.owner_actions import app_kinds
 
-    decl = SimpleNamespace(name="do", facts=["detail"])
+    decl = _decl("do", "detail")
     with pytest.raises(request_kinds.BadRequest) as exc:
         app_kinds.facts_of(decl, {"facts": {"detail": "x" * 85 + " " + TOKEN}})
     assert exc.value.code == flow.INVALID_ARGUMENT and TOKEN[:12] not in exc.value.error
@@ -199,7 +205,7 @@ def test_a_credential_past_the_shown_cut_of_a_fact_is_refused() -> None:
 def test_a_list_fact_that_changed_past_the_shown_cut_has_another_digest() -> None:
     from kiro_crew.owner_actions import app_kinds
 
-    decl = SimpleNamespace(name="discard", facts=["files"])
+    decl = _decl("discard", "files")
     stem = "src/" + "a" * 150
     one = app_kinds.facts_of(decl, {"facts": {"files": [stem + "/one.py"]}})["files"]
     two = app_kinds.facts_of(decl, {"facts": {"files": [stem + "/two.py"]}})["files"]
@@ -210,7 +216,7 @@ def test_a_list_fact_that_changed_past_the_shown_cut_has_another_digest() -> Non
 def test_a_long_fact_that_changed_past_the_shown_cut_no_longer_compares_equal() -> None:
     from kiro_crew.owner_actions import app_kinds
 
-    decl = SimpleNamespace(name="cutover", facts=["checkout"])
+    decl = _decl("cutover", "checkout")
     stem = "/srv/work/" + "a" * 150
     one = app_kinds.facts_of(decl, {"facts": {"checkout": stem + "/one"}})["checkout"]
     two = app_kinds.facts_of(decl, {"facts": {"checkout": stem + "/two"}})["checkout"]

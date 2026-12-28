@@ -200,3 +200,27 @@ def _fake_computer_use_display_hold():
     finally:
         display_awake.stop_shared()
         display_awake.register_shared(None)
+
+
+@per_test_guard
+def _reset_skylight_binding():
+    """Start each test with the private framework unbound and no window borrowed.
+
+    A test that replaces ``ctypes.CDLL`` would leave its fake bound for every later test
+    of the worker.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.computer_use.macos_skylight")
+        if module is not None:
+            module._spi = None
+        apps = sys.modules.get("kiro_crew.computer_use.apps_macos")
+        borrowed = getattr(apps, "borrowed_fronts", None)
+        if borrowed is not None:
+            borrowed.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

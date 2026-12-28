@@ -23,6 +23,7 @@ from kiro_crew.config.fields import (
     field_default,
 )
 from kiro_crew.config.sections_computer_use import ComputerUseConfig  # noqa: F401
+from kiro_crew.config.sections_mcp_events import McpEventSubscriptionsConfig
 from kiro_crew.instances.constants import CONNECT_TIMEOUT_CEILING_SECS as _CONNECT_TIMEOUT_CEILING
 from kiro_crew.instances.constants import DEFAULT_MAX_RECOVERY_ATTEMPTS as _DEFAULT_MAX_RECOVERY
 from kiro_crew.instances.constants import DEFAULT_PROBE_FAILURE_THRESHOLD as _DEFAULT_PROBE_FAILS
@@ -507,6 +508,47 @@ class McpResourceSubscriptionsConfig:
             "pin one more is refused with a reason. Default 16.",
         ),
     )
+    wake_window_secs: float = field(
+        default=60.0,
+        metadata=_meta(
+            "Wake Coalescing Window",
+            "Seconds a subscription's updates are folded into one wake. 0 removes "
+            "the coalescing delay; text past the per-wake size limit is still "
+            "folded, with a dropped-text notice. At most 86400 (one day); a larger "
+            "value is ignored. Read when the gateway starts, so a change takes "
+            "effect after a restart. Default 60.",
+            restart=True,
+        ),
+    )
+    wakes_per_day: int = field(
+        default=48,
+        metadata=_meta(
+            "Wakes Per Day",
+            "How many wakes one subscription may deliver per UTC day before it "
+            "pauses until the next day. 0 means no daily limit. Read when the "
+            "gateway starts, so a change takes effect after a restart. Default 48.",
+            restart=True,
+        ),
+    )
+    remote_enabled: bool = field(
+        default=False,
+        metadata=_meta(
+            "Remote Server Subscriptions",
+            "Also let a session subscribe on a remote (url) MCP server, not only on "
+            "servers the gateway runs. Kiro Crew then holds one connection per "
+            "server and sign-in, and presents, in this order, a bearer from this "
+            "build's sign-in provider for that url, or one the server entry's own "
+            "headersHelper prints (run in the sandbox stdio MCP servers run in; "
+            "on POSIX hosts only, never on Windows), renewed when it expires; it "
+            "never uses the chats' own sign-in. A server with neither is refused "
+            "(not_signed_in). Needs Resource Subscriptions on, and at least one "
+            "stdio MCP server routed through the gateway: remote subscriptions run "
+            "in the service the gateway's broker starts. "
+            "Takes effect after a restart; a subscribe made after turning it off "
+            "is refused at once. Default False -- opt-in.",
+            restart=True,
+        ),
+    )
 
 
 @dataclass
@@ -913,6 +955,13 @@ class McpGatewayConfig:
         metadata=_meta(
             "Resource Subscriptions",
             "MCP resource subscriptions a session keeps after its kiro-cli exits.",
+        ),
+    )
+    event_subscriptions: McpEventSubscriptionsConfig = field(
+        default_factory=McpEventSubscriptionsConfig,
+        metadata=_meta(
+            "Event Subscriptions",
+            "MCP event subscriptions a session keeps after its harness exits.",
         ),
     )
 

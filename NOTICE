@@ -36,7 +36,7 @@ recipe and the target-only activation record of Cua Driver by Cua AI, Inc.
 (https://github.com/trycua/cua, Copyright (c) 2025 Cua AI, Inc.), as also
 published by open-codex-computer-use
 (https://github.com/iFurySt/open-codex-computer-use, Copyright (c) 2026
-Leo), and the focus-without-raise event record of yabai
+Leo), and the focus-without-raise and key-window event records of yabai
 (https://github.com/koekeishiya/yabai, Copyright (c) 2019 Åsmund Vikane).
 The Cursor Motion path model (src/kiro_crew/computer_use/cursor_motion.py)
 follows the cursor curve of open-codex-computer-use, and the Windows

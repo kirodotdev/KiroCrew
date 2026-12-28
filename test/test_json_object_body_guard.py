@@ -281,6 +281,11 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "MAX_BODY_BYTES",
         _BOUNDED_SIZED_TO_BODY,
     ),
+    # The desktop agent's summon: one `new` flag, so the same 4 KiB cap.
+    "handlers/computer_use_desktop_agent.py::api_desktop_agent_summon": (
+        "MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
     # The voice session's addressee check: one utterance, the agent's last line and a
     # flag, so the same 4 KiB cap.
     "handlers/computer_use_desktop_agent.py::api_desktop_agent_addressed": (
@@ -585,6 +590,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "ELICITATION_BODY_MAX_BYTES",
         _BOUNDED_EXPLICIT,
     ),
+    # The machine owner's answer to the same form through the Crew API.
+    "crew_api_questions.py::answer_question": ("ELICITATION_BODY_MAX_BYTES", _BOUNDED_EXPLICIT),
     "chat_api/slot_settings.py::api_chat_slot_color": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "chat_api/pending_context.py::api_chat_slot_context": ("None", _UNBOUNDED_USER_CONTENT),
     "chat_api/slot_note.py::api_chat_slot_note": ("None", _UNBOUNDED_USER_CONTENT),
@@ -622,6 +629,9 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/mcp.py::api_mcp_toggle": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a folder, one of two file names, a server name and one server entry
     "handlers/mcp_project_file.py::api_mcp_project_file": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # a name, one address, a key of at most 4096 characters and one switch
+    "handlers/mcp_sources.py::api_mcp_source_add": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    "handlers/mcp_sources.py::api_mcp_source_update": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # A server name and one client secret of at most 4096 characters, JSON-escaped.
     "handlers/mcp_client_secret.py::_request": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
     "handlers/mcp.py::api_mcp_toggle_tool": ("<default>", _BOUNDED_CONTROL_FIELDS),

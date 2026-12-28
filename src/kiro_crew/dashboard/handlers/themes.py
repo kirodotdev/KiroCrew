@@ -292,7 +292,7 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
         return None, "local 'path' is required"
     try:
         p = Path(path_str).expanduser()
-    except ValueError:  # a NUL byte or a lone surrogate in the path
+    except (RuntimeError, ValueError):  # an unknown ``~user``, a NUL byte, a lone surrogate
         return None, f"not a directory: {path_str}"
     # EVERY filesystem call below is too late for these two, so both are screened
     # first. `expanduser` only reads the environment and touches nothing.

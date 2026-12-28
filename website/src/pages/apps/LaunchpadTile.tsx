@@ -45,6 +45,7 @@ import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import { offlineMenuRow, offlineProps } from '../../utils/offline'
 import { OfflineReasonRow } from '../../components/OfflineMenuReason'
 import { hasPermissionsWaiting } from '../../components/appstore/stagedGrants'
+import { serverDownNotice } from '../../utils/backendStatus'
 
 /** Management verbs the tile can request. */
 export type LaunchpadAction = 'enable' | 'disable' | 'uninstall' | 'update'
@@ -111,12 +112,9 @@ export default function LaunchpadTile({
   const iconUrlDark = installedIcon(m?.iconPathDark, m?.iconUrlDark, app.name)
   const pageIcon = m?.ui?.pages?.[0]?.icon || ''
 
-  // A built-in app the gateway skipped at boot has no routes, so it renders like a
-  // disabled app and its tile opens the detail page, which says why.
-  const unavailable = !!app.unavailable
-  const disabled = !app.enabled || unavailable
+  const disabled = !app.enabled
   const hasUI = !!(m?.ui?.entry) || (m?.ui?.pages?.length || 0) > 0
-  const openable = app.enabled && !unavailable && (hasUI || !!m?.openCommand)
+  const openable = !disabled && (hasUI || !!m?.openCommand)
   const canUninstall = app.lifecycle !== 'locked'
   // Permissions wait for the owner: they are approved on the detail page (the
   // menu's Details), so the mark only says so. A disabled app needs nothing yet.
@@ -127,21 +125,21 @@ export default function LaunchpadTile({
   // Status caption under the name: an in-flight management action wins (the
   // overflow menu closes on click, so this caption is the only in-view
   // signal that Update/Disable/Enable/Uninstall is running — without it a
-  // multi-second update reads as a no-op and invites a re-click), else the
-  // pin state. An enabled app with no sidebar destination says so instead of
-  // silently showing nothing next to captioned siblings. A disabled app shows
-  // its Enable button here instead, which carries the in-flight caption as
-  // its label.
+  // multi-second update reads as a no-op and invites a re-click), else a
+  // server of its own that does not run, else the pin state. An enabled app
+  // with no sidebar destination says so instead of silently showing nothing
+  // next to captioned siblings. A disabled app shows its Enable button here
+  // instead, which carries the in-flight caption as its label.
   const actionInFlight = !!actionLoading && actionLoading.startsWith(`${name}:`)
+  const serverDown = actionInFlight ? null : serverDownNotice(display, app.backend_status)
   const caption = actionInFlight
     ? i18nT('apps.commandBar.working')
-    : unavailable
-      ? i18nT('pages.libraryPage.tile_unavailable')
-      : !pinnable
-        ? i18nT('pages.libraryPage.tile_no_sidebar_page')
-        : pinned
-          ? i18nT('pages.libraryPage.tile_pinned')
-          : i18nT('pages.libraryPage.tile_unpinned')
+    : serverDown ? i18nT('apps.backend.server_down')
+    : !pinnable
+      ? i18nT('pages.libraryPage.tile_no_sidebar_page')
+      : pinned
+        ? i18nT('pages.libraryPage.tile_pinned')
+        : i18nT('pages.libraryPage.tile_unpinned')
 
   return (
     <div
@@ -211,9 +209,7 @@ export default function LaunchpadTile({
         aria-label={i18nT('pages.libraryPage.tile_actions', { name: display })}
         className="flex items-center gap-0.5 rounded-lg min-h-[24px]"
       >
-        {/* The stored switch, not `disabled`: an unavailable app that is still
-            enabled shows its Unavailable caption here, not an Enable button. */}
-        {!app.enabled ? (
+        {disabled ? (
           // The button stays mounted while its own action runs and says so in
           // its label, so keyboard focus stays on it. `aria-disabled` rather than
           // `disabled`: a disabled button drops the focus it holds. Offline it is
@@ -228,7 +224,7 @@ export default function LaunchpadTile({
             {actionInFlight ? caption : i18nT('components.appstore.installedAppCard.enable')}
           </Btn>
         ) : (
-          <span className="text-[10.5px] text-muted leading-none pl-1.5">{caption}</span>
+          <span className={`text-[10.5px] leading-none pl-1.5 ${serverDown ? 'text-warn-text' : 'text-muted'}`}>{caption}</span>
         )}
         <DropdownMenu onOpenChange={onMenuOpenChange}>
           <DropdownMenuTrigger asChild>
@@ -276,8 +272,7 @@ export default function LaunchpadTile({
               </DropdownMenuItem>
             )}
             <DropdownMenuSeparator />
-            {/* The stored switch, not `disabled`: an unavailable app may still be enabled. */}
-            {!app.enabled ? (
+            {disabled ? (
               <DropdownMenuItem
                 disabled={actionInFlight}
                 {...offlineMenuRow(connected, offlineVerb, i18nT('components.appstore.installedAppCard.enable'), () => onAction(name, 'enable'), connecting)}

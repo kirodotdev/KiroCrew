@@ -11,8 +11,14 @@ import pytest
 
 from kiro_crew.events.api import HEALTH_RETRYING
 from kiro_crew.events.local import LocalEvents
-from kiro_crew.events.resource_source import ResourceSource, default_wake_text, utc_day
+from kiro_crew.events.resource_source import (
+    ResourceSource,
+    _next_day_starts,
+    default_wake_text,
+    utc_day,
+)
 from kiro_crew.portable_events.store import SqliteStore
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 #: Ten minutes before a UTC day ends.
 T0 = 1_800_143_400.0
@@ -25,9 +31,9 @@ class Clock:
     def __call__(self) -> float:
         return self.now
 
-    #: Set by the rig: whether updates taken are still being stored. A window lasts far
+    #: Set by the rig: the tasks still storing updates taken. A window lasts far
     #: longer than storing one, so the fake time moves only once they are stored.
-    busy: Any = staticmethod(lambda: False)
+    busy: Any = staticmethod(lambda: [])
 
     async def tick(self, secs: float) -> None:
         """A wait inside the intake itself, which must not wait for the intake."""
@@ -35,8 +41,10 @@ class Clock:
         await asyncio.sleep(0)
 
     async def sleep(self, secs: float) -> None:
-        while self.busy():
-            await asyncio.sleep(0)
+        # Awaited, not polled: a sleep(0) loop starves the store's worker thread of the
+        # GIL, and under coverage a flood then outlives the test timeout.
+        while tasks := self.busy():
+            await asyncio.wait(tasks)
         self.now += secs
         await asyncio.sleep(0)
 
@@ -96,7 +104,7 @@ class Rig:
         self.path = tmp_path / "events.db"
         self.limit = limit
         self.source = self.new_source()
-        self.clock.busy = lambda: bool(self.source._drainers)
+        self.clock.busy = lambda: list(self.source._drainers.values())
 
     def new_source(self, sleep: Any = None) -> ResourceSource:
         async def address_of(session_key: str) -> str | None:
@@ -178,6 +186,48 @@ async def test_the_daily_cap_pauses_the_row_and_the_next_day_says_it_may_have_ch
     assert [e["data"]["text"] for e in got] == ["rs1 file:///a may "]
     assert utc_day(got[0]["data"]["due"]) != utc_day(T0)
     await rig.source.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_limit", [0, 2])
+async def test_a_paused_row_is_charged_again_after_a_restart_under_the_new_limit(
+    tmp_path: Path, new_limit: int
+) -> None:
+    rig = Rig(tmp_path, limit=2)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    for _ in range(2):
+        rig.source.handle(update())
+        await rig.settle()
+        rig.clock.now += 61
+    rig.drain()
+    stuck = asyncio.Event()
+
+    async def stops_once_paused(secs: float) -> None:
+        if rig.paused:
+            await stuck.wait()
+        await rig.clock.sleep(secs)
+
+    # The cap pauses the row until the next UTC day; the gateway stops before it ends.
+    before = rig.new_source(sleep=stops_once_paused)
+    before.handle(update(text="late"))
+    await async_wait_until(lambda: rig.paused, describe=lambda: "the cap never paused the row")
+    await before.close()
+    assert rig.paused and rig.drain() == []
+    # The owner restarts on the same UTC day, with the limit lifted (0) or unchanged (2).
+    rig.limit = new_limit
+    after = rig.new_source()
+    await after.start()
+    await rig.settle(after)
+    got = rig.drain()
+    if new_limit:
+        # Still reached: the charge pauses the row again and the wake comes the next day.
+        assert len(rig.paused) == 2
+        assert [e["data"]["due"] for e in got] == [_next_day_starts(utc_day(T0))]
+    else:
+        assert len(got) == 1
+        # Not held to the stored next-day deadline, which is 600 s after T0.
+        assert got[0]["data"]["due"] < T0 + 600
+    await after.close()
 
 
 @pytest.mark.asyncio
@@ -329,9 +379,14 @@ async def test_a_wake_waits_while_the_holders_are_still_loading(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_a_flood_of_updates_is_bounded_and_says_some_were_lost(tmp_path: Path) -> None:
+async def test_a_flood_of_updates_is_bounded_and_says_some_were_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from kiro_crew.events import resource_source
 
+    # A small bound proves the same rule. At 256, each update is stored while the fake
+    # clock's sleep spins the loop, so the test ran 37 s to past 120 s on a busy host.
+    monkeypatch.setattr(resource_source, "INTAKE_MAX", 8)
     rig = Rig(tmp_path)
     rig.holders.hold("chat-1", "files", "file:///a", "rs1")
     for n in range(resource_source.INTAKE_MAX + 10):
@@ -340,6 +395,9 @@ async def test_a_flood_of_updates_is_bounded_and_says_some_were_lost(tmp_path: P
     await rig.settle()
     texts = [e["data"]["text"] for e in rig.drain()]
     assert texts and texts[-1].startswith("rs1 file:///a may ")
+    # Only the updates within the bound are sent; the 10 past it are not.
+    sent = "|".join(t.split(" ", 3)[3] for t in texts).split("|")
+    assert sent == [f"t{n}" for n in range(resource_source.INTAKE_MAX)]
     await rig.source.close()
 
 
@@ -624,4 +682,65 @@ async def test_updates_a_stopped_drainer_still_held_are_kept_for_the_next_start(
     await again.start()
     await rig.settle(again)
     assert [e["data"]["text"] for e in rig.drain()] == ["rs1 file:///a may "]
+    await again.close()
+
+
+@pytest.mark.asyncio
+async def test_a_wake_armed_before_recovery_reads_the_store_is_charged_once(
+    tmp_path: Path,
+) -> None:
+    """An update that arms a timer while the start's recovery runs keeps that timer."""
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    charging = asyncio.Event()
+    go_on = asyncio.Event()
+    calls: list[str] = []
+    charge = rig.holders.charge_wake
+
+    async def slow_charge(*args: Any, **kw: Any) -> Optional[int]:
+        calls.append(args[3])
+        charging.set()
+        await go_on.wait()
+        return await charge(*args, **kw)
+
+    rig.holders.charge_wake = slow_charge  # type: ignore[method-assign]
+    rig.source.handle(update())
+    await asyncio.wait_for(charging.wait(), FALLBACK_TIMEOUT_SECS)
+    # The timer is charging; now the start's recovery finds the row owed. It has armed
+    # what it arms once it looks for owed sends.
+    armed = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    pending_ids = rig.source._events.pending_ids
+
+    def looked(source: str) -> list[str]:
+        loop.call_soon_threadsafe(armed.set)
+        return pending_ids(source)
+
+    rig.source._events.pending_ids = looked  # type: ignore[method-assign]
+    await rig.source.start()
+    await asyncio.wait_for(armed.wait(), FALLBACK_TIMEOUT_SECS)
+    go_on.set()
+    await rig.settle()
+    assert calls == ["rs1"]
+    assert len(rig.drain()) == 1
+    await rig.source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_quick_restart_waits_for_the_window_of_the_last_wake(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    rig.source.handle(update())
+    await rig.settle()
+    rig.drain()
+    fired_at = rig.clock.now
+    # Taken and not stored when the stop comes, right after that wake.
+    rig.source._intake[("chat-1", "files", "file:///a")] = [(update(text="late"), "rs1")]
+    await rig.source.close()
+    again = rig.new_source()
+    await again.start()
+    await rig.settle(again)
+    box = rig.inbox.backlog(address=rig.address)["inboxes"][0]
+    assert box["waiting"] == 1
+    assert box["first"]["created"] >= fired_at + 60
     await again.close()

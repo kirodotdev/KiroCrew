@@ -462,6 +462,7 @@ describe('Decisions preview card', () => {
       expect.stringContaining('Quiet check-ins: wake or skip'),
       expect.stringContaining('Browser steps: pick and check'),
       expect.stringContaining('Voice: speech meant for Kiro Crew'),
+      expect.stringContaining('Desktop: short tasks done fast'),
     ])
     expect(screen.getByText(/what the decision model decides while this is on/i)).toBeInTheDocument()
   })
@@ -677,8 +678,8 @@ describe('Decisions preview card', () => {
 
     // End and Home are the ends of the PROJECTED list, whatever the gateway sent.
     fireEvent.keyDown(pointRow('Automatic skill choice'), { key: 'End' })
-    await waitFor(() => expect(panel()).toContain('voice.addressed'))
-    fireEvent.keyDown(pointRow('Voice: speech meant for Kiro Crew'), {
+    await waitFor(() => expect(panel()).toContain('computer.task'))
+    fireEvent.keyDown(pointRow('Desktop: short tasks done fast'), {
       key: 'Home',
     })
     await waitFor(() => expect(panel()).toContain('skills.select'))

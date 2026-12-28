@@ -298,7 +298,7 @@ export function createFilesEndpoints({ post, put, del, j, jfetch: fetch, checkSe
      *  in, most recent first. Each `path` is accepted by the status/log routes.
      *  `listed` counts the agent rows shown and `omitted` the ones past the cap.
      *  `incomplete` means bounded tool-path tracking may have missed repositories. */
-    projectGitRepos: (slot: string) => fetch('/api/project/git/repos?slot=' + encodeURIComponent(slot)).then(j) as Promise<{ repos: { path: string; source: 'project' | 'agent' }[]; omitted: number; listed: number; incomplete: boolean }>,
+    projectGitRepos: (slot: string, signal?: AbortSignal) => fetch('/api/project/git/repos?slot=' + encodeURIComponent(slot), signal ? { signal } : undefined).then(j) as Promise<{ repos: { path: string; source: 'project' | 'agent' }[]; omitted: number; listed: number; incomplete: boolean }>,
     /** Local branches (newest commit first) plus remote branches with no local twin. See `handlers/git_branches.py`. */
     projectGitBranches: (path: string) => fetch('/api/project/git/branches?path=' + encodeURIComponent(path)).then(j) as Promise<GitBranchList>,
     /** Check out `branch`; `create` makes it at HEAD, `track` makes it tracking `<remote>/<name>`. Owner-only. */

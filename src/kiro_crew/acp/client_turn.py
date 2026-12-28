@@ -12,7 +12,8 @@ Instance fields written: ``_active_run_id``, ``_active_tool_calls``,
 ``_between_turn_credits``, ``_cancelled``, ``_codex_compaction_pending``,
 ``_compaction_failed_at``, ``_compaction_failed_turn``, ``_last_stop_reason``,
 ``_native_child_redactors``, ``_oauth_emitted_servers``, ``_observed_tool_calls``,
-``_observed_tool_inputs``, ``_permission_options``, ``_prompt_or_tool_seen``, ``_sent_images_req``,
+``_observed_tool_inputs``, ``_permission_options``, ``_prompt_or_tool_seen``,
+``_relay_notes_due``, ``_sent_images_req``,
 ``_sent_images_staged``, ``_skill_reads``, ``_stale_eligible``, ``_stale_idle_secs``,
 ``_steers_awaiting_echo``, ``_tool_call_diff_path``, ``_tool_call_harness_tool_name``,
 ``_tool_call_identity_unreadable``, ``_tool_call_input_redacted``, ``_tool_call_inputs``,
@@ -22,11 +23,12 @@ Instance fields written: ``_active_run_id``, ``_active_tool_calls``,
 
 Instance fields read: ``_agent_accepts_image``, ``_batch_window``, ``_buffer``,
 ``_copilot_ambiguous_mcp_calls``, ``_copilot_unmatched_titles``, ``_engine_fallback``,
-``_last_activity``, ``_liveness_oracle``, ``_mimocode_repeats``, ``_model``,
+``_last_activity``, ``_liveness_oracle``, ``_mcp_report``, ``_mimocode_repeats``, ``_model``,
 ``_permission_gate_events``, ``_pid``,
-``_process``, ``_registered_session``, ``_resolved_model_id``, ``_retryable_stderr_line``,
-``_sel_settled_tool_calls``, ``_sent_images``, ``_session_id``,
-``_session_key``, ``_steer_turn``, ``_turn_clock``, ``_turn_lock``.
+``_process``, ``_registered_session``, ``_resolved_model_id``,
+``_retryable_stderr_line``,
+``_scratch_dir``, ``_sel_settled_tool_calls``, ``_sent_images``, ``_session_id``,
+``_session_key``, ``_session_mcp_cache``, ``_steer_turn``, ``_turn_clock``, ``_turn_lock``.
 """
 
 from __future__ import annotations
@@ -77,6 +79,7 @@ from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback, normalize_kiro_v2
 from kiro_crew.acp.failure_text_hold import hold_failure_text, hold_read_receipts
 from kiro_crew.acp.liveness import EVIDENCE_SAMPLING, VERDICT_WORKING, consult_offloaded
+from kiro_crew.acp.mcp_relay_note import record_stand_ins
 from kiro_crew.acp.oauth_offline import with_google_offline_access
 from kiro_crew.acp.prompt_blocks import (
     SentImageLedger,
@@ -111,6 +114,7 @@ from kiro_crew.acp.types import (
     EVENT_SUBAGENT_LIST,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
+    EVENT_TOOL_CALL,
     METHOD_AGENT_SWITCHED,
     METHOD_CLEAR_STATUS,
     METHOD_COMPACTION_STATUS,
@@ -689,18 +693,16 @@ async def _prompt_loop(
                 if staged is not None:
                     staged.commit()
             # A harness that disposed this session's backend (see disposed_session):
-            # a cancelled turn ends as cancelled, any other raises, and an approval
-            # asked after the cancel is answered here rather than put to a person.
-            if self.backend in ACP_BACKENDS_RELOAD_DISPOSED_SESSION:
-                if action == "error" and (
-                    ended := disposed_session.settle_disposed_error(self, msg)
-                ):
+            # a cancelled turn ends as cancelled, any other raises. On every
+            # backend an approval asked after the cancel is answered here.
+            if action == "error" and self.backend in ACP_BACKENDS_RELOAD_DISPOSED_SESSION:
+                if ended := disposed_session.settle_disposed_error(self, msg):
                     action, msg = "complete", ended
-                elif action == "permission" and await disposed_session.answer_late_permission(
-                    self, msg
-                ):
-                    self.last_prompt_stats.event_count -= 1
-                    continue
+            elif action == "permission" and await disposed_session.answer_late_permission(
+                self, msg
+            ):
+                self.last_prompt_stats.event_count -= 1
+                continue
             # Single yield chokepoint: everything downstream (dispatch,
             # chat runner, a human answering an approval card) runs while
             # this generator is suspended here, so the whole gap is
@@ -937,6 +939,10 @@ async def send_message_stream(
     self._turn_done.set()
 
 
+#: What only a model that was asked can yield, or the end of its turn.
+_ANSWER_KINDS = frozenset({EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK, EVENT_TOOL_CALL, EVENT_COMPLETE})
+
+
 async def stream_events(
     self: AcpClient,
     message: str,
@@ -976,6 +982,11 @@ async def stream_events(
         turn_anomalies.watched(self, trace_turns.traced(self, _turn_events))
     ) as events:
         async for event in events:
+            if self._relay_notes_due and event.kind in _ANSWER_KINDS:
+                self._relay_notes_due = False
+                await record_stand_ins(
+                    self._mcp_report, self._scratch_dir, self._session_mcp_cache or (), late=True
+                )
             if not _started and not event.synthetic_completion:
                 # The same span ``session_handle_turn._run_turn`` counts, on the
                 # arm a session that does not share takes: this client owns its

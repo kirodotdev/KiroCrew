@@ -451,7 +451,10 @@ class ChatSlotSDK:
         returned; :meth:`send` refuses one that has not. A legacy key
         (:meth:`is_legacy_key`, seam level 24) opens only a slot this app already
         holds, live or saved under its name; with neither it raises
-        :class:`ChatSlotRefused` and creates nothing.
+        :class:`ChatSlotRefused` and creates nothing. Right after a gateway restart a
+        saved chat of this app's may still be coming back: the call waits for it, and
+        raises ``owed_tabs.ChatStillLoading`` (a ``ValueError``) when it takes too long,
+        so the caller asks again.
 
         *hidden* creates the slot under this app's own mode, which keeps it out of
         the session lists (``apps/hidden_sessions.py``), the mode
@@ -518,6 +521,8 @@ class ChatSlotSDK:
                 raise ChatSlotRefused(
                     f"{key!r} is a legacy key: it opens only a slot this app already holds"
                 )
+            # Its saved chat may be on its way back after a restart: the restore builds it.
+            await _host("kiro_crew.dashboard.owed_tabs", "until_not_owed")(state, key)
             if hidden:
                 may_hide = _host("kiro_crew.apps.hidden_sessions", "may_hide_sessions")
                 if not await asyncio.to_thread(may_hide, self._app):

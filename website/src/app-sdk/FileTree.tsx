@@ -34,7 +34,7 @@ import { useQuery } from '@tanstack/react-query'
 import ErrorNotice from '../components/ErrorNotice'
 import { Btn } from '../components/ui'
 import { FILE_SEARCH_TIMEOUT_MS, foldLazyDirectories, projectTreeUrl, type ProjectTreePayload } from '../api/client/files'
-import { asFrontRead } from '../api/readGate'
+import { frontUntilRead } from '../api/readGate'
 import { withDeadline } from '../lib/withDeadline'
 import { RETRYABLE_SEARCH_CAUSES, searchErrorCause, TREE_FAILURE_KEYS } from '../lib/searchErrorCause'
 import { PierreWorkspaceTree, TreeSkeleton } from '../pierre/tree'
@@ -103,10 +103,7 @@ function TreeBody({ client, projectDir, onOpenFile, selectedPath, searchQuery, a
     queryKey: ['project-tree', projectDir],
     // Fronted until a tree is drawn, as the tree's own query does (`PierreWorkspaceTreeImpl`).
     // An external app's scoped client never waits at the read gate, so this changes nothing there.
-    queryFn: ({ client: cache, queryKey }) => {
-      const read = () => client.tree(projectDir)
-      return cache.getQueryData(queryKey) === undefined ? asFrontRead(read) : read()
-    },
+    queryFn: ctx => frontUntilRead(ctx, () => client.tree(projectDir)),
     // A hidden host (`info.active` false) pauses the reads, as the tree's own do.
     enabled: !!projectDir && active,
     retry: false,

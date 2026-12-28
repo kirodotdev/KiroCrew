@@ -100,6 +100,8 @@ class _ChatSlot:
         "total_messages",
         "_task",
         "_turn_admission_reserved",
+        "_desktop_stopping",
+        "_desktop_ask",
         "_turn_generation",
         "_run_started_at",
         "_run_started_wall",
@@ -165,6 +167,7 @@ class _ChatSlot:
         "_last_stop_reason",
         "_billed_usage",
         "_created_by",
+        "_sandboxed_opener",
         "_attribution",
         "_participants",
         "_participants_dropped",
@@ -299,6 +302,7 @@ class _ChatSlot:
         "_last_turn_model_refused_loop_gen",
         "_prestream_exhausted_cycles",
         "_poisoned_reset_used",
+        "_overflow_images_stripped",
         "_session_not_found_retry_used",
         "_empty_response_retries",
         "_empty_episode_productive",
@@ -324,6 +328,7 @@ class _ChatSlot:
         "_ephemeral",
         "_pending_context",
         "_inflight_merge_contexts",
+        "_desktop_run",
         "_deferred_notes",
         "_dropped_note_ids",
         "_app",
@@ -568,6 +573,7 @@ class _ChatSlot:
     _last_stop_reason: str
     _billed_usage: TurnUsage | None
     _created_by: str
+    _sandboxed_opener: str
     _attribution: Any
     _participants: list[dict[str, Any]]
     _participants_dropped: dict[str, Any]
@@ -655,6 +661,10 @@ class _ChatSlot:
     segment_message_id: str
     _task: asyncio.Task[Any] | None
     _turn_admission_reserved: bool
+    #: A Stop still ends what this chat's desktop request started (``desktop_run_end``).
+    _desktop_stopping: bool
+    #: The desktop panel's newest ask of this chat, until its words' turn (``desktop_run.Ask``).
+    _desktop_ask: Any
     _turn_generation: int
     # ``run_clock.now()`` when the first turn of the running run started, or
     # None between runs; the run's final ``chat_done`` reads and clears it.
@@ -739,6 +749,8 @@ class _ChatSlot:
     _subagent_delivery_pending: dict[str, list[SubagentDelivery]]
     _pending_context: list[dict[str, Any]]
     _inflight_merge_contexts: list[dict[str, Any]]
+    # What fast desktop runs did, until a prompt carried it (``desktop_run``).
+    _desktop_run: tuple[dict[str, Any], ...]
     _deferred_notes: list[dict[str, Any]]
     _dropped_note_ids: set[str]
     _pending_variants: list[dict]
@@ -833,6 +845,7 @@ class _ChatSlot:
     _last_turn_model_refused_loop_gen: int
     _prestream_exhausted_cycles: int
     _poisoned_reset_used: bool
+    _overflow_images_stripped: bool
     _session_not_found_retry_used: bool
     _empty_response_retries: int
     _empty_episode_productive: bool

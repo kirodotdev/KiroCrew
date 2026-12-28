@@ -118,12 +118,12 @@ _DECLARED_FOR_OTHER_OWNERS = frozenset(
     }
 )
 
-#: ``inspect.signature(GatewayOrchestrator)`` before the move.
+#: ``inspect.signature(GatewayOrchestrator)`` before the move, and a staged start's listener.
 _SIGNATURE = (
     "(cfg: 'KiroCrewConfig', *, no_dashboard: 'bool' = False, headless: 'bool' = False, no_crons: 'bool' = False, "
     "no_open: 'bool' = False, port_override: 'str | None' = None, json_ready: 'bool' = "
     "False, approval_mode: 'str | None' = None, test_mode: 'bool' = False, credentials: "
-    "'Mapping[str, str] | None' = None) -> 'None'"
+    "'Mapping[str, str] | None' = None, listener: 'FirstStage | None' = None) -> 'None'"
 )
 
 

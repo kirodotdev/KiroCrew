@@ -171,8 +171,10 @@ async def test_a_turn_whose_retry_did_not_start_ends_the_desktop_run_as_failed(
     state, slot = completion_state
     ended = []
     monkeypatch.setattr(cr, "_next_queued_is_recovery_continuation", lambda _slot: held)
-    monkeypatch.setattr(
-        cr, "_end_desktop_agent_turn", lambda _slot, *, failed=False: ended.append(failed)
-    )
+
+    async def end(*_a, failed):
+        ended.append(failed)
+
+    monkeypatch.setattr(cr, "_end_desktop_agent_turn", end)
     await finish_frame(state, slot)
     assert ended == [held]

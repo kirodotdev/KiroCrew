@@ -94,6 +94,9 @@ _failure: str | None = None
 _failed_at = 0.0
 #: Whether this process has written a copy since it started or last failed to.
 _writes_land = False
+#: When the newest copy was written, by any process, as last seen by a save or load that found
+#: its version already there.
+_newest_at = 0.0
 
 
 @dataclass(frozen=True)
@@ -159,9 +162,9 @@ def failure() -> str | None:
     return _failure
 
 
-def writes_land() -> bool:
-    """Whether the last attempt that had something to write wrote it."""
-    return _writes_land
+def writes_land(after: float) -> bool:
+    """Whether this process's last attempt wrote its copy, or any process wrote one past *after*."""
+    return _writes_land or _newest_at > after
 
 
 def history_dir() -> Path:
@@ -252,7 +255,7 @@ def keep(content: bytes, since: float | None = None, *, unless_held: bool = Fals
         copy.digest == version and read(copy) is not None
         for copy in (held if unless_held else held[:1])
     ):
-        _end_failure_of_another_time(held)
+        _note_held(held[0])
         return
     # Its newest copy is damaged: written again under the same name, so the version keeps the
     # time it took effect and does not look brief.
@@ -312,13 +315,27 @@ def read(copy: Copy) -> dict | None:
     """The settings *copy* holds, ``None`` when it is damaged.
 
     A cut, emptied or changed file keeps its name, so what it says is checked against the
-    digest the name carries.
+    digest the name carries. A save by another process can rename the version it replaces after
+    *copy* was listed, so one that is gone is looked for once under its new name.
     """
     try:
-        document = parse(copy.path.read_bytes())
+        try:
+            content = copy.path.read_bytes()
+        except FileNotFoundError:
+            content = _renamed(copy).read_bytes()
     except OSError:
         return None
+    document = parse(content)
     return document if document is not None and digest(document) == copy.digest else None
+
+
+def _renamed(copy: Copy) -> Path:
+    """Where *copy* is after :func:`_with_duration`. Raises ``OSError`` when it is not there."""
+    if copy.lasted is None:  # the others already have their last name
+        for now in copies():
+            if (now.since, now.digest) == (copy.since, copy.digest):
+                return now.path
+    raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(copy.path))
 
 
 def _with_duration(copy: Copy, lasted: timedelta) -> None:
@@ -391,12 +408,13 @@ def _note_written() -> None:
     _failure, _writes_land = None, True
 
 
-def _end_failure_of_another_time(held: list[Copy]) -> None:
-    """End the failure when another process (a terminal command) has written a copy since."""
-    if _failure is None or not held:
-        return
+def _note_held(newest: Copy) -> None:
+    """Note when *newest* was written: past the last failure, by another process (a terminal
+    command), it ends that failure."""
+    global _newest_at
     with contextlib.suppress(OSError):
-        if held[0].path.stat().st_mtime > _failed_at:
+        _newest_at = newest.path.stat().st_mtime
+        if _failure is not None and _newest_at > _failed_at:
             _note_written()
 
 

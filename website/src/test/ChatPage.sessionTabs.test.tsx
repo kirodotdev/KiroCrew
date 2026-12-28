@@ -102,7 +102,7 @@ globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.res
 import ChatPage from '../pages/ChatPage'
 // `switchSlot.pending` moves `activeSlot` synchronously; `setActiveSlot` is that
 // one move, without the fetch bookkeeping this file's hand-built state lacks.
-import { captureForkOrigin, createSlot, setActiveSlot } from '../store/chatSlice'
+import { captureForkOrigin, createSlot, resumeFromHistory, setActiveSlot } from '../store/chatSlice'
 
 const SLOTS = [
   { key: 'chat-1', title: 'First', messages: 1, running: false, mode: '', created: '', last_ts: '' },
@@ -110,13 +110,13 @@ const SLOTS = [
   { key: 'chat-3', title: 'Third', messages: 1, running: false, mode: '', created: '', last_ts: '' },
 ]
 
-type PageProps = { embedded?: boolean; embedMode?: 'chat' | 'sessions'; connected?: boolean; lastOwnTabOpen?: { slot: string; requestId: string } }
+type PageProps = { embedded?: boolean; embedMode?: 'chat' | 'sessions'; connected?: boolean; firstSocketPending?: boolean; lastOwnTabOpen?: { slot: string; requestId: string } }
 
 function buildStore(props: PageProps = {}) {
   apiMocks.chatSlots = vi.fn().mockResolvedValue(SLOTS)
   return createTestStore({
     dashboard: {
-      status: { platform: 'linux' }, connected: props.connected ?? true,
+      status: { platform: 'linux' }, connected: props.connected ?? true, firstSocketPending: props.firstSocketPending ?? false,
       slots: SLOTS,
       approvalMode: 'normal', channelTrusted: false, refreshTrigger: 0,
       unreadSlots: [], updateProgress: null,
@@ -215,6 +215,32 @@ describe('ChatPage – session tab strip', () => {
     act(() => open?.('chat-3'))
     act(() => { screen.getByLabelText(/^Close tab First/).click() })
     expect(switchSlotMock).not.toHaveBeenCalled()
+  })
+
+  it('makes every tab-driven switch while the first socket is still opening', async () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2', 'chat-3']))
+    await renderChatPage({ connected: false, firstSocketPending: true })
+    switchSlotMock.mockClear()
+    act(() => { screen.getByTestId('session-tab-chat-2').click() })
+    expect(switchSlotMock).toHaveBeenLastCalledWith({ key: 'chat-2', announceOnMissing: true, gesture: true })
+    act(() => sidebarProps.at(-1)?.onOpenSlotInNewTab?.('chat-3'))
+    expect(switchSlotMock).toHaveBeenLastCalledWith({ key: 'chat-3', announceOnMissing: true, gesture: true })
+  })
+
+  it('the open chat\'s own tab, or its row\'s "Open in new tab", brings it back from a closed session opening over it', async () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+    const { store } = await renderChatPage()
+    switchSlotMock.mockClear()
+    act(() => { screen.getByTestId('session-tab-chat-1').click() })
+    act(() => sidebarProps.at(-1)?.onOpenSlotInNewTab?.('chat-1'))
+    expect(switchSlotMock).not.toHaveBeenCalled()
+    // Opening for as long as the test runs, whatever its clock says.
+    expect(screen.getByTestId('session-tab-chat-1')).toHaveAttribute('aria-selected', 'true')
+    act(() => { store.dispatch({ type: resumeFromHistory.pending.type, meta: { requestId: 'r-1', arg: { key: 'dashboard_chat-9', title: 'Closed' }, startedAt: Number.MAX_SAFE_INTEGER } }) })
+    expect(screen.getByTestId('session-tab-chat-1')).toHaveAttribute('aria-selected', 'false')
+    act(() => { screen.getByTestId('session-tab-chat-1').click() })
+    act(() => sidebarProps.at(-1)?.onOpenSlotInNewTab?.('chat-1'))
+    expect(switchSlotMock.mock.calls).toEqual(Array(2).fill([{ key: 'chat-1', announceOnMissing: true, gesture: true }]))
   })
 
   it('a FOREGROUND open (the menu item) activates the session', async () => {

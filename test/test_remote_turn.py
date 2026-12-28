@@ -26,6 +26,7 @@ REMOTE = f"dashboard:{SLOT}"
 #: Every other built-in tool: it reads, it stops something, it ends with the call, or it puts
 #: a card up that does nothing until a person presses it.
 STARTS_NOTHING = frozenset("""
+    list cancel
     spawn_release spawn_stop spawn_list spawn_status resource_status memory_recall learn_add
     learn_list learn_remove learn_update memory_rate pinned_memory session_ledger_read
     session_ledger_record skill_search skill_discover skill_fetch kiro_cli_logs wait

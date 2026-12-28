@@ -28,8 +28,8 @@ below):
    decides, whatever its layer, and it must be a layer-0 window of the target pid. A
    banner, an open menu or a menu-bar extra above the app really would take the click,
    and a window with no readable bounds could be covering the point, so each refuses.
-   The walk looks past one window only, the Dock's backing window (below). The agent
-   cursor's own window is not in the snapshot at all (:func:`on_screen_windows`).
+   The walk looks past two windows only, the Dock's backing window and Notification
+   Center's resting window (below). The agent cursor's own window is not in the snapshot at all (:func:`on_screen_windows`).
 4. **Accessibility agrees.** ``AXUIElementCopyElementAtPosition`` must name the target
    pid, and the element's window must be one of that pid's layer-0 windows in the same
    snapshot. The walk is a stand-in for the window server's hit test and is wrong in
@@ -58,6 +58,13 @@ only in a label. The strip itself is refused by step 4, where accessibility name
 Dock. Mission Control, App Exposé and Show Desktop each put a second full-display Dock
 window on screen, so the identification fails there and the walk refuses on the backing
 window; were it looked past, the second window would refuse.
+
+**Notification Center's resting window.** macOS 26 keeps one window of Notification
+Center on layer 21, as large as the display, above the Dock's and every app window, with
+no notification and no panel shown. A click passes through it too, so the walk looks past
+it on the same terms (:func:`_is_notification_backing`). A banner or an open Notification
+Center does take the click: accessibility names it, and step 4 refuses. A second window
+of that process ends the look-past.
 
 **The app's own windows.** The walk names the window of the target pid that takes the
 point, and with a window id (:func:`point_verdict`'s ``window_id``) that must be the
@@ -106,6 +113,10 @@ DOCK_EXECUTABLE = "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"
 #: (macOS hides other apps' window titles without Screen Recording), and so does a
 #: localized one.
 DOCK_BACKING_TITLE = "Dock"
+#: Notification Center's executable, on the read-only system volume like the Dock's.
+NOTIFICATION_CENTER_EXECUTABLE = (
+    "/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter"
+)
 #: Distance in points from two edges of a display within which a point refuses.
 CORNER_GUARD_PT = 4.0
 #: The AppKit service that draws the control inside the window-sharing indicator, a
@@ -254,6 +265,10 @@ def window_above_target(
     window of *pid* above it whose rectangle contains a point, or whose bounds cannot be
     read, refuses at that point, whatever its layer. Another application's window is
     passed over. A target window missing from the list refuses, and so do no points.
+
+    A target on another Space is not in that list. Then every other window of *pid* counts
+    as above it, in whatever order and wherever it is, since macOS promises no order for
+    windows off the screen (:func:`_own_windows_elsewhere`).
     On a refusal ``label`` is a clause that says why. Never raises.
     """
     first: "tuple[float, float] | None" = None
@@ -262,7 +277,10 @@ def window_above_target(
         if not targets:
             return PointVerdict(False, _LABEL_NO_POINTS)
         first = targets[0]
-        above = _own_windows_above(int(pid), int(window_id), on_screen_windows())
+        shown = on_screen_windows()
+        above = _own_windows_above(int(pid), int(window_id), shown)
+        if above is None:
+            above = _own_windows_elsewhere(int(pid), int(window_id))
         if above is None:
             return PointVerdict(False, _LABEL_TARGET_NOT_LISTED, first)
         for point in targets:
@@ -427,20 +445,21 @@ def _deciding_window(
     """The window, front to back, that decides ``(x, y)``, or ``None`` when none does.
 
     The first window with no readable bounds, since it could be covering the point, or
-    the first whose rectangle contains the point, whatever its layer. At most one window
-    is looked past, and only the first one containing the point: the Dock's backing
-    window, when :func:`_is_dock_backing` identifies it.
+    the first whose rectangle contains the point, whatever its layer. Two windows are
+    looked past, each at most once: Notification Center's resting window
+    (:func:`_is_notification_backing`) and the Dock's backing window
+    (:func:`_is_dock_backing`). Any other window met first decides.
     """
-    skipped = False
+    rules = [_is_notification_backing, _is_dock_backing]
     for info in gesture.windows:
         if info.bounds is None:
             return info
         if not _contains(info.bounds, x, y):
             continue
-        if not skipped and _is_dock_backing(gesture, info, display):
-            skipped = True
-            continue
-        return info
+        rule = next((r for r in rules if r(gesture, info, display)), None)
+        if rule is None:
+            return info
+        rules.remove(rule)
     return None
 
 
@@ -471,6 +490,25 @@ def _is_dock_backing(
     )
 
 
+def _is_notification_backing(
+    gesture: _Gesture,
+    info: "macos_ffi.WindowInfo",
+    display: "tuple[float, float, float, float] | None",
+) -> bool:
+    """Is *info* Notification Center's resting full-display window?
+
+    :func:`_is_dock_backing`'s facts, but for the title, which macOS translates here: the
+    layer, the rectangle of the display under the point, the only window of its pid, and
+    :data:`NOTIFICATION_CENTER_EXECUTABLE`, read last.
+    """
+    return (
+        info.layer == macos_ffi.CG_WINDOW_LAYER_NOTIFICATION_CENTER
+        and info.bounds == display
+        and sum(1 for other in gesture.windows if other.pid == info.pid) == 1
+        and gesture.executable(info.pid) == NOTIFICATION_CENTER_EXECUTABLE
+    )
+
+
 def _own_windows_above(
     pid: int, window_id: int, windows: "Sequence[macos_ffi.WindowInfo]"
 ) -> "list[macos_ffi.WindowInfo] | None":
@@ -482,6 +520,27 @@ def _own_windows_above(
         if info.pid == pid:
             above.append(info)
     return None
+
+
+def _own_windows_elsewhere(pid: int, window_id: int) -> "list[macos_ffi.WindowInfo] | None":
+    """The other windows of *pid* that can take a click on *window_id*, a window on another
+    Space; ``None`` when it is not on one.
+
+    Those on the screen and those on another Space, of every layer. A helper on no Space is
+    drawn nowhere and takes none.
+    """
+    from kiro_crew.computer_use import macos_skylight  # it reads us through ``apps_macos``
+
+    listed = [w for w in macos_ffi.all_windows() if w.pid == pid]
+    shown = on_screen_windows()  # last, so that a popup that just opened is in it
+    known = {info.window_id for info in shown}
+    rest = [w for w in listed if w.window_id not in known]
+    elsewhere = macos_skylight.on_other_spaces(info.window_id for info in rest)
+    if window_id not in elsewhere:
+        return None
+    return [w for w in shown if w.pid == pid] + [
+        w for w in rest if w.window_id in elsewhere and w.window_id != window_id
+    ]
 
 
 def _accessibility_refusal(gesture: _Gesture, hit: "macos_ffi.AXHit | None") -> str:
@@ -572,6 +631,7 @@ __all__ = [
     "CORNER_GUARD_PT",
     "DOCK_BACKING_TITLE",
     "DOCK_EXECUTABLE",
+    "NOTIFICATION_CENTER_EXECUTABLE",
     "SHARING_INDICATOR_HEIGHT",
     "SHARING_INDICATOR_SERVICE",
     "SHARING_INDICATOR_WIDTH",

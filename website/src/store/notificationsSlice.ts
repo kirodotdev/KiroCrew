@@ -98,6 +98,9 @@ interface NotificationsState {
   /** The first read, which brings that list, is out: a wait shown before it lands could
    *  be one already taken off. A read that fails ends it too, so nothing stays hidden. */
   inboxDismissedPending?: boolean
+  /** How many items the bell lists from the person's other crews (`useRemoteInbox`), for
+   *  the tab title and rail, which count what waits outside the bell. */
+  remoteWaiting?: number
 }
 
 /** Why a listed approval row can no longer be decided (`retiredApprovals`). */
@@ -534,7 +537,7 @@ export const clearNotifications = createAsyncThunk(
 )
 
 /** The most ids one dismissal names (`inbox_dismissed.MAX_IDS`). */
-const DISMISS_BATCH = 500
+export const DISMISS_BATCH = 500
 
 /** Takes waits off the Smart notification inbox without answering them. Resolves with
  *  whether the gateway had no room for some of them, which stay listed. */
@@ -659,6 +662,10 @@ const notificationsSlice = createSlice({
     /** `notification_inbox_dismissed`: another view took these waits off the inbox. */
     addInboxDismissed(state, action: PayloadAction<readonly string[]>) {
       keepDismissed(state, action.payload)
+    },
+    /** What the bell lists from the person's other crews: how many wait. */
+    setRemoteWaiting(state, action: PayloadAction<number>) {
+      if ((state.remoteWaiting ?? 0) !== action.payload) state.remoteWaiting = action.payload
     },
     /** Smart notification is off: each row whose priority the rule changed (a held one,
      *  or a Bot's question raised from passive) takes back the one it had, as
@@ -1013,7 +1020,7 @@ const notificationsSlice = createSlice({
   },
 })
 
-export const { addInboxDismissed, restoreHeldPriorities, addNotification, ackNotificationByTs, unackNotificationByTs, removeNotificationByTs, dismissNotificationByTs, endApprovalRow, dismissApprovalRow, clearAllNotifications, approvalDecisionBegan, approvalDecisionSettled } = notificationsSlice.actions
+export const { addInboxDismissed, setRemoteWaiting, restoreHeldPriorities, addNotification, ackNotificationByTs, unackNotificationByTs, removeNotificationByTs, dismissNotificationByTs, endApprovalRow, dismissApprovalRow, clearAllNotifications, approvalDecisionBegan, approvalDecisionSettled } = notificationsSlice.actions
 export default notificationsSlice.reducer
 
 /** True for an approval row this tab raised itself, from an `approval` frame
