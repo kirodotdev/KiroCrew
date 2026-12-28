@@ -17,6 +17,7 @@ import { SWIPE_CLICK_SWALLOW_MS } from '../components/notifications/SwipeToDismi
 import { MC_LIVE_NOTIFICATION_EVENT, dispatchLiveNotification } from '../hooks/notificationEvent'
 import { SMART_NOTIFICATION_CACHE_KEY, keepSmartNotification } from '../utils/smartNotification'
 import { BANNER_AUTO_HIDE_MS, BANNER_ENABLED_KEY, MEMBER_MESSAGE_CHANNEL, STOPPED_CHAT_CHANNEL, saveBannerEnabled, shouldBannerNote, targetsCurrentView } from '../hooks/notificationBanner'
+import { setHostDndReader } from '../hooks/hostDnd'
 import { _resetViewedThreadForTests, setViewedThreadSlot } from '../lib/viewedThread'
 import { addNotification, dismissNotificationByTs } from '../store/notificationsSlice'
 import type { RootState } from '../store'
@@ -116,6 +117,18 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
+})
+
+describe("the hub's Do Not Disturb in a crew pane", () => {
+  it('holds a routine card, and shows one its own gateway would spare', async () => {
+    setHostDndReader(() => ({ until: null, manual: true }))
+    onTestFinished(() => setHostDndReader(null))
+    renderBanner()
+    act(() => { dispatchLiveNotification(mkN({ title: 'Routine report' })) })
+    act(() => { dispatchLiveNotification(mkN({ title: 'Pick a color', asks_now: true })) })
+    expect(await screen.findByText('Pick a color')).toBeInTheDocument()
+    expect(screen.queryByText('Routine report')).toBeNull()
+  })
 })
 
 describe('NotificationBanner: arrival', () => {

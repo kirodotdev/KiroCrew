@@ -564,6 +564,8 @@ DASHBOARD_SAVE_SCHEMA = ToolSchema(
         # Optional, with the same keep-when-absent rule as ``widgets``: the page's own
         # refresh scripts. ``artifact_store.dashboard_refresh`` owns the shape.
         FieldSpec("refresh", list),
+        # The same again: summaries of the refresh data (``dashboard_summaries``).
+        FieldSpec("summaries", list),
     ],
 )
 

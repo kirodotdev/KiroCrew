@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew.agent import _declares_server
 from kiro_crew.agent_discovery import _read_agent_spec
@@ -44,6 +44,10 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.mcp")
 _SWITCHED_OFF_KEY = "x-kirocrew-switched-off"
 
 
+#: The answers of a store write that wrote nothing because of what the file holds.
+STORE_NOT_WRITTEN = frozenset({"unreadable", "corrupt", "ambiguous"})
+
+
 def _shared_mcp_servers() -> list[Any]:
     """Each shared scope's ``mcpServers``: the provider globals, then the Kiro global."""
     paths = (*[s.global_json for s in _extra_mcp_scopes()], _global_mcp_json())
@@ -65,6 +69,29 @@ def _switched_off_digest(name: str, entry: dict, shared: list[Any]) -> str:
         for servers in shared
     ]
     return fingerprint({"entry": fingerprint(entry), "shared": declared})
+
+
+def _for_another_file(entry: dict) -> dict:
+    """A copy of *entry* to put in another config file.
+
+    ``disabled`` is the target scope's to decide, and the provenance records describe
+    the rendered agent spec they were written into. An entry kept while its program is
+    missing gives the declared command, not the stale path the rebuild last wrote (the
+    record proves which is which).
+    """
+    from kiro_crew.mcp_provenance import (  # noqa: PLC0415
+        COPIED_KEY,
+        DERIVED_KEY,
+        MISSING_KEY,
+        SOURCE_KEY,
+        WITHHELD_KEY,
+        is_missing_mute,
+        source_view,
+    )
+
+    spec = source_view(entry) if is_missing_mute(entry) else entry
+    left_out = {"disabled", DERIVED_KEY, WITHHELD_KEY, MISSING_KEY, SOURCE_KEY, COPIED_KEY}
+    return {k: v for k, v in spec.items() if k not in left_out}
 
 
 def _find_server_spec_anywhere(name: str) -> dict | None:
@@ -89,29 +116,11 @@ def _find_server_spec_anywhere(name: str) -> dict | None:
     agent-spec reader does not describe them.
     """
 
-    from kiro_crew.mcp_provenance import (  # noqa: PLC0415
-        COPIED_KEY,
-        DERIVED_KEY,
-        MISSING_KEY,
-        SOURCE_KEY,
-        WITHHELD_KEY,
-        is_missing_mute,
-        source_view,
-    )
-
-    # ``disabled`` is the target scope's to decide; the provenance records
-    # describe the rendered agent spec they were written into.
-    not_copied = {"disabled", DERIVED_KEY, WITHHELD_KEY, MISSING_KEY, SOURCE_KEY, COPIED_KEY}
-
     def _usable(data: dict[str, Any]) -> dict | None:
         # By raw key or alias: a slash-named entry serves its canonical row.
         spec = _config_entry_for(data.get("mcpServers", {}), name)
-        if is_missing_mute(spec):
-            # Kept while its program is missing: copy the declared command, not the
-            # stale path the rebuild last wrote (the record proves which is which).
-            spec = source_view(spec)
-        if isinstance(spec, dict) and (spec.get("command") or spec.get("url")):
-            return {k: v for k, v in spec.items() if k not in not_copied}
+        if spec and (spec.get("command") or spec.get("url")):
+            return _for_another_file(spec)
         return None
 
     found = _usable(
@@ -183,6 +192,212 @@ def _kirocrew_entry_is_muted(name: str) -> bool:
         key = name
     entry = servers.get(key)
     return isinstance(entry, dict) and mcp_entry_is_muted(entry)
+
+
+class _SharedEntry(NamedTuple):
+    """What one shared file says about a server."""
+
+    #: The file's field in an MCP apply change (``kiroGlobal``, ``<id>Global``).
+    field: str
+    entry: dict | None
+    #: The file holds the name itself, not a raw key that aliases onto it.
+    exact: bool
+
+
+def _shared_entries(name: str) -> list[_SharedEntry]:
+    """Each shared file's entry for *name*, in the order a rebuild reads the files."""
+    files = [("kiroGlobal", _global_mcp_json())]
+    files += [(f"{s.id}Global", s.global_json) for s in _extra_mcp_scopes()]
+    found = []
+    for field, path in files:
+        servers = _load_json_or_empty(path).get("mcpServers", {})
+        entry = _config_entry_for(servers, name)
+        found.append(_SharedEntry(field, entry, entry is not None and name in servers))
+    return found
+
+
+def _mounted_shared_entry(held: list[_SharedEntry]) -> _SharedEntry | None:
+    """The one of *held* that a rebuild lays the store's entry on: the first file that
+    holds the server, whatever a later one says. A raw key that only aliases onto the
+    name mounts beside an exact one, as another server."""
+    entries = [e for e in held if e.entry is not None]
+    return next((e for e in entries if e.exact), entries[0] if entries else None)
+
+
+def _spec_for_another_scope(name: str) -> dict | None:
+    """What a scope that does not hold *name* yet gets: its spec from any known source
+    (:func:`_find_server_spec_anywhere`), or the store's or a shared file's pointer to
+    the admin's catalog, which is a whole declaration without a launch."""
+    from kiro_crew.mcp_cleanup import mcp_entry_is_registry_governed  # noqa: PLC0415
+
+    if (spec := _find_server_spec_anywhere(name)) is not None:
+        return spec
+    mounted = _mounted_shared_entry(_shared_entries(name))
+    for entry in (_get_kirocrew_entry(name), mounted.entry if mounted else None):
+        if entry and mcp_entry_is_registry_governed(entry):
+            return _for_another_file(entry)
+    return None
+
+
+class _SharedWrite(NamedTuple):
+    """One shared file that an MCP apply change puts a server in or takes it out of."""
+
+    field: str
+    path: Path
+    enabled: bool
+
+
+def _plan_shared_files(
+    name: str, change: dict
+) -> tuple[dict[str, bool], list[_SharedWrite], dict | None]:
+    """What *change* (one MCP apply change) means for the shared files.
+
+    Which of them hold *name* once it is in (one it leaves out stays as it is), the
+    writes it takes, and the spec for a file that does not hold the server yet, read
+    while every source still has it. Adds come first: a server that moves is in its new
+    file before it leaves the old one. Blocking file I/O.
+    """
+    files = [("kiroGlobal", _global_mcp_json())]
+    files += [(f"{s.id}Global", s.global_json) for s in _extra_mcp_scopes()]
+    holds = {f: bool(change[f]) if f in change else _scope_has_entry(name, p) for f, p in files}
+    writes = [_SharedWrite(f, p, holds[f]) for f, p in files if f in change]
+    writes.sort(key=lambda w: not w.enabled)
+    spec = _spec_for_another_scope(name) if any(w.enabled for w in writes) else None
+    return holds, writes, spec
+
+
+def _plan_kirocrew(name: str, change: dict) -> tuple[bool, bool, dict | None]:
+    """What *change* (one MCP apply change) means for Kiro Crew's side of *name*.
+
+    Whether it is on once the change is in, whether the store has to be written for
+    that to hold, and the spec to add when no file holds the server. Blocking file I/O.
+
+    An explicit ``kirocrew`` decides whether it is on. A change that leaves it out
+    keeps what the files say now, where one mute in any of them turns the server off:
+    a mute that leaves with a shared entry this change rewrites moves to the store.
+    """
+    held = _shared_entries(name)
+    keep = "kirocrew" not in change
+    muted_in = [e.field for e in held if mcp_entry_is_muted(e.entry)]
+    store_muted = _kirocrew_entry_is_muted(name)
+    on = not (store_muted or muted_in) if keep else bool(change["kirocrew"])
+    mute_leaves = bool(muted_in) and not store_muted and all(f in change for f in muted_in)
+
+    spec: dict | None = None
+    if (on or keep) and not any(change.get(e.field) or e.entry for e in held):
+        spec = _find_server_spec_anywhere(name) if _get_kirocrew_entry(name) is None else None
+    return on, not keep or spec is not None or mute_leaves, spec
+
+
+def _keep_what_leaves(name: str, change: dict, preferred: str | None = None) -> str:
+    """Put in the store what only the shared entry that *change* removes says about *name*.
+
+    The rebuild lays the store's entry over the shared one, field by field, so the store
+    can hold half a server: a ``command`` whose ``args`` only the shared entry has. Once
+    no shared entry launches the server (one can hold a tool list and nothing else), the
+    store needs every field it leaves out. The tools
+    that only that entry switches off stay off too: the change takes the server out of
+    one place and says nothing about its tools.
+
+    Its own step, before any shared file is written, because the entry it reads is gone
+    afterwards. Compared with the store as it is on disk. Answers ``"added"``,
+    ``"kept"`` (tools only), ``"noop"``, or why nothing was written: ``"unreadable"``,
+    ``"corrupt"`` or ``"ambiguous"``. Blocking file I/O.
+    """
+    from kiro_crew.mcp_cleanup import mcp_entry_installs_server  # noqa: PLC0415
+
+    held = _shared_entries(name)
+    mounted = _mounted_shared_entry(held)
+    if mounted is None or mounted.entry is None or change.get(mounted.field, True):
+        return "noop"
+    shared = mounted.entry
+    data = _load_config_or_reason(_kirocrew_mcp_json())
+    if not isinstance(data, dict):
+        return data
+    servers = data["mcpServers"]
+    try:
+        key = _resolve_key_from_read(servers, name, preferred)
+    except AmbiguousServerKey:
+        return "ambiguous"
+    if key is None or (mounted.exact and mcp_entry_installs_server(shared)):
+        key = name
+    own = servers.get(key)
+    own = own if isinstance(own, dict) else None
+
+    entry = dict(own or {})
+    staying = [e for e in held if change.get(e.field, e.entry is not None)]
+    # What mounts next: an entry that stays, or one this change writes (no entry yet).
+    after = next((e for e in staying if e.exact or e.entry is None), next(iter(staying), None))
+    launches = after is not None and (after.entry is None or mcp_entry_installs_server(after.entry))
+    if not launches and (own is not None or mcp_entry_installs_server(shared)):
+        entry = _laid_over(entry, _for_another_file(shared))
+    filled = entry != (own or {})
+    tools = _tools_off_in(shared)
+    # A session adds the Kiro global's list to the store's; a provider file's counts only
+    # while the store has none.
+    if tools and (mounted.field == "kiroGlobal" or "disabledTools" not in entry):
+        listed = _tools_off_in(entry)
+        if listed is None:
+            # A list started here replaces the one of the entry that mounts next.
+            listed = (_tools_off_in(after.entry) if after and after.entry else None) or []
+        if missing := [tool for tool in tools if tool not in listed]:
+            entry["disabledTools"] = [*listed, *missing]
+    if entry == (own or {}):
+        return "noop"
+    servers[key] = entry
+    _atomic_write(_kirocrew_mcp_json(), data)
+    return "added" if filled else "kept"
+
+
+def _laid_over(own: dict, shared: dict) -> dict:
+    """*own* with every field that only *shared* has, except ``disabledTools``.
+
+    A launch is a program or an address. The *shared* launch fields stay out when *own*
+    names the other kind, or points at the admin's catalog.
+    """
+    from kiro_crew.mcp_cleanup import (  # noqa: PLC0415
+        _LAUNCH_KEYS,
+        mcp_entry_is_registry_governed,
+        mcp_entry_is_remote,
+        mcp_entry_names_launch,
+    )
+
+    left_out = {"disabledTools"}
+    if mcp_entry_is_registry_governed(own) or (
+        mcp_entry_names_launch(own) and mcp_entry_is_remote(own) != mcp_entry_is_remote(shared)
+    ):
+        left_out.update(_LAUNCH_KEYS)
+    return {**{k: v for k, v in shared.items() if k not in left_out}, **own}
+
+
+def _apply_kirocrew_change(
+    name: str,
+    change: dict,
+    *,
+    preferred: str | None = None,
+    stays_on: bool = False,
+    record_switch_off: bool = False,
+) -> tuple[bool, str]:
+    """Kiro Crew's side of one MCP apply *change*, before any shared file is written.
+
+    Whether the server is on, and what the store write did. ``"unreadable"``,
+    ``"corrupt"`` and ``"ambiguous"`` mean the store does not hold what the change needs
+    it to, so the shared entries have to stay. *stays_on* is a built-in no change turns
+    off. Blocking file I/O.
+    """
+    on, write, spec = _plan_kirocrew(name, change)
+    on = on or stays_on
+    kept = _keep_what_leaves(name, change, preferred)
+    if kept in STORE_NOT_WRITTEN or not write:
+        return on, kept
+    done = _set_kirocrew_entry(
+        name,
+        enabled=on,
+        spec=spec,
+        preferred=preferred,
+        record_switch_off=record_switch_off,
+    )
+    return on, kept if done == "noop" else done
 
 
 def _muted_raw_keys(servers: dict, name: str) -> list[str]:
@@ -604,6 +819,27 @@ def _set_scope_entry(
     return "removed"
 
 
+def _tools_off_in(entry: dict) -> list[str] | None:
+    """The tools *entry* switches off, or ``None`` when it has no list."""
+    if "disabledTools" not in entry:
+        return None
+    tools = entry["disabledTools"]
+    return [t for t in tools if isinstance(t, str)] if isinstance(tools, list) else []
+
+
+def _inherited_disabled_tools(name: str) -> list[str]:
+    """The tools a provider global switches off for *name* while the store lists none.
+
+    Only from the shared entry the rebuild mounts: a store list replaces that one, and
+    one further down never applies. Empty when that entry is the Kiro global's, whose
+    list a session adds to whatever the store says.
+    """
+    mounted = _mounted_shared_entry(_shared_entries(name))
+    if mounted is None or mounted.entry is None or mounted.field == "kiroGlobal":
+        return []
+    return _tools_off_in(mounted.entry) or []
+
+
 def _set_tool_overrides(name: str, tool_overrides: dict[str, bool]) -> list[str]:
     """Apply per-tool enable/disable overrides to a server's entry in
     ``<data home>/mcp.json``.
@@ -660,7 +896,9 @@ def _set_tool_overrides(name: str, tool_overrides: dict[str, bool]) -> list[str]
         entry = {k: v for k, v in base.items() if k != "disabled"}
         servers[name] = entry
 
-    disabled = list(entry.get("disabledTools") or [])
+    inherited = _inherited_disabled_tools(name)
+    own = entry.get("disabledTools") if "disabledTools" in entry else inherited
+    disabled = list(own or [])
     changed: list[str] = []
     for tool, tool_enabled in tool_overrides.items():
         if tool_enabled and tool in disabled:
@@ -670,7 +908,8 @@ def _set_tool_overrides(name: str, tool_overrides: dict[str, bool]) -> list[str]
             disabled.append(tool)
             changed.append(tool)
 
-    if disabled:
+    # An empty list is written where dropping the key would bring the inherited one back.
+    if disabled or inherited:
         entry["disabledTools"] = disabled
     else:
         entry.pop("disabledTools", None)

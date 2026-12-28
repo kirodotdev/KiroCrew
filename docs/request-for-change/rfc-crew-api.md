@@ -902,6 +902,22 @@ only where the disk can confirm that the key's folder was written (amendment, 20
 maintainer buluoray on 2026-12-27, as recorded in
 https://github.com/kirodotdev/KiroCrew/pull/60728#issuecomment-8127971519).
 
+On `POST /v1/crew/schedules/{schedule_id}/run`, one key starts at most one run of the schedule within its 24
+hours, a gateway restart included: the key and the id of the run's `Response` are on disk before the run
+starts. When the first request kept no answer, a retry with the same key is 202 with that first run's
+`response` while the gateway holds the run or its `Response`, also after the schedule is deleted. When the
+gateway holds neither, the retry is 404 `idempotency_result_gone`. Neither retry starts a run. After that 404
+it is not known whether the run did its work: the gateway may have stopped just before the start, or before
+it kept the `Response`. The caller checks the state of its work, then sends a new key. A `Response` that
+cannot be read right now is 503 `instance_unavailable`, and the key keeps its result. A key that cannot be
+written is 503 `instance_unavailable` too: no run started, and the same key can be sent again. The caller's
+access, the schedule and whether it is running are judged again once the key is written, and a refusal starts
+nothing and frees the key. When the gateway cannot remove the key of a run it refused, a retry with that key
+can be 404 `idempotency_result_gone` too, though no run started. After a power cut, a key starts at most one
+run only where the disk can confirm that the key's folder was written (amendment, 2026-12-27, accepted by
+maintainer buluoray on 2026-12-27, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/60879#issuecomment-8133277159).
+
 On the two `POST`s under `/v1/crew/inbound-webhooks` the answer holds a token, so the gateway keeps that
 the key's request ran and never the answer. A retry with the same key within 24 hours changes nothing and is
 404 `idempotency_result_gone`: the caller finds the webhook in the list and rotates it, with a new key. A

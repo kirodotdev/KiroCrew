@@ -3187,7 +3187,10 @@ Without `--expect-pid` the command is unchanged:
    excessive nesting is treated as malformed input. A successful acknowledgement
    ends the stop command; a missing secret, refusal, malformed response, or
    transport failure retains the ordinary no-gateway diagnostic. This fallback never converts the pid sidecar into
-   authority to signal a process.
+   authority to signal a process. On Linux the no-gateway diagnostic first asks the
+   kernel (`_linux_loopback_listener_inodes`), as `lsof` lists nothing of another
+   account: where something listens on the port, `stop` says that a program it cannot
+   see holds it, still exits 1 and signals nothing.
 3. `_is_kirocrew_process(pid)` verifies it's a Kiro Crew process from its arguments:
    `platform_compat.process_argv(pid)` on Linux (`/proc/<pid>/cmdline` split on its
    NULs) and macOS (`KERN_PROCARGS2`, same user or root only), and on Windows the
