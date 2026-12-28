@@ -449,6 +449,7 @@ class TestBackgroundTasksAndShutdown:
             (("python3", "s.py"), False),
             ((), False),
             (("wsl.exe", "--exec", "python3", "-d", "server.py"), True),
+            (("wsl.exe", "--shell-type", "login", "-d", "Ubuntu", "python3", "s.py"), True),
         ],
     )
     async def test_forced_stop_of_wsl_launch_warns_linux_side_may_survive(
@@ -466,7 +467,7 @@ class TestBackgroundTasksAndShutdown:
         await backend.shutdown(timeout=0)
         assert ("stop acted on the Windows launcher" in caplog.text) is warns
         if warns:
-            expected = "Ubuntu" if argv[1:2] == ("-d",) else "default"
+            expected = "Ubuntu" if "Ubuntu" in argv else "default"
             assert f"distribution={expected}" in caplog.text
         assert "--api-key" not in caplog.text
 

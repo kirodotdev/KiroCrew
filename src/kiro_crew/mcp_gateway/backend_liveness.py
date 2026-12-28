@@ -772,7 +772,7 @@ def _wsl_distribution(argv: tuple[str, ...]) -> str:
         arg = argv[i]
         if arg in ("-d", "--distribution"):
             return argv[i + 1] if i + 1 < len(argv) else ""
-        if arg in ("-u", "--user", "--cd"):
+        if arg in ("-u", "--user", "--cd", "--shell-type"):
             i += 2
         elif arg.startswith("-") and arg not in ("--", "-e", "--exec"):
             i += 1
