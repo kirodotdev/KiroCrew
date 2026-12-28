@@ -79,8 +79,9 @@ CAPACITY_META: dict[str, dict] = {
     "resource_critical_gb": _meta(
         "Resource Critical Threshold (GB)",
         "Available memory (GB) at or below which the [RESOURCES] context line escalates to "
-        "'critically low' and advises against starting heavy work at all; on macOS only when "
-        "the kernel's memory pressure level cannot be read. At the default 2.0 "
+        "'critically low' and advises against starting heavy work at all; on macOS critical "
+        "kernel memory pressure with too little room left for swap to grow decides that "
+        "instead, and this figure only when the level cannot be read. At the default 2.0 "
         "this is a floor under resource_critical_pct; any other value is used exactly, and "
         "resource_critical_pct 0 pins 2 GB. Should be <= resource_pressure_gb; the posture "
         "lowers a higher figure to it, the adaptive spawn gate does not. It also arms the host "

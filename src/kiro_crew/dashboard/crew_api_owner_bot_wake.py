@@ -63,6 +63,7 @@ from kiro_crew.dashboard.crew_api_owner_bot_config import (
     _error,
     _load_config,
     _resolve_bot,
+    _unavailable,
 )
 from kiro_crew.dashboard.crew_api_stream_pool import StreamBusy, stream_ask, stream_write
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
@@ -684,12 +685,6 @@ async def lose_owner_wakes(app: web.Application) -> None:
 
 
 # ── the request ──────────────────────────────────────────────────────────────
-
-
-def _unavailable(
-    request: web.Request, why: str = "the settings files that name the Bots cannot be read"
-) -> web.Response:
-    return _error(request, 503, "instance_unavailable", why)
 
 
 def _approval_unset(request: web.Request) -> web.Response:

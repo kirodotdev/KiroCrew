@@ -15,7 +15,8 @@ half: the room left in the swap files plus the free space of their volume.
 anonymous pages swap can take, and the room under
 :data:`MACOS_SWAP_GROWTH_MARGIN_BYTES` is the second condition of the macOS
 background-job stop (``dashboard/background_job_swap_watch.py``,
-``docs/request-for-change/rfc-host-memory-guard.md`` §4.6, and its decision entry).
+``docs/request-for-change/rfc-host-memory-guard.md`` §4.6, and its decision entry). The
+same margin turns the dashboard's memory pill red (``resource_status_memory_pill``).
 
 Read in-process, through the cached ``sysctlbyname`` handle and ``os.statvfs``: no
 subprocess, for the reason ``macos_vm_statistics`` gives.

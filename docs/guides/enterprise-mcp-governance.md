@@ -832,7 +832,9 @@ into a log nobody reads. `--force` skips the cached ETag / Last-Modified
 validators, because a `304` tells you nothing about whether the document you just
 published reads correctly.
 
-`kirocrew policy show` then prints the ceiling actually in effect, and
+`kirocrew policy show` then prints the ceiling as it reads it when you run it (a
+gateway already running keeps its own until it is restarted or refreshes, and
+some controls change only at a restart), and
 `kirocrew policy validate` load-checks the policy plus every profile. No `policy`
 subcommand is exposed as an MCP tool, deliberately: the governed subject does not
 get to enumerate its own ceiling.

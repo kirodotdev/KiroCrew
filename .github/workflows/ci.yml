@@ -2386,8 +2386,15 @@ jobs:
     if: ${{ !cancelled() && needs.lint-gate.result == 'success' && needs.changes.outputs.windows_tests != 'false' }}
     # All eight shards share the actor-gated large label; absent output is hosted.
     runs-on: ${{ startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && format('codebuild-kirocrew-gha-windows-{0}-{1} instance-size:large', github.run_id, github.run_attempt) || needs.changes.outputs.windows_runner || 'windows-latest' }}
-    # Retain the existing Windows budget and coverage-free run.
-    timeout-minutes: 60
+    # Per-shard wall-clock budget, picked by runner like backend-test's. On
+    # CodeBuild (admitted runs) eight workers finish a shard in ~25-32 min, and
+    # the CodeBuild project ends a build at 60 anyway. A run not admitted to the
+    # fleet (a fork pull request) resolves windows_runner to
+    # 'kirocrew-windows-4-core': four workers, and a shard there takes 45-60
+    # min, the slowest on an AMD EPYC 7763 host (#60202). 70 lets those shards
+    # finish while still bounding a hung job. Same predicate as max-parallel:
+    # every non-fleet value keeps the longer budget.
+    timeout-minutes: ${{ startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && 60 || 70 }}
     strategy:
       # 4 protects the pool this run is NOT on CodeBuild for; the CodeBuild label has
       # its own account quota. startsWith(..., 'codebuild-') is true only on

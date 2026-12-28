@@ -3012,8 +3012,10 @@ from before this section: the local bar whole, and no header in the pane.
   header out and its header row takes no height. Both tokens are layout only:
   any page can claim them, and they decide nothing the page trusts. Each is a
   fixed string, the same for every user, and the remote host receives it in the
-  `User-Agent` header of every request the pane's page makes. Nothing else is
-  sent to that page or its host: no Crew list, address, notification or figure.
+  `User-Agent` header of every request the pane's page makes. The page is told one
+  thing more, this dashboard's Do Not Disturb (`setHostDnd`: a time and a
+  boolean), so its routine sounds keep quiet with it. Nothing else is sent to
+  that page or its host: no Crew list, address, notification or figure.
 - **The shell's read.** The pane's page has no preload and is another Crew's, so
   it is not trusted. Main reads one expression from it with `executeJavaScript`
   (`PANE_HEADER_READ`: is there a `header[data-relay-pane-header]`) and keeps
@@ -3029,7 +3031,17 @@ from before this section: the local bar whole, and no header in the pane.
   `{ type: "header", endpointId, header }`, where `header` is a boolean, and
   the current answer is sent again each time the pane comes to the front
   (`relay-crew-open.js`; `preload.js` reads `header` from that event type only).
-  No text and no other value crosses from the pane to the shell or the dashboard.
+  No text and no other value crosses from the page to the shell or the dashboard.
+- **The Crew's waits.** With Smart notification on, the local bell lists what
+  waits on the person on each loaded relay Crew and answers it there. That does
+  not come from the page: main asks the Crew's gateway itself
+  (`electron/relay-crew-inbox.js`), in the pane's session and with its token,
+  from a closed route list, and only for the main window's local dashboard that
+  opened the pane (`relay-crew:inbox`). Main has the text of a read redacted by
+  this gateway (`POST /api/relay-viewer/redact`, owner only, asked in the
+  dashboard's own session), so the dashboard gets a status and a redacted JSON
+  body, never the token or the address, and draws it as a peer's
+  ([app-notifications](app-notifications.md#waits-on-the-persons-other-crews)).
 - **The local bar's half.** `RelayCrewPaneHost` records the event in
   `instances.relayHeaders`; `relayHeaderInFront` is true only while the relay tab
   in front is on that list. Until then, and for Local, an SSH Crew, a relay Crew

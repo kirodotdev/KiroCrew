@@ -298,6 +298,7 @@
     "notification_count_other": "{{count}} Benachrichtigungen",
     "resource_critical": "Speicher kritisch",
     "resource_posture_tooltip_critical": "Auf diesem Computer ist der Arbeitsspeicher sehr knapp ({{gb}} GB frei). Vermeide aufwendige parallele Arbeit.",
+    "resource_posture_tooltip_critical_no_figure": "Auf diesem Computer ist der Arbeitsspeicher sehr knapp. Vermeide aufwendige parallele Arbeit.",
     "resource_posture_tooltip_tight": "Auf diesem Computer ist der Arbeitsspeicher knapp ({{gb}} GB frei). Aufwendige Arbeit kann langsamer laufen.",
     "resource_posture_tooltip_tight_no_figure": "Auf diesem Computer ist der Arbeitsspeicher knapp. Aufwendige Arbeit kann langsamer laufen.",
     "resource_tight": "Wenig Speicher",

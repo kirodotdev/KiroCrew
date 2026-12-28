@@ -256,6 +256,7 @@
     "notification_count_other": "{{count}} notifications",
     "resource_critical": "Critical",
     "resource_posture_tooltip_critical": "Memory is very low on this computer ({{gb}} GB free). Avoid heavy parallel work.",
+    "resource_posture_tooltip_critical_no_figure": "Memory is very low on this computer. Avoid heavy parallel work.",
     "resource_posture_tooltip_tight": "Memory is low on this computer ({{gb}} GB free). Heavy work may be slower.",
     "resource_posture_tooltip_tight_no_figure": "Memory is low on this computer. Heavy work may be slower.",
     "resource_tight": "Tight",

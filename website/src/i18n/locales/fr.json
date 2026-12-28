@@ -310,6 +310,7 @@
     "notification_count_other": "{{count}} notifications",
     "resource_critical": "Mémoire critique",
     "resource_posture_tooltip_critical": "Il reste très peu de mémoire sur cet ordinateur ({{gb}} Go libres). Évite les tâches lourdes en parallèle.",
+    "resource_posture_tooltip_critical_no_figure": "Il reste très peu de mémoire sur cet ordinateur. Évite les tâches lourdes en parallèle.",
     "resource_posture_tooltip_tight": "Il reste peu de mémoire sur cet ordinateur ({{gb}} Go libres). Les tâches lourdes peuvent ralentir.",
     "resource_posture_tooltip_tight_no_figure": "Il reste peu de mémoire sur cet ordinateur. Les tâches lourdes peuvent ralentir.",
     "resource_tight": "Mémoire faible",
