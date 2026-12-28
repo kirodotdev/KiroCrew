@@ -4475,7 +4475,13 @@
         "cron_deny_refused_body": "Правило {{rule}} отклонило: {{command}}. Это правило нельзя разрешить для задания.",
         "cron_deny_refused_body_about": "Правило {{rule}} отклонило: {{command}}. Об этом правиле: {{about}}. Это правило нельзя разрешить для задания.",
         "cron_deny_allow_once_action": "Разрешить один раз и перезапустить",
-        "cron_deny_review_action": "Проверить в задании"
+        "cron_deny_review_action": "Проверить в задании",
+        "wake_waits_title": "В закрытом чате ждёт пробуждение",
+        "wake_waits_named_title": "Пробуждение ждёт в чате «{{chat}}»",
+        "wake_waits_body": "«{{text}}»: срок был {{due}}. Придёт, когда ты откроешь чат.",
+        "wake_waits_event_body": "Срок был {{due}}. Придёт, когда ты откроешь чат.",
+        "wake_chat_deleted_title": "Пробуждение удалённого чата",
+        "wake_chat_deleted_body": "«{{text}}»: срок был {{due}}. Чат удалён, поэтому оно не придёт."
       },
       "notificationBanner": {
         "dismiss_notification": "Скрыть уведомление",
@@ -10390,7 +10396,8 @@
         "tool_call_blocked": "Вызов инструмента заблокирован",
         "tool_stopped_responding": "Инструмент перестал отвечать",
         "turn_interrupted": "Ход прерван",
-        "turn_stalled": "Ход застопорился"
+        "turn_stalled": "Ход застопорился",
+        "wake_up": "Запланированное пробуждение"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "Измените цветовую палитру в настройках отображения",

@@ -4319,7 +4319,13 @@
         "cron_deny_refused_body": "नियम {{rule}} ने रोका: {{command}}। इस नियम को किसी जॉब के लिए अनुमति नहीं दी जा सकती।",
         "cron_deny_refused_body_about": "नियम {{rule}} ने रोका: {{command}}। इस नियम के बारे में: {{about}}। इस नियम को किसी जॉब के लिए अनुमति नहीं दी जा सकती।",
         "cron_deny_allow_once_action": "एक बार अनुमति दो और अभी फिर चलाओ",
-        "cron_deny_review_action": "जॉब में देखो"
+        "cron_deny_review_action": "जॉब में देखो",
+        "wake_waits_title": "एक बंद चैट में जगाना बाकी है",
+        "wake_waits_named_title": "“{{chat}}” में जगाना बाकी है",
+        "wake_waits_body": "“{{text}}” का समय {{due}} था। चैट खोलने पर यह आएगा।",
+        "wake_waits_event_body": "इसका समय {{due}} था। चैट खोलने पर यह आएगा।",
+        "wake_chat_deleted_title": "हटाई गई चैट का जगाना",
+        "wake_chat_deleted_body": "“{{text}}” का समय {{due}} था। इसकी चैट हटा दी गई है, इसलिए यह नहीं आ सकता।"
       },
       "notificationBanner": {
         "dismiss_notification": "सूचना हटाओ",
@@ -10002,7 +10008,8 @@
         "tool_call_blocked": "टूल कॉल अवरुद्ध",
         "tool_stopped_responding": "टूल ने प्रतिक्रिया देना बंद कर दिया",
         "turn_interrupted": "टर्न बाधित हुआ",
-        "turn_stalled": "टर्न रुक गया"
+        "turn_stalled": "टर्न रुक गया",
+        "wake_up": "तय समय पर जगाना"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "अपना रंग पैलेट प्रदर्शन सेटिंग्स में बदलें",

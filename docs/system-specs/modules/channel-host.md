@@ -1715,6 +1715,11 @@ it keeps; the time lives in cron instead of the inbox store.
   stay on `ChatWakes` for now. It comes after the running turn, never steered, and only to its conversation.
   While the tab is closed it waits, with one bell note, and is dropped once another
   conversation has the transcript's name, or a day after its time when the transcript is gone.
+  The note (`channel_host/wake_notes.py`) names the chat by its title, when it has one, shows
+  the reminder's text (never a third party's) and gives the time in the reader's own zone. It
+  comes once per wake-up: `told.json`, beside the schedules' store, keeps the last one each chat
+  was told about, so a restart repeats none. When the transcript is deleted for good the note
+  says so and opens no chat; one in Trash can be restored, so its note is a closed chat's.
   An older build may have saved the chat with `dashboard_` once or twice more in the file name.
   While such a file holds this conversation, or cannot be read, the chat is not gone.
   Its wake-up comes once the tab is opened from that file.
@@ -1722,6 +1727,9 @@ it keeps; the time lives in cron instead of the inbox store.
   Session Storage has the transcript in Trash, only the event is dropped.
   The line it comes with is a header: a channel message, an MCP event or a wake-up whose text
   repeats its words loses the bracket before them (`deliver._unheadered`).
+  Its row is a `user` row, as a peer's is, marked `meta.wake` (`wake_receiver.row_meta`), so the
+  dashboard draws it as a folded note and not as the person's bubble
+  ([injected-messages](../common/injected-messages.md#chat-wake-up)).
 
 **Rights.** When a turn sets a schedule, the gateway signs a grant for it
 (`wake_rights.sign_grant`): the inbox, the job's name, its text and time rule, and whether

@@ -4319,7 +4319,13 @@
         "cron_deny_refused_body": "Regel {{rule}} hat abgelehnt: {{command}}. Diese Regel kann für einen Job nicht erlaubt werden.",
         "cron_deny_refused_body_about": "Regel {{rule}} hat abgelehnt: {{command}}. Zu dieser Regel: {{about}}. Diese Regel kann für einen Job nicht erlaubt werden.",
         "cron_deny_allow_once_action": "Einmal erlauben und neu ausführen",
-        "cron_deny_review_action": "Im Job prüfen"
+        "cron_deny_review_action": "Im Job prüfen",
+        "wake_waits_title": "Ein geschlossener Chat hat ein wartendes Wecken",
+        "wake_waits_named_title": "Wartendes Wecken in „{{chat}}“",
+        "wake_waits_body": "„{{text}}“ war fällig am {{due}}. Es kommt, wenn du den Chat öffnest.",
+        "wake_waits_event_body": "Es war fällig am {{due}}. Es kommt, wenn du den Chat öffnest.",
+        "wake_chat_deleted_title": "Wecken eines gelöschten Chats",
+        "wake_chat_deleted_body": "„{{text}}“ war fällig am {{due}}. Der Chat ist gelöscht, deshalb kann es nicht kommen."
       },
       "notificationBanner": {
         "dismiss_notification": "Benachrichtigung schließen",
@@ -10002,7 +10008,8 @@
         "tool_call_blocked": "Werkzeugaufruf blockiert",
         "tool_stopped_responding": "Werkzeug antwortet nicht mehr",
         "turn_interrupted": "Durchlauf unterbrochen",
-        "turn_stalled": "Durchlauf blockiert"
+        "turn_stalled": "Durchlauf blockiert",
+        "wake_up": "Geplantes Wecken"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "Ändere deine Farbpalette in den Anzeigeeinstellungen",

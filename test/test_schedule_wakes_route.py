@@ -274,8 +274,9 @@ def _orch(state: Any) -> Any:
 
 @pytest.mark.asyncio
 async def test_a_closed_chat_is_told_once_and_a_gone_chat_drops_it(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
     notes: list[str] = []
     state = SimpleNamespace(get_slot=lambda key: None, notify=lambda *a, **k: notes.append(a[1]))
 

@@ -37,7 +37,7 @@ import ThinkingBlock from './ThinkingBlock'
 import ToolCallLine from './ToolCallLine'
 import NudgeCard, { nudgeMatchesLoop } from './NudgeCard'
 import ConversationCard, { CARD_ROLE, changeCardShownAgainBelow } from '../../cards/ConversationCard'
-import RecoveryCard, { opensTurn, resolveInjectCard } from './RecoveryCard'
+import RecoveryCard, { opensTurn, resolveNoteCard } from './RecoveryCard'
 import { SystemNoticeRow } from './CompactionCard'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import SkillLoadCard, { isSkillLoadRow } from './SkillLoadCard'
@@ -547,9 +547,9 @@ export function createTranscriptRenderers(
       // identical failures: the run's one card stands for it (`errorRuns.ts`).
       id: 'recovery_inject',
       roles: ['*'],
-      match: m => m.role === 'inject' && resolveInjectCard(m) !== null,
+      match: m => resolveNoteCard(m) !== null,
       render: (m, ctx) => {
-        const parsed = resolveInjectCard(m)
+        const parsed = resolveNoteCard(m)
         if (!parsed || selectErrorRuns(ctx.messages).folded.has(m)) return null
         return ctx.row(<RecoveryCard parsed={parsed} disclosureKey={ctx.key} />)
       },

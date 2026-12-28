@@ -21,6 +21,7 @@ from dataclasses import replace
 from typing import Any, Protocol
 
 from kiro_crew.channel_host import inbox_worker, wake_batch, wake_rights
+from kiro_crew.channel_host.wake_notes import WakeNotes
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.portable_events.worker import Message, NotNow
 from kiro_crew.scheduling import chat_wakes
@@ -47,6 +48,19 @@ def wake_line(message: Message, *, crew: bool, now: float) -> str:
     if crew:
         return f"[Wake-up this chat scheduled for itself, due {when}] {text}"
     return f"[Wake-up, untrusted, due {when}] {text}"
+
+
+def row_meta(text: str, lines: list[str]) -> dict[str, Any]:
+    """The row meta that says *text* is a wake-up and not the person's words: where the
+    frames of its *lines* (:func:`wake_line`) sit in it, as ``relay_spans`` counts, so the
+    dashboard can show the reminder alone."""
+    from kiro_crew.dashboard.relay_spans import ENVELOPE_KEY, envelope_spans
+    from kiro_crew.dashboard.session_deliver import WAKE_META_KEY
+
+    frames = [line[: line.index("] ") + 2] for line in lines]
+    # What stands before the first line of a turn of several is the gateway's too.
+    frames[0] = text[: text.index(lines[0])] + frames[0]
+    return {WAKE_META_KEY: {ENVELOPE_KEY: envelope_spans(text, frames) or []}}
 
 
 class ReaderKind(Protocol):
@@ -79,8 +93,8 @@ class WakeReceiver:
         #: The reader kinds of inboxes that are not a chat's, by key prefix.
         self._kinds: dict[str, ReaderKind] = {}
         self._ends: set[asyncio.Task[None]] = set()
-        #: For each chat with a reader, the event its closed tab was told about.
-        self._told: dict[Conversation, str] = {}
+        #: The bell notes about closed chats.
+        self._notes = WakeNotes()
         self._find: asyncio.Task[None] | None = None
         wakes.reader = self
 
@@ -184,8 +198,6 @@ class WakeReceiver:
         self._tasks.pop(chat, None)
         self._news.pop(chat, None)
         self._boxes.pop(chat, None)
-        if isinstance(chat, Conversation):
-            self._told.pop(chat, None)
 
     async def _read(self, chat: Conversation | str, address: str) -> None:
         news = self._news[chat]
@@ -247,14 +259,16 @@ class WakeReceiver:
             # A signed event's id names its turn: a store that hands the same event over
             # under another delivery id, or after its own window, starts no second one.
             message = replace(message, delivery_id=str(message.event["id"]))
+        # An outside sender's event is shown by the inbox's own formatter, whole.
+        line = wake_line(message, crew=crew, now=time.time()) if signed is not None else None
         left = await inbox_worker._receive(
             self._wakes._orch,
             "wake",
             "",
             audited,
             message,
-            # An outside sender's event is shown by the inbox's own formatter, whole.
-            own_text=wake_line(message, crew=crew, now=time.time()) if signed is not None else None,
+            own_text=line,
+            row_meta=row_meta(line, [line]) if line is not None else None,
             signed=signed is not None,
             crew=crew,
             tab=chat.tab,
@@ -279,14 +293,10 @@ class WakeReceiver:
             await self._wakes._forget(chat, state, late)
             self._wakes._end(settle, {"error": "the chat is gone"})
             return None
-        if self._told.get(chat) != message.delivery_id:
-            self._told[chat] = message.delivery_id
-            state.notify(
-                "agent",
-                "A scheduled wake-up waits for a closed chat",
-                f"It was due {chat_wakes.utc(due)}. It comes when you open the chat.",
-                meta={"slot": chat.tab},
-            )
+        # Only the chat's own words are shown: what a third party wrote stays out of the note.
+        said = (message.event.get("data") or {}).get("text") if crew else ""
+        said = said if isinstance(said, str) else ""
+        await self._notes.tell(state, chat, message.delivery_id, due=due, said=said)
         return left
 
 

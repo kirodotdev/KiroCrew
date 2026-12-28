@@ -4397,7 +4397,13 @@
         "cron_deny_refused_body": "A regra {{rule}} recusou: {{command}}. Esta regra não pode ser permitida para um job.",
         "cron_deny_refused_body_about": "A regra {{rule}} recusou: {{command}}. Sobre esta regra: {{about}}. Esta regra não pode ser permitida para um job.",
         "cron_deny_allow_once_action": "Permitir uma vez e executar de novo",
-        "cron_deny_review_action": "Revisar no job"
+        "cron_deny_review_action": "Revisar no job",
+        "wake_waits_title": "Uma ativação aguarda em uma conversa fechada",
+        "wake_waits_named_title": "Uma ativação aguarda em “{{chat}}”",
+        "wake_waits_body": "“{{text}}” estava prevista para {{due}}. Ela chega quando você abrir a conversa.",
+        "wake_waits_event_body": "Estava prevista para {{due}}. Ela chega quando você abrir a conversa.",
+        "wake_chat_deleted_title": "Ativação de uma conversa excluída",
+        "wake_chat_deleted_body": "“{{text}}” estava prevista para {{due}}. A conversa foi excluída, então ela não pode chegar."
       },
       "notificationBanner": {
         "dismiss_notification": "Dispensar notificação",
@@ -10196,7 +10202,8 @@
         "tool_call_blocked": "Chamada de ferramenta bloqueada",
         "tool_stopped_responding": "A ferramenta parou de responder",
         "turn_interrupted": "Turno interrompido",
-        "turn_stalled": "Turno travado"
+        "turn_stalled": "Turno travado",
+        "wake_up": "Ativação agendada"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "Altere sua paleta de cores nas configurações de Exibição",

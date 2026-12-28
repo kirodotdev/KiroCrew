@@ -4241,7 +4241,13 @@
         "cron_deny_refused_body": "규칙 {{rule}}이(가) 거부함: {{command}}. 이 규칙은 작업별로 허용할 수 없습니다.",
         "cron_deny_refused_body_about": "규칙 {{rule}}이(가) 거부함: {{command}}. 이 규칙 정보: {{about}}. 이 규칙은 작업별로 허용할 수 없습니다.",
         "cron_deny_allow_once_action": "한 번 허용하고 지금 다시 실행",
-        "cron_deny_review_action": "작업에서 검토"
+        "cron_deny_review_action": "작업에서 검토",
+        "wake_waits_title": "닫힌 채팅에서 깨우기가 대기 중입니다",
+        "wake_waits_named_title": "‘{{chat}}’에서 깨우기가 대기 중입니다",
+        "wake_waits_body": "‘{{text}}’ 예정 시각: {{due}}. 채팅을 열면 도착합니다.",
+        "wake_waits_event_body": "예정 시각: {{due}}. 채팅을 열면 도착합니다.",
+        "wake_chat_deleted_title": "삭제된 채팅의 깨우기",
+        "wake_chat_deleted_body": "‘{{text}}’ 예정 시각: {{due}}. 채팅이 삭제되어 도착할 수 없습니다."
       },
       "notificationBanner": {
         "dismiss_notification": "알림 닫기",
@@ -9808,7 +9814,8 @@
         "hook_asked_for_another_turn": "훅이 턴을 한 번 더 요청했습니다",
         "sent_after_the_previous_turn_ended": "이전 턴이 끝난 후 전송됨",
         "hook_loop_halted": "훅 루프가 중지되었습니다",
-        "nudge_cap_reached": "넛지 한도에 도달함"
+        "nudge_cap_reached": "넛지 한도에 도달함",
+        "wake_up": "예약된 깨우기"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "색상 팔레트는 표시 설정에서 변경할 수 있습니다",

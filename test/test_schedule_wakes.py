@@ -315,7 +315,11 @@ async def test_a_deleted_chat_loses_its_repeating_schedule_a_closed_one_keeps_it
         # A deleted chat's event is dropped and its job removed; a closed chat's event
         # waits (the chat is told once) and its job stays.
         await async_wait_until(
-            lambda: CHAT in wakes.reader._told if kept else wakes.cron.get_job(made["id"]) is None
+            lambda: (
+                CHAT.inbox in (wakes.reader._notes._told or {})
+                if kept
+                else wakes.cron.get_job(made["id"]) is None
+            )
         )
         assert [row["id"] for row in await wakes.list(CHAT)] == ([made["id"]] if kept else [])
         assert ended_before_waiter == ([] if kept else [True])

@@ -4397,7 +4397,13 @@
         "cron_deny_refused_body": "La regla {{rule}} rechazó: {{command}}. Esta regla no se puede permitir para una tarea.",
         "cron_deny_refused_body_about": "La regla {{rule}} rechazó: {{command}}. Sobre esta regla: {{about}}. Esta regla no se puede permitir para una tarea.",
         "cron_deny_allow_once_action": "Permitir una vez y volver a ejecutar",
-        "cron_deny_review_action": "Revisar en la tarea"
+        "cron_deny_review_action": "Revisar en la tarea",
+        "wake_waits_title": "Una activación espera en un chat cerrado",
+        "wake_waits_named_title": "Una activación espera en «{{chat}}»",
+        "wake_waits_body": "«{{text}}» estaba prevista para el {{due}}. Llegará cuando abras el chat.",
+        "wake_waits_event_body": "Estaba prevista para el {{due}}. Llegará cuando abras el chat.",
+        "wake_chat_deleted_title": "Activación de un chat eliminado",
+        "wake_chat_deleted_body": "«{{text}}» estaba prevista para el {{due}}. Su chat está eliminado, así que no puede llegar."
       },
       "notificationBanner": {
         "dismiss_notification": "Descartar notificación",
@@ -10196,7 +10202,8 @@
         "tool_call_blocked": "Llamada de herramienta bloqueada",
         "tool_stopped_responding": "La herramienta dejó de responder",
         "turn_interrupted": "Turno interrumpido",
-        "turn_stalled": "Turno estancado"
+        "turn_stalled": "Turno estancado",
+        "wake_up": "Activación programada"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "Cambia tu paleta de colores en los ajustes de Visualización",

@@ -925,6 +925,27 @@ def _is_gone(state: Any, chat: Conversation, late: float) -> bool:
     )
 
 
+def is_deleted(state: Any, chat: Conversation) -> bool:
+    """Whether *chat* is deleted for good, however short ago. One in the trash is not: it can
+    be restored. Any doubt is a no. Blocking."""
+    return _is_gone(state, chat, _GONE_SECS) and not _is_trashed(chat)
+
+
+def title_of(state: Any, chat: Conversation) -> str:
+    """The saved title of *chat*, or "". Blocking."""
+    from kiro_crew.history_files import transcript_lock_stems
+
+    log = getattr(state, "conversation_log", None)
+    if log is None:
+        return ""
+    for name in (*transcript_lock_stems(chat.history), *_older_names(chat.history)):
+        meta, readable = log.get_metadata_status(name)
+        title = meta.get("title")
+        if readable and meta.get("created_at") == chat.born and isinstance(title, str):
+            return title.strip()
+    return ""
+
+
 def _is_trashed(chat: Conversation) -> bool:
     """Whether a restorable transcript of *chat* is in Session Storage's trash.
 
