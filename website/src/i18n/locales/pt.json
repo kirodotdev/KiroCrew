@@ -14878,7 +14878,7 @@
         "always_allow_refused_set_elsewhere": "Sempre permitir é gerenciado por um arquivo de configuração local neste computador, então não pode ser alterado aqui.",
         "always_allow_refused_crew_owned": "As ferramentas do próprio {{productName}} sempre perguntam.",
         "always_allow_refused_other": "Estas ferramentas não podem ser sempre permitidas agora.",
-        "ask_refused_allowed_elsewhere": "Outra configuração permite as ferramentas deste servidor, por isso não dá para escolher “Perguntar” aqui.",
+        "ask_refused_allowed_elsewhere": "As ferramentas sempre permitidas são definidas por {{productName}}, um app ou um arquivo de configuração. “Perguntar” não está disponível para elas.",
         "share_refused_one": "{{count}} servidor que você quer compartilhar não está compartilhado: {{names}}. Cada chat inicia o próprio servidor MCP.",
         "share_refused_many": "{{count}} servidores que você quer compartilhar não estão compartilhados: {{names}}. Cada chat inicia o próprio servidor MCP.",
         "share_refused_other": "{{count}} servidores que você quer compartilhar não estão compartilhados: {{names}}. Cada chat inicia o próprio servidor MCP.",

@@ -14150,7 +14150,7 @@
         "always_allow_refused_set_elsewhere": "「常に許可」はこのコンピューターのローカル設定ファイルで管理されているため、ここでは変更できません。",
         "always_allow_refused_crew_owned": "{{productName}} 自体のツールは常に確認されます。",
         "always_allow_refused_other": "これらのツールは現在、常に許可にできません。",
-        "ask_refused_allowed_elsewhere": "別の設定でこのサーバーのツールが許可されているため、ここでは「確認する」を選べません。",
+        "ask_refused_allowed_elsewhere": "「常に許可」のツールは、{{productName}}、アプリ、または設定ファイルで決められています。これらに「確認する」は選べません。",
         "share_refused_other": "共有に設定した {{count}} 個のサーバーが共有されていません: {{names}}。チャットごとに MCP サーバーを個別に起動します。",
         "share_refused_review": "共有を開く",
         "share_status_failed": "共有に設定したサーバーが承認済みか確認できませんでした。",

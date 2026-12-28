@@ -3,9 +3,10 @@
 A server added on the MCP Servers page gets a whole-server ``@server`` grant in the
 default agent's ``allowedTools``, so its tools run with no approval card and no entry in
 the grant list of :mod:`kiro_crew.dashboard.always_allow_tool`. The tool lists read both
-places. Asking first for one tool takes the whole-server grant away with the mount-only
-stamp (``mcp_provenance.MOUNT_ONLY_KEY``) and writes one ``@server/tool`` entry for each
-of the server's other tools, so those keep running as they did.
+places. Ask on one tool puts it on the store entry's Ask list
+(``mcp_provenance.ASK_TOOLS_KEY``, beside the mount-only stamp): each rebuild then
+grants the server's other tools by name and never the whole server, so those keep
+running as they did.
 """
 
 from __future__ import annotations
@@ -15,9 +16,8 @@ from fnmatch import fnmatchcase
 from typing import Any
 
 #: Why a tool cannot be set to Ask here: something this page does not write allows it
-#: (Kiro Crew, an app, another config file, the server's own ``autoApprove``, or the
-#: stand-in grants of a deny rule), and it would still run or the next rebuild would
-#: write the grant back.
+#: (Kiro Crew, an app, another config file or the server's own ``autoApprove``), and it
+#: would still run or the next rebuild would write the grant back.
 ASK_REFUSAL_ALLOWED_ELSEWHERE = "allowed_elsewhere"
 
 #: The tool part that stands for a whole-server grant.
@@ -53,15 +53,18 @@ def _spec() -> dict[str, Any]:
 def allowed_tools(server: str) -> list[str]:
     """The tool patterns of *server* the default agent runs without asking (blocking I/O).
 
-    ``["*"]`` is the whole-server grant. An entry the governance ceiling withholds now is
+    ``["*"]`` is the whole-server grant. Empty where the Agent Harness is not Kiro Agent:
+    the others take no grant from the spec, so every call reaches Kiro Crew's own gate. An entry the governance ceiling withholds now is
     left out, and so is a server a Connection bridges, whose gateway proxy asks itself.
     Raises ``OSError`` when the spec cannot be read.
     """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.connections.crew_oauth_proxy import serves_connection
     from kiro_crew.mcp_utils import mcp_server_alias
     from kiro_crew.platform.governance import may_skip_gate_now
 
-    if serves_connection(server):
+    if KiroCrewConfig.load().agent.acp_backend != ACP_BACKEND_KAS or serves_connection(server):
         return []
     listed = _spec().get("allowedTools")
     alias = mcp_server_alias(server)
@@ -83,18 +86,11 @@ def ask_refusal(server: str, patterns: list[str]) -> str:
     from kiro_crew.dashboard.always_allow_tool import server_is_crew_owned
     from kiro_crew.dashboard.handlers.mcp_config_entries import _get_kirocrew_entry
     from kiro_crew.mcp_cleanup import mcp_entry_installs_server
-    from kiro_crew.mcp_utils import mcp_server_alias
-    from kiro_crew.platform.governance import withheld_by_auto_deny_tools
 
     if not patterns:
         return ""
-    if (
-        server_is_crew_owned(server)
-        # A deny rule on one tool: each rebuild grants the server's other tools again.
-        or withheld_by_auto_deny_tools(f"@{mcp_server_alias(server)}")
-        or (
-            _WHOLE_SERVER in patterns and not mcp_entry_installs_server(_get_kirocrew_entry(server))
-        )
+    if server_is_crew_owned(server) or (
+        _WHOLE_SERVER in patterns and not mcp_entry_installs_server(_get_kirocrew_entry(server))
     ):
         return ASK_REFUSAL_ALLOWED_ELSEWHERE
     return ""
@@ -110,11 +106,8 @@ def auto_approved(server: str, tool: str) -> bool:
 
 def _ask_in_spec(
     server: str, tool: str, listed_tools: list[str], still: Callable[[], bool]
-) -> bool:
-    """Replace each entry that covers *tool* with one per other tool it covered.
-
-    Returns whether one of them was the whole-server grant.
-    """
+) -> None:
+    """Replace each entry that covers *tool* with one per other tool it covered."""
     from kiro_crew.agent import AGENT_FILENAME, agents_spec_lock, kiro_agents_dir_path
     from kiro_crew.apps.bridges import _mcp_lock
     from kiro_crew.atomic_write import read_bytes_with_retry
@@ -151,31 +144,43 @@ def _ask_in_spec(
             raise AccessEnded
         cfg["allowedTools"] = kept
         _write_installed_config(path, cfg)
-    return _WHOLE_SERVER in taken
 
 
 def ask_first(server: str, tool: str, still: Callable[[], bool]) -> None:
     """Write what makes *tool* of *server* ask before it runs; :func:`now_asks` follows.
 
-    Blocking; run under the MCP config file lock. The spec is written before the stamp:
-    a stop in between leaves the server as it was after the next rebuild, never its other
-    tools asking. ``ValueError``, with nothing written, when a wider grant has to be split
-    and no check has listed the server's tools. *still*, a teammate's recheck, is asked
-    right before the first write and raises ``always_allow_tool.AccessEnded``.
+    Blocking; run under the MCP config file lock. The spec is written before the store
+    entry: a stop in between leaves the server as it was after the next rebuild, never its
+    other tools asking. ``ValueError``, with nothing written, when a wider grant has to be
+    split and no check has listed the server's tools. *still*, a teammate's recheck, is
+    asked right before the first write and raises ``always_allow_tool.AccessEnded``.
     """
     from kiro_crew.agent_sdk import cached_mcp_tool_names
     from kiro_crew.dashboard.handlers.mcp_config_entries import (
         _get_kirocrew_entry,
         _replace_kirocrew_spec,
     )
-    from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
+    from kiro_crew.mcp_cleanup import mcp_entry_installs_server
+    from kiro_crew.mcp_provenance import ASK_TOOLS_KEY, MOUNT_ONLY_KEY, ask_tools
     from kiro_crew.mcp_tool_names_store import remembered_tool_names
 
     listed_tools = cached_mcp_tool_names(server) or remembered_tool_names(server)
-    if _ask_in_spec(server, tool, listed_tools, still):
-        entry = _get_kirocrew_entry(server)
-        if entry is None or not _replace_kirocrew_spec(server, {**entry, MOUNT_ONLY_KEY: True}):
-            raise OSError(f"the mount-only stamp of {server} could not be written")
+    _ask_in_spec(server, tool, listed_tools, still)
+    entry = _get_kirocrew_entry(server)
+    asked = ask_tools(entry)
+    # An entry another file supplies has no whole-server grant to split here, and a card's
+    # own mount-only server never had one: taking the tool's entry away is enough.
+    if not entry or not mcp_entry_installs_server(entry):
+        return
+    if asked is None and entry.get(MOUNT_ONLY_KEY):
+        return
+    stamped = {
+        **entry,
+        MOUNT_ONLY_KEY: True,
+        ASK_TOOLS_KEY: list(dict.fromkeys([*(asked or []), tool])),
+    }
+    if not _replace_kirocrew_spec(server, stamped):
+        raise OSError(f"the Ask list of {server} could not be written")
 
 
 def now_asks(server: str, tool: str) -> bool:

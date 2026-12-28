@@ -23,11 +23,10 @@ Servers, or, for a tool no server's list shows, turn it off in the list under th
 servers.
 
 A server you add in MCP Servers runs all its tools without asking, so they say
-**Always allow** from the start. Choose **Ask** for a tool you want to be asked about:
-the server's other tools stay as they are, and a tool the server gets later asks.
-If you switch such a server off and on again, its tools ask, except one you gave
-**Always allow** yourself. **Ask** is greyed out where another setting allows the tools,
-such as for Kiro Crew's own server or an app's.
+**Always allow** from the start. Choose **Ask** for a tool you want to be asked about.
+The server's other tools stay as they are, also after you switch it off and on again.
+**Ask** is greyed out where something else allows the tools, such as for Kiro Crew's own
+server or an app's.
 
 Always allow covers one tool by its exact name. When it is greyed out, the
 reason is shown above the tool list (on the card, under the choice). For

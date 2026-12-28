@@ -20,7 +20,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.dashboard.handlers.tool_grants import api_tool_grant_remove, api_tool_grants_list
-from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
+from kiro_crew.mcp_provenance import ASK_TOOLS_KEY, MOUNT_ONLY_KEY
 
 #: A command every machine running the suite has, so the rebuild resolves it.
 _ENTRY = {"command": sys.executable, "args": ["-c", "pass"]}
@@ -94,7 +94,7 @@ async def test_a_page_added_server_reads_as_allowed_and_ask_changes_one_tool(env
     agent_mod.rebuild_agent_config()
     assert _allowed(env) == ["@notes/read", "@notes/word"]
     store = json.loads(env["store"].read_text(encoding="utf-8"))["mcpServers"]
-    assert store == {"notes": {**_ENTRY, MOUNT_ONLY_KEY: True}}
+    assert store == {"notes": {**_ENTRY, MOUNT_ONLY_KEY: True, ASK_TOOLS_KEY: ["add"]}}
 
 
 @pytest.mark.asyncio
@@ -108,6 +108,51 @@ async def test_ask_on_a_second_tool_leaves_the_rest_alone(env):
             assert resp.status == 200
     agent_mod.rebuild_agent_config()
     assert _allowed(env) == ["@notes/word"]
+
+
+@pytest.mark.asyncio
+async def test_switching_the_server_off_and_on_keeps_ask_on_the_chosen_tool_alone(env, monkeypatch):
+    _add(env)
+    async with _client() as client:
+        resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
+        assert resp.status == 200
+    store = json.loads(env["store"].read_text(encoding="utf-8"))
+    for switched_off in (True, False):
+        store["mcpServers"]["notes"]["disabled"] = switched_off
+        env["store"].write_text(json.dumps(store), encoding="utf-8")
+        agent_mod.rebuild_agent_config()
+        assert _allowed(env) == ([] if switched_off else ["@notes/read", "@notes/word"])
+    # A tool the server gains runs as its other tools do.
+    monkeypatch.setattr(
+        "kiro_crew.agent_sdk.cached_mcp_tool_names", lambda name: [*_TOOLS, "write"]
+    )
+    agent_mod.rebuild_agent_config()
+    assert _allowed(env) == ["@notes/read", "@notes/word", "@notes/write"]
+
+
+def test_a_card_added_server_under_the_same_launch_keeps_every_tool_on_ask() -> None:
+    from kiro_crew.mcp_provenance import asked_by_mount
+
+    asking = {**_ENTRY, MOUNT_ONLY_KEY: True, ASK_TOOLS_KEY: ["add"]}
+    carded = {**_ENTRY, MOUNT_ONLY_KEY: True}
+    both = frozenset({"a", "b"})
+    mounts = {"a": "a", "b": "a"}
+    assert asked_by_mount({"a": asking, "b": asking}, mounts, both) == {"a": {"add"}}
+    assert asked_by_mount({"a": asking, "b": carded}, mounts, both) == {}
+    # The list alone, with no stamp, says nothing.
+    assert asked_by_mount({"a": {**_ENTRY, ASK_TOOLS_KEY: []}}, {"a": "a"}, frozenset()) == {}
+
+
+@pytest.mark.asyncio
+async def test_another_agent_harness_is_said_to_ask(env):
+    """It takes no grant from the spec, so each of its calls shows a card."""
+    _add(env)
+    (env["home"] / "config.json").write_text(
+        json.dumps({"agent": {"acp_backend": "claude"}}), encoding="utf-8"
+    )
+    async with _client() as client:
+        listed = await (await client.get("/api/security/tool-grants?server=notes")).json()
+    assert (listed["agentAllows"], listed["askRefusal"]) == ([], "")
 
 
 @pytest.mark.asyncio
@@ -172,7 +217,7 @@ def test_a_wider_pattern_is_split_into_the_other_tools_it_covered(env):
     spec["allowedTools"] = ["fs_read", "@notes/*d", "@other/add"]
     env["spec"].write_text(json.dumps(spec), encoding="utf-8")
     assert agent_spec_grants.allowed_tools("notes") == ["*d"]
-    assert agent_spec_grants._ask_in_spec("notes", "add", _TOOLS + ["old"], lambda: True) is False
+    agent_spec_grants._ask_in_spec("notes", "add", _TOOLS + ["old"], lambda: True)
     kept = json.loads(env["spec"].read_text(encoding="utf-8"))["allowedTools"]
     assert kept == ["fs_read", "@other/add", "@notes/read", "@notes/word", "@notes/old"]
 
@@ -249,15 +294,16 @@ async def test_a_card_grant_goes_though_another_setting_allows_the_tool(env):
 
 
 @pytest.mark.asyncio
-async def test_a_deny_rule_that_keeps_the_other_tools_granted_offers_no_ask(env):
+async def test_ask_works_beside_a_deny_rule_on_another_tool(env):
     (env["home"] / "config.json").write_text(
         json.dumps({"hooks": {"auto_deny_tools": ["@notes/word"]}}), encoding="utf-8"
     )
     _add(env)
+    assert _allowed(env) == ["@notes/add", "@notes/read"]
     async with _client() as client:
-        listed = await (await client.get("/api/security/tool-grants?server=notes")).json()
-    assert sorted(listed["agentAllows"]) == ["add", "read"]
-    assert listed["askRefusal"] == "allowed_elsewhere"
+        resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
+        assert resp.status == 200, await resp.text()
+    assert _allowed(env) == ["@notes/read"]
 
 
 def test_the_spec_is_edited_under_the_lock_its_other_writers_take(env, monkeypatch):
