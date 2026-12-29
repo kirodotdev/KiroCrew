@@ -1174,6 +1174,23 @@ class TestLiteralFtsQuery:
     def test_a_genuine_miss_is_still_a_miss(self, tmp_path: Path) -> None:
         assert self._indexed(tmp_path).search("zzzznevermentioned") == []
 
+    def test_a_word_inside_an_unspaced_sentence_is_found_in_the_text(self, tmp_path: Path) -> None:
+        """``unicode61`` takes a run of Chinese or Japanese for one word."""
+        ms = _store(tmp_path)
+        ms.init()
+        ms.write_projects(
+            "# Active Projects\n\n- 我们下周要部署新版本\n- 会議は木曜日です\n- done — PROJ-123\n"
+        )
+        ms.rebuild_index()
+        for query in ("部署", "木曜日", "部署 PROJ-123"):
+            assert query.split()[0] in ms.search(query)[0]["snippet"], f"{query!r} found nothing"
+        for query in ("删除", "部署 delete", "PROJ-12", "PROJ-12\u00a0", "— PROJ-12"):
+            assert ms.search(query) == [], f"{query!r} was found"
+        # The piece shown holds the word inside the sentence, not the English one far above it.
+        ms.write_projects(f"# Active Projects\n\n- release {'x' * 200}\n- 我们下周要部署新版本\n")
+        for query in ("release 部署", "部署 release"):
+            assert "部署" in ms.search(query)[0]["snippet"], f"{query!r} shows another line"
+
     def test_a_bare_operator_is_matched_as_a_word_not_parsed(self, tmp_path: Path) -> None:
         """``shipped AND`` is invalid FTS5; as literal tokens it is simply absent."""
         assert self._indexed(tmp_path).search("shipped AND") == []

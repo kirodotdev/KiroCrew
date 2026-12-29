@@ -587,8 +587,8 @@ def _own_control(entry: Any) -> dict[str, Any] | None:
 
 def _blocked(entry: Any) -> bool:
     """A key the page never changes, whatever rule could write it."""
-    # Through the facade: only the core_* family imports its owners.
-    from kiro_crew.dashboard.handlers.core import _MOVED_CONFIG_FIELDS
+    # From the owner, not the facade: the facade loads the dashboard handlers package.
+    from kiro_crew.dashboard.core_config_schema import _MOVED_CONFIG_FIELDS
     from kiro_crew.edition_locks import config_path_locked
 
     # A channel's settings carry its tag; its own page runs the sign-in and
@@ -650,7 +650,7 @@ def descriptor(entry: Any) -> dict[str, Any] | None:
     """
     if not _shown(entry):
         return None
-    from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+    from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 
     curated = _EDITABLE_CONFIG.get(entry.path)
     own = _own_control(entry)

@@ -148,6 +148,13 @@ BG_COMPACTION_AFTER_RESET_FLAG = "bg_compaction_after_reset"
 #: claim starts fresh.
 COMPACTED_FLAG = "compacted_since_reinjection"
 
+#: A context-cap trim made while the chat was idle still owes its seed to the next
+#: cold start (``dashboard/chat_turn/context_cap.py``), which a restart can come
+#: before. Written before the trim's teardown clears the session, so a restart keeps
+#: it; cleared once a turn's provider keeps the seed, or a reset that replays nothing
+#: drops it.
+CONTEXT_CAP_SEED_FLAG = "context_cap_seed_owed"
+
 #: The sid of a fresh native session that still owes its Kiro Crew history: the
 #: session was mapped at creation, but no turn has delivered the history to it yet
 #: (``SessionManager.mark_first_turn_history_owed`` writes it, the settle in

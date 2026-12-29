@@ -549,7 +549,10 @@ becomes `/start` on an `<org>.awsapps.com` or `<org>.awsapps.cn` host only:
 SSO-OIDC gives that same answer to `https://<org>.awsapps.com`, and also to an
 instance-named portal (`https://ssoins-<id>.<region>.portal.amazonaws.com`,
 `https://ssoins-<id>.portal.<region>.app.aws`) once `/start` is added, so those
-hosts are sent with no path. A path the user typed is kept. A URL it cannot
+hosts are sent with no path. With no Region typed, the sign-in uses the one the host
+names: such a portal, or `start.<region>.us-gov-home.awsapps.com`.
+`start.us-gov-home.awsapps.com` names none and starts in `us-gov-west-1`, and any
+other host in `us-east-1`. A path the user typed is kept. A URL it cannot
 canonicalize (`http://`, a port, shell characters, which include a query's `?`) is
 refused with `invalid_start_url`
 before AWS is called; the message says what is wrong in plain words ("That does not
@@ -593,9 +596,37 @@ An approved IdC token carries no profile ARN, so `_poll_oidc` resolves it with t
 control plane's `ListAvailableProfiles` (`auth/login/control_plane.py`). The Identity
 Center region does not name the control plane that serves the profile (a `us-east-1`
 instance can hold an `eu-central-1` profile), and one account can hold profiles on
-two, so every company sign-in asks every host in `_CPS_ENDPOINTS`, one after another,
+two, so every company sign-in asks every host of its AWS partition, one after another,
 the login region's own first: a token from an EU sign-in reaches the `us-east-1` host
-too. While the relay viewer is on, its own host is asked before them, and a listing
+too. The hosts are the ones kiro-cli's `cps_for_region` names, kept in one table both
+sign-in and the usage pill read (`kiro_cps_hosts.py`, which imports nothing so the
+dashboard can read it without loading `kiro_crew.auth`). The commercial partition is
+`us-east-1`, `eu-central-1` and `eu-west-1` (served by the Frankfurt host); AWS GovCloud
+(US) is `us-gov-west-1` and `us-gov-east-1`. A token never leaves its partition, as
+kiro-cli's `token_stays_in_partition` holds: a GovCloud sign-in asks only the GovCloud
+hosts, a commercial one never a GovCloud host, and a region with no host of its own
+falls back to its partition's default (`us-east-1`, or `us-gov-west-1`), never to the
+other partition. The relay lease Regions (`CONTROL_PLANE_REGIONS`,
+`tunnel.relay_lease_region`) stay commercial, since the relay has no GovCloud host, and a
+`KIRO_API_KEY` usage read, whose key names no partition, asks the commercial hosts only.
+An operator-set `tunnel.relay_viewer_cps_url` is asked for profiles and Crews only
+when its partition matches the sign-in's: GovCloud accepts only the fixed
+GovCloud endpoints (ignoring one trailing slash); commercial sign-ins refuse any
+host with a `us-gov-` label, and loopback counts as commercial. An explicit viewer
+credential with a refused override stops without contacting any host. A personal Crew's GovCloud
+sign-in cannot host because the relay has no GovCloud Region. Hosting holds without
+sending a lease and checks for a later commercial sign-in. A kiro-cli or SSO cache
+token whose store names its Region is offered to that partition's host or to none.
+A token with no Region is skipped when the expected profile ARN names GovCloud.
+The SQLite token and Region are read in one transaction, so a concurrent sign-in
+cannot mix their snapshots.
+For a kiro-cli OIDC token with no Region in its blob, the same store's
+`state` row `auth.idc.region` supplies it. Social and external IdP tokens do not
+inherit that row. A token with neither a Region nor an expected profile ARN still
+uses the commercial default: the OIDC token key is shared with Builder ID, so
+missing metadata does not distinguish it from an unknown Identity Center sign-in. An
+organization sign-in follows the Region the person typed, `us-east-1` when they typed none.
+While the relay viewer is on, its own host is asked before a commercial sign-in's, and a listing
 there with any profile is final. Each host's listing reads every page (`nextToken`,
 at most `_MAX_PAGES`), and the result is every profile read, deduped by ARN in
 first-seen order, so its first entry is the first profile of the first host that lists one.
@@ -771,7 +802,11 @@ address is cut to its domain), `external_idp_start_url` (an HTTPS Kiro start URL
 pasted without its scheme and with no `@`, as Kiro's profile page copies it, gets
 `https://` from the Identity Center start-URL normaliser, and the form sends it as a
 start URL; a value with an `@` stays an e-mail address) and
-`region` (the control-plane region the profile is resolved in, default `us-east-1`):
+`region` (the control-plane region the profile is resolved in; when empty, the callback's
+`external_idp_region` if `kiro_cps_hosts` lists it, else `us-east-1`; a typed one wins,
+but when the callback names a listed Region in the other AWS partition the sign-in ends
+before discovery, so no code is exchanged and no token exists. An organization in both
+partitions needs the GovCloud Region and the work e-mail filled in):
 
 ```
 {portal}/signin?state&code_challenge&redirect_uri=http://localhost:<port>
@@ -779,7 +814,8 @@ start URL; a value with an `@` stays an e-mail address) and
         (no state_ext: this sign-in does not ask for the device ID; a suffixed
          state on this leg is still split and accepted, and no device ID is used)
 -> http://localhost:<port>/signin/callback?login_option=external_idp&state
-        &issuer_url&client_id&scopes[&login_hint][&audience]      (no code)
+        &issuer_url&client_id&scopes[&login_hint][&audience]
+        [&external_idp_region]                                    (no code)
 -> GET {issuer_url}/.well-known/openid-configuration
         (no redirect followed; body at most 1 MiB;
          issuer must equal issuer_url; HTTPS authorization/token endpoints;

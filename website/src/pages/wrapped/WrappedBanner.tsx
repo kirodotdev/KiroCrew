@@ -49,18 +49,20 @@ export function LazyWrappedHost() {
   )
 }
 
-/** The one-time banner. It shows until the person opens or closes it. */
-export function WrappedBanner() {
+/** The one-time banner. It shows until the person opens or closes it. `held`:
+ *  first run is on the screen or still owed, or this is the small preview frame
+ *  inside it, so the banner waits and stays unseen. */
+export function WrappedBanner({ held = false }: { held?: boolean }) {
   const { t } = useTranslation()
   const [hidden, setHidden] = useState(bannerSeen())
   // A banner already seen asks for no totals.
-  const { data } = useQuery({ ...wrappedQuery, enabled: !hidden })
+  const { data } = useQuery({ ...wrappedQuery, enabled: !hidden && !held })
   useEffect(() => {
     const hide = () => setHidden(true)
     window.addEventListener(OPEN_EVENT, hide)
     return () => window.removeEventListener(OPEN_EVENT, hide)
   }, [])
-  if (hidden || !data || data.turns === 0) return null
+  if (hidden || held || !data || data.turns === 0) return null
   return (
     <OverlayPortal>
       <motion.div
