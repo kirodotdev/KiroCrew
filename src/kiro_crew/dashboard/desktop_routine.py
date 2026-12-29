@@ -27,6 +27,9 @@ _LOOK_SECS = 1.0
 #: How long a card of a routine waits: time for a person who is there, and with nobody there the
 #: run does not hold the screen for the ten minutes of other chats, step after step.
 CARD_SECS = 120.0
+#: How long before a routine is due the app is told to have its panel's page ready. More than
+#: the app's own time between two reads of the ``State`` (``PREVIEW_READ_MS``) and a load.
+READY_SECS = 120.0
 #: How long an ask of the person counts as theirs while its words are on their way.
 _ASK_SECS = 30.0
 
@@ -92,6 +95,28 @@ def _persons_request(state: Any, session_key: str) -> bool:
     run = hold.get_hold().snapshot()
     ours = run.state == hold.RUN_RUNNING and run.session_key == session_key
     return slot is not None and ours and slot._turn_owner_sent is True
+
+
+def due_soon(state: Any) -> bool:
+    """Whether a routine is due within :data:`READY_SECS`, from the jobs in memory. Never raises."""
+    from kiro_crew.cron_service.schedule import is_due, next_wake_secs
+
+    now = time.time()
+    end = now + READY_SECS
+    try:
+        routines = [job for job in state.crons.list_jobs() if job.works_in_apps is True]
+        for job in routines:
+            wake = next_wake_secs((job,), (), now)
+            # :func:`fire` runs a one-time routine no later than this.
+            last = min(end, (job.schedule.at_ts or end) + LATE_SECS)
+            # The scheduler's own check, at its next wake (a hair later, for the rounding) and at
+            # each minute: it also runs a time that a changed clock left out.
+            looks = (now, now + READY_SECS / 2, last, now + (wake or 0.0) + 0.001)
+            if any(now <= at <= last and is_due(job, at) for at in looks):
+                return True
+    except Exception:
+        return False
+    return False
 
 
 async def fire(
@@ -315,4 +340,4 @@ def _open_cards(state: Any, slot: Any) -> list[Any]:
     return own + [record["id"] for record in state.pending_coordinator_approvals(slot.key)]
 
 
-__all__ = ["DONE", "FAILED", "GATED", "MADE", "SKIPPED", "STOPPED", "fire", "refusal"]
+__all__ = ["DONE", "FAILED", "GATED", "MADE", "SKIPPED", "STOPPED", "due_soon", "fire", "refusal"]

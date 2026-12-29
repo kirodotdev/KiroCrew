@@ -14,6 +14,7 @@ import { RELAY_VIEWER_CREWS_KEY, closeRelayCrews } from './useRelayViewerCrews'
 import type { KasLoginProvider } from '../components/kasProviderLabel'
 import { i18nT } from '../i18n/t'
 import { isUntaggedPodLinkHost } from '../lib/loopbackHost'
+import { BrowserNotLocalError, browserReaches } from '../utils/browserReach'
 import { forgetCompanySignIn, rememberCompanySignIn, sameCompanyPortal } from '../utils/companySignIn'
 
 /**
@@ -92,8 +93,9 @@ function rememberLandedCompanySignIn(landed: ActiveSession | null): void {
   rememberCompanySignIn(landed.extra.start_url, landed.extra.region ?? '', { confirmed: true })
 }
 
-/** True when this page is itself served from a loopback address — the only case
- *  in which a portal redirect to `http://localhost:<port>` reaches the gateway. */
+/** True when this page is itself served from a loopback address: without that, no
+ *  portal redirect to `http://localhost:<port>` reaches the gateway. An SSH forward
+ *  passes this too, so each sign-in also asks its listener (`browserReaches`). */
 function browserOnLoopback(): boolean {
   const h = window.location.hostname
   return (
@@ -290,10 +292,15 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
   })
 
   const beginLoopback = useMutation({
-    mutationFn: ({ provider, extra }: { provider: KasLoginProvider; extra?: KasLoginExtra }) =>
-      replaces || extra
+    mutationFn: async ({ provider, extra }: { provider: KasLoginProvider; extra?: KasLoginExtra }) => {
+      const s = await (replaces || extra
         ? api.kasLoginBeginLoopback(provider, { ...(extra ?? {}), ...(replaces ? { replaces } : {}) })
-        : api.kasLoginBeginLoopback(provider),
+        : api.kasLoginBeginLoopback(provider))
+      if (await browserReaches(s)) return s
+      // Nothing was opened, so no redirect can land: release the port and go on.
+      await api.kasLoginCancel(s.login_id).catch(() => {})
+      throw new BrowserNotLocalError()
+    },
     onSuccess: (s, { provider, extra }) => {
       if (cancelIfAbandoned(s.login_id)) return
       // An organization sign-in can ask for a profile too: never send an earlier pick.
@@ -303,10 +310,13 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     },
     // 409 loopback_unavailable (busy ports, or the gateway decided against it) is
     // not a failure the user can act on: silently take the device path instead.
-    // The organization sign-in has no device path, so its 409 stays an error.
+    // Nor is a browser on another computer: the code is simply its way, so the code
+    // screen explains no switch. The organization sign-in has no device path, so
+    // both stay an error there.
     onError: (err, { provider }) => {
-      if (provider !== 'external_idp' && isLoopbackUnavailable(err) && !abandoned.current) {
-        setFellBack('unreached')
+      const remote = err instanceof BrowserNotLocalError
+      if (provider !== 'external_idp' && (remote || isLoopbackUnavailable(err)) && !abandoned.current) {
+        setFellBack(remote ? false : 'unreached')
         beginDevice.mutate({ provider })
       }
     },
@@ -525,9 +535,10 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
 
   // Loopback only when BOTH sides agree the browser shares this machine: the
   // gateway's install-shape verdict, and the page itself being served from a
-  // loopback address. A dashboard reached over a tunnel or tailnet fails the
-  // second test, so the portal's redirect to localhost would land on the wrong
-  // machine — the device flow is the right transport there regardless of shape.
+  // loopback address. A dashboard reached over a tailnet or a public address fails
+  // the second test, so the portal's redirect to localhost would land on the wrong
+  // machine — the device flow is the right transport there regardless of shape. An
+  // SSH forward passes both; the begin asks the listener itself.
   const loopbackOk = status?.transport === 'loopback' && browserOnLoopback()
 
   // A company sign-in re-reads the status before it begins (see `pick`).
@@ -610,12 +621,15 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
       ? signInErrorText(beginDevice.error)
       : beginLoopback.error &&
           (beginLoopback.variables?.provider === 'external_idp' ||
-            !isLoopbackUnavailable(beginLoopback.error))
+            !(beginLoopback.error instanceof BrowserNotLocalError || isLoopbackUnavailable(beginLoopback.error)))
         ? beginLoopback.error.message
         : '',
-    beginErrorCode: apiErrorCode(
-      beginDevice.error ?? (beginLoopback.variables?.provider === 'external_idp' ? beginLoopback.error : null),
-    ),
+    beginErrorCode:
+      beginLoopback.variables?.provider === 'external_idp' && beginLoopback.error instanceof BrowserNotLocalError
+        ? 'browser_not_local'
+        : apiErrorCode(
+            beginDevice.error ?? (beginLoopback.variables?.provider === 'external_idp' ? beginLoopback.error : null),
+          ),
     /** The device begin's error, for the SSO form's refusal reason and report. */
     beginDeviceError: beginDevice.error,
     pick,

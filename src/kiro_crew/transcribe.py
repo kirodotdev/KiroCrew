@@ -1256,6 +1256,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _use_configured_proxy,
         boto3,
         list_custom_vocabularies,
+        use_proxy,
     )
     from kiro_crew.transcribe_ffmpeg import (  # noqa: F401
         _DECODER_DETAIL_MAX_CHARS,

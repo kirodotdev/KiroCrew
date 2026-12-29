@@ -230,6 +230,14 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     tasks = args.get("tasks")
     task = args.get("task")
 
+    # The batch arm reads ``tasks`` alone, so a ``task`` beside it (a shared
+    # instruction, say) would reach no subagent and nobody would know.
+    if tasks and task and task.strip():
+        return (
+            "Error: give task or tasks, never both. Nothing was started. Write what every "
+            "task needs to know into each entry of tasks, and leave task out."
+        )
+
     # Support both single task and batch tasks. A ``tasks`` entry is a prompt
     # string or an object carrying per-task overrides; both
     # normalise to (prompt, overrides) here so the dispatch loop has one shape.
