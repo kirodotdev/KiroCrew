@@ -15,6 +15,7 @@ import { McpStagedEditsProvider, useMcpHandoffWouldLoseEdits } from './connectio
 import type { McpAddOutcome } from './overview/McpAddServerDialog'
 import McpOwnServerDialog from './overview/McpOwnServerDialog'
 import McpTab from './overview/McpTab'
+import { MCP_CHANGE_NOTE_ID } from './overview/mcpServerModel'
 import { MCP_SERVER_PARAM } from './overview/useMcpRowHighlight'
 
 /** Lazy: Browse and Sharing each read their own data and open less often. */
@@ -112,7 +113,7 @@ function McpPageBody() {
           </TabsList>
           <DropdownMenu>
             <DropdownMenuTrigger asChild onPointerDown={rememberOpener} onKeyDown={rememberOpener} onClick={rememberOpener}>
-              <Btn primary {...uiLocation('mcp.add-custom', guideAnchor('mcp.add-custom').ref)} data-guide-anchor="mcp.add-custom"><Plus size={14} /> {i18nT('pages.mcpServers.add')} <ChevronDown size={13} /></Btn>
+              <Btn primary aria-describedby={view === 'sharing' ? undefined : MCP_CHANGE_NOTE_ID} {...uiLocation('mcp.add-custom', guideAnchor('mcp.add-custom').ref)} data-guide-anchor="mcp.add-custom"><Plus size={14} /> {i18nT('pages.mcpServers.add')} <ChevronDown size={13} /></Btn>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" onCloseAutoFocus={onCloseAutoFocus}>
               <DropdownMenuItem onSelect={() => go('browse')}><Store size={14} /> {i18nT('pages.mcpServers.add_find')}</DropdownMenuItem>
@@ -120,6 +121,9 @@ function McpPageBody() {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
+        {/* Before the act, not after it: each of the three restarts the shared process that
+            runs the servers. Sharing has its own line for its own switches. */}
+        {view !== 'sharing' && <p id={MCP_CHANGE_NOTE_ID} className="mb-4 mt-0 text-[12.5px] text-text">{i18nT('pages.mcpServers.change_restarts_chats')}</p>}
         {/* Mounted on the other views too (hidden): the list holds staged, unapplied
             switches in its own state. */}
         <TabsContent value="installed" guideScope="open:mcp.servers-view" className="min-w-0" forceMount hidden={view !== 'installed'}>

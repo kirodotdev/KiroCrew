@@ -404,6 +404,7 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_CF, "CFBooleanGetValue", c_bool, [c_void_p]),
     # ── CoreFoundation: data (the ImageIO encode sink, a keyboard layout's bytes) ──
     (LIB_CF, "CFDataGetTypeID", _CF_TYPE_ID, []),
+    (LIB_CF, "CFDataCreate", c_void_p, [c_void_p, c_char_p, c_long]),
     (LIB_CF, "CFDataCreateMutable", c_void_p, [c_void_p, c_long]),
     (LIB_CF, "CFDataGetLength", c_long, [c_void_p]),
     (LIB_CF, "CFDataGetBytePtr", POINTER(c_ubyte), [c_void_p]),
@@ -557,8 +558,14 @@ _SYM_CG_SESSION_DICTIONARY = "CGSessionCopyCurrentDictionary"
 # through while that process lives. It is exported by libproc but not declared in its
 # public header, so it is optional too: without it the responsible app reads "unknown".
 _SYM_RESPONSIBLE_PID = "responsibility_get_pid_responsible_for_pid"
+# ``_AXUIElementCreateWithRemoteToken`` makes an element from a process id and the number the
+# app has for it. An app hands out no window of another Space but its focused and its main
+# one, and this is the only way to any other (``other_space_macos._by_id``). Optional: without
+# it such a window is not reached.
+_SYM_AX_FROM_TOKEN = "_AXUIElementCreateWithRemoteToken"
 _OPTIONAL_FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_AX, _SYM_AX_GET_WINDOW, c_int32, [c_void_p, POINTER(c_uint32)]),
+    (LIB_AX, _SYM_AX_FROM_TOKEN, c_void_p, [c_void_p]),
     (LIB_CG, _SYM_CG_SESSION_DICTIONARY, c_void_p, []),
     (LIB_PROC, _SYM_RESPONSIBLE_PID, c_int, [c_int]),
 )
@@ -742,6 +749,11 @@ def ax_get_window_function() -> Any:
     symbol makes the caller match windows by title and ``AXMain`` instead.
     """
     return getattr(_frameworks().ax, _SYM_AX_GET_WINDOW, None)
+
+
+def ax_from_token_function() -> Any:
+    """``_AXUIElementCreateWithRemoteToken`` as the bind pass declared it, or ``None``."""
+    return getattr(_frameworks().ax, _SYM_AX_FROM_TOKEN, None)
 
 
 def cg_session_dictionary_function() -> Any:

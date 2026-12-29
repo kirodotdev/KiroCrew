@@ -1834,7 +1834,8 @@ comments blocks only a toggle that would rewrite it.
 
 A settings file that cannot be written (the disk is full, or the file is read-only)
 answers `500` with `"code": "config_write_failed"`. From the batch apply, the custom
-add and edit, and the Discover install, `error` names the file and the system's own words for the cause, such as
+add and edit, the Discover install, the sync, `POST /api/mcp/remove`, and `PUT` and `DELETE`
+on `/api/mcp/servers/{name}`, `error` names the file (or its folder, when no file could be made there) and the system's own words for the cause, such as
 `could not write ~/.kiro/settings/mcp.json (No space left on device)`
 (`McpConfigWriteFailed`). An apply stops at that file: `error` lists the changes that
 were not saved, and the ones saved before it still go to new sessions.
@@ -2495,7 +2496,9 @@ server starts.
 On the **Sharing** view, each row's control is one switch, **Enable MCP sharing**.
 Turning it on reads the launch, then sends the stub write carrying that
 `expected_launch`. Turning a row's switch off turns a share off. A line above the
-rows says that either press can restart open chats. It is always there, also while
+rows says that either press can restart open chats. The other views have a line of
+their own, because adding, removing or switching a server replaces the broker too; it
+describes **Add** and **Apply**. The Sharing line is always there, also while
 the status is still read. It describes the row's switch and buttons, the button that
 confirms **Enable all shareable**, and **Answer**, whose question can turn a share
 off. It describes **Allow sharing (it doesn't use the folder)** on a marked row, and on
