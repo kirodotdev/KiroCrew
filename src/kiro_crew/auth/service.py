@@ -260,8 +260,8 @@ def _is_domain(name: str) -> bool:
     )
 
 
-# The control-plane region an organization sign-in resolves its profile in when the
-# user names none (the same default as the IdC flow).
+# The control-plane region an organization sign-in resolves its profile in when neither
+# the user nor the portal's callback names one (the same default as the IdC flow).
 _EXTERNAL_IDP_DEFAULT_REGION = BUILDER_ID_REGION
 
 # login_option / provider name the dashboard sends for the organization sign-in.
@@ -1568,9 +1568,7 @@ class KasLoginService:
             ask_device_id=False,
         )
         task = asyncio.create_task(
-            self._run_external_idp_loopback(
-                sock, port, state, region=cleaned_region or _EXTERNAL_IDP_DEFAULT_REGION
-            ),
+            self._run_external_idp_loopback(sock, port, state, region=cleaned_region),
             name=f"kas-loopback-external-idp-{port}",
         )
 
@@ -1606,14 +1604,16 @@ class KasLoginService:
         which is exchanged at the discovered token endpoint (public client, no
         secret). The profile ARN is then resolved as the IdC path does, with the
         ``EXTERNAL_IDP`` token type. Like :meth:`_run_loopback` nothing is persisted
-        here.
+        here. An empty *region* becomes the one leg one names, else the default.
         """
         redirect_uri = f"http://localhost:{port}{portal.IDP_CALLBACK_PATH}"
         verifier = portal.generate_code_verifier()
         resolved: dict[str, external_idp.ExternalIdpMetadata] = {}
 
         async def _handoff(query: Any) -> tuple[str, str]:
+            nonlocal region
             handoff = external_idp.handoff_from_callback(query)
+            region = region or handoff.region or _EXTERNAL_IDP_DEFAULT_REGION
             meta = await external_idp.discover(handoff, session=await self._http())
             resolved["meta"] = meta
             idp_state = portal.generate_state(32)

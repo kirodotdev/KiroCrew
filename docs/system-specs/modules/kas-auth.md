@@ -802,7 +802,8 @@ address is cut to its domain), `external_idp_start_url` (an HTTPS Kiro start URL
 pasted without its scheme and with no `@`, as Kiro's profile page copies it, gets
 `https://` from the Identity Center start-URL normaliser, and the form sends it as a
 start URL; a value with an `@` stays an e-mail address) and
-`region` (the control-plane region the profile is resolved in, default `us-east-1`):
+`region` (the control-plane region the profile is resolved in; when empty, the callback's
+`external_idp_region` if `kiro_cps_hosts` lists it, else `us-east-1`):
 
 ```
 {portal}/signin?state&code_challenge&redirect_uri=http://localhost:<port>
@@ -810,7 +811,8 @@ start URL; a value with an `@` stays an e-mail address) and
         (no state_ext: this sign-in does not ask for the device ID; a suffixed
          state on this leg is still split and accepted, and no device ID is used)
 -> http://localhost:<port>/signin/callback?login_option=external_idp&state
-        &issuer_url&client_id&scopes[&login_hint][&audience]      (no code)
+        &issuer_url&client_id&scopes[&login_hint][&audience]
+        [&external_idp_region]                                    (no code)
 -> GET {issuer_url}/.well-known/openid-configuration
         (no redirect followed; body at most 1 MiB;
          issuer must equal issuer_url; HTTPS authorization/token endpoints;
