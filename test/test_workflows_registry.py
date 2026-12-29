@@ -160,6 +160,37 @@ async def test_list_newest_first_and_running_not_evicted() -> None:
     assert runs[0]["run_id"] == "wf_l2"  # newest first
 
 
+async def test_eviction_drops_the_run_that_finished_longest_ago() -> None:
+    """A long run admitted first but finished last outlives older finished runs."""
+    reg = RunRegistry(max_runs=3)
+    await reg.register_async(RunHandle(run_id="wf_long", name="d"), persist=False)
+    for rid in ("wf_a", "wf_b"):
+        await reg.register_async(RunHandle(run_id=rid, name="d"), persist=False)
+        await reg.mark_terminal_async(rid, STATUS_FINISHED)
+    await reg.mark_terminal_async("wf_long", STATUS_FINISHED)
+
+    await reg.register_async(RunHandle(run_id="wf_new", name="d"), persist=False)
+
+    assert reg.status("wf_long") is not None
+    assert reg.status("wf_a") is None
+    # The run list keeps newest-admitted-first order.
+    assert [r["run_id"] for r in reg.list()] == ["wf_new", "wf_b", "wf_long"]
+
+
+async def test_sync_eviction_drops_the_run_that_finished_longest_ago() -> None:
+    reg = RunRegistry(max_runs=3)
+    reg.register(RunHandle(run_id="wf_long", name="d"), persist=False)
+    for rid in ("wf_a", "wf_b"):
+        reg.register(RunHandle(run_id=rid, name="d"), persist=False)
+        reg.mark_terminal(rid, STATUS_FINISHED)
+    reg.mark_terminal("wf_long", STATUS_FINISHED)
+
+    reg.register(RunHandle(run_id="wf_new", name="d"), persist=False)
+
+    assert reg.status("wf_long") is not None
+    assert reg.status("wf_a") is None
+
+
 async def test_list_is_compact_no_result_payload() -> None:
     """The list view never ships result payloads.
 
