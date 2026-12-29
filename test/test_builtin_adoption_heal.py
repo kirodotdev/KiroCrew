@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import errno
 import json
+import os
+import shutil
 from datetime import datetime, timezone
 
 import git_repo_templates
@@ -212,6 +214,106 @@ async def test_an_adopted_record_is_known_without_its_grant(world):
 
     assert not builtin_adoption_gate.adopted_under_pin_trust(NAME)
     assert builtin_adoption_gate.adopted_record(NAME)
+
+
+def _snapshot_before_each_step(monkeypatch, home, into) -> list:
+    """Copy *home* before every rename, replace, move and unlink: what a kill there leaves."""
+    shots: list = []
+    busy = [False]
+
+    def shoot() -> None:
+        if not busy[0]:
+            busy[0] = True
+            try:
+                shots.append(into / str(len(shots)))
+                shutil.copytree(home, shots[-1], symlinks=True)
+            finally:
+                busy[0] = False
+
+    def stepped(real):
+        def step(*args, **kwargs):
+            shoot()
+            return real(*args, **kwargs)
+
+        return step
+
+    for module, name in ((os, "rename"), (os, "replace"), (os, "unlink"), (shutil, "move")):
+        monkeypatch.setattr(module, name, stepped(getattr(module, name)))
+    return shots
+
+
+@pytest.mark.parametrize("marker_restored", [False, True])
+async def test_a_kill_at_any_step_of_a_heal_loses_nothing(
+    world, monkeypatch, tmp_path, marker_restored
+):
+    """From the first move to the last write: the local edit survives, the strict paths
+    hold before anything is recovered, and the next boot ends adopted and granted."""
+    await _adopt()
+    adopted_config = (world.home / "config.json").read_text(encoding="utf-8")
+    (manager.app_dir(NAME) / "my-note.txt").write_text("local edit", encoding="utf-8")
+    _drop(world.home, *_TRUST_KEYS)
+    with monkeypatch.context() as stepping:
+        shots = _snapshot_before_each_step(stepping, world.home, tmp_path / "shots")
+        assert await _stage() == {NAME: "healed"}
+    # The killed process was this one, which the sweep always reads as alive.
+    monkeypatch.setattr(manager_adopt, "_leftover_owner_dead", lambda _stem: True)
+
+    moved = [i for i, shot in enumerate(shots) if not _note_in_place(shot)]
+    assert moved, "no step saw the old files out of the app folder"
+    failures = []
+    for step, shot in enumerate(shots):
+        shutil.rmtree(world.home)
+        shutil.copytree(shot, world.home, symlinks=True)
+        if marker_restored:  # the owner put an earlier config back before the restart
+            (world.home / "config.json").write_text(adopted_config, encoding="utf-8")
+        _invalidate_config_cache()
+        strict = builtin_adoption_gate.adopted_record(NAME)
+        await adoption.apply_builtin_adoptions()
+        manager.sweep_completed_swap_leftovers(NAME)
+        await _stage()
+        manager.sweep_completed_swap_leftovers(NAME)
+        kept = any(world.home.rglob("my-note.txt"))
+        if not (strict and kept and _trusted(world.home) == [NAME]):
+            failures.append((step, len(shots), strict, kept, _trusted(world.home)))
+    assert failures == []
+
+
+def _note_in_place(home) -> bool:
+    return (home / "apps" / NAME / "my-note.txt").is_file()
+
+
+@pytest.mark.parametrize(("still_serving", "outcome"), [(None, "healed"), (7001, "heal_failed")])
+async def test_a_running_app_is_stopped_before_its_tree_is_swapped(
+    world, monkeypatch, still_serving, outcome
+):
+    from kiro_crew.apps import routes
+
+    await _adopt()
+    (manager.app_dir(NAME) / "my-note.txt").write_text("local edit", encoding="utf-8")
+    _drop(world.home, *_TRUST_KEYS)
+    path = world.home / "config.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["agent"]["apps_allow_third_party"] = True
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    _invalidate_config_cache()
+    tree_untouched_at_stop: list[bool] = []
+    restored: list[str] = []
+
+    async def stop(name):
+        tree_untouched_at_stop.append(_note_in_place(world.home))
+        return still_serving, True
+
+    async def restore(name):
+        restored.append(name)
+
+    monkeypatch.setattr(routes, "_stop_backend_and_observe", stop)
+    monkeypatch.setattr(routes, "_restore_app_after_failed_update", restore)
+
+    assert await _stage() == {NAME: outcome}
+    assert tree_untouched_at_stop == [True]
+    assert _note_in_place(world.home) == (still_serving is not None)
+    assert restored == ([NAME] if still_serving else [])
+    assert _trusted(world.home) == ([] if still_serving else [NAME])
 
 
 async def test_old_files_that_cannot_be_moved_are_not_swept(world, monkeypatch):

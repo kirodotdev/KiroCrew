@@ -71,18 +71,6 @@ def _marked(name: str) -> bool:
     return (isinstance(raw, dict) and name in raw) or name in read_adoption_markers()
 
 
-def heal_unfinished(name: str) -> bool:
-    """Whether a heal of *name* may have swapped and not yet granted. Blocking, never raises.
-
-    The leftover sweep keeps the old files then, instead of removing them.
-    """
-    try:
-        ledger = read_ledger(name)
-        return ledger is not None and ledger.state == "adopted" and not _marked(name)
-    except Exception:  # noqa: BLE001 - unknown keeps the files
-        return True
-
-
 def _recorded_elsewhere(pin: AdoptionPin) -> bool:
     """Whether the config names another repository for *pin*'s app, granted or not.
 
@@ -136,6 +124,12 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
         plan_grant,
     )
     from kiro_crew.apps.manager import app_lifecycle_lock, readopt_record
+    from kiro_crew.apps.routes import (
+        _app_may_run_after_install,
+        _deregister_app_off_loop,
+        _restore_app_after_failed_update,
+        _stop_backend_and_observe,
+    )
 
     name = pin.name
     await _recover_killed_heal(name)
@@ -161,6 +155,7 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
             tmp, tree, manifest = await asyncio.to_thread(_prepare_tree, pin, fetched.staged)
         except (AdoptionRefused, OSError) as exc:
             return _failed(getattr(exc, "code", "stage_io_failed"))
+        stopped = healed = False
         try:
             # Policy, permissions, a conflicting grant: every refusal APPLY has.
             refusal = await asyncio.to_thread(_recheck_refusal, pin, tree, manifest)
@@ -173,6 +168,14 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
             if isinstance(plan, str):
                 return _failed(plan)
             baseline = await asyncio.to_thread(no_copy_baseline, pin)
+            # A blanket execution setting runs an app with no grant of its own. It is
+            # taken down as for an update: the tree of a running app is never swapped.
+            if await _app_may_run_after_install(name):
+                stopped = True
+                port, _ = await _stop_backend_and_observe(name)
+                if port is not None:
+                    return _failed("backend_still_running")
+                await _deregister_app_off_loop(name, keep_agents=True)
             backup = _backup_path(name)
             result = await asyncio.to_thread(
                 readopt_record,
@@ -183,10 +186,10 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
                 baseline=baseline,
                 keep_old=backup,
             )
-            if not result.ok and not result.record_written:
+            if result.kept_at:
+                logger.info("The old files of %s are in %s", name, result.kept_at)
+            if not result.ok:  # no grant for a tree that is not known to be the pin's
                 return _failed(result.error_code or "update_failed")
-            if backup.exists():
-                logger.info("The old files of %s are in %s", name, backup)
             try:
                 await write_grant_and_marker(name, pin, plan=plan, unmarked=True)
             except TrustConflict:  # the config changed since the check above
@@ -195,8 +198,10 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
             await asyncio.to_thread(
                 write_ledger, AdoptionLedger(name=name, commit=pin.commit, state="adopted")
             )
+            healed = True
         finally:
             await asyncio.to_thread(shutil.rmtree, tmp, True)
-    kept = f"{BACKUP_DIRNAME}/{backup.name}" if backup.exists() else "update-staging"
-    audit(name, pin.commit, "healed", path=kept)
+            if stopped and not healed:
+                await _restore_app_after_failed_update(name)
+    audit(name, pin.commit, "healed", path=result.kept_at)
     return "healed"

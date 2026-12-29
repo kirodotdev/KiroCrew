@@ -34,6 +34,7 @@ from kiro_crew.apps.manager_records import (
     UPDATE_STAGING_DIRNAME,
     UPDATE_TREE_PHASES,
     AppResult,
+    _keep_mark,
     _read_installed,
     _tree_swap_state,
     _update_in_progress,
@@ -378,10 +379,6 @@ def _sweep_dead_leftovers(name: str) -> bool:
         except OSError:
             return removed  # a live update still holds a token: it owns the rest
         removed = True
-    # Deferred: the heal module imports the adoption state this facade must not load early.
-    from kiro_crew.apps.builtin_adoption_heal import heal_unfinished  # noqa: PLC0415
-
-    keep = bool(retired) and heal_unfinished(name)
     for tree in retired:
         # Re-checked at deletion: the folder a tree was listed from must still be ours.
         # shortcut: a path check, not a pinned dir fd; the staging name is sealed from
@@ -389,8 +386,9 @@ def _sweep_dead_leftovers(name: str) -> bool:
         if is_link_or_junction(tree.parent):
             continue
         if _leftover_owner_dead(_tree_stem(tree)):
-            # "new" is the fetched tree; the others are the only copy of the old files.
-            if keep and not tree.name.startswith(_update_tree_prefix(name, "new")):
+            # "new" is the fetched tree; under a mark the others are the only copy.
+            mark = _keep_mark(tree.parent, name, _tree_stem(tree))
+            if os.path.lexists(mark) and not tree.name.startswith(_update_tree_prefix(name, "new")):
                 # Phase and stem only: the full tree name would read as a leftover again.
                 phase = "old" if tree.name.startswith(_update_tree_prefix(name, "old")) else "out"
                 kept = tree.with_name(f".{name}-kept-{phase}-{_tree_stem(tree)}")
@@ -399,9 +397,23 @@ def _sweep_dead_leftovers(name: str) -> bool:
             else:
                 _remove_any_shape(tree)
             removed = True
+    _sweep_dead_keep_marks(name)
     if removed:
         logger.info("Removed what an interrupted update of %s left beside its directory", name)
     return removed
+
+
+def _sweep_dead_keep_marks(name: str) -> None:
+    """Remove *name*'s keep marks that no dead or live swap's old tree needs any more."""
+    staging = app_dir(name).parent / UPDATE_STAGING_DIRNAME
+    if is_link_or_junction(staging):
+        return
+    held = {_tree_stem(t) for t in _retired_trees(name, ("out", "old"), strict=True)}
+    prefix = _keep_mark(staging, name, "").name
+    for mark in staging.glob(f"{prefix}*"):
+        stem = mark.name[len(prefix) :]
+        if stem not in held and _leftover_owner_dead(stem):
+            mark.unlink(missing_ok=True)
 
 
 async def sweep_interrupted_updates(names: Iterable[str] | None = None) -> None:

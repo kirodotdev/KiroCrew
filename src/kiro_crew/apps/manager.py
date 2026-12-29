@@ -210,6 +210,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FolderSignature,
         _freeze_declared,
         _held_back_entries,
+        _keep_mark,
         _import_app_tree_grants,
         _import_app_tree_grants_locked,
         _is_sidecar_entry,

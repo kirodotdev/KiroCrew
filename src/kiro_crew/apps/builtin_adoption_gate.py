@@ -119,10 +119,18 @@ def adopted_record(name: str) -> bool:
     try:
         from kiro_crew.apps.builtin_adoption import record_is_adopted_from
         from kiro_crew.apps.builtin_adoption_pins import adoption_pin
+        from kiro_crew.apps.builtin_adoption_state import read_ledger
         from kiro_crew.apps.manager import _read_installed
 
         pin = adoption_pin(name)
-        return pin is not None and record_is_adopted_from(_read_installed(name), pin.repository)
+        if pin is None:
+            return False
+        # The ledger first: a swap killed between the two records leaves none on disk
+        # until it is recovered, after the gateway read its strict paths.
+        ledger = read_ledger(name)
+        if ledger is not None and ledger.state == "adopted":
+            return True
+        return record_is_adopted_from(_read_installed(name), pin.repository)
     except Exception:  # noqa: BLE001 - unknown provenance is no adopted record
         logger.warning("app %s: adopted record unreadable", name, exc_info=True)
         return False

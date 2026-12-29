@@ -41,6 +41,7 @@ from kiro_crew.apps.manager_records import (
     _consented_grant_entries,
     _effective_approved_grants,
     _held_back_entries,
+    _keep_mark,
     _now_iso,
     _pending_session_approval_after_manifest_change,
     _read_installed,
@@ -1225,6 +1226,7 @@ def update_app(
     pins = contextlib.ExitStack()
     pins.callback(dest_pin.close)
     record_written = False
+    kept_at = ""
 
     def _record_landed() -> None:
         nonlocal record_written
@@ -1251,6 +1253,9 @@ def update_app(
             # In gateway-protected state before anything moves: recovery after a hard
             # kill restores only the tree with this stem (``manager_adopt``).
             protected_app_state.write_update_stem(name, stem)
+            if _adoption is not None and _adoption.keep_old is not None:
+                # Before anything moves: the leftover sweep then never removes them.
+                _keep_mark(staging.parent, name, stem).touch()
             copy_app_tree_as_installed(source, staging, data_preserved=preserved_data_awaits(name))
             # Everything above, the owner's yes included, was decided on the bytes read
             # first. Nothing locks the source folder, so the copied ones are compared.
@@ -1333,23 +1338,29 @@ def update_app(
         with contextlib.suppress(OSError):  # the live record is back; a stale stem is inert
             protected_app_state.write_update_stem(name, None)
         if _adoption is not None and _adoption.keep_old is not None:
-            # A kill right here leaves them in the staging folder, where the leftover sweep
-            # keeps them while the heal is unfinished (``heal_unfinished``).
             try:
                 _adoption.keep_old.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 shutil.move(retired, _adoption.keep_old)
+                kept_at = str(_adoption.keep_old)
             except (OSError, shutil.Error):
-                # A name the leftover sweep does not match, so the old files stay.
+                # A name the leftover sweep does not read. A failed rename leaves them
+                # where they are, under the mark that keeps them.
                 kept = retired.with_name(f".{name}-kept-{_adoption.keep_old.name}")
-                with contextlib.suppress(OSError):
+                try:
                     retired.rename(kept)
+                except OSError:
+                    kept = retired
+                kept_at = str(kept)
                 logger.warning(
                     "could not move the old files of %s to %s; they are in %s",
                     name,
                     _adoption.keep_old,
-                    kept if kept.exists() else retired,
+                    kept,
                     exc_info=True,
                 )
+            if kept_at != str(retired):
+                with contextlib.suppress(OSError):  # a stale mark is swept
+                    _keep_mark(staging.parent, name, stem).unlink(missing_ok=True)
         else:
             _remove_tree(out_pin)
         _remove_tree(new_pin)
@@ -1451,4 +1462,4 @@ def update_app(
     # Function-local, so this facade owner gains no module name.
     from kiro_crew.apps.recorded_outcome import finish_recorded  # noqa: PLC0415
 
-    return finish_recorded(name, manifest.version, _finish)
+    return finish_recorded(name, manifest.version, lambda: replace(_finish(), kept_at=kept_at))
