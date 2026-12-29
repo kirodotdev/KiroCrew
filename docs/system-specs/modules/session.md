@@ -2409,8 +2409,22 @@ the account the newest caller read.
   itself. A Bot's worker session (`members.is_crewmate_worker_session`) gets the
   same delivery: nobody reads its transcript, and its Bot learns of it only
   through the worker's own reports, so a refusal it never sees is a lost watch.
-  The notice and the delivery cover every arm, revision or stop that did not
-  land, whether it was refused, returned an `Error:` or raised. A stop that did
+  The notice and the delivery cover every arm, revision, stop or project change
+  (`set_project`: a running background job, a bad path, a failed save) that did not
+  land, whether it was refused, returned an `Error:` or raised. In every other
+  session the agent gets one line at the start of its next prompt
+  (`refused_request.tell`, in the gateway's own notices), because a `notice` row is never
+  replayed to the model and its tool said only "requested". That line, and what a Bot
+  reads of a failed project change, is fixed host text chosen by the kind of failure. It
+  repeats no path, name or error text, which a repository or another person can have
+  written; the notice row does. It also never says that the person knows, because a
+  Bot's chat hides that row and a linked Slack thread gets none: it asks the agent to say
+  so. It is no other sender's words: a scheduled job's
+  report turn keeps the job's mode, and a Slack member keeps their own cards. A later
+  request of that kind that lands, or any project change, drops a line still waiting. A
+  turn with no slot (a messaging channel) gets neither, and cannot switch projects.
+  `chat_tag`, `chat_rename`, `suggest_followup` and `section_marker` failures past the
+  user-origin gate show on their tool row alone. A stop that did
   land is delivered too, in those two kinds of session only, as
   `Automation loop stop applied: <outcome>`
   (`session_directive_apply.STOP_OUTCOME_NOTICE_PREFIX`), because the stop tool
@@ -5575,7 +5589,7 @@ attempts logs a single grep-able WARNING before migrating to Phase 2.
 
 ### Lost backend session ("Session not found")
 
-A live backend can answer every prompt with `Session not found` for the backend session id a conversation is bound to. Newer claude-agent-acp releases (verified on 0.107.0) send the ACP SDK's structured form instead, `code -32002` `Resource not found` with `data.sessionId`, which `_raise_acp_error` and the dedicated client's request path tag `session_unknown` from the frame, not the prose. The process is up, so the dead-provider eviction never runs. A second answer takes the same road: a frame whose `data` names `errorKind: cloud_credential_error` (`_raise_acp_error` reads it structurally and tags the `AcpError` `credential_reload`) reports a process whose cached credentials cannot be re-loaded — every retry on that same process draws the failure again, while a chat started fresh in the same window works, so the remedy is a fresh process, not a retry. `llm_helpers.acp_error_is_session_not_found` names both answers, scoped to `AcpError`.
+A live backend can answer every prompt with `Session not found` for the backend session id a conversation is bound to. Newer claude-agent-acp releases (verified on 0.107.0) send the ACP SDK's structured form instead, `code -32002` `Resource not found` with `data.sessionId`, which `_raise_acp_error` and the dedicated client's request path tag `session_unknown` from the frame, not the prose. The process is up, so the dead-provider eviction never runs. A second answer takes the same road: a frame whose `data` names `errorKind: cloud_credential_error` (`_raise_acp_error` reads it structurally and tags the `AcpError` `credential_reload`) reports a process whose cached credentials cannot be re-loaded — every retry on that same process draws the failure again, while a chat started fresh in the same window works, so the remedy is a fresh process, not a retry. A prompt Kiro refused with a token Crew has since renewed carries the same tag plus `signed_in_refused` (kas-auth.md): the engine did not ask for the new token itself, and `credential_retry_notice` words the retry for it. `llm_helpers.acp_error_is_session_not_found` names all of them, scoped to `AcpError`.
 
 The remedy is the same on every surface: `SessionManager.reset(key)` drops the live binding and keeps the session-map entry, so the next claim spawns a fresh runtime that `session/load`s the SAME id; Load Recovery above falls back to a new session plus history replay only when that load fails. The turn is re-run once. A second loss ends on a clear error. Both answers above ride this one path under the same budget: one reload per turn, and the tool-activity invariant below applies to a credential-stale process exactly as it does to a dropped session.
 

@@ -23,10 +23,22 @@ retype every conversation.
 
 | Scope | Location | Loaded for |
 |---|---|---|
-| Global (`user`) | `~/.kiro/steering/**/*.md` | every session |
-| Workspace (`workspace`) | `<project>/.kiro/steering/**/*.md` | sessions whose project directory is that project |
+| Global (`user`) | `~/.kiro/steering/**/*.md` | sessions on KAS; default-agent sessions on Claude Code, Codex, OpenCode, Pi and Antigravity |
+| Workspace (`workspace`) | `<project>/.kiro/steering/**/*.md` | sessions on those backends whose project directory is that project |
 
-Two different mechanisms put them there. kiro-cli loads both roots itself: the
+KAS loads these roots natively (a saved `kiro` backend choice runs on KAS). On
+Claude Code, Codex, OpenCode, Pi and Antigravity, the gateway loads them for
+the Kiro Crew default agent when project context is included. Custom agents on
+those backends, and every session on Copilot, Goose, DeepSeek, Strands and
+MiMo Code, get neither root loaded whole: there a chat folder that lists a
+steering directory under folder steering delivers it, sharing that section's
+character cap. Two paths still reach a single file outside folder steering: a
+Bot's member chats read both roots into their essential context on any
+backend when project context is included and reads are allowed (a temporary
+member chat skips both roots), and on Claude Code a workspace rule that
+`CLAUDE.md` imports arrives with it.
+
+Three different mechanisms put them there. kiro-cli loads both roots itself: the
 global one for every session it starts, and the workspace one because the
 session subprocess runs with the chat slot's project directory as its working
 directory. On the `ACP_BACKENDS_CREW_LOADS_SPEC_STEERING` backends (Claude Code, Codex,
@@ -55,7 +67,9 @@ with `paths:`, settings with `claudeMdExcludes`, and while `CLAUDE_CONFIG_DIR` i
 can arrive twice until that chat's next session. A hit is
 admitted only when its resolved target stays under its entry's anchor, so a
 project steering link to a file outside the project is not read. An entry that
-cannot be globbed skips only itself.
+cannot be globbed skips only itself. KAS reports its own steering load
+(`native_steering`), so the gateway sends no `[Steering resources]` block
+there; when the shipped resource glob is still kept is the next paragraph.
 
 KAS loads both roots itself and honours `inclusion: manual` and `fileMatch`. So
 on a KAS session the shipped `file://.kiro/steering/**/*.md` entry is not sent
@@ -63,7 +77,8 @@ when KAS already loads every file it names; otherwise those files would load on
 every turn, and twice. When the workspace tree may hold `inclusion: auto` files,
 Crew sends just those files, each by its own path, in the entry's place. The entry
 itself is still sent when the tree holds a link or a folder Crew cannot read, or
-when KAS might read those paths otherwise or not load them all in full. The tree
+when KAS might read those paths otherwise or not load them all in full, and a
+rule in that tree can then arrive twice. The tree
 is checked when the session starts, so such a file added during a session loads
 from the next session (`src/kiro_crew/acp/kas_steering.py`).
 
@@ -208,7 +223,7 @@ the harness's decision, not something this product reimplements.
 A hook is a shell command bound to an event. It can inject context, inspect a
 tool call before it runs, or block it outright.
 
-### The six events
+### The eight events
 
 | Event | Fires | Exit 0 does |
 |---|---|---|
@@ -218,6 +233,8 @@ tool call before it runs, or block it outright.
 | `PostToolUse` | after a tool ran | nothing |
 | `Stop` | the turn ends | usually nothing — but see the continuation contract below |
 | `SessionLaneChanged` | a dashboard user moves a session between board lanes, or starts one in a folder whose tags include a lane — an agent's move fires nothing | nothing |
+| `ApprovalRequested` | the approval card for a dashboard chat turn's own tool call starts waiting for an answer | nothing (notify-only, see [The approval events](#the-approval-events)) |
+| `ApprovalDecided` | that card is answered or ends, after its `ApprovalRequested` run finished | nothing (notify-only) |
 
 A spawned sub-agent fires `AgentSpawn` (on a new session) and `UserPromptSubmit`
 (with the task its parent wrote) before its prompt is sent, and their exit-0
@@ -415,6 +432,33 @@ map is a closed set of its own five names, and a spec carrying a sixth key does
 not load at all, so a hook saved against one of these triggers is kept here and
 left out of that file.
 
+### The approval events
+
+`ApprovalRequested` and `ApprovalDecided` tell a script that a dashboard chat
+turn is waiting for you, for a status light, a desk display or a phone ping.
+They are notify-only: both ignore exit code and stdout, and both run as their own
+task, off the prompt's path, so a hook can neither answer the card nor hold it up.
+
+`ApprovalRequested` fires once when the approval card for the turn's own tool
+call starts waiting. `ApprovalDecided` fires once when that card is answered or
+ends, only for a card that fired `ApprovalRequested`, and always after that run
+has finished. Its `decision` is `approved`, `rejected` or `expired` (nobody
+answered: the window ran out, or the turn ended under the open card).
+`approved` means the prompt was approved; the call can still be refused after
+that.
+
+Both read `hook_event_name`, `cwd`, `session_key`, `request_id` and `tool_name`
+on stdin, plus `decision` on `ApprovalDecided`. `tool_name` is the tool's own
+name, never the call's title or command line, and there is no tool input and no
+sub-agent key. A prompt is named by `session_key` and `request_id` together,
+because `request_id` alone repeats across sessions. A matcher filters on the tool
+name, as on `PreToolUse`.
+
+They are Hooks-page events only: an agent spec or a `~/.kiro/hooks` file cannot
+name them. They fire nothing for approval cards raised outside the chat's own
+turn (a spawned sub-agent's, a scheduled run's or a task run's), for an MCP
+server's request for input, or for approvals asked in a messaging-channel turn.
+
 ### What a hook runs
 
 A hook's `command` is one shell command line, stored in `~/.kiro/crew/hooks.json`.
@@ -544,7 +588,7 @@ A hook's fields:
 
 | Field | Means |
 |---|---|
-| `event` | one of the twelve above |
+| `event` | one of the fourteen above |
 | `matcher` | what the hook filters on; empty means every call, or every message |
 | `matcher_mode` | `glob` (default), `regex`, or `contains` — read only for the message events, never for a tool matcher (a hook file's tool matcher written as a regular expression is read as one, see below) |
 | `command` | the shell line |
@@ -555,13 +599,14 @@ A hook's fields:
 | `scope_folder` | an absolute folder: the hook fires only in a chat whose project is inside it |
 
 **A tool matcher and a message matcher are matched differently.** On
-`PreToolUse` and `PostToolUse` the matcher is compared against the tool name with
+`PreToolUse`, `PostToolUse`, `ApprovalRequested` and `ApprovalDecided` the
+matcher is compared against the tool name with
 a fixed glob-style vocabulary — an exact name, `prefix*`, `*suffix`,
 `*contains*`, or `*` for everything, with `|` between plain tool names
 (`fs_write|execute_bash` meets either tool, and the whole text is still one
 pattern too, so the shell command `ls|wc` meets `ls|wc`; a matcher holding a glob
 character or a space is not split) — and `matcher_mode` is not consulted at all.
-The form knows this and hides the mode control for those two events. On
+The form knows this and hides the mode control for those four events. On
 `UserPromptSubmit`, `AgentSpawn` and `Stop` the matcher runs against the message
 or the final assistant text, and on `SessionLaneChanged` against the lane tokens
 the transition produced (`added:<id>;` and `removed:<id>;`); in all four

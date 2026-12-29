@@ -158,6 +158,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "upload_max_mb",
             "knowledge_upload_max_mb",
             "knowledge_upload_max_bytes",
+            "fork_worktree",
         }
         body = {
             k: v
@@ -1167,6 +1168,10 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "default_session_folder": cfg.dashboard.default_session_folder,
             "tail_fork_enabled": cfg.dashboard.tail_fork_enabled,
             "fork_inherits_pin": cfg.dashboard.fork_inherits_pin,
+            # Read-only (absent from the PUT allowlist): this gateway's fork route takes
+            # `worktree: true`. An older route ignores that field and makes a plain fork
+            # in the source's folder, so a dashboard that reads no key offers no such fork.
+            "fork_worktree": True,
             "link_previews": cfg.dashboard.link_previews,
             "folder_suggestions_enabled": cfg.dashboard.folder_suggestions_enabled,
             "folder_suggestions_auto_apply": cfg.dashboard.folder_suggestions_auto_apply,

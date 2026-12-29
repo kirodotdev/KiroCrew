@@ -399,6 +399,28 @@ async def test_a_ready_worker_sent_a_message_during_the_take_stays_open_and_is_n
 
 
 @pytest.mark.asyncio
+async def test_a_ready_worker_being_closed_during_the_take_is_not_handed_over(
+    tmp_path, started, after_create, monkeypatch
+):
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-1")
+    ready = await _goal(state, conductor)
+    worker = state.get_slot(ready.key)
+
+    async def _close_began(*_a: Any) -> bool:
+        if not worker.is_closing:
+            worker.begin_close()
+        return True
+
+    monkeypatch.setattr(sc, "_record_spawn", _close_began)
+
+    made = await _create(state, conductor, PLAIN)
+
+    assert made["_status"] == 200 and made["target"] != ready.key
+    assert state._ready_workers == {}
+
+
+@pytest.mark.asyncio
 async def test_a_take_needs_no_second_rate_token(tmp_path, started, after_create, monkeypatch):
     state = _make_state(tmp_path)
     conductor = _slot(state, "chat-1")

@@ -185,9 +185,9 @@ def host_can_lend() -> bool:
             return False
         if token.is_expired():
             # Due for a refresh: it must be able to make one, as ``kirocrew doctor``
-            # reads it (the inputs its kind needs, a client registration not lapsed).
-            lapse = token.client_secret_expires_at
-            if token.refresh_blocker() or (isinstance(lapse, int) and lapse <= time.time()):
+            # reads it (the inputs its kind needs; a lapsed client registration is
+            # already signed out, ``KasToken.is_usable``).
+            if token.refresh_blocker():
                 return False
         return not stored_sign_in_registered()
     except Exception:  # noqa: BLE001 -- an unread vault lends nothing

@@ -49,6 +49,25 @@ class KnowledgeKasSignedOut(_pool.KnowledgeHarnessUnavailable):
         )
 
 
+class KnowledgeSignInNotRenewed(_pool.KnowledgeHarnessUnavailable):
+    """The pool's KAS call failed because the Kiro sign-in could not be renewed now.
+
+    Stops the batch like :class:`KnowledgeKasSignedOut`, without asking for a sign-in.
+    """
+
+    code = "knowledge_sign_in_not_renewed"
+
+    def __init__(self) -> None:
+        # Skip the parent's LTS text: this is not a build refusal.
+        RuntimeError.__init__(
+            self,
+            "Knowledge Library extraction couldn't renew your Kiro sign-in, so nothing "
+            "was added. You don't need to sign in again. Add the document again in a "
+            "minute (a watched-folder file is read again on its own). Documents already "
+            "in the library stay searchable.",
+        )
+
+
 class KnowledgeHostMemoryCritical(_pool.KnowledgeHarnessUnavailable):
     """Extraction was not started because this computer's memory is critical.
 
@@ -302,6 +321,8 @@ class SessionWorker(_pool.Worker):
                 raise
             if isinstance(exc, BackgroundAdmissionRefused):
                 raise KnowledgeHostMemoryCritical() from exc
+            if getattr(exc, "sign_in_not_renewed", False) is True:
+                raise KnowledgeSignInNotRenewed() from exc
             if _kas_signed_out(exc):
                 raise KnowledgeKasSignedOut() from exc
             raise

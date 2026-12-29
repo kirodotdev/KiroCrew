@@ -4,7 +4,7 @@ Three outcomes for a failed token refresh, as kiro-cli has them:
 
 * refused: SSO-OIDC or an external IdP names AccessDenied, UnauthorizedClient,
   ExpiredToken, InvalidGrant or InvalidClient (the social service: any
-  400/401/403). The store records the refusal; only a new sign-in helps.
+  400/401). The store records the refusal; only a new sign-in helps.
 * transient: a 5xx, a 429, or a network failure. The KAS token callback tries
   three times, then tells the engine the login was kept.
 * kept: any other 4xx (a proxy's 403, ``invalid_request``). Not retried, not
@@ -224,12 +224,12 @@ class TestTheStatusSurvives:
 
 
 class TestSocialKeepsItsStatusRule:
-    """The social service names no OAuth error, so 400/401/403 stay refusals
-    (kiro-cli's ``is_refresh_token_rejection``); 429 and 5xx stay transient."""
+    """The social service names no OAuth error, so 400/401 are refusals; a 403 keeps
+    the login (it answers 401 for an unknown token); 429 and 5xx stay transient."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "status, refused", [(400, True), (401, True), (403, True), (429, False), (503, False)]
+        "status, refused", [(400, True), (401, True), (403, False), (429, False), (503, False)]
     )
     async def test_status_decides(self, status, refused):
         exc = await _fail(_token(identity="social"), status, "nope")

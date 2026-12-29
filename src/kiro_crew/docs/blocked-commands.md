@@ -26,8 +26,8 @@ Whether your setup reaches the agent depends on what its chat can see:
 | The chat runs on | What `aws` in the chat can read |
 |---|---|
 | The `standard` sandbox tier (the default) | `~/.aws`. Your setup works as it does in your terminal. |
-| The `strict` tier | Nothing of `~/.aws`. No file route works. |
-| The `cc` tier | Only `~/.aws/config`. The supported route is a `credential_process` in that file. |
+| The `strict` tier, on Linux with user namespaces or macOS under Kiro Crew's Seatbelt | Nothing of `~/.aws`. No file route works. |
+| The `cc` tier, on Linux with user namespaces or macOS under Kiro Crew's Seatbelt | Only `~/.aws/config`. The supported route is a `credential_process` in that file. |
 | An agent harness Kiro Crew masks | Nothing of `~/.aws` on any tier; on `codex` only `~/.aws/config`. |
 
 `strict` comes from your sandbox settings (`agent.sandbox`,

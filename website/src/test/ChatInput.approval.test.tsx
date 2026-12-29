@@ -86,6 +86,18 @@ describe('ChatInput approval flow', () => {
     // A card that can take Trust needs no line explaining its absence.
   })
 
+  it.each([
+    ['wake_shared_crew', 'while the Shared Crew preview is on, and someone else may have written in this chat'],
+    ['wake_outside_turn', 'the job may have come from outside your own messages'],
+    ['a_rule_this_build_does_not_know', ''],
+  ])('says why the chat mode did not answer a job wake: %s', (reason, text) => {
+    const state = stateWithApproval()
+    Object.assign(state.chat!.messages[1].meta!, { mode_set_aside: reason })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    if (text) expect(screen.getByTestId('mode-set-aside')).toHaveTextContent(text)
+    else expect(screen.queryByTestId('mode-set-aside')).toBeNull()
+  })
+
   it('keeps the tool label readable on a narrow row, so the buttons wrap below it (#47111)', () => {
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
@@ -1083,7 +1095,7 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     // The optimistic terminate fills the same verbatim error slot the WS retire
     // path does, so it must carry the catalog sentence, not the raw token.
     const rejectedCopy = i18nT('hooks.useWebSocket.approval_rejected')
-    expect(rejectedCopy).toBe('The approval was rejected, so the request was denied.')
+    expect(rejectedCopy).toBe('The approval was rejected. The request was denied.')
     expect(store.getState().chat.subagents.a1.error).toBe(rejectedCopy)
     expect(store.getState().chat.subagents.a1.error).not.toBe('rejected')
     // No longer pending -> the banner unmounts.
