@@ -53,13 +53,13 @@ def _reset_restart_pending_holds(_floor_monkeypatch):
 def _forget_boot_exit_proof():
     """Start each test with the last gateway's exit not read yet.
 
-    ``crash_dump_store.crashed_boot_id`` reads it once per process and keeps it, so
+    ``crash_marks.crashed_boot_id`` reads it once per process and keeps it, so
     a test whose data home holds a crash would otherwise decide for the next; the
     steps of this start's restore are kept the same way.
     """
 
     def clear():
-        module = sys.modules.get("kiro_crew.dashboard.crash_dump_store")
+        module = sys.modules.get("kiro_crew.dashboard.crash_marks")
         if module is not None:
             module._boot_unclean_exit = None
             module._restore_ended.clear()

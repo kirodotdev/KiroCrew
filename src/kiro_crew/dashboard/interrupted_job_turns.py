@@ -49,7 +49,7 @@ from kiro_crew import kept_grants
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard import approval_news
 from kiro_crew.dashboard import background_tasks as dash_bt
-from kiro_crew.dashboard import crash_dump_store, owed_tabs, restart_resume
+from kiro_crew.dashboard import crash_marks, owed_tabs, restart_resume
 
 logger = logging.getLogger(__name__)
 
@@ -536,7 +536,7 @@ def _read_wakes() -> tuple[dict[str, Owed], str, bool]:
     with _disk:
         body = kept_grants.read_record(kept_grants.INTERRUPTED_WAKES_RECORD, _RECORD_KIND)
         path = kept_grants.kept_dir() / kept_grants.INTERRUPTED_WAKES_RECORD
-        if body is None and crash_dump_store.may_exist(path):  # not read (a lock, say)
+        if body is None and crash_marks.may_exist(path):  # not read (a lock, say)
             raise OSError("the wake record could not be read")
     if body is None:
         return {}, "", False
@@ -648,7 +648,7 @@ def wake_after_start(state: Any, owed: dict[str, Owed], record_id: str) -> None:
             dash_bt._spawn(state, _wake_when_ready(state, list(owed), record_id))
             return
     if record_id != _UNREAD:  # a record not read may still hold its turns
-        crash_dump_store.restore_step_ended("wakes")
+        crash_marks.restore_step_ended("wakes")
 
 
 async def _until_back(state: Any, slot_keys: list[str]) -> None:
@@ -680,7 +680,7 @@ async def _wake_when_ready(state: Any, slot_keys: list[str], record_id: str) -> 
         await _until_back(state, slot_keys)
         # After the restore, which reads the record for its budget (:func:`pending_wake_names`).
         if await asyncio.to_thread(_drop, record_id):
-            crash_dump_store.restore_step_ended("wakes")  # the record wakes no one again
+            crash_marks.restore_step_ended("wakes")  # the record wakes no one again
         else:
             # Left on the disk, the record would wake them again at the next start.
             for slot_key in slot_keys:

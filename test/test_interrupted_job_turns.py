@@ -1347,10 +1347,10 @@ async def test_the_wakes_step_of_the_restore_ends_once_no_record_is_left(
     turns, stopped, monkeypatch, record
 ):
     """A record still on the disk would wake its chats again: that restore has not ended."""
-    from kiro_crew.dashboard import crash_dump_store
+    from kiro_crew.dashboard import crash_marks
 
     steps: list[str] = []
-    monkeypatch.setattr(crash_dump_store, "restore_step_ended", steps.append)
+    monkeypatch.setattr(crash_marks, "restore_step_ended", steps.append)
     if record != "none":
         await ijt.record_stop(stopped[0], restart=True)
     if record == "kept":
@@ -1362,7 +1362,7 @@ async def test_the_wakes_step_of_the_restore_ends_once_no_record_is_left(
 @pytest.mark.parametrize("readable", [True, False])
 def test_the_wakes_step_stays_open_when_the_record_cannot_be_read(monkeypatch, readable):
     """A record not read may still hold its turns: its step is not marked ended."""
-    from kiro_crew.dashboard import crash_dump_store
+    from kiro_crew.dashboard import crash_marks
 
     def _read():  # type: ignore[no-untyped-def]
         if not readable:
@@ -1371,7 +1371,7 @@ def test_the_wakes_step_stays_open_when_the_record_cannot_be_read(monkeypatch, r
 
     ended: list[str] = []
     monkeypatch.setattr(ijt, "_read_wakes", _read)
-    monkeypatch.setattr(crash_dump_store, "restore_step_ended", ended.append)
+    monkeypatch.setattr(crash_marks, "restore_step_ended", ended.append)
     owed, record_id = ijt.take_wake()
     ijt.wake_after_start(SimpleNamespace(), owed, record_id)
     assert owed == {} and ended == (["wakes"] if readable else [])
@@ -1379,14 +1379,14 @@ def test_the_wakes_step_stays_open_when_the_record_cannot_be_read(monkeypatch, r
 
 def test_a_wake_record_on_the_disk_that_cannot_be_read_keeps_the_wakes_step_open(monkeypatch):
     """A record still there but unread (a Windows lock) may hold turns: the step stays open."""
-    from kiro_crew.dashboard import crash_dump_store
+    from kiro_crew.dashboard import crash_marks
 
     ended: list[str] = []
     record = kept_grants.kept_dir() / kept_grants.INTERRUPTED_WAKES_RECORD
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text("{}", encoding="utf-8")
     monkeypatch.setattr(kept_grants, "read_record", lambda name, kind: None)
-    monkeypatch.setattr(crash_dump_store, "restore_step_ended", ended.append)
+    monkeypatch.setattr(crash_marks, "restore_step_ended", ended.append)
     owed, record_id = ijt.take_wake()
     ijt.wake_after_start(SimpleNamespace(), owed, record_id)
     assert owed == {} and ended == [] and record.exists()
@@ -1396,7 +1396,7 @@ def test_a_wake_record_whose_lookup_is_denied_keeps_the_wakes_step_open(monkeypa
     """A denied lookup (``exists()`` reads it as missing on 3.14) is not proof the record is gone."""
     import os
 
-    from kiro_crew.dashboard import crash_dump_store
+    from kiro_crew.dashboard import crash_marks
 
     ended: list[str] = []
     record = kept_grants.kept_dir() / kept_grants.INTERRUPTED_WAKES_RECORD
@@ -1408,8 +1408,8 @@ def test_a_wake_record_whose_lookup_is_denied_keeps_the_wakes_step_open(monkeypa
         return real_lstat(path, *a, **kw)
 
     monkeypatch.setattr(kept_grants, "read_record", lambda name, kind: None)
-    monkeypatch.setattr(crash_dump_store.os, "lstat", denied)
-    monkeypatch.setattr(crash_dump_store, "restore_step_ended", ended.append)
+    monkeypatch.setattr(crash_marks.os, "lstat", denied)
+    monkeypatch.setattr(crash_marks, "restore_step_ended", ended.append)
     owed, record_id = ijt.take_wake()
     ijt.wake_after_start(SimpleNamespace(), owed, record_id)
     assert owed == {} and ended == []
@@ -1417,10 +1417,10 @@ def test_a_wake_record_whose_lookup_is_denied_keeps_the_wakes_step_open(monkeypa
 
 def test_no_wake_record_ends_the_wakes_step(monkeypatch):
     """With no record at all the step ends: only a lookup that finds nothing says so."""
-    from kiro_crew.dashboard import crash_dump_store
+    from kiro_crew.dashboard import crash_marks
 
     ended: list[str] = []
-    monkeypatch.setattr(crash_dump_store, "restore_step_ended", ended.append)
+    monkeypatch.setattr(crash_marks, "restore_step_ended", ended.append)
     owed, record_id = ijt.take_wake()
     ijt.wake_after_start(SimpleNamespace(), owed, record_id)
     assert owed == {} and ended == ["wakes"]

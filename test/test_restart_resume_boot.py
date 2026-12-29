@@ -382,10 +382,10 @@ def test_the_dashboard_boot_schedules_the_resume_once_ready_and_never_awaits_it(
 def test_the_chats_step_of_the_restore_ends_once_both_records_are_taken(
     tmp_path, dispatched, monkeypatch, taken
 ):
-    from kiro_crew.dashboard import crash_dump_store, restart_resume
+    from kiro_crew.dashboard import crash_marks, restart_resume
 
     steps: list[str] = []
-    monkeypatch.setattr(crash_dump_store, "restore_step_ended", steps.append)
+    monkeypatch.setattr(crash_marks, "restore_step_ended", steps.append)
     _record(monkeypatch, tmp_path, ["cut"])
     if not taken:
         monkeypatch.setattr(restart_resume, "take_intent_ordered", MagicMock(side_effect=OSError))

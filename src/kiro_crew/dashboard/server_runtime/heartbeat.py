@@ -76,7 +76,7 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
     rotate. Sweeping first keeps empty startup files from aging real stall
     dumps out of the rotation window.
     """
-    from kiro_crew.dashboard.crash_dump_store import crashed_boot_id
+    from kiro_crew.dashboard.crash_marks import crashed_boot_id
     from kiro_crew.session_memory_guard_hold import fresh_lines
 
     # Before the sweep: a clean dump it removes can be the one that says the last

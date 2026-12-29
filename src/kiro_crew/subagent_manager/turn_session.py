@@ -42,7 +42,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
-from kiro_crew.dashboard import crash_dump_store
+from kiro_crew.dashboard import crash_marks
 from kiro_crew.tool_permission import Evidence, Hit, ParentPolicyAuto
 
 from .pid_record import pid_incarnation
@@ -1199,7 +1199,7 @@ async def persist_spawn_records(
             "keep": info.keep,
             "conversation_key": session_key if info.keep else "",
             # The start that ran it: only that start's crash continues it.
-            "boot": crash_dump_store.current_boot_id(),
+            "boot": crash_marks.current_boot_id(),
         }
         # Whether a non-owner's channel turn reached the run (``owner_grants``), in the
         # write that records its session: a restart resumes only a record naming a

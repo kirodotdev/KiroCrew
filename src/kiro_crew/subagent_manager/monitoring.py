@@ -433,7 +433,7 @@ class OrphanStallMonitor(ManagerComponent):
         """
         # Imported here: an ``_impl`` runs on the subagent module's globals.
         from kiro_crew import subagent_crash_resume, subagent_restart_resume
-        from kiro_crew.dashboard import crash_dump_store
+        from kiro_crew.dashboard import crash_marks
         from kiro_crew.subagent_manager.monitoring import _ORPHAN_NOTICE_HOLD_SECS
 
         crash_ids: frozenset[str] = frozenset()
@@ -628,7 +628,7 @@ class OrphanStallMonitor(ManagerComponent):
             logger.warning("Orphan reconciliation failed", exc_info=True)
         finally:
             subagent_crash_resume.release(self._manager, crash_ids)
-            crash_dump_store.restore_step_ended("sub-agents")
+            crash_marks.restore_step_ended("sub-agents")
 
     async def _end_leaked_processes_impl(self) -> None:
         """End the processes a prior gateway run's kills left standing, without a notice.

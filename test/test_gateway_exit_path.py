@@ -1023,7 +1023,7 @@ async def test_a_deadline_in_the_autonudge_drain_names_the_drain_after_the_cut_t
     names its own steps; the one timeout line still names the drain."""
     from slack_gateway_helpers import _make_orchestrator, _mock_sessions
 
-    from kiro_crew.dashboard import crash_dump_store, restart_resume
+    from kiro_crew.dashboard import crash_marks, restart_resume
     from kiro_crew.platform import policy_distribution
 
     _graceful_exit_seams(monkeypatch)
@@ -1031,7 +1031,7 @@ async def test_a_deadline_in_the_autonudge_drain_names_the_drain_after_the_cut_t
     # record stubbed and the policy refresher's stop failing at import, nothing before
     # the drain waits.
     monkeypatch.setattr(gw, "GRACEFUL_SHUTDOWN_SECS", 0)
-    monkeypatch.setattr(crash_dump_store, "mark_planned_exit", AsyncMock())
+    monkeypatch.setattr(crash_marks, "mark_planned_exit", AsyncMock())
     monkeypatch.setattr(restart_resume, "record_running_slots", AsyncMock())
     monkeypatch.delattr(policy_distribution, "stop_refresher")
     orch = _make_orchestrator(test_mode=True)
@@ -1063,7 +1063,7 @@ async def test_the_stop_mark_goes_down_before_any_record(monkeypatch, seams) -> 
     """A kill during the stop is then no crash for the next start."""
     from slack_gateway_helpers import _make_orchestrator, _mock_sessions
 
-    from kiro_crew.dashboard import crash_dump_store, restart_resume
+    from kiro_crew.dashboard import crash_marks, restart_resume
 
     _graceful_exit_seams(monkeypatch)
     calls: list[str] = []
@@ -1071,7 +1071,7 @@ async def test_the_stop_mark_goes_down_before_any_record(monkeypatch, seams) -> 
     async def _note(what: str, *_a: Any, **_kw: Any) -> None:
         calls.append(what)
 
-    monkeypatch.setattr(crash_dump_store, "mark_planned_exit", lambda: _note("mark"))
+    monkeypatch.setattr(crash_marks, "mark_planned_exit", lambda: _note("mark"))
     monkeypatch.setattr(restart_resume, "record_running_slots", lambda *a, **k: _note("chats"))
     orch = _make_orchestrator(test_mode=True)
     orch.sessions = _mock_sessions()

@@ -2,7 +2,7 @@
 
 A planned exit records the runs it cuts (:mod:`kiro_crew.subagent_restart_resume`); a
 crash records nothing. When this start proves the last one crashed after its own restore
-(``crash_dump_store.crashed_boot_id``), the boot sweep takes the runs that start ran
+(``crash_marks.crashed_boot_id``), the boot sweep takes the runs that start ran
 (:func:`crash_set`) through the unchanged ``resume_orphan``, its refusals and its cap.
 A cut chat's Resume refuses (:func:`holds`) until each of its runs is settled, and the
 parents that took a notice go to the gateway's wake (``dashboard/crash_wake.py``).
@@ -52,10 +52,10 @@ async def hold_after_crash(
     manager: Any, orphans: list[dict[str, Any]]
 ) -> tuple[bool, frozenset[str]]:
     """``(crashed, ids)``, each run's chat held until :func:`release`. Never raises."""
-    from kiro_crew.dashboard import crash_dump_store
+    from kiro_crew.dashboard import crash_marks
 
     try:
-        boot = await asyncio.to_thread(crash_dump_store.crashed_boot_id)
+        boot = await asyncio.to_thread(crash_marks.crashed_boot_id)
         if not boot:
             return False, frozenset()
         ids = crash_set(orphans, boot)

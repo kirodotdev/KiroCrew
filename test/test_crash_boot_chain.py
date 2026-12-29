@@ -18,6 +18,7 @@ import pytest
 from kiro_crew import subagent_crash_resume as scr
 from kiro_crew import subagent_restart_resume as srr
 from kiro_crew.dashboard import crash_dump_store as cds
+from kiro_crew.dashboard import crash_marks as marks
 from kiro_crew.dashboard import restart_resume as rr
 
 NOW = 1_800_000_000.0
@@ -82,8 +83,8 @@ class _Chain:
         own dump, which it may fail to do (*opens_dump*).
         """
         self.monkeypatch.setattr(rr, "running_build", lambda: build)
-        self.monkeypatch.setattr(cds, "_boot_unclean_exit", None)  # a new process
-        crashed = cds.crashed_boot_id()
+        self.monkeypatch.setattr(marks, "_boot_unclean_exit", None)  # a new process
+        crashed = marks.crashed_boot_id()
         own, cut = (self.dump(boot) if opens_dump else None), self.cut_by
         name = own.name if own is not None else ""  # what ``current_boot_id`` records
         if reach == "before":
@@ -122,10 +123,10 @@ def chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Chain:
     dumps = tmp_path / "crash-dumps"
     dumps.mkdir()
     monkeypatch.setattr(rr, "running_build", lambda: BUILD)  # the build A records
-    proof = cds.unclean_exit_proven
+    proof = marks.unclean_exit_proven
     monkeypatch.setattr(cds, "get_dumps_dir", lambda: dumps)
     monkeypatch.setattr(
-        cds, "unclean_exit_proven", lambda: proof(dumps, now=NOW, is_pid_alive=lambda _pid: False)
+        marks, "unclean_exit_proven", lambda: proof(dumps, now=NOW, is_pid_alive=lambda _pid: False)
     )
     return _Chain(dumps, monkeypatch)
 

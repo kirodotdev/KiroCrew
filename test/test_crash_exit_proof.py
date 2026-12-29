@@ -1,6 +1,6 @@
 """How a start tells that the gateway before it ended without an orderly exit.
 
-``crash_dump_store.unclean_exit_proven`` reads the newest dump whose owner is
+``crash_marks.unclean_exit_proven`` reads the newest dump whose owner is
 confirmed dead: no clean-exit or planned-exit marker, header-only or with stacks, an
 ``alarm-due=`` heartbeat at most 30 minutes old, and its own restore ended. Dumps are
 written by hand in a tmp dir and their order is set with ``os.utime``; liveness is
@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from kiro_crew.dashboard import crash_dump_store as cds
+from kiro_crew.dashboard import crash_marks as marks
 from kiro_crew.dashboard.restart_resume import _INTENT_MAX_AGE_SECS
 from kiro_crew.testing.wait import wait_until
 
@@ -75,7 +76,7 @@ def _dump(
 
 
 def _proven(dumps: Path, alive=_dead) -> bool:  # type: ignore[no-untyped-def]
-    return bool(cds.unclean_exit_proven(dumps, now=NOW, is_pid_alive=alive))
+    return bool(marks.unclean_exit_proven(dumps, now=NOW, is_pid_alive=alive))
 
 
 def test_a_dead_gateway_without_its_marker_and_a_fresh_heartbeat_is_a_crash(dumps):
@@ -128,7 +129,7 @@ def test_no_dump_and_an_unreadable_dir_are_no_crash(dumps, tmp_path):
 
 def test_the_proof_names_the_crashed_boot(dumps):
     path = _dump(dumps, "a", due=NOW - 60)
-    assert cds.unclean_exit_proven(dumps, now=NOW, is_pid_alive=_dead) == path.name
+    assert marks.unclean_exit_proven(dumps, now=NOW, is_pid_alive=_dead) == path.name
 
 
 def test_a_planned_exit_killed_on_its_way_is_no_crash(dumps):
@@ -180,23 +181,23 @@ def test_a_restore_marker_that_cannot_be_read_proves_nothing(dumps, monkeypatch)
 
 
 def _claimed(dumps: Path, monkeypatch) -> str:  # type: ignore[no-untyped-def]
-    """What a fresh start's :func:`cds.crashed_boot_id` answers over *dumps*."""
-    monkeypatch.setattr(cds, "_boot_unclean_exit", None)
+    """What a fresh start's :func:`marks.crashed_boot_id` answers over *dumps*."""
+    monkeypatch.setattr(marks, "_boot_unclean_exit", None)
     monkeypatch.setattr(cds, "get_dumps_dir", lambda: dumps)
     monkeypatch.setattr(
-        cds, "unclean_exit_proven", lambda: _real_proof(dumps, now=NOW, is_pid_alive=_dead)
+        marks, "unclean_exit_proven", lambda: _real_proof(dumps, now=NOW, is_pid_alive=_dead)
     )
-    return cds.crashed_boot_id()
+    return marks.crashed_boot_id()
 
 
-_real_proof = cds.unclean_exit_proven
+_real_proof = marks.unclean_exit_proven
 
 
 def test_this_start_reads_it_once(dumps, monkeypatch):
     path = _dump(dumps, "a", due=NOW - 60)
     assert _claimed(dumps, monkeypatch) == path.name
     path.with_name(path.name + cds.USED_SUFFIX).unlink()
-    assert cds.crashed_boot_id() == path.name  # cached, not read again
+    assert marks.crashed_boot_id() == path.name  # cached, not read again
 
 
 def test_one_crash_proves_once(dumps, monkeypatch):
@@ -217,7 +218,7 @@ def test_two_starts_at_once_take_it_once(dumps):
     path = _dump(dumps, "a", due=NOW - 60)
     won: list[bool] = []
     starts = [
-        threading.Thread(target=lambda: won.append(cds.record_marker(cds.USED_SUFFIX, path)))
+        threading.Thread(target=lambda: won.append(marks.record_marker(cds.USED_SUFFIX, path)))
         for _ in range(8)
     ]
     for start in starts:
@@ -229,7 +230,7 @@ def test_two_starts_at_once_take_it_once(dumps):
 
 def test_a_used_mark_that_cannot_be_written_proves_nothing(dumps, monkeypatch):
     _dump(dumps, "a", due=NOW - 60)
-    monkeypatch.setattr(cds, "record_marker", lambda *_a: False)
+    monkeypatch.setattr(marks, "record_marker", lambda *_a: False)
     assert _claimed(dumps, monkeypatch) == ""
 
 
@@ -244,7 +245,7 @@ def test_an_older_crash_never_decides_past_a_newer_dump(dumps, monkeypatch, newe
         path.write_text(path.read_text(encoding="utf-8").replace(cds._pid_domain(), "x"), "utf-8")
         os.utime(path, (stamp, stamp))
     alive = lambda probed: probed == os.getpid() + 2  # noqa: E731 -- only the newer one lives
-    assert cds.unclean_exit_proven(dumps, now=NOW, is_pid_alive=alive) == ""
+    assert marks.unclean_exit_proven(dumps, now=NOW, is_pid_alive=alive) == ""
 
 
 @pytest.fixture
@@ -252,7 +253,7 @@ def active_dump(dumps, monkeypatch):  # type: ignore[no-untyped-def]
     """This process's dump."""
     path = _dump(dumps, "me", due=NOW, restored=False)
     monkeypatch.setattr(cds, "_active_dump_file", SimpleNamespace(path=path))
-    monkeypatch.setattr(cds, "_restore_ended", set())
+    monkeypatch.setattr(marks, "_restore_ended", set())
     return path
 
 
@@ -296,17 +297,17 @@ def test_rotation_keeps_a_dump_a_start_just_took(dumps, claim_age, kept):
 def test_the_restore_marker_waits_for_every_step(active_dump):
     marker = active_dump.with_name(active_dump.name + cds.RESTORED_SUFFIX)
     for step in ("chats", "sub-agents"):
-        cds.restore_step_ended(step)
+        marks.restore_step_ended(step)
         assert not marker.exists()
-    cds.restore_step_ended("wakes")
+    marks.restore_step_ended("wakes")
     wait_until(marker.exists)
-    assert cds.current_boot_id() == active_dump.name
+    assert marks.current_boot_id() == active_dump.name
 
 
 def test_a_planned_exit_leaves_its_marker(active_dump):
     import asyncio
 
-    asyncio.run(cds.mark_planned_exit())
+    asyncio.run(marks.mark_planned_exit())
     assert active_dump.with_name(active_dump.name + cds.PLANNED_EXIT_SUFFIX).exists()
     cds._unlink_clean_exit_marker(active_dump)
     assert not active_dump.with_name(active_dump.name + cds.PLANNED_EXIT_SUFFIX).exists()
@@ -328,7 +329,7 @@ def test_the_watchdog_setup_reads_it_before_its_dump_sweep(monkeypatch):
         calls.append("sweep")
         raise _Stop
 
-    monkeypatch.setattr(cds, "unclean_exit_proven", lambda: calls.append("proof") or False)
+    monkeypatch.setattr(marks, "unclean_exit_proven", lambda: calls.append("proof") or False)
     monkeypatch.setattr(server, "sweep_stale_dumps", _sweep)
     with pytest.raises(_Stop):
         asyncio.run(heartbeat._open_loop_watchdog({}))

@@ -2,7 +2,7 @@
 
 The reconciler runs for real on a tmp_path home, as in ``test_subagent_restart_resume``:
 the continuation is a recorder, the conversation files are reported present and every
-recorded pid is dead. Which boot crashed is injected (``crash_dump_store.crashed_boot_id``);
+recorded pid is dead. Which boot crashed is injected (``crash_marks.crashed_boot_id``);
 ``test_crash_exit_proof`` covers it.
 """
 
@@ -18,7 +18,7 @@ import pytest
 from kiro_crew import subagent_crash_resume as scr
 from kiro_crew import subagent_persistence as sp
 from kiro_crew import subagent_restart_resume as rr
-from kiro_crew.dashboard import crash_dump_store
+from kiro_crew.dashboard import crash_dump_store, crash_marks
 from kiro_crew.subagent import SubagentManager
 from kiro_crew.testing.wait import async_wait_until
 
@@ -60,7 +60,7 @@ def _parent_tab_restored():
 
 
 def _crashed(monkeypatch, crashed: bool = True) -> None:
-    monkeypatch.setattr(crash_dump_store, "crashed_boot_id", lambda: BOOT if crashed else "")
+    monkeypatch.setattr(crash_marks, "crashed_boot_id", lambda: BOOT if crashed else "")
 
 
 def _cut_run(agent_id: str, *, parent: str = PARENT, started: bool = True, **state) -> None:
@@ -140,7 +140,7 @@ async def test_after_a_crash_the_cut_runs_continue_and_the_lost_ones_wake_their_
     monkeypatch,
 ):
     steps: list[str] = []
-    monkeypatch.setattr(crash_dump_store, "restore_step_ended", steps.append)
+    monkeypatch.setattr(crash_marks, "restore_step_ended", steps.append)
     _crashed(monkeypatch)
     _cut_run("run1")
     _cut_run("run2")

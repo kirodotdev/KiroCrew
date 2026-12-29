@@ -841,9 +841,14 @@ async def _handle_restart(
                 except Exception:
                     logger.debug("Restart refusal notification failed", exc_info=True)
                 return
-        from kiro_crew.dashboard import crash_dump_store, interrupted_job_turns, tab_restore
+        from kiro_crew.dashboard import (
+            crash_dump_store,
+            crash_marks,
+            interrupted_job_turns,
+            tab_restore,
+        )
 
-        await crash_dump_store.mark_planned_exit()  # before any record (``_shutdown``)
+        await crash_marks.mark_planned_exit()  # before any record (``_shutdown``)
         # A chat built after the records and the save below would miss them.
         await tab_restore.stop(orch.dashboard_state)
         # The exit skips the gateway's _shutdown, which records these: done here, before

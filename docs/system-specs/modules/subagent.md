@@ -6165,7 +6165,7 @@ its session reports that failure instead of the notice. Pinned by
 
 **After an unplanned exit the cut runs continue too, and an idle parent chat is woken**
 (`subagent_crash_resume.py`, `dashboard/crash_wake.py`). A crash records nothing, so the
-start reads how the last gateway ended (`crash_dump_store.unclean_exit_proven`, read once
+start reads how the last gateway ended (`crash_marks.unclean_exit_proven`, read once
 per process by `crashed_boot_id`, first by whichever of the boot sweep or the watchdog
 setup asks, before the watchdog's dump sweep removes the dumps that could decide). Each
 start's crash dump is its boot id, and three markers sit beside it, removed with it:
