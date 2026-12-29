@@ -309,8 +309,8 @@ def _handoff_seq(key: str, provider: Any) -> int:
     return held[2] if held is not None and held[0] is provider else 0
 
 
-async def _cancel_running(turn: Any, provider: Any) -> None:
-    """Cancel the engine's turn, unless the wake being dropped already ended there.
+async def _cancel_running(turn: Any, provider: Any) -> bool:
+    """Cancel the engine's turn, unless the wake being dropped already ended there (False).
 
     ``session/cancel`` names only the session: once this wake's ``turn_end`` was queued
     the engine may run the next job's wake, which a cancel would end.
@@ -319,11 +319,12 @@ async def _cancel_running(turn: Any, provider: Any) -> None:
 
     seq = getattr(turn, "_wake_seq", 0)
     if seq and bt.provider_job_wake_seq(provider)[1] >= seq:
-        return
+        return False
     try:
         await provider.cancel()
     except Exception:  # noqa: BLE001 -- the turn then ends on its own
         logger.debug("cancelling a dropped wake turn failed", exc_info=True)
+    return True
 
 
 def _handoff_read(key: str, provider: Any) -> None:
@@ -741,12 +742,13 @@ async def _run_one(
                 if _closing(thread.sessions, key):
                     return False
                 _take_origin(key, provider)
-                await _drain(
+                cut = await _drain(
                     turn,
                     provider,
                     "wake_turn_capped",
                     cap_pause=pause if pause_began or key in _CAP_NOTICE_OWED else None,
                 )
+                await _tell_model_capped(provider, pause[0], cut)
             else:
                 deliver, again = await _stream(turn, provider, stop_gen)
                 if deliver:
@@ -861,15 +863,18 @@ def stop_pressed(turn: Any) -> bool:
 
 async def _drain(
     turn: Any, provider: Any, why: str, *, cap_pause: tuple[float, bool] | None = None
-) -> None:
+) -> bool:
     """Read a wake turn nothing may post: cancel it at its first event, refuse its asks.
+    Whether that cancel, and no Stop, cut it.
 
     *why* is the audit reason of each refused ask. *cap_pause*, the pause's
     ``(ends, gateway)``, tells the thread once that a wake cap paused its wakes.
     """
+    from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
     from kiro_crew.slack import handler as h
 
     first = True
+    cut = False
     from kiro_crew.slack.thread_trust import end_grants_on_turn_event
 
     async for event in provider.stream_unsolicited():
@@ -877,7 +882,7 @@ async def _drain(
         end_grants_on_turn_event(turn.session_key, event)
         if first:
             first = False
-            await _cancel_running(turn, provider)
+            cut = await _cancel_running(turn, provider)
             if (
                 cap_pause is not None
                 and not await hold_now(turn.channel)
@@ -902,12 +907,13 @@ async def _drain(
                     if gateway
                     else (_WAKE_CAP_NOTICE, dash_bt.WAKE_CAP)
                 )
-                left = ends - time.monotonic()
+                from kiro_crew.dashboard.background_stop_notices import minutes_left
+
                 try:
                     await _post_notice(
                         turn.slack,
                         turn.channel,
-                        notice.format(cap=cap, minutes=max(1, int(left // 60))),
+                        notice.format(cap=cap, minutes=minutes_left(ends)),
                         turn.reply_ts,
                     )
                 except Exception:  # noqa: BLE001 -- the pause holds either way
@@ -921,7 +927,22 @@ async def _drain(
             turn._wake_compacted = True
         elif event.kind == h.EVENT_COMPLETE:
             await _recover_unacked_cancel(turn, event)
+            # The turn may end or fail by itself while the cancel is on its way.
+            cut = cut and event.stop_reason == TURN_STOP_REASON_CANCELLED
             break
+    return cut and not stop_pressed(turn)
+
+
+async def _tell_model_capped(provider: Any, ends: float, cut: bool) -> None:
+    """Tell the thread's model that the limit, until *ends*, *cut* its turn: once a pause."""
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard import background_stop_notices as notices
+    from kiro_crew.slack import handler as h
+
+    session_id, _backend = bt.provider_session(provider)
+    state = h.get_dashboard_state()
+    if state is not None and session_id:
+        await notices.tell_model_turns_paused(state, provider, session_id, ends, lambda: cut)
 
 
 async def _recover_unacked_cancel(turn: Any, event: Any) -> None:
