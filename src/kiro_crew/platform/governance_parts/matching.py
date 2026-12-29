@@ -724,7 +724,7 @@ def register_matcher(name: str, fn: Callable[[str, str], bool]) -> None:
     _MATCHERS[name] = fn
 
 
-def url_policy_hosts(url: object) -> Tuple[str, ...]:
+def url_policy_hosts(url: object, *, keep_root_dot: bool = False) -> Tuple[str, ...]:
     """Every host a client could connect to for *url*, for a ``host``-matcher list item.
 
     A policy that names hosts is only as strong as the host it is asked about, and
@@ -737,7 +737,9 @@ def url_policy_hosts(url: object) -> Tuple[str, ...]:
     returned here is permitted.
 
     Each reading is lower-cased and loses any IPv6 zone and terminal DNS root
-    dot, so entries are written without the dot. An IP literal is asked in canonical form only
+    dot, so entries are written without the dot. With *keep_root_dot* a host
+    reading that ends in a root dot keeps one, for a caller whose deny judges
+    both spellings and whose allow reads the host as written. An IP literal is asked in canonical form only
     (dotted IPv4, compressed IPv6), so an IP entry names a host in that form. A
     non-ASCII reading is not asked, because no client sends it as written; the
     clients that encode it supply the ``xn--`` form they do send. Every other
@@ -799,11 +801,12 @@ def url_policy_hosts(url: object) -> Tuple[str, ...]:
         if ":" in spelled and "%" in spelled:
             spelled = spelled.split("%", 1)[0]
         bare = spelled.rstrip(".")
+        dot = "." if keep_root_dot and spelled.endswith(".") else ""
         ip = _canonical_ip(bare)
         if ip:
             # An IP literal is asked in canonical form only, whatever spelling the
             # resolver accepts (``167772165``, ``0x0a000005``, ``::ffff:10.0.0.5``).
-            _keep(ip)
+            _keep(ip + dot)
             continue
         if not bare.isascii():
             # Not ASCII: no client sends it as written. The clients that
@@ -812,7 +815,7 @@ def url_policy_hosts(url: object) -> Tuple[str, ...]:
         # Any other ASCII reading is asked as read, even an odd one
         # (``clip+one.blocked.example``): a resolver may still answer for it, so
         # a deny glob must see it, and an allow list refuses it.
-        _keep(bare)
+        _keep(bare + dot)
     if not hosts:
         # No reading is a host a client would send: ``""``, which an allow list
         # refuses.

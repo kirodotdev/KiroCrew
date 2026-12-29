@@ -18,6 +18,7 @@ from kiro_crew.platform.governance_parts.matching import (
     _Marker,
     _UnmatchableCommand,
     _url_host,
+    url_policy_hosts,
 )
 from kiro_crew.platform.guest_paths import (
     GuestPath,
@@ -31,6 +32,32 @@ from kiro_crew.platform.tool_paths import (
     is_edit_call,
     target_paths,
 )
+
+
+def egress_hosts(url: str) -> Tuple[str, ...]:
+    """Every host a ``host``-matcher list is asked about for *url*; ``()`` when it names none.
+
+    ``()`` when ``_url_host`` finds no network host (``file:``, ``mailto:``,
+    ``s3:``), as before. Otherwise the host as ``_url_host`` reads it, plus every
+    reading ``url_policy_hosts`` gives (percent-decoded, backslash, IDNA, numeric
+    IP), so a deny that names the plain host or IP refuses each spelling, and an
+    allow admits only when every reading is allowed. A scheme-less input is read
+    as ``http``. Each host reading keeps its own root dot, so an allow entry
+    written as ``example.test.`` still admits that spelling and a deny, which
+    also judges a host without its root dot, still refuses it.
+    """
+    host = _url_host(url)
+    if not host:
+        return ()
+    text = url.strip()
+    if "://" not in text:
+        text = "http:" + text if text.startswith("//") else "http://" + text
+    hosts = [host]
+    for reading in url_policy_hosts(text, keep_root_dot=True):
+        if reading and reading not in hosts:
+            hosts.append(reading)
+    return tuple(hosts)
+
 
 CU_CLASS_OBSERVE = "observe"
 
@@ -454,8 +481,7 @@ def classify_tool_args(
         if params is not None:
             edit_url = params.get("url") or params.get("uri")
             if isinstance(edit_url, str) and edit_url:
-                edit_host = _url_host(edit_url)
-                if edit_host:
+                for edit_host in egress_hosts(edit_url):
                     edit_pairs.append(("network.egress", edit_host))
         return tuple(edit_pairs)
     if params is None:
@@ -472,15 +498,13 @@ def classify_tool_args(
             pairs.append(("filesystem.read", _TRUNCATED_SCAN_ITEM))
     elif tool_kind == _KIND_FETCH:
         if isinstance(url, str) and url:
-            host = _url_host(url)
-            if host:
+            for host in egress_hosts(url):
                 pairs.append(("network.egress", host))
     elif not has_command:
         # Unknown/empty kind and NOT a shell command: infer from param shape so
         # an edit/fetch is not silently ungoverned when the backend omits `kind`.
         if isinstance(url, str) and url:
-            host = _url_host(url)
-            if host:
+            for host in egress_hosts(url):
                 pairs.append(("network.egress", host))
         for path in paths:
             # Can't distinguish read from write without the kind → apply both

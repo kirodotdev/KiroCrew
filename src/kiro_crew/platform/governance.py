@@ -1663,5 +1663,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         classify_tool_args,
         classify_tool_title,
         computer_use_action_classes,
+        egress_hosts,
         mcp_title_to_ref,
     )

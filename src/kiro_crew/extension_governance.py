@@ -37,7 +37,7 @@ which stats the profiles directory, so an async caller runs it off the event loo
 from __future__ import annotations
 
 import logging
-from typing import Optional, Sequence
+from typing import Optional, Sequence, Tuple
 
 from kiro_crew import edition
 
@@ -61,8 +61,12 @@ def _denied(
     audit: bool = True,
     unknown: str = "",
     fail_closed: bool = True,
+    also: Tuple[str, ...] = (),
 ) -> Optional[str]:
     """The denial reason for *item* in *scope* on the host surface, or ``None``.
+
+    *also* lists more items judged with *item* against one profile snapshot; the
+    first one refused is the answer and the item the audit record names.
 
     *unknown* names a missing input: then any governed answer refuses with it, and
     only an ungoverned scope permits, because a list cannot judge what it is not
@@ -76,18 +80,52 @@ def _denied(
     from kiro_crew.platform.context import PlatformCompositionError
 
     try:
-        from kiro_crew.platform.governance_profiles import HOST_SESSION_KEY, governance_permits
-
-        decision = governance_permits(
-            scope, item, session_key=HOST_SESSION_KEY, log_warning=False, fail_closed=fail_closed
+        from kiro_crew.platform.governance_profiles import (
+            HOST_SESSION_KEY,
+            governance_permits,
+            governance_permits_each,
         )
-        if getattr(decision, "layer", None) == "" and edition.is_lts():
+
+        if also:
+            decisions = governance_permits_each(
+                scope,
+                (item, *also),
+                session_key=HOST_SESSION_KEY,
+                log_warning=False,
+                fail_closed=fail_closed,
+            )
+        else:
+            decisions = {
+                item: governance_permits(
+                    scope,
+                    item,
+                    session_key=HOST_SESSION_KEY,
+                    log_warning=False,
+                    fail_closed=fail_closed,
+                )
+            }
+        if edition.is_lts():
             # ``governance_permits`` answers "ungoverned" when there is no ceiling
             # and no profile (left to the LTS gate, RFC phase 2). These keys
             # answer the LTS baseline there instead.
             from kiro_crew.platform.governance import resolve
 
-            decision = resolve(None, None, scope, item)
+            decisions = {
+                each: (
+                    resolve(None, None, scope, each)
+                    if getattr(answer, "layer", None) == ""
+                    else answer
+                )
+                for each, answer in decisions.items()
+            }
+        item, decision = next(
+            (
+                (each, answer)
+                for each, answer in decisions.items()
+                if not getattr(answer, "permitted", False)
+            ),
+            (item, decisions[item]),
+        )
     except PlatformCompositionError:
         if fail_closed:
             logger.warning("%s: governance unavailable (PlatformCompositionError); denying", action)
@@ -227,13 +265,20 @@ def registry_host_denied(kind: str, api_base: str) -> Optional[str]:
     governance error admits (logged and audited as ``governance_degraded``), as
     Discover did before the key existed: only a policy that names it narrows.
 
+    Every host a client could read *api_base* as is judged (``egress_hosts``)
+    against one profile snapshot, and the first refusal is the answer, so a
+    percent, backslash or numeric-IP spelling of a denied host is refused as the
+    plain host is.
+
     Reads the profile store: call it off the event loop.
     """
-    from kiro_crew.platform.governance_parts.matching import _url_host
+    from kiro_crew.platform.governance_parts.tool_calls import egress_hosts
 
+    hosts = egress_hosts(api_base or "") or ("",)
     return _denied(
         REGISTRY_HOSTS_SCOPE,
-        _url_host(api_base or ""),
+        hosts[0],
         action=f"registry:{kind}",
         fail_closed=False,
+        also=hosts[1:],
     )
