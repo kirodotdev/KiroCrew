@@ -108,6 +108,16 @@ When you reach a 5-hour or weekly limit, open Settings > Kiro account. You now s
 
 **Desktop app.** On Windows, the window no longer grows a little at each restart, and the app no longer hangs on the loading screen after an update. On a Mac, the background service now starts the updated version. If you still get the old version, run `kirocrew service install` once in a terminal.
 
+## [0.17.1] - 2026-12-28
+
+You can now sign in to Kiro Crew with a Kiro profile in AWS GovCloud (US). This hot patch for 0.17.0 also fixes a retry issue in Bots that run on Claude Code.
+
+### Notable fixes
+
+**AWS GovCloud (US).** Under Settings > Kiro account, Company SSO and Work account now accept a Kiro profile in either us-gov-west-1 or us-gov-east-1 instead of stopping at "Kiro refused to list your profiles". Chat and your credit balance work with that sign-in too. With Company SSO you can leave AWS Region empty, and Kiro Crew takes the GovCloud Region from your start URL.
+
+**Bots on Claude Code.** If a request fails before Claude answers, the Bot no longer resends its background information on the next try. Repeated failures, such as those caused by an expired Claude sign-in, no longer fill the chat's history with copies of that information.
+
 ## [0.17.0] - 2026-12-17
 
 In Kiro Crew 0.17.0, Kiro Agent runs only on Kiro Crew's own engine, and a new approval card shows the whole command. Settings > Display > Theme adds two holiday themes, Kiro Christmas and Kiro New Year. Linux gets a built-in Computer Use driver, each chat browses in its own window, and file changes show whole at any size.
