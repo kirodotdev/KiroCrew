@@ -265,7 +265,7 @@ MINI_LANE = {
 def test_a_lane_file_that_runs_no_test_fails_the_comparison(tmp_path):
     """Under xdist a module that fails to import exits 1, the exit of an ordinary red, and
     reports no test: the plugin records it under the file's own id, and ``compare`` fails
-    each listed file that ran no test."""
+    each listed file that ran no test. A file the list does not name is not collected."""
     spec = importlib.util.spec_from_file_location(
         "ci_runtime_fabric_on_lane_e2e_helper", ROOT / "scripts" / "ci_runtime_fabric_on_lane.py"
     )
@@ -278,11 +278,12 @@ def test_a_lane_file_that_runs_no_test_fails_the_comparison(tmp_path):
         path.mkdir()
     for name, text in MINI_LANE.items():
         (root / name).write_text(text, encoding="utf-8")
+    (root / "test_not_listed.py").write_text("def test_no():\n    assert 0\n", encoding="utf-8")
     files = sorted(name for name in MINI_LANE if name.startswith("test_"))
     (report / "files.txt").write_text("".join(f"{f}\n" for f in files), encoding="utf-8")
     argv = [sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "-p"]
     argv += ["no:platformdirs", "-q", "-n", "2", "-p", PLUGIN_NAME]
-    argv += [f"--rf-on-report-dir={report}", *files]
+    argv += [f"--rf-on-report-dir={report}", f"--rf-on-files={report / 'files.txt'}", "."]
     proc = subprocess.run(
         argv,
         cwd=root,

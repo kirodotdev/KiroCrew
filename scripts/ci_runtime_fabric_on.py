@@ -23,6 +23,11 @@ pins both.
 ``FLOOR_PINS`` are the tests that assert the floor holds the switch off. This plugin
 overrides that floor on purpose, so it skips them.
 
+With ``--rf-on-files FILE`` only the test files FILE names, one path under the rootdir a
+line, are collected from the directories on the command line. Named one by one there
+instead, each makes pytest list its whole directory again: 312 files of ``test/`` are not
+collected in eight minutes.
+
 With ``--rf-on-report-dir DIR`` every process writes ``probe-<worker>.json``: how many
 tests read the switch on, and off, at setup. The controller also writes
 ``outcomes.tsv``, each node id and its outcome: ``error`` is a failed setup and
@@ -57,6 +62,7 @@ _XDIST_GROUP = re.compile(r"@[^\[\]@/:]+$")
 _PROBE = {"on": 0, "off": 0}
 _OUTCOMES: dict[str, str] = {}
 _STATE: dict[str, object] = {}
+_LISTED: set[Path] = set()
 
 
 def node_id(nodeid: str) -> str:
@@ -70,11 +76,27 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=None,
         help="write probe-<worker>.json and, from the controller, outcomes.tsv here",
     )
+    parser.addoption(
+        "--rf-on-files",
+        default=None,
+        help="collect only the test files this file names, one path under the rootdir a line",
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:
     _STATE["report_dir"] = config.getoption("--rf-on-report-dir")
     _STATE["worker"] = hasattr(config, "workerinput")
+    named = config.getoption("--rf-on-files")
+    if named:
+        lines = Path(named).read_text(encoding="utf-8").splitlines()
+        _LISTED.update(config.rootpath / line for line in lines if line)
+
+
+def pytest_ignore_collect(collection_path: Path) -> bool | None:
+    """Leave out a test file ``--rf-on-files`` does not name; say nothing of any other path."""
+    if not _LISTED or collection_path in _LISTED or not collection_path.name.startswith("test_"):
+        return None
+    return True if collection_path.suffix == ".py" else None
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
