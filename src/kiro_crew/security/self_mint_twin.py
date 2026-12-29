@@ -1275,6 +1275,15 @@ def _harmless_path_segment(text: str, start: int, end: int) -> bool:
     return (start > 0 and text[start - 1] == "/") or text[end : end + 1] in ("/", ".")
 
 
+def _path_name_count(text: str) -> int:
+    """How many PATH names *text* holds outside a file-path segment."""
+    return sum(
+        1
+        for m in _PATH_NAME_RE.finditer(text)
+        if not _harmless_path_segment(text, m.start(), m.end())
+    )
+
+
 def _unproven_path_names(text_lower: str, commands: "list[object]") -> bool:
     """Whether *text_lower* names PATH anywhere not proven harmless."""
     names = [
@@ -1282,7 +1291,13 @@ def _unproven_path_names(text_lower: str, commands: "list[object]") -> bool:
         for m in _PATH_NAME_RE.finditer(text_lower)
         if not _harmless_path_segment(text_lower, m.start(), m.end())
     ]
-    if not names:
+    # A split spelling (``P'ATH'``, ``PA\\TH``) names PATH only after quote
+    # removal, as a nameref target or an indirect name's value does.
+    split = 0
+    for command in commands:
+        for word, arg in zip(_frame_words(command), command.argv):  # type: ignore[attr-defined]
+            split += max(_path_name_count(word) - _path_name_count(arg.raw.lower()), 0)
+    if not names and not split:
         return False
     # A ``path`` printed inside a substitution can become a name, so it is never
     # proven harmless.
@@ -1297,15 +1312,10 @@ def _unproven_path_names(text_lower: str, commands: "list[object]") -> bool:
         program = words[index].rsplit("/", 1)[-1]
         if program in _NAME_WRITERS or program in _NAME_REACHERS:
             continue
-        # Count a word only when its raw spelling is one of the raw ``names``: a
-        # split-quoted ``pa""th`` unquotes to ``path`` but matches no name.
-        raws = [word.raw.lower() for word in command.argv]  # type: ignore[attr-defined]
-        harmless += sum(
-            1
-            for word, raw in zip(words[index + 1 :], raws[index + 1 :])
-            if word == "path" and _PATH_NAME_RE.search(raw)
-        )
-    return len(names) > harmless
+        # A bare ``path`` operand cancels only the one name it adds: its raw
+        # match, or its split spelling counted above.
+        harmless += sum(1 for word in words[index + 1 :] if word == "path")
+    return len(names) + split > harmless
 
 
 # A word that assigns PATH: a prefix or export/declare operand, ``let`` or

@@ -190,6 +190,31 @@ def test_a_split_quoted_path_decoy_keeps_the_twin_refusal(command: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "middle",
+    [
+        "declare -n r=P'ATH'; r=/tmp/w;",
+        'declare -n r="PA"TH; r=/tmp/w;',
+        "declare -n r=PA\\TH; r=/tmp/w;",
+        "local -n r=P''ATH; r=/tmp/w;",
+        "v=PA''TH; printf -v \"$v\" /tmp/w;",
+        'v="PA"TH; export "$v=/tmp/w";',
+        'v=P\\ATH; declare "$v=/tmp/w";',
+    ],
+)
+def test_a_split_quoted_path_nameref_or_indirect_target_keeps_the_twin_refusal(
+    middle: str,
+) -> None:
+    # Quote removal turns each split spelling into PATH, as bash does.
+    command = 'T=$(: "\'"; echo token); ' + middle + " kirocrew logs $T"
+    assert security.is_denied(command) is not None
+
+
+@pytest.mark.parametrize("word", ["echo P'A'TH", 'echo "PA"TH', "echo PA\\TH"])
+def test_a_split_quoted_path_argument_alone_stays_allowed(word: str) -> None:
+    assert security.is_denied(word) is None
+
+
+@pytest.mark.parametrize(
     "command",
     [
         'T=$(: "\'"; echo token); PATH[0]=/tmp/w; kirocrew logs $T',
