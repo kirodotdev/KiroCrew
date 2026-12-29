@@ -310,6 +310,11 @@ def _organization_store(path: Path, profile: str | None) -> None:
         # A commercial organization keeps its credits, with or without whoami's ARN.
         (json.dumps({"arn": _COMMERCIAL_ARN}), _COMMERCIAL_ARN, [api._USAGE_ENDPOINT]),
         (json.dumps({"arn": _COMMERCIAL_ARN}), None, [api._USAGE_ENDPOINT]),
+        (
+            json.dumps({"arn": _COMMERCIAL_ARN.replace("us-east-1", "eu-central-1")}),
+            None,
+            ["https://management.eu-central-1.kiro.dev/"],
+        ),
         # A GovCloud one is read at its own host, and never for a commercial profile.
         (json.dumps({"arn": _GOV_ARN}), _GOV_ARN, [_GOV_WEST]),
         (json.dumps({"arn": _GOV_ARN}), None, [_GOV_WEST]),
@@ -347,6 +352,37 @@ def test_an_organization_token_is_read_where_its_selected_profile_is(
     result = api.fetch_usage_limits(expected_arn)
     assert list(dict.fromkeys(endpoint for _target, endpoint in calls)) == asked
     assert (result.usage is not None) is bool(asked)
+
+
+def test_an_identity_center_region_does_not_pick_the_commercial_usage_host(tmp_path, monkeypatch):
+    """It is the Identity Center's Region; the profile can be in us-east-1."""
+    store = tmp_path / "data.sqlite3"
+    expires = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    with contextlib.closing(sqlite3.connect(store)) as db, db:
+        db.execute("CREATE TABLE auth_kv (key TEXT, value TEXT)")
+        db.execute("CREATE TABLE state (key TEXT, value TEXT)")
+        db.execute(
+            "INSERT INTO auth_kv VALUES (?, ?)",
+            (
+                "kirocli:odic:token",
+                json.dumps({"access_token": "at", "expires_at": expires}),
+            ),
+        )
+        db.execute("INSERT INTO state VALUES ('auth.idc.region', 'eu-central-1')")
+    asked: list[str] = []
+
+    def _post(_token, _target, _payload, *, endpoint, **_kwargs):
+        asked.append(endpoint)
+        return None
+
+    monkeypatch.setattr(api.hooks, "emit_internal_read_audit", lambda *_a: True)
+    monkeypatch.setattr(api.hooks, "safe_read_file_internal", lambda _id: None)
+    monkeypatch.setattr(api, "_CLI_SQLITE_DBS", (store,))
+    monkeypatch.setattr(api, "_OTHER_SQLITE_DBS", ())
+    monkeypatch.setattr(api, "_PROFILE_ARN_CACHE", {})
+    monkeypatch.setattr(api, "_post", _post)
+    api.fetch_usage_limits(None)
+    assert list(dict.fromkeys(asked)) == [api._USAGE_ENDPOINT]
 
 
 @pytest.mark.parametrize(
