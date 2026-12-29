@@ -2420,8 +2420,13 @@ the account the newest caller read.
   written; the notice row does. It also never says that the person knows, because a
   Bot's chat hides that row and a linked Slack thread gets none: it asks the agent to say
   so. It is no other sender's words: a scheduled job's
-  report turn keeps the job's mode, and a Slack member keeps their own cards. A later
-  request of that kind that lands, or any project change, drops a line still waiting. A
+  report turn keeps the job's mode, and a Slack member keeps their own cards. Each refused
+  request gets its own line, so two refused loops are two lines and a third that lands
+  arms neither. A project change is the exception: only the newest counts, so a later
+  refusal replaces its waiting line, and one that lands, or the person's own, drops it. A
+  channel turn's settle takes the lines it read off the queue by their text, so one
+  dropped meanwhile leaves the rest settled
+  (`queue_drain.read_tab_notices`). A
   turn with no slot (a messaging channel) gets neither, and cannot switch projects.
   `chat_tag`, `chat_rename`, `suggest_followup` and `section_marker` failures past the
   user-origin gate show on their tool row alone. A stop that did
