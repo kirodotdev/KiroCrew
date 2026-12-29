@@ -2589,7 +2589,9 @@
         "wake_waits_body": "“{{text}}” was due {{due}}. It comes when you open the chat.",
         "wake_waits_event_body": "It was due {{due}}. It comes when you open the chat.",
         "wake_chat_deleted_title": "Wake-up of a deleted chat",
-        "wake_chat_deleted_body": "“{{text}}” was due {{due}}. Its chat is deleted, so it cannot come."
+        "wake_chat_deleted_body": "“{{text}}” was due {{due}}. Its chat is deleted, so it cannot come.",
+        "wake_bot_deleted_title": "Wake-up of a deleted Bot",
+        "wake_bot_deleted_body": "“{{text}}” was due {{due}}. Its Bot is deleted, so it cannot come."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",

@@ -4448,7 +4448,9 @@
         "wake_waits_body": "«\u00a0{{text}}\u00a0» était prévu le {{due}}. Il arrivera quand tu ouvriras la conversation.",
         "wake_waits_event_body": "Il était prévu le {{due}}. Il arrivera quand tu ouvriras la conversation.",
         "wake_chat_deleted_title": "Réveil d’une conversation supprimée",
-        "wake_chat_deleted_body": "«\u00a0{{text}}\u00a0» était prévu le {{due}}. Sa conversation est supprimée, il ne peut donc pas arriver."
+        "wake_chat_deleted_body": "«\u00a0{{text}}\u00a0» était prévu le {{due}}. Sa conversation est supprimée, il ne peut donc pas arriver.",
+        "wake_bot_deleted_title": "Réveil d’un Bot supprimé",
+        "wake_bot_deleted_body": "«\u00a0{{text}}\u00a0» était prévu le {{due}}. Son Bot est supprimé, il ne peut donc pas arriver."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",

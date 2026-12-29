@@ -4370,7 +4370,9 @@
         "wake_waits_body": "„{{text}}“ war fällig am {{due}}. Es kommt, wenn du den Chat öffnest.",
         "wake_waits_event_body": "Es war fällig am {{due}}. Es kommt, wenn du den Chat öffnest.",
         "wake_chat_deleted_title": "Wecken eines gelöschten Chats",
-        "wake_chat_deleted_body": "„{{text}}“ war fällig am {{due}}. Der Chat ist gelöscht, deshalb kann es nicht kommen."
+        "wake_chat_deleted_body": "„{{text}}“ war fällig am {{due}}. Der Chat ist gelöscht, deshalb kann es nicht kommen.",
+        "wake_bot_deleted_title": "Wecken für einen gelöschten Bot",
+        "wake_bot_deleted_body": "„{{text}}“ war fällig am {{due}}. Der Bot ist gelöscht, deshalb kann es nicht kommen."
       },
       "notificationBanner": {
         "dismiss_notification": "Benachrichtigung schließen",
