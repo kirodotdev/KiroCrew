@@ -4412,7 +4412,9 @@
         "wake_waits_body": "«{{text}}» estaba prevista para el {{due}}. Llegará cuando abras el chat.",
         "wake_waits_event_body": "Estaba prevista para el {{due}}. Llegará cuando abras el chat.",
         "wake_chat_deleted_title": "Activación de un chat eliminado",
-        "wake_chat_deleted_body": "«{{text}}» estaba prevista para el {{due}}. Su chat está eliminado, así que no puede llegar."
+        "wake_chat_deleted_body": "«{{text}}» estaba prevista para el {{due}}. Su chat está eliminado, así que no puede llegar.",
+        "wake_bot_deleted_title": "Activación de un Bot eliminado",
+        "wake_bot_deleted_body": "«{{text}}» estaba prevista para el {{due}}. Su Bot está eliminado, así que no puede llegar."
       },
       "notificationBanner": {
         "dismiss_notification": "Descartar notificación",

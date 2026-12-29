@@ -4256,7 +4256,9 @@
         "wake_waits_body": "‘{{text}}’ 예정 시각: {{due}}. 채팅을 열면 도착합니다.",
         "wake_waits_event_body": "예정 시각: {{due}}. 채팅을 열면 도착합니다.",
         "wake_chat_deleted_title": "삭제된 채팅의 깨우기",
-        "wake_chat_deleted_body": "‘{{text}}’ 예정 시각: {{due}}. 채팅이 삭제되어 도착할 수 없습니다."
+        "wake_chat_deleted_body": "‘{{text}}’ 예정 시각: {{due}}. 채팅이 삭제되어 도착할 수 없습니다.",
+        "wake_bot_deleted_title": "삭제된 Bot의 깨우기",
+        "wake_bot_deleted_body": "‘{{text}}’ 예정 시각: {{due}}. Bot이 삭제되어 도착할 수 없습니다."
       },
       "notificationBanner": {
         "dismiss_notification": "알림 닫기",

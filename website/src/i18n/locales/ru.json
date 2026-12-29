@@ -4490,7 +4490,9 @@
         "wake_waits_body": "«{{text}}»: срок был {{due}}. Придёт, когда ты откроешь чат.",
         "wake_waits_event_body": "Срок был {{due}}. Придёт, когда ты откроешь чат.",
         "wake_chat_deleted_title": "Пробуждение удалённого чата",
-        "wake_chat_deleted_body": "«{{text}}»: срок был {{due}}. Чат удалён, поэтому оно не придёт."
+        "wake_chat_deleted_body": "«{{text}}»: срок был {{due}}. Чат удалён, поэтому оно не придёт.",
+        "wake_bot_deleted_title": "Пробуждение удалённого Bot",
+        "wake_bot_deleted_body": "«{{text}}»: срок был {{due}}. Bot удалён, поэтому оно не придёт."
       },
       "notificationBanner": {
         "dismiss_notification": "Скрыть уведомление",
