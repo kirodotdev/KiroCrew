@@ -1390,3 +1390,37 @@ def test_a_wake_record_on_the_disk_that_cannot_be_read_keeps_the_wakes_step_open
     owed, record_id = ijt.take_wake()
     ijt.wake_after_start(SimpleNamespace(), owed, record_id)
     assert owed == {} and ended == [] and record.exists()
+
+
+def test_a_wake_record_whose_lookup_is_denied_keeps_the_wakes_step_open(monkeypatch):
+    """A denied lookup (``exists()`` reads it as missing on 3.14) is not proof the record is gone."""
+    import os
+
+    from kiro_crew.dashboard import crash_dump_store
+
+    ended: list[str] = []
+    record = kept_grants.kept_dir() / kept_grants.INTERRUPTED_WAKES_RECORD
+    real_lstat = os.lstat
+
+    def denied(path, *a, **kw):
+        if os.fspath(path) == os.fspath(record):
+            raise PermissionError(13, "denied", os.fspath(path))
+        return real_lstat(path, *a, **kw)
+
+    monkeypatch.setattr(kept_grants, "read_record", lambda name, kind: None)
+    monkeypatch.setattr(crash_dump_store.os, "lstat", denied)
+    monkeypatch.setattr(crash_dump_store, "restore_step_ended", ended.append)
+    owed, record_id = ijt.take_wake()
+    ijt.wake_after_start(SimpleNamespace(), owed, record_id)
+    assert owed == {} and ended == []
+
+
+def test_no_wake_record_ends_the_wakes_step(monkeypatch):
+    """With no record at all the step ends: only a lookup that finds nothing says so."""
+    from kiro_crew.dashboard import crash_dump_store
+
+    ended: list[str] = []
+    monkeypatch.setattr(crash_dump_store, "restore_step_ended", ended.append)
+    owed, record_id = ijt.take_wake()
+    ijt.wake_after_start(SimpleNamespace(), owed, record_id)
+    assert owed == {} and ended == ["wakes"]

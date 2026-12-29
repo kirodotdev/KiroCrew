@@ -309,6 +309,31 @@ describe('useResumeAll — the outcome frame and the 202 in either order', () =>
     expect(resumeAll).toHaveBeenCalledTimes(2)
   })
 
+  it('a wake-held press whose sessions were resumed elsewhere ends with no result of its own', async () => {
+    const answer = deferred<unknown>()
+    resumeAll.mockReturnValueOnce(answer.promise)
+    const { result, rerender } = renderHook(
+      ({ rows }: { rows: Slot[] }) => useResumeAll({ localSlots: rows, connected: true }),
+      { wrapper: wrap, initialProps: { rows: slots } },
+    )
+    act(() => result.current.run())
+    rerender({ rows: [{ ...slots[0], running: true, interrupted: false }] as Slot[] })
+    await act(async () => {
+      answer.reject(Object.assign(new Error('a resume-all run is already in progress'), {
+        status: 409,
+        body: JSON.stringify({ code: 'resume_all_running', run_id: 'w1', total: 1, wake: true }),
+      }))
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    act(() => { window.dispatchEvent(new CustomEvent(RESUME_ALL_DONE_EVENT, {
+      detail: { ok: true, run_id: 'w1', total: 3, resumed: ['x', 'y', 'z'], skipped: [], failed: [], wake: true },
+    })) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(resumeAll).toHaveBeenCalledTimes(1)
+    expect(result.current.result).toBeNull()
+    expect(result.current.pending).toBe(false)
+  })
+
   it('a wake-held press past its ceiling is sent again', async () => {
     resumeAll.mockRejectedValueOnce(Object.assign(new Error('a resume-all run is already in progress'), {
       status: 409,

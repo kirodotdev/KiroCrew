@@ -299,15 +299,20 @@ def _unlink_clean_exit_marker(dump_path: Path) -> None:
             logger.debug("could not remove marker %s of %s", suffix, dump_path, exc_info=True)
 
 
-def _marked(dump_path: Path, suffix: str) -> bool:
-    """Whether *dump_path* has the marker *suffix*; one that cannot be read counts."""
+def may_exist(path: Path) -> bool:
+    """Whether *path* cannot be ruled out: only a lookup that finds nothing says it is gone."""
     try:
-        os.lstat(dump_path.with_name(dump_path.name + suffix))
-    except FileNotFoundError:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
         return False
     except OSError:
         pass
     return True
+
+
+def _marked(dump_path: Path, suffix: str) -> bool:
+    """Whether *dump_path* has the marker *suffix*; one that cannot be read counts."""
+    return may_exist(dump_path.with_name(dump_path.name + suffix))
 
 
 def record_marker(suffix: str, dump_path: Path | None = None) -> bool:

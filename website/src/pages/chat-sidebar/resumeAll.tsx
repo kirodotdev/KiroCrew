@@ -318,7 +318,9 @@ export function useResumeAll({ localSlots, connected, restoring = false }: { loc
   const mutateRef = useRef<(keys: string[]) => void>(() => {})
   // The keys of a wake-held press whose wait the socket ended: pressed again once it is back.
   const pressOnReconnectRef = useRef<string[] | null>(null)
+  // No key left: the counted sessions were resumed elsewhere, so this press ends with no result.
   const pressAgain = useCallback((keys: string[]) => {
+    if (!keys.length) return
     if (!connectedRef.current) {
       pressOnReconnectRef.current = keys
       return
@@ -328,7 +330,7 @@ export function useResumeAll({ localSlots, connected, restoring = false }: { loc
   }, [])
   // The end of *run*: its outcome, or after the wake the same press again.
   const end = (run: WaitedRun, res: ResumeAllResult) => {
-    if (!run.keys?.length) return settle(res)
+    if (!run.keys) return settle(res)
     pressAgain(run.keys)
   }
   // Wait on *run*, or end it at once if its outcome frame already arrived.

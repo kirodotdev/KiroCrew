@@ -536,7 +536,7 @@ def _read_wakes() -> tuple[dict[str, Owed], str, bool]:
     with _disk:
         body = kept_grants.read_record(kept_grants.INTERRUPTED_WAKES_RECORD, _RECORD_KIND)
         path = kept_grants.kept_dir() / kept_grants.INTERRUPTED_WAKES_RECORD
-        if body is None and path.exists():  # there, but not read (a lock, say)
+        if body is None and crash_dump_store.may_exist(path):  # not read (a lock, say)
             raise OSError("the wake record could not be read")
     if body is None:
         return {}, "", False
