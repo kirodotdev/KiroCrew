@@ -73,6 +73,7 @@ from kiro_crew.dashboard.handlers.mcp_config_entries import (
     STORE_NOT_WRITTEN,
     _apply_kirocrew_change,
     _find_server_spec_anywhere,
+    _kiro_global_key_for_enable,
     _kiro_global_key_for_row,
     _kirocrew_entry_is_muted,
     _plan_shared_files,
@@ -643,12 +644,12 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
         # rebuild kept mounting the entry the flag never reached. A name that is
         # the alias of several raw keys is refused rather than guessed: the flag
         # would land on an entry the user did not name, or on a stub none of
-        # them reads. A switch-off of a name the store declares itself lands in
-        # the store. A switch-on still resolves the raw key, so it lifts a mute
-        # left there; the store mute is lifted after the global write below.
+        # them reads. A switch of a name the store declares itself lands in the
+        # store; a switch-on reaches a raw key only to lift a mute left there
+        # while the store entry is on (:func:`_kiro_global_key_for_enable`).
         try:
             if enabled:
-                key = _config_key_for(servers, name)
+                key = await asyncio.to_thread(_kiro_global_key_for_enable, servers, name)
             else:
                 key = await asyncio.to_thread(_kiro_global_key_for_row, servers, name, server=True)
         except AmbiguousServerKey as exc:

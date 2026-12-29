@@ -511,6 +511,33 @@ def _kiro_global_key_for_row(servers: Any, name: str, *, server: bool = False) -
     return key
 
 
+def _kiro_global_key_for_enable(servers: Any, name: str) -> str | None:
+    """The Kiro global key a server switch-on edits, or ``None`` for the store alone.
+
+    The switch-off's key (:func:`_kiro_global_key_for_row` with ``server=True``),
+    so a mute the store holds is lifted in the store and the Kiro global is left as
+    it is. One case reaches past it: the store holds *name* switched on and the one
+    raw key whose alias is *name* is muted, since that mute keeps the row off. A
+    muted raw key beside a muted store entry is another server the user switched
+    off, and stays off. A provider global beside a raw key resolves the raw key.
+    Raises :class:`AmbiguousServerKey` as :func:`_config_key_for` does.
+    """
+    try:
+        key = _kiro_global_key_for_row(servers, name, server=True)
+    except SwitchTargetAmbiguous:
+        return _config_key_for(servers, name)
+    if key is not None or _kirocrew_entry_is_muted(name):
+        return key
+    try:
+        raw = _config_key_for(servers, name)
+    except AmbiguousServerKey:
+        # shortcut: several raw keys alias onto a store-held name; their mutes stay
+        # for each raw row's own switch. Upgrade if a user reports one stuck off.
+        return None
+    entry = servers.get(raw) if raw is not None else None
+    return raw if isinstance(entry, dict) and mcp_entry_is_muted(entry) else None
+
+
 def _set_kirocrew_entry(
     name: str,
     *,

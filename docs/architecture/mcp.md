@@ -1755,7 +1755,8 @@ provider global declares beside the raw key is refused with `409`
 of the provider's declaration. A store entry that only modifies (`disabledTools` alone)
 launches nothing, so the switch goes to the raw key, the server mounted under the name.
 The spec sync on an enable copies no raw key into the mount of a name the store
-declares.
+declares. A switch-on of such a name lifts the store's mute alone; it lifts a mute on
+the raw key only while the store entry is already on, since that mute keeps the row off.
 
 Per-tool overrides edit that raw key only while it is the server mounted under the
 row's name. When the Kiro global or a provider global declares the alias itself

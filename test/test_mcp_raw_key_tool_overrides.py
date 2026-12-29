@@ -12,8 +12,9 @@ alias edits the raw Kiro global entry, an alias of two raw keys is refused, and 
 name the store holds itself keeps its list under that name. The cases after
 them drive ``POST /api/mcp/toggle``: a name the store declares is switched there,
 a provider declaration beside a raw Kiro global key is refused, a modifier-only
-store entry leaves the switch to the raw key, and an enable copies no raw sibling
-into the store server's mount.
+store entry leaves the switch to the raw key, an enable copies no raw sibling
+into the store server's mount, and an enable of a muted store entry lifts that
+mute alone.
 """
 
 from __future__ import annotations
@@ -477,7 +478,7 @@ async def test_switching_on_a_store_server_copies_no_raw_sibling_into_its_mount(
 async def test_switching_on_lifts_a_raw_key_mute_beside_an_unmuted_store_entry(
     home: SimpleNamespace,
 ) -> None:
-    """The Kiro global holds the raw key muted (the state #58985 left behind) and
+    """The Kiro global holds the raw key muted (an old switch-off wrote it) and
     the store holds the name unmuted: switching the row on lifts the raw key's mute,
     so the call that answers applied changes the file."""
     raw = {"command": home.commands["raw"]}
@@ -490,5 +491,47 @@ async def test_switching_on_lifts_a_raw_key_mute_beside_an_unmuted_store_entry(
     assert response.status == 200
     servers = json.loads(home.kiro_global.read_text(encoding="utf-8"))["mcpServers"]
     assert servers == {RAW: raw}
+    stored = json.loads(home.store.read_text(encoding="utf-8"))["mcpServers"]
+    assert stored == {ALIAS: store_entry}
+
+
+@pytest.mark.asyncio
+async def test_switching_on_a_muted_store_entry_leaves_a_muted_raw_sibling_off(
+    home: SimpleNamespace,
+) -> None:
+    """The store holds the name muted and the Kiro global a different server muted
+    under the raw key: switching the row on lifts the store mute only, so the
+    sibling the user switched off stays off."""
+    raw_muted = {"command": home.commands["raw"], "disabled": True}
+    store_entry = {"command": home.commands["global"]}
+    _write(home.store, {ALIAS: dict(store_entry, disabled=True)})
+    _write(home.kiro_global, {RAW: raw_muted})
+    before = home.kiro_global.read_bytes()
+
+    response = await _toggle_server(ALIAS, enabled=True)
+
+    assert response.status == 200
+    assert home.kiro_global.read_bytes() == before
+    stored = json.loads(home.store.read_text(encoding="utf-8"))["mcpServers"]
+    assert stored == {ALIAS: store_entry}
+
+
+@pytest.mark.asyncio
+async def test_switching_on_a_muted_store_entry_leaves_a_commented_global_alone(
+    home: SimpleNamespace,
+) -> None:
+    """The Kiro global carries a comment and an unmuted raw key, and the store holds
+    the name muted: the switch-on lifts the store mute without touching the global,
+    so the comment does not refuse it."""
+    store_entry = {"command": home.commands["global"]}
+    _write(home.store, {ALIAS: dict(store_entry, disabled=True)})
+    raw_text = json.dumps({"mcpServers": {RAW: {"command": home.commands["raw"]}}})
+    home.kiro_global.write_text("// kept\n" + raw_text, encoding="utf-8")
+    before = home.kiro_global.read_bytes()
+
+    response = await _toggle_server(ALIAS, enabled=True)
+
+    assert response.status == 200
+    assert home.kiro_global.read_bytes() == before
     stored = json.loads(home.store.read_text(encoding="utf-8"))["mcpServers"]
     assert stored == {ALIAS: store_entry}
