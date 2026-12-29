@@ -511,16 +511,17 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
       <>
       {/* The agent's reasoning, collapsed like the transcript's; never part of Output. */}
       {a.thinking && <div className="px-3 pb-1" data-testid="subagent-thinking"><ThinkingBlock content={a.thinking} /></div>}
-      <div className="px-3 pb-2">
+      {/* A start the person rejected never ran: its label says so and there is no output. */}
+      {!a.startRejected && <div className="px-3 pb-2">
         <div className="text-[10px] text-muted/40 uppercase tracking-wider mb-1">{i18nT('pages.chat.activityViewer.output')}</div>
         {/* Sub-agent output is usually markdown (fences, lists, tables): render it
             the way the transcript's completion card does. `streaming` holds a
             half-typed fence until it closes. */}
         <div ref={bodyRef} onScroll={onScroll} data-testid="subagent-output-body" className="px-2.5 py-2 bg-bg rounded-md text-[12px] break-words max-h-[240px] overflow-y-auto text-muted/80 leading-relaxed">
-          {(a.streaming || a.result) ? <MarkdownRenderer content={a.streaming || a.result || ''} streaming={isRunning && !!a.streaming} softBreaks readOnlyCode /> : (isDone ? (a.engine ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.engine_no_output')}</span> : isNative ? <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.output_shown_in_chat')}</span> : a.startRejected ? <span className="text-muted/70 italic">{i18nT('hooks.useWebSocket.approval_rejected')}</span> : isNeverStarted(a.error) ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.no_output_never_started')}</span> : <DiskLoader id={a.id} slot={slot} autoLoad={selected} />) : <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.waiting_for_output')}</span>)}
+          {(a.streaming || a.result) ? <MarkdownRenderer content={a.streaming || a.result || ''} streaming={isRunning && !!a.streaming} softBreaks readOnlyCode /> : (isDone ? (a.engine ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.engine_no_output')}</span> : isNative ? <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.output_shown_in_chat')}</span> : isNeverStarted(a.error) ? <span className="text-muted/70 italic">{i18nT('pages.chat.activityViewer.no_output_never_started')}</span> : <DiskLoader id={a.id} slot={slot} autoLoad={selected} />) : <span className="text-muted/30 italic">{i18nT('pages.chat.activityViewer.waiting_for_output')}</span>)}
           {a.lastTool && !a.toolCalls?.length && <div className="text-accent mt-1 font-mono"><Wrench className="lucide-inline" /> {sanitizeLlmOutput(a.lastTool)}</div>}
         </div>
-      </div>
+      </div>}
       <SubagentToolCalls a={a} slot={slot} isRunning={isRunning} />
       {/* A spawn_run run's KAS background jobs, each with its Stop.
           Hand-off on: nothing in this panel is unsaved. */}

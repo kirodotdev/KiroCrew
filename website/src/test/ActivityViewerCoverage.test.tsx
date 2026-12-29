@@ -381,7 +381,7 @@ describe('ActivityViewer — subagent card controls', () => {
     expect(store.getState().chat.subagents.p1?.startRejected).toBe(true)
   })
 
-  it('says a rejected start was rejected, with no error notice', () => {
+  it('says a rejected start was rejected, with no output and no error notice', () => {
     const { container } = renderPanel(
       <ActivityViewer
         {...baseProps}
@@ -391,7 +391,10 @@ describe('ActivityViewer — subagent card controls', () => {
     )
     expect(screen.getByText('Rejected')).toBeInTheDocument()
     fireEvent.click(cardHeader(container))
-    expect(screen.getByText('The approval was rejected. The request was denied.')).toBeInTheDocument()
+    // Open, or the missing output would prove nothing.
+    expect(screen.getByText('Input')).toBeInTheDocument()
+    expect(screen.queryByTestId('subagent-output-body')).not.toBeInTheDocument()
+    expect(api.spawnStatus).not.toHaveBeenCalled()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
