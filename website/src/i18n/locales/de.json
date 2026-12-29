@@ -2577,6 +2577,7 @@
       "approval_title_more": "Mehr anzeigen",
       "approval_title_less": "Weniger anzeigen",
       "approval_command_more": "Ganzen Befehl zeigen",
+      "approval_position": "{{current}} von {{total}}",
       "approval_input_label": "Eingabe",
       "approval_cramped": "Zu wenig Platz, um diese Anfrage ganz zu zeigen. Mach das Fenster höher oder schließ die Bildschirmtastatur, um sie zu erlauben.",
       "receipt_allowed_once": "Einmal erlaubt — {{productName}} fragt beim nächsten Mal wieder",
