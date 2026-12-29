@@ -142,7 +142,11 @@ class TestOrder:
         assert status == 200
         assert order == ["discard"]
         state.sessions.discard_conversation.assert_awaited_once_with(
-            effective_session_key(slot), replay=False, skip_if_busy=True, refuse_if=ANY
+            effective_session_key(slot),
+            replay=False,
+            skip_if_busy=True,
+            refuse_if=ANY,
+            on_discarded=ANY,
         )
         assert body["slot"] == slot.key
         assert body["reset_at"]

@@ -389,7 +389,7 @@ async def api_chat_slot_reset_conversation(request: web.Request) -> web.Response
         # the truthiness it has always been read with.
         raw_replay = body.get("replay")
         replay = _coerce_bool(raw_replay, bool(raw_replay))
-    from kiro_crew.dashboard.chat_turn.session_reset import ConversationResetMark
+    from kiro_crew.dashboard.conversation_reset_mark import ConversationResetMark
 
     if not replay:
         # Before the busy guards, like the body read: the reset row is appended

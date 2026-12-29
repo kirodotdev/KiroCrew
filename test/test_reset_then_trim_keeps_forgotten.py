@@ -256,7 +256,7 @@ async def test_the_row_is_staged_before_the_old_session_shuts_down(tmp_path):
 @pytest.mark.asyncio
 async def test_a_slot_rebound_before_the_discard_gets_no_row(tmp_path):
     """Its window is another conversation's transcript, which the reset must not cut."""
-    from kiro_crew.dashboard.chat_turn.session_reset import ConversationResetMark
+    from kiro_crew.dashboard.conversation_reset_mark import ConversationResetMark
 
     chat = Chat(tmp_path)
     chat.slot.linked_session_key = "slack:333.444"
@@ -271,7 +271,7 @@ async def test_a_slot_rebound_before_the_discard_gets_no_row(tmp_path):
 @pytest.mark.asyncio
 async def test_the_staged_row_names_the_session_it_dropped(tmp_path):
     """A rebind during the teardown carries a row that only *KEY*'s replay stops at."""
-    from kiro_crew.dashboard.chat_turn.session_reset import ConversationResetMark
+    from kiro_crew.dashboard.conversation_reset_mark import ConversationResetMark
 
     chat = Chat(tmp_path)
     mark = ConversationResetMark(chat.slot, KEY)
@@ -358,7 +358,7 @@ async def test_the_row_sorts_after_rows_another_writer_stamped_ahead(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_rebound_slot_keeps_its_own_stamp_floor(tmp_path):
-    from kiro_crew.dashboard.chat_turn.session_reset import ConversationResetMark
+    from kiro_crew.dashboard.conversation_reset_mark import ConversationResetMark
 
     chat = Chat(tmp_path)
     row = {"role": "user", "content": "ahead", "ts": "2099-01-01T00:00:00.000000+00:00"}

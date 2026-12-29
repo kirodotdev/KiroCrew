@@ -550,7 +550,7 @@ async def test_reset_refuses_a_relay_archive(monkeypatch, replay):
     state = _state(slot)
     prepare = AsyncMock()
     monkeypatch.setattr(
-        "kiro_crew.dashboard.chat_turn.session_reset.ConversationResetMark.prepare", prepare
+        "kiro_crew.dashboard.conversation_reset_mark.ConversationResetMark.prepare", prepare
     )
     async with TestClient(TestServer(_make_app(state))) as client:
         resp = await client.post(
