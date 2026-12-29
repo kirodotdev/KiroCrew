@@ -11,6 +11,7 @@ from typing import Any
 from kiro_crew.apps.hidden_sessions import listed_surface
 from kiro_crew.clear_command import CLEAR_COMMAND, is_clear_command_row  # noqa: F401 - re-exported
 from kiro_crew.dashboard.agent_welcome import welcome_preview
+from kiro_crew.dashboard.cut_turn import cut_turn_end
 from kiro_crew.dashboard.nest_parent import witnessed_nest_parent
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.slot_preparing import is_preparing, preparing_caption
@@ -598,10 +599,12 @@ class SlotProjection:
         needs_input = bool(slot._question_pending) or kas_slot_needs_person(
             str(getattr(slot, "key", "") or "")
         )
-        interrupted = not in_flight and is_turn_interrupted(rows)
+        cut_end = None if in_flight else cut_turn_end(rows)
+        interrupted = not in_flight and (cut_end is not None or is_turn_interrupted(rows))
         # Still `interrupted` for the row and the composer; only the bulk Resume
-        # leaves it out (the sidebar's count and `collect_interrupted_idle`).
-        interrupted_stale = interrupted and is_interruption_stale(rows, time.time())
+        # leaves it out (the sidebar's count and `collect_interrupted_idle`). A wake-up
+        # after the cut turn, failed or not, is no use of the chat: the cut turn's age counts.
+        interrupted_stale = interrupted and is_interruption_stale(rows[:cut_end], time.time())
         # The row then names the sign-in first, as the composer's hint does.
         interrupted_by_sign_in = interrupted and newest_error_is_sign_in(rows)
 

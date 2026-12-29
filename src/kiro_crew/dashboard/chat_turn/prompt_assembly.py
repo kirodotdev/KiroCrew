@@ -1006,16 +1006,12 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                     turn.message = message
                     _carries_other_text = True
                     turn._carries_others_words = True
-        # A turn that CONTINUES an interrupted one, on a natively resumed session
-        # (session/load), which may have come back without that turn
+        # A turn that CONTINUES an interrupted one: a natively resumed session
+        # (session/load) may have come back without that turn
         # (``dashboard.cut_turn``). Read here, while ``message`` is the continuation
         # text, or a retry's, with the notices its first attempt picked up in front.
-        _continues_cut_turn = (
-            _provider_has_history
-            and _synthetic_recovery_turn
-            and any(
-                one in message for one in (_MANUAL_RESUME_MSG, _CONN_RECOVER_MSG, _BUSY_RECOVER_MSG)
-            )
+        _continues_cut_turn = _synthetic_recovery_turn and any(
+            one in message for one in (_MANUAL_RESUME_MSG, _CONN_RECOVER_MSG, _BUSY_RECOVER_MSG)
         )
         logger.info("Chat slot=%s is_new=%s mode=%r", slot.key, is_new, slot.mode)
         # Drain any pending subagent delivery failures so the LLM knows
@@ -1291,7 +1287,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 slot,
                 rows_before_regenerate_target(slot, list(slot.messages)),
                 resume_row=_current_replay_message,
-                resumed=is_new,
+                resumed=is_new and _provider_has_history,
+                replayed=not _provider_has_history,
             )
             turn._interrupted_turn_preamble = _interrupted_turn_preamble
         # A Slack Conductor thread's conductor gets that surface's patrol-reply

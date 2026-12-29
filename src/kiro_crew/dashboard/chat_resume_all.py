@@ -86,6 +86,7 @@ from kiro_crew.dashboard import tab_waits
 from kiro_crew.dashboard.chat_delivery import BACKGROUND_START_TASKS, START_BACKGROUND_META_KEY
 from kiro_crew.dashboard.chat_handlers import SlotContinueRefusal
 from kiro_crew.dashboard.chat_utils import effective_session_key
+from kiro_crew.dashboard.cut_turn import cut_turn_end
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only, is_relay_archive
 from kiro_crew.dashboard.slot_projection import summary_rows, turn_in_flight
@@ -183,6 +184,7 @@ def collect_interrupted_idle(
     *,
     crew_mode: bool = False,
     modes: frozenset[str] = CHAT_PAGE_MODES,
+    below_wakes: bool = True,
 ) -> list[tuple[str, _ChatSlot]]:
     """The ``(name, slot)`` pairs the button acts on, in registration order.
 
@@ -190,7 +192,7 @@ def collect_interrupted_idle(
     construction is not in the payload at all, ``running`` (``turn_in_flight``:
     the slot's ``running``, reservation included, or the linked session's lease)
     and ``subagents_running`` must both be false, ``interrupted`` is
-    ``is_turn_interrupted`` on the transcript and ``interrupted_stale`` is
+    ``is_turn_interrupted`` or ``cut_turn_end`` on the transcript and ``interrupted_stale`` is
     ``is_interruption_stale``. Relay archives and read-only cron run
     transcripts are skipped first: they never run, and the sidebar leaves them
     out of its count (``slotIsRemoteBound``).
@@ -198,6 +200,9 @@ def collect_interrupted_idle(
     *crew_mode* is whether the pressing tab has the Crew Mode preview on
     (``crewModeEnabled``). Only then does the sidebar's ``crewModeView`` drop a
     worker whose root is listed, so only then is that worker left out here.
+
+    *below_wakes* is whether a turn a restart cut counts although wake-ups ran after it
+    (``cut_turn_end``), which only a person's press goes on with.
 
     *modes* is the slot modes a candidate may have. The default is the chat
     page's, the rows the button counts. A wider set adds candidates only: the
@@ -246,8 +251,10 @@ def collect_interrupted_idle(
         # disk on the loop here. Each candidate's window loads off the loop in
         # its own dispatch, before its Continue.
         rows = summary_rows(slot)
-        if not is_turn_interrupted(rows):
+        end = cut_turn_end(rows) if below_wakes else None
+        if end is None and not is_turn_interrupted(rows):
             continue
+        rows = rows[:end]  # its age is the cut turn's, not a later wake-up's, failed or not
         # An interruption older than the bulk-Resume window is left to the
         # session's own Resume button: the sidebar's ``interrupted_stale``.
         if is_interruption_stale(rows, now):
@@ -374,6 +381,7 @@ async def _resume_candidates(
                 # session whose queue a restart restored from disk is resumed,
                 # and its restored cards stay queued for the owner to send.
                 allow_restored_queue=True,
+                below_wakes=user_origin,
                 extra_meta={START_BACKGROUND_META_KEY: True},
                 replaced=lambda: _ch._slot_replaced_while_queued(
                     state, slot, name, claims, "chat.slots_resume_all"
@@ -541,7 +549,11 @@ def start_resume_all(
             "run_id": current[1],
             "total": current[2],
         }
-    candidates = collect_interrupted_idle(state, crew_mode=crew_mode, modes=modes)
+    # The gateway's own resume goes on with the turn the restart cut, never with an older
+    # one that waits for the person.
+    candidates = collect_interrupted_idle(
+        state, crew_mode=crew_mode, modes=modes, below_wakes=user_origin
+    )
     if only is not None:
         candidates = [(name, slot) for name, slot in candidates if name in only]
     if order is not None:

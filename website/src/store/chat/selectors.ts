@@ -281,7 +281,7 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
       // here, matching the backend's case 1b refusal in continue_slot_turn.
       // selectTurnInterrupted guards the non-interrupted case: a restored entry
       // on a settled (user→assistant) slot must not expose Resume either.
-      if ((m.meta?.restored === true || putBackHead) && selectTurnInterrupted(state, key)) continue
+      if ((m.meta?.restored === true || putBackHead) && turnAwaitsResume(state, key)) continue
       return false
     }
     // A heartbeat prompt delivered to an unused chat is the only request there,
@@ -381,7 +381,10 @@ export const selectTurnInterrupted = (state: RootState, slot?: string | null): b
   // `slot` is the session to ask about, the active one when omitted (see
   // `selectContinuable`); `selectSlotMessages` reads the active mirror for it.
   const key = slot ?? state.chat.activeSlot
-  const msgs = key ? selectSlotMessages(state, key) : state.chat.messages
+  return lastTurnInterrupted(key ? selectSlotMessages(state, key) : state.chat.messages)
+}
+
+const lastTurnInterrupted = (msgs: readonly ChatMessage[]): boolean => {
   let sawTrailingError = false
   let sawCompactionResult = false
   let sawLaterTool = false
@@ -478,11 +481,57 @@ export const selectTurnInterrupted = (state: RootState, slot?: string | null): b
   return sawTrailingError
 }
 
+/** `meta.kind` of the row a restart or a close leaves under the turn it cut. */
+const CUT_KINDS: ReadonlySet<unknown> = new Set(['gateway_restart_interruption', 'chat_close_interruption'])
+/** Inject kinds a schedule or a program outside the chat sends. */
+const WAKE_INJECT_KINDS: ReadonlySet<unknown> = new Set<InjectKind>(['cron', 'webhook', 'resource'])
+
+/** Inject kinds that go on with the turn above them. */
+const RESUME_INJECT_KINDS: ReadonlySet<unknown> = new Set<InjectKind>(['recovery', 'user_replay'])
+
+/** Whether `m` opened a turn no person asked for: a wake-up the chat set for itself
+ *  (its inbox ids begin with `sch_` or `schq_`) or a program's message. */
+const isWakeRow = (m: ChatMessage): boolean => {
+  const meta = m.meta as { injectKind?: unknown; inboxDeliveryId?: unknown } | undefined
+  if (!m.content) return false
+  if (m.role === 'inject') return WAKE_INJECT_KINDS.has(meta?.injectKind)
+  const ids = [meta?.inboxDeliveryId].flat()
+  return m.role === 'user' && ids.every(id => typeof id === 'string' && /^schq?_/.test(id))
+}
+
+/** Whether only wake-ups followed a turn that a restart cut: that turn still waits for
+ *  Resume, although the newest turn is finished. Mirrors `cut_turn_end` in
+ *  `src/kiro_crew/dashboard/cut_turn.py`, which says what is passed and what ends the walk. */
+export const cutTurnBelowWakes = (msgs: readonly ChatMessage[]): boolean => {
+  let woken = false, cut = false, settled = false, upto = msgs.length
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i]
+    const meta = m.meta as Record<string, unknown> | undefined
+    if (m.role === 'error') cut ||= woken && !settled && CUT_KINDS.has(meta?.kind)
+    else if (isWakeRow(m)) { woken = true; cut = settled = false; upto = i }
+    else if (m.role === 'user' || m.role === 'nudge' || m.role === 'subagent' || isStopEvent(m)) return cut
+    else if (m.role === 'inject' && RESUME_INJECT_KINDS.has(meta?.injectKind)) {
+      if (cut || lastTurnInterrupted(msgs.slice(i, upto))) continue
+      // Without a mark it went on with the turn right above it, which can be a wake-up.
+      if (meta?.cutTurn) return false
+      settled = true
+    }
+    else if (m.role === 'inject' && TURN_INJECT_KINDS.has(meta?.injectKind)) return cut
+  }
+  return cut
+}
+
+const turnAwaitsResume = (state: RootState, slot?: string | null): boolean => {
+  if (selectTurnInterrupted(state, slot)) return true
+  const key = slot ?? state.chat.activeSlot
+  return cutTurnBelowWakes(key ? selectSlotMessages(state, key) : state.chat.messages)
+}
+
 /**
  * Whether the composer may offer Resume for `slot`: the transcript shows an
- * interruption (`selectTurnInterrupted`) AND the gateway does not say
- * otherwise. The `slots` row carries the gateway's own reading, `interrupted`,
- * worked out by `is_turn_interrupted` over the server transcript. An idle row
+ * interruption (`selectTurnInterrupted`, or `cutTurnBelowWakes`) AND the gateway
+ * does not say otherwise. The `slots` row carries the gateway's own reading, `interrupted`,
+ * worked out by the same two readings over the server transcript. An idle row
  * that says `interrupted: false` means the turn handed the floor back, so a tab
  * whose transcript still ends on the user's row has missed the rows that
  * answered it. Offering Resume there would rerun a turn that finished. A row
@@ -490,7 +539,7 @@ export const selectTurnInterrupted = (state: RootState, slot?: string | null): b
  * the list leaves the transcript's reading as it was.
  */
 export const selectResumeInterrupted = (state: RootState, slot?: string | null): boolean => {
-  if (!selectTurnInterrupted(state, slot)) return false
+  if (!turnAwaitsResume(state, slot)) return false
   const row = slotRowByKey(state.dashboard.slots, slot ?? state.chat.activeSlot)
   return !(row && row.running === false && row.interrupted === false)
 }

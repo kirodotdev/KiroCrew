@@ -179,6 +179,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
                 # restored cards stay queued for the user to send; the drain never
                 # sends them on its own. Agent tools keep the default False.
                 allow_restored_queue=True,
+                below_wakes=True,
                 # Same-name registration can change while the lock or child probe waits.
                 replaced=lambda: _slot_replaced_while_queued(
                     state, slot, name, request, "chat.slot_continue"
@@ -240,6 +241,7 @@ async def continue_slot_turn(
     dispatch_guard: Callable[[], AbstractContextManager[Any]] | None = None,
     extra_meta: dict[str, Any] | None = None,
     replaced: Callable[[], bool] | None = None,
+    below_wakes: bool = False,
 ) -> str:
     """Queue the Resume/Continue body at the head of *slot* and dispatch it.
 
@@ -278,7 +280,9 @@ async def continue_slot_turn(
     so a drain-time drop is reported back to it). ``replaced`` is checked after
     each await (the lock, the sub-agent probe) and refuses with a 404
     ``slot_not_found`` when it returns True: the Continue endpoint passes
-    ``_slot_replaced_while_queued`` for its slot name.
+    ``_slot_replaced_while_queued`` for its slot name. ``below_wakes``, for a person's
+    press only, goes on with the turn a restart cut although wake-ups ran after it
+    (``cut_turn.cut_turn_end``); every other caller goes on with the newest turn.
     """
     async with slot._lock:
         # Same-name registration can change while the lock or child probe waits.
@@ -334,7 +338,7 @@ async def continue_slot_turn(
             # by an agent call without explicit human choice.
             if (
                 not allow_restored_queue
-                or not _is_interrupted(slot)
+                or not _is_interrupted(slot, below_wakes=below_wakes)
                 or not (put_back or all(e.get(RESTORED_QUEUE_KEY) for e in slot._queue))
             ):
                 raise SlotContinueRefusal("queued messages pending", "slot_queue_pending")
@@ -355,7 +359,7 @@ async def continue_slot_turn(
         # Asked again at the insert, for a newer row. Not only there: an idle chat's window
         # may let go of its first rows during the awaits below, and this request with them.
         marks, older_unread = await archived_prefix.continued_request_marks(
-            getattr(state, "conversation_log", None), slot, _owner_id
+            getattr(state, "conversation_log", None), slot, _owner_id, below_wakes=below_wakes
         )
         if replaced is not None and replaced():
             raise SlotContinueRefusal("not found", "slot_not_found", status=404)
@@ -439,7 +443,11 @@ async def continue_slot_turn(
         # getting this wrong is not cosmetic: telling a model that finished
         # cleanly that it was "interrupted before it finished" sends it looking
         # for half-done work that does not exist.
-        interrupted = _is_interrupted(slot)
+        interrupted = _is_interrupted(slot, below_wakes=below_wakes)
+        # Imported here: this body runs on chat_handlers' globals.
+        from kiro_crew.dashboard.cut_turn import resume_meta, rows_to_continue
+
+        turn_rows = rows_to_continue(slot.messages, below_wakes=below_wakes)
         if require_interrupted and not interrupted:
             # session_retry's own refusal: a turn that finished, or that the user
             # ended with Stop, is not a failure to re-run. Continue would carry on
@@ -452,7 +460,7 @@ async def continue_slot_turn(
         resume = _MANUAL_RESUME_MSG if interrupted else _MANUAL_CONTINUE_MSG
         resume_payload = ""
         resend_meta: dict[str, Any] = {}
-        unsent = unsent_resend(slot.messages, slot._unsent_resends) if interrupted else None
+        unsent = unsent_resend(turn_rows, slot._unsent_resends) if interrupted else None
         if unsent is not None:
             # Function-local: this owner runs on chat_handlers' globals, which do
             # not carry this name.
@@ -485,7 +493,7 @@ async def continue_slot_turn(
             # authenticated-human flag that gates session-mutating effects.
             # The request being continued is a Dashboard card's: so is the continuation, with
             # the same limits (the drain reads the mark off the entry).
-            _now = archived_prefix.request_marks(reversed(slot.messages), _owner_id, slot)
+            _now = archived_prefix.request_marks(reversed(turn_rows), _owner_id, slot)
             _is_card = _now.card or marks.is_card()
             _card_meta = {card_send.CARD_ORIGIN_META_KEY: True} if _is_card else {}
             from kiro_crew.dashboard.deny_override import (
@@ -513,6 +521,7 @@ async def continue_slot_turn(
                 **containment_meta(state, slot),
                 **(extra_meta or {}),
                 **resend_meta,
+                **resume_meta(slot.messages, turn_rows),
                 **_card_meta,
                 OUTSIDE_TEXT_META_KEY: _outside,
             }
@@ -671,15 +680,21 @@ def _is_stop_event(m: dict) -> bool:
     return is_stop_event_row(m)
 
 
-def _is_interrupted(slot: _ChatSlot) -> bool:
+def _is_interrupted(slot: _ChatSlot, *, below_wakes: bool = False) -> bool:
     """True when the transcript shows a turn that ended without a reply.
 
-    Thin adapter over ``state.is_turn_interrupted``, which owns the scan and
-    its contract (see its docstring). Shared with the slot-summary builder so
+    Thin adapter over ``state.is_turn_interrupted``, which owns the scan of the newest
+    turn, and with *below_wakes* over ``cut_turn.cut_turn_end``, which finds a turn a
+    restart cut that only wake-ups have followed. Shared with the slot-summary builder so
     the Continue endpoint, the composer's Resume gate, and the sidebar's
     ``interrupted`` field can never disagree about what an interruption is.
     """
-    return is_turn_interrupted(slot.messages)
+    # Imported here: this module's functions run on chat_handlers' globals.
+    from kiro_crew.dashboard.cut_turn import cut_turn_end
+
+    return is_turn_interrupted(slot.messages) or (
+        below_wakes and cut_turn_end(slot.messages) is not None
+    )
 
 
 async def api_chat_slot_end_wait(request: web.Request) -> web.Response:
