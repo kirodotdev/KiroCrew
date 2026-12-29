@@ -277,3 +277,13 @@ def _report_redacted_bundle(snap: Path) -> None:
         "   Your " + kept + " restore normally; anything that AUTHENTICATES does not. "
         "Re-enter those credentials after restoring."
     )
+
+
+def report_event_sources_left_out(with_config: bool) -> None:
+    """Say, when a snapshot is made and restored, that no component carries the webhook
+    store: its connections, their tokens and the watches kept beside them."""
+    if with_config:
+        print(
+            "ℹ️  Webhook connections and watches (webhooks/) are not in the bundle. On a new "
+            "machine, make them again and give each program that posts to one its new token."
+        )

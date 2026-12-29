@@ -95,3 +95,14 @@ def test_no_warning_when_config_is_not_restored(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     assert _restore(bundle, "replace", "crons") == 0
     assert WARNING not in capsys.readouterr().out
+
+
+def test_a_bundle_says_that_webhooks_and_watches_stay_behind(tmp_path, monkeypatch, capsys):
+    notice = "Webhook connections and watches (webhooks/) are not in the bundle"
+    _home(tmp_path, monkeypatch)
+    bundle = _snapshot(tmp_path)
+    assert capsys.readouterr().out.count(notice) == 1
+    assert _restore(bundle, "replace") == 0
+    assert capsys.readouterr().out.count(notice) == 1
+    assert _restore(bundle, "merge", "memory") == 0
+    assert notice not in capsys.readouterr().out

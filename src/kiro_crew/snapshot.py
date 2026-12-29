@@ -222,6 +222,7 @@ from kiro_crew.snapshot_left_out import (  # noqa: F401 - facade re-exports
     lost_in_staging,
     never_missed,
     read_left_out,
+    report_event_sources_left_out,
     take_out,
     why_not_replace,
 )
@@ -978,6 +979,7 @@ def snapshot_main(
     # the copy that leaves the host: which components carry credential material.
     _report_unresolved_payload(selected, uploading=False)
     _report_chats_left_out(selected)
+    report_event_sources_left_out("config" in selected)
     _report_named_workspaces_left_out(mc, selected)
 
     _audit("snapshot_created", f"{outfile} ({human})")
@@ -1759,6 +1761,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         if components:
             print(f"🔧 Components: {','.join(components)}")
         _warn_if_transcripts_left_behind(mc, components)
+        report_event_sources_left_out(_want(components, "config"))
         if mode == "replace":
             _print_replace_settings_notice(snap, mc, components, include_config)
 

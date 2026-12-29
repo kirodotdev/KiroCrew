@@ -115,6 +115,11 @@ Creating a bundle that carries `config` prints a notice that chat history is not
 in it, while the source machine is still there, and restoring `config` prints a
 warning that chats from the source machine will not appear.
 
+No component carries webhook connections, their tokens or your watches (`webhooks/`).
+Creating a bundle that carries `config`, and restoring one, says so. On a new machine
+make the connections and watches again, and give each program that posts to a
+connection its new token: the old one is answered 401.
+
 A chat an app's schedule opened belongs to that app and schedule, by name, so the
 same schedule reaches it on another machine where the app's install gave it a new id.
 Chats from before this release record the schedule's id instead. A restore that
