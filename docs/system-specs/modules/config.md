@@ -4702,6 +4702,7 @@ class AgentConfig:
     subagent_auto_max: int = 32    # the count ceiling when max_subagents=0 (provider concurrency / fd / PID stand-in; not sized from memory while the spawn floor is on, and capping the memory-sized figure when spawn_min_memory_gb <= 0 disables it); also caps the TaskRunner's memory-sized auto value. Load-time clamped to [3, 64]
     subagent_timeout_secs: int = 0  # per-run wall-clock deadline, captured when the run starts (a reload applies to the next run); 0 is no deadline; a positive value below 60 is raised to 60, with no upper bound
     subagent_max_credits: float = 5000.0  # credits one run may spend before it is stopped with its partial result kept; 0 is off; only a credit-billed harness counts toward it
+    subagent_max_depth: int = 4  # DEFAULT_SUBAGENT_MAX_DEPTH (config/sections_agent_capacity.py); deepest sub-agent a spawn may create (a root session's child is depth 1). Range [1, 10]; a value outside it is refused at load (warned, default applies), never clamped. Live: point-of-use read (subagent_parts.run_limits._max_spawn_depth reads live.snapshot() at the admission gate). See modules/subagent.md § admission order
     subagent_result_ttl_secs: int = 3600  # seconds a delivered subagent's result.txt is retained before the reaper prunes it
     chat_turn_timeout_secs: int = 14400  # wall-clock ceiling for one chat turn. Load-time clamped to [300, 86400]; the ACP prompt wait follows it (resolve_prompt_timeout)
     tool_approval_timeout_secs: int = 600  # how long a chat turn waits for a human to answer a tool-approval prompt. Load-time clamped to [30, 7200] AND to 60s below chat_turn_timeout_secs
@@ -6194,9 +6195,14 @@ with it). Every turn then carries the Auto `## Reply language` line
 (`_auto_language_rule`): the name from `reply_language.NAMES` for a script one
 language owns (Han as "Chinese" in the user's own script, kana as Japanese,
 Hangul as Korean), else, on a turn that answers at least three words the person
-typed in the composer (`reply_language.OWN_REQUEST`, never stored), "Reply in English. If the user writes in,
-or asks for, a different language, follow the user." With no language named, a model
-answered English requests in German after a tool result. Every other turn (a wake, a
+typed in the composer (`reply_language.OWN_REQUEST`, never stored), "Reply in English. If the user writes in
+a different language, follow the user." With no language named, a model
+answered English requests in German after a tool result. A line that names a language
+goes on with one exception that comes first: a reply language the user asked for, in
+the conversation or in a saved preference, the latest request first. Without it the name beat a saved "The user
+wants replies in German". It also says to skip a saved line about which language the
+assistant replies in: an older memory pass stored such lines from the assistant's own
+wrong answers. Every other turn (a wake, a
 worker report, a channel's message, a button's label, words too few or not surely the
 person's: `dashboard/turn_own_words.py`) says "Reply in the language of the user's
 latest request, unless the user asked for another language.", since the English line

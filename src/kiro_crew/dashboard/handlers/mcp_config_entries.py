@@ -63,18 +63,18 @@ def _shared_mcp_servers() -> list[Any]:
 def _switched_off_digest(name: str, entry: dict, shared: list[Any]) -> str:
     """The launch All on compares: the store *entry* and, per shared scope, every entry
     under a key that names the row, since the rebuild merges the store entry onto one."""
-    from kiro_crew.project_mcp_approvals import fingerprint
+    from kiro_crew.project_mcp_approvals import launch_fingerprint
 
     alias = mcp_server_alias(name)
     declared = [
         sorted(
-            (key, fingerprint(spec))
+            (key, launch_fingerprint(spec))
             for key, spec in (servers if isinstance(servers, dict) else {}).items()
             if isinstance(spec, dict) and mcp_server_alias(key) == alias
         )
         for servers in shared
     ]
-    return fingerprint({"entry": fingerprint(entry), "shared": declared})
+    return launch_fingerprint({"entry": launch_fingerprint(entry), "shared": declared})
 
 
 def _for_another_file(entry: dict) -> dict:
