@@ -339,6 +339,17 @@ def has_owed(session_id: str) -> bool:
         return any(n.owed and not n.sent for n in (_HELD.get(session_id) or {}).values())
 
 
+def news_lost(session_id: str, stop_reason: str | None, *, landed: bool) -> bool:
+    """Whether a turn a job's end started in *session_id* left a job's news untold.
+
+    It failed (*stop_reason*), or it ended well (*landed*) while a notice an earlier
+    failed turn left is still owed: a turn KAS starts carries none. The one check behind
+    the prompt that goes on (``background_settle.FAILED_WAKE_PROMPT``) in a chat, a Slack
+    thread and a cron run.
+    """
+    return stop_reason == STOP_FAILED or (landed and has_owed(session_id))
+
+
 def note_rewound(session_id: str) -> None:
     """Kiro Crew rewound *session_id*'s last prompt, to send it again: KAS dropped it.
 
@@ -386,6 +397,7 @@ __all__ = [
     "TEXT_MAX",
     "carry_owed",
     "has_owed",
+    "news_lost",
     "note_cleared",
     "note_held",
     "note_read",
