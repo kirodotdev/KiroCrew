@@ -344,7 +344,9 @@ class _World:
         setattr(self, name, not getattr(self, name))
         self.touch_config()
         if self.apps:
+            self.process -= 1  # the row carries the stopped run's epoch: I2 must hold for it
             self.write(self.rng.choice(sorted(self.apps)))
+            self.process += 1
         setattr(self, name, not getattr(self, name))
         self.touch_config()
         self.boot()

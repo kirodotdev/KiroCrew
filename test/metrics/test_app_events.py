@@ -99,8 +99,10 @@ def _off(off: "_Rec"):
 
 @pytest.fixture(autouse=True)
 def _fresh_drain_state(_floor_monkeypatch):
-    """No epoch carried over (its file is in this test's data home), and no retries."""
+    """No epoch carried over, no retries, and the published app names put back after (a
+    test that refreshes them writes the module's map)."""
     app_consent.reset_for_testing()
+    _floor_monkeypatch.setattr(fu, "_public_app_ids", fu._public_app_ids)
     _floor_monkeypatch.setattr(ae, "_ATTEMPTS", {})
     _floor_monkeypatch.setattr(ae, "_GAVE_UP", {})
     _floor_monkeypatch.setattr(ae, "_STRAYS", {})
