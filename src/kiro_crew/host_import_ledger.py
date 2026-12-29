@@ -278,12 +278,14 @@ def _folded(row: _Row, on_disk: frozenset[str] | None) -> _Row:
 
 
 class RecordFilesBlocked(PermissionError):
-    """This account may not open the ledger or one of its locks, so no spec can be written."""
+    """This account may not open a record file that a spec write needs."""
 
 
 def blocked_record_files() -> str | None:
     """Why this account may not open the ledger or its locks, with the command that
     repairs them (a run with ``sudo`` leaves them owned by root); ``None`` when it may."""
+    if agents_dir_linked():
+        return None  # no write records anything there
     path = _ledger_path()
     needs = {path: os.R_OK, _lock_path(".lock"): os.R_OK | os.W_OK}
     needs[_lock_path(".writer.lock")] = os.R_OK | os.W_OK
@@ -301,8 +303,11 @@ def blocked_record_files() -> str | None:
         return (
             f"this account cannot open these Kiro Crew files: {named}. Give it full control of them"
         )
-    mine = all(os.lstat(file).st_uid == getuid() for file in blocked)
-    repair = f"chmod u+rw {named}" if mine else f"sudo chown {getuid()} {named}"
+    mine = [str(file) for file in blocked if os.lstat(file).st_uid == getuid()]
+    others = [str(file) for file in blocked if str(file) not in mine]
+    chown = [f"sudo chown {getuid()} {shlex.join(others)}"] if others else []
+    chmod = [f"chmod u+rw {shlex.join(mine)}"] if mine else []
+    repair = " && ".join(chown + chmod)
     return f"this account cannot open some of Kiro Crew's own files. Run `{repair}` in a terminal"
 
 
@@ -312,15 +317,21 @@ def _lock_path(suffix: str) -> Path:
 
 
 def _open_lock(suffix: str) -> int:
-    """A fd on the ledger's lock file *suffix*, made when absent; raises
-    :class:`RecordFilesBlocked` when this account may not open the ledger or a lock."""
+    """A fd on the ledger's lock file *suffix*, made when absent."""
     from kiro_crew import platform_lock_compat as locks
 
     lock = _lock_path(suffix)
     lock.parent.mkdir(parents=True, exist_ok=True)
-    if why := blocked_record_files():
-        raise RecordFilesBlocked(why)
-    return locks.open_create_or_existing(lock, os.O_RDWR, 0o600)
+    try:
+        return locks.open_create_or_existing(lock, os.O_RDWR, 0o600)
+    except PermissionError as exc:
+        raise _with_repair(exc) from exc
+
+
+def _with_repair(exc: PermissionError) -> PermissionError:
+    """*exc* as :class:`RecordFilesBlocked` when a record file explains it."""
+    why = blocked_record_files()
+    return RecordFilesBlocked(why) if why else exc
 
 
 @contextlib.contextmanager
@@ -367,6 +378,8 @@ def _update_row(
                 lost = True
                 _copy_aside(path)
                 ledger = None
+            except PermissionError as exc:
+                raise _with_repair(exc) from exc
             crew: dict[str, frozenset[str]] = {}
             if ledger is None:
                 rows = _seed_rows(path.parent, every=lost)

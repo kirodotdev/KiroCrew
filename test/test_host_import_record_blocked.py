@@ -9,11 +9,13 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew import host_import_ledger as ledger
+from kiro_crew import platform_lock_compat as locks
 from kiro_crew.dashboard.handlers import mcp as mcp_handlers
 
 
@@ -32,8 +34,15 @@ def _lock(record: Path, suffix: str) -> Path:
 
 def _refuse(monkeypatch: pytest.MonkeyPatch, *refused: Path) -> None:
     """The system's answer for *refused*, also where the tests run as root."""
-    real = os.access
-    monkeypatch.setattr(ledger.os, "access", lambda p, mode: p not in refused and real(p, mode))
+    access, open_lock = os.access, locks.open_create_or_existing
+
+    def opened(path: Path, *args: int) -> int:
+        if path in refused:
+            raise PermissionError(13, "Permission denied", str(path))
+        return open_lock(path, *args)
+
+    monkeypatch.setattr(ledger.os, "access", lambda p, mode: p not in refused and access(p, mode))
+    monkeypatch.setattr(locks, "open_create_or_existing", opened)
 
 
 def test_files_this_account_may_open_are_no_problem(record: Path) -> None:
@@ -63,6 +72,32 @@ def test_a_spec_write_is_refused_with_the_repair(
     with pytest.raises(ledger.RecordFilesBlocked, match="writer.lock"):
         with ledger._writer_lock():
             pytest.fail("wrote")
+
+
+def test_a_blocked_lock_stops_only_the_writes_that_take_it(
+    record: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _refuse(monkeypatch, _lock(record, ".writer.lock"))
+    record.unlink()
+    ledger.record_host_imports("a.json", frozenset())
+    assert "a.json" in record.read_text(encoding="utf-8")
+
+
+def test_a_file_of_each_kind_gets_the_command_it_needs(
+    record: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock, real = _lock(record, ".lock"), os.lstat
+    _refuse(monkeypatch, record, lock)
+    monkeypatch.setattr(ledger.os, "getuid", lambda: 7, raising=False)
+    uid = {record: 0, lock: 7}
+    monkeypatch.setattr(
+        ledger.os,
+        "lstat",
+        lambda p, **k: SimpleNamespace(st_uid=uid[p]) if p in uid else real(p, **k),
+    )
+    quoted = ledger.shlex.quote
+    command = f"sudo chown 7 {quoted(str(record))} && chmod u+rw {quoted(str(lock))}"
+    assert f"`{command}`" in (ledger.blocked_record_files() or "")
 
 
 @pytest.mark.asyncio
