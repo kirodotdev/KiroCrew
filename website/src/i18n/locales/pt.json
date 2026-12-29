@@ -2638,7 +2638,10 @@
       "receipt_trusted_site_act_session": "Ler, clicar, digitar e enviar arquivos em <mono/> é confiável até este chat terminar",
       "receipt_trusted_base_session": "Qualquer comando <mono/> é confiável até este chat terminar ou até {{productName}} reiniciar",
       "receipt_trusted_reads": "Comandos somente leitura são confiáveis até este chat terminar",
-      "receipt_trusted_all": "Todas as ferramentas são confiáveis até este chat terminar"
+      "receipt_trusted_all": "Todas as ferramentas são confiáveis até este chat terminar",
+      "receipt_rejected_once_remembered": "Rejeitado uma vez e seu motivo guardado como lição — {{productName}} continua perguntando sobre as demais",
+      "receipt_rejected_all_remembered": "Tudo rejeitado e seu motivo guardado como lição — {{productName}} rejeita as demais sem perguntar",
+      "receipt_rejected_lesson_failed": "Rejeitado, mas a lição não foi guardada: {{error}}"
     },
     "chatPane": {
       "agent_list": "Lista de agentes",
@@ -5130,7 +5133,10 @@
     "rejectDropdown": {
       "reject_all": "Rejeitar tudo — rejeitar as demais sem perguntar",
       "reject_once": "Rejeitar uma vez — continuar perguntando sobre as demais",
-      "reason_placeholder": "Por quê? O agente vai ler isto (opcional)"
+      "reason_placeholder": "Por quê? O agente vai ler isto (opcional)",
+      "remember_this": "Lembrar isto",
+      "remember_too_long": "Longo demais para guardar como lição",
+      "lesson_rule": "Rejeitado \"{{call}}\": {{reason}}"
     },
     "remoteArtifactCard": {
       "clone": "Clonar",

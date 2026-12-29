@@ -350,6 +350,8 @@ Slack Socket Mode → events.py (dispatch) → handler.py → SessionManager →
 | `slack/outbound.py` | Lifecycle of a posted OPTIONS control. Holds no rendering of its own — `slack/format.py` owns that, so the redaction pipeline exists once |
 | `slack/retry.py` | `open_dm_with_retry` — one bounded DM-open retry with a single retryability classification and backoff. The backoff is linear (1s, then 2s); a 429 whose `Retry-After` names a longer wait sleeps that long instead, capped at 30s (`_MAX_RETRY_AFTER_SECS`). Reached through `GatewayOrchestrator._open_dm_with_retry`; other DM-open sites still call `SlackClientOps.open_dm` directly, so coverage is the orchestrator paths, not every sender. `post_message` stays single-shot per call site |
 | `slack/renderer.py` | `SlackRenderer` — maps the neutral `messaging.TurnDriver` `OutputEvent` stream onto Slack streaming + Block Kit |
+| `slack/approval_blocks.py` | `build_approval_blocks`: the transport approval card's blocks and buttons, re-exported from `slack/renderer.py` |
+| `slack/approval_reason.py` | Deny with reason on the transport card: its modal and the reason kept for the reject (see "Deny with reason (transport card)") |
 | `slack/renderer_steer_note.py` | `SteerNote`, composed into `SlackRenderer`: where a message a person steered into the running turn landed, the next reply text opens under a blank line and `↪ _Your new message came in here._`; `delivered_text` leaves the note out |
 | `slack/renderer_tool_outcomes.py` | `ToolOutcomes`, composed into `SlackRenderer`: a tool call's terminal outcome on its card (`on_tool_result`; `_outcome` holds it while the step's narration is pending, `_flush_outcomes` sends what no narration came for) and the plan header count sent before a message's stream stops (`_title_plan`, see "Plan header count") |
 | `slack/renderer_typing_status.py` | `TypingStatus`, composed into `SlackRenderer`: the `is_typing` thread status a run of reasoning chunks sends, once per `_TYPING_REFRESH_S` after Slack accepted it (see "Reasoning status") |
@@ -2618,6 +2620,65 @@ the ACP client's popped-options cancelled-outcome fallback, which cancels the
 whole turn. Every fallback rejection that reaches the wire is recorded in the
 SEL audit trail by `_reject_orphaned_tool`. Editors of either function (both in
 `slack/handler_runtime/permission_ladder.py`) must preserve this contract.
+
+### Deny with reason (transport card)
+
+On the socket transport path, a request that takes a reason (KAS's one-time Deny,
+`AcpEvent.takes_rejection_reason`) gets a fourth button, **Deny with reason**
+(`mc_tool_reason_<key>`, carrying the card's own token), after Deny. Deny stays one
+click, and every other card is byte for byte the three buttons it was
+(`slack/approval_blocks.build_approval_blocks`). Relay mode always keeps those three
+buttons because `views.open` is not a relay method, so it cannot open the reason
+modal. The press (`interactions_approvals._open_deny_reason_modal`) opens that modal
+in socket mode (`slack/approval_reason.deny_reason_modal`: one required box of at
+most `REJECTION_REASON_MAX_CHARS`, English like every Slack card string).
+
+Approve, Trust and Deny keep the press gate in `interactions.dispatch`, including
+its audit rows and private notices. Deny with reason does not move that gate. Its
+press first passes dispatch's access and code-channel checks, then calls the
+synchronous decision `interactions_approvals._refuse_transport_answer`. The modal
+submit calls the same decision after its own awaited checks. The decision admits
+an allowed or shared user, admits a shared user only on their own turn's prompt,
+and refuses a shared user whose code channel is owner-only when the caller supplies
+that check's result. It returns the refusal cause and writes its audit row. The
+caller sends the existing private notice afterward. The modal open and submit also
+check that the prompt still waits before applying the requester-only reason rule
+(`_refuse_reason_from_non_requester`, which tells anyone else
+`REASON_ONLY_REQUESTER_TEXT`). On a shared user's turn only that user may give a
+reason. Their sender Trust keeps answering the turn's calls, so another person's
+words never enter it, and the owner's plain Deny still works.
+
+The submit (`_handle_deny_reason_submit`, callback `mc_tool_deny_reason`) cleans the
+reason with `rejection_reason_text`, refusing one that is not text or is over the
+cap. It awaits the shared user's code-channel check first (`shared_user_refused_here`)
+and the channels policy for Slack last (`channel_inbound_permitted`, an off-loop
+read), so the policy that decides whether the words reach the agent is the newest
+answer. Every check that needs no wait runs after that last await, in one
+synchronous step with the settle. The step reads the stored binding again
+(`shared_user_refused_in`, which the code-channel check loaded), so a channel unbound
+during either wait refuses its opener and the card stays open. It asks the policy for
+this channel (`channel_refusal`): a refusal keeps the words out, and the submit
+still denies as a plain Deny does, with no reason
+(`with_reason=dropped_channels_policy`). A channels policy that drops Slack during
+the code-channel check does the same. Then it runs `_refuse_transport_answer`,
+checks that the prompt is pending, applies the requester-only reason rule, settles
+the Deny and hands the reason to the decider with `keep_person_reason`. A person
+removed from `slack.shared_access` or refused by the code channel settles nothing. The audit result, private notices and card
+update follow that step. Only the submit that settles the wait keeps the reason,
+so the waiter the settlement wakes finds it. A submit that settles nothing
+(another person answered while the modal was open, a second modal lost the race,
+or the card is stale) keeps no reason, so the winner's stands, and leaves the card
+as it is. Only the submitter is told privately that it is not waiting. The
+`TurnDriver` sends the reason with the reject (`deny_notice.decider_reject_kwargs`,
+see [messaging](messaging.md)); a submit that comes after the turn went on is too
+late for that reject, so the late answer the agent is told quotes it instead
+(`late_cards`, "They wrote:").
+
+The card then reads `🚫 Denied`, the SEL row is `slack.transport_tool_approval` with
+`with_reason=1`, and the reason itself is never logged or posted. The native path's
+card (review-mode channels, `messaging.use_transport=false`) and a linked chat's
+mirrored card offer no reason, and no Slack card offers Remember this: the lessons
+route names a writer only for a dashboard actor or a turn initiator.
 
 ## Session Management
 

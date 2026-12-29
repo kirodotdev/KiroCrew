@@ -25,6 +25,14 @@ from kiro_crew.messaging.identity import channel_inbound_permitted
 from kiro_crew.messaging.renderer import count_redaction_tags, redaction_notice
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.slack.approval_reason import (
+    DENY_REASON_CALLBACK_ID,
+    deny_reason_modal,
+    keep_person_reason,
+    modal_card,
+    typed_reason,
+)
+from kiro_crew.slack.approval_tokens import split_approval_token
 from kiro_crew.slack.channel_policy import channel_refusal
 from kiro_crew.slack.events_queue import _configured_approval_mode
 from kiro_crew.slack.handler import (
@@ -41,8 +49,10 @@ from kiro_crew.slack.interactions_context import (
     _start_interaction_turn,
     register_view_handler,
 )
+from kiro_crew.slack.interactions_options import _tell_user
 from kiro_crew.slack.message_gate import turn_admitted
 from kiro_crew.slack.reconnect import client_after_reconnect
+from kiro_crew.slack.renderer import SlackApprovalDecider
 from kiro_crew.slack.shared_access import SHARED_OWNER_ONLY_TEXT, shared_command_refused
 from kiro_crew.start_priority import StartPriority
 
@@ -61,6 +71,9 @@ APPROVAL_OWNER_OR_ASKER_TEXT = (
 )
 APPROVAL_NOT_WAITING_TEXT = (
     "This approval isn't waiting for an answer any more, so nothing changed."
+)
+REASON_ONLY_REQUESTER_TEXT = (
+    "Only the person who asked can deny this with a reason. Deny still works."
 )
 #: What a shared user's Trust press on a native or transport card says once it is
 #: answered. The grant covers that person's own turns in ``{where}``, never the
@@ -841,3 +854,238 @@ async def _handle_bridge_action(
             )
         except Exception:
             logger.debug("Failed to send a bridged-action notice", exc_info=True)
+
+
+def _refuse_transport_answer(
+    user_id: str,
+    approval_key: str,
+    resources: str,
+    *,
+    owner_only_here: bool = False,
+) -> str:
+    """Why *user_id* may not answer Deny with reason on the transport card's prompt at
+    *approval_key*, or ``""`` to let the answer through.
+
+    The one decision for Deny with reason's press and its modal's submit, synchronous so
+    the submit settles with nothing awaited after it. In order: an allowed or shared
+    user; a shared user not refused in the card's channel (*owner_only_here*, what its
+    caller found last: ``dispatch``'s awaited ``shared_user_refused_here`` for the press;
+    for the submit, that await or the stored binding read again after it); a shared
+    user only on their own turn's prompt. A refusal is audited with *resources*, and
+    the caller then tells a listed user why (:func:`_tell_transport_refusal`). An
+    unauthorized one gets no answer.
+    """
+    shared = is_shared_listed(user_id)
+    if not (is_allowed_user(user_id) or is_shared_user(user_id)):
+        refused = "unauthorized user"
+    elif shared and owner_only_here:
+        refused = "code channel is owner-only"
+    else:
+        asker = getattr(SlackApprovalDecider._REGISTRY.get(str(approval_key)), "requester", "")
+        if not shared or asker == user_id:
+            return ""
+        refused = "not the requester"
+    sel().log_api_access(
+        caller=user_id or "unknown",
+        operation="slack.transport_tool_approval",
+        outcome="denied",
+        source="slack",
+        resources=resources,
+        error=refused,
+    )
+    return refused
+
+
+async def _tell_transport_refusal(
+    channel: str,
+    thread_ts: str,
+    user_id: str,
+    approval_key: str,
+    nonce: str,
+    refused: str,
+) -> None:
+    """Tell a listed user why :func:`_refuse_transport_answer` refused them: the code
+    channel is the owner's, or who can answer while the card's window is open, or that
+    it is not waiting."""
+    if refused == "code channel is owner-only":
+        from kiro_crew.slack.code_channels.routing import tell_owner_only
+
+        await tell_owner_only(getattr(_orch, "slack", None), channel, user_id, throttle=False)
+    elif refused == "not the requester":
+        asker = getattr(SlackApprovalDecider._REGISTRY.get(str(approval_key)), "requester", "")
+        live = bool(SlackApprovalDecider.session_for(approval_key, nonce=nonce))
+        why = _owner_only_text(asker) if live else APPROVAL_NOT_WAITING_TEXT
+        await _tell_user(channel, user_id, thread_ts, why)
+
+
+def _refuse_reason_from_non_requester(approval_key: str, user_id: str, resources: str) -> bool:
+    """Refuse, audited, a reason on a shared user's turn from anyone but that user.
+
+    That user's sender Trust keeps answering the turn's calls, so another person's
+    words never enter the turn. The plain Deny still works for the owner there.
+    """
+    decider = SlackApprovalDecider._REGISTRY.get(str(approval_key))
+    asker = getattr(decider, "requester", "")
+    if not asker or asker == user_id or not is_shared_listed(asker):
+        return False
+    sel().log_api_access(
+        caller=user_id or "unknown",
+        operation="slack.transport_tool_approval",
+        outcome="denied",
+        source="slack",
+        resources=resources,
+        error="reason only from the requester",
+    )
+    return True
+
+
+async def _open_deny_reason_modal(
+    payload: dict, action: dict, channel: str, msg_ts: str, user_id: str
+) -> None:
+    """Open the Deny with reason modal for a transport card's prompt.
+
+    The press passes :func:`_refuse_transport_answer` after dispatch's code-channel
+    gate, and the prompt must still be waiting. Then the presser must be the one who
+    may give a reason on this turn. Otherwise nothing opens, and a presser who may
+    answer is told privately why.
+    """
+    token = str(action.get("value", "") or "")
+    approval_key, nonce = split_approval_token(token)
+    resources = f"approval_key={approval_key} reason_modal"
+    thread_ts = payload.get("message", {}).get("thread_ts") or ""
+    refused = _refuse_transport_answer(user_id, approval_key, resources)
+    if refused:
+        await _tell_transport_refusal(channel, thread_ts, user_id, approval_key, nonce, refused)
+        return
+    if not SlackApprovalDecider.session_for(approval_key, nonce=nonce):
+        sel().log_api_access(
+            caller=user_id or "unknown",
+            operation="slack.transport_tool_approval",
+            outcome="denied",
+            source="slack",
+            resources=resources,
+            error="not waiting",
+        )
+        await _tell_user(channel, user_id, thread_ts, APPROVAL_NOT_WAITING_TEXT)
+        return
+    if _refuse_reason_from_non_requester(approval_key, user_id, resources):
+        await _tell_user(channel, user_id, thread_ts, REASON_ONLY_REQUESTER_TEXT)
+        return
+    trigger_id = payload.get("trigger_id", "")
+    if not (_orch and _orch.slack and trigger_id):
+        return
+    modal = deny_reason_modal(token, channel=channel, message_ts=msg_ts, thread_ts=thread_ts)
+    await _orch.slack.views_open(trigger_id, modal)
+
+
+async def _handle_deny_reason_submit(payload: dict) -> None:
+    """Deny the prompt a submitted Deny with reason modal answers.
+
+    The modal can outlive the prompt, the turn, a shared user's listing and their code
+    channel access. The submit awaits the code-channel check, then the channels policy
+    for Slack (an off-loop read), so the policy that decides whether the words reach the
+    agent is the newest answer. Every check that needs no wait runs after that last
+    await, in one synchronous step with the settle: the stored binding again (a channel
+    unbound during either wait refuses its opener and the card stays open), the
+    channels policy for this channel, the answer gate, the pending check, the reason
+    rule for a shared user's turn, the settle and the reason hand-off; notices and the
+    card update follow it. A settled prompt keeps no reason or
+    card change, is audited as expired, and tells only the submitter that it is not
+    waiting. Only the submit that settles the wait keeps its reason against the
+    asking decider, so it rides this one reject and a losing submit changes nothing; the
+    ``TurnDriver`` sends it with the reject only to a request that takes one. A reason
+    that is not text or is over the cap is refused, never cut. A policy refusal keeps the
+    words out while the submit still denies, as a plain Deny does.
+    """
+    user_id = payload.get("user", {}).get("id", "")
+    view = payload.get("view", {})
+    card = modal_card(view)
+    if card is None:
+        return
+    approval_key, nonce = split_approval_token(card["token"])
+    channel = card["channel"]
+    resources = f"approval_key={approval_key} reason_modal"
+    reason = typed_reason(view)
+    if reason is None:
+        sel().log_api_access(
+            caller=user_id or "unknown",
+            operation="slack.transport_tool_approval",
+            outcome="denied",
+            source="slack",
+            resources=resources,
+            error="invalid rejection reason",
+        )
+        return
+
+    from kiro_crew.slack.code_channels.routing import (
+        shared_user_refused_here,
+        shared_user_refused_in,
+    )
+
+    owner_only_here = is_shared_listed(user_id) and await shared_user_refused_here(
+        getattr(_orch, "slack", None), channel, user_id
+    )
+    # An off-loop read, asked last, so the policy that decides whether the words reach
+    # the agent is the newest answer at the settle.
+    inbound_permitted = not reason or await channel_inbound_permitted("slack")
+    # That was the last await before the settle, so the checks that need no wait run
+    # here. The stored binding, which the code-channel check loaded, is read again: a
+    # channel unbound during either wait refuses its opener, and the card stays open.
+    owner_only_here = owner_only_here or (
+        is_shared_listed(user_id) and shared_user_refused_in(channel, sender=user_id)
+    )
+    dropped = bool(reason) and not (
+        inbound_permitted
+        and not channel_refusal(channel, operation="slack.interactive", caller=user_id)
+    )
+    if dropped:
+        reason = ""
+
+    refused = _refuse_transport_answer(
+        user_id, approval_key, resources, owner_only_here=owner_only_here
+    )
+    waiting = False
+    reason_refused = False
+    decider = None
+    resolved = False
+    if not refused:
+        waiting = bool(SlackApprovalDecider.session_for(approval_key, nonce=nonce))
+        if waiting:
+            reason_refused = _refuse_reason_from_non_requester(approval_key, user_id, resources)
+            if not reason_refused:
+                decider = SlackApprovalDecider._REGISTRY.get(str(approval_key))
+                resolved = SlackApprovalDecider.resolve_global(approval_key, False, nonce=nonce)
+                # Kept only by the submit that settled the wait, with nothing awaited
+                # since: the waiter that settlement wakes runs later and finds it, and a
+                # losing submit never touches the winner's reason.
+                if resolved and decider is not None and reason:
+                    keep_person_reason(decider, str(approval_key).rsplit(":", 1)[-1], reason)
+
+    if refused:
+        await _tell_transport_refusal(
+            channel, card["thread"], user_id, approval_key, nonce, refused
+        )
+        return
+    if reason_refused:
+        await _tell_user(channel, user_id, card["thread"], REASON_ONLY_REQUESTER_TEXT)
+        return
+
+    with_reason = "1" if reason else ("dropped_channels_policy" if dropped else "0")
+    sel().log_api_access(
+        caller=user_id,
+        operation="slack.transport_tool_approval",
+        outcome="denied" if resolved else "expired",
+        source="slack",
+        resources=f"approval_key={approval_key} with_reason={with_reason}",
+    )
+    if not resolved:
+        await _tell_user(channel, user_id, card["thread"], APPROVAL_NOT_WAITING_TEXT)
+        return
+    if _orch and _orch.slack and channel and card["ts"]:
+        try:
+            await _orch.slack.update_message(channel, card["ts"], text="🚫 Denied")
+        except Exception:
+            logger.debug("Failed to update transport approval message", exc_info=True)
+
+
+register_view_handler(DENY_REASON_CALLBACK_ID, _handle_deny_reason_submit)

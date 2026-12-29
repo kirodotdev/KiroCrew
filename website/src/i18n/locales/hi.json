@@ -2588,7 +2588,10 @@
       "receipt_trusted_site_act_session": "<mono/> पर पढ़ने, क्लिक करने, टाइप करने और अपलोड करने पर यह चैट खत्म होने तक भरोसा",
       "receipt_trusted_base_session": "किसी भी <mono/> कमांड पर यह चैट खत्म होने तक, या {{productName}} के रीस्टार्ट तक भरोसा",
       "receipt_trusted_reads": "केवल-पढ़ने वाले कमांड पर यह चैट खत्म होने तक भरोसा",
-      "receipt_trusted_all": "सभी टूल पर यह चैट खत्म होने तक भरोसा"
+      "receipt_trusted_all": "सभी टूल पर यह चैट खत्म होने तक भरोसा",
+      "receipt_rejected_once_remembered": "एक बार अस्वीकार किया गया और तुम्हारा कारण सीख के रूप में सहेजा गया — बाकी के लिए {{productName}} पूछता रहेगा",
+      "receipt_rejected_all_remembered": "सभी अस्वीकार किए गए और तुम्हारा कारण सीख के रूप में सहेजा गया — बाकी को {{productName}} बिना पूछे अस्वीकार करेगा",
+      "receipt_rejected_lesson_failed": "अस्वीकार किया गया, लेकिन सीख सहेजी नहीं गई: {{error}}"
     },
     "chatPane": {
       "agent_list": "एजेंट सूची",
@@ -5030,7 +5033,10 @@
     "rejectDropdown": {
       "reject_all": "सभी अस्वीकार करें — बाकी को बिना पूछे अस्वीकार करें",
       "reject_once": "एक बार अस्वीकार करें — बाकी के लिए पूछते रहें",
-      "reason_placeholder": "क्यों? एजेंट इसे पढ़ेगा (वैकल्पिक)"
+      "reason_placeholder": "क्यों? एजेंट इसे पढ़ेगा (वैकल्पिक)",
+      "remember_this": "इसे याद रखो",
+      "remember_too_long": "सीख के रूप में सहेजने के लिए बहुत लंबा",
+      "lesson_rule": "\"{{call}}\" अस्वीकार किया: {{reason}}"
     },
     "remoteArtifactCard": {
       "clone": "क्लोन करें",
