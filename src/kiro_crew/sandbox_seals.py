@@ -28,6 +28,8 @@ from kiro_crew.sandbox_precreate import (
     _CREW_PRECREATE_READONLY_DIR_LEAVES,
     _CREW_PRECREATE_READONLY_FILE_LEAVES,
     _EMPTY_CEILING_DOCUMENT,
+    _ceiling_document,
+    _make_nested_ceiling_parent,
     _move_into_place,
 )
 from kiro_crew.sandbox_tiers import _resolved_mate_ledger_targets
@@ -1664,8 +1666,8 @@ def _materialize_sealable_ceilings(established: list[str] | None = None) -> list
     Three states trigger it:
 
     * a **missing parent** for a ceiling path. Creating the parents would build
-      a writable ancestor the agent could rename through, so the safe answer is
-      to refuse rather than scaffold;
+      a writable ancestor the agent could rename through, so it refuses instead. The
+      one folder it does make is ``apps``, which the gateway makes at every start;
     * a **dangling symlink** squatting a ceiling path. ``os.path.exists`` follows
       symlinks, so it reads as absent to this function AND to the launcher's guard,
       while ``os.link`` refuses the name as ``EEXIST`` — the sandboxed process's write
@@ -1759,25 +1761,23 @@ def _materialize_sealable_ceilings(established: list[str] | None = None) -> list
             # whose alias would choose the container a launch hands the model credential to,
             # and ``require_unaliased_launch_state`` from ``LaunchState.load`` for the launch
             # record, whose alias would choose the stack a ``destroy --yes`` deletes.
-            # The seal is defence in depth here, not the property the design rests on.
-            #
-            # The warn still fires, because the alias really is outside the read-only bind:
-            # a silent skip would leave the log claiming a seal that another name reaches.
+            # The seal is defence in depth here. The warn still fires, because the alias
+            # really is outside the read-only bind.
             _warn_if_alias_backed(target)
             continue
+        _make_nested_ceiling_parent(target)
         if not os.path.isdir(parent):
             _warn_unsealed_ceiling_parent_missing(target, "publish")
             raise SandboxCeilingUnsealable(
                 f"cannot publish the governance ceiling {target}: its parent is "
                 "not a directory; it would stay writable inside the sandbox"
             )
-        if _publish_empty_ceiling(target, parent):
+        if _publish_empty_ceiling(target, parent, content=_ceiling_document(target)):
             created.append(target)
             _note_established(established, target)
         elif not os.path.exists(target):
             # Absent after a failed publish, so nothing won the race: the seal really
-            # did not apply. ``exists`` rather than a plumbed-through errno because the
-            # publish is two syscalls and only the OUTCOME decides whether this matters.
+            # did not apply. Only the OUTCOME decides whether this matters, not an errno.
             _warn_unsealed_ceiling(target, None)
             raise SandboxCeilingUnsealable(
                 f"cannot publish the governance ceiling {target}; it would stay writable "

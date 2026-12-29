@@ -51,6 +51,7 @@ from kiro_crew.sandbox_leaves import (
     _crew_home_entries,
 )
 from kiro_crew.sandbox_plan import scrub_prefixes as _agent_scrub_prefixes
+from kiro_crew.sandbox_precreate import _without_placeholders
 from kiro_crew.sandbox_run_dir import (
     _LAUNCHER_SCRIPT_SUFFIX,
     _SANDBOX_ARTIFACT_PREFIX,
@@ -1572,7 +1573,9 @@ def namespace_argv(
         sandbox_level,
         strip_python_env=strip_python_env,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
-        extra_hidden_dirs=extra_hidden_dirs + tuple(m.path for m in alias_masks),
+        extra_hidden_dirs=(
+            _without_placeholders(extra_hidden_dirs) + tuple(m.path for m in alias_masks)
+        ),
         seal_hidden_dirs=seal_hidden_dirs,
         extra_hidden_dir_ids=extra_hidden_dir_ids,
         extra_alias_credential_ids=extra_alias_credential_ids,

@@ -1861,6 +1861,8 @@ says. Set it with `kirocrew config set dashboard.update_reminders false` too.
   update even with `overnight_update` off; it does not restart for it. The scope
   per install is in the
   [governance spec](../../../docs/system-specs/modules/governance.md#update-pins-updates--policy-only).
+  On Linux, Kiro Crew creates this file in the data home when there is none. The
+  created file sets nothing and says so; edit or replace it to set a policy.
 - **Your own Update or restart.** Update and Restart on the About page, and
   `kirocrew update`, work whatever the switch says.
 

@@ -10,6 +10,7 @@ and patchable as ``kiro_crew.sandbox.<name>``.
 
 from __future__ import annotations
 
+import contextlib
 import os
 
 from kiro_crew import platform_compat
@@ -87,16 +88,18 @@ from kiro_crew.sandbox_leaves import (
 #:    entirely: a directory bind shows live contents, so a profile added later is
 #:    visible.
 #:
-#: DELIBERATELY EXCLUDED:
+#: ``security_policy.json`` is the one file here whose document is not ``{}``: its loader
+#: refuses ``{}``, so it gets the placeholder every reader takes as no file
+#: (:func:`_ceiling_document`).
 #:
-#:   * ``security_policy.json`` — fails (1). ``governance.load_security_policy`` reads
-#:     the file whenever it exists and fails CLOSED on a parse or version mismatch, so
-#:     a ``{}`` stub raises ``PlatformCompositionError`` out of a function that runs at
-#:     boot AND per app callback;
-#:   * ``app_admission.json`` — fails (1). Absent means ``open_default()`` (admit),
-#:     while present-but-unreadable means deny-all; a stub would refuse every app;
+#: DELIBERATELY EXCLUDED, and ``test_sandbox_absent_ceiling_seal`` holds this to the only
+#: read-only file leaves a spawn may leave absent:
+#:
 #:   * ``admission_policy.json`` — already seeded at first run by
-#:     ``platform.admission.seed_default_policy``, so it is not absent to begin with.
+#:     ``platform.admission.seed_default_policy``, so it is not absent to begin with;
+#:   * ``crons.json`` — the cron store's retired location. The same pass records the new
+#:     layout (``cron_service.store_location.settle_layout``) or refuses the spawn, and a
+#:     file that appears at the old name after that is set aside, never read as the store.
 #:
 #: The same ``mount(2)`` limit leaves the ``sensitive_dirs`` / ``sensitive_files``
 #: mask loops skipping their own absent targets. That is a real sibling gap, not one
@@ -454,6 +457,20 @@ assert set(_DELEGATED_OVERLAP_LEAF_REASONS) == set(_CREW_NOFOLLOW_READONLY_FILE_
 )
 
 _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
+    # The security policy, absent until an operator writes one. Its document is the
+    # placeholder, which every reader takes as no file (criterion 1). Criterion 2 is moot:
+    # an operator who edits the file keeps its inode, so a sandboxed reader sees the edit,
+    # and one who replaces it detaches the seal (the ``config.json`` residual below).
+    "security_policy.json",
+    # The app admission policy: ``{}`` is ``AppAdmissionPolicy.open_default()`` field for
+    # field, which is what an absent file means (criterion 1). Its readers run in the
+    # gateway and the operator's CLI, outside the sandbox (criterion 2).
+    "app_admission.json",
+    # The dev-mode grant record. ``dev_mode._read_dev_grants`` reads ``{}`` as no grants,
+    # and the gateway writes the same ``{}`` at its start (criterion 1). A reader frozen at
+    # it sees fewer grants than there are (criterion 2). The one nested entry: its folder
+    # is made first (:func:`_make_nested_ceiling_parent`).
+    "apps/.dev-grants.json",
     # The launch record. Criterion 1 (an EMPTY document means what an ABSENT one means) is
     # met by ``LaunchState.load`` treating a document carrying none of its three keys as no
     # record at all and consulting the legacy fields, which is exactly what it does for an
@@ -912,10 +929,54 @@ _LIVE_TARGET_PRECREATE_CONTENT: bytes = b'{\n  "checkout": null\n}\n'
 #: JSON and would read as CORRUPT rather than as absent.
 _EMPTY_CEILING_DOCUMENT: bytes = b"{}\n"
 
+#: Ceilings an enforced harness's credential mask hides although an empty stand-in reads
+#: as a broken policy, not as no file. See :func:`_without_placeholders`.
+_CREW_MASKED_PLACEHOLDER_LEAVES: tuple[str, ...] = ("security_policy.json", "app_admission.json")
+
 #: Prefix of the in-flight temp ``_publish_empty_ceiling`` stages in its target's
 #: parent. Named so a sweep of that directory can tell a gateway-owned temp mid-publish
 #: from an orphan it is meant to remove.
 _CEILING_TEMP_PREFIX: str = ".kirocrew-ceiling-"
+
+
+def _ceiling_document(target: str) -> bytes:
+    """The document a materialised file ceiling at *target* holds."""
+    # Call-time, here and below, so the facade's census of this module's names is unchanged.
+    from kiro_crew.home_policy_placeholder import PLACEHOLDER
+
+    is_policy = os.path.basename(target) == "security_policy.json"
+    return PLACEHOLDER if is_policy else _EMPTY_CEILING_DOCUMENT
+
+
+def _without_placeholders(hidden: tuple[str, ...]) -> tuple[str, ...]:
+    """*hidden* less each policy file that still holds only what the launcher put there.
+
+    The mask binds an empty file, which Crew's own servers inside the sandbox read as a
+    broken policy and refuse to start. Before the file was created in advance there was
+    nothing to mask, and the document says only that there is no policy, so it stays
+    readable under its read-only seal. A policy an operator wrote is masked.
+    """
+    from kiro_crew.home_policy_placeholder import holds_exactly
+
+    return tuple(
+        path
+        for path in hidden
+        if os.path.basename(path) not in _CREW_MASKED_PLACEHOLDER_LEAVES
+        or not holds_exactly(path, _ceiling_document(path))
+    )
+
+
+def _make_nested_ceiling_parent(target: str) -> None:
+    """Make the folder of a file ceiling listed below the data home's top level.
+
+    Only for a leaf the table spells with a folder: ``apps``, which every reader takes
+    empty as it takes it absent, and which the gateway makes at its start. An existing
+    folder is left as it is. A failure is the caller's to refuse, by its parent check.
+    """
+    for leaf in _CREW_PRECREATE_READONLY_FILE_LEAVES:
+        if "/" in leaf and target.endswith(os.sep + os.path.normpath(leaf)):
+            with contextlib.suppress(OSError):
+                os.mkdir(os.path.dirname(target), 0o700)
 
 
 def _move_into_place(tmp: str, target: str) -> None:

@@ -428,6 +428,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     )
     from kiro_crew.sandbox_precreate import (  # noqa: F401
         _CEILING_TEMP_PREFIX,
+        _CREW_MASKED_PLACEHOLDER_LEAVES,
         _CREW_NOFOLLOW_READONLY_DIR_LEAVES,
         _CREW_NOFOLLOW_READONLY_FILE_LEAVES,
         _CREW_PRECREATE_HIDDEN_DIR_LEAVES,
@@ -437,7 +438,10 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _EMPTY_CEILING_DOCUMENT,
         _LIVE_TARGET_PRECREATE_CONTENT,
         _MD_NOTEBOOK_PRECREATE_CONTENT,
+        _ceiling_document,
+        _make_nested_ceiling_parent,
         _move_into_place,
+        _without_placeholders,
     )
     from kiro_crew.sandbox_probe import (  # noqa: F401
         _CLONE_NEWNS,

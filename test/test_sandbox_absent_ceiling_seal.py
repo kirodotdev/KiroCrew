@@ -17,9 +17,8 @@ What each spawn hands the launcher -- the masked, sealed and required paths -- i
 off the confinement plan (``sandbox._spawn_plan``), or off the plan line of the launcher
 ``namespace_argv`` wrote when the spawn path itself is under test.
 
-:class:`TestCeilingsThatMustNotBeMaterialized` is the fence in the opposite direction,
-and it is the one to read before adding a leaf: two ceilings read a present-but-empty
-file as something other than absent, and a third is seeded at first run.
+:class:`TestEveryReadOnlyFileLeafExistsAtTheSpawn` holds the whole class: a read-only
+file leaf exists once a spawn is planned, or it is on the short list there with its reason.
 
 The alias decision over the no-alias and masked leaves, with the shapes it tolerates, has
 a module of its own, ``test_sandbox_absent_ceiling_seal_symlinks.py``; a second hard link on
@@ -34,7 +33,6 @@ symlinked maskable-dir leaf -- stay here. The auth store's staging leaf is in
 from __future__ import annotations
 
 import errno
-import json
 import os
 import stat
 import sys
@@ -185,12 +183,15 @@ class TestSealAppliesToAPreviouslyAbsentCeiling:
         assert _run_seal_loop(tmp_path, monkeypatch, [target]) == []
 
     def test_every_sealable_leaf_is_created(self, crew_home):
+        from kiro_crew.home_policy_placeholder import PLACEHOLDER
+
         created = sandbox._materialize_sealable_ceilings()
 
         for leaf in sandbox._CREW_PRECREATE_READONLY_FILE_LEAVES:
             path = crew_home / leaf
             assert str(path) in created
-            assert json.loads(path.read_text(encoding="utf-8")) == {}
+            document = b"{}\n" if leaf != "security_policy.json" else PLACEHOLDER
+            assert path.read_bytes() == document
             assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
         for leaf in sandbox._CREW_PRECREATE_READONLY_DIR_LEAVES:
@@ -974,34 +975,138 @@ class TestAnAliasBackedCeilingIsReported:
         assert "hardlinks" not in caplog.text
 
 
+#: The read-only FILE leaves a spawn may leave absent, each with its reason.
+_MAY_BE_ABSENT = {
+    "admission_policy.json": "seeded with the default policy at first run",
+    "crons.json": "the cron store's retired name, never read as the store again",
+}
+
+#: The read-only leaves that are folders; any other leaf is held to the file check below.
+_READONLY_DIRS = frozenset(sandbox._CREW_PRECREATE_READONLY_DIR_LEAVES)
+
+
 @_POSIX_ONLY
-class TestCeilingsThatMustNotBeMaterialized:
-    """Three ceilings the seal deliberately does not create.
+class TestEveryReadOnlyFileLeafExistsAtTheSpawn:
+    def test_on_a_fresh_home(self, crew_home, monkeypatch):
+        monkeypatch.setenv("KIROCREW_HOME", str(crew_home))  # the gateway id is minted there
+        sandbox.namespace_argv(["/bin/true"])
 
-    Two read a present-but-empty file as something other than absent:
-    ``security_policy.json`` raises ``PlatformCompositionError`` out of
-    ``governance.load_security_policy`` (which reruns at boot and per app callback), and
-    ``app_admission.json`` flips ``open_default()`` into deny-all. The third,
-    ``admission_policy.json``, is already seeded at first run.
-    """
+        absent = {
+            leaf
+            for leaf in sandbox._CREW_READONLY_LEAVES
+            if leaf not in _READONLY_DIRS and not (crew_home / leaf).is_file()
+        }
+        assert absent == set(_MAY_BE_ABSENT)
 
-    EXCLUDED = (
-        "security_policy.json",
-        "app_admission.json",
-        "admission_policy.json",
-    )
+    def test_an_exception_is_a_readonly_leaf_and_is_not_created(self):
+        for leaf in _MAY_BE_ABSENT:
+            assert leaf in sandbox._CREW_READONLY_LEAVES
+            assert leaf not in sandbox._CREW_PRECREATE_READONLY_FILE_LEAVES
 
-    @pytest.mark.parametrize("leaf", EXCLUDED)
-    def test_leaf_is_not_in_the_precreate_set(self, leaf):
-        assert leaf in sandbox._CREW_READONLY_LEAVES
-        assert leaf not in sandbox._CREW_PRECREATE_READONLY_FILE_LEAVES
-        assert leaf not in sandbox._CREW_PRECREATE_READONLY_DIR_LEAVES
+    def test_the_policy_files_are_sealed_and_required(self, crew_home):
+        plan = _written_plan(sandbox.namespace_argv(["/bin/true"]))
 
-    @pytest.mark.parametrize("leaf", EXCLUDED)
-    def test_leaf_is_not_written_to_disk(self, leaf, crew_home):
+        for leaf in ("security_policy.json", "app_admission.json", "apps/.dev-grants.json"):
+            path = str(crew_home / leaf)
+            assert path in plan["readonly_dirs"]
+            assert path in plan["required_mask_targets"]
+            assert path not in plan["sensitive_dirs"] + plan["sensitive_files"]
+
+    def test_an_empty_app_admission_document_is_the_open_default(self):
+        from kiro_crew.apps.admission import AppAdmissionPolicy
+
+        assert AppAdmissionPolicy.from_dict({}) == AppAdmissionPolicy.open_default()
+
+    def test_an_operator_document_is_left_alone(self, crew_home):
+        (crew_home / "apps").mkdir()
+        files = {
+            crew_home / "security_policy.json": b'{"version": 1}',
+            crew_home / "app_admission.json": b'{"mode": "enforced"}',
+            crew_home / "apps" / ".dev-grants.json": b'{"demo": {}}',
+        }
+        for path, content in files.items():
+            path.write_bytes(content)
+        sandbox.namespace_argv(["/bin/true"])
+        assert {path: path.read_bytes() for path in files} == files
+
+
+@_POSIX_ONLY
+class TestTheAppsFolderIsMadeForItsGrantFile:
+    def test_absent_is_made_owner_only(self, crew_home):
         sandbox._materialize_sealable_ceilings()
 
-        assert not (crew_home / leaf).exists()
+        assert stat.S_IMODE((crew_home / "apps").stat().st_mode) == 0o700
+        assert (crew_home / "apps" / ".dev-grants.json").read_bytes() == b"{}\n"
+
+    def test_a_linked_folder_is_used_as_it_is(self, crew_home, tmp_path):
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir(mode=0o755)
+        (crew_home / "apps").symlink_to(elsewhere, target_is_directory=True)
+        sandbox._materialize_sealable_ceilings()
+
+        assert (crew_home / "apps").is_symlink()
+        assert (elsewhere / ".dev-grants.json").read_bytes() == b"{}\n"
+
+    @pytest.mark.parametrize("squatter", ("file", "dangling link"))
+    def test_a_name_that_is_no_folder_refuses(self, crew_home, squatter):
+        if squatter == "file":
+            (crew_home / "apps").write_bytes(b"")
+        else:
+            (crew_home / "apps").symlink_to(crew_home / "gone")
+        with pytest.raises(sandbox.SandboxCeilingUnsealable):
+            sandbox._materialize_sealable_ceilings()
+
+    def test_no_other_missing_parent_is_made(self, tmp_path):
+        for target in (tmp_path / "gone" / "computer_use.json", tmp_path / "gone" / "app.json"):
+            sandbox._make_nested_ceiling_parent(str(target))
+        assert not (tmp_path / "gone").exists()
+
+
+@_POSIX_ONLY
+class TestACreatedPolicyFileIsNotMasked:
+    """An enforced harness's mask hides a policy an operator wrote, not the created file."""
+
+    LEAVES = ("security_policy.json", "app_admission.json")
+
+    def _plan(self, *paths):
+        argv = sandbox.namespace_argv(
+            ["/bin/true"], extra_hidden_dirs=tuple(str(path) for path in paths)
+        )
+        return _written_plan(argv)
+
+    @pytest.mark.parametrize("leaf", LEAVES)
+    def test_created_is_readable_and_sealed(self, crew_home, leaf):
+        path = crew_home / leaf
+        for _spawn in range(2):
+            plan = self._plan(path)
+            assert str(path) not in plan["sensitive_dirs"] + plan["sensitive_files"]
+            assert str(path) in plan["readonly_dirs"]
+
+    @pytest.mark.parametrize("leaf", LEAVES)
+    @pytest.mark.parametrize("change", ("document", "empty", "one byte more"))
+    def test_any_other_content_is_masked(self, crew_home, leaf, change):
+        path = crew_home / leaf
+        content = {
+            "document": b'{"version": 1}\n',
+            "empty": b"",
+            "one byte more": sandbox._ceiling_document(str(path)) + b"\n",
+        }[change]
+        path.write_bytes(content)
+        plan = self._plan(path)
+        assert str(path) in plan["sensitive_dirs"] + plan["sensitive_files"]
+        assert path.read_bytes() == content
+
+    def test_every_other_hidden_path_is_kept_without_a_look(self, crew_home, monkeypatch):
+        """The mask list is long, and the spawn path must not open each entry."""
+        from kiro_crew import home_policy_placeholder
+
+        looked = []
+        monkeypatch.setattr(
+            home_policy_placeholder, "holds_exactly", lambda path, _doc: looked.append(path)
+        )
+        hidden = (str(crew_home / "trust"), str(crew_home / "app_admission.json"))
+        assert sandbox._without_placeholders(hidden) == hidden
+        assert looked == [hidden[1]]
 
 
 class TestMaskableDirsAreMaterializedBeforeTheSpawn:
