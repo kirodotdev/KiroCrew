@@ -123,9 +123,9 @@ cookie-based export cannot satisfy.
 2. A Codex spawn on a served host (5.5) gets the bearer and the override.
 3. A turn needs credentials. Codex runs the helper. The helper asks the
    listener with the bearer.
-4. The listener hands out only an identity that is already confirmed. It
-   keeps the confirm in `aws_vend/state.py`, as `aws_access` does, but for this
-   kind only (open point 7). The listener itself asks nobody: with no confirm
+4. The listener hands out only an identity that is already confirmed. For
+   this kind the confirm is the owner's stored yes (open point 7), not a record
+   in `aws_vend/state.py`. The listener itself asks nobody: with no confirm
    on record it refuses at once (`not_confirmed` in `aws_vend/handout.py`), so
    a scheduled run with no confirm gets nothing. For `aws_access`, a person's
    yes counts for every chat of this gateway until it stops. A yes from a
@@ -214,9 +214,11 @@ For the "Codex Bedrock export" kind only:
 
 ## 6. Security considerations
 
-Builder-security checked: the change adds no listener, no bind, no storage and
-no new auth mechanism. It reuses the hand-out bearer and the owner-only socket
-that `rfc-aws-owner-granted-access.md` and `rfc-host-credential-vending.md`
+Builder-security checked: the change adds no listener, no bind and no new
+auth mechanism. It adds one owner-only record, the owner's stored yes, written
+through a route beside `/api/aws/consent` with the same dashboard owner auth
+(open point 7). It reuses the hand-out bearer and the owner-only socket that
+`rfc-aws-owner-granted-access.md` and `rfc-host-credential-vending.md`
 already designed. The new piece is a gateway-side command run, so the rules
 above keep the command text and the folders 5.3 lists out of the child's reach;
 6.2 states the rest.
@@ -231,12 +233,13 @@ above keep the command text and the folders 5.3 lists out of the child's reach;
 | Network | Not limited by the mask | Same |
 | An export command's own on-disk credential cache outside the hidden stores | Readable, so the same identity's credentials already reach Codex while that cache is fresh | Same |
 | `~/.midway` cookie, `~/.aws/credentials`, SSO caches | No | No |
-| Short-lived Bedrock credentials of the identity the owner's export returns | Only from a fresh cache, by luck of timing | Yes, once confirmed (5.2 step 4), until the gateway stops |
+| Short-lived Bedrock credentials of the identity the owner's export returns | Only from a fresh cache, by luck of timing | Yes, once the owner allowed that command and identity (5.2 step 4, open point 7), until the owner withdraws it |
 
 Within the limits 6.2 states, the only new reach is short-lived AWS
 credentials of the same user's identity, the one the owner's own terminal Codex
-uses, behind the same confirm record `aws_access` has (5.2 step 4). The cookie, which is a bearer credential for
-every SSO-gated service, stays hidden.
+uses, behind the owner's stored yes for that command and identity (5.2 step 4,
+open point 7). The cookie, which is a bearer credential for every SSO-gated
+service, stays hidden.
 
 ### 6.2 Threats
 
@@ -251,6 +254,11 @@ every SSO-gated service, stays hidden.
   pending, is listed in Settings > Security, and is never run. The only
   changes taken without a person are the look-and-feel and usage-data keys
   in `_OLDER_WRITER_KEYS`, and this setting is not one of them.
+- **Child writes the stored yes.** A child that could write it would copy the
+  true command and identity in and skip Allow, so the store's write protection
+  carries this design. Stopped by sealing the store's directory, not the file,
+  and hiding it from the masked child (open point 7). On Windows the data home
+  is never labelled Low.
 - **Child plants the command the card proposes.** The child can write Codex's
   `config.toml`, so a card filled from it would turn one owner click into a
   child-chosen setting. Stopped by 5.2 step 1: the card starts empty, reads
@@ -346,11 +354,52 @@ acceptance.
    from `aws_access` confirms, so a yes on one card never serves the other.
    There is no second place to give it, and nothing an agent can press. A
    changed command, or a run that returns another identity, asks again on the
-   card. The confirm lasts until the gateway stops, as `aws_access` confirms
-   do (`aws_vend/state.py` keeps them in memory only). After a restart the
-   card asks again, and until then the route refuses. This is a new approval,
-   so it needs the maintainer's yes (`AGENTS.md`). Until then the route stays
-   refused for an identity nobody confirmed.
+   card. The owner can withdraw Allow on the same card.
+
+   **The yes outlives a restart.** Crew restarts with every update. A yes kept
+   in memory would stop every Codex chat after each update, until the owner
+   finds the card again. So the gateway stores the yes, tied to the exact
+   command and to the account and role. Before it runs the command, the
+   gateway compares the command in the owner setting with the stored one. It
+   runs the command only when they match. On every run it then compares the
+   identity the credential belongs to. Same command and same identity: it goes
+   on, and nobody is asked. Either one changed: nothing is handed out and the
+   card asks.
+
+   The closest store that exists is `aws_service_consent.json`
+   (`aws_consent_path` in `config/loader_locations.py`). It holds the
+   owner's consent to paid AWS services, one record per service, with the
+   account and ARN that were confirmed. Only the gateway writes it, and a grant
+   is added only through the owner-authenticated route `/api/aws/consent`
+   (`aws_consent.py`, `record_grant`). There is no CLI verb. The sandbox mounts
+   it read-only and hides it from a masked child (both lists in
+   `sandbox_leaves.py`). It is on the secret floor that blocks agent tools
+   (`_CREW_SECRET_LEAVES` in `security/paths_lists.py`). On Windows the data
+   home is never labelled Low, so a Low child cannot write it.
+
+   That file is not quite enough. The design rests on the child being unable
+   to write the yes: a child that could would copy the true command and
+   identity into it and skip Allow. On Linux the seal is a bind on the file
+   itself, and the gateway saves by renaming a new file over it, which
+   detaches that bind. 6.2 states the same limit for `config.json`, but
+   `config.json` has an endorsed copy and this file has none. `cron-store`
+   avoids the limit by sealing a directory instead (its note in
+   `sandbox_leaves.py`). So PR 1
+   would build a small store: one file in a new data-home directory. The
+   sandbox seals that directory as a directory and hides it from the masked
+   child. Only a route beside `/api/aws/consent`, with the same owner auth,
+   writes it, and there is no CLI verb. It holds one record per command,
+   account and role, and the card's withdraw removes it.
+
+   Why this differs from `aws_access`: there the agent asks for access at run
+   time. A yes that ends with the gateway is a fair limit there. Here the owner
+   typed the command, and the command itself is already kept across restarts.
+   The yes belongs with it. The maintainer may choose memory only instead. The
+   cost to the user: after every update, Codex chats fail until the owner
+   opens the card and presses Allow again.
+
+   This is a new approval, so it needs the maintainer's yes (`AGENTS.md`).
+   Until then the route stays refused for an identity nobody confirmed.
 
 ## 8. Alternatives rejected
 
@@ -382,8 +431,8 @@ PR 1 alone does not help the reporter, who is on Windows. The two PRs share
 almost everything. Shared: the owner setting, the card and its Allow, the
 exporter and its cache, and the new identity kind in `aws_vend/handout.py`.
 The Codex override and the failure text are shared too. Only the transport is
-per platform. On POSIX it is today's `AF_UNIX` listener and helper. On Windows it is a new named pipe, the
-helper's client side, a peer check, and `wiring.apply`, which today returns
+per platform. On POSIX it is today's `AF_UNIX` listener and helper. On
+Windows it is a new named pipe, the helper's client side, a peer check, and `wiring.apply`, which today returns
 early when `os.name != "posix"`.
 
 Windows cannot come first on its own. A pipe with no exporter behind it serves
