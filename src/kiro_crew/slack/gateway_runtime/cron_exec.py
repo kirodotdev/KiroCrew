@@ -545,14 +545,14 @@ async def _deliver_script_result(
     delivered = False
     # `result_ts` names the stored result the note carries (`message` is it).
     note_meta: dict[str, str | float | bool] = {"job_id": job.id, "result_ts": job.last_result_ts}
-    from kiro_crew.cron_service.execution import runs_once
+    from kiro_crew.cron_service.execution import removed_after_run, runs_once
     from kiro_crew.notifications import inbox
 
     # Every caller delivers a run that succeeded, after which a one-shot is removed, as
     # is a job its script ended (*remove*): the note offers Done, since an Acknowledge
     # finds no job. The second only with Smart notification on: off, notes are as before,
     # with a mark the bell reads if it is turned on later (``inbox.is_one_shot``).
-    if job.delete_after_run or (remove and inbox.enabled()):
+    if removed_after_run(job) or (remove and inbox.enabled()):
         note_meta["one_shot"] = True
     elif remove:
         note_meta["job_ended"] = True

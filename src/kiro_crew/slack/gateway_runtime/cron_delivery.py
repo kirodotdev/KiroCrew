@@ -69,14 +69,14 @@ async def _deliver_cron_agent_result(
     A run reported to its Bot's thread is delivered by that report: only a
     destination the job pinned still gets a post.
     """
-    from kiro_crew.cron_service.execution import runs_once
+    from kiro_crew.cron_service.execution import removed_after_run, runs_once
 
     # No later run tells the person a one-shot's result, so its notes wait on them, as a
     # reminder does. A failed run only reports.
     last_word = runs_once(job) and job.last_status != "error"
     # One that is removed after such a run offers Done on them: an Acknowledge has no
     # later run to apply to. A failed one is kept.
-    one_shot = {"one_shot": True} if job.delete_after_run and job.last_status != "error" else {}
+    one_shot = {"one_shot": True} if removed_after_run(job) and job.last_status != "error" else {}
 
     async def _report_to_bot(text: str) -> bool:
         # A crewmate's scheduled turn reaches that crewmate's thread as one of its
@@ -529,6 +529,8 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
     no channel leg delivered, or no leg at all, records a failed run, so a
     one-shot reminder is kept for its retry instead of consumed unseen.
     """
+    from kiro_crew.cron_service.execution import removed_after_run
+
     text, _ = redact_exfiltration_urls(job.message)
     text, _ = redact_credentials(text)
     job.set_run_result(text)
@@ -562,7 +564,7 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
         # the reminder delivered, so it keeps Done when a failed Slack send below
         # fails the run.
         meta: dict[str, str | bool] = {"job_id": job.id}
-        if job.delete_after_run:
+        if removed_after_run(job):
             meta["one_shot"] = True
         # A reminder is what the person asked to be told, one-time or recurring.
         self.dashboard_state.notify("cron", title, text, meta=meta, waits_on_person=True)
