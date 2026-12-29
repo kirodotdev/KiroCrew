@@ -327,8 +327,8 @@ SSO-gated service, stays hidden.
 
 ## 7. Open points
 
-Accepted 2026-12-29 by maintainer bolichen97 on #62078, with the defaults for
-points 6 and 7 below. Point 4 is a live check on the reporter's build and did
+Accepted 2026-12-29 by maintainer bolichen97, with the defaults for points 6
+and 7 below: [the decision on #62078](https://github.com/kirodotdev/KiroCrew/pull/62078#issuecomment-8197122999). Point 4 is a live check on the reporter's build and did
 not block acceptance.
 
 1. **The Windows hang.** On mac and Linux the reported export exits 1 under the
@@ -452,7 +452,7 @@ not block acceptance.
    again.
 
    This is a new approval, so it needed the maintainer's yes (`AGENTS.md`).
-   Maintainer bolichen97 gave it on #62078. Until PR 1 is built, the route
+   Maintainer bolichen97 gave it on #62078 (section 7). Until PR 1 is built, the route
    stays refused for an identity nobody confirmed.
 
 ## 8. Alternatives rejected
