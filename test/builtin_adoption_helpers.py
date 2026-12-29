@@ -28,6 +28,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 from git_repo_templates import RepoTemplates
 from pin_table_helpers import install_pins
 
+from kiro_crew import platform_compat
 from kiro_crew.apps import builtin_adoption_fetch as fetch_mod
 from kiro_crew.apps import builtin_adoption_pins as pins_mod
 from kiro_crew.apps import execution as exec_mod
@@ -238,7 +239,8 @@ class World:
 
         def _clone() -> None:
             if dest.exists():
-                shutil.rmtree(dest)
+                # git marks pack files read-only, which Windows refuses to unlink.
+                assert platform_compat.rmtree_force(dest)
             dest.parent.mkdir(parents=True, exist_ok=True)
             git("clone", "-q", self.bare.as_uri(), str(dest), cwd=self.tmp)
             git("checkout", "-q", "--detach", pin.commit, cwd=dest)
