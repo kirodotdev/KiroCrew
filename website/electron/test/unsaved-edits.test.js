@@ -29,7 +29,7 @@ function rig() {
   }
   const edits = createUnsavedEdits({ ipcMain: ipc, webContents: { fromId: (id) => all.get(id) || null }, app });
   const send = (wc, value, frame = wc.mainFrame) => ipc.emit(CHANNEL, { sender: wc, senderFrame: frame }, value);
-  return { edits, contents, send, ipc };
+  return { edits, contents, send, ipc, app, all };
 }
 
 test("one yes/no per window, set only by that window's main frame", () => {
@@ -131,9 +131,14 @@ test("a page-set title holding the window's own host or a token= is not listed",
   const { edits, contents, send } = rig();
   const a = contents();
   send(a, true);
-  for (const t of ["http://localhost:5476/u/p", "localhost:5476", "notes token=made-up", "x?TOKEN=1"]) {
+  for (const t of ["http://localhost:5476/u/p", "localhost:5476", "LOCALHOST:5476 notes", "localhost notes", "notes token=made-up", "x?TOKEN=1"]) {
     a.pageTitle(t);
     assert.deepEqual(edits.titles(), [""], `title ${JSON.stringify(t)}`);
+  }
+  for (const url of ["about:blank", "data:text/html,<p>made-up</p>", "file:///tmp/made-up/notes.html"]) {
+    a.url = url;
+    a.pageTitle(url.toUpperCase());
+    assert.deepEqual(edits.titles(), [""], `its own address ${url}`);
   }
   a.url = "about:blank";
   a.pageTitle("localhost:5476 notes");
@@ -143,13 +148,34 @@ test("a page-set title holding the window's own host or a token= is not listed",
   assert.deepEqual(edits.titles(), ["Bots — Kiro Crew"]);
 });
 
-test("no app: nothing is named", () => {
-  const ipc = new EventEmitter();
-  const wc = new EventEmitter();
-  Object.assign(wc, { id: 1, isDestroyed: () => false, mainFrame: { processId: 1, routingId: 1 }, getURL: () => "http://localhost:5476/" });
-  const edits = createUnsavedEdits({ ipcMain: ipc, webContents: { fromId: () => wc }, app: null });
-  ipc.emit(CHANNEL, { sender: wc, senderFrame: wc.mainFrame }, true);
-  assert.deepEqual(edits.titles(), [""]);
+test("no app handed in: nothing is named, the flag still counts", () => {
+  for (const deps of [{ app: null }, {}]) {
+    const ipc = new EventEmitter();
+    const wc = new EventEmitter();
+    Object.assign(wc, { id: 1, isDestroyed: () => false, mainFrame: { processId: 1, routingId: 1 }, getURL: () => "http://localhost:5476/" });
+    const edits = createUnsavedEdits({ ipcMain: ipc, webContents: { fromId: () => wc }, ...deps });
+    ipc.emit(CHANNEL, { sender: wc, senderFrame: wc.mainFrame }, true);
+    wc.emit("page-title-updated", {}, "notes.md", true);
+    assert.equal(edits.count(), 1);
+    assert.deepEqual(edits.titles(), [""]);
+    assert.equal(unsavedDetail(1, edits.titles), "A window has an edit that is not saved yet.");
+  }
+});
+
+test("one web-contents-created listener; a closed window's title is dropped", () => {
+  const { edits, contents, send, app, all } = rig();
+  assert.equal(app.listenerCount("web-contents-created"), 1);
+  const a = contents();
+  a.pageTitle("notes.md");
+  send(a, true);
+  assert.deepEqual(edits.titles(), ["notes.md"]);
+  a.destroy();
+  const again = new EventEmitter();
+  Object.assign(again, { id: a.id, isDestroyed: () => false, getURL: () => a.url, mainFrame: a.mainFrame });
+  all.set(a.id, again);
+  send(again, true);
+  assert.deepEqual(edits.titles(), [""], "no title left behind for that id");
+  assert.equal(app.listenerCount("web-contents-created"), 1);
 });
 
 test("the detail names up to three windows, then how many more; anything odd gives the plain sentence", () => {

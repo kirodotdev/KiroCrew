@@ -30,10 +30,10 @@ const CHANNEL = "unsaved-edit:set";
  * @param {object} deps
  * @param {{on: (channel: string, fn: Function) => void}} deps.ipcMain
  * @param {{fromId: (id: number) => any}} deps.webContents
- * @param {{on: Function} | null} [deps.app] for the titles pages set themselves
+ * @param {{on: Function} | null} [deps.app] for the titles pages set themselves; none, no names
  * @returns {{count: () => number, titles: () => string[]}}
  */
-function createUnsavedEdits({ ipcMain, webContents, app = electronApp() }) {
+function createUnsavedEdits({ ipcMain, webContents, app = null }) {
   const unsaved = new Set();
   const watched = new Set();
   // The title each page set itself (`<title>` or `document.title`), never one
@@ -92,21 +92,16 @@ function createUnsavedEdits({ ipcMain, webContents, app = electronApp() }) {
   });
 
   const live = () => [...unsaved].map((id) => webContents.fromId(id)).filter((c) => c && !c.isDestroyed());
-  // A page-set title holding the window's own host or a token= is not listed.
+  // A page-set title holding the window's own address, its host (with or
+  // without the port) or a token= is not listed; case does not matter.
   const listed = (c) => {
     const t = pageTitles.get(c.id) || "";
-    const host = /^https?:/i.test(c.getURL()) ? new URL(c.getURL()).host : "";
-    return t && !/token=/i.test(t) && !(host && t.includes(host)) ? t : "";
+    const lower = t.toLowerCase();
+    const url = String(c.getURL()).toLowerCase();
+    const host = /^https?:/.test(url) ? new URL(url).hostname : "";
+    return t && !lower.includes("token=") && !(url && lower.includes(url)) && !(host && lower.includes(host)) ? t : "";
   };
   return { count: () => live().length, titles: () => live().map(listed) };
-}
-
-function electronApp() {
-  try {
-    return require("electron").app || null;
-  } catch {
-    return null;
-  }
 }
 
 // Name up to three flagged windows by title, then "and N more" (untitled ones
