@@ -4,7 +4,8 @@ ONE bounded-retry implementation for every DM sender (today: cron delivery
 in the Slack gateway) so retryability classification and backoff cannot
 drift between callers.  ``open_dm`` is the transient-failure-prone step
 (rate limits, 5xx, network blips); ``post_message`` deliberately stays
-single-shot at each call site to avoid duplicate DMs.
+single-shot at each call site to avoid duplicate DMs, except after a 429,
+which posted nothing (:func:`post_after_rate_limit`).
 """
 
 from __future__ import annotations
@@ -12,13 +13,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from collections.abc import Mapping
-from typing import Any, Optional
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any, Optional, TypeVar
 
 import aiohttp
 from slack_sdk.errors import SlackApiError
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 # Transient-failure classes worth retrying. AsyncWebClient rides on aiohttp,
 # whose DNS/connector failures surface as aiohttp.ClientError subclasses (NOT
@@ -130,3 +133,22 @@ async def open_dm_with_retry(
             else:
                 raise
     return None  # unreachable but satisfies type checker
+
+
+async def post_after_rate_limit(post: Callable[[], Awaitable[_T]]) -> _T:
+    """Send with *post*, and once more after ``Retry-After`` when Slack answers a 429.
+
+    A 429 is Slack's word that it took nothing, so the second send cannot double the
+    message. Any other failure may have been posted, so it is raised at once.
+    """
+    from kiro_crew.dashboard.handlers.messaging import _slack_rate_limited
+    from kiro_crew.slack.no_stream_reply import _wait_retry_after
+
+    try:
+        return await post()
+    except Exception as exc:
+        if not _slack_rate_limited(exc):
+            raise
+        limited = exc
+    await _wait_retry_after(limited)
+    return await post()
