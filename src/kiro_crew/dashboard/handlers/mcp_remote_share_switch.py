@@ -31,8 +31,8 @@ async def drop_remote_opt_out(request: web.Request, name: str) -> web.Response:
         config_path,
         update_config_locked,
     )
-    from kiro_crew.dashboard.handlers.agents import _get_config_lock
     from kiro_crew.dashboard.handlers import mcp as facade
+    from kiro_crew.dashboard.handlers.agents import _get_config_lock
 
     _MCP_GATEWAY_APPLY_LOCK = facade._MCP_GATEWAY_APPLY_LOCK
     _local_overlay_section = facade._local_overlay_section
