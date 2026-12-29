@@ -467,7 +467,9 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         # code-page save) reads as no entry.
         gservers: Any = {}
         try:
-            gdata = loads_mcp_config(_global_mcp_json().read_text(encoding="utf-8"), jsonc=True)
+            gdata = loads_mcp_config(
+                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
+            )
             gservers = gdata.get("mcpServers", {})
             spec: Any = _config_entry_for(gservers, name)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
@@ -672,7 +674,9 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
         # Ensure all servers exist in kirocrew.json mcpServers
         mcp_servers = cfg.setdefault("mcpServers", {})
         try:
-            gdata = loads_mcp_config(_global_mcp_json().read_text(encoding="utf-8"), jsonc=True)
+            gdata = loads_mcp_config(
+                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
+            )
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):  # see the single path
             gdata = {}
         granted_refs: list[str] = []

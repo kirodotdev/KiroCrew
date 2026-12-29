@@ -1834,7 +1834,8 @@ comments blocks only a toggle that would rewrite it.
 
 A settings file that cannot be written (the disk is full, or the file is read-only)
 answers `500` with `"code": "config_write_failed"`. From the batch apply, the custom
-add and edit, and the Discover install, `error` names the file and the system's own words for the cause, such as
+add and edit, the Discover install, the sync, `POST /api/mcp/remove`, and `PUT` and `DELETE`
+on `/api/mcp/servers/{name}`, `error` names the file (or its folder, when no file could be made there) and the system's own words for the cause, such as
 `could not write ~/.kiro/settings/mcp.json (No space left on device)`
 (`McpConfigWriteFailed`). An apply stops at that file: `error` lists the changes that
 were not saved, and the ones saved before it still go to new sessions.
