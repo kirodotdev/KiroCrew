@@ -1,6 +1,6 @@
 ---
 title: Bedrock credentials for a masked Codex -- the gateway runs the credential export outside the mask and hands Codex a short-lived credential
-status: draft
+status: accepted
 author: buluoray
 created: 2026-12-18
 last-audited: 2026-12-29
@@ -327,9 +327,9 @@ SSO-gated service, stays hidden.
 
 ## 7. Open points
 
-Asked of the maintainer: accept this RFC with the proposed defaults for points
-6 and 7. Point 4 is a live check on the reporter's build and does not block
-acceptance.
+Accepted 2026-12-29 by maintainer bolichen97 on #62078, with the defaults for
+points 6 and 7 below. Point 4 is a live check on the reporter's build and did
+not block acceptance.
 
 1. **The Windows hang.** On mac and Linux the reported export exits 1 under the
    mask. On Windows it seems to hang until codex's 30 s timeout, twice. Why
@@ -371,17 +371,16 @@ acceptance.
    limit: the masked spawn would get the approved program's folder as a
    read-only path, the way the mask already seals other paths, so the child
    could not change that program at any tier (files the program loads from
-   elsewhere stay as 6.2 states). **Proposed default: do not seal the folder.**
+   elsewhere stay as 6.2 states). **Decided: do not seal the folder.**
    A launcher that updates itself in place would break. Point 7's fingerprint
    narrows the same gap without breaking it: such a launcher asks again after
    each update instead. Neither covers the files the program loads from
-   elsewhere (6.2), and a seal would cover only the program's own folder. The
-   maintainer may choose to seal it instead.
+   elsewhere (6.2), and a seal would cover only the program's own folder.
 7. **Where the first yes is asked.** Today a confirm is recorded only when the
    hold in `aws_vend/hold.py` sees an `aws_access` tool call. The helper's
    request for this kind is not a tool call, and the export's identity is known
-   only once the command has run, so nothing asks for this kind yet. **Proposed
-   default: the owner card gives the first yes.** After the owner applies the
+   only once the command has run, so nothing asks for this kind yet. **Decided:
+   the owner card gives the first yes.** After the owner applies the
    card, the gateway runs the command once, outside the mask. The card then
    shows the account and role of that credential, which the gateway reads with
    STS `GetCallerIdentity`. The owner presses Allow there. That records a
@@ -398,9 +397,9 @@ acceptance.
    command, its program files (below) and the account and role. Before it runs
    the command, the gateway compares the command in the owner setting with the
    stored one. It runs the command only when they match. On every run it then
-   compares the identity the credential belongs to. Same command and same
-   identity: it goes on, and nobody is asked. Either one changed: nothing is
-   handed out and the card asks.
+   compares the identity the credential belongs to. Same command, same
+   identity and the same files: it goes on, and nobody is asked. Any one
+   changed: nothing is handed out and the card asks.
 
    **The yes is tied to the program file too.** The stored yes also holds the
    SHA-256 of the resolved program file, with links followed. It also holds the
@@ -448,12 +447,13 @@ acceptance.
    Why this differs from `aws_access`: there the agent asks for access at run
    time. A yes that ends with the gateway is a fair limit there. Here the owner
    typed the command, and the command itself is already kept across restarts.
-   The yes belongs with it. The maintainer may choose memory only instead. The
-   cost to the user: after every update, Codex chats fail until the owner
-   opens the card and presses Allow again.
+   The yes belongs with it. Memory only would cost the user this: after every
+   update, Codex chats fail until the owner opens the card and presses Allow
+   again.
 
-   This is a new approval, so it needs the maintainer's yes (`AGENTS.md`).
-   Until then the route stays refused for an identity nobody confirmed.
+   This is a new approval, so it needed the maintainer's yes (`AGENTS.md`).
+   Maintainer bolichen97 gave it on #62078. Until PR 1 is built, the route
+   stays refused for an identity nobody confirmed.
 
 ## 8. Alternatives rejected
 
