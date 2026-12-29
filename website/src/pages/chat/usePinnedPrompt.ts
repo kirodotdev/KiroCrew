@@ -208,14 +208,17 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
     // that opens a session (its transcript still empty) runs this, and the
     // first read there forces a layout of the whole page.
     if (displayItemsRef.current.length === 0) { setPinned(null); return }
+    // A page hidden with `display: none` lays every row out at 0, and a card placed
+    // by that is a sliver in the frame the page comes back in. So the card holds.
+    const frame = el.getBoundingClientRect()
+    if (frame.width === 0 && frame.height === 0) return
     // Measure with getBoundingClientRect (viewport-relative) so the origin
     // matches the scroller regardless of which ancestor is the items'
     // offsetParent — consistent with useScrollManager, which also deliberately
     // avoids offsetTop. The fold sits BELOW the scroller's top edge (under the
     // title row), which is what the sentinel gives us.
     const items = el.querySelectorAll('[data-display-index]')
-    const foldY = pinFoldRef.current?.getBoundingClientRect().top
-      ?? el.getBoundingClientRect().top
+    const foldY = pinFoldRef.current?.getBoundingClientRect().top ?? frame.top
     // A prompt hands over to the banner once its row TOP has risen above the
     // card's own resting top, so the bubble stops travelling at the pixel the
     // card occupies. Independent of the card's height — see pinHandoffY.

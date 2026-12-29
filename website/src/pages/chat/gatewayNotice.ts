@@ -326,6 +326,7 @@ const COUNTED_KEY = {
 const RESUME_KEY = {
   connection_lost_give_up: 'pages.chat.errorCard.retry_connection_lost',
   session_busy_give_up: 'pages.chat.errorCard.retry_session_busy',
+  signed_in_refused: 'pages.chat.errorCard.retry_signed_in_refused',
   turn_stalled_give_up: 'pages.chat.errorCard.retry_turn_stalled',
   tool_stalled_give_up: 'pages.chat.errorCard.retry_tool_stalled',
   tools_not_ready: 'pages.chat.errorCard.retry_tools_not_ready',

@@ -907,9 +907,7 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
                 # replays the harness's own transcript, where a background
                 # command or sub-agent still reads as started, so the agent kept
                 # reporting it as running. The next prompt drains this queue.
-                # One note is enough until then, and the queue is only appended
-                # to: a channel turn's settle matches the notices it copied by
-                # position (``queue_drain.read_tab_notices``).
+                # One note is enough until then.
                 pending = slot._pending_subagent_failures
                 if not any(n.startswith(SESSION_RESTARTED_NOTICE_PREFIX) for n in pending):
                     pending.append(session_restarted_notice(reason))

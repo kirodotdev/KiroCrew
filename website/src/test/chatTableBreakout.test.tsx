@@ -321,6 +321,39 @@ describe('transcript scroll shell pane width', () => {
     act(() => { paneWidth = 990; FakeResizeObserver.instance?.fire(); vi.advanceTimersByTime(PANE_WIDTH_REST_MS) })
     expect(scroller.style.getPropertyValue(PANE_WIDTH_PROPERTY)).toBe('990px')
   })
+
+  it('publishes the first real width at once when the pane was hidden from the start', () => {
+    paneWidth = 0
+    const { container } = render(<Shell />)
+    const scroller = container.querySelector<HTMLElement>('.chat-container')!
+    act(() => { FakeResizeObserver.instance?.fire() })
+    expect(scroller.style.getPropertyValue(PANE_WIDTH_PROPERTY)).toBe('')
+    act(() => { paneWidth = 1220; FakeResizeObserver.instance?.fire() })
+    expect(scroller.style.getPropertyValue(PANE_WIDTH_PROPERTY)).toBe('1220px')
+  })
+
+  it('keeps the width when the pane is hidden before the slide or the rest it waits for is over', () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const { container } = render(<Shell />)
+    const scroller = container.querySelector<HTMLElement>('.chat-container')!
+    act(() => { FakeResizeObserver.instance?.fire() })
+    // A slide has queued the publish when a switch to another Crew hides the pane.
+    const end = beginPanelSlide()
+    try {
+      act(() => { paneWidth = 1100; FakeResizeObserver.instance?.fire() })
+      act(() => { paneWidth = 0; FakeResizeObserver.instance?.fire() })
+    } finally {
+      act(() => { end() })
+    }
+    expect(scroller.style.getPropertyValue(PANE_WIDTH_PROPERTY)).toBe('1220px')
+    // The same for a width that was still to rest.
+    act(() => { paneWidth = 1000; FakeResizeObserver.instance?.fire() })
+    act(() => { paneWidth = 0; vi.advanceTimersByTime(PANE_WIDTH_REST_MS) })
+    expect(scroller.style.getPropertyValue(PANE_WIDTH_PROPERTY)).toBe('1220px')
+    act(() => { paneWidth = 1100; FakeResizeObserver.instance?.fire(); vi.advanceTimersByTime(PANE_WIDTH_REST_MS) })
+    expect(scroller.style.getPropertyValue(PANE_WIDTH_PROPERTY)).toBe('1100px')
+  })
 })
 
 it('colon-scopes chat heights by width without changing scroll-anchor identity', () => {

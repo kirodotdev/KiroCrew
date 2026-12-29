@@ -416,6 +416,11 @@ describe('the other gateway status-row families', () => {
       text: GN.session_busy_give_up,
       resumeText: en.pages.chat.errorCard.retry_session_busy,
     })
+    expect(resolveGatewayNotice(errorRow('signed_in_refused'), [], 0)).toEqual({
+      card: 'error',
+      text: GN.signed_in_refused,
+      resumeText: en.pages.chat.errorCard.retry_signed_in_refused,
+    })
     expect(resolveGatewayNotice(errorRow('session_stuck'), [], 0)).toEqual({ card: 'error', text: GN.session_stuck.replace('{{detail}}', '') })
   })
 
