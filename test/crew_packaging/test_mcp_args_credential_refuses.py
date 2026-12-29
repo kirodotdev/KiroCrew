@@ -11,6 +11,11 @@ an argv, needs a second view.
 Both places also scan each option together with the word after it. These tests pin both
 directions at each place: the two-element form answers like the one-element form, and
 args with no credential read exactly as before.
+
+One kind of value is not read with its option: a reference to where the secret lives
+(``env:GITHUB_TOKEN``, a keychain item, a secret file, a CI secrets expression). The
+refusal asks the owner for exactly that, so the last tests here pin that it exports
+split in two, and that a key written after such a prefix does not.
 """
 
 from __future__ import annotations
@@ -230,6 +235,128 @@ def test_args_with_no_credential_are_kept_as_written(args: object) -> None:
     value into an env var, so the argv that does exactly that has to export.
     """
     assert _clean(args) == {"command": "npx", "args": args}
+
+
+# Values that say where the secret lives. None holds a secret.
+_REFERENCES = [
+    "env:GITHUB_TOKEN",
+    "env:GITHUB_PERSONAL_ACCESS_TOKEN",
+    "keychain:github",
+    "keychain:github_token",
+    "file:/run/secrets/gh",
+    "file:~/.config/gh/hosts.yml",
+    "${{ secrets.GITHUB_TOKEN }}",
+    "env:S3_BUCKET_KEY_V2",
+    "file:/run/secrets/db2_password",
+]
+# Built at run time, like ``_DUMMY``: 32 hex letters, the shape of a generated key.
+_KEYISH = "deadbeef" * 4
+# Made-up keys cut into short parts by a separator, so no part is a long run.
+_DASHED_HEX = "-".join(_DUMMY[i : i + 8] for i in range(0, 32, 8))
+_SEGMENTED = "sk-" + "-".join(["aB3dE6gH9jK2mN"] * 4)
+_SLASHED = "/".join(["Ab3dEf6hIj9lMn", "2pQr5tUv8xY", "1aB4cD7eF0gH3"])
+# A made-up password a person might choose: short parts, four digits.
+_CHOSEN = "Tr0ub4dor" + "-3xQ.zz9"
+
+
+@pytest.mark.parametrize("value", _REFERENCES)
+@pytest.mark.parametrize("flag", ["--token", "--password", "--api-key", "--SessionToken"])
+def test_a_reference_to_where_the_secret_lives_exports(flag: str, value: str) -> None:
+    """The refusal says to pass a reference, so an option whose value is one must export."""
+    args = ["-y", "@acme/mcp-server", flag, value]
+    assert _plan_entry(args).blocked == "", "the plan must list it as includable"
+    assert not _refused(args), "the build must not refuse it"
+    assert _clean(args) == {"command": "npx", "args": args}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "env:" + _KEYISH.upper(),
+        "env:" + _KEYISH,
+        "env:" + _DUMMY,
+        "keychain:" + _KEYISH,
+        "file:/" + _KEYISH,
+        "${{ secrets." + _KEYISH + " }}",
+        "env:GITHUB_TOKEN " + _DUMMY,
+        "env:GITHUB_TOKEN\n" + _DUMMY,
+        "env:GITHUB_TOKEN:" + _DUMMY,
+        "${{ secrets.GITHUB_TOKEN }}" + _DUMMY,
+        "file:/run/secrets/gh " + _DUMMY,
+        "keychain:github " + _DUMMY,
+        "pass:" + _DUMMY,
+        "env:ANTHROPICAPIKEY",
+        "keychain:" + _UUID,
+        "file:~/" + _UUID,
+        "keychain:Authorization/Bearer/" + _UUID,
+        "keychain:" + _DASHED_HEX,
+        "keychain:" + _SEGMENTED,
+        "keychain:" + _SLASHED,
+        "file:/" + _SLASHED,
+        "keychain:" + _CHOSEN,
+        "file:./" + _CHOSEN,
+        "keychain:user@" + _CHOSEN,
+        "keychain:user@Pa55-w0rd.x@host",
+        "file:/etc/ssl/2026/key",
+    ],
+    ids=[
+        "env-then-upper-hex",
+        "env-then-lower-hex",
+        "env-then-digits-first",
+        "keychain-then-hex",
+        "file-then-hex",
+        "secrets-then-hex",
+        "env-name-space-key",
+        "env-name-line-break-key",
+        "env-name-colon-key",
+        "secrets-expression-then-key",
+        "file-path-space-key",
+        "keychain-name-space-key",
+        "literal-password-prefix",
+        "name-of-fifteen-letters-with-no-separator",
+        "keychain-then-uuid",
+        "file-then-uuid",
+        "keychain-path-ending-in-uuid",
+        "keychain-then-hex-cut-by-dashes",
+        "keychain-then-key-in-segments",
+        "keychain-then-key-cut-by-slashes",
+        "file-then-key-cut-by-slashes",
+        "keychain-then-chosen-password",
+        "file-then-chosen-password",
+        "keychain-account-then-chosen-password",
+        "keychain-account-password-host",
+        "name-with-more-than-two-digits",
+    ],
+)
+def test_a_key_written_after_a_reference_prefix_still_refuses(value: str) -> None:
+    """A prefix alone does not make a reference: the whole value has to read as a name.
+
+    By form, a run of 15 or more letters and digits cannot be told from a generated key,
+    and neither can a value with more than two digits. So a name written with no
+    separator, and a path with a year in it, are refused like the keys beside them.
+    """
+    args = ["--token", value]
+    assert _refused(args), "the build must refuse it"
+    assert _blocked(args), "the plan must block it"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--token", "env:GITHUB_TOKEN", "--password", _DUMMY],
+        ["--token", _DUMMY, "--password", "env:DB_PASSWORD"],
+        ["env:GITHUB_TOKEN", "--token", _DUMMY],
+    ],
+    ids=["key-after-a-reference", "key-before-a-reference", "reference-as-first-word"],
+)
+def test_a_reference_does_not_cover_a_key_beside_it(args: list) -> None:
+    assert _refused(args) and _blocked(args)
+
+
+def test_the_one_element_form_of_a_reference_reads_as_it_did() -> None:
+    """Not changed here: ``--token=env:NAME`` in one element was refused before, and is."""
+    one = ["--token=env:GITHUB_TOKEN"]
+    assert _refused(one) and _blocked(one)
 
 
 def _plan_entry(args: object) -> object:

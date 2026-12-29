@@ -169,7 +169,12 @@ queued send restored after a gateway restart has lost that attribution), and
 its SSE stream ends with the app's own turn. Mode changes must name a live allowed slot, which
 prevents one app call from silently widening every session, and are limited to
 Normal, Reads and Trust. YOLO is a process-global override: an app token can
-neither arm it nor revoke it, so it stays a dashboard-only decision.
+neither arm it nor revoke it, so it stays a dashboard-only decision. The channel
+agent approve route (`POST /api/channels/{id}/agents/{aid}/approve`) asks an app
+token for the same grant; with it the app may answer a channel agent's pending
+tool request with any of that route's actions, the standing ones included, and
+the consent text says so for an app whose declared paths admit the route for
+ids the gateway issues.
 
 Every `/api/chat/slots/{slot}/*` route takes the same ownership decision before
 its handler runs (`dashboard/slot_ownership.py`). This holds because a

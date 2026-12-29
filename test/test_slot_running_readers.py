@@ -322,7 +322,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("session_control_parts/session_create.py", "create_session"),
                 # A ready worker is handed to a dispatch only while nothing has
                 # reserved it: a send that has begun makes it a used session.
-                ("ready_worker.py", "take"),
+                ("ready_worker.py", "_fresh"),
                 # The queue verb reports liveness beside the listing, for the
                 # same reason.
                 ("session_control_queue.py", "queue_target"),
@@ -377,6 +377,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         **{
             site: execution
             for site in {
+                # A conductor's close asks whether the turn that runs answers the person.
+                ("person_message_open.py", "person_message_running"),
                 # Health tells whether a turn runs. A reservation alone has no turn to
                 # describe.
                 ("crew_api_owner_bot_health.py", "_turn"),

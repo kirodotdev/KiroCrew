@@ -763,10 +763,13 @@ _GOV_WEST_HOSTS = [
         ("", "eu-central-1", "eu-central-1", _COMMERCIAL_HOSTS[::-1]),
         ("", None, "us-east-1", _COMMERCIAL_HOSTS),
         ("", "us-gov-west-1.evil.com/", "us-east-1", _COMMERCIAL_HOSTS),
+        # A Region with no control plane: its partition's default.
         ("", "ap-south-1", "us-east-1", _COMMERCIAL_HOSTS),
+        ("", "us-gov-north-9", "us-gov-west-1", _GOV_WEST_HOSTS),
         # Inside one partition the typed Region wins.
         ("us-gov-east-1", "us-gov-west-1", "us-gov-east-1", _GOV_WEST_HOSTS[::-1]),
-        ("us-gov-west-1", None, "us-gov-west-1", _GOV_WEST_HOSTS),
+        # A typed commercial Region needs no confirmation.
+        ("eu-central-1", None, "eu-central-1", _COMMERCIAL_HOSTS[::-1]),
     ],
 )
 async def test_external_idp_token_goes_only_to_the_region_the_portal_found(
@@ -807,7 +810,13 @@ async def test_external_idp_token_goes_only_to_the_region_the_portal_found(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "typed, returned", [("us-east-1", "us-gov-west-1"), ("us-gov-west-1", "us-east-1")]
+    "typed, returned",
+    [
+        ("us-east-1", "us-gov-west-1"),
+        ("us-gov-west-1", "us-east-1"),
+        # No control plane of its own, but its partition is known.
+        ("us-gov-west-1", "ap-south-1"),
+    ],
 )
 async def test_external_idp_stops_when_the_typed_region_is_in_the_other_partition(
     tmp_path, loopback_shape, typed, returned
@@ -827,6 +836,26 @@ async def test_external_idp_stops_when_the_typed_region_is_in_the_other_partitio
     assert result["error"].endswith(
         f"Your organization was found in {returned}, but you typed {typed}. Leave Region "
         "empty, or enter the Region your organization uses together with your work e-mail."
+    )
+    assert session.get_calls == [] and session.post_calls == []
+    assert TokenStore(tmp_path).load("external_idp") is None
+
+
+@pytest.mark.asyncio
+async def test_external_idp_stops_when_the_portal_does_not_confirm_a_typed_govcloud_region(
+    tmp_path, loopback_shape
+):
+    session = _happy_session()
+    service = _service(tmp_path, session)
+    begin = await service.begin_loopback("external_idp", region="us-gov-west-1")
+    state = _query(begin["auth_url"])["state"]
+    status, page = await _get(begin["port"], "/signin/callback", _portal_leg(state))
+    assert (status, "Login failed" in page) == (200, True)
+    result = await _poll_until_terminal(service, begin["login_id"])
+    assert result["status"] == "error"
+    assert result["error"].endswith(
+        "Kiro could not confirm that your organization is in us-gov-west-1. Check the Region "
+        "and your work e-mail, then try again."
     )
     assert session.get_calls == [] and session.post_calls == []
     assert TokenStore(tmp_path).load("external_idp") is None

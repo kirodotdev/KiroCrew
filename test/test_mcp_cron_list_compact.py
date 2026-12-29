@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 
@@ -114,6 +115,26 @@ class TestCronListCompact:
         assert "agent=office-worker" in out
         assert "channel=C0123ABC456" in out
         assert "last=ok" in out
+
+    @pytest.mark.parametrize("form", ["compact", "verbose", "ids"])
+    def test_every_text_form_says_when_a_job_last_ran(self, home, monkeypatch, form):
+        monkeypatch.setattr("kiro_crew.mcp_cron.get_local_tz", lambda: ("UTC", timezone.utc))
+        svc = CronService(base_dir=home)
+        job = svc.add_job(name="ran", message="hi", every_secs=300)
+        args = {"compact": {}, "verbose": {"verbose": True}, "ids": {"ids": [job.id]}}[form]
+        assert "Last run" not in _call_tool_inner("cron_list", args)
+        job.last_run_ts = datetime(2026, 3, 4, 15, 6, tzinfo=timezone.utc).timestamp()
+        svc._save()
+        assert "\n  Last run: 2026-03-04 03:06 PM UTC\n" in _call_tool_inner("cron_list", args)
+
+    def test_an_unreadable_last_run_time_does_not_break_the_list(self, home):
+        svc = CronService(base_dir=home)
+        job = svc.add_job(name="odd", message="hi", every_secs=300)
+        svc.add_job(name="fine", message="hi", every_secs=300)
+        job.last_run_ts = 1e18
+        svc._save()
+        out = _call_tool_inner("cron_list", {})
+        assert "Last run: at an invalid stored time" in out and "fine" in out
 
     def test_compact_truncates_last_error(self, home):
         svc = CronService(base_dir=home)

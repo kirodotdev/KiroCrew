@@ -248,6 +248,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         session_ledger,
         work_ledger,
         work_preview,
+        worker_ended,
     )
     from kiro_crew.constants import (  # noqa: F401
         env_file_display,
