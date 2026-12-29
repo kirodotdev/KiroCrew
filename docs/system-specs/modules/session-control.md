@@ -97,7 +97,9 @@ to a session that is not open first runs `session_revive` on it, under revive's
 own ownership fence (created by the caller AND named by the gateway-written
 lineage) and with the fence the send was admitted under (`_carried_fence`, as on
 every route), then sends in the revived conversation
-(`session_revive.revive_own_archived_worker`). A refused revive, and every
+(`session_revive.revive_own_archived_worker`). A send that opened the worker leaves
+its caller patrolled, before the delivery and even when the delivery is refused, and
+its reply names the patrol outcome ([monitor-architecture](monitor-architecture.md)). A refused revive, and every
 other caller, keeps `target_not_found`.
 
 **Two verbs here write into another session's conversation: `session_send` and

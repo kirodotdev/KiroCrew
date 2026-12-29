@@ -628,7 +628,7 @@ async def _create(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Re
     if not dry_run and isinstance(result, dict):
         # A create is a dispatch, and a dispatch needs a patrol reading what comes back.
         result = await conductor_patrol.patrol_after_dispatch(
-            request, state, _read_session_key(request), result
+            request, state, _read_session_key(request), result, source="session-create"
         )
         await _add_worker_capabilities(request, state, result)
         _write_crew_dispatch_notice(state, _read_session_key(request), result)
@@ -1093,7 +1093,12 @@ async def api_session_control_revive(request: web.Request) -> web.Response:
     # Closing a conductor ends its patrol and closes its workers. One that opens a worker
     # again waits for its reports again.
     result = await conductor_patrol.patrol_after_dispatch(
-        request, state, _read_session_key(request), result, reopened=True
+        request,
+        state,
+        _read_session_key(request),
+        result,
+        source="session-revive",
+        reopened=True,
     )
     return web.json_response(result)
 
@@ -1167,12 +1172,24 @@ async def _send(request: web.Request) -> web.Response:
         )
         # A crewmate's conductor messaging a worker of its own that was archived
         # (the idle sweep, a closed tab) revives it first, under revive's fence.
-        open_before = set(state._slots)
-        target = await sc.revive_own_archived_worker(
+        target, reopened = await sc.revive_own_archived_worker(
             state,
             _read_session_key(request),
             _target(body),
             caller_fenced=_carried_fence(request),
+        )
+        # Before the delivery, which can still be refused: the worker is open either way.
+        patrol = (
+            await conductor_patrol.patrol_after_dispatch(
+                request,
+                state,
+                _read_session_key(request),
+                {},
+                source="session-send",
+                reopened=True,
+            )
+            if reopened
+            else {}
         )
         result = await sc.send_to_target(
             state,
@@ -1202,11 +1219,6 @@ async def _send(request: web.Request) -> web.Response:
             session_send_receipts.outcome_of(result),
             str(result.get("target") or ""),
         )
-    if isinstance(result, dict) and result.get("target") not in open_before:
-        # The send opened a closed worker again, as a revive does.
-        result = await conductor_patrol.patrol_after_dispatch(
-            request, state, _read_session_key(request), result, reopened=True
-        )
     # The server half of the work-ledger charter: a conductor's answer to a
     # ``blocked`` / ``question`` item is also its ``decide``, so a conductor that
     # forgets the second call does not leave the item waiting on it forever (the
@@ -1223,7 +1235,7 @@ async def _send(request: web.Request) -> web.Response:
             message=message,
         )
     if isinstance(result, dict):
-        result = dict(result)
+        result = {**result, **patrol}
         await _add_worker_capabilities(request, state, result)
     return web.json_response(result)
 

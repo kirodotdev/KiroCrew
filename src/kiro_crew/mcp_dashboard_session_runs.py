@@ -1012,7 +1012,9 @@ def _run_session_send(args: dict[str, Any], ctx: ToolContext) -> str:
         return f"Error: could not send to that session: {refused.error}"
     resp = sent.resp
     target = resp.get("target", args["target"])
-    caps = redact(_worker_capabilities_line(resp))
+    # Only a send that opened a closed worker again is answered with a patrol outcome.
+    patrol = reply_line(resp) if resp.get("patrol") else ""
+    caps = patrol + redact(_worker_capabilities_line(resp))
     if sent.resent_unprotected:
         caps += f"\nWarning: {possible_double('the message may have been delivered twice')}. Check the target with session_read_message."
     if resp.get("fence_lift_unconfirmed"):

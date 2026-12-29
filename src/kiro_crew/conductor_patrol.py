@@ -6,9 +6,9 @@ nothing enforced that: a conductor that forgot left its workers reporting to a
 ledger nobody read. Two pieces close the gap:
 
 * :func:`ensure_patrol` -- called by the bind route after a bind commits, and by
-  the ``session_create`` and ``session_revive`` routes after a commit. When
-  the conductor's slot has no ACTIVE loop, it arms a ``watch="work-ledger"``
-  patrol through the same chokepoint an agent's own ``monitor_start`` uses
+  the ``session_create``, ``session_revive`` and ``session_send`` routes after they
+  open a session. When the conductor's slot has no ACTIVE loop, it arms a
+  ``watch="work-ledger"`` patrol through the same chokepoint an agent's own ``monitor_start`` uses
   (``autonudge_authz.authorize_and_add_nudge``). A loop the system stopped
   counts as none and is replaced; an active loop is never displaced or
   stacked; a loop a person stopped is kept and the arm is refused with
@@ -640,15 +640,16 @@ async def patrol_after_dispatch(
     caller_session_key: str,
     result: dict[str, Any],
     *,
+    source: str,
     reopened: bool = False,
 ) -> dict[str, Any]:
     """A committed session-control dispatch's *result*, with its caller left patrolled.
 
-    Adds the ``patrol`` fields :func:`reply_line` reads. *reopened* is a dispatch that
-    opened a closed session again. Closing a conductor ends its loop and closes its
-    workers, so one that reopens a worker is patrolled again; a caller with no work
-    ledger only opens a chat, so it gets *result* as it is. Never raises, as
-    :func:`ensure_patrol` does not.
+    Adds the ``patrol`` fields :func:`reply_line` reads. *source* names the calling
+    route in the audit. *reopened* is a dispatch that opened a closed session again.
+    Closing a conductor ends its loop and closes its workers, so one that reopens a
+    worker is patrolled again; a caller with no work ledger only opens a chat, so it
+    gets *result* as it is. Never raises, as :func:`ensure_patrol` does not.
     """
     from kiro_crew import session_ledger
     from kiro_crew.dashboard.handlers.work_ledger import holds_ledger
@@ -663,7 +664,7 @@ async def patrol_after_dispatch(
         state,
         caller,
         has_ledger=ledger,
-        source="session-revive" if reopened else "session-create",
+        source=source,
         attested_caller=attested,
     )
     result = {**result, "patrol": patrol, "patrol_reason": reason}
