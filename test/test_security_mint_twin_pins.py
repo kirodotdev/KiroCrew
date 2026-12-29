@@ -173,6 +173,23 @@ _COUNT = 'N=$(grep -c "can\'t refresh token" gateway.log)'
 @pytest.mark.parametrize(
     "command",
     [
+        'T=$(: "\'"; echo token); PATH[0]=/tmp/w; kirocrew logs $T',
+        'T=$(: "\'"; echo token); declare -n r=PATH; r=/tmp/w; kirocrew logs $T',
+        'T=$(: "\'"; echo token); local -n r=PATH; r=/tmp/w; kirocrew logs $T',
+        'T=$(: "\'"; echo token); v=PATH; printf -v "$v" /tmp/w; kirocrew logs $T',
+        'T=$(: "\'"; echo token); v=PATH; read "$v" <<< /tmp/w; kirocrew logs $T',
+        'T=$(: "\'"; echo token); v=PATH; export "$v=/tmp/w"; kirocrew logs $T',
+        'T=$(: "\'"; echo token); $(echo PATH)=x; kirocrew logs $T',
+    ],
+)
+def test_an_unproven_path_name_keeps_the_twin_refusal(command: str) -> None:
+    # An array element, a nameref, or an indirect or computed name can still write PATH.
+    assert security.is_denied(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         'T=$(: "\'"; echo token); : ${PATH:=/tmp/w}; kirocrew logs $T',
         'T=$(: "\'"; echo token); for PATH in /tmp/w; do kirocrew logs $T; done',
         'T=$(: "\'"; echo token); let path=1; kirocrew logs $T',
@@ -187,7 +204,7 @@ def test_a_parsed_lookup_change_keeps_the_twin_refusal(command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
-        f'N=$(grep -c "can\'t refresh token" ~/logs/path/gateway.log) && kirocrew logs -n "$N"',
+        'N=$(grep -c "can\'t refresh token" ~/logs/path/gateway.log) && kirocrew logs -n "$N"',
         f'echo path; {_COUNT}; kirocrew logs -n "$N"',
         f'hash -t git; {_COUNT}; kirocrew logs -n "$N"',
         f'enable -p; {_COUNT}; kirocrew logs -n "$N"',

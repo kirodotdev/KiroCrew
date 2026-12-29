@@ -1240,6 +1240,67 @@ def _exported_names(prefix: str) -> "set[str]":
     return names
 
 
+# Any spelling of the name PATH. Each match keeps the twin's refusal unless it is
+# proven harmless: a path segment, or a bare argument of a command that writes no
+# variable. Anything else (an array element, a nameref target, an indirect or
+# computed name) fails closed.
+_PATH_NAME_RE = re.compile(r"(?<![\w$])path\b")
+_SUBSTITUTED_PATH_RE = re.compile(r"(?:\$\(|<\(|`)[^)`]*(?<![\w$/])path\b")
+# Programs whose bare ``path`` operand can still name or reach a variable.
+_NAME_REACHERS = frozenset(
+    {
+        "hash",
+        "enable",
+        "alias",
+        "eval",
+        "source",
+        ".",
+        "env",
+        "exec",
+        "command",
+        "builtin",
+        "bash",
+        "sh",
+        "export",
+        "declare",
+        "typeset",
+        "local",
+        "readonly",
+    }
+)
+
+
+def _harmless_path_segment(text: str, start: int, end: int) -> bool:
+    """Whether the ``path`` at *start*..*end* is a segment of a file path."""
+    return (start > 0 and text[start - 1] == "/") or text[end : end + 1] in ("/", ".")
+
+
+def _unproven_path_names(text_lower: str, commands: "list[object]") -> bool:
+    """Whether *text_lower* names PATH anywhere not proven harmless."""
+    names = [
+        m
+        for m in _PATH_NAME_RE.finditer(text_lower)
+        if not _harmless_path_segment(text_lower, m.start(), m.end())
+    ]
+    if not names:
+        return False
+    # A ``path`` printed inside a substitution can become a name, so it is never
+    # proven harmless.
+    if _SUBSTITUTED_PATH_RE.search(text_lower):
+        return True
+    harmless = 0
+    for command in commands:
+        words = _frame_words(command)
+        index = _frame_program_index(words)
+        if index >= len(words):
+            continue
+        program = words[index].rsplit("/", 1)[-1]
+        if program in _NAME_WRITERS or program in _NAME_REACHERS:
+            continue
+        harmless += sum(1 for word in words[index + 1 :] if word == "path")
+    return len(names) > harmless
+
+
 # A word that assigns PATH: a prefix or export/declare operand, ``let`` or
 # arithmetic, or a ``${PATH:=...}`` default.
 _PATH_WRITE_RE = re.compile(r"(?<![\w$.-])path\s*[-+*/%^|&]?=(?!=)|\$\{path:?=")
@@ -1343,7 +1404,13 @@ def _mint_frame_view_uncached(text_lower: str, raw_text: "str | None" = None) ->
     # A parsed write to PATH (a prefix, export, read, declare...) can put another
     # program behind the literal CLI word, so the carve-out does not apply; the
     # word ``path`` as an argument or a directory name writes nothing.
-    danger = source_runs or shell_fed
+    danger = (
+        source_runs
+        or shell_fed
+        or _unproven_path_names(
+            text_lower, [command for source in sources for command in commands[source]]
+        )
+    )
     context_sources = [
         sources[0],
         *[source for source, shell in zip(extra, extra_shell) if shell],
