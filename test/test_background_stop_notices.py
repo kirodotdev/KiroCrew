@@ -257,7 +257,7 @@ def test_a_lookup_that_fails_never_stops_the_stop(make_state, provider, run_of):
     "reason, text, why",
     [
         (bt.STOP_MEMORY_WATCHDOG, "⚠ Host memory was critically low.", "memory was critically"),
-        (bt.STOP_TRUST_EXPIRED, dash_bt._TRUST_NOTICE, "Trust"),
+        (bt.STOP_TRUST_EXPIRED, "⚠ The YOLO that approved it ended.", "YOLO"),
         (bt.STOP_TIME_LIMIT, limits._TIME_LIMIT_NOTICE, "2 hours"),
     ],
 )

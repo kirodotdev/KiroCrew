@@ -1217,6 +1217,13 @@
       "owned_by": "{{home}} 里部分 {{productName}} 文件属于 {{owner}}，所以 {{productName}} 无法读取它们。",
       "unusable": "{{home}} 里部分 {{productName}} 文件无法被当前账户使用，所以 {{productName}} 无法读取它们。"
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "磁盘已满：新消息未保存",
+      "title_quota": "已达到磁盘配额：新消息未保存",
+      "title_read_only": "数据文件夹为只读：新消息未保存",
+      "message_free_space": "请在存放 {{productName}} 数据文件夹的磁盘上释放空间。在此提示消失前请保持 {{productName}} 运行：一旦停止，未保存的消息将会丢失。",
+      "message_read_only": "请让存放 {{productName}} 数据文件夹的磁盘重新可写。在此提示消失前请保持 {{productName}} 运行：一旦停止，未保存的消息将会丢失。"
+    },
     "mateWorkers": {
       "approvals_label": "来自此 Bot 会话的工具批准：{{n}}",
       "trust": "信任此会话",
@@ -3758,6 +3765,7 @@
       "agent_restart_required_detail": "{{name}} 已安装在网关主机上。点击“重新检查”以识别它。如果这行仍然出现，请在该主机上重启 {{productName}}。",
       "agent_unverified_detail": "{{productName}} 无法确认 {{name}} 是否已安装。使用此代理前，点击“重新检查”验证安装。在你选择的代理准备就绪之前，安装设置会保持打开。你可以在这里切换代理，也可以稍后在“设置 > 代理运行框架”中切换。",
       "agent_ready_to_use": "{{name}} 已安装，可以使用。",
+      "agent_version_unreadable_detail": "{{name}} 已安装，但 {{productName}} 无法在此读取其版本。{{productName}} 只支持 {{version}} 版本。如果是其他版本，第一条消息会被拒绝。",
       "sandbox_blocked_agent_detail": "{{productName}} 只会在沙箱中运行 {{name}}，让它触及不到你的凭据。此主机目前无法提供该沙箱，因此在它能够提供之前 {{name}} 将一直不可用。",
       "sandbox_windows_agent_detail": "{{productName}} 只会在沙箱中运行 {{name}}，让它触及不到你的凭据。{{productName}} 无法在原生 Windows 上为 {{name}} 创建该沙箱，因此 {{name}} 无法在这里运行。请在这里选择一个能在 Windows 上运行的代理，或在 WSL、Linux 或 macOS 上运行 {{productName}} 以使用 {{name}}。",
       "workload_pod_no_sandbox": "这台主机无法创建沙箱，例如 Kubernetes Restricted Pod。要让容器成为唯一的边界，请设置这一项并重启 {{productName}}。",
@@ -11135,7 +11143,7 @@
         "stopped_session_close": "对话的会话关闭时停止",
         "stopped_shutdown": "Kiro 关闭时停止",
         "stopped_memory": "因占用内存过多而停止",
-        "stopped_trust_expired": "因允许它的信任授权已过期而停止",
+        "stopped_trust_expired": "因允许它的 YOLO 已结束而停止",
         "stopped_time_limit": "因达到 2 小时上限而停止",
         "stopped_run_deadline": "因本次运行已结束或达到上限而停止",
         "waiting_for_approval": "等待你批准",
@@ -20513,7 +20521,7 @@
       "fresh_start": "重新开始",
       "fresh_start_failed": "重新开始没有完成，对话已保留。",
       "fresh_start_confirm_title": "让这个 Bot 重新开始吗？",
-      "fresh_start_confirm_body": "它正在做的事会停止，它会忘记这段对话。消息会折叠起来留在这里。",
+      "fresh_start_confirm_body": "它当前的回复和后台任务会停止，它会忘记这段对话。它启动的 worker 会继续运行。消息会折叠起来留在这里。",
       "fresh_start_confirm_action": "重新开始",
       "fresh_start_failed_queued": "还有排队的消息。等它们完成后，再试一次重新开始。",
       "fresh_start_failed_busy": "Bot 还在工作，没有停下。先停止它，再试一次。",

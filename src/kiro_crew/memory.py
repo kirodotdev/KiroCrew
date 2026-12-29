@@ -42,7 +42,7 @@ from kiro_crew._sqlite_compat import (
 from kiro_crew.config.loader import config_dir
 from kiro_crew.context_assembly.budget import _MEMORY_PROJECTS_CAP
 from kiro_crew.memory_history_stamps import is_history_day_header, is_history_stamp
-from kiro_crew.memory_recall import recall_spellings, recall_terms
+from kiro_crew.memory_recall import recall_spellings, recall_terms, rows_with_text
 from kiro_crew.memory_startup import require_memory_ready
 from kiro_crew.memory_stores import named_store_operation
 from kiro_crew.messaging.split import cut_head_fence_safe
@@ -1831,8 +1831,9 @@ class MemoryStore:
     ) -> list[dict]:
         """Search memory for the literal words in ``query``.
 
-        By default every literal token must match. ``match_any`` uses meaningful
-        task terms and a majority-coverage query over document content, including
+        By default every literal token must match; where none does, a question with
+        a letter or digit that is not ASCII is looked for inside the text. ``match_any`` uses
+        meaningful task terms and a majority-coverage query over document content, including
         CJK pairs. It does not change the default search or store binding.
         ``strict`` propagates query errors so agent callers distinguish an
         unavailable index from a genuine miss.
@@ -1977,7 +1978,7 @@ class MemoryStore:
                 )
                 results = [
                     {"path": row[0], "snippet": row[1], "rank": row[2]} for row in cursor.fetchall()
-                ]
+                ] or rows_with_text(conn, query, limit)
             return results
         except Exception:
             logger.debug("FTS search failed", exc_info=True)

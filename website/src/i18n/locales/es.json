@@ -1283,6 +1283,13 @@
       "owned_by": "Algunos archivos de {{productName}} en {{home}} pertenecen a {{owner}}, así que {{productName}} no puede leerlos.",
       "unusable": "Algunos archivos de {{productName}} en {{home}} no los puede usar esta cuenta, así que {{productName}} no puede leerlos."
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Disco lleno: los mensajes nuevos no se están guardando",
+      "title_quota": "Cuota de disco alcanzada: los mensajes nuevos no se están guardando",
+      "title_read_only": "La carpeta de datos es de solo lectura: los mensajes nuevos no se están guardando",
+      "message_free_space": "Libera espacio en el disco que contiene la carpeta de datos de {{productName}}. Mantén {{productName}} en ejecución hasta que esto desaparezca: los mensajes sin guardar se pierden si se detiene.",
+      "message_read_only": "Vuelve a permitir la escritura en el disco que contiene la carpeta de datos de {{productName}}. Mantén {{productName}} en ejecución hasta que esto desaparezca: los mensajes sin guardar se pierden si se detiene."
+    },
     "mateWorkers": {
       "approvals_label": "Aprobaciones de herramientas de las sesiones de este Bot: {{n}}",
       "trust": "Confiar en esta sesión",
@@ -3902,6 +3909,7 @@
       "agent_restart_required_detail": "{{name}} está instalado en el host del gateway. Pulsa Comprobar de nuevo para que se detecte. Si este mensaje sigue ahí, reinicia {{productName}} en ese host.",
       "agent_unverified_detail": "{{productName}} no pudo confirmar que {{name}} esté instalado. Pulsa Comprobar de nuevo para verificar la instalación antes de usar este agente. La configuración sigue abierta hasta que el agente que elijas esté listo. Puedes cambiar de agente aquí o más tarde en Ajustes > Harness del agente.",
       "agent_ready_to_use": "{{name}} está instalado y listo para usar.",
+      "agent_version_unreadable_detail": "{{name}} está instalado, pero {{productName}} no puede leer su versión aquí. {{productName}} solo funciona con la versión {{version}}. Con otra, se rechaza el primer mensaje.",
       "sandbox_blocked_agent_detail": "{{productName}} ejecuta {{name}} dentro de un sandbox que mantiene tus credenciales fuera de su alcance. Este host no puede proporcionar ese sandbox ahora, así que {{name}} sigue sin estar disponible hasta que pueda.",
       "sandbox_windows_agent_detail": "{{productName}} ejecuta {{name}} dentro de un sandbox que mantiene tus credenciales fuera de su alcance. {{productName}} no puede crear ese sandbox para {{name}} en Windows nativo, así que {{name}} no funciona aquí. Elige aquí un agente que funcione en Windows, o ejecuta {{productName}} en WSL, Linux o macOS para usar {{name}}.",
       "workload_pod_no_sandbox": "Este host no puede crear un sandbox, como en un pod Restricted de Kubernetes. Para que el contenedor sea el único límite, establece esto y reinicia {{productName}}.",
@@ -11647,7 +11655,7 @@
         "stopped_session_close": "Se detuvo al cerrarse la sesión del chat",
         "stopped_shutdown": "Se detuvo al apagarse Kiro",
         "stopped_memory": "Se detuvo porque usaba demasiada memoria",
-        "stopped_trust_expired": "Se detuvo porque caducó el permiso de confianza que la permitía",
+        "stopped_trust_expired": "Se detuvo porque terminó el modo YOLO que la permitía",
         "stopped_time_limit": "Se detuvo al alcanzar el límite de 2 horas",
         "stopped_run_deadline": "Se detuvo porque la ejecución terminó o alcanzó un límite",
         "waiting_for_approval": "Espera tu aprobación",
@@ -21487,7 +21495,7 @@
       "fresh_start": "Empezar de cero",
       "fresh_start_failed": "No se pudo empezar de cero. La conversación sigue igual.",
       "fresh_start_confirm_title": "¿Que este Bot empiece de cero?",
-      "fresh_start_confirm_body": "Lo que esté haciendo se detiene y olvida esta conversación. Los mensajes se quedan aquí, plegados.",
+      "fresh_start_confirm_body": "Su respuesta actual y sus trabajos en segundo plano se detienen, y olvida esta conversación. Los workers que inició siguen en marcha. Los mensajes se quedan aquí, plegados.",
       "fresh_start_confirm_action": "Empezar de cero",
       "fresh_start_failed_queued": "Aún hay mensajes en cola. Espera a que terminen y vuelve a intentar Empezar de cero.",
       "fresh_start_failed_busy": "El Bot sigue trabajando y no se detuvo. Detenlo primero y vuelve a intentarlo.",

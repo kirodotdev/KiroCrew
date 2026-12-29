@@ -66,7 +66,7 @@ def minutes_left(ends: float) -> int:
 # ── the person: which chat ──
 
 
-def _chat_key(state: Any, key: str) -> str:
+def chat_key(state: Any, key: str) -> str:
     """The chat session *key* belongs to: for a sub-agent's, the one its spawn tree started
     from. ``""`` when the sub-agent's run is not on record."""
     from kiro_crew.dashboard.computer_use_live_runs import run_session
@@ -95,7 +95,7 @@ def stop_place(state: Any, session_id: str) -> tuple[str, str]:
         from kiro_crew.messaging.link import is_channel_session_key
         from kiro_crew.slack.wake_turns import disconnected
 
-        key = _chat_key(state, run_key(session_id) or bt.STORE.session_key_of(session_id))
+        key = chat_key(state, run_key(session_id) or bt.STORE.session_key_of(session_id))
         if not key:
             return "", ""
         # A native Slack thread is read in Slack, whether or not a tab shows it too, until
