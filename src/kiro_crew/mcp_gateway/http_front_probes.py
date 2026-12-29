@@ -149,6 +149,20 @@ def _retreated(register: dict[str, Any]) -> Optional[bool]:
         return None
 
 
+def _vault_declared(names: list[str]) -> set[str]:
+    """Those of *names* whose env may hold ``secret://``, all from one read. BLOCKING.
+
+    Each name answers as in ``backend_wire._declares_vault_reference``.
+    """
+    from kiro_crew.config.paths import kiro_agents_dir, mate_agents_dir
+    from kiro_crew.mcp_gateway.folder_use import read_declarations, roots_observed
+
+    read = read_declarations(kiro_agents_dir(), mate_agents_dir())
+    if not read.complete or read.some_unparsed:
+        return set(names)
+    return {name for name in names if roots_observed(name, read.vault)}
+
+
 async def _ask_edition(
     built: dict[str, Optional[dict[str, Any]]], frame: Mapping[str, Any]
 ) -> dict[str, Optional[dict[str, Any]]]:
@@ -165,12 +179,18 @@ async def _ask_edition(
 
     if frame.get("regrant") is True:
         return built
-    for name, register in built.items():
-        if register is None or name in http_rule.CREW_NAMES or register.get("poolable") is not True:
-            continue
-        if not backend_wire._edition_shares_now(name):
-            if not await asyncio.to_thread(backend_wire._declares_vault_reference, name):
-                register["poolable"] = False
+    refused = {
+        name: register
+        for name, register in built.items()
+        if register is not None
+        and name not in http_rule.CREW_NAMES
+        and register.get("poolable") is True
+        and not backend_wire._edition_shares_now(name)
+    }
+    vault = await asyncio.to_thread(_vault_declared, list(refused)) if refused else set()
+    for name, register in refused.items():
+        if name not in vault:
+            register.update(poolable=False, runs_per_chat=True)
     return built
 
 
@@ -295,13 +315,13 @@ def _backend_up(register: dict[str, Any]) -> bool:
     """Whether the backend *register* would attach to is already up, asked without waiting.
 
     False when no probe is installed or the probe cannot tell: the session then
-    keeps that server's stub, as it would with no front at all. False too for a launch
-    that does not share: another chat's shared backend is not one it may attach to.
+    keeps that server's stub, as it would with no front at all. False too for a server
+    the edition runs per chat now (:func:`_ask_edition`), whose shared backend may be up.
     """
     from kiro_crew.mcp_gateway import http_front as front
 
     probe = front._STATE.get("backend_up")
-    if probe is None or register.get("poolable") is False:
+    if probe is None or register.get("runs_per_chat") is True:
         return False
     try:
         return bool(probe(register))

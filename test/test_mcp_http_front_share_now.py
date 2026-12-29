@@ -8,6 +8,7 @@ grant asks first and serves the server from the chat's own copy, or leaves it it
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -28,10 +29,11 @@ from test_mcp_gateway_spawn_gate import (
 from test_mcp_share_hook import _Edition
 
 from kiro_crew.config.integration_sections import MANAGED_STUB_LEADER
+from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway import backend_wire
 from kiro_crew.mcp_gateway import gatewayd as gw
-from kiro_crew.mcp_gateway import http_front, per_chat_copy
+from kiro_crew.mcp_gateway import http_front, http_front_probes, per_chat_copy
 from kiro_crew.mcp_gateway.pool import BackendPool
 
 # The Runtime Fabric's own behaviour: it runs with the fabric on.
@@ -49,7 +51,7 @@ def edition(front, monkeypatch: pytest.MonkeyPatch):  # noqa: F811 -- the fixtur
     front.clear()
     asked = _Edition("per_chat")
     monkeypatch.setattr(backend_wire, "_edition_shares_now", _answer_of(asked))
-    monkeypatch.setattr(backend_wire, "_declares_vault_reference", lambda server: False)
+    monkeypatch.setattr(http_front_probes, "_vault_declared", lambda names: set())
     monkeypatch.setattr(per_chat_copy, "reproducible", lambda launch: True)
     monkeypatch.setattr(per_chat_copy, "keeps_its_stub", lambda name, argv: False)
     monkeypatch.setitem(http_front._STATE, "backend_up", lambda register: True)
@@ -84,14 +86,46 @@ async def test_with_no_launch_to_copy_that_server_keeps_its_stub(edition) -> Non
 async def test_a_shared_answer_or_a_vault_reference_keeps_the_server_shared(
     edition, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(backend_wire, "_declares_vault_reference", lambda server: True)
+    monkeypatch.setattr(http_front_probes, "_vault_declared", set)
     answer = await _granted({"fetch": ["--poolable"]})
     assert answer["served"] == ["fetch"] and answer["per_chat"] == []
     http_front._GRANTS.clear()
-    monkeypatch.setattr(backend_wire, "_declares_vault_reference", lambda server: False)
+    monkeypatch.setattr(http_front_probes, "_vault_declared", lambda names: set())
     edition.answers = ["share"]
     answer = await _granted({"fetch": ["--poolable"]})
     assert answer["served"] == ["fetch"] and answer["per_chat"] == []
+
+
+@pytest.mark.asyncio
+async def test_one_grant_reads_the_declarations_once(
+    edition, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """However many of its servers the edition runs per chat."""
+    asked: list[list[str]] = []
+
+    def vault_declared(names: list[str]) -> set[str]:
+        asked.append(names)
+        return {"time"}
+
+    monkeypatch.setattr(http_front_probes, "_vault_declared", vault_declared)
+    answer = await _granted({name: ["--poolable"] for name in ("fetch", "time", "git")})
+    assert asked == [["fetch", "time", "git"]]
+    assert sorted(answer["per_chat"]) == ["fetch", "git"]
+
+
+def test_a_vault_reference_is_read_as_at_the_attach() -> None:
+    agents = kiro_agents_dir()
+    agents.mkdir(parents=True, exist_ok=True)
+    env = {"vault-mcp": {"TOKEN": "secret://demo"}, "plain-mcp": {"LEVEL": "1"}}
+    servers = {name: {"command": "demo-bin", "env": of} for name, of in env.items()}
+    (agents / "share-now.json").write_text(json.dumps({"name": "share-now", "mcpServers": servers}))
+
+    def as_at_the_attach() -> set[str]:
+        return {name for name in env if backend_wire._declares_vault_reference(name)}
+
+    assert http_front_probes._vault_declared(list(env)) == {"vault-mcp"} == as_at_the_attach()
+    (agents / "broken.json").write_text("{not json")
+    assert http_front_probes._vault_declared(list(env)) == set(env) == as_at_the_attach()
 
 
 @pytest.mark.asyncio

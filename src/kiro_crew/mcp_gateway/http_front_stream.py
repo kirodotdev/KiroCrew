@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Awaitable
 from typing import Any, Optional
 
 from kiro_crew.mcp_gateway.http_front_events import question_open
@@ -61,6 +62,19 @@ def _cut_call(request: Any) -> Optional[dict[str, Any]]:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": message}}
 
 
+async def _sent(step: Awaitable[Any]) -> bool:
+    """Whether *step*, a write on an event stream, found its client still there.
+
+    A client that went away is how most streams end (its chat closed), so the handler
+    returns: aiohttp logs an exception it raises as an error, with a traceback.
+    """
+    try:
+        await step
+    except ConnectionError:
+        return False
+    return True
+
+
 async def _answer_cut_call(request: Any, answer: dict[str, Any]) -> Any:
     """End a held call whose stream was cut: its one answer, never a second submit.
 
@@ -72,8 +86,10 @@ async def _answer_cut_call(request: Any, answer: dict[str, Any]) -> Any:
 
     headers = {"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
     response = web.StreamResponse(headers=headers)
-    await response.prepare(request)
-    await response.write(b"event: message\ndata: " + json.dumps(answer).encode() + b"\n\n")
+    if await _sent(response.prepare(request)):
+        await _sent(
+            response.write(b"event: message\ndata: " + json.dumps(answer).encode() + b"\n\n")
+        )
     return response
 
 
@@ -158,7 +174,8 @@ async def _handle_get(request: Any) -> Any:
     if session is None or session.server != server:
         return front._refuse(request, 405 if grant in front._GRANTS.values() else 401)
     response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
-    await response.prepare(request)  # a GET that cannot start ends no stream
+    if not await _sent(response.prepare(request)):
+        return response  # a GET that cannot start ends no stream
     if (getter := getattr(session, "getter", None)) is not None:
         getter.cancel()  # one stream per session: the earlier one takes nothing more
     session.stream = me = object()
@@ -167,7 +184,8 @@ async def _handle_get(request: Any) -> Any:
         if msg is None:
             if session.closed or session.stream is not me:
                 break
-            await response.write(b": keepalive\n\n")
+            if not await _sent(response.write(b": keepalive\n\n")):
+                break
             continue
         try:
             # Judged again for each event: the verdict can change under an open stream.
@@ -179,7 +197,10 @@ async def _handle_get(request: Any) -> Any:
                 session.events.written(msg)
                 session._refuse_dropped(msg, refusal)
                 break
-            await response.write(b"event: message\ndata: " + json.dumps(msg).encode() + b"\n\n")
+            event = b"event: message\ndata: " + json.dumps(msg).encode() + b"\n\n"
+            if not await _sent(response.write(event)):
+                _give_back(session, msg)
+                break
             session.events.written(msg)
         except (ConnectionError, asyncio.CancelledError):
             _give_back(session, msg)

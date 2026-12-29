@@ -155,6 +155,7 @@ from kiro_crew.mcp_gateway.http_front_stream import (  # noqa: F401
     OUTCOME_UNKNOWN,
     _handle_get,
     _next_event,
+    _sent,
     call_event,
     naming_limit,
 )
@@ -1481,21 +1482,18 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     sse = {"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
     response = web.StreamResponse(headers={**sse, **headers})
     try:
-        await response.prepare(request)
         # Names the call, so its client asks the next daemon for it if this one dies.
-        await response.write(call_event(msg.get("id")))
-        while True:
-            done, _ = await asyncio.wait({call}, timeout=_SSE_KEEPALIVE_SECS)
-            if done:
-                break
-            await response.write(b": keepalive\n\n")
-        answer = json.dumps(http_front_handshakes.told(msg, call)).encode("utf-8")
-        await response.write(b"event: message\ndata: " + answer + b"\n\n")
-    except (ConnectionError, asyncio.CancelledError):
-        # The client went away: nobody reads this answer, as with a JSON reply it
-        # hung up on. The call itself is not cancelled in the backend.
+        opening = call_event(msg.get("id"))
+        there = await _sent(response.prepare(request)) and await _sent(response.write(opening))
+        while there and not (await asyncio.wait({call}, timeout=_SSE_KEEPALIVE_SECS))[0]:
+            there = await _sent(response.write(b": keepalive\n\n"))
+        if there:
+            answer = json.dumps(http_front_handshakes.told(msg, call)).encode("utf-8")
+            await _sent(response.write(b"event: message\ndata: " + answer + b"\n\n"))
+    finally:
+        # Still waited for: the client went away, and nobody reads this answer, as with a
+        # JSON reply it hung up on. The call itself is not cancelled in the backend.
         call.cancel()
-        raise
     return response
 
 
