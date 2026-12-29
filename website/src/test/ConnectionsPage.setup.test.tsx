@@ -465,7 +465,7 @@ describe('Slack', () => {
       expect.stringContaining('make sure it is on'), expect.stringContaining('choose Kiro Agent'),
     ]))
     expect(gateway.connectionsMint).not.toHaveBeenCalled()
-    expect(tabs[0].closed).toBe(true)
+    await waitFor(() => expect(tabs[0].closed).toBe(true))
     expect(readPreviewFlag(PREVIEW_CREW_OAUTH)).toBe(false)
   })
 
