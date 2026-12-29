@@ -8,7 +8,10 @@ Nothing the ledger or the record says is trusted for what runs. The pinned tree 
 fetched and verified as on first adoption, swapped in, and only then granted, so a
 forged ledger or record reaches the pinned former built-in, with its ``data/`` as on any
 update. A crash between the swap and the grant leaves no grant, and the next start tries
-again. The swap moves the old app files aside instead of deleting them. A revoke made
+again. The swap moves the old app files aside instead of deleting them.
+
+An app that may run now is left alone: only the blanket third-party setting runs one with
+no grant, it works as it is, and each start looks again. A revoke made
 before the config was lost cannot be seen, and is undone (owner's decision).
 """
 
@@ -109,6 +112,16 @@ async def _recover_killed_heal(name: str) -> None:
                 audit(name, ledger.commit, "recovered")
 
 
+async def _may_run_now(name: str) -> bool:
+    """Whether *name*'s app may run as it is: turned on and admitted to execute."""
+    from kiro_crew.apps.execution import app_execution_denied
+    from kiro_crew.apps.routes import _app_may_run_after_install
+
+    if not await _app_may_run_after_install(name):
+        return False
+    return await asyncio.to_thread(app_execution_denied, name, action="adoption_heal") is None
+
+
 async def heal_lost_adoption(pin: AdoptionPin) -> str:
     """Adopt *pin*'s app again when :func:`heal_candidate`: ``healed`` or why not.
 
@@ -125,17 +138,11 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
         plan_grant,
     )
     from kiro_crew.apps.manager import app_lifecycle_lock, readopt_record
-    from kiro_crew.apps.routes import (
-        _app_may_run_after_install,
-        _deregister_app_off_loop,
-        _restore_app_after_failed_update,
-        _stop_backend_and_observe,
-    )
 
     name = pin.name
     await _recover_killed_heal(name)
-    if not await asyncio.to_thread(heal_candidate, pin):
-        return "skipped"
+    if not await asyncio.to_thread(heal_candidate, pin) or await _may_run_now(name):
+        return "skipped"  # asked before the fetch too: a working app costs no network
 
     def _failed(code: str) -> str:
         audit(name, pin.commit, "heal_failed", code=code)
@@ -156,7 +163,6 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
             tmp, tree, manifest = await asyncio.to_thread(_prepare_tree, pin, fetched.staged)
         except (AdoptionRefused, OSError) as exc:
             return _failed(getattr(exc, "code", "stage_io_failed"))
-        stopped = healed = False
         try:
             # Policy, permissions, a conflicting grant: every refusal APPLY has.
             refusal = await asyncio.to_thread(_recheck_refusal, pin, tree, manifest)
@@ -169,14 +175,8 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
             if isinstance(plan, str):
                 return _failed(plan)
             baseline = await asyncio.to_thread(no_copy_baseline, pin)
-            # A blanket execution setting runs an app with no grant of its own. It is
-            # taken down as for an update: the tree of a running app is never swapped.
-            if await _app_may_run_after_install(name):
-                stopped = True
-                port, _ = await _stop_backend_and_observe(name)
-                if port is not None:
-                    return _failed("backend_still_running")
-                await _deregister_app_off_loop(name, keep_agents=True)
+            if await _may_run_now(name):  # the tree of a running app is never swapped
+                return "skipped"
             backup = _backup_path(name)
             kept: list[str] = []
             result = await asyncio.to_thread(
@@ -207,10 +207,7 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
             await asyncio.to_thread(
                 write_ledger, AdoptionLedger(name=name, commit=pin.commit, state="adopted")
             )
-            healed = True
         finally:
             await asyncio.to_thread(shutil.rmtree, tmp, True)
-            if stopped and not healed:
-                await _restore_app_after_failed_update(name)
     audit(name, pin.commit, "healed", path=kept[0] if kept else "")
     return "healed"

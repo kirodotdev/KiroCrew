@@ -24,6 +24,7 @@ from kiro_crew.apps import (
     builtin_adoption_apply,
     builtin_adoption_gate,
     builtin_adoption_heal,
+    execution,
     manager,
     manager_adopt,
     manager_install,
@@ -31,6 +32,7 @@ from kiro_crew.apps import (
 )
 from kiro_crew.apps.builtin_adoption_state import read_adoption_markers
 from kiro_crew.apps.manager_tree import ensure_update_staging_dir
+from kiro_crew.apps.registry_pipeline import install
 from kiro_crew.config.loader import _invalidate_config_cache
 from kiro_crew.dashboard.handlers.security_audit import ConfigCorruptError
 
@@ -296,38 +298,39 @@ def _note_in_place(home) -> bool:
     return (home / "apps" / NAME / "my-note.txt").is_file()
 
 
-@pytest.mark.parametrize(("still_serving", "outcome"), [(None, "healed"), (7001, "heal_failed")])
-async def test_a_running_app_is_stopped_before_its_tree_is_swapped(
-    world, monkeypatch, still_serving, outcome
-):
+async def test_an_app_the_blanket_setting_runs_is_left_until_it_cannot_run(world, monkeypatch):
     from kiro_crew.apps import routes
 
     await _adopt()
     (manager.app_dir(NAME) / "my-note.txt").write_text("local edit", encoding="utf-8")
     _drop(world.home, *_TRUST_KEYS)
-    path = world.home / "config.json"
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    raw["agent"]["apps_allow_third_party"] = True
-    path.write_text(json.dumps(raw), encoding="utf-8")
-    _invalidate_config_cache()
-    tree_untouched_at_stop: list[bool] = []
-    restored: list[str] = []
+
+    def blanket(on: bool) -> None:
+        path = world.home / "config.json"
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw["agent"]["apps_allow_third_party"] = on
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        _invalidate_config_cache()
 
     async def stop(name):
-        tree_untouched_at_stop.append(_note_in_place(world.home))
-        return still_serving, True
-
-    async def restore(name):
-        restored.append(name)
+        raise AssertionError("a running app is never stopped")
 
     monkeypatch.setattr(routes, "_stop_backend_and_observe", stop)
-    monkeypatch.setattr(routes, "_restore_app_after_failed_update", restore)
+    blanket(True)
 
-    assert await _stage() == {NAME: outcome}
-    assert tree_untouched_at_stop == [True]
-    assert _note_in_place(world.home) == (still_serving is not None)
-    assert restored == ([NAME] if still_serving else [])
-    assert _trusted(world.home) == ([] if still_serving else [NAME])
+    assert await _stage() == {NAME: "skipped"}
+    assert _note_in_place(world.home) and _backups(world.home) == []
+    assert _trusted(world.home) == [] and read_adoption_markers() == {}
+    # Still served, and Update takes it.
+    assert await routes._app_may_run_after_install(NAME)
+    assert execution.app_execution_denied(NAME, action="activate") is None
+    assert execution.repository_bound_grant_denied(NAME, repository=REPOSITORY) is None
+    assert install._adoption_pending(NAME) is None
+
+    blanket(False)
+    assert execution.app_execution_denied(NAME, action="activate") is not None
+    assert await _stage() == {NAME: "healed"}
+    assert _trusted(world.home) == [NAME] and not _note_in_place(world.home)
 
 
 async def test_old_files_that_cannot_be_moved_are_not_swept(world, monkeypatch):

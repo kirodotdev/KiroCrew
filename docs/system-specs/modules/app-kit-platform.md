@@ -11922,10 +11922,11 @@ pass). A save from a stale copy of `config.json` can drop an adoption's marker a
 together; the config writer now refuses a write that drops a marker (`config/bot_loss.py`),
 and this puts back what was already lost. A pin qualifies when its ledger reads `adopted`,
 no marker exists (revoke and uninstall keep it), the record is installed from the pin's
-repository at a version no newer than the pin, and the pin's execution grant is missing. Neither
+repository at a version no newer than the pin, and the pin's execution grant is missing. An app
+that may run now (turned on and admitted, so by the blanket third-party setting) is left
+serving and unchanged, asked again right before the swap; each start looks again. Neither
 ledger nor record decides what runs: the pinned tree is fetched and verified as on first
 adoption, every APPLY refusal applies (policy, permissions, a conflicting grant), the
-app is stopped and deregistered if a blanket setting runs it (a backend still serving leaves it as it is), the
 verified tree is swapped in with the old app files moved to `<home>/app-adoption/backup/`
 (`data/` and `.app_secret` stay in place), and only a swap that succeeded is granted. Before
 anything moves, the swap marks the old files as kept in the staging folder, and the leftover
