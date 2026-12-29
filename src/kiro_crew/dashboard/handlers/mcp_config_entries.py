@@ -32,6 +32,7 @@ from kiro_crew.dashboard.handlers.mcp_config_files import (
 )
 from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 from kiro_crew.mcp_utils import mcp_server_alias
+from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.mcp")
 
@@ -536,6 +537,16 @@ def _kiro_global_key_for_enable(servers: Any, name: str) -> str | None:
         return None
     entry = servers.get(raw) if raw is not None else None
     return raw if isinstance(entry, dict) and mcp_entry_is_muted(entry) else None
+
+
+def _audit_flag_write(operation: str, name: str, path: Path, was_on: bool, enabled: bool) -> None:
+    """One security event for a server whose ``disabled`` flag *path* now holds."""
+    sel().log_api_access(
+        caller="dashboard",
+        operation=operation,
+        outcome="ok",
+        resources=f"{name} file={path} enabled={str(was_on).lower()}->{str(enabled).lower()}",
+    )
 
 
 def _set_kirocrew_entry(

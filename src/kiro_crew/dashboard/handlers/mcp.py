@@ -72,6 +72,7 @@ from kiro_crew.dashboard.handlers.mcp_agent_sync import (
 from kiro_crew.dashboard.handlers.mcp_config_entries import (
     STORE_NOT_WRITTEN,
     _apply_kirocrew_change,
+    _audit_flag_write,
     _find_server_spec_anywhere,
     _kiro_global_key_for_enable,
     _kiro_global_key_for_row,
@@ -573,16 +574,6 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
             "servers": [s.name for s in to_sync],
             "sessions_reset": sessions_reset,
         }
-    )
-
-
-def _audit_flag_write(operation: str, name: str, path: Path, was_on: bool, enabled: bool) -> None:
-    """One security event for a server whose ``disabled`` flag *path* now holds."""
-    sel().log_api_access(
-        caller="dashboard",
-        operation=operation,
-        outcome="ok",
-        resources=f"{name} file={path} enabled={str(was_on).lower()}->{str(enabled).lower()}",
     )
 
 
