@@ -98,6 +98,22 @@ def test_the_choices_of_a_finished_wake_up_stay_open_above_a_cut_turn(tmp_path, 
     assert (_wait_over_refusal(slot, row["options_ts"]) is None) is answered
 
 
+@pytest.mark.parametrize("wake", ["webhook", "cron"])
+def test_a_wake_up_without_a_reply_does_not_reopen_the_choices_of_the_cut_turn(tmp_path, wake):
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    asks = _row("assistant", "Which one?\n\n[OPTIONS: Red | Blue]")
+    refused = [WAKES[wake][0], _row("error", "pick another model", kind="model_unavailable")]
+    for row in [CUT[0], asks, CUT[2], *refused]:
+        slot.append(row["role"], row["content"], "msg", meta=row["meta"])
+
+    row = slot.to_dict()
+
+    assert row["interrupted"] is True and row["interrupted_below_wakes"] is False
+    assert row["options"] == ["Red", "Blue"] and _offered(row) == []
+    assert _wait_over_refusal(slot, slot.messages[1]["ts"]) is not None
+
+
 @pytest.mark.parametrize("wake", [REMINDER, REMINDER[:1]], ids=["answered", "failed"])
 def test_a_new_wake_up_does_not_make_an_old_cut_turn_new(tmp_path, wake):
     state = _make_state(tmp_path)

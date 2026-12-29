@@ -46,7 +46,8 @@ _ASCII_SPELLINGS = {
 _DECORATIONS = "👻🛡🔄🔒🔓🔐🔑🔧🔨🔍🔗📋📦📄📂📁📡🌐💾💡🧹🗑"
 _DECORATION = re.compile(
     r"(^[ \t]*"  # the start of a line
-    r"|^[^:\n]*:[ \t]+"  # right after its label (``config dir:  📁 C:\...``)
+    r"|^ *(?:config dir|janitor|ledgers): +"  # after a label the CLI decorates
+    r"|: (?=🔒 auto-approve withheld by )"
     r"|^(?:Kiro Crew [\w.+-]+|Bye!) )"  # after a title (``Kiro Crew Doctor 👻``)
     "[" + _DECORATIONS + "]\\ufe0f? ?",
     re.MULTILINE,

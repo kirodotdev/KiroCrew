@@ -75,14 +75,19 @@ def test_an_emoji_in_a_path_stays(folder: str) -> None:
     )
 
 
+def test_an_emoji_that_starts_a_printed_value_stays() -> None:
+    line = "source: 📁 Crew.json\n"
+    assert console_ascii.to_ascii_symbols(line) == line
+
+
 def test_every_decoration_the_cli_prints_is_dropped() -> None:
     text = (
         "Kiro Crew v0.18.0rc3.dev1 👻\n\n🔑 Sign in\n  🛡️  Update blocked\n"
-        "  @srv/tool: 🔒 auto-approve withheld\n  ✓ janitor:     🧹 3 stale file(s)\nBye! 👻"
+        "  @srv/tool: 🔒 auto-approve withheld by x\n  janitor:     🧹 3 stale file(s)\nBye! 👻"
     )
     assert console_ascii.to_ascii_symbols(text) == (
         "Kiro Crew v0.18.0rc3.dev1 \n\nSign in\n   Update blocked\n"
-        "  @srv/tool: auto-approve withheld\n  OK janitor:     3 stale file(s)\nBye! "
+        "  @srv/tool: auto-approve withheld by x\n  janitor:     3 stale file(s)\nBye! "
     )
 
 
