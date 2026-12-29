@@ -186,13 +186,8 @@ security. Fix, commit and push only within the user's authorization.
   such as chasing a missing reviewer or tracking a moving base. `max_cycles`
   counts DELIVERED turns, including quiet-floor deliveries and fallbacks, not
   just useful changes.
-- A short `banner` keeps a long instruction out of stored transcript rows while
-  the model receives it whole. Dashboard only; channel loops refuse it with 400.
-  `monitor_update(banner="")` clears it.
-- `monitor_update(message?, interval_secs?, max_cycles?, max_runtime_secs?, banner?)`
-  preserves the count and omitted fields. Do not mix these with structured-only
-  `target`, `objective`, `max_agent_turns`, `max_tokens`, `max_provider_errors`
-  or `wake_instructions`. On Webex, stop and create a new finite loop instead.
+- Before setting a `banner` or calling `monitor_update` on a loop, read
+  [references/loop-fields.md](references/loop-fields.md): which fields go together.
 - One automation occupies a session. `monitor_start` is create-only; update an
   active loop rather than replacing it. A new arm replaces a cap/budget-stopped
   legacy loop, only with user authorization. Manual pauses and user
@@ -261,20 +256,9 @@ verdicts; duplicate dispatch can inflate failure counts. If conclusions are not
 trustworthy, use the current-head marker/comment body and needed job logs.
 Record that finding in the repo's own tracker, not this general skill.
 
-On GitHub, read the repo's aggregate commit status when present, otherwise the
-full `statusCheckRollup` (`gh pr view <n> --json
-state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup`), and read
-review threads plus comments/reviews for the current head separately. The rollup
-is a `CheckRun | StatusContext` union: classify `.conclusion` AND `.state`,
-respecting the repo's named aggregate status. A same-named CheckRun is not that
-commit status.
-
-Other-host guidance is not live-verified here. On another host (GitLab, Bitbucket,
-an enterprise forge) derive the same two answers, lifecycle plus aggregate merge
-verdict and a separate review-thread axis, from that host's own verdict fields,
-using its CLI or API help rather than field names remembered from elsewhere. Wait
-states, hidden allowed-failure jobs and "no single merge verdict" hosts all fail
-closed until you have confirmed the mapping on the actual host.
+Before the first state read, on GitHub or any other host, read
+[references/host-reading.md](references/host-reading.md): which fields to read, and
+when to fail closed.
 
 A conflict, `BEHIND` or `green_age.py` exit 30 needs an authorized sync, not
 another unchanged poll; a draft or `CHANGES_REQUESTED` hold also survives waiting.
@@ -327,17 +311,9 @@ shell default does not expand. The engine does not track this streak for you.
 
 The key's fields are in [references/stall-key.md](references/stall-key.md).
 
-On a settled cycle (`0` or `20`), matching key increments the streak; a new key
-sets it to 1. Three byte-identical settled keys with no push means stop and
-escalate when nothing can be changed without a human. Apply a diagnosed fix
-within authorization instead of waiting for this tripwire. Running (`10`) cycles
-are skipped, not counted AND not reset; environment (`2`) escalates. The wall-clock
-budget bounds a wait that never settles.
-
-Exclude finding counts (rewording/rebuttals keep changing them) and thread counts
-(unknown API results are not progress). Preserve both key and count through
-compaction. A deliberate stop reason names success, the blocker or the terminal
-state; merely exhausting a cap is never success.
+Before counting a settled cycle, read
+[references/stall-counting.md](references/stall-counting.md): when the streak counts,
+when to stop and escalate, and what stays out of the key.
 
 With an active loop do not also wait/poll. On a deliberate early end of `wait`,
 read its end reason; do not reissue a wait the user stopped.
