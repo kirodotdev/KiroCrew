@@ -417,6 +417,10 @@ async def record_stop(state: Any, *, restart: bool) -> None:
     reg["cut_wakes_saved"] = None
     reg["stop_began"] = True
     try:
+        # A workflow run whose step this stop cuts is left to the next start too.
+        workflows = getattr(state, "workflow_service", None)
+        if workflows is not None:
+            workflows.registry.begin_shutdown()
         # Read first: the stop ends the rows, and which senders wrote in a chat is known
         # only to this process.
         waiting = _waiting_chats(state)

@@ -823,6 +823,22 @@ describe('New mate dialog', () => {
     expect(screen.queryByTestId('crewmate-create-data-home-help')).toBeNull()
   })
 
+  it('a data home on a read-only disk says so and blames no account', async () => {
+    ;(api.createKirocrewAgent as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new ApiError(409, 'read-only', JSON.stringify({
+        error: 'read-only', code: 'data_home_read_only', home: '/srv/crew-data', owner: '', help_url: HELP,
+      })),
+    )
+    await renderPage([row()])
+    expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-oncall')
+    await openDialog()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
+    fireEvent.click(screen.getByTestId('crewmate-create-submit'))
+    const notice = await screen.findByTestId('crewmate-create-error')
+    expect(notice).toHaveTextContent("The disk that holds /srv/crew-data is read-only, so Kiro Crew can't save anything.")
+    expect(screen.queryByTestId('crewmate-create-data-home-help')).toBeNull()
+  })
+
   it('a later failure of another kind drops the data home help', async () => {
     ;(api.createKirocrewAgent as ReturnType<typeof vi.fn>)
       .mockRejectedValueOnce(new ApiError(409, 'x', JSON.stringify({

@@ -987,7 +987,7 @@ class Mask:
             )
             if not reason and any(is_under(folder, hidden) for hidden in self._hide):
                 reason = "a folder the harness writes is on the credential mask"
-            if not reason and any(is_under(path, folder) for path in ceiling):
+            if not reason and any(is_inside_entry(path, folder) for path in ceiling):
                 reason = "a folder the harness writes holds a governance policy file"
             if reason:
                 # No path: a state folder's location can come from the environment.
@@ -1073,7 +1073,7 @@ class Mask:
         would break its running session, so the folder is left as it is.
         """
         for folder in self._other_state:
-            if not is_under(path, folder):
+            if not is_inside_entry(path, folder):
                 continue
             try:
                 current = self._label_of(folder)
@@ -1830,7 +1830,7 @@ def _own_temp(mask, environ):
     a folder of its own, removed when it exits.
     """
     current = environ.get("TEMP", "")
-    if current and any(is_under(current, folder) for folder in mask.write_folders()):
+    if current and any(is_inside_entry(current, folder) for folder in mask.write_folders()):
         return None
     return tempfile.mkdtemp(prefix="kirocrew-mask-")
 

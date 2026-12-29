@@ -74,7 +74,10 @@ from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # n
     _inherited_pin_foreign_to_child,
     _model_pin_refusal,
 )
-from kiro_crew.dashboard.session_control_parts.session_titles import _clean_new_session_title
+from kiro_crew.dashboard.session_control_parts.session_titles import (
+    _clean_new_session_title,
+    _refuse_key_shaped_title,
+)
 from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _refuse_ineligible_creator,
     _refuse_moved_caller_identity,
@@ -1190,6 +1193,9 @@ async def create_session(
     # Ahead of the rate guard: a conductor mode crew the person paused starts no new
     # member until Resume all, from its root or from any member of its crew.
     _refuse_if_crew_paused(caller_key, live_caller)
+    # A title that is another live session's key would make that key ambiguous.
+    # Checked after every caller gate, so a refused caller cannot probe keys.
+    _refuse_key_shaped_title(state, clean_title)
     admitted = (
         has_create_budget(SESSION_CREATE, caller_key)
         if dry_run

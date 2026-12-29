@@ -1849,8 +1849,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # `user` nor quoted into a linked thread as if someone typed it.
             _turn_kwargs["_turn_actor"] = "cron"
         elif _agent_origin:
-            # A hub conductor's send (rfc-conductor-remote-dispatch): a crew's
-            # turn, not a person's, so it is not filed under `user` either.
+            # A hub conductor's send (rfc-conductor-remote-dispatch): a crew's turn too.
             _turn_kwargs["_turn_actor"] = "crew"
         if _accepted_attachments:
             _turn_kwargs["_attachments"] = _accepted_attachments
@@ -1867,6 +1866,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             _turn_gate.note_admission_ended(slot, turn_admission)
             state.push_slots_update()
 
+        _turn_gate.note_turn_opener(slot, _turn_kwargs)
         # Opened here so the turn task's copied context carries the record.
         turn_timing.begin(slot.key, "ws" if ws_mode else "sse", _timing_t0)
         turn_timing.mark("dispatched")

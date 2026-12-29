@@ -596,6 +596,46 @@ class TestADeliveredRecordIsNotRewrittenByTheReap:
         assert info.reaped and manager._reaps_in_flight == {}
 
     @pytest.mark.asyncio
+    async def test_a_stopped_run_that_reported_flags_the_process_that_outlived_the_kill(
+        self,
+    ) -> None:
+        """The run's own tombstone hides it from the orphan sweep, so the flag is what lets
+        the next start end the process."""
+        manager, info, _key = _overdue_run("late3", pid=9595, user_stopped=True)
+        info._session_sharing = False
+        info.done = True
+        info.error = ""
+        assert manager._claim_finalize(info)
+        _hanging_reset(manager)
+        children, alive, start_id, sweep = _kill_path_stubs()
+
+        with (
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch("kiro_crew.subagent._RESET_TIMEOUT", 0.05),
+            patch("kiro_crew.subagent.write_tombstone") as tombstones,
+            children,
+            alive,
+            start_id,
+            sweep,
+            patch(
+                "kiro_crew.platform_compat.kill_process_group",
+                MagicMock(side_effect=_REFUSAL),
+            ),
+        ):
+            await manager._force_reap("late3", info, 7200.0, reason="user_stop")
+            await await_until(
+                asyncio.gather(*manager._report_tasks, return_exceptions=True),
+                what="the report tasks finishing",
+            )
+            await manager._await_record_writer(info)
+
+        assert info.error == "" and info.outcome == "stopped"
+        assert tombstones.call_count == 1
+        assert tombstones.call_args.kwargs["leaked_process"] is True
+        assert _done_events(manager) == []
+
+    @pytest.mark.asyncio
     async def test_a_record_the_reap_still_owns_the_report_of_is_re_written(self) -> None:
         """Control: ``done`` set by the reap-echo arm (no claim) still gets the failure appended."""
         manager, info, _key = _overdue_run("late2", pid=9494)

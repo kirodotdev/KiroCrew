@@ -682,6 +682,7 @@ async def deliver_to_session(
                 start_only=admit is not None,
                 owner=owner,
                 outside_text=not untrusted and not owner and not crew,
+                listed=not untrusted and not verified and not crew,
                 replies_to=replies_to,
             ),
             queue_meta={
