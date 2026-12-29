@@ -873,6 +873,14 @@
       "select_items_to_import": "Select items to import",
       "the_gateway_returned_an_unexpected_error": "The gateway returned an unexpected error.",
       "the_import_did_not_finish_please_try_again": "The import did not finish. Please try again.",
+      "came_over": "Came over",
+      "not_new": "Not new",
+      "not_brought_over": "Not brought over",
+      "skills_came_over_one": "{{n}} skill came over.",
+      "skills_came_over_other": "{{n}} skills came over.",
+      "instructions_came_over": "Instructions from {{tools}} came over.",
+      "no_new_instructions": "No new instructions came from {{tools}}.",
+      "nothing_new_came_over": "No new skills or instructions came over.",
       "your_selected_setup_is_ready_in_kiro_crew": "Your selected setup is ready in {{productName}}."
     },
     "appHost": {

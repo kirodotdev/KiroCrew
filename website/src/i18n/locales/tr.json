@@ -1299,6 +1299,14 @@
       "try_again": "Yeniden dene",
       "we_could_not_scan_agent_setup": "Ajan kurulumu taranamadı",
       "your_existing_kirocrew_setup_will_not_be_affecte": "Mevcut {{productName}} kurulumunuz etkilenmeyecek.",
+      "came_over": "Aktarıldı",
+      "not_new": "Yeni değil",
+      "not_brought_over": "Aktarılmadı",
+      "skills_came_over_one": "{{n}} beceri aktarıldı.",
+      "skills_came_over_other": "{{n}} beceri aktarıldı.",
+      "instructions_came_over": "{{tools}} talimatları aktarıldı.",
+      "no_new_instructions": "{{tools}} kaynağından yeni talimat gelmedi.",
+      "nothing_new_came_over": "Yeni beceri veya talimat aktarılmadı.",
       "your_selected_setup_is_ready_in_kiro_crew": "Seçtiğiniz kurulum {{productName}} içinde hazır."
     },
     "agentLabel": {
