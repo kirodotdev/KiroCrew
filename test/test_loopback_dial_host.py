@@ -178,8 +178,8 @@ def test_no_client_builds_an_ipv4_literal_url():
     import kiro_crew.mcp_core_parts.gateway
     import kiro_crew.memory_provider.conformance
 
-    # #61498: the rest of the gateway's local clients.
-    names_61498 = (
+    # The other local gateway clients, imported by name.
+    gateway_clients = (
         "kiro_crew.cli_resource_subs",
         "kiro_crew.computer_use.screencast",
         "kiro_crew.cron_script_child_env",
@@ -193,7 +193,7 @@ def test_no_client_builds_an_ipv4_literal_url():
         "kiro_crew.mcp_secrets",
         "kiro_crew.mcp_shared_policy",
     )
-    for name in names_61498:
+    for name in gateway_clients:
         importlib.import_module(name)
 
     names = (
@@ -210,7 +210,7 @@ def test_no_client_builds_an_ipv4_literal_url():
         "kiro_crew.memory_provider.conformance",
         "kiro_crew.cli_server",
         *kiro_crew.cli_server._OWNERS,
-        *names_61498,
+        *gateway_clients,
     )
     for name in names:
         src = inspect.getsource(sys.modules[name])
