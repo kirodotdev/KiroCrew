@@ -64,7 +64,7 @@ async def test_a_keepalive_to_a_client_that_left_ends_the_stream(
 ) -> None:
     headers = await _open(daemon)
     await _no_connection_left()
-    monkeypatch.setattr(http_front, "_SSE_KEEPALIVE_SECS", 0.01)
+    monkeypatch.setattr(http_front, "_SSE_KEEPALIVE_SECS", 0.01)  # flake-ok: writes until it ends
     with caplog.at_level(logging.ERROR):
         async with aiohttp.ClientSession() as http:
             resp = await http.get(daemon.url, headers=headers)
@@ -103,7 +103,7 @@ async def test_a_client_that_left_a_held_call_is_no_error_and_the_call_goes_on(
 ) -> None:
     registers_name_only(monkeypatch)
     monkeypatch.setattr(http_front, "_CALL_AS_JSON_SECS", 0.0)
-    monkeypatch.setattr(http_front, "_SSE_KEEPALIVE_SECS", 0.01)
+    monkeypatch.setattr(http_front, "_SSE_KEEPALIVE_SECS", 0.01)  # flake-ok: writes until it ends
     got: list[dict[str, Any]] = []
 
     async def serve(reader: Any, writer: Any, identity: Any) -> None:

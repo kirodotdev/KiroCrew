@@ -553,7 +553,8 @@ async def _on_permission_prompt(
     # Before every check below, so each reads what is true now. Await nothing from here
     # until a kept yes is used.
     await deferred_approvals.drop_lapsed_answer(slot, _defer_key)
-    _desktop_declined = approval_declined(session_key)
+    _fabric = runtime_fabric_on()  # an open card would hold the cancel of a Stop before it
+    _desktop_declined = approval_declined(session_key) or (_fabric and slot._stopping)
     # Imported here: this body runs on the chat runner module's globals.
     from kiro_crew.dashboard import background_tasks as _bg_tasks
     from kiro_crew.deny_notice import DENY_CAUSE_BOT_WAKE_NO_ASKER
@@ -561,7 +562,6 @@ async def _on_permission_prompt(
     # A job's wake turn in a Bot's chat asks nobody: its card is born declined, so it
     # is not mirrored, relayed or waited on, and the decline is named below.
     _wake_unasked = _bg_tasks.wake_asks_nobody(turn, slot)
-    _stop_overtook = runtime_fabric_on() and slot._stopping  # an open card would hold its cancel
     if _defer_key and not deferred_approvals.outlives_wait(slot, turn, event, _defer_key):
         # Another's message joined the turn while the card was prepared: the yes kept for
         # the call stays for a turn of its opener's, and this card keeps the plain window.
@@ -569,17 +569,14 @@ async def _on_permission_prompt(
         perm_meta.pop("outlives_turn", None)
     _late_answer = (
         None
-        if _desktop_declined or _wake_unasked or _stop_overtook or _session_stopped(turn)
+        if _desktop_declined or _wake_unasked or _session_stopped(turn)
         else deferred_approvals.take_late_answer(slot, _defer_key)
     )
     if _late_answer is not None:
         # The person answered this call after its first turn went on: no new card.
         perm_meta["resolved"] = _late_answer.resolved or "approved"
     elif (
-        (tool_approval_timeout_secs() <= 0 and not _defer_key)
-        or _desktop_declined
-        or _wake_unasked
-        or _stop_overtook
+        (tool_approval_timeout_secs() <= 0 and not _defer_key) or _desktop_declined or _wake_unasked
     ):
         perm_meta["resolved"] = "rejected"
     else:
@@ -643,7 +640,7 @@ async def _on_permission_prompt(
         if _late_answer.session_yes:
             session_approvals.note_session_yes(fut)
         fut.set_result(_late_answer.outcome)
-    elif _desktop_declined or approval_declined(session_key):
+    elif _desktop_declined or approval_declined(session_key) or (_fabric and slot._stopping):
         # A desktop agent request whose run is not running or paused is declined as a
         # stop declines it. Asked again here, with no await since the registration,
         # because the person's Stop may have rejected the pending approvals while
@@ -660,9 +657,6 @@ async def _on_permission_prompt(
 
             _host_deny_cause = DENY_CAUSE_DESKTOP_RUN_ENDED
             _host_deny_reason = "the desktop request had already ended"
-    elif _stop_overtook or (runtime_fabric_on() and slot._stopping):  # landed on an await above
-        slot._approval_stopped.add(str(event.request_id))
-        fut.set_result(perm_meta.setdefault("resolved", "rejected"))
     from kiro_crew.tracing import steps as trace_steps
 
     # Answerable from here: its trace span starts now, though it opens below beside

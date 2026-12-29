@@ -257,7 +257,14 @@ def _bring_files(session_key: str, window: Path, folder: Path) -> None:
         for name, place in left.items():
             try:
                 if _in_use(session_key, root / name, window, place.loose):
-                    raise BlockingIOError(errno.EBUSY, "a session still uses it")
+                    # Usual after an engine was replaced: the one before is still ending.
+                    logger.info(
+                        "agent-scratch: session %s leaves its files in %s, which is still in "
+                        "use; its next start brings them",
+                        session_key,
+                        root / name,
+                    )
+                    continue
                 own = root / name / folder.name
                 if not trees_fabric.gone(own) and not _is_marker(own):
                     _move_entries(own, into, name, loose=False)

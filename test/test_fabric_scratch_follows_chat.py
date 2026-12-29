@@ -584,7 +584,7 @@ def test_a_link_in_place_of_the_old_folder_is_not_emptied(
 
 @pytest.mark.parametrize("loose", [False, True])
 def test_a_program_that_outlived_its_engine_keeps_the_files_it_works_on(
-    windows, monkeypatch, loose
+    windows, monkeypatch, caplog, loose
 ) -> None:
     old, new = windows
     source = old if loose else _open(CHAT_A, old)
@@ -603,6 +603,9 @@ def test_a_program_that_outlived_its_engine_keeps_the_files_it_works_on(
     assert (source / "run.log").exists()
     assert (_open(CHAT_A, new) / "run.log").read_text() == "mine"
     assert asked == [(source.parent, agent_scratch.SCRATCH_ENV_KEYS)] * 2
+    # It is what happens after most engine deaths, so it is no warning and no traceback.
+    ours = [r for r in caplog.records if r.name == scratch.logger.name]
+    assert [r for r in ours if r.levelno >= logging.WARNING] == []
 
 
 def test_off_nothing_is_noted(windows, monkeypatch: pytest.MonkeyPatch) -> None:
