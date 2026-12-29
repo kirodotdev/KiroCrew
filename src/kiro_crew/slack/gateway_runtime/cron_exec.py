@@ -690,6 +690,8 @@ async def _post_to_launch_channel(
     claim: a command job runs no model, so a reply there must never reach ``cron:<id>``.
     A failed post rings the bell with *failure_meta* and *waits_on_person*.
     """
+    from functools import partial
+
     from kiro_crew.slack.retry import post_after_rate_limit
 
     actor = f"cron:{job.id}"
@@ -722,9 +724,7 @@ async def _post_to_launch_channel(
             # Last, after the mrkdwn conversion that could rebuild one: a broadcast
             # mention in the output or the job name is shown, never sent as one.
             posted_ts = await post_after_rate_limit(
-                lambda text=display_safe(part), thread=thread_ts: slack.post_message(
-                    launch_channel, text, thread
-                )
+                partial(slack.post_message, launch_channel, display_safe(part), thread_ts)
             )
             # Overflow parts continue in the launch thread, else under the first post.
             thread_ts = thread_ts or posted_ts or None
