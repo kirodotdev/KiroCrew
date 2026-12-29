@@ -909,10 +909,10 @@ def _kas_turn_refusal_sync(
         return ""
     try:
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-        from kiro_crew.agent_sdk.host_auth import KAS_SIGN_IN_NOT_RENEWED, signed_out_message
+        from kiro_crew.agent_sdk.host_auth import renewal_failure, signed_out_message
 
         if not_renewed:
-            return KAS_SIGN_IN_NOT_RENEWED
+            return renewal_failure()[0]
         return signed_out_message(ACP_BACKEND_KAS)
     except Exception as exc:  # noqa: BLE001 - an unreadable answer keeps the old gate
         logger.debug("Kiro readiness: KAS sign-in text failed (%s)", type(exc).__name__)

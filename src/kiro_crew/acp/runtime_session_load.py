@@ -1346,8 +1346,9 @@ async def _wait_managed_mcp(
                 exc.new_start_reads_again = not (set(self._session_queues) - {handle.session_id})
                 if self._kas_sign_in_not_renewed:
                     # The engine had no token to read them with. Say that instead.
-                    exc.sign_in_not_renewed = True
-                    exc.args = (host_auth.KAS_SIGN_IN_NOT_RENEWED,)
+                    text, tag = host_auth.renewal_failure()
+                    setattr(exc, tag, True)
+                    exc.args = (text,)
                 raise
             except AcpRuntimeError as exc:
                 # Not a fault of Crew's servers when the engine refused to start

@@ -92,6 +92,11 @@ _FAILURE_TEXT = {
         "can't run chats."
     ),
     "profile_lookup_failed": "The Kiro profile lookup failed. Run the command again.",
+    # ``auth.organization_block``'s code and text: that package is not imported here.
+    "organization_blocked": (
+        "Your organization's network or security settings block Kiro. "
+        "Ask your admin to allow Kiro."
+    ),
 }
 
 #: The whole line for a rate-limited profile lookup, with no "sign-in failed"
@@ -427,7 +432,11 @@ async def _run_device_login(
     # ``cryptography`` wheel behind the vault) must not be the price of `--help`.
     import aiohttp
 
-    from kiro_crew.auth.login.builder_id import BuilderIdAuthError, StartUrlRejectedError
+    from kiro_crew.auth.login.builder_id import (
+        BuilderIdAuthError,
+        OrganizationBlockedError,
+        StartUrlRejectedError,
+    )
     from kiro_crew.auth.login.device import DeviceAuthError
     from kiro_crew.auth.service import (
         InvalidRegionError,
@@ -454,6 +463,9 @@ async def _run_device_login(
         except (InvalidRegionError, InvalidStartUrlError, StartUrlRejectedError) as exc:
             print(f"❌ {exc}", file=sys.stderr)
             return 2
+        except OrganizationBlockedError as exc:
+            print(f"❌ {exc}", file=sys.stderr)
+            return 1
         except (BuilderIdAuthError, DeviceAuthError) as exc:
             print(f"❌ the sign-in service refused to start a sign-in: {exc}", file=sys.stderr)
             return 1

@@ -32,7 +32,8 @@ from kiro_crew.auth.login.endpoints import (
     social_service_url,
 )
 from kiro_crew.auth.login.external_idp import granted_scope, with_offline_access
-from kiro_crew.auth.store import KasToken, TokenStore
+from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT, blocked_by_organization
+from kiro_crew.auth.store import KasToken, TokenStore, renewal_blocked_by_organization
 from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform_compat import acquire_lock, release_lock
@@ -149,6 +150,14 @@ class RefreshBlocked(RefreshError):
     the missing input. Unlike it, no issuer was asked, so no marker is recorded
     on the store. Readers that choose between "sign in again" and "try later"
     treat both subclasses as the former.
+    """
+
+
+class RefreshBlockedByOrganization(RefreshError):
+    """The organization's own network or key rule refused the renewal.
+
+    The grant is not refused: the same refresh token works again once the rule allows
+    Kiro, or the person is back on an allowed network. So no marker asks for a sign-in.
     """
 
 
@@ -304,9 +313,9 @@ def _held_failure(token: KasToken) -> RefreshError | None:
     if time.monotonic() - held[1] >= held[3]:
         _held_failures.pop(token.identity, None)
         return None
-    failure = RefreshError(
-        f"{token.identity} refresh failed: HTTP {held[2]} (held)", status=held[2]
-    )
+    # Noted with the hold, and forgotten at the issuer's next answer.
+    kind = RefreshBlockedByOrganization if renewal_blocked_by_organization() else RefreshError
+    failure = kind(f"{token.identity} refresh failed: HTTP {held[2]} (held)", status=held[2])
     failure.held = True
     return failure
 
@@ -432,6 +441,12 @@ async def ensure_fresh(
                         _hold_failure(current, exc.status)
                         # A stale marker would keep this kept slot reading as signed out.
                         await asyncio.to_thread(store.clear_refresh_rejected, token.identity)
+                    # A renewal that must leave no trace says nothing about a block either.
+                    if record_refusal:
+                        store.forget_organization_block(token.identity)
+                    if record_refusal and isinstance(exc, RefreshBlockedByOrganization):
+                        # After the clear above, which also forgets an earlier block.
+                        store.note_organization_block(token.identity)
                     raise
                 # store.save does blocking file IO (owner-only lockdown included) — off-loop.
                 # This coroutine already holds the identity's refresh lock on `fd`;
@@ -513,6 +528,8 @@ async def _refresh_sso_oidc(token: KasToken, *, session: aiohttp.ClientSession) 
     ) as resp:
         if resp.status != 200:
             body = await _error_body(resp)
+            if body is not None and blocked_by_organization(body):
+                raise RefreshBlockedByOrganization(ORGANIZATION_BLOCKED_TEXT, status=resp.status)
             failure = _http_failure(
                 "SSO-OIDC",
                 resp.status,

@@ -102,6 +102,7 @@ _REFUSAL_OPENINGS = (
     "Knowledge Library extraction needs Kiro CLI signed in",
     "Knowledge Library extraction runs on Kiro Agent, and Kiro is not signed in",
     "Knowledge Library extraction couldn't renew your Kiro sign-in",
+    "Knowledge Library extraction is blocked by your organization's network or",
     "Knowledge Library extraction did not start because this computer is low on memory",
 )
 

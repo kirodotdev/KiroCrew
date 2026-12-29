@@ -189,7 +189,8 @@ def classify(exc: BaseException, scope: str = "") -> DependencySignal | None:
         return None
     effective_scope = scope_for(exc, scope)
     if any(
-        getattr(exc, tag, False) for tag in ("auth_required", "sign_in_needed", "signed_in_refused")
+        getattr(exc, tag, False)
+        for tag in ("auth_required", "sign_in_needed", "signed_in_refused", "organization_blocked")
     ):
         return DependencySignal(
             kind=KIND_AUTH_FAILED,

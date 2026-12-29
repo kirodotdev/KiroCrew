@@ -48,6 +48,7 @@ import aiohttp
 
 from kiro_crew import kiro_cps_hosts
 from kiro_crew.auth.login.endpoints import USER_AGENT
+from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT, blocked_by_organization
 from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.relay_client.lease import error_type
 
@@ -97,6 +98,10 @@ class ControlPlaneError(Exception):
 
 class ControlPlaneThrottled(ControlPlaneError):
     """The control plane refused a call as rate-limited."""
+
+
+class ControlPlaneBlocked(ControlPlaneError):
+    """The organization's own key rule refused a call."""
 
 
 def _error_type(text: str) -> str:
@@ -216,9 +221,14 @@ async def _profiles_page(
                 # unknown charset makes decoding raise, and that must still end as
                 # ControlPlaneError so the caller can move on to the next host.
                 try:
-                    kind = _error_type(await resp.text())
+                    text = await resp.text()
                 except (ValueError, LookupError):
-                    kind = ""
+                    text = ""
+                kind = _error_type(text)
+                if blocked_by_organization(text):
+                    raise ControlPlaneBlocked(
+                        ORGANIZATION_BLOCKED_TEXT, status=resp.status, kind=kind
+                    )
                 throttled = kind == "ThrottlingException"
             message = f"ListAvailableProfiles failed: HTTP {resp.status} {kind}".rstrip()
             if throttled:
@@ -271,7 +281,8 @@ async def list_available_profiles(
     (:func:`_list_profiles_at`). A host that refuses, answers malformed or cannot be
     reached is logged and skipped, so it never ends a sign-in whose profile another
     host lists. A non-empty result is returned whatever failed, marked ``incomplete``
-    when a host did. An empty one raises the first failure as it was (a transport
+    when a host did. An empty one raises the first failure as it was, one by the
+    organization's own rule ahead of any other (a transport
     error stays one; one at the viewer host below comes last), since the failed host
     may hold the profile and an empty list would wrongly say there is none; when every host
     answered and listed none, the empty result names those hosts and the pages
@@ -371,7 +382,7 @@ async def _profiles_of_every_host(
         failed = bool(errors) or any(listing.incomplete for listing in empty)
         return _deduped(found, listed, incomplete=failed)
     if errors:
-        raise errors[0]
+        raise next((err for err in errors if isinstance(err, ControlPlaneBlocked)), errors[0])
     return ProfileListing(
         profiles=[],
         url=", ".join(listing.url for listing in empty),

@@ -163,6 +163,7 @@ const NOTICE_FAMILIES = {
   tools_not_ready: { role: 'error', card: 'error' },
   credentials_refused: { role: 'error', card: 'error' },
   credentials_reload_failed: { role: 'error', card: 'error' },
+  organization_blocked: { role: 'error', card: 'error' },
   resource_wake_budget_paused: { role: 'notice', card: 'notice', tone: 'info' },
   terminal_output_not_queued_full: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_not_queued_secret: { role: 'notice', card: 'notice', tone: 'warn' },
@@ -296,6 +297,7 @@ const COPY_KEY = {
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready',
   credentials_refused: 'pages.chat.gatewayNotice.credentials_refused',
   credentials_reload_failed: 'pages.chat.gatewayNotice.credentials_reload_failed',
+  organization_blocked: 'pages.chat.gatewayNotice.organization_blocked',
   resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
   terminal_output_not_queued_full: 'pages.chat.gatewayNotice.terminal_output_not_queued_full',
   terminal_output_not_queued_secret: 'pages.chat.gatewayNotice.terminal_output_not_queued_secret',
@@ -504,6 +506,8 @@ const LEGACY: readonly Legacy[] = [
   { re: /^⟳ Turn stalled — please retry\.$/u, token: 'turn_stalled_give_up' },
   { re: /^⟳ Tool appeared stalled — recovering…$/u, token: 'tool_stalled_recovering' },
   { re: /^⟳ Tool appeared stalled — please retry\.$/u, token: 'tool_stalled_give_up' },
+  // The gateway's fixed sentence for a send it refused before the turn: that row has no token.
+  { re: /^Your organization's network or security settings block Kiro\. Ask your admin to allow Kiro\.$/u, token: 'organization_blocked' },
   { re: /^Session stuck(?<detail> \(exit -?\d+\))? — please start a new chat\.$/u, token: 'session_stuck' },
   {
     re: /^The agent process this chat shares kept restarting(?<detail> \(exit -?\d+\))? — please retry\.$/u,

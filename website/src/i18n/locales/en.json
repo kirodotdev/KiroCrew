@@ -4694,6 +4694,7 @@
         "install_removed_restart_cost": "A restart interrupts everything running on the gateway, including your other chats. A reply the restart cuts off can be resumed afterwards.",
         "credentials_refused": "The model provider refused the agent's credentials. Refresh them, then send your message again. Details: {{detail}}",
         "credentials_reload_failed": "The agent still could not load its cloud credentials after a restart. Fix them first, then send your message again. The provider said: {{detail}}",
+        "organization_blocked": "Your organization's network or security settings block Kiro. Ask your admin to allow Kiro.",
         "tools_not_ready": "The agent could not start because its built-in tools were not ready in time. Your message is still here. Try again in a moment. If it keeps happening, the gateway log has the details.",
         "kas_route_relay": "Your agent runs through kiro-cli.",
         "kas_route_bundle": "Your agent runs on {{productName}}'s own engine.",

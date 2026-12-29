@@ -68,6 +68,25 @@ class KnowledgeSignInNotRenewed(_pool.KnowledgeHarnessUnavailable):
         )
 
 
+class KnowledgeOrganizationBlocked(_pool.KnowledgeHarnessUnavailable):
+    """The pool's KAS call failed because the organization's own rule blocks Kiro.
+
+    Stops the batch like :class:`KnowledgeKasSignedOut`, without asking for a sign-in.
+    """
+
+    code = "knowledge_organization_blocked"
+
+    def __init__(self) -> None:
+        # Skip the parent's LTS text: this is not a build refusal.
+        RuntimeError.__init__(
+            self,
+            "Knowledge Library extraction is blocked by your organization's network or "
+            "security settings, so nothing was added. Ask your admin to allow Kiro, then add "
+            "the document again (a watched-folder file is read again on its own). Documents "
+            "already in the library stay searchable.",
+        )
+
+
 class KnowledgeHostMemoryCritical(_pool.KnowledgeHarnessUnavailable):
     """Extraction was not started because this computer's memory is critical.
 
@@ -321,6 +340,8 @@ class SessionWorker(_pool.Worker):
                 raise
             if isinstance(exc, BackgroundAdmissionRefused):
                 raise KnowledgeHostMemoryCritical() from exc
+            if getattr(exc, "organization_blocked", False) is True:
+                raise KnowledgeOrganizationBlocked() from exc
             if getattr(exc, "sign_in_not_renewed", False) is True:
                 raise KnowledgeSignInNotRenewed() from exc
             if _kas_signed_out(exc):

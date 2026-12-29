@@ -10636,6 +10636,7 @@
         "install_removed_restart_cost": "Ein Neustart unterbricht alles, was auf dem Gateway läuft, auch deine anderen Chats. Eine vom Neustart unterbrochene Antwort kannst du danach fortsetzen.",
         "credentials_refused": "Der Modellanbieter hat die Anmeldedaten des Agenten abgelehnt. Aktualisiere sie und sende deine Nachricht dann erneut. Details: {{detail}}",
         "credentials_reload_failed": "Der Agent konnte seine Cloud-Anmeldedaten auch nach einem Neustart nicht laden. Behebe das zuerst und sende deine Nachricht dann erneut. Der Anbieter meldet: {{detail}}",
+        "organization_blocked": "Die Netzwerk- oder Sicherheitseinstellungen deiner Organisation blockieren Kiro. Bitte deinen Admin, Kiro zu erlauben.",
         "tools_not_ready": "Der Agent konnte nicht starten, weil seine integrierten Tools nicht rechtzeitig bereit waren. Deine Nachricht ist noch da. Versuch es gleich noch einmal. Wenn das wieder passiert, stehen die Details im Gateway-Protokoll.",
         "kas_route_relay": "Dein Agent läuft über kiro-cli.",
         "kas_route_bundle": "Dein Agent läuft auf der eigenen Engine von {{productName}}.",

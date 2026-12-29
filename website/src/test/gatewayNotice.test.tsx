@@ -1043,6 +1043,21 @@ describe('the row for a sign-in that could not be renewed', () => {
   })
 })
 
+describe('the row of a Kiro the organization blocks', () => {
+  afterEach(async () => { await i18next.changeLanguage('en') })
+
+  it.each([
+    ['by its token', msg('error', { content: 'x', meta: { notice: 'organization_blocked' } } as Partial<ChatMessage>)],
+    ['by the fixed sentence of a send refused before its turn', msg('error', { content: GN.organization_blocked })],
+  ])('names the admin, %s', async (_name, row) => {
+    await i18next.changeLanguage('ja')
+    expect(resolveGatewayNotice(row, [row], 0)).toEqual({
+      card: 'error',
+      text: i18next.t('pages.chat.gatewayNotice.organization_blocked'),
+    })
+  })
+})
+
 describe('the auto-rejected sub-agent permission row', () => {
   // The ACP handle refuses a sub-agent's request on its own and says why. The
   // dashboard words the reason in the reader's language; the tool title the

@@ -75,10 +75,11 @@ async def raise_prompt_error(
 
 def _not_renewed(err: AcpError) -> AcpError:
     """The error for a renewal that failed without a refusal, with no live token left."""
-    from kiro_crew.agent_sdk.host_auth import KAS_SIGN_IN_NOT_RENEWED
+    from kiro_crew.agent_sdk.host_auth import renewal_failure
 
-    later = AcpError(KAS_SIGN_IN_NOT_RENEWED, transient=False, code=err.code, user_worded=True)
-    later.sign_in_not_renewed = True
+    text, tag = renewal_failure()
+    later = AcpError(text, transient=False, code=err.code, user_worded=True)
+    setattr(later, tag, True)
     later.raw_detail = err.raw_detail
     return later
 

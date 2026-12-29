@@ -297,6 +297,7 @@ _CARRIED = frozenset(
         "auth_required",
         "kiro_cli_sign_in",
         "sign_in_not_renewed",
+        "organization_blocked",
         "usage_limit",
         "usage_limit_reset_at",
         "kiro_usage_limit",
