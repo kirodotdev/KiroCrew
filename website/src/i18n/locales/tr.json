@@ -19885,7 +19885,7 @@
         "load_failed": "Uzaktan Kontrol ayarı okunamadı",
         "local_only": "Uzaktan Kontrol'ü {{productName}} uygulamasını çalıştıran makineden kapatın. Aktarıcı üzerinden kapatılamaz.",
         "locked": "Uzaktan Kontrol bu derleme tarafından yönetilir ve buradan açılamaz.",
-        "not_connected": "Uzaktan Kontrol açık ancak bağlı değil. {{productName}} son başlatıldıktan sonra kurduysanız {{productName}} uygulamasını yeniden başlatın. Genel Bakış'taki Tünel kutucuğu bir hata gösteriyorsa nedeni o hatada yazar. Uzaktan Kontrol bu ekibin Kiro oturumunu kullanıyorsa güncel bir şirket SSO oturumu gerekir. Ayarlar → Kiro hesabı bölümünden şirket SSO'nuzla oturum açın.",
+        "not_connected": "Uzaktan Kontrol açık ancak bağlı değil. {{productName}} son başlatıldıktan sonra kurduysanız {{productName}} uygulamasını yeniden başlatın. Ayarlar → Hakkında bölümündeki Tünel kutucuğu bir hata gösteriyorsa nedeni o hatada yazar. Uzaktan Kontrol bu ekibin Kiro oturumunu kullanıyorsa güncel bir şirket SSO oturumu gerekir. Ayarlar → Kiro hesabı bölümünden şirket SSO'nuzla oturum açın.",
         "off_saved_locked": "Uzaktan Kontrol kapalı. Siz yeniden açana kadar kapalı kalır. Uzaktan Kontrol bu derleme tarafından yönetilir ve buradan açılamaz.",
         "off_saved_turn_on_hint": "Uzaktan Kontrol kapalı. Siz yeniden açana kadar kapalı kalır. Yeniden açmak için {{productName}} uygulamasını çalıştıran makinedeki bir terminalde <command/> komutunu çalıştırın, ardından {{productName}} uygulamasını yeniden başlatın.",
         "on": "Uzaktan Kontrol açık. Kiro hesabınız diğer cihazlarınızdan {{productName}} uygulamasına ulaşabilir.",
