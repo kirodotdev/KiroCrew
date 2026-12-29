@@ -728,8 +728,13 @@ def asks_now(
     root_text: str,
     root_idle: bool,
     root: str = "",
+    work_goes_on: bool = False,
 ) -> list[dict[str, str]]:
-    """Every way the run is waiting for a person at this read."""
+    """Every way the run is waiting for a person at this read.
+
+    With *work_goes_on* a list of one choice ("Keep going") is not an ask: it leaves
+    nothing to decide, and the run's own work goes on without an answer.
+    """
     events = []
     for key in sorted(run_slots):
         row = rows.get(key) or {}
@@ -742,8 +747,10 @@ def asks_now(
         if key != root and not turn_busy(row) and row.get("has_options"):
             # A child chat's idle turn that ends in a choice list, as the gateway
             # projects it (the root's own text is parsed below).
-            choices = " | ".join(str(o) for o in row.get("options") or [])
-            events.append({"kind": "options", "slot": key, "text": choices[:300]})
+            options = row.get("options") or []
+            choices = " | ".join(str(o) for o in options)
+            if not (work_goes_on and len(options) == 1):
+                events.append({"kind": "options", "slot": key, "text": choices[:300]})
     for card in cards:
         key = card.get("slot") or card.get("slot_key") or ""
         if key in run_slots and not any(
@@ -753,7 +760,7 @@ def asks_now(
             first = questions[0] if isinstance(questions, list) and questions else {}
             text = first.get("question") if isinstance(first, dict) else ""
             events.append({"kind": "question", "slot": key, "text": str(text or "")[:300]})
-    if root_idle and _parse_options(root_text):
+    if root_idle and len(_parse_options(root_text)) > (1 if work_goes_on else 0):
         events.append({"kind": "options", "slot": "", "text": root_text[-300:]})
     return events
 
@@ -1249,6 +1256,11 @@ def _poll(
     def done() -> Result:
         return _stop(client, run_slots, res, "done", keep_open=opts.keep_open)
 
+    def asked(events: list[dict[str, str]]) -> Result:
+        res.asks += len(events)
+        res.ask_events.extend(dict(e, t_s=str(round(res.wall_s, 1))) for e in events)
+        return _stop(client, run_slots, res, "asked")
+
     while True:
         sleep(poll)
         poll_n += 1
@@ -1280,19 +1292,22 @@ def _poll(
         any_busy = any_busy or settled.delivering(time.time(), _DELIVERY_GRACE_SECS + poll)
         _progress(poll_n, res, any_busy or root_owns_work)
 
-        events = asks_now(
-            rows, run_slots, cards, root_text, root_idle and bool(root_text), res.slot
+        # An --until-done run that has work of its own (background work, a conductor's
+        # items) goes on past a one-choice list; the end of the quiet window asks again.
+        work_goes_on = opts.until_done and bool(
+            any_busy or root_owns_work or res.items.get("total")
         )
-        events += ledger_asks(items)
+        read = (rows, run_slots, cards, root_text, root_idle and bool(root_text), res.slot)
+        events = asks_now(*read, work_goes_on=work_goes_on) + ledger_asks(items)
         if events:
-            res.asks += len(events)
-            res.ask_events.extend(dict(e, t_s=str(round(res.wall_s, 1))) for e in events)
-            return _stop(client, run_slots, res, "asked")
+            return asked(events)
         if opts.budget and res.credits >= opts.budget:
             return _stop(client, run_slots, res, "budget")
         if opts.timeout and res.wall_s >= opts.timeout:
             return _stop(client, run_slots, res, "timeout")
-        if any_busy or not root_text:
+        # A turn that ended without text answers nothing, so the run cannot finish on it,
+        # but a worker's one choice that was passed over still counts down to its ask.
+        if any_busy or not (root_text or (work_goes_on and root_idle and asks_now(*read))):
             idle_since = None
             continue
         if role in ("error", "system"):
@@ -1318,10 +1333,13 @@ def _poll(
             and res.items.get("total")
             and not res.items.get("open")
             and this_round
+            and root_text
         ):
             res.completed = True
             return done()
         if now - idle_since >= opts.idle_grace:
+            if events := asks_now(*read):
+                return asked(events)  # nothing moved: the one choice does wait for a person
             # Quiet for the whole grace window: no patrol, monitor or worker woke it.
             # A conductor that went quiet with items still open did not finish.
             res.completed = opts.mode != "conductor" or not res.items.get("open")
