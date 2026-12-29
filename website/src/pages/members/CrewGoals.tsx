@@ -12,7 +12,7 @@ import TruncatedText from '../../components/TruncatedText'
 import ErrorNotice from '../../components/ErrorNotice'
 import Modal from '../../components/Modal'
 import { MEMBER_GOALS_QUERY_PREFIX } from '../../api/membersQuery'
-import { fmtCredits, fmtCurrency, fmtDateTime, fmtNumber, fmtRelative, fmtUnit } from '../../i18n/format'
+import { fmtCredits, fmtCurrency, fmtDateTime, fmtList, fmtNumber, fmtRelative, fmtUnit } from '../../i18n/format'
 import { cn } from '../../lib/utils'
 import { ProfilePagePushContext, ProfileTabSwitchContext } from './CrewProfilePanel'
 
@@ -29,6 +29,13 @@ export function useMemberGoals(slug: string, member: string, enabled = true) {
     staleTime: 0,
     refetchOnMount: 'always',
   })
+}
+
+/** Retry for a failed goal-record read: the query re-reads only on remount or
+ *  window focus, so without it the failure stays on screen. */
+export function GoalsReadRetry({ q }: { q: Pick<ReturnType<typeof useMemberGoals>, 'refetch' | 'isFetching'> }) {
+  const { t } = useTranslation()
+  return <Btn onClick={() => { void q.refetch() }} disabled={q.isFetching}>{t('pages.settings.crewmatesSection.retry')}</Btn>
 }
 
 /** How far a reading is toward its target, 0..1, or null when it cannot be told.
@@ -335,7 +342,7 @@ export function CrewSpendSections({ slug, member, name, pausedAt = '' }: {
   const spend = goals.isError ? undefined : goals.data?.spend
   return (
     <div className="flex flex-col gap-3 px-4 py-4" data-testid="crew-spend-sections">
-      {goals.isError && <ErrorNotice message={t('pages.membersPage.goals_spend_load_failed')} askAgent testId="crew-spend-error" />}
+      {goals.isError && <ErrorNotice message={t('pages.membersPage.goals_spend_load_failed')} askAgent testId="crew-spend-error" actions={<GoalsReadRetry q={goals} />} />}
       {spend && <SpendCard spend={spend} name={name} />}
       <UsageSection slug={slug} member={member} name={name} pausedAt={pausedAt} />
     </div>
@@ -345,6 +352,10 @@ export function CrewSpendSections({ slug, member, name, pausedAt = '' }: {
 function Reports({ goals, limit }: { goals: MemberGoals; limit: number }) {
   const { t } = useTranslation()
   const switchTab = useContext(ProfileTabSwitchContext)
+  // A check-in that writes reports is on: the line does not ask to turn one on.
+  if (!goals.reports.length && (goals.schedules.weekly || goals.schedules.monthly)) {
+    return <p className="px-3.5 py-3 text-[13px] text-muted" data-testid="crew-goals-reports-none">{t('pages.membersPage.recap_no_report')}</p>
+  }
   // The check-ins that write reports are on the Schedules tab: the empty
   // line names them and links there (the card's tab switch, when there is one).
   if (!goals.reports.length) {
@@ -378,7 +389,7 @@ function Reports({ goals, limit }: { goals: MemberGoals; limit: number }) {
 }
 
 /** The heartbeat's intervals in minutes (`member_goals.HEARTBEAT_INTERVALS`). */
-export const HEARTBEAT_INTERVALS = [30, 60, 120, 240] as const
+export const HEARTBEAT_INTERVALS = [10, 30, 60, 120, 240] as const
 
 /** The most wakes a heartbeat at *minutes* makes in a day inside its active hours
  *  (*from* up to *to*), the bound the user consents to; over the whole day, the
@@ -540,7 +551,7 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
   // made here closes the page through its own success callback).
   useEffect(() => { if (pageGone && !dirty) closePage() })
 
-  if (q.isError) return <ErrorNotice message={t('pages.membersPage.goals_load_failed')} askAgent testId="crew-goals-error" />
+  if (q.isError) return <ErrorNotice message={t('pages.membersPage.goals_load_failed')} askAgent testId="crew-goals-error" actions={<GoalsReadRetry q={q} />} />
   if (!goals) return <p role="status" className="text-[13px] text-muted">{t('pages.membersPage.goals_loading')}</p>
 
   const hasGoal = goals.goals.length > 0
@@ -560,6 +571,14 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
   // No hand-off: an open goal or milestone draft holds unsaved text that
   // navigation would lose. Undo and draft-free removal failures can hand off.
   const saveError = save.isError && <ErrorNotice message={t('pages.membersPage.goals_save_failed')} askAgent={!editing && !krEdit} testId="crew-goals-save-error" />
+  // What the last save took out of the text as typed, where that save leaves the user:
+  // a goal's page closes on the first page, a milestone's editor on its own page.
+  const dropped = save.data?.dropped_characters ?? []
+  const droppedNote = dropped.length > 0 && (
+    <p className="text-[12.5px] leading-snug text-warn-text" role="status" data-testid="crew-goals-dropped-characters">
+      {t('pages.membersPage.goals_saved_without', { dropped: fmtList(dropped.map(code => t('pages.membersPage.goals_dropped_invisible', { code }))) })}
+    </p>
+  )
 
   const goalPage = (goal: MemberGoal | undefined) => {
     const linked = goal ? goals.key_results.filter(k => (k.goal_ids ?? []).includes(goal.id)) : []
@@ -617,6 +636,7 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
   const krPage = (kr: GoalKeyResult) => (
     <>
       {saveError}
+      {droppedNote}
       <KeyResultPage
         kr={kr}
         goals={goals.goals}
@@ -735,6 +755,7 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
       {/* A failed save keeps its draft on the page it was typed on, so the user
           retries there; the first page has nothing to retry. */}
       {!page && saveError}
+      {!page && droppedNote}
 
       <Section flush title={t('pages.membersPage.goals_long_term')} icon={Goal} tone="accent" testId="crew-goals-long-term">
         {removedGoal && (

@@ -9,8 +9,8 @@ lands on does not matter, and the whole gateway dies -- every chat session, ever
 channel, every cron -- for the sake of an optional speech feature. With the boot
 prewarm loading the model a few seconds after every start, that is a crash loop
 the supervisor cannot escape and no config change made from the crashed process
-can end (kirodotdev/KiroCrew#13179: a Broadwell Xeon with no AVX-512, and a build
-that assumed it).
+can end (for example, a build that assumes AVX-512 loaded on a Broadwell Xeon,
+which has none).
 
 Two mechanisms, both cheap, both consulted by :func:`kiro_crew.stt.engine.probe`
 so that every surface asking "can voice run here" -- the boot prewarm, a live
@@ -182,8 +182,7 @@ def _read_marker_bounded(path: Path) -> bytes | None:
     not block and is refused by ``fstat``, and a file over :data:`_MARKER_MAX_BYTES`
     is refused by its size before a byte of it is read. ``None`` is "not a marker
     the writer could have produced"; the caller ignores it exactly like garbage.
-    Raises ``FileNotFoundError`` when there is no file, so the caller can tell
-    "nothing there" from "something there that is not ours".
+    Raises ``FileNotFoundError`` when there is no file.
     """
     fd = platform_compat.open_file_no_reparse(path, nonblocking=True, links_only=True)
     try:
@@ -256,8 +255,8 @@ class Verdict:
     ``ok`` with an empty ``code`` is a pass. ``ok`` with a non-empty ``detail`` and
     an empty ``code`` is an INCONCLUSIVE pass: the probe could not run to a
     conclusion (no interpreter, a timeout, an import failure the engine's own
-    probe will report better) and the caller proceeds as before this module
-    existed. A refusal has ``ok=False`` and one of the ``CODE_*`` values.
+    probe will report better) and the caller proceeds as it does on a pass. A
+    refusal has ``ok=False`` and one of the ``CODE_*`` values.
     """
 
     ok: bool
@@ -570,10 +569,14 @@ def _marker_path(models_dir: Path) -> Path:
     return models_dir / LOAD_MARKER_NAME
 
 
+class LoadMarkerError(OSError):
+    """The marker could not be written, so no load was tried: no fault of the model file."""
+
+
 def write_load_marker(models_dir: Path, model_path: str) -> None:
     """Record that THIS process is about to load *model_path* natively.
 
-    Raises ``OSError`` when the marker cannot be written. Not best-effort: the
+    Raises :class:`LoadMarkerError` when the marker cannot be written. Not best-effort: the
     marker is the only record a load that kills the process leaves behind, so a
     load run without it would be repeated on the next boot exactly as if this
     module did not exist. A models directory that cannot take a small file
@@ -598,7 +601,7 @@ def write_load_marker(models_dir: Path, model_path: str) -> None:
         # name to pre-plant, and the rename is the same atomic publish.
         atomic_write(path, json.dumps(payload))
     except OSError as exc:
-        raise OSError(
+        raise LoadMarkerError(
             f"could not arm the speech load fuse at {path} ({exc}); the speech model "
             "is not loaded without it, because a load that dies would otherwise be "
             "repeated on the next start"
@@ -635,10 +638,9 @@ def previous_load_crashed(models_dir: Path) -> Verdict:
     try:
         raw = _read_marker_bounded(path)
         data = None if raw is None else json.loads(raw.decode("utf-8"))
-    except FileNotFoundError:
-        return Verdict(True)
     except (OSError, ValueError):
-        # Unreadable is not evidence either way, and not ours to remove.
+        # No marker (``FileNotFoundError``) or an unreadable one: not evidence
+        # either way, and an unreadable one is not ours to remove.
         return Verdict(True)
     if not isinstance(data, dict):
         return Verdict(True)

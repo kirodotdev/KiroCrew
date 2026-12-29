@@ -63,6 +63,9 @@ export interface BroadcastSlot {
   has_options?: boolean
   interrupted?: boolean
   subagents_running?: boolean
+  /** A cron run's or a nested child the panel draws here: shown in the lane,
+   *  never a hold the server applies, so `deliveryFor` does not read it. */
+  subagents_running_routed?: boolean
   queue_depth?: number
   last_ts?: string
   /** Present only on a row owned by a connected peer; never a broadcast target. */

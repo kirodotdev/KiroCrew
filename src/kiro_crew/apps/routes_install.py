@@ -22,7 +22,10 @@ from aiohttp import web
 
 from kiro_crew.apps import permissions_waiting_note
 from kiro_crew.apps.backend import start_app_backend, stop_app_backend
-from kiro_crew.apps.bridges import register_app_crons_with_service
+from kiro_crew.apps.bridges import (
+    register_app_crons_with_service,
+    retire_app_crons_for_reload,
+)
 from kiro_crew.apps.manager import (
     app_lifecycle_lock,
     get_app,
@@ -42,7 +45,10 @@ from kiro_crew.apps.routes_lifecycle import (
     _backend_platform_refusal,
     _check_min_version,
     _deregister_app_off_loop,
+    _deregister_app_that_may_not_run,
     _prune_dropped_resources,
+    _record_damaged_error,
+    _redact_warning,
     _refuse_while_startup_hook_runs,
     _register_app_off_loop,
     _reinstall_from_registry,
@@ -69,7 +75,8 @@ async def handle_update_app(request: web.Request) -> web.Response:
     updates the app from the registry. ``trustRepository`` (optional, only with
     that source) is the consent proof from an ``app_trust_local_only`` refusal:
     the app's local-only grant is switched to that repository for the update and
-    put back if the update fails (:mod:`kiro_crew.apps.local_trust_switch`).
+    put back if the update fails before the new version is in place
+    (:mod:`kiro_crew.apps.local_trust_switch`).
 
     A Bot chat whose app tools the update takes away or adds catches up on its next
     turn (``bot_chat_app_tools``).
@@ -106,6 +113,14 @@ async def _update_app(request: web.Request) -> web.Response:
     source = body.get("source")
     if "source" in body and (wrong_type := string_field_error("source", source)) is not None:
         return wrong_type
+    if body.get("trustRepository") is not None:
+        # The switch moves the app's trust grant to that repository, which the Security
+        # page keeps for the owner. An update that moves no grant stays a teammate's.
+        denied = await require_owner_dashboard_request(
+            request, "security_policy.write", host_only=True
+        )
+        if denied is not None:
+            return denied
     state = request.app.get("state")
 
     async def _reach_open_chats() -> None:
@@ -114,15 +129,24 @@ async def _update_app(request: web.Request) -> web.Response:
 
         await _reach_sessions(request)
 
-    status, payload = await apply_app_update(
-        request.match_info["name"],
-        source=source if isinstance(source, str) else None,
-        cron_service=getattr(state, "crons", None) if state else None,
-        state=state,
-        trust_repository=body.get("trustRepository"),
-        trust_caller=request.get("user", "dashboard"),
-        reach_sessions=_reach_open_chats,
-    )
+    from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+
+    try:
+        status, payload = await apply_app_update(
+            request.match_info["name"],
+            source=source if isinstance(source, str) else None,
+            cron_service=getattr(state, "crons", None) if state else None,
+            state=state,
+            trust_repository=body.get("trustRepository"),
+            trust_caller=request.get("user", "dashboard"),
+            reach_sessions=_reach_open_chats,
+            permissions_consent=body.get("permissionsConsent"),
+        )
+    finally:
+        # A committed update can revoke its grant by dropping its last scope, and one
+        # that failed late or was cancelled can be committed too. The sweep reads each
+        # grant as it stands, so an update that changed nothing stops nothing.
+        await stop_ended_grant_turns_after(state, "app update", request)
     if status < 400:
         _announce_app_ui_changed(request, request.match_info["name"])
         return web.json_response(payload)
@@ -153,6 +177,7 @@ async def apply_app_update(
     trust_repository: Any = None,
     trust_caller: str = "dashboard",
     reach_sessions: Callable[[], Awaitable[None]] | None = None,
+    permissions_consent: Any = None,
 ) -> tuple[int, dict[str, Any]]:
     """Update the installed app *name* and answer ``(http status, body)``.
 
@@ -172,6 +197,11 @@ async def apply_app_update(
     permission the installed one does not is refused with
     ``app_update_needs_consent`` before any file moves.
 
+    Without it, an update whose new version gains something the moment it lands is
+    refused with 409 ``app_update_adds_permissions``, what is new (``added``) and its
+    digest (``consent``), before the app is stopped. *permissions_consent* is the
+    request's ``permissionsConsent``, that digest sent back (:mod:`kiro_crew.apps.update_ask`).
+
     *still_idle*, when given, is awaited under the lifecycle lock before anything
     changes, and for a registry app again as the take-down starts, after the clone
     and build; a non-empty answer (why the app is busy) puts the update off with a
@@ -185,7 +215,7 @@ async def apply_app_update(
     *trust_repository* is the route's ``trustRepository``, the consent proof from an
     ``app_trust_local_only`` refusal: the app's local-only grant is switched to that
     repository for a registry update of this same app and put back if the update
-    fails (:mod:`kiro_crew.apps.local_trust_switch`). *trust_caller* is who the
+    fails before the new version is in place (:mod:`kiro_crew.apps.local_trust_switch`). *trust_caller* is who the
     switch is audited as. The automatic updater passes neither.
 
     *reach_sessions*, when given, runs once a completed update registered MCP
@@ -195,7 +225,13 @@ async def apply_app_update(
     change in place that reach resets every open chat, which an update nobody
     pressed must not do.
     """
-    info = await asyncio.to_thread(get_app, name)
+    # Local: it would otherwise become a name the routes facade serves.
+    from kiro_crew.apps.manager import InstalledRecordShapeError
+
+    try:
+        info = await asyncio.to_thread(get_app, name)
+    except InstalledRecordShapeError as exc:
+        return 409, _record_damaged_error(name, exc)
     if not info:
         return 404, {"error": f"app {name!r} not installed", "code": "app_not_installed"}
 
@@ -207,9 +243,8 @@ async def apply_app_update(
             "code": "app_lifecycle_self_managed",
         }
 
-    # Local: these three would otherwise become names the routes facade serves.
-    from contextlib import nullcontext
-
+    # Local: these two would otherwise become names the routes facade serves.
+    from kiro_crew.apps import update_ask
     from kiro_crew.apps.update_consent import refusing_permission_widening
 
     recorded = info.get("source", "")
@@ -246,7 +281,11 @@ async def apply_app_update(
         )
         return 400, {"ok": False, "name": name, "error": error, "code": "app_update_market_source"}
 
-    scope = refusing_permission_widening() if refuse_permission_widening else nullcontext()
+    scope = (
+        refusing_permission_widening()
+        if refuse_permission_widening
+        else update_ask.asking(permissions_consent)
+    )
     with scope:
         if is_registry_source(source):
             status, body = await _update_from_registry(
@@ -289,11 +328,23 @@ async def _locked_preflight(
 ) -> tuple[int, dict[str, Any]] | None:
     """The checks an update makes once it holds the lifecycle lock, before it stops anything.
 
-    The app must still be installed, no retained startup hook may be running,
-    and *still_idle* (when given) must answer ``""``.
+    The app must still be installed, its folder must not be a git checkout, no
+    retained startup hook may be running, and *still_idle* (when given) must
+    answer ``""``.
     """
     if await asyncio.to_thread(get_app, name) is None:
         return 404, {"error": f"app {name!r} not installed", "code": "app_not_installed"}
+    # Local: these two would otherwise become names the routes facade serves.
+    from kiro_crew.apps.manager import app_dir, git_checkout_obstruction
+
+    checkout = await asyncio.to_thread(git_checkout_obstruction, app_dir(name))
+    if checkout:
+        return 409, {
+            "ok": False,
+            "name": name,
+            "error": checkout,
+            "code": "app_update_git_checkout",
+        }
     startup_refusal = await _startup_refusal_body(name)
     if startup_refusal is not None:
         return startup_refusal
@@ -335,6 +386,9 @@ async def _update_from_registry(
     *still_idle* runs at the preflight and again as the take-down starts, since
     the clone and build in between can take minutes.
     """
+    # Local: it would otherwise become a name the routes facade serves.
+    from kiro_crew.apps import update_ask
+
     registry_name = registry_name_from_source(source)
     async with app_lifecycle_lock(name):
         # Preflight so a retryable refusal leaves app state untouched
@@ -357,13 +411,14 @@ async def _update_from_registry(
                 "retryable": True,
             }
         # A host without git keeps the app running and reads the missing tool.
-        git_refusal = git_unavailable_refusal(name)
+        git_refusal = await asyncio.to_thread(git_unavailable_refusal, name)
         if git_refusal is not None:
             return 400, {
                 "ok": False,
                 "name": name,
                 "code": git_refusal["code"],
                 "error": git_refusal["error"],
+                "downloadUrl": git_refusal["downloadUrl"],
             }
 
         # The local-to-repository trust switch is checked and written BEFORE the
@@ -423,7 +478,7 @@ async def _update_from_registry(
         except BaseException:
             await _revert_switch()
             raise
-        if not reg_install.get("ok"):
+        if not reg_install.get("ok") and not reg_install.get("version_landed"):
             await _revert_switch()
             if (
                 switched_to is not None
@@ -437,8 +492,8 @@ async def _update_from_registry(
                 restart_refused = await _start_backend_after_install(name)
                 if restart_refused and not reg_install.get("backend_refused"):
                     reg_install["backend_refused"] = restart_refused
-        if reg_install.get("code") == "app_busy":
-            # Put off at the take-down: nothing was taken down or replaced.
+        if reg_install.get("code") in ("app_busy", update_ask.ASK_CODE):
+            # Put off at the take-down, or waiting for a yes: nothing was replaced.
             return 409, reg_install
         if not reg_install.get("ok"):
             sel().log_api_access(
@@ -461,7 +516,8 @@ async def _update_from_registry(
             # Same promotion as the local-source branch: the re-install
             # rewrote app-crons.json, and only this call carries a changed
             # cron field into the RUNNING scheduler before the next start.
-            await _resync_app_crons_after_update(cron_service, name, caller)
+            if refused := await _resync_app_crons_after_update(cron_service, name, caller):
+                reg_install.setdefault("warnings", []).extend(refused)
             backend = await asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(), start_app_backend, name
             )
@@ -470,6 +526,8 @@ async def _update_from_registry(
             if backend_refused:
                 reg_install["backend_refused"] = backend_refused
             reg_install.update(await _rerun_on_enable_after_update_to(state, name))
+            for line in reg_result.left_out:
+                reg_install.setdefault("warnings", []).append(_redact_warning(line))
     sel().log_api_access(caller=caller, operation="app_update", outcome="completed", resources=name)
     return 200, reg_install
 
@@ -492,6 +550,11 @@ async def _update_from_path(
         refusal = await _locked_preflight(name, still_idle)
         if refusal is not None:
             return refusal
+        from kiro_crew.apps import update_ask
+
+        asks = await asyncio.to_thread(update_ask.folder_question, name, source)
+        if asks is not None:
+            return 409, update_ask.refusal(name, asks)
 
         # Stop the backend, then deregister old resources — same order as uninstall and
         # the disable rollback. Stopping pops the tracking record, so the health watch
@@ -516,6 +579,8 @@ async def _update_from_path(
             subprocess_executor(), lambda: ctx.run(update_app, source, expected_name=name)
         )
         if not up_result.ok:
+            if up_result.record_written:
+                await _prune_dropped_resources(name)
             restore_refused = await _restore_app_after_failed_update(name)
             sel().log_api_access(
                 caller=caller,
@@ -527,7 +592,7 @@ async def _update_from_path(
             failed_body = up_result.to_dict()
             if restore_refused:
                 failed_body["backend_refused"] = restore_refused
-            return 400, failed_body
+            return 409 if up_result.error_code == update_ask.ASK_CODE else 400, failed_body
 
         # Re-register with the new manifest only if the app is STILL enabled.
         # ``update_app`` drops ``enabled`` when the new version adds
@@ -535,11 +600,12 @@ async def _update_from_path(
         # would start a backend the user has not re-consented to.
         up_reg = None
         backend_refused = None
+        cron_refused: list[str] = []
         on_enable: dict[str, Any] = {}
         still_enabled = await _app_may_run_after_install(name)
         if not still_enabled:
             # An app that may not run keeps none of the agent configs kept above.
-            await _deregister_app_off_loop(name)
+            await _deregister_app_that_may_not_run(name)
         else:
             await _prune_dropped_resources(name)
             up_reg = await _register_app_off_loop(name)
@@ -553,7 +619,7 @@ async def _update_from_path(
             # failure is logged and audited, never a failed update: the files
             # and registry are already current, and the next registration
             # pass applies the same definitions.
-            await _resync_app_crons_after_update(cron_service, name, caller)
+            cron_refused = await _resync_app_crons_after_update(cron_service, name, caller)
             backend = await asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(), start_app_backend, name
             )
@@ -566,11 +632,16 @@ async def _update_from_path(
         resp["registration"] = up_reg.to_dict()
     if backend_refused:
         resp["backend_refused"] = backend_refused
+    if warned := [_redact_warning(line) for line in up_result.warnings] + cron_refused:
+        resp["warnings"] = warned
     resp.update(on_enable)
+    if up_reg:
+        for line in up_reg.left_out:
+            resp.setdefault("warnings", []).append(_redact_warning(line))
     return 200, resp
 
 
-async def _resync_app_crons_after_update(cron_service: Any, name: str, caller: str) -> None:
+async def _resync_app_crons_after_update(cron_service: Any, name: str, caller: str) -> list[str]:
     """Bring the running scheduler's jobs for *name* in line with its updated manifest.
 
     Every path that replaces an installed, still-enabled app's files calls it
@@ -582,11 +653,27 @@ async def _resync_app_crons_after_update(cron_service: Any, name: str, caller: s
     the audit shape stay readable at each caller. Mirrors
     ``hooks_integration.on_app_enable``: the same bridge call, the same
     ``app_crons_register`` SEL rows.
+
+    Before registering it removes the jobs the new manifest does not declare
+    (``retire_app_crons_for_reload`` with ``dropped_only``); a still-declared job
+    keeps its id, history and pause state. A removal that fails is logged and
+    answered as one warning line, and registration still runs.
+
+    Returns one redacted line per cron entry the pass refused, which an update
+    answers as ``warnings`` so Sync and ``kirocrew app update`` show them.
     """
     if cron_service is None:
-        return
+        return []
+    refused: list[str] = []
     try:
-        registered = await register_app_crons_with_service(name, cron_service)
+        # Registration walks only the new manifest's entries, so a job the new
+        # version dropped would stay registered and keep firing.
+        await retire_app_crons_for_reload(name, cron_service, dropped_only=True)
+    except Exception as exc:
+        logger.warning("Could not remove the crons %s's new version dropped: %s", name, exc)
+        refused.append(f"the cron jobs this version dropped were not removed: {exc}")
+    try:
+        registered = await register_app_crons_with_service(name, cron_service, refused)
         sel().log_api_access(
             caller=caller,
             operation="app_crons_register",
@@ -602,6 +689,7 @@ async def _resync_app_crons_after_update(cron_service: Any, name: str, caller: s
             resources=name,
             error=str(exc),
         )
+    return [_redact_warning(line) for line in refused]
 
 
 async def handle_register_external(request: web.Request) -> web.Response:
@@ -661,21 +749,35 @@ async def handle_register_external(request: web.Request) -> web.Response:
     async with app_lifecycle_lock(name):
         # Read before the registration writes the app: only a re-registration is an update.
         before = await permissions_waiting_note.snapshot(name)
-        result = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(),
-            partial(
-                register_external_app,
-                name=name,
-                version=version,
-                display_name=display_name,
-                source=source,
-                manifest_data=body.get("manifest"),
-                origin="external",
-                resources=body.get("resources", "app"),
-                lifecycle=body.get("lifecycle", "app"),
-            ),
-        )
-        if result.ok:
+        # Imported here so the routes facade gains none of these names.
+        from kiro_crew.apps.manager import apps_dir
+        from kiro_crew.apps.registry import _probe_settled
+        from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+
+        try:
+            # A cancel is held until the worker ends: a thread cannot be stopped, and only
+            # then is it known what the grant came to.
+            result, cancelled = await _probe_settled(
+                lambda _apps_dir: register_external_app(
+                    name=name,
+                    version=version,
+                    display_name=display_name,
+                    source=source,
+                    manifest_data=body.get("manifest"),
+                    origin="external",
+                    resources=body.get("resources", "app"),
+                    lifecycle=body.get("lifecycle", "app"),
+                ),
+                # Not the app's own folder: the registration refuses an unsafe name itself.
+                apps_dir(),
+                executor=subprocess_executor(),
+            )
+        finally:
+            # Each grant is read again, so a registration that changed nothing stops nothing.
+            await stop_ended_grant_turns_after(
+                request.app.get("state"), "external registration", request
+            )
+        if result.ok or result.record_written:
             # The manifest just written can declare config_keys; republish the
             # snapshot config validation reads, as install and update do. A
             # directory scan, so it runs in the same executor.
@@ -686,7 +788,6 @@ async def handle_register_external(request: web.Request) -> web.Response:
             # now, at the owner's registration (``protected_app_ui``). Imported here
             # so the routes facade, which serves this module's names, gains none.
             from kiro_crew.apps import protected_app_ui
-            from kiro_crew.apps.manager import apps_dir
 
             try:
                 await asyncio.get_running_loop().run_in_executor(
@@ -704,6 +805,9 @@ async def handle_register_external(request: web.Request) -> web.Response:
             else:
                 # Its scripts were just replaced: an open dashboard reloads them.
                 _announce_app_ui_changed(request, name)
+        if cancelled:
+            # Only now: what follows a landed registration does not wait for the next one.
+            raise asyncio.CancelledError()
     if not result.ok:
         sel().log_api_access(
             caller="dashboard",
@@ -858,6 +962,8 @@ async def handle_install_app(request: web.Request) -> web.Response:
             subprocess_executor(),
             partial(install_app, source, expected_name=lock_name),
         )
+        if result.ok or result.record_written:
+            invalidate_app_secret_cache(result.name)
         if not result.ok:
             sel().log_api_access(
                 caller="dashboard",
@@ -867,7 +973,6 @@ async def handle_install_app(request: web.Request) -> web.Response:
                 error=result.error,
             )
             return web.json_response(result.to_dict(), status=400)
-        invalidate_app_secret_cache(result.name)
 
         # Same gate as the registry paths: the live record decides. ``install_app``
         # writes it disabled, so the app's resources are not registered and its

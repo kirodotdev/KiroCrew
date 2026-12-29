@@ -43,8 +43,11 @@ by an indexer that writes the deleted session's text back. That is guarded by th
 per-session lock in ``history`` (``ConversationLog._locked``), which layers a
 POSIX ``flock`` on a ``.lock`` sidecar — an advisory lock held against the file,
 not against the process — so it serializes this child against the gateway exactly
-as it serialized two gateway threads before. ``index_session`` takes it for the
-whole stat -> read -> write, so the race stays closed across the process boundary.
+as it serialized two gateway threads before. ``index_session`` reads the session
+and derives its row without it, then takes it for the write, and writes only if
+the session's files are still the ones it read (``history_index_hold``), so the
+race stays closed across the process boundary while a long chat's writers never
+wait out its read.
 
 Deletion itself stays in the gateway on purpose. ``delete_session`` removes the
 index row BEFORE unlinking the transcript and aborts the delete when the row
@@ -66,6 +69,10 @@ from __future__ import annotations
 
 import logging
 import multiprocessing
+
+# ``Process.join`` with a timeout imports it, and :meth:`~SessionIndexWorkerSupervisor.reap`
+# joins at a restart, when an update may have removed this interpreter's files.
+import multiprocessing.connection
 import os
 import signal
 import sys
@@ -73,6 +80,8 @@ import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from kiro_crew.config.resolution import NOT_UTF8_NOTICE
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from multiprocessing.context import SpawnProcess
@@ -103,7 +112,8 @@ INDEX_OPTIMIZE_EVERY_PASSES = 60
 #: parent-side ways this child would otherwise be retired -- the supervisor's own
 #: ``terminate`` and ``multiprocessing``'s daemon reaping -- so the only thing
 #: that can retire an orphan is the orphan. Slicing the wait bounds how long one
-#: can overlap its replacement, whatever the pause.
+#: can overlap its replacement, whatever the pause. The two exits a gateway makes in order,
+#: a stop and an in-place restart, end the child themselves (``pre_exec_stops``).
 _PARENT_CHECK_SECS = 5.0
 
 #: Restart backoff for a child that dies. Doubles from the first to the last
@@ -127,6 +137,10 @@ _MAX_RAPID_RESTARTS = 5
 #: is WAL and every write is one transaction, so an abrupt kill cannot leave a
 #: torn row -- the wait is courtesy to finish a pass, not a correctness need.
 _SHUTDOWN_GRACE_SECS = 5.0
+#: The same wait when the gateway is about to end, which somebody waits for. It is enough
+#: for a child between two passes. A pass in progress is cut: the next start's first pass
+#: finds the same difference and indexes it.
+EXIT_GRACE_SECS = 0.25
 
 
 def _configure_child_logging(log_level: int) -> None:
@@ -144,6 +158,7 @@ def _configure_child_logging(log_level: int) -> None:
         handler.setFormatter(
             logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%H:%M:%S")
         )
+        handler.addFilter(lambda r: not hasattr(r, NOT_UTF8_NOTICE))  # the gateway logs it itself
         root.addHandler(handler)
     root.setLevel(log_level)
 
@@ -229,6 +244,8 @@ def run_index_worker(
     projection = log._catalog_projection
     chunks = _ChunkPass(log, pass_budget_secs)
     passes = 0
+    # What the last complete optimize left, so an unwritten index is not rewritten.
+    optimized_marker: tuple[int, int, int] | None = None
     try:
         while not stopping.is_set():
             try:
@@ -245,8 +262,9 @@ def run_index_worker(
             passes += 1
             if passes % optimize_every_passes == 0:
                 try:
-                    projection.search_index.optimize()
+                    optimized_marker = projection.search_index.optimize_if_written(optimized_marker)
                 except Exception:  # noqa: BLE001
+                    optimized_marker = None
                     _LOGGER.warning("Session search index optimize failed", exc_info=True)
             if not _wait_or_retire(
                 stopping,
@@ -404,6 +422,15 @@ class SessionIndexWorkerSupervisor:
             _LOGGER.warning(
                 "Session search index writer not started: the transcript "
                 "directory is not an existing absolute path"
+            )
+            self._gave_up = True
+            return False
+        if not os.path.exists(sys.executable):
+            # An update removed the folder this gateway runs from, so no child of it can
+            # start again. Terminal too: the next start has its own interpreter.
+            _LOGGER.warning(
+                "Session search index writer not started: this gateway's Python is gone. "
+                "Search falls back to scanning the transcripts until the next start."
             )
             self._gave_up = True
             return False

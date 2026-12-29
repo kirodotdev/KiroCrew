@@ -7,7 +7,7 @@ credential. ``agent_sdk.tool_gate.adapter_hidden_credential_dirs`` masks only wh
 
 Each assertion has a control:
 
-* ``crons.json``: a floor leaf of the same class; refused and masked, so the gate is reached.
+* ``cron-store``: a floor leaf of the same class; refused and masked, so the gate is reached.
 * ``config.json``: write-protected and deliberately readable; stays readable through
   ``sensitive_path_refusal`` and out of the mask, so only one leaf changed tier.
 * ``subagent_persistence.read_run_execution`` reads with ``Path.read_text``, bypassing
@@ -25,7 +25,7 @@ import pytest
 
 _LEAF = "member-memory-bindings"
 _RAW_SESSION_KEY = "dashboard:chat-bindings-floor-0000"
-_SAME_CLASS_CONTROL = "crons.json"
+_SAME_CLASS_CONTROL = "cron-store"
 _READABLE_CONTROL = "config.json"
 
 
@@ -57,7 +57,8 @@ def _plant_binding(home: Path) -> Path:
 def _plant_controls(home: Path) -> tuple[Path, Path]:
     """The same-class floor leaf and the unrelated write-protected readable leaf."""
     same_class = home / _SAME_CLASS_CONTROL
-    same_class.write_text(json.dumps({"jobs": []}), encoding="utf-8")
+    same_class.mkdir()
+    (same_class / "crons.json").write_text(json.dumps({"jobs": []}), encoding="utf-8")
     readable = home / _READABLE_CONTROL
     readable.write_text(json.dumps({"agents": {}}), encoding="utf-8")
     return same_class, readable

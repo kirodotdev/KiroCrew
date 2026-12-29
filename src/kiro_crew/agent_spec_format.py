@@ -484,22 +484,32 @@ def parse_markdown_spec(text: str) -> dict[str, Any]:
     return spec
 
 
-def parse_agent_spec_text(text: str, path: str | Path) -> Any:
+def parse_agent_spec_text(text: str, path: str | Path, *, as_written: bool = False) -> Any:
     """Parse *text* as the spec form *path*'s suffix names.
 
     Returns whatever the document holds -- callers reject a non-dict exactly as
     they did for JSON -- and raises ``ValueError`` for either form's syntax
     errors, so one ``except ValueError`` covers both. A path with neither
     suffix is parsed as JSON, the historical behaviour of every caller.
+
+    *as_written* skips the ``excludedTools`` reading below, for a checker that
+    reports the shape the file holds (``kirocrew agent validate``).
     """
-    if is_markdown_spec(path):
-        return parse_markdown_spec(text)
-    return loads_user_json(text)
+    spec = parse_markdown_spec(text) if is_markdown_spec(path) else loads_user_json(text)
+    if not as_written and isinstance(spec, dict) and isinstance(spec.get("excludedTools"), str):
+        # A hand-written ``"excludedTools": "@server"`` is a deny list in the wrong
+        # shape. Every reader takes a non-list as "nothing excluded", so it would
+        # silently grant what the operator meant to withhold. Read it as the
+        # comma-separated list the markdown ``tools`` string already is. The key
+        # stays even when empty: kiro-cli tells the v3 format by the key alone.
+        # It is still a mistake: validate reports it, and kiro-cli reads the file.
+        spec["excludedTools"] = [t.strip() for t in spec["excludedTools"].split(",") if t.strip()]
+    return spec
 
 
-def parse_agent_spec_bytes(raw: bytes, path: str | Path) -> Any:
+def parse_agent_spec_bytes(raw: bytes, path: str | Path, *, as_written: bool = False) -> Any:
     """:func:`parse_agent_spec_text` over UTF-8 bytes; ``UnicodeDecodeError`` propagates."""
-    return parse_agent_spec_text(raw.decode("utf-8"), path)
+    return parse_agent_spec_text(raw.decode("utf-8"), path, as_written=as_written)
 
 
 # MCP env keys whose VALUE a launcher re-stamps on every launch (a per-launch
@@ -526,6 +536,33 @@ def volatile_env_keys() -> frozenset[str]:
 _VOLATILE_VALUE_SENTINEL = "<volatile>"
 
 
+def without_volatile_mcp_entry_env(entry: Any, volatile: frozenset[str] | None = None) -> Any:
+    """One ``mcpServers`` entry with its per-launch env nonce VALUES replaced.
+
+    The per-entry half of :func:`without_volatile_mcp_env`, for a hash of one
+    declared server (the MCP declaration watch's launch digest,
+    ``mcp_gateway.folder_use._launch_digest``). The same list and the same marker,
+    so the two cannot disagree about what a changed value is. An entry that is not
+    a dict, has no ``env`` dict or holds no listed key is returned as it is.
+    *volatile* is :func:`volatile_env_keys` when omitted; a caller hashing many
+    entries passes one read.
+    """
+    env = entry.get("env") if isinstance(entry, dict) else None
+    if not isinstance(env, dict):
+        return entry
+    if volatile is None:
+        volatile = volatile_env_keys()
+    if not any(str(key) in volatile for key in env):
+        return entry
+    return {
+        **entry,
+        "env": {
+            key: (_VOLATILE_VALUE_SENTINEL if str(key) in volatile else value)
+            for key, value in env.items()
+        },
+    }
+
+
 def without_volatile_mcp_env(document: dict[str, Any]) -> dict[str, Any]:
     """*document* with per-launch MCP env nonce VALUES replaced, so they cannot move a hash.
 
@@ -543,19 +580,9 @@ def without_volatile_mcp_env(document: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(servers, dict):
         return document
     volatile = volatile_env_keys()
-    stripped: dict[str, Any] = {}
-    for name, entry in servers.items():
-        env = entry.get("env") if isinstance(entry, dict) else None
-        if not isinstance(env, dict) or not any(str(key) in volatile for key in env):
-            stripped[name] = entry
-            continue
-        stripped[name] = {
-            **entry,
-            "env": {
-                key: (_VOLATILE_VALUE_SENTINEL if str(key) in volatile else value)
-                for key, value in env.items()
-            },
-        }
+    stripped = {
+        name: without_volatile_mcp_entry_env(entry, volatile) for name, entry in servers.items()
+    }
     return {**document, "mcpServers": stripped}
 
 

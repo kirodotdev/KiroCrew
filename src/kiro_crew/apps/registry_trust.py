@@ -26,7 +26,7 @@ from typing import Any
 
 from kiro_crew import platform_compat
 from kiro_crew.apps.registry import _REGISTRY_TRUST_VERSION, _same_git_target
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.config.loader import registry_trust_path
 
 logger = logging.getLogger(__name__)
@@ -227,6 +227,10 @@ def _write_registry_trust_record(data: dict) -> None:
     it. It takes the record, not a callback, so the read-modify-write shape is the
     same on both paths and the whole transaction runs in the caller's one locked
     executor step. The file is owner-only on every write (0600 / owner DACL,
-    applied to the temp file before any content reaches it).
+    applied to the temp file before any content reaches it). The file and its
+    directory are synced before this returns, so a revoke the owner was told about
+    survives a power loss.
     """
-    atomic_write(registry_trust_path(), json.dumps(data, indent=2) + "\n", restrict_to_owner=True)
+    path = registry_trust_path()
+    atomic_write(path, json.dumps(data, indent=2) + "\n", restrict_to_owner=True, fsync=True)
+    fsync_dir(path.parent)

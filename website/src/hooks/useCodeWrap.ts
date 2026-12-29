@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { loadChatConfig, saveChatConfig, type CodeWrap } from '../pages/chat/ChatSettings'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 // The chat config's `codeWrap`, read live: `saveChatConfig` announces every
 // write with `mc-config-changed`, so one code block's Wrap press reaches every
@@ -30,3 +31,4 @@ export function setCodeWrap(next: CodeWrap): boolean {
 
 /** Drops the in-memory choice, so one test's refused save does not reach the next. */
 export function __resetCodeWrapForTests(): void { unsaved = null }
+registerModuleStateReset(__resetCodeWrapForTests)

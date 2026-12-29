@@ -11,7 +11,7 @@ Requires one optional dependency, installed into the environment that runs the
 gateway:
 
 ```bash
-pip install "neonize==0.4.3.post0"
+pip install "neonize==0.12.4"
 ```
 
 ## Risks — read before enabling
@@ -186,13 +186,22 @@ Attachments follow the same answer: files are downloaded only for numbers that
 group admits.
 
 A turn from anyone other than you runs with no tools at all, and only the default
-`kiro-cli` backend and `kas` can run such a turn. On any other
+`kas` backend can run such a turn. On any other
 `agent.acp_backend`, every message from someone else is refused with "This
 account cannot answer you on its current setup. Ask its owner." The gateway warns
 about this at startup when your settings admit other people. It also warns when
 a configured group's allowlist is empty (its own `allowed_wa_ids`, or the global
 one for a group without its own list), since then only you can make the agent
 reply there.
+
+The agent answers a group without your memory, lessons, chat folder, board tags or the
+output of the hooks on your Hooks page, also when you write in the group's tab on the
+dashboard. A project you pick for that tab still applies. The output of the agent's own
+hooks reaches it when you write in the group, not when you write in the tab. When a hook
+refuses a call, the agent is told the reason in the group, and in the tab only that a hook
+refused it. What the engine loads by itself applies there as in every chat: with Kiro the
+rules in `~/.kiro/steering`, with Claude Code your `~/.claude/CLAUDE.md` and your Claude Code
+hooks. Keep nothing private in those.
 
 Groups are configured from **Settings → Messaging Channels → WhatsApp → Groups** rather
 than by hand. The picker lists the groups the linked account has joined, which the
@@ -244,7 +253,8 @@ and exact, so `/stop the presses` reaches the agent as a sentence.
   message instead.
 - **Tool approval arrives as a numbered question**: the agent does not use tappable
   buttons here, so it asks and you reply `1` (approve), `2` (deny) or
-  `3` (trust this session). No reply within five minutes denies. Only the linked
+  `3` (trust this session). A trusted session still asks about each cloud command
+  that cannot be undone. No reply within five minutes denies. Only the linked
   account can answer, so an allow-listed peer or a group member cannot approve
   anything.
 - **Photos, voice notes and documents you send are read** (a voice note is
@@ -325,9 +335,9 @@ and exact, so `/stop the presses` reaches the agent as a sentence.
 - **Not sure whether the channel can run at all** - run `kirocrew doctor`. Its
   **WhatsApp Integration** section reports whether the `whatsapp` extra is
   installed (a missing extra is a hard failure) and whether the linked-device
-  session store exists at `~/.kiro/crew/whatsapp/session.db`. An unpaired store is
-  a warning, not a failure: you pair from the dashboard with the gateway running,
-  so a channel you just enabled is expected to report it.
+  session store at `~/.kiro/crew/whatsapp/session.db` holds a paired device. An
+  unpaired store is a warning, not a failure: you pair from the dashboard with the
+  gateway running, so a channel you just enabled is expected to report it.
 - **A configured group is ignored** - check the gateway log at startup for a line
   naming configured groups that are not groups this account is in. A JID copied by
   hand is the usual cause; the group picker writes the exact form the gate matches.

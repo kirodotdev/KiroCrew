@@ -41,6 +41,7 @@ WRITERS = [
     ("dashboard/handlers/cron_lessons.py", "api_lessons_create", "session_route"),
     ("dashboard/handlers/cron_lessons.py", "api_lessons_delete", "session_route"),
     ("dashboard/handlers/cron_lessons.py", "api_lessons_update", "session_route"),
+    ("dashboard/handlers/cron_lessons.py", "api_lessons_trigger", "session_route"),
     ("dashboard/handlers/cron_lessons.py", "api_lessons", "session_route"),
     ("dashboard/handlers/memory.py", "_memory_write_gate", "provider_active_refusal"),
     ("dashboard/handlers/memory_admin.py", "api_memory_retired_restore", "provider_active_refusal"),
@@ -61,11 +62,6 @@ WRITERS = [
         "slack/gateway_runtime/memory_lifecycle.py",
         "_auto_migrate_memory",
         "builtin_background_allowed",
-    ),
-    (
-        "apps/builtins/ops_mission_control/backend/ledger_index.py",
-        "import_pending",
-        "builtin_writes_allowed",
     ),
 ]
 

@@ -167,6 +167,10 @@ export interface Artifact {
   /** The shown `content` had text masked (credentials, suspicious URLs), so it is
    *  not the stored content; saving it back would write the placeholders. */
   content_redacted?: boolean
+  /** The same for `name`: a rename sends the whole name back. */
+  name_redacted?: boolean
+  /** The same for `tags`: a tag change sends the whole list back. */
+  tags_redacted?: boolean
   /** Original source path; a live pointer unless source_copy_only is true. */
   source_path?: string
   /** The store owns a copy; source_path is retained only for provenance and deduplication. */

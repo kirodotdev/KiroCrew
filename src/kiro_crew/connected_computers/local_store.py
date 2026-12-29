@@ -542,6 +542,10 @@ class LocalGrantStore:
     def active(self) -> List[Grant]:
         return [g for g in self.list() if g.active]
 
+    def in_use(self) -> bool:
+        """Whether anything was ever written here (a host's hello writes the key id)."""
+        return any(key != "version" for key in self._doc.read())
+
     def get(self, grant_id: str) -> Optional[Grant]:
         return _grant(self._grants(self._doc.read()).get(grant_id))
 

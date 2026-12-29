@@ -281,8 +281,10 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
         managed = None
     if managed is None:
         tracking = "not recorded"
+    elif managed:
+        tracking = "no explicit pick in its spec"
     else:
-        tracking = "shipped default" if managed else "frozen (explicit pick)"
+        tracking = "frozen (explicit pick)"
     print(f"  tracking:    {tracking} ({render._safe_display(pinned_agent)})")
 
     # kiro-cli resolves --agent against <project>/.kiro/agents FIRST, with no
@@ -329,7 +331,8 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
         )
         global_shown = render._safe_display(cfg.agent.model) if cfg.agent.model else "unset"
         print(f"  ⚠️  the spec pin decides because the global is {global_shown}")
-        print(f"      Fix: kirocrew agent reset-model{flag}   (clears the pin, tracks the default)")
+        print(f"      Fix: kirocrew agent reset-model{flag}   (clears its own pin;")
+        print("           agent.json, the global model or the default agent may still set one)")
 
 
 def _strict_agent_json_specs(directory: Path) -> list[Path]:
@@ -356,6 +359,7 @@ def _agent_spec_model_problems(
     agents_dir: Path | None = None,
     project_dir: str | Path | None = None,
     provider: str = "acp",
+    cfg: KiroCrewConfig | None = None,
 ) -> list[tuple[str, str, str]] | None:
     """Agent specs whose ``model`` names a model kiro-cli does not serve.
 
@@ -379,9 +383,16 @@ def _agent_spec_model_problems(
     regional profile, or a model newer than this build's registry) is
     legitimate, and entitlement cannot be judged offline at all — that needs a
     live session's advertised set.
+
+    With *cfg*, a spec is judged only when a harness that reads kiro-cli's ids runs
+    it (``crewmate_harness.agent_spec_backends``); claude and codex take their own
+    ids as written. A project spec is also judged on the default harness, where the
+    project's template runs. Every spec is still read, so an unreadable one is reported
+    whatever the harness.
     """
-    # The retained claude_code seam accepts its own registered wire ids. The
-    # correction below is specifically an ACP/kiro-cli spelling audit.
+    from kiro_crew.crewmate_harness import agent_spec_backends, kiro_spelling_applies
+
+    # The retained claude_code seam takes its own registered wire ids as written.
     if is_claude_code(provider):
         return []
 
@@ -421,6 +432,13 @@ def _agent_spec_model_problems(
                 name = raw_name if isinstance(raw_name, str) and raw_name else path.stem
             else:
                 name = raw_name if isinstance(raw_name, str) else path.stem
+            if cfg is not None:
+                backends = agent_spec_backends(cfg, name)
+                if project_scoped:
+                    # A Bot of this name may run the user's spec, not the project's.
+                    backends.add(cfg.agent.acp_backend)
+                if not any(kiro_spelling_applies(backend) for backend in backends):
+                    continue
             problems.append((name, model, correction))
     except Exception:
         return None

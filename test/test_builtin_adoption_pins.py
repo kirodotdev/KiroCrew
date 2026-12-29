@@ -13,7 +13,9 @@ from builtin_adoption_shipped_pins import SHIPPED_PINS
 
 import kiro_crew
 from kiro_crew.apps import builtin_adoption_pins as pins_mod
+from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 from kiro_crew.apps.builtin_adoption_pins import load_adoption_pins, parse_adoption_pins
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _SRC = Path(kiro_crew.__file__).resolve().parent
 COMMIT = "a" * 40
@@ -238,7 +240,6 @@ _LIMIT_INPUT_APPS = {
         "ops-mission-control",
     },
     limits.SEAMS: {
-        "aws-control",
         "design-critique",
     },
     limits.HOST_GRANTS: {
@@ -382,10 +383,9 @@ def _builtin_identifiers() -> set[str]:
 
     The pinned names keep the census whole once a wheel copy is deleted and its pin row kept.
     """
-    from kiro_crew.apps.builtins import BUILTIN_NAMES
     from kiro_crew.apps.execution import _shipped_builtin_apps
 
-    names = set(BUILTIN_NAMES)
+    names: set[str] = set()
     for root, name in _shipped_builtin_apps():
         names |= {name, root.name}
     document = json.loads((_SRC / "apps" / "adoption-pins.json").read_text(encoding="utf-8"))
@@ -602,6 +602,7 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         capture_output=True,
         encoding="utf-8",
         check=False,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert probe.stdout.strip() == "true", "the operator config is in effect for plain git"
     checkout = tmp_path / "checkout"
@@ -714,6 +715,42 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ({"permissions": {"slack": True}}, {}, {"app.json permissions.slack": 50}),
         ({"permissions": {"slack": "true"}}, {}, {}),
         ({}, {"backend/_host.py": "def f(ctx):\n    return ctx.slack\n"}, {"ctx.slack": 50}),
+        ({"permissions": {"pods": True}}, {}, {"app.json permissions.pods": 79}),
+        ({"permissions": {"pods": "true"}}, {}, {}),
+        (
+            {},
+            {
+                "backend/_host.py": "async def f(ctx):\n    return await ctx.pods.api('w', 'GET', '/')\n"
+            },
+            {"ctx.pods": 79},
+        ),
+        ({"permissions": {"pullRequests": True}}, {}, {"app.json permissions.pullRequests": 97}),
+        ({"permissions": {"pullRequests": "true"}}, {}, {}),
+        ({"permissions": {"hosts": True}}, {}, {"app.json permissions.hosts": 105}),
+        ({"permissions": {"hosts": "true"}}, {}, {}),
+        (
+            {"permissions": {"webhookConnections": True}},
+            {},
+            {"app.json permissions.webhookConnections": 112},
+        ),
+        ({"permissions": {"webhookConnections": "true"}}, {}, {}),
+        (
+            {},
+            {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_connections.list()\n"},
+            {"ctx.webhook_connections": 112},
+        ),
+        (
+            {},
+            {
+                "backend/_host.py": "async def f(ctx, url):\n    return await ctx.source.pull_request(url)\n"
+            },
+            {"ctx.source": 97},
+        ),
+        (
+            {},
+            {"backend/_host.py": "async def f(ctx):\n    return await ctx.hosts.list()\n"},
+            {"ctx.hosts": 105},
+        ),
         (
             {},
             {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_source.refusal()\n"},
@@ -771,6 +808,26 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
                 )
             },
             {"ctx.checkout_start_reservation": 57},
+        ),
+        (
+            {},
+            {
+                "backend/hooks.py": (
+                    "async def on_startup(ctx):\n"
+                    "    ctx.seams.register('aws_account_policy', object())\n"
+                )
+            },
+            {"ctx.seams": 66},
+        ),
+        (
+            {},
+            {"backend/_host.py": "def f(ctx):\n    return getattr(ctx, 'seams', None)\n"},
+            {"ctx.seams": 66},
+        ),
+        (
+            {},
+            {"backend/hooks.py": "from . import seams\n\ndef f():\n    seams.register(1)\n"},
+            {},
         ),
         (
             {},
@@ -909,6 +966,28 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"ctx.audit.record_or_raise": 17},
         ),
         ({}, {"tests/fakehost.py": "ctx.audit.record_or_raise('git', 'invoked')\n"}, {}),
+        (
+            {},
+            {
+                "backend/grant.py": (
+                    "async def f(ctx, request):\n"
+                    "    return await ctx.lifecycle.request_host_exec_grant(\n"
+                    "        request, text='t', purpose='p'\n"
+                    "    )\n"
+                )
+            },
+            {"ctx.lifecycle": 2, "ctx.lifecycle.request_host_exec_grant": 74},
+        ),
+        (
+            {},
+            {
+                "backend/grant.py": (
+                    "def f(ctx):\n"
+                    "    return getattr(ctx.lifecycle, 'request_host_exec_grant', None)\n"
+                )
+            },
+            {"ctx.lifecycle": 2, "ctx.lifecycle.request_host_exec_grant": 74},
+        ),
         (
             {},
             {"tests/fakehost.py": "from kiro_crew.apps.backend_sdk import canonical_file_path\n"},
@@ -1189,7 +1268,7 @@ def test_the_pin_tool_keeps_level_one_for_a_tree_without_newer_seams(monkeypatch
     assert _measure_tree(monkeypatch, tmp_path, tool, {}, 1)["minAppSdkLevel"] == 1
 
 
-@pytest.mark.parametrize("level", [0, 99])
+@pytest.mark.parametrize("level", [0, APP_SDK_LEVEL + 1])
 def test_the_pin_tool_refuses_a_level_this_build_cannot_run_before_any_git_call(monkeypatch, level):
     tool = _pin_tool(monkeypatch)
     cloned = []

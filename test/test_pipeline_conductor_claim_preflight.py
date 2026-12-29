@@ -521,9 +521,7 @@ class TestVerdictPrecedence:
 SELF_CLAIM_SAMPLE_PATTERN = r"\bI(?:'m| am)\s+claiming\b"
 
 
-# --------------------------------------------------------------------------- #
 # the prose scanner
-# --------------------------------------------------------------------------- #
 
 
 class TestProseScan:

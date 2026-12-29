@@ -136,6 +136,15 @@ def _build_argparser() -> argparse.ArgumentParser:
         "a later gateway that may run different code. 0 (default) disables it.",
     )
     p.add_argument(
+        "--owner-start",
+        dest="owner_start",
+        default="",
+        help="The owning gateway's own process start token, read by that gateway "
+        "before the spawn. When set, it is the baseline the owner checks compare "
+        "against, so a process that took a recycled --owner-pid before this daemon "
+        "started is not taken for the owner. Ignored without --owner-pid.",
+    )
+    p.add_argument(
         "--owner-port",
         dest="owner_port",
         type=int,
@@ -189,7 +198,7 @@ def _build_argparser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         help="Ceiling on backend processes this daemon is answerable for (pooled, "
-        "private and fallback alike). 0 derives it from --host-available-mb and "
+        "private and fallback alike). 0 derives it from --host-memory-mb and "
         "--max-backends.",
     )
     p.add_argument(
@@ -208,12 +217,16 @@ def _build_argparser() -> argparse.ArgumentParser:
         "process). 0 derives it from the process's RLIMIT_NOFILE soft limit.",
     )
     p.add_argument(
+        "--host-memory-mb",
+        # The old spelling stays accepted, so a daemon started by a gateway of the
+        # previous build across an upgrade still parses its command line.
         "--host-available-mb",
-        dest="host_available_mb",
+        dest="host_memory_mb",
         type=float,
         default=-1.0,
-        help="Available host memory (MiB) sampled by the supervising gateway, used "
-        "only to derive an automatic process ceiling. Negative = unknown.",
+        help="Memory (MiB) the supervising gateway may use: host total RAM clamped "
+        "to a container memory limit. Used only to derive an automatic process "
+        "ceiling. Negative = unknown.",
     )
     p.add_argument(
         "--log-level",
@@ -300,6 +313,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             credential_watch_paths=[Path(p) for p in args.credential_watch_paths],
             backend_agent_socket=backend_agent_socket,
             owner_pid=max(0, int(args.owner_pid or 0)),
+            owner_start=str(args.owner_start or ""),
             owner_port=max(0, int(args.owner_port or 0)),
             spawn_concurrency=args.spawn_concurrency,
             spawn_concurrency_min=args.spawn_concurrency_min,
@@ -310,9 +324,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
                 max_procs=max(0, int(args.host_budget_max_procs)),
                 max_rss_mb=max(0, int(args.host_budget_max_rss_mb)),
                 max_fds=max(0, int(args.host_budget_max_fds)),
-                available_mb=(
-                    float(args.host_available_mb) if args.host_available_mb >= 0 else None
-                ),
+                memory_mb=(float(args.host_memory_mb) if args.host_memory_mb >= 0 else None),
                 max_backends=args.max_backends,
             ),
         )

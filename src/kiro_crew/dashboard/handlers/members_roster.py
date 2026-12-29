@@ -25,6 +25,7 @@ from kiro_crew import members as members_mod
 from kiro_crew.config.loader import load_config_with_content_stamp
 from kiro_crew.dashboard import members_roster_agent, members_roster_goals
 from kiro_crew.dashboard.conditional_get import conditional_json_response
+from kiro_crew.dashboard.crew_api_owner_remote import admitted
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.crew_board_flight import BoardAnswer, shared_board
 from kiro_crew.dashboard.handlers.members_access import (
@@ -342,7 +343,7 @@ async def api_members(request: web.Request) -> web.Response:
     already-subscribed WS ``slots`` frames on the frontend, so this endpoint
     only fills the cold-start gap.
     """
-    if request.get("app", ""):
+    if request.get("app", "") and admitted(request) is None:
         # An app token never gets these rows: with `permissions.bots: read` it gets the
         # trimmed list of the Bots the owner ticked for it, and otherwise the 404
         # every member route sends an app (members_app / members_access).
@@ -395,7 +396,8 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
     # the correcting write is withheld.
     reconcile_stamp = None if cfg.degraded_sections else config_stamp
     if reconcile_stamp is None:
-        logger.warning(
+        # DEBUG: the config loader already warns about what it could not use.
+        logger.debug(
             "the agents config is %s, so this roster read reconciles no member/config; "
             "a read of a whole, parseable config does",
             "degraded to defaults" if cfg.degraded_sections else "unnamed by any content",
@@ -463,9 +465,6 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
                 # The profile card's "Auto-compact at": 0 inherits the global
                 # session.autocompact_pct; load-time held to its range.
                 "autocompact_pct": float(getattr(agent_cfg, "autocompact_pct", 0.0) or 0.0),
-                # The per-crewmate Dynamic capabilities preview, the profile
-                # card's switch (``kiro_crew.crewmate_dynamic_capabilities``).
-                "dynamic_capabilities": bool(getattr(agent_cfg, "dynamic_capabilities", False)),
                 # The owner's switch for conducting workers, read at each worker's
                 # session start (``members.conducting_worker_session``).
                 "worker_conducts": bool(getattr(agent_cfg, "worker_conducts", False)),
@@ -835,6 +834,10 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
                     )
                     out[slug] = {"asOfSeq": _SEQ_UNATTRIBUTABLE, "values": {}}
                     continue
+                # This row is the only one on the slug, so it names the owner a
+                # placeholder header cannot: scope the activity view to it.
+                if logged_name == slug:
+                    svc.adopt_roster_name(slug, row["name"])
                 snap = svc.snapshot(slug)
                 agent_cfg = agent_cfgs.get(row["name"])
                 appended = False

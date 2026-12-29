@@ -19,6 +19,8 @@ from kiro_crew.managed_env import install, machine, mint_and_attach, remote, ssh
 from kiro_crew.managed_env.settings import Cell
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
+pytestmark = pytest.mark.usefixtures("keep_interpreter_signals")
+
 HOST = "crew-sbx-env-001"
 
 
@@ -262,6 +264,15 @@ def test_the_ssh_block_escapes_interpreter_percent_tokens():
     assert proxy.endswith(" %n")
 
 
+@pytest.mark.parametrize("os_name, quote", [("nt", '"'), ("posix", "'")])
+def test_the_ssh_block_quotes_the_interpreter_for_the_hosts_ssh(monkeypatch, os_name, quote):
+    # Windows OpenSSH starts the ProxyCommand with CreateProcessW, which reads no single quotes.
+    python, written = host_abs("crew test%", "python"), host_abs("crew test%%", "python")
+    monkeypatch.setattr(ssh_config.os, "name", os_name)
+    block = ssh_config.render_block(python)
+    assert f"  ProxyCommand {quote}{written}{quote} -P -m {ssh_config._MODULE} %n\n" in block
+
+
 def test_a_percent_interpreter_block_is_current_and_idempotent(tmp_path):
     cfg = tmp_path / "config"
     python = host_abs("opt", "crew%", "bin", "python")
@@ -484,6 +495,21 @@ def test_main_execs_the_plugin_with_the_session(monkeypatch):
     with pytest.raises(SystemExit) as ei:
         mint_and_attach.main(["x", "not-an-alias"], execvpe=execvpe)
     assert ei.value.code == 255
+
+
+def test_main_resets_the_interpreter_ignores_just_before_the_exec(monkeypatch):
+    monkeypatch.setattr(mint_and_attach, "mint_tuple", lambda sid: TUPLE)
+    monkeypatch.setattr(
+        "kiro_crew.deploy.engine.resolve_aws_tool_bin", lambda name: f"/opt/aws/{name}"
+    )
+    order: list[str] = []
+    monkeypatch.setattr(
+        mint_and_attach.inherited_signal_ignores,
+        "default_interpreter_ignores",
+        lambda: order.append("reset"),
+    )
+    mint_and_attach.main(["x", "crew-sbx-env-001"], execvpe=lambda *_a: order.append("exec"))
+    assert order == ["reset", "exec"]
 
 
 def test_the_ssh_block_goes_first_so_a_wildcard_default_cannot_override_it(tmp_path):

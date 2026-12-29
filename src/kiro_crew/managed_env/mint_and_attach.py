@@ -41,6 +41,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from kiro_crew import inherited_signal_ignores
 from kiro_crew.managed_env.remote import sandbox_id_from_host
 
 ENV_DASHBOARD = "KIROCREW_SBX_DASHBOARD"
@@ -244,6 +245,7 @@ def main(argv: list[str], *, execvpe=os.execvpe) -> None:
 
     plugin = resolve_aws_tool_bin(PLUGIN)
     args, env = plugin_env_and_argv(tup, plugin, tup["region"])
+    inherited_signal_ignores.default_interpreter_ignores()
     try:
         execvpe(plugin, args, env)
     except OSError as e:

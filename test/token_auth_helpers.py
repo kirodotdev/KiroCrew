@@ -20,6 +20,7 @@ from unittest.mock import MagicMock
 import pytest
 from aiohttp import web
 from app_token_records import mark_apps_live
+from yarl import URL
 
 
 @pytest.fixture(autouse=True)
@@ -78,6 +79,7 @@ def _make_request(
     req = MagicMock(spec=web.Request)
     req.path = path
     req.raw_path = path
+    req.rel_url = URL(path)
     req.query = query or {}
     req.cookies = cookies or {}
     req.remote = remote

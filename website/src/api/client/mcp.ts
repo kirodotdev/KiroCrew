@@ -9,8 +9,10 @@ import type { McpApplyChange, McpServer } from '../../types'
 import type { ClientTransport } from './transport'
 
 /** GET/POST /api/security/tool-grants: the grants in force, and for the named
- *  server the code that refuses its grants ('' when they may be given). */
-export interface McpToolGrants { grants: { ref: string }[]; server?: string; refusal?: string }
+ *  server the code that refuses its grants ('' when they may be given), the tool
+ *  patterns the default agent runs without asking ('*' is every tool), and the code
+ *  that keeps those from being set to Ask. */
+export interface McpToolGrants { grants: { ref: string }[]; server?: string; refusal?: string; agentAllows?: string[]; askRefusal?: string }
 
 /** One machine-readable ground for a sharing verdict.
  *
@@ -70,7 +72,7 @@ export type McpCwdUse = 'uses_cwd' | 'not_used'
 export type McpManagedServer = {
   name: string
   stub: boolean            // effective: can_stub AND in_allowlist
-  can_stub: boolean       // the gateway's effective stubbing eligibility (stdio, not denylisted, not asking roots, not session-labelled); the reason fields below name which. A property of the server, not a choice
+  can_stub: boolean       // the gateway's effective stubbing eligibility (stdio, not denylisted, not asking roots, not session-labelled, not kept per chat by the edition); the reason fields below name which. A property of the server, not a choice
   in_allowlist: boolean    // present in config mcp_gateway.stub_servers
   entry_poolable: boolean  // some agent entry sets poolable:true — RETIRED, informational only
   agents: string[]         // agent configs that declare this server
@@ -91,6 +93,10 @@ export type McpManagedServer = {
   // The server opts into the chat's session label, which a shared backend cannot
   // carry, so it never shares. Optional: an older gateway does not send it.
   session_label?: boolean
+  // The edition keeps this server in each chat (it signs in with something only a
+  // chat's own copy can reach), so it never shares. Optional: an older gateway
+  // does not send it.
+  edition_per_chat?: boolean
   // True when stubbing this server cannot produce a SHARED backend anyway: the
   // rewriter leaves an env-declaring entry unwrapped rather than spawn a pooled
   // backend without a declared key. Optional for the same reason as
@@ -127,7 +133,7 @@ export type McpGatewayFootprint = {
   stale_chats: string[]
 }
 
-export function createMcpEndpoints({ get, post, put, j, jfetch: fetch }: ClientTransport) {
+export function createMcpEndpoints({ get, post, put, patch, del, j, jfetch: fetch }: ClientTransport) {
   const probeCache = {
     mcpProbeCache: () => fetch('/api/mcp/probe').then(j),
   }
@@ -148,9 +154,21 @@ export function createMcpEndpoints({ get, post, put, j, jfetch: fetch }: ClientT
     /** Full description + install-plan preview for one discovered server. */
     mcpDiscoverDetail: (provider: string, id: string) =>
       get(`/api/mcp/discover/detail?provider=${encodeURIComponent(provider)}&id=${encodeURIComponent(id)}`).then(j) as Promise<import('../../types').McpDiscoverDetail>,
-    /** Install a discovered MCP server. Throws ApiError(409) on name collision. */
-    mcpDiscoverInstall: (provider: string, id: string) =>
-      post('/api/mcp/discover/install', { provider, id }).then(j) as Promise<import('../../types').McpDiscoverInstallResult>,
+    /** Install a discovered MCP server. Throws ApiError(409) on name collision.
+     *  `enable` turns it on, which needs `expected`: the launch the person was shown,
+     *  so an entry that changed since is refused (409 `plan_changed`), not run. `env`
+     *  carries values for the entry's own `required_env` names only. */
+    mcpDiscoverInstall: (provider: string, id: string, opts?: { enable: boolean; expected?: import('../../types').McpInstallPlan['spec']; env?: Record<string, string> }) =>
+      post('/api/mcp/discover/install', { provider, id, ...opts }).then(j) as Promise<import('../../types').McpDiscoverInstallResult>,
+
+    /** The places Browse searches: built in, added by the edition, or by the user. */
+    mcpSources: () => get('/api/mcp/sources').then(j) as Promise<{ sources: import('../../types').McpSource[] }>,
+    /** Adds a registry after the gateway has read it. `key` is write-only. */
+    mcpSourceAdd: (source: { name: string; url: string; key?: string }) =>
+      post('/api/mcp/sources', source).then(j) as Promise<{ source: import('../../types').McpSource }>,
+    mcpSourceUpdate: (id: string, patchBody: { name?: string; url?: string; key?: string; enabled?: boolean }) =>
+      patch(`/api/mcp/sources/${encodeURIComponent(id)}`, patchBody).then(j) as Promise<{ source: import('../../types').McpSource }>,
+    mcpSourceRemove: (id: string) => del(`/api/mcp/sources/${encodeURIComponent(id)}`).then(j) as Promise<{ ok: boolean }>,
 
     mcpCustomAdd: (servers: Record<string, import('../../types').McpCustomSpec>, enable: boolean) =>
       post('/api/mcp/custom', { servers, enable }).then(j) as Promise<{ ok: boolean; added: string[]; enabled: boolean; agent_spec_rewritten?: boolean }>,
@@ -187,6 +205,10 @@ export function createMcpEndpoints({ get, post, put, j, jfetch: fetch }: ClientT
       post(on ? '/api/security/tool-grants' : '/api/security/tool-grants/remove', { ref }).then(j) as Promise<McpToolGrants>,
     mcpToggleAll: (enabled: boolean) => post('/api/mcp/toggle-all', { enabled }).then(j),
     mcpRemove: (name: string) => post('/api/mcp/remove', { name }).then(j),
+    /** Stores an MCP server's OAuth client secret in Crew's MCP sign-in vault. The
+     *  secret goes in the body only; the answer never carries it. */
+    mcpClientSecretSet: (name: string, target: string, secret: string) => post('/api/mcp/client-secret', { name, target, secret }).then(j),
+    mcpClientSecretClear: (name: string, target: string) => post('/api/mcp/client-secret/clear', { name, target }).then(j),
     mcpOAuthRelay: (server: string, redirectUrl: string) =>
       post('/api/mcp/oauth/relay', { server, redirect_url: redirectUrl }).then(j) as Promise<{ ok: boolean }>,
   }

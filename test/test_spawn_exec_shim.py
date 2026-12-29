@@ -31,7 +31,7 @@ from _clock_isolation import assert_clock_is_private
 from spawn_test_helpers import strip_spawn_shim
 
 from kiro_crew import _spawn_exec_shim as shim
-from kiro_crew import sandbox, sandbox_rlimit
+from kiro_crew import sandbox, sandbox_rlimit, supervised_tree
 from kiro_crew.sandbox import (
     RLIMIT_PROFILE_BUILD,
     RLIMIT_PROFILE_EXTRACTOR,
@@ -100,9 +100,7 @@ def _clear_shim_cache():
     sandbox._SHIM_ARGV_CACHE.clear()
 
 
-# --------------------------------------------------------------------------
 # The shim's own argv contract
-# --------------------------------------------------------------------------
 
 
 class TestShimSpecParsing:
@@ -465,16 +463,16 @@ class TestShimRetryEndToEnd:
         assert rc == 0
 
 
-# --------------------------------------------------------------------------
 # Parent side: the argv prefix and the profiles
-# --------------------------------------------------------------------------
 
 
 @posix_only
 class TestSpawnShimArgv:
     def test_prefix_is_an_isolated_interpreter_running_captured_source(self):
         prefix = spawn_shim_argv()
-        assert prefix[0] == sys.executable
+        # The program this process runs: ``/proc/self/exe`` on Linux, never a virtual
+        # environment's ``bin/python``; ``sys.executable`` where there is no ``/proc``.
+        assert prefix[0] == supervised_tree.supervisor_interpreter()
         # -I keeps env/user-site out; -S additionally skips site, so a
         # sitecustomize dropped into site-packages cannot run ahead of the shim.
         assert prefix[1:4] == ("-I", "-S", "-c")
@@ -547,9 +545,7 @@ class TestSpawnShimArgv:
         assert preexec is sandbox.extractor_resource_limit_preexec()
 
 
-# --------------------------------------------------------------------------
 # Parent side: the wrapper
-# --------------------------------------------------------------------------
 
 
 @posix_only
@@ -1026,9 +1022,7 @@ class TestCreateSubprocessLimited:
         assert kwargs["start_new_session"] is True
 
 
-# --------------------------------------------------------------------------
 # Descriptor-pinned working directory (macOS workspace binding)
-# --------------------------------------------------------------------------
 
 
 @posix_only
@@ -1143,9 +1137,7 @@ class TestDescriptorPinnedWorkingDirectory:
         assert stdout.decode().strip() == "closed"
 
 
-# --------------------------------------------------------------------------
 # The synchronous siblings
-# --------------------------------------------------------------------------
 
 
 @posix_only
@@ -1412,9 +1404,7 @@ class TestSyncRealChild:
         assert run_limited([sys.executable, "-c", "raise SystemExit(42)"]).returncode == 42
 
 
-# --------------------------------------------------------------------------
 # End to end against a real child
-# --------------------------------------------------------------------------
 
 
 @posix_only

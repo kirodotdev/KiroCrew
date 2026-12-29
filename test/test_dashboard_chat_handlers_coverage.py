@@ -27,6 +27,7 @@ from kiro_crew.acp.client import AcpModelUnavailable
 from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.dashboard import chat_handlers as ch
+from kiro_crew.dashboard import responsive_chat
 from kiro_crew.dashboard.chat_persistence import get_reasoning_effort_values
 from kiro_crew.dashboard.state import _MAX_PENDING_CONTEXT, DashboardState, _ChatSlot
 from kiro_crew.providers.acp import AcpProvider
@@ -267,6 +268,27 @@ class TestHasConversation:
             {"role": "inject", "content": "resume", "meta": {"injectKind": "recovery"}}
         )
         assert ch._has_conversation(slot) is False
+
+    @pytest.mark.parametrize(
+        ("tail", "older", "expected"),
+        [
+            # A long turn pushed its request out of the window; its tool rows remain.
+            (["tool"] * 499 + ["error"], 78, True),
+            (["tool"] * 3, 78, True),
+            # An error row or notices alone are no turn of their own.
+            (["error"], 78, False),
+            (["notice", "notice"], 78, False),
+            # With no rows older than the window, tool rows have no request under them.
+            (["tool"] * 3 + ["error"], 0, False),
+        ],
+    )
+    def test_tool_rows_count_only_over_older_rows(self, tail, older, expected):
+        slot = _ChatSlot("s1")
+        for role in tail:
+            meta = {"kind": "gateway_restart_interruption"} if role == "error" else None
+            slot.messages.append({"role": role, "content": "x", "meta": meta})
+        slot._disk_older_count = slot._disk_older_durable_count = older
+        assert ch._has_conversation(slot) is expected
 
 
 # ── _wire_model_id ───────────────────────────────────────────────────────────
@@ -1101,6 +1123,25 @@ class TestQueueCancel:
         assert [item["id"] for item in slot._queue] == [qid]
         state.broadcast_ws.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_a_lone_put_back_entry_can_be_withdrawn(self, _sel):
+        row = (slot := _ChatSlot("s1")).append("user", "held", "msg msg-u")
+        qid = slot.queue_append("held")
+        slot._queue[0].update({"_signout_put_back": "g1", "_responsive_row": row})
+        status, _body = await self._delete(_state(slot), "s1", qid)
+        assert status == 200 and slot._queue == []
+        assert [m["content"] for m in slot.messages if m["role"] == "user"] == ["held"]
+
+    @pytest.mark.asyncio
+    async def test_cancelling_one_of_a_merged_put_back_frees_the_rest_from_its_row(self, _sel):
+        slot = _ChatSlot("s1")
+        row = slot.append("user", "[2 queued messages merged]\n\none\n\ntwo", "msg msg-u")
+        qid, _ = slot.queue_append("one"), slot.queue_append("two")
+        for entry in slot._queue:
+            entry |= {"_signout_put_back": "g1", "_responsive_row": row, "_signout_shared_row": 2}
+        status, _body = await self._delete(_state(slot), "s1", qid)
+        assert status == 200 and responsive_chat.reusable_row(slot, slot._queue, "two") is None
+
 
 class TestQueueEdit:
     async def _patch(self, state, name, qid, payload):
@@ -1145,6 +1186,17 @@ class TestQueueEdit:
         assert body["code"] == "queue_item_already_sent"
         assert slot._queue[0]["content"] == "orig"
         assert [m["content"] for m in slot.messages if m["role"] == "user"] == ["orig"]
+
+    @pytest.mark.asyncio
+    async def test_an_entry_put_back_under_a_merged_row_is_not_edited(self, _sel):
+        slot = _ChatSlot("s1")
+        row = slot.append("user", "[2 queued messages merged]\n\none\n\ntwo", "msg msg-u")
+        qid, _ = slot.queue_append("one"), slot.queue_append("two")
+        for entry in slot._queue:
+            entry.update({"_signout_put_back": "g1", "_responsive_row": row})
+        status, body = await self._patch(_state(slot), "s1", qid, {"content": "changed"})
+        assert status == 409 and body["code"] == "queue_item_already_sent"
+        assert slot._queue[0]["content"] == "one"
 
     @pytest.mark.asyncio
     async def test_unknown_queue_id_is_404(self, _sel):

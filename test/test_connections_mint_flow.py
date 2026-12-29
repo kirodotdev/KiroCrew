@@ -37,12 +37,15 @@ from kiro_crew.acp.types import (
     METHOD_MCP_SERVER_INITIALIZED,
     JsonRpcMessage,
 )
-from kiro_crew.connections import mint
+from kiro_crew.connections import mint, mint_kas
 from kiro_crew.testing.wait import await_until, finished
 
 # The shared fixtures, bound here by name so pytest registers them for this module.
 _isolated_mint = connections_mint_helpers._isolated_mint
 protected_pids = connections_mint_helpers.protected_pids
+#: The real Connect route rule, taken before ``_isolated_mint`` swaps in its double.
+#: Read with ``getattr`` so this module still collects on a tree without the rule.
+_KAS_CONNECT_ENTRY = getattr(mint_kas, "kas_connect_entry", None)
 
 
 # ── the mint session's shape ──
@@ -271,6 +274,39 @@ async def test_a_mint_start_its_ready_deadline_cuts_is_a_startup_timeout(
     assert view["state"] == "failed"
     assert view["reason"] == "mint_timeouterror"
     assert _FakeClient.instances[-1].shutdowns == 1
+
+
+@pytest.mark.asyncio
+async def test_kiro_cli_turning_mcp_off_ends_the_mint_wait_as_a_server_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # kiro-cli fails closed on a governance read it could not make: it says so in
+    # one frame and never starts the spec's server. The real client's drain must
+    # stop on that word and the mint fail at once, not wait out its deadline.
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.acp.client import AcpClient
+    from kiro_crew.acp.transport_errors import AcpError
+
+    monkeypatch.setattr(mint, "_agent_spec_entry_missing", lambda slug: False)
+    client = AcpClient(work_dir=tmp_path)
+    client._session_id = "s"
+    client._mcp_notifications = []
+    client._mcp_report.begin_session([])
+    client._mcp_report.record_declared({"mcpServers": {"github": {}}})
+    monkeypatch.setattr(client, "ensure_ready", AsyncMock())
+    monkeypatch.setattr(client, "is_process_alive", lambda: True)
+    off = JsonRpcMessage(
+        method="_kiro.dev/mcp/governance_disabled",
+        params={"sessionId": "s", "apiFailure": True},
+    )
+    # A wait that reads past the frame meets the error and ends as silence.
+    client._read_message = AsyncMock(side_effect=[off, AcpError("read on")])
+
+    with pytest.raises(mint._MintServerFailed):
+        await finished(mint._ready_and_challenged(client, "github"), "mint wait")
+
+    assert client._read_message.await_count == 1, "the wait should end on the frame"
 
 
 # ── the watcher must not resurrect a disproven pair ──
@@ -980,9 +1016,22 @@ async def test_the_watcher_completes_teardown_when_it_disposes_its_own_row(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "declined"),
+    [
+        ("OAuth token exchange failed: invalid_grant", False),
+        # The token request's own answer is not the person's.
+        ("OAuth token exchange failed: Server returned error response: access_denied", False),
+        ("OAuth authorization failed: access_denied: no", True),
+    ],
+)
 @pytest.mark.parametrize("grant_landed", [False, True])
 async def test_a_refused_code_exchange_fails_the_attempt_instead_of_waiting_out_the_ttl(
-    monkeypatch: pytest.MonkeyPatch, protected_pids: set[int], grant_landed: bool
+    monkeypatch: pytest.MonkeyPatch,
+    protected_pids: set[int],
+    grant_landed: bool,
+    error: str,
+    declined: bool,
 ):
     # A poll longer than the TTL: the watcher wakes once, so without the frame read it
     # takes the expiry branch on that wake (see the teardown test above).
@@ -999,7 +1048,7 @@ async def test_a_refused_code_exchange_fails_the_attempt_instead_of_waiting_out_
     client.frames.append(
         JsonRpcMessage(
             method=METHOD_MCP_SERVER_INIT_FAILURE,
-            params={"serverName": "notion", "error": "OAuth token exchange failed: invalid_grant"},
+            params={"serverName": "notion", "error": error},
         )
     )
 
@@ -1014,6 +1063,8 @@ async def test_a_refused_code_exchange_fails_the_attempt_instead_of_waiting_out_
         if grant_landed
         else {"state": "failed", "reason": "mint_sign_in_rejected"}
     )
+    # Only a "no" on the consent page is the person's choice, which Connect undoes.
+    assert entry.get("declined", False) is (declined and not grant_landed)
     assert client.shutdowns == 1
     assert protected_pids == set()
 
@@ -1443,6 +1494,44 @@ async def test_a_missing_kiro_cli_records_its_own_reason(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
+async def test_a_preregistered_connect_with_persistence_off_runs_on_kiro_cli_and_names_it_missing(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Pins the limit left open: a pre-registered provider's Connect signs in with the
+    operator's client, which only kiro-cli reads, so with chats on KAS and sign-in
+    persistence off it still mints on the real client, which needs kiro-cli. With no
+    kiro-cli the card gets ``mint_kiro_cli_missing``, whose copy names no kiro-cli step
+    (``ConnectionsPage.coverage.connect.test.tsx``). A bare entry's Connect signs in on
+    the KAS engine instead (``test_connections_mint_kas.py``)."""
+    from kiro_crew import mcp_grant_kas
+    from kiro_crew.acp.client import AcpClient
+    from kiro_crew.connections import registry, status
+
+    looked: list[bool] = []
+
+    async def _no_kiro_cli(**_kw):
+        looked.append(True)
+        return None
+
+    monkeypatch.setattr(mint_kas, "kas_connect_entry", _KAS_CONNECT_ENTRY)
+    monkeypatch.setattr(status, "chat_backend_is_kas", lambda: True)
+    monkeypatch.setattr(mcp_grant_kas, "persistence_enabled", lambda: False)
+    monkeypatch.setattr(mint, "_acp_client_factory", lambda: AcpClient)
+    monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin_for_spawn", _no_kiro_cli)
+    github = registry.get_provider("github")
+    assert github is not None and registry.is_preregistered(github)
+    assert mint_kas.kas_connect_entry("github") is None
+
+    await mint.start_oauth_mint("github", _URL)
+
+    assert looked, "the mint never looked kiro-cli up"
+    assert _state_only(mint.pending_mint_for("github")) == {
+        "state": "failed",
+        "reason": "mint_kiro_cli_missing",
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("whoami_signed_out", "expected"),
     [
@@ -1528,6 +1617,47 @@ async def test_a_server_failure_report_keeps_its_reason_without_asking_kiro_cli(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("whoami_signed_out", "expected"),
+    [(True, "mint_kiro_cli_signed_out"), (False, "mint_server_failed")],
+    ids=["whoami-signed-out", "whoami-signed-in"],
+)
+async def test_kiro_cli_turning_mcp_off_still_asks_whether_it_is_signed_out(
+    monkeypatch: pytest.MonkeyPatch, whoami_signed_out: bool, expected: str
+):
+    """A signed-out kiro-cli fails its governance read too, so ``whoami`` decides the card."""
+    from kiro_crew import kiro_prerequisite
+
+    class _McpOff(_FakeClient):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self.requests = []
+            self.frames.append(
+                JsonRpcMessage(
+                    method="_kiro.dev/mcp/governance_disabled",
+                    params={"sessionId": "s", "apiFailure": True},
+                )
+            )
+
+    asked: list[bool] = []
+
+    class _Service:
+        async def signed_out_confirmed(self) -> bool:
+            asked.append(whoami_signed_out)
+            return whoami_signed_out
+
+    service = _Service()
+    monkeypatch.setattr(kiro_prerequisite, "_turn_auth_service", None)
+    kiro_prerequisite.register_turn_auth_service(service)  # type: ignore[arg-type]
+    monkeypatch.setattr(mint, "_acp_client_factory", lambda: _McpOff)
+
+    await mint.start_oauth_mint("notion", _URL)
+
+    assert _state_only(mint.pending_mint_for("notion")) == {"state": "failed", "reason": expected}
+    assert asked == [whoami_signed_out]
+
+
+@pytest.mark.asyncio
 async def test_a_failure_records_an_audit_event_with_no_exception_text(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -1593,8 +1723,7 @@ def _self_hosted_discovery(monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(discovery, "_NEGATIVE", {})
     monkeypatch.setattr(exfil, "_load_operator_oauth_endpoints", lambda: frozenset())
-    monkeypatch.setattr(exfil, "SecurityEventLog", MagicMock())
-    monkeypatch.setattr(exfil_oauth, "SecurityEventLog", MagicMock(), raising=False)
+    monkeypatch.setattr(exfil_oauth, "sel", MagicMock())
     monkeypatch.setattr(discovery, "_servers_from_settings_registry", lambda: {})
     docs = {
         f"{_SELF_HOSTED}/.well-known/oauth-authorization-server": {

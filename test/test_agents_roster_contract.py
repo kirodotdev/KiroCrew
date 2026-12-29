@@ -107,15 +107,15 @@ WITHHELD_RECORD_FIELDS = frozenset(
         # The .crewmate provenance stamp (rfc-crewmate-share.md §5.4 step 5):
         # written once by the import's create, rendered by nothing yet.
         "imported",
-        # Same home and same reason: the profile card's Dynamic capabilities
-        # preview switch (``kiro_crew.crewmate_dynamic_capabilities``).
-        "dynamic_capabilities",
         # Same home and same reason: the owner's Workers can conduct switch,
         # read at each worker's session start (``members.conducting_worker_session``).
         "worker_conducts",
         # The Bot's empty-chat prompts: shipped on GET /api/members (the chat's own
         # read), not here, so the crew editor does not round-trip them.
         "starters",
+        # The owner's grant that lets a Bot apply its own goal changes: read only
+        # by the gateway (``handlers.member_self_apply``), never shipped to a page.
+        "self_apply",
     }
 )
 

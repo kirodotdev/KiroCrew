@@ -84,6 +84,7 @@ MOVED_MEMBERS = {
         "_album_flush_after",
         "_flush_album",
         "_flush_all_albums",
+        "_flush_sender_albums",
     ),
 }
 
@@ -106,7 +107,7 @@ BASE_MEMBERS = {
     ),
     "send_message": (
         "coroutine",
-        "(self, chat_id: 'int', text: 'str', *, parse_mode: 'str | None' = None, reply_markup: 'dict | None' = None, retry_plain: 'bool' = True, reply_to_message_id: 'int | None' = None, message_thread_id: 'int | None' = None, disable_notification: 'bool' = False, err_out: 'dict[str, Any] | None' = None) -> 'int | None'",
+        "(self, chat_id: 'int', text: 'str', *, parse_mode: 'str | None' = None, reply_markup: 'dict | None' = None, retry_plain: 'bool' = True, reply_to_message_id: 'int | None' = None, message_thread_id: 'int | None' = None, disable_notification: 'bool' = False, err_out: 'dict[str, Any] | None' = None, max_retry_after: 'float' = 5.0) -> 'int | None'",
     ),
     "send_rich_message": (
         "coroutine",
@@ -118,7 +119,7 @@ BASE_MEMBERS = {
     ),
     "edit_message": (
         "coroutine",
-        "(self, chat_id: 'int', message_id: 'int', text: 'str', *, parse_mode: 'str | None' = None, reply_markup: 'dict | None' = None, retry_plain: 'bool' = True) -> 'bool'",
+        "(self, chat_id: 'int', message_id: 'int', text: 'str', *, parse_mode: 'str | None' = None, reply_markup: 'dict | None' = None, retry_plain: 'bool' = True, max_retry_after: 'float' = 5.0) -> 'bool'",
     ),
     "edit_message_reply_markup": (
         "coroutine",
@@ -173,6 +174,7 @@ BASE_MEMBERS = {
     "_album_flush_after": ("coroutine", "(self, group_id: 'str', delay: 'float') -> 'None'"),
     "_flush_album": ("function", "(self, group_id: 'str') -> 'None'"),
     "_flush_all_albums": ("function", "(self) -> 'None'"),
+    "_flush_sender_albums": ("function", "(self, inbound: 'TelegramInbound') -> 'None'"),
     "_build_inbound": ("staticmethod", "(msg: 'dict') -> 'TelegramInbound'"),
     "_reply_context_payload": ("staticmethod", "(msg: 'dict') -> 'str'"),
     "_offset_lock": ("property", "(self) -> 'asyncio.Lock'"),
@@ -197,7 +199,7 @@ BASE_MEMBERS = {
     "_ensure_session": ("coroutine", "(self) -> 'aiohttp.ClientSession'"),
     "_api": (
         "coroutine",
-        "(self, method: 'str', params: 'dict', timeout: 'int' = 30, *, record: 'bool' = True, err_out: 'dict | None' = None) -> 'Any'",
+        "(self, method: 'str', params: 'dict', timeout: 'int' = 30, *, record: 'bool' = True, err_out: 'dict | None' = None, max_retry_after: 'float' = 5.0) -> 'Any'",
     ),
     "_api_multipart": (
         "coroutine",
@@ -205,7 +207,7 @@ BASE_MEMBERS = {
     ),
     "_api_request": (
         "coroutine",
-        "(self, method: 'str', body: \"'Callable[[], dict]'\", timeout: 'int' = 30, *, record: 'bool' = True, err_out: 'dict | None' = None) -> 'Any'",
+        "(self, method: 'str', body: \"'Callable[[], dict]'\", timeout: 'int' = 30, *, record: 'bool' = True, err_out: 'dict | None' = None, max_retry_after: 'float' = 5.0) -> 'Any'",
     ),
 }
 

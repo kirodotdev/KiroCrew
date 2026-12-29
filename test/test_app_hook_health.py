@@ -44,7 +44,7 @@ def _app_info(name: str, routes_hook: str) -> dict:
 def _arm_startup(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app_dir: Path, info: dict
 ) -> None:
-    """Point on_gateway_startup at one app living under tmp_path."""
+    """Give on_gateway_startup the app *info*, living under tmp_path."""
 
     class _StubDispatcher(SimpleNamespace):
         async def cache_shutdown_for(self, app_info):
@@ -56,20 +56,83 @@ def _arm_startup(
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setattr(hooks_mod, "_lifecycle_dispatcher", _StubDispatcher())
     monkeypatch.setattr(hooks_mod, "_route_registry", RouteRegistry(web.Application()))
-    monkeypatch.setattr(hooks_mod, "list_apps", lambda: [info])
+    monkeypatch.setattr(hooks_mod, "get_app", lambda _name: info)
     monkeypatch.setattr(hooks_mod, "_app_hook_root", lambda _name: app_dir)
     monkeypatch.setattr(hooks_mod, "app_execution_denied", lambda *a, **kw: "")
     monkeypatch.setattr("kiro_crew.apps.execution.third_party_execution_allowed", lambda: True)
 
 
+class TestStartupAsksTheHostsPolicy:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("excluded_by", ["apps scope", "admission", "", "broken evaluator"])
+    async def test_an_excluded_app_is_not_loaded_and_keeps_its_jobs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, excluded_by: str
+    ) -> None:
+        """A broken evaluator loads nothing either: the reconciler asks again."""
+        from kiro_crew.platform import governance_profiles
+
+        app_dir = tmp_path / "apps" / "some-app"
+        _write_app(app_dir, "backend.routes", "def register(ctx):\n    return []\n")
+        info = _app_info("some-app", "backend.routes:register")
+        _arm_startup(monkeypatch, tmp_path, app_dir, info)
+        monkeypatch.setattr("kiro_crew.apps.manager._read_installed", lambda _name: None)
+        monkeypatch.setattr("kiro_crew.apps.manager.get_app_manifest", lambda _name: None)
+        monkeypatch.setattr(
+            "kiro_crew.apps.admission.app_admission_denied",
+            lambda *_a, **_k: "app is banned" if excluded_by == "admission" else None,
+        )
+
+        def permits(*_args, **_kwargs):
+            if excluded_by == "broken evaluator":
+                raise RuntimeError("evaluator")
+            return SimpleNamespace(permitted=excluded_by != "apps scope", reason="not listed")
+
+        monkeypatch.setattr(governance_profiles, "governance_permits", permits)
+        rows: list[dict] = []
+        audit = SimpleNamespace(
+            log_api_access=lambda **row: rows.append(row),
+            log_governance_decision=lambda **_row: None,
+        )
+        monkeypatch.setattr(hooks_mod, "sel", lambda: audit)
+        registered: list[str] = []
+
+        async def crons(name, _service, *_args, **_kwargs):
+            registered.append(name)
+            return []
+
+        async def disarm(*_args):
+            raise AssertionError("an excluded app keeps its jobs")
+
+        monkeypatch.setattr(hooks_mod, "register_app_crons_with_service", crons)
+        monkeypatch.setattr(hooks_mod, "disarm_app_crons_for_execution", disarm)
+        try:
+            await hooks_mod.on_gateway_startup("some-app", cron_service=object())
+            loaded = [] if excluded_by else ["some-app"]
+            assert registered == loaded
+            audited = [row for row in rows if row["operation"] == "app_hooks_boot"]
+            assert [row["outcome"] for row in audited] == ([] if loaded else ["denied"])
+            assert loaded or (audited[0]["resources"] == "app=some-app" and audited[0]["error"])
+            assert (hooks_mod.loaded_hook_signature("some-app") is not None) is bool(loaded)
+        finally:
+            hooks_mod._loaded_hook_signatures.clear()
+            hooks_mod._loaded_hook_manifests.clear()
+
+
 class TestStartupPublishesHookHealth:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param("raise RuntimeError('kaboom')\n", id="raises"),
+            pytest.param("import sys\nsys.exit('kaboom')\n", id="exits"),
+        ],
+    )
     async def test_failed_route_hook_reason_survives_startup(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
     ) -> None:
-        """A route hook that cannot be imported leaves a readable reason behind."""
+        """A route hook that cannot be imported, or exits, leaves a readable reason behind."""
         app_dir = tmp_path / "apps" / "broken-app"
-        _write_app(app_dir, "backend.routes", "raise RuntimeError('kaboom')\n")
+        _write_app(app_dir, "backend.routes", body)
         _arm_startup(
             monkeypatch,
             tmp_path,
@@ -77,7 +140,10 @@ class TestStartupPublishesHookHealth:
             _app_info("broken-app", "backend.routes:register"),
         )
 
-        await hooks_mod.on_gateway_startup()
+        try:
+            await hooks_mod.on_gateway_startup("broken-app")
+        except SystemExit as exc:
+            pytest.fail(f"one app's route module ended gateway startup: {exc!r}")
 
         health = hooks_mod.get_all_hook_health().get("broken-app")
         assert health is not None, (
@@ -134,7 +200,7 @@ class TestStartupPublishesHookHealth:
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
         monkeypatch.setattr(hooks_mod, "_lifecycle_dispatcher", _SpyDispatcher())
         monkeypatch.setattr(hooks_mod, "_route_registry", RouteRegistry(web.Application()))
-        monkeypatch.setattr(hooks_mod, "list_apps", lambda: [info])
+        monkeypatch.setattr(hooks_mod, "get_app", lambda _name: info)
         monkeypatch.setattr(hooks_mod, "_app_hook_root", lambda _name: app_dir)
         monkeypatch.setattr(hooks_mod, "app_execution_denied", lambda *a, **kw: "")
         monkeypatch.setattr("kiro_crew.apps.execution.third_party_execution_allowed", lambda: True)
@@ -146,7 +212,7 @@ class TestStartupPublishesHookHealth:
             ),
         )
 
-        await hooks_mod.on_gateway_startup()
+        await hooks_mod.on_gateway_startup("cached-app")
 
         assert cached == ["cached-app"], (
             "on_gateway_startup must cache the on_shutdown callable via the "
@@ -194,7 +260,7 @@ class TestStartupPublishesHookHealth:
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
         monkeypatch.setattr(hooks_mod, "_lifecycle_dispatcher", _SpyDispatcher())
         monkeypatch.setattr(hooks_mod, "_route_registry", RouteRegistry(web.Application()))
-        monkeypatch.setattr(hooks_mod, "list_apps", lambda: [info])
+        monkeypatch.setattr(hooks_mod, "get_app", lambda _name: info)
         monkeypatch.setattr(hooks_mod, "_app_hook_root", lambda _name: app_dir)
         monkeypatch.setattr(hooks_mod, "app_execution_denied", lambda *a, **kw: "")
         monkeypatch.setattr("kiro_crew.apps.execution.third_party_execution_allowed", lambda: True)
@@ -206,7 +272,7 @@ class TestStartupPublishesHookHealth:
             ),
         )
 
-        await hooks_mod.on_gateway_startup()
+        await hooks_mod.on_gateway_startup("routes-app")
 
         assert cached == ["routes-app"], (
             "a routes-only app must still cache its on_shutdown on healthy wiring, "
@@ -232,7 +298,7 @@ class TestStartupPublishesHookHealth:
         info = _app_info("broken-app", "backend.routes:register")
         _arm_startup(monkeypatch, tmp_path, app_dir, info)
 
-        await hooks_mod.on_gateway_startup()
+        await hooks_mod.on_gateway_startup("broken-app")
 
         # Degraded wiring is confirmed by the published health entry...
         assert hooks_mod.get_all_hook_health().get("broken-app") is not None
@@ -387,7 +453,7 @@ class TestStartupPublishesHookHealth:
             _app_info("good-app", "backend.routes:register"),
         )
 
-        await hooks_mod.on_gateway_startup()
+        await hooks_mod.on_gateway_startup("good-app")
 
         assert hooks_mod.get_all_hook_health().get("good-app") is None
         assert hooks_mod.get_all_hook_health() == {}
@@ -458,6 +524,25 @@ class TestListAppsSurfacesHookHealth:
 
         payload = json.loads(resp.text)
         assert "hooks" not in payload[0]
+
+    @pytest.mark.asyncio
+    async def test_an_enabled_app_whose_server_has_no_record_is_listed_as_not_running(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        manifest = {"backend": {"entryPoint": "server.py"}}
+        rows = [
+            {"name": "down", "enabled": True, "manifest": manifest},
+            {"name": "off", "enabled": False, "manifest": manifest},
+            {"name": "no-server", "enabled": True, "manifest": {}},
+            {"name": "own", "enabled": True, "resources": "app", "manifest": manifest},
+        ]
+        monkeypatch.setattr(routes_mod, "list_apps", lambda: rows)
+        monkeypatch.setattr(routes_mod, "list_app_processes", lambda: [])
+
+        resp = await routes_mod.handle_list_apps(make_mocked_request("GET", "/api/apps"))
+
+        states = {row["name"]: row.get("backend_status") for row in json.loads(resp.text)}
+        assert states == {"down": {"running": False}, "off": None, "no-server": None, "own": None}
 
     @pytest.mark.asyncio
     async def test_reported_issues_do_not_leak_the_stored_record(

@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.apps import auto_update
+from kiro_crew.apps import auto_update, update_consent
 from kiro_crew.apps.manager import (
     APP_MANIFEST_FILENAME,
     get_app_manifest,
@@ -40,9 +40,7 @@ def _config(mode: str = "off", **overrides: str) -> Any:
     )
 
 
-# ---------------------------------------------------------------------------
 # Config
-# ---------------------------------------------------------------------------
 
 
 class TestConfig:
@@ -107,9 +105,7 @@ class TestEffectiveMode:
         assert auto_update.checks_wanted(_config("on"))
 
 
-# ---------------------------------------------------------------------------
 # Permission widening
-# ---------------------------------------------------------------------------
 
 
 class TestWidenedPermissions:
@@ -142,10 +138,6 @@ class TestWidenedPermissions:
         held = {"sessionApproval": True}
         assert widened_permissions(held, {**held, "memberThreads": True}) == ["memberThreads"]
 
-    @pytest.mark.parametrize("grant", ["agentTurns", "workerAutoApprove"])
-    def test_starting_agent_turns_or_auto_approving_tools_is_a_widening(self, grant):
-        assert widened_permissions({}, {grant: True}) == [grant]
-
     @pytest.mark.parametrize(
         "grant", ["reachableByUserSessions", "desktopCapabilities", "browser", "bots"]
     )
@@ -160,6 +152,8 @@ class TestWidenedPermissions:
     @pytest.mark.parametrize(
         "grant",
         [
+            "agentTurns",
+            "workerAutoApprove",
             "chatSlots",
             "hiddenSessions",
             "webhookSource",
@@ -168,6 +162,10 @@ class TestWidenedPermissions:
             "members",
             "unattended",
             "slack",
+            "pods",
+            "pullRequests",
+            "hosts",
+            "webhookConnections",
         ],
     )
     def test_a_trust_prompt_switch_turned_on_is_a_widening(self, grant):
@@ -179,6 +177,10 @@ class TestWidenedPermissions:
         assert widened_permissions({}, {"chatLaunch": launch}) == ["chatLaunch"]
         assert widened_permissions({"chatLaunch": launch}, {"chatLaunch": wider}) == ["chatLaunch"]
         assert widened_permissions({"chatLaunch": wider}, {"chatLaunch": launch}) == []
+        own = {**launch, "ownKey": True}
+        assert widened_permissions({"chatLaunch": launch}, {"chatLaunch": own}) == ["chatLaunch"]
+        assert widened_permissions({"chatLaunch": own}, {"chatLaunch": launch}) == []
+        assert widened_permissions({"chatLaunch": own}, {"chatLaunch": own}) == []
 
     def test_an_unrankable_memory_value_counts_as_widened(self):
         assert widened_permissions({"memory": ""}, {"memory": "global"}) == ["memory"]
@@ -191,6 +193,121 @@ class TestWidenedPermissions:
         with refusing_permission_widening():
             assert permission_widening_refused()
         assert not permission_widening_refused()
+
+
+# The ``desktop`` block sits beside ``permissions`` and widens the same way
+
+_PET = {"id": "pet", "entry": "pet.mjs", "kind": "overlay"}
+_PANEL = {"id": "panel", "entry": "panel.mjs", "kind": "panel", "width": 420, "height": 600}
+_GRAB = {"id": "grab", "accelerator": "CommandOrControl+Shift+M", "window": "pet"}
+
+
+def _desktop(windows: list[dict] | None = None, shortcuts: list[dict] | None = None) -> Any:
+    from kiro_crew.apps.desktop_manifest import DesktopConfig
+
+    if windows is None:
+        return DesktopConfig()
+    config = DesktopConfig.from_value({"windows": windows, "shortcuts": shortcuts or []})
+    assert config.validate() == []
+    return config
+
+
+class TestWidenedDesktop:
+    def test_an_identical_block_widens_nothing(self):
+        assert (
+            update_consent.widened_desktop(_desktop([_PET], [_GRAB]), _desktop([_PET], [_GRAB]))
+            == []
+        )
+        assert update_consent.widened_desktop(_desktop(), _desktop()) == []
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            pytest.param(_desktop(), _desktop([_PET]), id="a first window"),
+            pytest.param(_desktop([_PET]), _desktop([_PET, _PANEL]), id="one more window"),
+            pytest.param(
+                _desktop([_PET]),
+                _desktop([{**_PET, "kind": "background"}]),
+                id="another kind under the same id",
+            ),
+            pytest.param(
+                _desktop([_PET]),
+                _desktop([{**_PET, "openOnEnable": True}]),
+                id="opened on enable",
+            ),
+            pytest.param(
+                _desktop([_PET]),
+                _desktop([{**_PET, "displays": "all"}]),
+                id="spanning every display",
+            ),
+            pytest.param(_desktop([_PET]), _desktop([_PET], [_GRAB]), id="a first shortcut"),
+            pytest.param(
+                _desktop([_PET], [_GRAB]),
+                _desktop([_PET], [{**_GRAB, "accelerator": "Control+Alt+K"}]),
+                id="another chord",
+            ),
+            pytest.param(
+                _desktop([_PET], [_GRAB]),
+                _desktop([_PET], [{**_GRAB, "platformAccelerators": {"macos": "Command+Alt+K"}}]),
+                id="another chord on one platform",
+            ),
+            pytest.param(
+                _desktop([_PET], [_GRAB]),
+                _desktop([_PET], [{**_GRAB, "accelerator": "Command+Shift+M"}]),
+                id="a spelling that presses other keys off macOS",
+            ),
+            pytest.param(None, _desktop([_PET]), id="no readable installed manifest"),
+        ],
+    )
+    def test_asking_the_shell_for_more_is_a_widening(self, old, new):
+        assert update_consent.widened_desktop(old, new) == ["desktop"]
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            pytest.param(_desktop([_PET, _PANEL], [_GRAB]), _desktop([_PET]), id="dropped"),
+            pytest.param(
+                _desktop([{**_PET, "openOnEnable": True, "displays": "all"}]),
+                _desktop([_PET]),
+                id="narrowed",
+            ),
+            pytest.param(
+                _desktop([_PANEL]),
+                _desktop(
+                    [
+                        {
+                            **_PANEL,
+                            "entry": "ui/next.mjs",
+                            "width": 640,
+                            "height": 480,
+                            "position": "center",
+                            "transparent": True,
+                            "gutter": 8,
+                        }
+                    ]
+                ),
+                id="a restyled panel",
+            ),
+            pytest.param(
+                _desktop([_PET], [_GRAB]),
+                _desktop([_PET], [{**_GRAB, "accelerator": "shift+cmdorctrl+m"}]),
+                id="the same chord spelled another way",
+            ),
+            pytest.param(
+                _desktop([_PET], [_GRAB]),
+                _desktop([_PET], [{**_GRAB, "platformAccelerators": {"macos": "Command+Shift+M"}}]),
+                id="a macOS spelling that presses the same keys there",
+            ),
+            pytest.param(
+                _desktop([_PET, _PANEL], [_GRAB]),
+                _desktop([_PET, _PANEL], [{**_GRAB, "window": "panel"}]),
+                id="a shortcut moved to another approved window",
+            ),
+            pytest.param(None, _desktop(), id="no block and no readable installed manifest"),
+        ],
+    )
+    def test_asking_for_the_same_or_less_widens_nothing(self, old, new):
+        assert update_consent.widened_desktop(old, new) == []
 
 
 @pytest.fixture()
@@ -212,7 +329,7 @@ def app_home(tmp_path, monkeypatch):
     return home
 
 
-def _source(tmp_path: Path, folder: str, version: str, permissions: dict) -> Path:
+def _source(tmp_path: Path, folder: str, version: str, permissions: dict, **extra: Any) -> Path:
     src = tmp_path / "source" / folder
     src.mkdir(parents=True)
     manifest = {
@@ -222,6 +339,7 @@ def _source(tmp_path: Path, folder: str, version: str, permissions: dict) -> Pat
         "description": "An app that updates",
         "author": "tester",
         "permissions": permissions,
+        **extra,
     }
     (src / APP_MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
     return src
@@ -269,10 +387,46 @@ class TestUpdateAppRefusal:
         assert result.error_code == NEEDS_CONSENT_CODE
         assert "could not be read" in result.error
 
+    def test_a_new_desktop_block_is_refused_in_scope_and_leaves_the_app(self, tmp_path, app_home):
+        # The block is not a ``permissions`` field: a version whose only change is an
+        # overlay on every display, a background page and a global shortcut would
+        # pass a comparison of ``permissions`` alone.
+        assert install_app(_source(tmp_path, "v1", "1.0.0", {})).ok
+        desktop = {
+            "windows": [
+                {**_PET, "displays": "all", "openOnEnable": True},
+                {"id": "bg", "entry": "bg.mjs", "kind": "background", "openOnEnable": True},
+            ],
+            "shortcuts": [_GRAB],
+        }
+        with refusing_permission_widening():
+            result = update_app(_source(tmp_path, "v2", "1.1.0", {}, desktop=desktop))
+        assert not result.ok
+        assert result.error_code == NEEDS_CONSENT_CODE
+        assert result.error.endswith(": desktop")
+        installed = get_app_manifest("auto-app")
+        assert installed is not None and installed.version == "1.0.0"
+        assert installed.desktop.windows == []
 
-# ---------------------------------------------------------------------------
+    def test_a_desktop_block_that_asks_for_no_more_applies_in_scope(self, tmp_path, app_home):
+        desktop = {"windows": [_PANEL], "shortcuts": [{**_GRAB, "window": "panel"}]}
+        assert install_app(_source(tmp_path, "v1", "1.0.0", {}, desktop=desktop)).ok
+        resized = {**desktop, "windows": [{**_PANEL, "width": 640, "position": "center"}]}
+        with refusing_permission_widening():
+            assert update_app(_source(tmp_path, "v2", "1.1.0", {}, desktop=resized)).ok
+        installed = get_app_manifest("auto-app")
+        assert installed is not None and installed.version == "1.1.0"
+        assert installed.desktop.windows[0].width == 640
+
+    def test_the_desktop_update_out_of_scope_is_the_button_and_applies(self, tmp_path, app_home):
+        assert install_app(_source(tmp_path, "v1", "1.0.0", {})).ok
+        desktop = {"windows": [_PET], "shortcuts": [_GRAB]}
+        assert update_app(_source(tmp_path, "v2", "1.1.0", {}, desktop=desktop)).ok
+        installed = get_app_manifest("auto-app")
+        assert installed is not None and installed.version == "1.1.0"
+
+
 # Candidates and the idle check
-# ---------------------------------------------------------------------------
 
 
 def _installed(name: str, version: str, *, source: str = "", lifecycle: str = "gateway") -> dict:
@@ -533,9 +687,7 @@ class TestBusyReason:
         assert seen == ["one of its jobs is running"]
 
 
-# ---------------------------------------------------------------------------
 # Outcomes, notes and the ledger
-# ---------------------------------------------------------------------------
 
 
 class _State:
@@ -544,8 +696,11 @@ class _State:
         self.crons = None
         self.notes: list[tuple[str, str, dict]] = []
 
-    def notify(self, kind, title, body, *, meta=None, url=None, actions=None, channel=None):
+    def notify(
+        self, kind, title, body, *, meta=None, url=None, actions=None, channel=None, waits_on_person
+    ):
         extra = {"body": body, "meta": meta, "url": url, "actions": actions}
+        extra["waits"] = waits_on_person
         self.notes.append((title, channel, extra))
 
 
@@ -595,6 +750,7 @@ class TestUpdateOne:
         assert calls[0]["caller"] == "app_auto_update"
         assert [(t, c) for t, c, _ in state.notes] == [("my-app updated to 1.1.0", "system.apps")]
         assert state.notes[0][2]["url"] == "/apps/detail/my-app"
+        assert state.notes[0][2]["waits"] is False
         assert auto_update.read_ledger()["my-app"] == {"version": "1.1.0", "outcome": "updated"}
 
     @pytest.mark.asyncio
@@ -636,7 +792,7 @@ class TestUpdateOne:
         assert extra["actions"] == [
             {"id": "review", "label": "Review update", "url": "/apps/detail/my-app"}
         ]
-        assert extra["meta"]["needsConsent"] is True
+        assert extra["meta"]["needsConsent"] is True and extra["waits"] is True
         assert auto_update.already_settled(auto_update.read_ledger(), _CAND)
 
     def test_a_consent_note_leads_with_the_permissions_it_adds(self):
@@ -672,6 +828,24 @@ class TestUpdateOne:
         assert await auto_update.update_one(state, _CAND) == auto_update.OUTCOME_FAILED
         assert [t for t, _, _ in state.notes] == ["my-app 1.1.0 could not be installed"]
         assert not auto_update.already_settled(auto_update.read_ledger(), _CAND)
+
+    @pytest.mark.asyncio
+    async def test_a_version_that_landed_and_then_failed_is_noted_as_installed(
+        self, ledger_home, apply
+    ):
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        _, answers = apply
+        secret = github_classic()
+        error = f"no space left {secret}"
+        answers.append((400, {"ok": False, "error": error, "version_landed": True}))
+        state = _State()
+        assert await auto_update.update_one(state, _CAND) == auto_update.OUTCOME_UPDATED
+        ((title, _channel, note),) = state.notes
+        assert title == "my-app updated to 1.1.0, but its setup did not finish"
+        assert note["body"].startswith("Updated automatically from 1.0.0. Error: no space left")
+        assert secret not in note["body"]
+        assert auto_update.read_ledger()["my-app"] == {"version": "1.1.0", "outcome": "updated"}
 
     @pytest.mark.asyncio
     async def test_a_failure_note_is_redacted(self, ledger_home, apply):
@@ -860,7 +1034,7 @@ class TestRefreshPublished:
             calls.append("catalog")
             return []
 
-        async def _registries(repo):
+        async def _registries(repo, **kwargs):
             calls.append("registries")
             return {}
 
@@ -871,6 +1045,25 @@ class TestRefreshPublished:
         monkeypatch.setattr(registry_mod, "refresh_registries", _registries)
         await auto_update.refresh_published()
         assert calls == ["catalog", "registries"]
+
+    @pytest.mark.asyncio
+    async def test_the_registry_refresh_keeps_the_clone_failure_backoff(self, monkeypatch):
+        """A check on a timer is no Sync: a row whose clone failed stays backed off."""
+        import kiro_crew.apps.registry as registry_mod
+
+        seen: list[tuple[Any, dict[str, Any]]] = []
+
+        async def _catalog():
+            return []
+
+        async def _registries(repo, **kwargs):
+            seen.append((repo, kwargs))
+            return {}
+
+        monkeypatch.setattr(registry_mod, "list_catalog_apps", _catalog)
+        monkeypatch.setattr(registry_mod, "refresh_registries", _registries)
+        await auto_update.refresh_published()
+        assert seen == [(None, {"retry_clone_failures": False})]
 
 
 class TestRunCheck:
@@ -955,9 +1148,7 @@ class TestRunForever:
         assert set(sleeps[1:]) == {auto_update.POLL_SECS}
 
 
-# ---------------------------------------------------------------------------
 # The listing-driven note
-# ---------------------------------------------------------------------------
 
 
 class TestUpdateNotifyHandOff:
@@ -966,6 +1157,7 @@ class TestUpdateNotifyHandOff:
         return {
             "name": name,
             "installed": True,
+            "enabled": True,
             "updateAvailable": True,
             "lifecycle": "gateway",
             "version": "1.1.0",
@@ -1008,9 +1200,7 @@ class TestUpdateNotifyHandOff:
         assert all("actions" not in n for n in self._notes(_config("off")))
 
 
-# ---------------------------------------------------------------------------
 # Review hardening: failed ledger writes, the locked re-checks
-# ---------------------------------------------------------------------------
 
 
 class TestLedgerWriteFailure:

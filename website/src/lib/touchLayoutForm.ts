@@ -1,4 +1,5 @@
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
+import { registerModuleStateReset } from './moduleStateReset'
 
 export const TOUCH_LAYOUT_KEY = 'kc-touch-layout'
 export const TOUCH_LAYOUT_CHOICES = ['auto', 'phone', 'desktop'] as const
@@ -21,6 +22,12 @@ export function saveTouchLayoutChoice(choice: TouchLayoutChoice) {
   unsavedChoice = safeSetItem(TOUCH_LAYOUT_KEY, choice) ? null : choice
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(TOUCH_LAYOUT_CHANGED_EVENT))
 }
+
+/** Test seam: storage holds the choice again, as at load. */
+export function __resetTouchLayoutFormForTests(): void {
+  unsavedChoice = null
+}
+registerModuleStateReset(__resetTouchLayoutFormForTests)
 
 /** Coarse primary pointer that cannot hover: the devices the choice applies to. */
 export function isTouchFirst(): boolean {

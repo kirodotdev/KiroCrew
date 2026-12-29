@@ -45,6 +45,7 @@ if TYPE_CHECKING:  # avoid import cycles — config.loader imports heavy modules
         CloudInstancePolicyProvider,
         CredentialPolicy,
         DashboardContributor,
+        DecisionModelRegistry,
         DeniedRuleProvider,
         EmbeddingSource,
         ExternalAccessPolicy,
@@ -63,6 +64,7 @@ if TYPE_CHECKING:  # avoid import cycles — config.loader imports heavy modules
         ProviderRegistry,
         PublishRegistry,
         RemoteProvisionerProvider,
+        RemoteSignInProvider,
         SandboxPolicy,
         SkillDiscoveryProvider,
         SlackEnterpriseGate,
@@ -371,6 +373,14 @@ class PlatformContext:
     # The edition's checks behind ``kirocrew acceptance-check``. v1 addition (no
     # CONTRACT_VERSION bump).
     acceptance_checks: "AcceptanceCheckProvider"
+    # Decision models the edition adds to the Decision model list. ADD-only: an
+    # id colliding with a built-in model fails boot. Read by
+    # ``kiro_crew.decision_models``. v1 addition (no CONTRACT_VERSION bump).
+    decision_models: "DecisionModelRegistry"
+    # The bearer the gateway's remote resource holder presents to a remote (url)
+    # MCP server. Read by ``kiro_crew.mcp_gateway.remote_sign_in``. v1 addition
+    # (no CONTRACT_VERSION bump).
+    remote_sign_in: "RemoteSignInProvider"
 
     # ── bundled feature apps ──
     feature_apps: "Tuple[FeatureApp, ...]"  # [RESERVED] — see RESERVED_SLOTS
@@ -658,6 +668,14 @@ def set_context(ctx: PlatformContext) -> None:
 # must contain the phrase ``no-context answer`` so the justification is greppable
 # and cannot dodge the question it exists to answer.
 PEEK_CALLERS: "dict[str, str]" = {
+    "dashboard/page_summaries.py::_held_state": (
+        "no-context answer is None, compared by identity at the summary send gate: "
+        "a context installed between the session check and the send makes the two "
+        "differ, so the prompt is not sent, the denial direction. With none installed "
+        "at both points the inputs were redacted by the same bare redactor both times. "
+        "The gate runs on the event loop under the transport's write lock, where "
+        "composing a context is not allowed."
+    ),
     "auth/login/endpoints.py::edition_idc_profiles": (
         "no-context answer is no edition sign-in profile: every IAM Identity Center "
         "start URL signs in with the public form, as before the seam existed. The "
@@ -710,6 +728,11 @@ PEEK_CALLERS: "dict[str, str]" = {
         "non-standalone host that never booted, or install a process-wide "
         "default context from a write path."
     ),
+    "staged_start.py::fits": (
+        "no-context answer is 'not a plain start': the gateway then loads everything "
+        "before its listener opens, as every edition start does. It must peek: "
+        "composing a default here would hide that the boot's own composition failed."
+    ),
     "speech_providers.py::_installed_speech": (
         "no-context answer is 'no registered speech providers and no edition "
         "default', which is the standalone answer: the built-in STT and TTS sets. "
@@ -718,6 +741,18 @@ PEEK_CALLERS: "dict[str, str]" = {
         "NARROW what is selectable, never route audio anywhere. It must peek: the STT "
         "half runs inside KiroCrewConfig.load(), and current_context() with nothing "
         "installed loads config, which would re-enter that load."
+    ),
+    "decision_models.py::registered": (
+        "no-context answer is 'no registered decision models', which is the "
+        "standalone answer: the built-in Decision model list. An edition:// address "
+        "then names no entry, and the gate never sends to one. That answer is used "
+        "for the list and for an entry's own address only. The rule that keeps a "
+        "hand-written address off an entry's host does not peek: "
+        "decision_models._claimed reads the entries through current_context() and "
+        "stops the address when that read fails, because 'no entries' there would "
+        "send to a host an entry claims. The peek stays for the entry's own address: "
+        "the gate asks on every decision that names one, and current_context() with "
+        "nothing installed loads config on each call on a host that is not standalone."
     ),
     "edition_locks.py::policy_permits": (
         "no-context answer is to fall through to current_context() and the full "
@@ -1129,6 +1164,28 @@ _SCAN_VERDICTS_LOCK = threading.Lock()
 #: scan, on the same thread. Never acquired while :data:`_SCAN_VERDICTS_LOCK` is held.
 _SCAN_LOCK = threading.RLock()
 
+#: True inside :func:`scan_verdicts_not_kept`: scans still read the kept verdicts
+#: and still run in full, but store none.
+_VERDICTS_NOT_KEPT: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "scan_verdicts_not_kept", default=False
+)
+
+
+@contextlib.contextmanager
+def scan_verdicts_not_kept() -> Iterator[None]:
+    """Store no verdict of the content scans run in this block.
+
+    For a caller that scans many one-off windows of one large buffer (the file
+    diff's vet of a media side): each window is bytes no gate will scan again, so
+    keeping its verdict would only evict the :data:`_SCAN_VERDICTS_MAX` verdicts
+    other callers reuse. Nothing about the scan itself changes.
+    """
+    token = _VERDICTS_NOT_KEPT.set(True)
+    try:
+        yield
+    finally:
+        _VERDICTS_NOT_KEPT.reset(token)
+
 
 def _scan_verdict(kind: str, raw: bytes, scan: "Callable[[bytes], bool]") -> bool:
     """``scan(raw)``, answered from :data:`_SCAN_VERDICTS` when it can be.
@@ -1155,8 +1212,7 @@ def _scan_verdict(kind: str, raw: bytes, scan: "Callable[[bytes], bool]") -> boo
     # generation and degrade guards already retire. CodeQL's ``py/weak-sensitive-
     # data-hashing`` flow heuristic flags the sink because a scanned buffer can
     # carry credential bytes (that is what these functions exist to FIND); the same
-    # false-positive class is suppressed the repo-standard ``lgtm`` way elsewhere
-    # (see ``auto_improvement/spine/archive.py``).
+    # false-positive class is suppressed the repo-standard ``lgtm`` way elsewhere.
     digest = hashlib.sha256(  # noqa: S324 -- content key, not a security digest
         raw, usedforsecurity=False
     ).digest()  # lgtm[py/weak-sensitive-data-hashing]
@@ -1180,7 +1236,8 @@ def _scan_verdict(kind: str, raw: bytes, scan: "Callable[[bytes], bool]") -> boo
         with always_scan():
             verdict = scan(raw)
         if (
-            _redact_degrades() == degrades
+            not _VERDICTS_NOT_KEPT.get()
+            and _redact_degrades() == degrades
             and governance_generation() == generation
             and redaction_seams.generation() == setting
         ):
@@ -1350,8 +1407,7 @@ def redact_log_via_context(text: str) -> str:
       ``redact_via_context``'s fail-closed contract exists to forbid. The line's
       TEXT is withheld (:data:`LOG_WITHHELD_PLACEHOLDER`): strictly safer than
       either raising or downgrading, and the caller's own log call still records
-      that a line arrived and why its content is absent. Same shape as
-      ``auto_improvement.backend.mcp_server._redact_result``.
+      that a line arrived and why its content is absent.
     * **No context is installed at all.** Nothing here evidences a companion,
       the full OSS pass still runs, and this is byte-for-byte what the site did
       before it adopted this helper -- so withholding would DESTROY diagnostics

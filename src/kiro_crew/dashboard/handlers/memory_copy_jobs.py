@@ -23,6 +23,7 @@ from aiohttp import web
 from kiro_crew import memory_copy_job as jobs
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard import memory_copy_scheduler as scheduler
+from kiro_crew.dashboard import memory_send_notice
 
 from ._shared import (
     _admin_store,
@@ -34,10 +35,20 @@ from ._shared import (
 from .memory_member import _error, _private_tier, _seed_items, copy_unavailable
 
 _JOB_ID = re.compile(r"[0-9a-f]{32}")
+#: Most stores one outgoing-list reply opens; the client follows ``cursor`` for the rest.
+_OUTGOING_PAGE = 50
 #: A client-made id for one press of Copy, so the same press sent twice is one job.
 _ACTION_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
 #: A store's copy epoch as a view carries it: ``''`` before the first copy.
 _EPOCH = re.compile(r"[0-9a-f]{32}|")
+#: A record's revision as ``memory_edit`` fingerprints it.
+_REVISION = re.compile(r"[0-9a-f]{64}")
+#: Request attribute set only by the change-card hook on an admitted ``memory.send``
+#: Send step (``card_id``, ``to``, ``sender``); never read from the body.
+REQ_CARD_MEMORY_SEND = "card_memory_send"
+#: Request attribute set only by the change-card hook on an admitted ``memory.send``
+#: Undo step: the card names the job, and the job's own run and epoch decide.
+REQ_CARD_MEMORY_SEND_UNDO = "card_memory_send_undo"
 
 
 def _refused(exc: jobs.CopyJobError, store: str | None = None) -> web.Response:
@@ -57,7 +68,18 @@ def _refused(exc: jobs.CopyJobError, store: str | None = None) -> web.Response:
 def _reply(store: str, job: dict) -> web.Response:
     stale = bool(job.pop("stale", False))
     return web.Response(
-        text=json.dumps({"store": store, "job": job, "stale": stale, "epoch": job["store_epoch"]}),
+        # ``job_id`` and ``run`` again at the top: a change card's step evidence
+        # reads only top-level fields, and its Undo is this job's own.
+        text=json.dumps(
+            {
+                "store": store,
+                "job": job,
+                "stale": stale,
+                "epoch": job["store_epoch"],
+                "job_id": job["job_id"],
+                "run": job["run"],
+            }
+        ),
         content_type="application/json",
     )
 
@@ -129,9 +151,14 @@ async def api_memory_copy_jobs(request: web.Request) -> web.Response:
     return web.json_response({"store": target, "jobs": found, "epoch": epoch})
 
 
-def _targets_holding(source: str) -> list[tuple[str, str | None]]:
-    """``(store, kept_name)`` of every declared V2 store whose job headers name *source*.
+def _targets_holding(
+    source: str, after: str | None = None
+) -> tuple[list[tuple[str, str | None]], str | None]:
+    """``(store, kept_name)`` of the declared V2 stores whose job headers name *source*,
+    one page of them, and the cursor of the next page (``None`` on the last).
 
+    A page looks at most :data:`_OUTGOING_PAGE` candidate stores, in name order,
+    after the store named *after*; the cursor is the last store it looked at.
     A store no living bot binds (a deleted bot's kept memory) is included, so
     its copies still show on the page they came from: *kept_name* is the name
     its bot last showed; ``None`` for a living bot's store. A store whose
@@ -140,11 +167,18 @@ def _targets_holding(source: str) -> list[tuple[str, str | None]]:
     from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, usable_store_names
 
     config, living = scheduler.binding_snapshot()
+    candidates = [
+        name
+        for name in sorted(usable_store_names(config.memory_stores))
+        if (after is None or name > after)
+        and name not in (source, DEFAULT_MEMORY_STORE)
+        and getattr(config.memory_stores[name], "memory_version", 1) == 2
+    ]
+    page = candidates[:_OUTGOING_PAGE]
+    cursor = page[-1] if len(candidates) > len(page) else None
     out: list[tuple[str, str | None]] = []
-    for name in sorted(usable_store_names(config.memory_stores)):
+    for name in page:
         record = config.memory_stores[name]
-        if name in (source, DEFAULT_MEMORY_STORE) or getattr(record, "memory_version", 1) != 2:
-            continue
         kept = None
         if name not in living:
             label = getattr(record, "former_owner", "") or getattr(record, "owner_member", "")
@@ -156,7 +190,7 @@ def _targets_holding(source: str) -> list[tuple[str, str | None]]:
             continue
         if any(row["source_store"] == source for row in rows):
             out.append((name, kept))
-    return out
+    return out, cursor
 
 
 async def api_memory_copy_jobs_outgoing(request: web.Request) -> web.Response:
@@ -166,6 +200,8 @@ async def api_memory_copy_jobs_outgoing(request: web.Request) -> web.Response:
     too, including those in a deleted bot's kept memory (``name`` is the name
     that bot showed; they offer no action, since no route opens that store).
     A living bot's target that cannot be read is listed with ``error``.
+    One reply covers one page of stores (:func:`_targets_holding`); a non-null
+    ``cursor`` is sent back as ``?cursor=`` for the next page.
     """
     from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
 
@@ -177,7 +213,9 @@ async def api_memory_copy_jobs_outgoing(request: web.Request) -> web.Response:
         return refusal
     source_name = source or DEFAULT_MEMORY_STORE
     try:
-        targets = await asyncio.to_thread(_targets_holding, source_name)
+        targets, cursor = await asyncio.to_thread(
+            _targets_holding, source_name, request.query.get("cursor") or None
+        )
         snapshot = await asyncio.to_thread(scheduler.binding_snapshot)
     except (ValueError, OSError, sqlite3.Error):
         return copy_unavailable(source_name)
@@ -206,7 +244,7 @@ async def api_memory_copy_jobs_outgoing(request: web.Request) -> web.Response:
                 {"store": target, "jobs": [], "error": "store_unavailable"}
                 | ({} if kept is None else {"name": kept})
             )
-    return web.json_response({"store": source_name, "targets": found})
+    return web.json_response({"store": source_name, "targets": found, "cursor": cursor})
 
 
 def _db_file(store: str) -> Any:
@@ -225,7 +263,18 @@ def _what(body: dict) -> tuple[tuple | None, web.Response | None]:
         items, refusal = _seed_items(body["items"], edit.MAX_EXPLICIT_ROWS)
         if refusal is not None:
             return None, refusal
-        return (items, None), None
+        # A pick may carry the revision a person reviewed (a memory.send card's
+        # Send): the copy then takes that record only as it was reviewed.
+        revisions: dict[tuple[str, str], str] = {}
+        for (kind, identity), item in zip(items, body["items"]):
+            if "revision" not in item:
+                continue
+            if not isinstance(item["revision"], str) or not _REVISION.fullmatch(item["revision"]):
+                return None, _error(
+                    "A pick's revision is not one this list showed.", "invalid_seed_items"
+                )
+            revisions[(kind, identity)] = item["revision"]
+        return (items, None, revisions), None
     try:
         checked = edit._selection(body["selection"])
     except edit.MemoryEditError as exc:
@@ -233,7 +282,7 @@ def _what(body: dict) -> tuple[tuple | None, web.Response | None]:
     if "query" not in checked:
         return None, _error("Select all matching memories with a query.", "invalid_seed_items")
     # The selection as sent: `memory_copy_source.plan` checks it again.
-    return (None, body["selection"]), None
+    return (None, body["selection"], {}), None
 
 
 async def api_memory_copy_job_start(request: web.Request) -> web.Response:
@@ -278,7 +327,7 @@ async def api_memory_copy_job_start(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     assert what is not None
-    items, selection = what
+    items, selection, revisions = what
     sent_source = body.get("source_store")
     if not isinstance(sent_source, str) or not sent_source.strip():
         return _error("Choose the source memory explicitly.", "invalid_seed_source")
@@ -332,7 +381,14 @@ async def api_memory_copy_job_start(request: web.Request) -> web.Response:
     def record() -> tuple[tuple, list | None]:
         now = jobs._now()
         if items is not None:
-            entries = [[kind, identity] for kind, identity in items]
+            entries = [
+                [
+                    kind,
+                    identity,
+                    *([revisions[kind, identity]] if (kind, identity) in revisions else []),
+                ]
+                for kind, identity in items
+            ]
             return jobs.named_plan(None, [], len(entries), now), entries
         return copy_source.plan(source_tier, selection, now)
 
@@ -347,6 +403,7 @@ async def api_memory_copy_job_start(request: web.Request) -> web.Response:
             entries=entries,
             epoch=epoch,
             check=_check(target),
+            note=request.get(REQ_CARD_MEMORY_SEND),
         )
 
     try:
@@ -396,11 +453,21 @@ async def api_memory_copy_job_undo(request: web.Request) -> web.Response:
     def apply() -> dict:
         check = _check(target)
         shown = jobs.get(tier, job_id, check)
-        if shown is not None and shown["store_epoch"] == body["epoch"] and check(None) is not None:
+        at_run, at_epoch = run, body["epoch"]
+        if request.get(REQ_CARD_MEMORY_SEND_UNDO) is True and shown is not None:
+            # A card holds the run its Send saw, which another Undo or a restore
+            # moves on: the card's Undo means "undo this copy" as the job is now.
+            # An undone job with copies its undo could not check is tried again.
+            if shown["phase"] == "undoing" or (
+                shown["phase"] == "undone" and not jobs.removable(shown["phase"], shown["undo"])
+            ):
+                return shown
+            at_run, at_epoch = shown["run"], shown["store_epoch"]
+        if shown is not None and shown["store_epoch"] == at_epoch and check(None) is not None:
             # The scheduler could not forget here now (a provider, an unbound
             # store): nothing starts, and the view says why.
             return {**shown, "stale": True}
-        return jobs.start_undo(tier, job_id, run, body["epoch"], check)
+        return jobs.start_undo(tier, job_id, at_run, at_epoch, check)
 
     try:
         job = await asyncio.to_thread(apply)
@@ -409,6 +476,8 @@ async def api_memory_copy_job_undo(request: web.Request) -> web.Response:
     except (ValueError, OSError, sqlite3.Error):
         return copy_unavailable(target)
     if not job.get("stale"):
+        # A send's receiver that has not heard of these copies yet will not now.
+        memory_send_notice.forget_job(str(job.get("target_store") or target), job_id)
         scheduler.wake(request.app["state"], target, job_id)
     await _audit(
         request,

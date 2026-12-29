@@ -1,4 +1,5 @@
-"""One ``node`` child a test module runs every case through, each in a fresh ``vm`` context."""
+"""The ``node`` a test runs a page's script with, and one child of it a whole test module
+runs every case through, each in a fresh ``vm`` context."""
 
 from __future__ import annotations
 
@@ -11,6 +12,8 @@ import subprocess
 import sys
 import threading
 from typing import Any
+
+import pytest
 
 from kiro_crew.testing.wait import default_timeout
 
@@ -35,6 +38,23 @@ rl.on('line', (line) => {
   process.stdout.write(JSON.stringify(reply) + '\n');
 });
 """
+
+
+def require_node() -> str:
+    """The ``node`` on ``PATH``, for a test whose verdict comes from running a script in it.
+
+    On a machine without Node the test skips. On CI it fails: every job that runs these
+    tests has Node, and a skip there would drop their assertions and stay green. ``CI`` is
+    the switch because every CI runner sets it. ``KIROCREW_E2E_REQUIRE``
+    (``real_adapter_gate``) is set by the lanes that install what they demand, and the
+    backend shards, where these tests run, set nothing of the kind.
+    """
+    node = shutil.which("node")
+    if node is not None:
+        return node
+    if "CI" in os.environ:
+        pytest.fail("node is not on PATH, and on CI this test must run its script, not skip")
+    pytest.skip("node is not on PATH, and this test runs a script in it (install Node.js)")
 
 
 class NodeVmChild:

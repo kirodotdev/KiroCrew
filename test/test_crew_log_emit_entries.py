@@ -88,6 +88,19 @@ def test_no_session_entry_carries_a_thread():
         assert "thread" not in entry, entry["type"]
 
 
+@pytest.mark.parametrize(
+    ("by_self", "data"),
+    [(False, {"reason": "removed"}), (True, {"reason": "removed", "by": "self"})],
+)
+def test_only_a_self_close_writes_by(by_self, data):
+    # The teardown callers (reset, destroy) pass no ``by_self``, so they write
+    # what they always wrote.
+    _open_session()
+    emit.on_session_closed(SESSION, "removed", by_self=by_self)
+    [closed] = [e for e in _body() if e["type"] == "session/closed"]
+    assert closed["data"] == data
+
+
 def test_entries_outside_a_turn_carry_no_thread():
     _open_session()
     emit.on_session_closed(SESSION, "reset")
@@ -485,6 +498,16 @@ def test_chat_runner_records_the_input_and_refusal_on_a_blocked_expansion():
             for c in ast.walk(node)
         )
 
+    def _appends_notice(stmt):
+        # The notice itself, or an ``if`` whose own body appends it and falls through to
+        # the pair: a refusal whose line came back as the mention's chip skips the
+        # notice, never the pair.
+        if isinstance(stmt, ast.If):
+            return not any(isinstance(s, (ast.Return, ast.Raise)) for s in stmt.body) and any(
+                _appends_notice(s) for s in stmt.body if isinstance(s, ast.Expr)
+            )
+        return isinstance(stmt, ast.Expr) and _string_in(stmt.value, "Prompt blocked")
+
     # Find every statement block (an if/elif body, orelse, loop or with body) that
     # appends the "Prompt blocked" notice, and confirm the refusal pair lives IN
     # THAT SAME block -- not merely somewhere in the 9000-line function. A refactor
@@ -496,11 +519,7 @@ def test_chat_runner_records_the_input_and_refusal_on_a_blocked_expansion():
             if not isinstance(body, list):
                 continue
             for stmt in body:
-                if (
-                    isinstance(stmt, ast.Expr)
-                    and _string_in(stmt.value, "Prompt blocked")
-                    and body not in blocks
-                ):
+                if _appends_notice(stmt) and body not in blocks:
                     blocks.append(body)
 
     assert blocks, "no block appends the 'Prompt blocked' notice"

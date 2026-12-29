@@ -46,6 +46,10 @@ _ROW_RE = re.compile(r"\*\*(?P<display>[^*]+)\*\* \(`(?P<slug>[a-z0-9-]+)`\)")
 #: Crew accepts no new built-in app), so only the counts it can still reach are listed;
 #: a count outside them fails loudly rather than silently passing an unspelled number.
 _COUNT_WORDS = {
+    1: "One",
+    2: "Two",
+    3: "Three",
+    4: "Four",
     5: "Five",
     6: "Six",
     7: "Seven",
@@ -166,11 +170,12 @@ def test_both_pages_state_the_shipped_count(doc_text: str, index_text: str) -> N
         f"{total} apps ship and this test has no spelling for that; extend `_COUNT_WORDS` "
         "and update both pages."
     )
+    ship = "app ships" if total == 1 else "apps ship"
     assert (
-        f"{expected} apps ship inside the Kiro Crew package" in doc_text
+        f"{expected} {ship} inside the Kiro Crew package" in doc_text
     ), f"apps.md's lead paragraph must say {expected!r} — {total} apps ship today."
     assert (
-        f"{expected} apps ship in the package" in index_text
+        f"{expected} {ship} in the package" in index_text
     ), f"index.md's Apps row must say {expected!r} — {total} apps ship today."
 
 
@@ -250,7 +255,8 @@ def test_the_agents_bullet_names_every_app_and_its_count(doc_text: str) -> None:
 @pytest.mark.parametrize(
     ("label", "field", "end"),
     [
-        ("Skills", "skills", " each add"),
+        # "<A> and <B> each add their own", or "<A> adds its own" for one app.
+        ("Skills", "skills", r" (?:each add|adds) "),
         # "<A> and <B> each run their own", or "<A> runs its own" for one app.
         ("MCP tools", "mcpServers", r" (?:each run|runs) "),
         ("Scheduled jobs", "crons", " declares crons"),
@@ -260,10 +266,20 @@ def test_the_agents_bullet_names_every_app_and_its_count(doc_text: str) -> None:
 def test_resource_bullet_names_exactly_the_contributing_apps(
     doc_text: str, label: str, field: str, end: str
 ) -> None:
-    """Adding or removing an app's resource must reach the bullet that names its owners."""
-    names = re.split(end, _resource_claim(doc_text, label), maxsplit=1)[0]
-    stated = set(re.split(r", | and ", names))
+    """Adding or removing an app's resource must reach the bullet that names its owners.
+
+    When no shipped app contributes the resource, the page has no bullet for it.
+    """
+    claim = _resource_claim(doc_text, label)
     expected = {str(m["displayName"]) for m in _manifests().values() if m.get(field)}
+    if not expected:
+        assert not claim, (
+            f"No shipped app.json has a non-empty {field}: drop the {label} bullet under "
+            "'Agents, skills and MCP tools an app brings' in src/kiro_crew/docs/apps.md"
+        )
+        return
+    names = re.split(end, claim, maxsplit=1)[0]
+    stated = set(re.split(r", | and ", names))
     assert stated == expected, (
         f"Update the {label} bullet under 'Agents, skills and MCP tools an app brings' "
         f"in src/kiro_crew/docs/apps.md to name exactly the apps with non-empty {field} "

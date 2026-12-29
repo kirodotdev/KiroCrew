@@ -27,6 +27,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from path_identity import same_path
 
 from kiro_crew import cli_kas
 from kiro_crew.agent_sdk import kas_bundle
@@ -115,6 +116,8 @@ def _engine(home: Path) -> Path:
     for rel in _ENGINE_FILES:
         (home / rel).parent.mkdir(parents=True, exist_ok=True)
         (home / rel).write_text("x")
+    # The header every Windows program starts with: a node.exe without it reads as broken.
+    (home / "node" / "node.exe").write_bytes(b"MZx")
     (home / "node" / "node.exe").chmod(0o755)
     (home / "install.json").write_text(
         json.dumps({"acp_server": "acp/server.js", "node_bin": "node/node.exe"})
@@ -145,9 +148,9 @@ def _hold(monkeypatch, held: Path) -> None:
         return real_rename(src, dst, *a, **k)
 
     def _rmtree(path, *a, **k):
-        if Path(path) in held.parents:
+        if any(same_path(path, parent) for parent in held.parents):
             for f in sorted(p for p in Path(path).rglob("*") if p.is_file()):
-                if f == held:
+                if same_path(f, held):
                     raise _in_use(f)
                 f.unlink()
         return real_rmtree(path, *a, **k)

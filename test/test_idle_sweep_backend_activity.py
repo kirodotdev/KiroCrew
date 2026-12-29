@@ -27,7 +27,12 @@ from kiro_crew.acp import runtime as acp_runtime
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_provider import AcpSessionProvider
-from kiro_crew.acp.types import METHOD_REQUEST_PERMISSION, METHOD_SESSION_UPDATE
+from kiro_crew.acp.types import (
+    METHOD_KAS_MCP_STATUS,
+    METHOD_KAS_TOOLS_CHANGED,
+    METHOD_REQUEST_PERMISSION,
+    METHOD_SESSION_UPDATE,
+)
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.session import SessionManager
@@ -137,6 +142,32 @@ class TestRuntimeActivityClock:
 
         assert rt.session_activity_at("sA") is None
         assert rt.session_activity_at("sB") is None
+
+    @pytest.mark.asyncio
+    async def test_re_sent_engine_state_is_queued_but_stamps_nothing(self, tmp_path):
+        """KAS re-sends these to an idle session whenever anything changes."""
+        rt, reader = _runtime(tmp_path)
+        rt._session_queues.update({"sA": asyncio.Queue(), "sB": asyncio.Queue()})
+        options = {"sessionUpdate": "config_option_update", "configOptions": []}
+
+        def info(session_id: str, kind: str) -> dict:
+            update = {"sessionUpdate": "session_info_update", "_meta": {"kiro": {"kind": kind}}}
+            params = {"sessionId": session_id, "update": update}
+            return {"method": METHOD_SESSION_UPDATE, "params": params}
+
+        await _route(
+            rt,
+            reader,
+            {"method": METHOD_KAS_MCP_STATUS, "params": {"sessionId": "sA", "servers": []}},
+            {"method": METHOD_KAS_TOOLS_CHANGED, "params": {"sessionId": "sA", "tags": []}},
+            {"method": METHOD_SESSION_UPDATE, "params": {"sessionId": "sA", "update": options}},
+            info("sA", "context_usage"),
+            info("sB", "turn_end"),
+        )
+
+        assert rt._session_queues["sA"].qsize() == 4
+        assert rt.session_activity_at("sA") is None
+        assert rt.session_activity_at("sB") is not None
 
     @pytest.mark.asyncio
     async def test_looping_child_permissions_still_have_a_bounded_idle_clock(

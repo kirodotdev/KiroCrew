@@ -75,6 +75,8 @@ _DEFAULT_NORECURSEDIRS = (
     "{arch}",
 )
 _BUDGET_SECONDS = 240.0
+#: ``_pool_size``'s ceiling on Windows: 63 handles in one wait, less the pool's two pipes.
+_WINDOWS_POOL_LIMIT = 61
 #: Product modules that did not compile are named up to this many, then counted.
 _REPORTED_UNCOMPILED = 5
 
@@ -269,7 +271,8 @@ def prewarm(
     if not sources:
         return written, skipped, False
     deadline = time.monotonic() + budget
-    if min(jobs, len(sources)) <= 1:
+    size = _pool_size(jobs, len(sources))
+    if size <= 1:
         previous = sys.pycache_prefix
         _use_prefix(prefix)
         try:
@@ -285,7 +288,7 @@ def prewarm(
             _use_prefix(previous)
         return written, skipped, False
     context = multiprocessing.get_context("spawn")
-    pool = context.Pool(min(jobs, len(sources)), _use_prefix, (prefix,))
+    pool = context.Pool(size, _use_prefix, (prefix,))
     try:
         # One file per task: only the unchunked iterator takes a timeout.
         results = pool.imap_unordered(work, sources)
@@ -309,6 +312,17 @@ def _size(path: Path) -> int:
         return path.stat().st_size
     except OSError:
         return 0
+
+
+def _pool_size(jobs: int, files: int) -> int:
+    """The processes for ``files`` files, no more than a pool can hold on this platform.
+
+    A pool's watcher thread waits on every process and on two pipes at once, and on Python
+    3.12 one such wait on Windows takes at most 63 handles. With more, that thread dies: the
+    pool does its work, and ``terminate`` then waits for it forever.
+    """
+    size = min(jobs, files)
+    return min(size, _WINDOWS_POOL_LIMIT) if sys.platform == "win32" else size
 
 
 def _cores() -> int:
@@ -363,7 +377,7 @@ def _run(argv: list[str] | None) -> None:
     elapsed = time.perf_counter() - started
     print(
         f"{label}: {written} of {len(files)} files cached, {len(skipped)} left to pytest, "
-        f"{jobs} processes, elapsed {elapsed:.1f} s, cache {prefix}"
+        f"{_pool_size(jobs, len(files))} processes, elapsed {elapsed:.1f} s, cache {prefix}"
     )
     modules = product_files(root) if args.compile_product else []
     if not modules or timed_out:

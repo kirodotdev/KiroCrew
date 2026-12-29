@@ -392,6 +392,7 @@ export function SettingsSubNav<K extends string>({
     // scroll. The scroller is a child of the nav in both layouts so a width
     // change never remounts the list. Overflow is set only while capped.
     <nav
+      aria-label={listLabel}
       ref={twoPane ? navRef : undefined}
       className={twoPane ? 'shrink-0 -ml-2.5 sticky flex flex-col' : 'w-full'}
       style={twoPane ? { width: railWidth, top: RAIL_PIN_INSET_PX, ...(railCap != null && { maxHeight: railCap }) } : undefined}
@@ -437,7 +438,7 @@ export function SettingsSubNav<K extends string>({
         * unconditional in structure ({cond && x} still occupies a child
         * position) so the pane wrapper keeps its stable index. */}
       {(twoPane || !effectiveKey) && banner}
-      <div className={twoPane ? 'flex gap-6 items-start' : 'flex flex-col pb-[env(safe-area-inset-bottom)]'}>
+      <div className={twoPane ? 'flex gap-6 items-start' : 'flex flex-col pb-[var(--safe-area-bottom)]'}>
         {(twoPane || !effectiveKey) && list}
         {!twoPane && effectiveKey && (
           // Bleed matches the MOBILE pane's px-4 pt-1 only: the narrow branch

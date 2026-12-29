@@ -7,8 +7,8 @@ child, ``_inprocess`` in this process), the fixture git environment and ``_git``
 the ``repo_pair`` fixture and its session template (built once per worker and
 shared by every module that binds it), the commit builders
 (``_commit_tree``, ``_feature``, ``_land_on_main``, ``_bless``), the squash message
-helpers, the ``Popen`` spy and the hook installers. ``_no_inherited_git_c`` is
-autouse, so every test module binds it.
+helpers, the ``Popen`` spy, the hook installers and ``WindowsSys``.
+``_no_inherited_git_c`` is autouse, so every test module binds it.
 """
 
 from __future__ import annotations
@@ -122,17 +122,16 @@ def _fixture_git_env() -> dict[str, str]:
 
 def _git(cwd: str, *args: str) -> str:
     """Run a git command in cwd with the scrubbed fixture env; raise on failure."""
+    # Bytes, decoded here: text mode turns a CR inside a -z name into a newline.
     proc = subprocess.run(
         ["git", *args],
         cwd=cwd,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         check=True,
         env=_fixture_git_env(),
         timeout=_SUBPROCESS_TIMEOUT_S,
     )
-    return proc.stdout.strip()
+    return proc.stdout.decode("utf-8").strip()
 
 
 @pytest.fixture(scope="session")
@@ -224,9 +223,10 @@ def _bless(clone_dir: str, since: str = "refs/remotes/origin/main") -> None:
     For tests whose subject is another check, on commits made with plain git:
     this is the record ``--commit`` would have left for HEAD.
     """
-    paths = _git(clone_dir, "diff-tree", "-r", "--name-only", "--no-renames", since, "HEAD")
+    # `-z`: a whitespace split would cut a name holding a space in two.
+    paths = _git(clone_dir, "diff-tree", "-r", "-z", "--name-only", "--no-renames", since, "HEAD")
     git_dir = _git(clone_dir, "rev-parse", "--absolute-git-dir")
-    _PG.record_built(git_dir, _rev(clone_dir, "HEAD"), {p.encode() for p in paths.split()})
+    _PG.record_built(git_dir, _rev(clone_dir, "HEAD"), {p.encode() for p in paths.split("\0") if p})
 
 
 def _land_on_main(clone_dir: str, files: dict[str, str | None], message: str) -> None:
@@ -362,6 +362,20 @@ def _install_hooks(clone_dir: str, tmp_path: Path, **bodies: str) -> Path:
         hook.chmod(0o755)
     _git(clone_dir, "config", "core.hooksPath", str(hooks))
     return hooks
+
+
+class WindowsSys:
+    """``sys`` as a run's copy of the script sees it on Windows: only ``platform`` differs.
+
+    Set as that copy's ``sys`` (an ``overrides`` entry), so the guard's own platform
+    checks take their Windows branch while every other ``sys`` name, and this process,
+    stays as it is.
+    """
+
+    platform = "win32"
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(sys, name)
 
 
 def _run_from(cwd: str, args: list[str]) -> tuple[int, str, str]:

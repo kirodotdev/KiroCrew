@@ -26,7 +26,7 @@ import logging
 from contextlib import ExitStack
 from typing import TYPE_CHECKING
 
-from kiro_crew import cron_script
+from kiro_crew import cron_script, platform_compat
 from kiro_crew.cron_history import CronRunRecord
 from kiro_crew.cron_service.claims import _RunClaim
 from kiro_crew.cron_service.execution import run_parks_one_shot
@@ -95,7 +95,7 @@ def start_reaper(self: CronService, sessions: SessionManager) -> None:
 async def _reaper_loop(self: CronService) -> None:
     """Periodically force-kill cron jobs that exceed the timeout.
 
-    Defense-in-depth: catches cases where ``asyncio.wait_for`` in
+    Defense-in-depth: catches cases where the deadline wait in
     ``_execute_with_timeout`` fails to fire (event-loop saturation,
     orphaned tasks).
     """
@@ -108,6 +108,8 @@ async def _reaper_loop(self: CronService) -> None:
         await asyncio.sleep(seams._REAPER_INTERVAL)
         now = seams.time.time()
         now_mono = seams.time.monotonic()
+        # The clock each run's start is stamped on (_run_job_isolated).
+        now_awake = platform_compat.awake_now()
         if now_mono >= next_residue_prune:
             backlog = await _prune_run_residue(self, now)
             wait = _RESIDUE_PRUNE_SOON_SECS if backlog else _RESIDUE_PRUNE_INTERVAL_SECS
@@ -132,7 +134,8 @@ async def _reaper_loop(self: CronService) -> None:
                 continue
             # A claim cancel() or an earlier reap has taken is theirs to
             # finish, so a sweep inside their kill awaits never reaps it twice.
-            if claim.taken:
+            # One that waits for the app that owns the job has begun nothing.
+            if claim.taken or claim.waits_for_app:
                 continue
             # A done() task whose claim is still here never reached
             # _run_job_isolated's finally, so the job still reads as running.
@@ -141,12 +144,13 @@ async def _reaper_loop(self: CronService) -> None:
             if self.discard_finished_run(job_id):
                 continue
             elapsed = now - claim.claimed_at
-            # Decide and report on the monotonic clock, so a backward
-            # wall-clock step never logs or persists a negative duration. A
-            # claim with no monotonic stamp (a manual run still in its store
-            # refresh) falls back to wall-clock elapsed, so reaping never stops.
+            # Decide and report on the awake clock the run's deadline wait ends
+            # on, so a backward wall-clock step never logs or persists a negative
+            # duration and a host sleep is not run time. A claim with no start
+            # stamp (a manual run still in its store refresh) falls back to
+            # wall-clock elapsed, so reaping never stops.
             started_mono = claim.started_monotonic
-            elapsed_mono = now_mono - started_mono if started_mono is not None else elapsed
+            elapsed_mono = now_awake - started_mono if started_mono is not None else elapsed
             job = jobs_by_id.get(job_id)
             deadline = (
                 max(min(job.timeout_secs, 86400), seams._JOB_TIMEOUT_SECS)
@@ -294,7 +298,7 @@ async def _force_reap(
             if park_one_shot:
                 job.enabled = False
             # A reaped run that started counts toward auto-pause, like the
-            # wait_for timeout arm; one that never started does not. The same
+            # deadline wait's timeout arm; one that never started does not. The same
             # test decides whether the user is told (below).
             counted = (
                 taken.started_monotonic is not None
@@ -331,6 +335,7 @@ async def _force_reap(
                     # left on disk sees the run is filed (``_file_cut_run``).
                     run_id=taken.marker_run,
                     job_id=job_id,
+                    job_name=job.name,
                     trigger=reap_trigger,
                     started_at=reap_started_at,
                     finished_at=seams.time.time(),
@@ -387,8 +392,12 @@ async def _force_reap(
 # ── User-initiated cancellation ──
 
 
-async def cancel(self: CronService, job_id: str) -> bool:
+async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -> bool:
     """Cancel a running cron execution (user-initiated).
+
+    *job_removed* says the caller has already removed the job from the store:
+    the run is ended the same way, but no job state or history entry is written,
+    and a copy still in this service's cached job list is disabled.
 
     Kills the sandboxed subprocess (script/command crons) or the kiro-cli
     session (agent crons), cancels the asyncio task, records a
@@ -433,6 +442,14 @@ async def cancel(self: CronService, job_id: str) -> bool:
 
     job = next((j for j in self._jobs if j.id == job_id), None)
     is_agent_job = job is None or not (job.script or job.command)
+    if job_removed:
+        # The caller removed the job, and its history with it: record nothing.
+        # A cached view not yet re-read from the store may still hold it, so
+        # disable that copy in place (as defer_removal does) and a tick that
+        # cannot lock the store does not start the removed job again.
+        if job is not None:
+            job.enabled = False
+        job = None
 
     # Steps 1-2 are the kill awaits; step 3 finishes the claim in a
     # ``finally``, as in _force_reap, so a raised kill never leaves the claim
@@ -612,6 +629,7 @@ async def cancel(self: CronService, job_id: str) -> bool:
                     # left on disk sees the run is filed (``_file_cut_run``).
                     run_id=claim.marker_run,
                     job_id=job_id,
+                    job_name=job.name,
                     trigger=trigger,
                     started_at=started_at,
                     finished_at=seams.time.time(),
@@ -647,12 +665,12 @@ async def cancel(self: CronService, job_id: str) -> bool:
                     # touches, or when step 2 raised.
                     "session_keys": ended,
                     "elapsed": int(elapsed),
-                    # Named for what the return now MEANS, not for what it used
-                    # to. kill_running_process returns True either because it
-                    # signalled a live child OR because it recorded the cancel
-                    # against a spawn still in flight, where there is no child to
-                    # signal yet. Auditing that second case as
-                    # "killed_subprocess" asserted a kill that never happened.
+                    # Named for what the return means: kill_running_process
+                    # returns True either because it signalled a live child OR
+                    # because it recorded the cancel against a spawn still in
+                    # flight, where there is no child to signal yet, so a
+                    # "killed_subprocess" key would assert a kill that never
+                    # happened.
                     "cancellation_accepted": killed_proc,
                     **(
                         {"kill_failed": kill_failed[:MAX_ERROR_DETAIL_LEN]}

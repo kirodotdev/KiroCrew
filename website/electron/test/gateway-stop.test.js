@@ -1,3 +1,4 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 const { test } = require("node:test");
 const assert = require("node:assert");
 const http = require("http");
@@ -114,7 +115,9 @@ test("postShutdown says user_stop only for a stop the user chose", async () => {
     const backendUrl = `http://127.0.0.1:${port}`;
     assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home, userStop: true }), true);
     assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home }), true);
-    assert.deepStrictEqual(bodies, ['{"user_stop":true}', ""]);
+    // A stop before the app's own relaunch says so, so the chats it cuts resume.
+    assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home, restart: true }), true);
+    assert.deepStrictEqual(bodies, ['{"user_stop":true}', "", '{"restart":true}']);
   } finally { server.close(); fs.rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -233,9 +236,12 @@ test("postShutdown does not reach for .local_secret when listener entries are re
   } finally { server.close(); fs.rmSync(home, { recursive: true, force: true }); }
 });
 
-test("postShutdown sends nothing to localhost when the entries cover one family only", async () => {
+test("postShutdown sends nothing to localhost when the entries cover one family only", async (t) => {
   // v4 is published but not v6 (another process holds [::1]:<port>), so
-  // `localhost` may reach that other process.
+  // `localhost` may reach that other process. The host has IPv6, whatever runs this.
+  t.mock.method(os, "networkInterfaces", () => ({
+    lo: [{ address: "127.0.0.1", family: "IPv4" }, { address: "::1", family: "IPv6" }],
+  }));
   const home = tmpHomeWithSecret("home-wide");
   const { server, port, seen } = await startServer({ secret: "home-wide", status: 200 });
   writeListenerSecret(home, port, "127.0.0.1", "v4-only");
@@ -605,7 +611,7 @@ test("wedge recovery kills the gateway TREE, not just the wedged pid", () => {
   // that the wedge kill go through a tree-scoped path on win32, not that it use
   // any particular helper name.
   const supervisor = SUPERVISOR_FILES
-    .map((file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8"))
+    .map((file) => readSource(path.join(__dirname, "..", file), "utf8"))
     .join("\n");
   const marker = "liveness: backend unresponsive — force-killing wedged gateway";
   const at = supervisor.indexOf(marker);
@@ -654,7 +660,7 @@ test("the gateway supervisor bounds the shutdown tree kill to the hard deadline"
   // the parent alone and orphaning the tree it exists to reap), the call site
   // passes TIGHTER timeouts so the whole tree kill provably completes first.
   const supervisor = SUPERVISOR_FILES
-    .map((file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8"))
+    .map((file) => readSource(path.join(__dirname, "..", file), "utf8"))
     .join("\n");
   const start = supervisor.indexOf("function killGatewayTreeOnWindowsBounded");
   assert.notStrictEqual(

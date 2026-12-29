@@ -220,6 +220,11 @@ async def test_a_bot_s_home_is_refused_for_a_job_on_another_store(state, monkeyp
 
 async def test_an_app_s_refused_bot_home_row_names_the_app(state, monkeypatch) -> None:
     """An agent in an app's session is recorded as that app, as the form records it."""
+    # The agent name here has no spec in the test home; the missing-agent refusal
+    # has its own tests (test_cron_agent_presence.py).
+    monkeypatch.setattr(
+        "kiro_crew.cron_service.agent_presence.cron_agent_missing", lambda *a, **k: False
+    )
     rows: list[dict[str, Any]] = []
     sink = SimpleNamespace(log_api_access=lambda **row: rows.append(row))
     monkeypatch.setattr(cron, "_sel", lambda: sink)

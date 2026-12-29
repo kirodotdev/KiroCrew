@@ -49,6 +49,8 @@
 // main-side ring buffer then, rather than leaving a permanent sampler behind a
 // settled question.
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 /** Report shape sent to the main process. Field names are the log line.
  *  A metric unavailable in this realm is `null`, never 0 or -1: "the channel does
  *  not exist here" and "the channel read zero" lead to opposite conclusions. */
@@ -152,3 +154,4 @@ export function stopMemoryWatch(): void {
   }
   realmLabel = 'main'
 }
+registerModuleStateReset(stopMemoryWatch)

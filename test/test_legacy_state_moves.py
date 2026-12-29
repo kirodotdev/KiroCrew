@@ -183,9 +183,7 @@ def _builtin_owned() -> bool:
     return manager.builtin_owns_installed(NAME)
 
 
-# --------------------------------------------------------------------------- #
 # The two failures the seam closes
-# --------------------------------------------------------------------------- #
 
 
 @_POSIX_ONLY
@@ -260,9 +258,7 @@ async def test_a_crash_surviving_grant_is_rolled_back_while_the_move_holds_the_s
     assert _builtin_owned()
 
 
-# --------------------------------------------------------------------------- #
 # Crash at each step of the move, soft and hard
-# --------------------------------------------------------------------------- #
 
 
 def _fault_at(monkeypatch, step: str, exc: type[BaseException]) -> None:
@@ -362,9 +358,7 @@ async def test_a_second_hard_link_on_the_old_pat_holds_the_swap(world, tmp_path)
     _assert_carried()
 
 
-# --------------------------------------------------------------------------- #
 # An adopted record whose move never ran
-# --------------------------------------------------------------------------- #
 
 
 async def _adopt_without_the_row(monkeypatch) -> None:
@@ -418,9 +412,7 @@ async def test_an_adopted_record_s_backend_start_waits_for_its_row(world, monkey
     assert asked == ["start"]
 
 
-# --------------------------------------------------------------------------- #
 # Negative: nothing beyond the row, the provenance and the app it names
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -514,9 +506,7 @@ def test_a_manifest_cannot_declare_a_move(tmp_path):
     assert moves.legacy_state_move("planted") is None
 
 
-# --------------------------------------------------------------------------- #
 # The Notes row's start gate keeps the built-in's wording
-# --------------------------------------------------------------------------- #
 
 
 def test_the_notes_row_refuses_an_unsealed_move_with_the_built_in_s_wording(monkeypatch):

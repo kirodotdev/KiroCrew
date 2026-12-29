@@ -63,10 +63,23 @@ def emit_credits(value: object) -> float | None:
     return number if number is not None and number > 0 else None
 
 
+def emit_tokens(value: object) -> int | None:
+    """A token count the meta may carry: an integer above zero, else ``None``
+    and the key is omitted.
+
+    Zero also means the harness reports no token counts (kiro-cli), so it is
+    omitted like an unknown figure.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
+
+
 def single_completion_meta(
     *,
     agent_id: str,
     outcome: str,
+    partial: bool = False,
     agent_name: str = "",
     task: str = "",
     note: str = "",
@@ -74,6 +87,11 @@ def single_completion_meta(
     resolved_model: str = "",
     credits: float | None = None,
     elapsed: float | None = None,
+    cost_usd: float | None = None,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    cached_read_tokens: int | None = None,
+    cached_write_tokens: int | None = None,
 ) -> dict:
     """Structured facts for a per-agent completion card.
 
@@ -83,9 +101,10 @@ def single_completion_meta(
     can fold it into the payload without re-reading the header line. Empty on the
     ordinary completion path, where the status word is redundant with the chip.
 
-    ``requested_model`` is the model the spawn PINNED (``"auto"`` ⇒ unpinned,
-    deferring to the provider default; ``""`` means not yet populated by legacy
-    callers); ``resolved_model`` is the model the session
+    ``requested_model`` is the model the spawn PINNED, including an applicable
+    owner-set task-kind or role pin (``"auto"`` means unpinned, deferring to the
+    provider default; ``""`` means not yet populated by legacy callers);
+    ``resolved_model`` is the model the session
     ACTUALLY served (``""`` ⇒ unknown/inconclusive, never a wildcard). The card
     shows the resolved model and flags a mismatch when both are known and differ
     — making a model-pinned review's real model auditable. Both
@@ -96,6 +115,14 @@ def single_completion_meta(
     values ``format_subagent_usage`` reads for the prose line. A key is added
     only when its value is known (``emit_credits`` / ``emit_elapsed``); a reader
     treats an absent key as "not reported", not as zero.
+
+    ``cost_usd`` is the run's summed dollar cost, unrounded, under the credit
+    rule. The four token counts are the run's sums over its turns, each added
+    only above zero (``emit_tokens``). A credit-billed harness that reports no
+    tokens (kiro-cli) therefore adds none of the five keys.
+
+    ``partial`` marks an ``ok`` run that ended without a final reply
+    (``SubagentEnding.PARTIAL``); the key is added only when it is true.
     """
     meta: dict = {
         "kind": "single",
@@ -107,12 +134,26 @@ def single_completion_meta(
         "requestedModel": requested_model,
         "resolvedModel": resolved_model,
     }
+    if partial:
+        meta["partial"] = True
     credit_value = emit_credits(credits)
     if credit_value is not None:
         meta["credits"] = credit_value
     elapsed_value = emit_elapsed(elapsed)
     if elapsed_value is not None:
         meta["elapsed"] = elapsed_value
+    cost_value = emit_credits(cost_usd)
+    if cost_value is not None:
+        meta["costUsd"] = cost_value
+    for key, tokens in (
+        ("inputTokens", input_tokens),
+        ("outputTokens", output_tokens),
+        ("cachedReadTokens", cached_read_tokens),
+        ("cachedWriteTokens", cached_write_tokens),
+    ):
+        token_value = emit_tokens(tokens)
+        if token_value is not None:
+            meta[key] = token_value
     return meta
 
 
@@ -124,12 +165,16 @@ def wave_final_meta(
     failed: int,
     stopped: int,
     total: int,
+    partial: int = 0,
     credits: float | None = None,
 ) -> dict:
     """Structured facts for the FINAL chunk of a wave digest — the only chunk
     that carries terminal tallies. ``delivered``/``running`` are implied
     (``delivered == total``, ``running == 0``) and left for the frontend to fill,
     exactly as the regex path does.
+
+    ``partial`` counts the completed members that ended without a final reply;
+    they are not in ``ok``. The key is added only when it is above zero.
 
     Per-member model provenance is surfaced inline in the digest
     text (``ok_lines``/``fail_lines``), which both the parent LLM and the human
@@ -151,6 +196,8 @@ def wave_final_meta(
         "stopped": stopped,
         "total": total,
     }
+    if partial:
+        meta["partial"] = partial
     credit_value = emit_credits(credits)
     if credit_value is not None:
         meta["credits"] = credit_value

@@ -67,6 +67,15 @@ describe('ProjectPicker Browse start path (#17129)', () => {
     expect(browseDirs).toHaveBeenCalledWith('/home/user/proj')
   })
 
+  it('opens inside a selected folder whose name ends in a space, not its sibling', async () => {
+    const SPACED = { path: '/home/user/proj ', parent: '/home/user', dirs: [{ name: 'lib', path: '/home/user/proj /lib' }] }
+    browseDirs.mockImplementation(async (p?: string) => (p === '/home/user/proj ' ? SPACED : listing(p)))
+    renderWithProviders(picker(true, '/home/user/proj '))
+    await waitFor(async () => expect(await comboValue()).toBe('/home/user/proj /'))
+    expect(await screen.findByText('lib')).toBeInTheDocument()
+    expect(browseDirs.mock.calls).toEqual([['/home/user/proj ']])
+  })
+
   it.each([
     ['no longer a directory', new ApiError(400, 'Not a directory', JSON.stringify({ error: 'Not a directory', code: 'not_a_directory' }))],
     ['refused as sensitive', new ApiError(403, 'Access denied', JSON.stringify({ error: 'Access denied', code: 'access_denied' }))],

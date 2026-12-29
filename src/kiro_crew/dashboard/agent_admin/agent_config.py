@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -60,7 +61,17 @@ def _write_installed_config(path: Path, config: dict[str, Any]) -> None:
     flock legal -- on the event loop it would stall the gateway whenever app
     registration held it.
     """
-    write_config_atomically(path, config)
+    from kiro_crew.atomic_write import text_bytes
+    from kiro_crew.host_import_ledger import rewrite_spec
+
+    # The bytes ``write_config_atomically`` publishes.
+    payload = text_bytes(json.dumps(config, indent=2) + "\n")
+    rewrite_spec(
+        path,
+        config.get("hooks"),
+        payload=payload,
+        write=lambda: write_config_atomically(path, config),
+    )
 
 
 def _commit_agent_config(
@@ -239,6 +250,10 @@ def _commit_agent_config_locked(
     if isinstance(restored.get("mcpServers"), dict):
         # In place: the caller and every step below hold THIS dict.
         config["mcpServers"] = restored["mcpServers"]
+    # The GET shows a stored access token as its reference; the spec holds the token.
+    from kiro_crew.connections.access_token import fill_spec
+
+    fill_spec(config)
     dropped = _drop_unbacked_app_entries(config, existing)
     if dropped:
         # WARNING, not info: the client submitted these and they are not being
@@ -508,10 +523,17 @@ async def api_agent_config(request: web.Request) -> web.Response:
                         # The unit's FIRST step, so this 500 is exact: no write of
                         # the unit has run and all three targets are unchanged.
                         logger.exception("Refusing to record removedTools: config unreadable")
-                        return web.json_response(
-                            {"error": "failed to read config file", "code": "config_unreadable"},
-                            status=500,
-                        )
+                        changed = None
+            if changed is None:
+                # Rung after both locks are released: the refusal's notice links
+                # this note, so it must be in the bell when the person follows it.
+                from kiro_crew.notifications.config_syntax_note import ring_for_refused_save
+
+                await ring_for_refused_save(request.app.get("state"))
+                return web.json_response(
+                    {"error": "failed to read config file", "code": "config_unreadable"},
+                    status=500,
+                )
             if changed:
                 logger.info(
                     "Stripped Kiro Crew bookkeeping keys from a PUT to agent config for %r",
@@ -528,7 +550,9 @@ async def api_agent_config(request: web.Request) -> web.Response:
     # GET. The installed spec carries every MCP server's ``env`` and ``headers``
     # values unmasked: the Agent config tab edits this JSON raw and PUTs it back,
     # so a redaction marker here would overwrite the real value. Only the owner
-    # and an admitted teammate read it.
+    # and an admitted teammate read it. The two values Kiro Crew itself keeps in the
+    # vault and projects into this file (an OAuth client secret, a connection's access
+    # token) are the exception: they are masked here and restored by the PUT.
     from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
 
     denied = await require_owner_for_dashboard_caller(request, "agent_config.read")
@@ -543,13 +567,14 @@ async def api_agent_config(request: web.Request) -> web.Response:
         # out the Windows window in which a writer's ``os.replace`` makes the
         # open fail with ``PermissionError``; the retry only sleeps off the loop.
         from kiro_crew.atomic_write import read_bytes_with_retry
+        from kiro_crew.connections.access_token import mask_spec
 
         if installed_path.is_file():
             path = installed_path
         else:
             path = _h._find_agent_config()
         try:
-            return loads_user_json(read_bytes_with_retry(path).decode("utf-8"))
+            return mask_spec(loads_user_json(read_bytes_with_retry(path).decode("utf-8")))
         except FileNotFoundError:
             return {}
 

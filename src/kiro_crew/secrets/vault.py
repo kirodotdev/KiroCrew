@@ -23,7 +23,7 @@ import json
 import os
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
 
@@ -96,6 +96,33 @@ def entry_item_type(entry: Any) -> str:
     return ITEM_TYPE_SECRET
 
 
+def parse_rotate_by(value: object) -> Optional[str]:
+    """*value* when it is a calendar date written ``YYYY-MM-DD``, else None.
+
+    The date an owner means to rotate an entry by. It is advisory metadata the
+    Secrets panel flags once it has passed; nothing reads it to refuse a use.
+    """
+    if not isinstance(value, str) or len(value) != 10 or value[4] != "-" or value[7] != "-":
+        return None
+    if not all(c in "0123456789" for c in value[:4] + value[5:7] + value[8:]):
+        return None
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return None
+    return value
+
+
+def entry_rotate_by(entry: Any) -> Optional[str]:
+    """The rotate-by date a stored entry carries, or None when it has none.
+
+    The date sits in the clear beside the ciphertext, as ``updated_at`` does, so
+    a listing reads it without decrypting. It is not bound into the AAD: a
+    hand-edit can change when the panel flags the entry, never what it holds.
+    """
+    return parse_rotate_by(entry.get("rotate_by")) if isinstance(entry, dict) else None
+
+
 #: How many names :meth:`SecretVault.add_item_under_free_name` tries before it gives up.
 _FREE_NAME_TRIES = 100
 
@@ -165,6 +192,11 @@ class SecretVault:
         value = self._default_field(name, entry, self._get_or_create_key())
         _note_reads((name,))
         return value, entry_revision(entry)
+
+    def revision_of(self, name: str) -> Optional[str]:
+        """The :func:`entry_revision` of *name*, or None; nothing is decrypted."""
+        entry = self._load_entries().get(name)
+        return entry_revision(entry) if entry is not None else None
 
     def _default_field(self, name: str, entry: Any, key: bytes) -> SecretValue:
         item_type = entry_item_type(entry)
@@ -267,8 +299,22 @@ class SecretVault:
             out.append(row)
         return out
 
+    def rotate_by_dates(self) -> dict[str, str]:
+        """``name -> rotate-by date`` for every entry that carries one. Read without decrypting."""
+        dates: dict[str, str] = {}
+        for name, entry in self._load_entries().items():
+            rotate_by = entry_rotate_by(entry)
+            if rotate_by is not None:
+                dates[name] = rotate_by
+        return dates
+
     async def set_item_with_revision(
-        self, name: str, item_type: str, fields: Mapping[str, Any]
+        self,
+        name: str,
+        item_type: str,
+        fields: Mapping[str, Any],
+        *,
+        rotate_by: Optional[str] = None,
     ) -> str:
         """Store a typed item under *name*; return the :func:`entry_revision` written.
 
@@ -281,11 +327,19 @@ class SecretVault:
         nothing is written). A ``secret`` item is stored exactly as
         :meth:`set_with_revision` stores a value, so the two write paths produce
         the same entry.
+
+        *rotate_by*, a date :func:`parse_rotate_by` accepts, is stored beside the
+        ciphertext. Without one the entry carries none, so a new value saved
+        without a date clears the previous entry's date.
         """
         async with self._lock:
-            return await asyncio.to_thread(self._set_item_sync, name, item_type, dict(fields))
+            return await asyncio.to_thread(
+                self._set_item_sync, name, item_type, dict(fields), parse_rotate_by(rotate_by)
+            )
 
-    def _set_item_sync(self, name: str, item_type: str, fields: dict[str, Any]) -> str:
+    def _set_item_sync(
+        self, name: str, item_type: str, fields: dict[str, Any], rotate_by: Optional[str] = None
+    ) -> str:
         from cryptography.exceptions import InvalidTag  # see _encrypt_entry
 
         written: dict[str, str] = {}
@@ -304,6 +358,8 @@ class SecretVault:
                 merged = _items.keep_absent_fields(item_type, fields, prior)
             plaintext = _items.encode_item(item_type, merged)
             entry = self._encrypt_entry(name, plaintext.encode("utf-8"), item_type)
+            if rotate_by is not None:
+                entry["rotate_by"] = rotate_by
             written.update(entry)
             return {**entries, name: entry}
 
@@ -364,8 +420,8 @@ class SecretVault:
         Like :meth:`get`, this is lock-free by design: ``_load_entries`` reads
         the store atomically (writers commit via ``os.replace``, so a torn read
         is impossible, and the Windows window in which a read cannot open the
-        file during that replace is retried), and the key file is immutable once created. All names
-        resolve against the SAME on-disk snapshot, which is the intended
+        file during that replace is retried), and a whole key file is immutable once created.
+        All names resolve against the SAME on-disk snapshot, which is the intended
         behaviour for a single spawn.
 
         The vault key is only loaded when at least one requested name is
@@ -420,6 +476,33 @@ class SecretVault:
                 **{n: self._encrypt_entry(n, v.encode("utf-8")) for n, v in values.items()},
             }
         )
+
+    def set_many_if_absent_sync(
+        self, values: dict[str, str], *, unless_present: Iterable[str] = ()
+    ) -> bool:
+        """Store every ``name -> value`` in *values* in ONE store write, only if none is held.
+
+        Nothing is written when any name in *values* or *unless_present* is already
+        stored: the check runs inside the cross-process store lock, as in
+        :meth:`set_if_absent`, so an entry another writer stored first always wins
+        and is never overwritten. True when this call wrote the entries. Same locking
+        rationale as ``set_sync``.
+        """
+        guarded = {*values, *unless_present}
+        written = False
+
+        def _mutate(entries: dict) -> dict:
+            nonlocal written
+            if any(name in entries for name in guarded):
+                return entries
+            written = True
+            return {
+                **entries,
+                **{n: self._encrypt_entry(n, v.encode("utf-8")) for n, v in values.items()},
+            }
+
+        self._write_store(_mutate)
+        return written
 
     def delete_sync(self, name: str) -> None:
         """Remove a secret synchronously. No-op if it does not exist.
@@ -506,8 +589,7 @@ class SecretVault:
         written: dict[str, str] = {}
 
         def _mutate(entries: dict) -> dict:
-            entry = entries.get(name)
-            current = entry_revision(entry) if isinstance(entry, dict) else None
+            current = entry_revision(entries[name]) if name in entries else None
             if current != revision:
                 return entries
             new = self._encrypt_entry(name, value.encode("utf-8"))
@@ -676,27 +758,55 @@ class SecretVault:
 
         Refuses to create a new key when secrets.enc already exists (prevents
         mixed-key vault from a restored backup without its key).
+
+        Only a 32-byte key is ever returned. A missing or short key file (a first
+        use racing another, or a kill between create and write) is settled under
+        the key's own lock, so one caller creates the key and the others read it.
         """
+        key = self._read_key()
+        if key is not None and len(key) == 32:
+            return key
+        # Not the store's lock: a first secret save already holds that one here.
+        with self._exclusive_file_lock(".vault_key.lock"):
+            key = self._read_key()
+            if key is not None and len(key) == 32:
+                return key
+            # Refuse to create a new key if a store already exists — that would
+            # make existing entries undecryptable.
+            if self._store_exists():
+                if key is not None:
+                    raise ValueError(
+                        "Vault key file has the wrong length. Restore the original .vault_key file."
+                    )
+                raise ValueError(
+                    f"Vault store exists at {self._store_path} but key is missing at "
+                    f"{self._key_path}. Cannot create a new key without losing existing "
+                    f"secrets. Restore the original .vault_key file."
+                )
+            if key is not None:
+                # No store, so nothing was encrypted under this key: replace it.
+                try:
+                    os.unlink(self._key_path)
+                except FileNotFoundError:
+                    pass  # already moved aside by the sign-in store's recovery
+            return self._create_key()
+
+    def _read_key(self) -> Optional[bytes]:
+        """The key file's bytes, or None when there is no key file."""
         try:
             os.stat(self._key_path)
-            key_exists = True
         except FileNotFoundError:
-            key_exists = False
-        if key_exists:
+            return None
+        try:
             # Enforce restrictive permissions on every read (catches restored
             # backups or manual copies with wrong mode).
             restrict_to_owner(self._key_path)
             return self._key_path.read_bytes()
+        except FileNotFoundError:
+            return None  # a short key replaced since the stat
 
-        # Refuse to create a new key if a store already exists — that would
-        # make existing entries undecryptable.
-        if self._store_exists():
-            raise ValueError(
-                f"Vault store exists at {self._store_path} but key is missing at "
-                f"{self._key_path}. Cannot create a new key without losing existing "
-                f"secrets. Restore the original .vault_key file."
-            )
-
+    def _create_key(self) -> bytes:
+        """Create the key file; the caller holds the key lock and found no key."""
         self._config_dir.mkdir(parents=True, exist_ok=True)
         key = os.urandom(32)
         # Atomic exclusive create with restrictive permissions.
@@ -758,6 +868,13 @@ class SecretVault:
         # native wheel loading. Only touching a vault entry needs AES-GCM.
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+        # The AAD joins name and type with NUL, so a name holding one could take the
+        # AAD of another (name, type) pair. Refused before anything is stored; an
+        # entry already under such a name still reads, as reads are unchanged.
+        if "\x00" in name:
+            raise _items.ItemError(
+                "invalid_name", "A vault entry name must not contain a NUL character"
+            )
         key = self._get_or_create_key()
         aesgcm = AESGCM(key)
         nonce = os.urandom(12)
@@ -857,11 +974,16 @@ class SecretVault:
         (``get``, ``list_names``) is safe because those methods do NOT acquire
         the flock.
         """
+        with self._exclusive_file_lock(".secrets.enc.lock"):
+            yield
+
+    @contextmanager
+    def _exclusive_file_lock(self, name: str) -> Iterator[None]:
+        """Hold an exclusive flock on the lock file *name* in the vault folder."""
         self._config_dir.mkdir(parents=True, exist_ok=True)
-        lock_path = self._store_path.with_name(".secrets.enc.lock")
         from kiro_crew.platform_compat import open_create_or_existing
 
-        lock_fd = open_create_or_existing(str(lock_path), os.O_WRONLY, 0o600)
+        lock_fd = open_create_or_existing(str(self._config_dir / name), os.O_WRONLY, 0o600)
         try:
             with file_lock(lock_fd, exclusive=True):
                 yield

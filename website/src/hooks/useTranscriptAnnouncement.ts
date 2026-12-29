@@ -41,6 +41,8 @@ import { isInvisibleOnly } from '../utils/invisibleText'
 import { isSystemNoticeKind } from '../lib/systemNotice'
 import { displayBasename, stripTrailingSeparators } from '../utils/pathBasename'
 import { resolveGatewayNotice } from '../pages/chat/gatewayNotice'
+import { readPinnedMemoryRef } from '../cards/ConversationCard'
+import { pinnedMemoryText } from '../cards/LessonSavedRow'
 import type { ChatMessage } from '../types'
 import { messageAnnouncementText } from '../utils/messageAnnouncement'
 import { extractInlineThinking } from '../app-sdk/protocol/inlineThinking'
@@ -49,7 +51,7 @@ import { parseGrill } from '../app-sdk/protocol/grillMarker'
 import { isNoteRow } from '../lib/noteContract'
 import { isStopEvent } from '../lib/stopEvent'
 import { resolveInjectCard } from '../pages/chat/RecoveryCard'
-import { isEnvelopeRow, isTurnEnd, opensRunTurn, stripAppEnvelope } from '../pages/chat/groupDisplayItems'
+import { isEnvelopeRow, isTurnEnd, opensRunTurn, stripAppEnvelope, stripWebhookFrame } from '../pages/chat/groupDisplayItems'
 
 /**
  * How long the region keeps a settled reply before releasing it, in ms.
@@ -80,14 +82,22 @@ export interface AnnouncementTail {
  * The transcript's last row as the live region should read it. A gateway
  * status row (a timeout, a retry) is drawn from localized copy keyed on its
  * notice token rather than from its English `content`, so its spoken text is
- * that same copy (`resolveGatewayNotice`); every other row is passed through.
+ * that same copy (`resolveGatewayNotice`); a pinned-memory change is drawn from
+ * localized copy keyed on its status, and is spoken as that copy too
+ * (`pinnedMemoryText`); every other row is passed through.
  */
 export function announcementTail(messages: readonly ChatMessage[]): ChatMessage | undefined {
   const index = messages.length - 1
   const last = messages[index]
   if (!last) return undefined
   const notice = resolveGatewayNotice(last, messages, index)
-  return notice ? { ...last, content: notice.text } : last
+  return notice ? { ...last, content: notice.text } : withPinnedText(last)
+}
+
+/** *row* with a pinned-memory change's content in the reader's language; any other row as it is. */
+function withPinnedText<T extends { role?: string, content?: string, meta?: Record<string, unknown> | null }>(row: T): T {
+  const pinned = readPinnedMemoryRef({ role: row.role ?? '', meta: row.meta ?? undefined } as Pick<ChatMessage, 'role' | 'meta'>)
+  return pinned ? { ...row, content: pinnedMemoryText(pinned) } : row
 }
 
 /** Ids minted for rows that carry none of their own (`rowIdentity`). */
@@ -188,12 +198,13 @@ function injectSpoken(row: AnnouncementTail | undefined): { speaker: string; sou
   if (row?.role !== 'inject') return null
   const cronLabel = typeof row.meta?.cronLabel === 'string' ? row.meta.cronLabel : ''
   const appLabel = typeof row.meta?.appLabel === 'string' ? row.meta.appLabel.split('/')[0] : ''
+  const webhookLabel = typeof row.meta?.webhookLabel === 'string' ? row.meta.webhookLabel : ''
   const content = row.content ?? ''
-  if ((!cronLabel && !appLabel) || resolveInjectCard({ content, meta: row.meta })) return null
+  if ((!cronLabel && !appLabel && !webhookLabel) || resolveInjectCard({ content, meta: row.meta })) return null
   const text = cronLabel
     ? content.replace(/^\[Cron notification from ".*"\]\n/, '').replace(/\n\[End of cron notification\]$/, '')
-    : stripAppEnvelope(content)
-  return { speaker: cronLabel || appLabel, source: isNoteRow(row) ? parseOptions(text).text : text }
+    : appLabel ? stripAppEnvelope(content) : stripWebhookFrame(content)
+  return { speaker: cronLabel || appLabel || webhookLabel, source: isNoteRow(row) ? parseOptions(text).text : text }
 }
 
 /** Every mounted hook's way to speak a send into the session it shows. */
@@ -229,6 +240,12 @@ export interface PriorRow {
  *  cannot be judged yet and is left unseen. */
 interface PriorJudgement { text: string; wait: boolean }
 
+/** The role a row is announced as: a pinned-memory change is a `card` row drawn as a
+ *  quiet line, spoken as a notice is. Shared by the tail and the rows above it. */
+function announcedRole(row: AnnouncementTail | undefined): string | undefined {
+  return row?.role === 'card' && (row.meta?.card as { surface?: unknown } | undefined)?.surface === 'pinned' ? 'notice' : row?.role
+}
+
 function priorJudgement({ row, speaker }: PriorRow, assistantName: string | undefined, next: RowKind, running: boolean): PriorJudgement {
   const silent = (wait = false): PriorJudgement => ({ text: '', wait })
   // `speaker` empty: a notice, whose text is spoken alone.
@@ -237,7 +254,7 @@ function priorJudgement({ row, speaker }: PriorRow, assistantName: string | unde
     : { text: who ? spoken(who, source) : messageAnnouncementText(source), wait: false }
   const inject = injectSpoken(row)
   if (inject) return said(inject.speaker, inject.source)
-  const role = row.role
+  const role = announcedRole(row)
   // The reader's own row may yet resolve to a teammate's, as the tail's does.
   if (role === 'user') return speaker.own ? silent(true) : said(speaker.speaker, sentSpokenSource(row.content ?? ''))
   if (isSystemNoticeKind(row.kind ?? (row.meta?.kind as string | undefined))) return silent()
@@ -251,7 +268,7 @@ function priorJudgement({ row, speaker }: PriorRow, assistantName: string | unde
   if (role === 'assistant' && (next === 'more' || next === 'end')) return silent()
   if (role === 'assistant' && next === '' && running) return silent(true)
   if (role !== 'assistant' && role !== 'error' && role !== 'notice') return silent()
-  if (role === 'notice') return said('', row.content ?? '')
+  if (role === 'notice') return said('', withPinnedText(row).content ?? '')
   const source = role === 'assistant' ? assistantSpokenSource(row.content ?? '') : (row.content ?? '')
   return said(assistantName || i18nT('pages.chat.assistantMessage.speaker_heading'), source)
 }
@@ -387,7 +404,7 @@ export function useTranscriptAnnouncement(
     sentListeners.add(listener)
     return () => { sentListeners.delete(listener) }
   }, [announceSent])
-  const role = lastMsg?.role
+  const role = announcedRole(lastMsg)
   // A system notice (compaction, a session reload) is an assistant row the
   // transcript draws as a status card, not a reply, so it is never spoken as one.
   const systemNotice = isSystemNoticeKind(lastMsg?.kind ?? (lastMsg?.meta?.kind as string | undefined))

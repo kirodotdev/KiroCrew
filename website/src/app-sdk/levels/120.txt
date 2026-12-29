@@ -1,0 +1,2 @@
+#26967
+permissions.chatLaunch takes ownKey: true beside the keyPrefix that is the app's own name and "-", which also admits the person's chat whose key is that name. An older host reads the whole chatLaunch as undeclared.

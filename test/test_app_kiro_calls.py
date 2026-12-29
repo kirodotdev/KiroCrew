@@ -241,6 +241,7 @@ async def bff(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[FakeBff, s
     app.router.add_post("/{prefix}/service/{service}/operation/{op}", fake.handle)
     server = TestServer(app)
     await server.start_server()
+
     monkeypatch.setattr(kiro_calls, "resolve_proxy", lambda _url: None)
     try:
         yield fake, str(server.make_url("")).rstrip("/")

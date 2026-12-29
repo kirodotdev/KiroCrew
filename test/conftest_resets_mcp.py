@@ -44,6 +44,42 @@ def bounded_walk(walk: Callable[..., list[str]], root: str | os.PathLike[str]):
 
 
 @per_test_guard
+def _reset_handed_mcp_path_dirs():
+    """Start each test with no registered MCP dirs handed to gatewayd.
+
+    ``env.adopt_registered_path_dirs`` rebinds a process global that every later
+    ``mcp_search_path`` appends, so dirs one test adopted would reach the next.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.env")
+        if module is not None:
+            module._handed_path_dirs = ()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _forget_checked_transports():
+    """Forget which transport each address answered a status check over."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.mcp_discovery_sse")
+        if module is not None:
+            module._CHECKED_URLS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _project_mcp_walk_stays_in_basetemp(request, _floor_monkeypatch):
     """Drop each parent folder above pytest's basetemp from the ``.mcp.json`` walk.
 
@@ -88,17 +124,59 @@ def _reset_mcp_sources_read_snapshot():
 
 
 @per_test_guard
+def _forget_mcp_store_checks():
+    """Start every test with no MCP store checked yet.
+
+    ``dashboard.handlers.mcp_sources`` keeps each store's last answer for a minute, so a
+    test that lists the stores would hand the next one an answer it never asked for.
+    """
+
+    def clear() -> None:
+        module = sys.modules.get("kiro_crew.dashboard.handlers.mcp_sources")
+        getattr(module, "_checks", {}).clear()
+
+    clear()
+    yield
+    clear()
+
+
+@per_test_guard
+def _reset_light_wait_resumed():
+    """Start each test with no light wait to resume from.
+
+    ``mcp_light_wait.resumed`` is set once per process, by the wait a relayed server ran
+    before its package imported anything, and ``relay_before_boot`` resumes from it. One
+    test's value would hand a later test on the same worker stale frames and framing
+    instead of its own relay attempt.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.mcp_light_wait")
+        if module is not None:
+            module.resumed = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_live_broker_manager():
-    """Start each test with no broker manager published in ``live_manager._LIVE_MANAGER``.
+    """Start each test with no ``live_manager._LIVE_MANAGER`` and no ``_BOOT_APPLY`` hold.
 
     The broker publishes its manager there for the KAS readiness barrier; one a test
-    published would answer the next test's spawn-gate reads.
+    published would answer the next test's spawn-gate reads. A hold a test's boot took
+    and never released would make the next test's background chat starts wait.
     """
 
     def clear():
         module = sys.modules.get("kiro_crew.mcp_gateway.live_manager")
         if module is not None:
             module.set_live_manager(None)
+            # A boot a test ran takes the hold on background chat starts.
+            module._BOOT_APPLY = None
 
     clear()
     try:
@@ -197,7 +275,8 @@ def _reset_operator_deny_unlisted_servers():
 
     ``platform.operator_deny_grants`` remembers, process-wide, each server a grant
     writer found withheld by a deny rule with no cached tool list, so the rebuild
-    runs again once the list arrives. One test's server would otherwise make a later
+    runs again once the list arrives, and the tool list each server's exact grants were
+    written from. One test's server would otherwise make a later
     test's session start rebuild a spec it never scheduled.
     """
 
@@ -206,6 +285,27 @@ def _reset_operator_deny_unlisted_servers():
         if module is not None:
             with module._UNLISTED_LOCK:
                 module._UNLISTED.clear()
+                module._WRITTEN_FROM.clear()
+            module._BUILD.lists = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_noted_session_servers():
+    """Start each test with no session's started servers noted (``mcp_server_policy``).
+
+    Tests reuse session keys, and a noted server outranks the agent file a test writes.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.mcp_server_policy")
+        if module is not None:
+            module._session_servers.clear()
 
     clear()
     try:
@@ -260,7 +360,7 @@ def _cold_registry_loopback():
         site = sys.modules.get("kiro_crew.dashboard.registry_loopback_site")
         if site is not None:
             site._BRIDGES.clear()
-            site._RUNNER = site._SWEEPER = site._WEB_RUNNER = None
+            site._RUNNER = site._SWEEPER = site._WEB_RUNNER = site._REBIND = site._GUARD = None
             site._WEB_PORT = 0
 
     clear()
@@ -321,3 +421,48 @@ def _no_backend_sandbox(request, _floor_monkeypatch):
         return argv, None, False
 
     _floor_monkeypatch.setattr(backend, "_sandboxed_backend_argv", _unwrapped)
+
+
+@per_test_guard
+def _no_call_meta_provider_kept(_floor_monkeypatch):
+    """No test inherits the gateway's call-meta provider another test composed.
+
+    ``backend_wire`` keeps the edition's MCP tooling provider and its
+    once-per-process warning flag as module values (gatewayd composes the provider
+    once at start); left set, a later test would read an earlier test's patched provider.
+    """
+    from kiro_crew.mcp_gateway import backend_wire
+
+    _floor_monkeypatch.setattr(backend_wire, "_CALL_META_PROVIDER", None)
+    _floor_monkeypatch.setattr(backend_wire, "_CALL_META_FAILED_SAID", False)
+
+
+@per_test_guard
+def _no_inherited_reply_limit(_floor_monkeypatch):
+    """Keep the reply limit of the process that started pytest out of every test.
+
+    ``mcp_reply_limit`` reads ``KIROCREW_TOOL_REPLY_LIMIT`` on every call of a tool, so
+    an inherited value would page and trim answers a test expects whole. A test of a
+    limit sets the variable itself.
+    """
+    _floor_monkeypatch.delenv("KIROCREW_TOOL_REPLY_LIMIT", raising=False)
+
+
+@per_test_guard
+def _reset_saved_answer_sweep():
+    """Start each test with no sweep of old saved answers done.
+
+    ``mcp_reply_limit`` looks for them at most hourly per process, so a sweep in one
+    test would keep the next from doing its own.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.mcp_reply_limit")
+        if module is not None:
+            module._swept_at = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

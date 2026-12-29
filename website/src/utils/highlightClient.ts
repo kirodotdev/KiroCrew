@@ -6,6 +6,7 @@
 import DOMPurify from 'dompurify'
 import hljsWorkerUrl from './hljsWorker.ts?worker&url'
 import { workerUrlWithBuildKey } from './workerCacheKey'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 interface HighlightResponse {
   id: number
@@ -97,3 +98,13 @@ export function highlightAsync(code: string, lang: string | undefined): Promise<
     w.postMessage({ id, code, lang })
   })
 }
+
+/** Test seam: no worker started or given up on and no request waiting, as at load.
+ *  `nextId` keeps counting, so a reply to an earlier request matches no new one. */
+export function __resetHighlightClientForTests(): void {
+  try { worker?.terminate() } catch { /* ignore */ }
+  worker = null
+  workerFailed = false
+  pending.clear()
+}
+registerModuleStateReset(__resetHighlightClientForTests)

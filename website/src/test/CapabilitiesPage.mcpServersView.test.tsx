@@ -49,6 +49,15 @@ describe('Customize → MCP Servers ?view=', () => {
     await waitFor(() => expect(where()).toBe('/capabilities?tab=mcp-servers'))
   })
 
+  it('drops the client secret notice\u2019s ?server= too, so coming back opens no row', async () => {
+    mount('/capabilities?tab=mcp-servers&server=notes')
+    expect(await screen.findByText('mcp pane')).toBeInTheDocument()
+    fireEvent.click(railButton(/^Skills/))
+    await waitFor(() => expect(where()).toBe('/capabilities?tab=skills'))
+    fireEvent.click(railButton(/^MCP Servers/))
+    await waitFor(() => expect(where()).toBe('/capabilities?tab=mcp-servers'))
+  })
+
   it('is dropped when the rail leaves Skills\u2019 budget view', async () => {
     mount('/capabilities?tab=skills&view=budget')
     expect(await screen.findByText('skills pane')).toBeInTheDocument()

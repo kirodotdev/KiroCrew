@@ -1,5 +1,7 @@
 import type { Notification } from '../../types'
+import { i18nT } from '../../i18n/t'
 import { noteMember } from './CrewmateNoteFace'
+import { CREW_API_CHANNEL, crewApiAppOf } from './crewApiNote'
 import { KIND_META, DEFAULT_META, notePriority } from './notifMeta'
 
 /** Day clears preserve approval notes: reading one does not resolve it.
@@ -47,6 +49,11 @@ export function stackKeyOf(n: Notification): string | null {
 export function stackLabelOf(n: Notification): string {
   const member = noteMember(n)
   if (member) return member.name
+  // A Crew API note's source is `crew-api:<grant id>`, which names no one: show
+  // the app the owner consented to, or the channel's name for the owner's own.
+  if (n.channel === CREW_API_CHANNEL && typeof n.source === 'string' && n.source.startsWith('crew-api:')) {
+    return crewApiAppOf(n) || i18nT('pages.settings.notificationsPanel.channel_crew_api')
+  }
   if (typeof n.source === 'string' && n.source && n.source !== 'system') return n.source
   return (KIND_META[n.kind] || DEFAULT_META).label
 }

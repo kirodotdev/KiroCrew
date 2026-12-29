@@ -169,6 +169,21 @@ class TestDeclaredSecrets:
         out = declared_clients(batch, "a", {"conf": _VALUE, "public": "s2", "gone": "s3"})
         assert out == {"conf": PreregClient(value=_VALUE, url=_URL, client_id=_CLIENT_ID)}
 
+    def test_the_entry_issuer_is_kept(self):
+        batch = [
+            {
+                "id": "a",
+                "mcpServers": {
+                    "cc": {
+                        "url": _URL,
+                        "oauth": {"clientId": _CLIENT_ID, "issuer": "https://auth.example.com"},
+                    }
+                },
+            }
+        ]
+        out = declared_clients(batch, "a", {"cc": _VALUE})
+        assert out["cc"].issuer == "https://auth.example.com"
+
     def test_no_value_in_any_repr(self):
         target = PreregClient(value=_VALUE, url=_URL, client_id=_CLIENT_ID)
         assert _VALUE not in repr(target)
@@ -208,6 +223,16 @@ class _Runtime:
         self.sent.append((method, params))
         if self._fail is not None:
             raise self._fail
+        # The engine saves what it took through Crew's secret storage, as a real one
+        # does: it takes secrets only from a client that declared that storage.
+        from kiro_crew import mcp_client_secret_store as store
+        from kiro_crew.config.paths import data_home
+        from kiro_crew.mcp_grant_kas import grant_store_root
+        from kiro_crew.secrets import SecretVault
+
+        await SecretVault(grant_store_root(data_home())).set(
+            store.engine_keys(_URL, _CLIENT_ID, None)[0], params["clientSecret"]
+        )
         return {"success": True}
 
 
@@ -236,6 +261,25 @@ class TestDeliver:
         }
         await deliver_prereg_clients(runtime, "s", rotated)
         assert [p["clientSecret"] for _m, p in runtime.sent] == [_VALUE, "placeholder-rotated"]
+
+    @pytest.mark.asyncio
+    async def test_the_same_secret_under_a_changed_issuer_is_sent_again(self):
+        """The engine pins a secret to its issuer; a moved ``oauth.issuer`` needs the
+        secret again to move the pin, or a client-credentials server is refused."""
+        runtime = _Runtime()
+
+        def target(issuer: str) -> dict:
+            return {
+                "conf": PreregClient(value=_VALUE, url=_URL, client_id=_CLIENT_ID, issuer=issuer)
+            }
+
+        for issuer in (
+            "https://auth.example.com",
+            "https://auth.example.com",
+            "https://id.example.com",
+        ):
+            await deliver_prereg_clients(runtime, "s", target(issuer))
+        assert [p["clientSecret"] for _m, p in runtime.sent] == [_VALUE, _VALUE]
 
     @pytest.mark.asyncio
     async def test_a_secret_restored_after_a_change_is_sent_again(self):

@@ -1,5 +1,7 @@
 # A2UI sample MCP server
 
+<!-- docs-lint: defines feedback_form_messages, status_card_messages -->
+
 A small MCP server that shows [A2UI](https://a2ui.org) 1.0 surfaces in a Kiro Crew
 chat, through the MCP Apps path Kiro Crew already has. It needs no core change and no
 install step. Use it to see how an A2UI payload, a button action and an app-only
@@ -26,10 +28,11 @@ from the agent and lets only the rendered form call it.
 
 ## Run it
 
-1. Open **MCP Servers**, choose **Add Server**, and add a custom stdio server:
-   command `python3`, argument the absolute path of
-   `docs/guides/assets/a2ui-sample-mcp-server.py` in your checkout.
-2. Enable the server, then turn on its **Share** switch on the **Sharing** view
+1. Open **MCP Servers**, press **Add**, then **Add your own**, and paste
+   `python3 ` followed by the absolute path of
+   `docs/guides/assets/a2ui-sample-mcp-server.py` in your checkout. The server is
+   on as soon as it is added.
+2. Turn on its **Share** switch on the **Sharing** view
    (**Enable MCP sharing**). Routing the server is what lets Kiro Crew render its
    `ui://` app; see [MCP Apps](../../src/kiro_crew/docs/mcp-apps.md). Approve the
    launch it shows.

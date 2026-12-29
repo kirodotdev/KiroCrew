@@ -2,7 +2,7 @@
 
 The guard is the FRESHNESS counterpart to the stale-asset (vanish) watchdog: it
 warns when the served ``dist`` was built from a different ``website/`` tree than
-the running backend, and — unlike the vanish watchdog — never shuts down. These
+the running backend, and only warns: it posts no restart notice. These
 tests pin that warn-only contract, the ``website/``-tree identity (a
 backend-only commit stays silent), and the conservative "cannot verify → skip
 silently" behaviour on every unknown side of the comparison.
@@ -18,6 +18,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _LOGGER = "kiro_crew.dashboard.stale_bundle_guard"
 
@@ -175,6 +177,7 @@ def _git(repo: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 

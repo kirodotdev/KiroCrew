@@ -13,11 +13,11 @@ import {
 import { useAppSelector } from '../../store'
 import { Badge } from '../../components/ui'
 import { SettingsSection, SettingsCard } from '../../components/settings'
-import { api, type DeniedCommandsData, type SandboxPosture, type SecurityPostureData } from '../../api/client'
+import { api, type DeniedCommandsData, type SandboxPosture } from '../../api/client'
 import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
 import { LINUX_SANDBOX_GUIDE_URL, OS_SANDBOX_DOC_URL } from '../../utils/docsLink'
-import { PostureDisclosureRow, CODE_BASE as POSTURE_CODE_BASE } from './PostureDisclosure'
-import { MobileLoginCard } from './MobileLoginCard'
+import { PostureDisclosureRow, POSTURE_LINK_CLS, securityPostureQuery, CODE_BASE as POSTURE_CODE_BASE } from './PostureDisclosure'
+import { MobileConnectMethodsReadError } from './MobileConnectMethodsReadError'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
 
@@ -94,8 +94,6 @@ function tierLabel(tier: string): string {
   return tier
 }
 
-const SANDBOX_LINK_CLS = 'inline-flex items-center gap-0.5 rounded text-[12px] text-accent hover:underline focus-ring'
-
 /** The line under the row, with the next step on a line of its own: a link
  *  glued to the end of a translated sentence would be one sentence assembled
  *  from two catalog keys. Indented to the row's label.
@@ -149,7 +147,7 @@ function SandboxRow({ sandbox, loading, platform }: {
         row={row(i18nT('pages.settings.securityPanel.sandbox_off'), 'err')}
         text={i18nT('pages.settings.securityPanel.sandbox_off_note')}
       >
-        <Link to={AGENT_SANDBOX_PATH} data-testid="sandbox-row-link" className={SANDBOX_LINK_CLS}>
+        <Link to={AGENT_SANDBOX_PATH} data-testid="sandbox-row-link" className={POSTURE_LINK_CLS}>
           <span>{i18nT('pages.settings.securityPanel.ssh_agent_sandbox_link')}</span>
           <ChevronRight size={12} aria-hidden="true" className="shrink-0" />
         </Link>
@@ -171,7 +169,7 @@ function SandboxRow({ sandbox, loading, platform }: {
         target="_blank"
         rel="noopener noreferrer"
         data-testid="sandbox-row-link"
-        className={SANDBOX_LINK_CLS}
+        className={POSTURE_LINK_CLS}
       >
         <span>{i18nT('pages.settings.securityPanel.sandbox_guide_link')}</span>
         <ExternalLink size={11} aria-hidden="true" className="shrink-0" />
@@ -194,16 +192,12 @@ export function PostureSection() {
   const { data: dc, isError: dcError } = useQuery<DeniedCommandsData>({ queryKey: ['denied-commands'], queryFn: api.deniedCommands })
   // The posture registry supersedes the old flat `securityStats` counts — it
   // carries the same numbers PLUS the items behind them, so the panel reads one
-  // endpoint instead of two. Long staleTime: the controls are code-derived and
-  // only change on upgrade (the one runtime-variable count, denied_commands,
-  // comes from the `denied-commands` query above and is invalidated on mutation).
+  // endpoint instead of two. The counts are code-derived, except denied_commands,
+  // which comes from the `denied-commands` query above.
   // Its `sandbox` field follows config.json, so the config refresh frame and the
-  // reconnect re-read both invalidate this key (`hooks/websocket/serverState.ts`).
-  const { data: posture, isLoading: postureLoading, isError: postureError } = useQuery<SecurityPostureData>({
-    queryKey: ['security-posture'],
-    queryFn: api.securityPosture,
-    staleTime: 300_000,
-  })
+  // reconnect re-read both invalidate this key (`hooks/websocket/serverState.ts`);
+  // its audit control follows the live log, which `securityPostureQuery` re-reads.
+  const { data: posture, isLoading: postureLoading, isError: postureError } = useQuery(securityPostureQuery)
   const controls = posture?.controls ?? []
   // Enabled BUILT-INS only. `dc.effective_count` is builtins + user_added, which
   // is the right number for "rules enforced overall" but wrong for the posture
@@ -213,7 +207,7 @@ export function PostureSection() {
 
   return (
     <SettingsSection title={i18nT('pages.settings.securityPanel.live_security_posture')}>
-      <MobileLoginCard />
+      <MobileConnectMethodsReadError />
       {/* data-setting-label: deep-link anchor for the manual registry entry
         * (settingsManual.ts `security.live-security-posture`) — the section is
         * raw markup the extractor cannot see, so without this the highlight
@@ -233,9 +227,6 @@ export function PostureSection() {
             count is derived server-side from the control it describes, and
             clicking it reveals the concrete list. */}
         <div className="mt-1 pt-1 border-t border-border">
-          <div className="text-[12px] text-muted pb-1 leading-relaxed">
-            {i18nT('pages.settings.securityPanel.click_any_control_to_see_exactly_what_it_covers')}
-          </div>
           {postureError ? (
             // Read failure on a read-only status list → hand-off on.
             <ErrorNotice

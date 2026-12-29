@@ -12,19 +12,35 @@ import {
   SelectContent,
   SelectItem,
 } from '../../components/ui/select'
-import type { SkillBudgetResponse, SkillBudgetRow } from '../../types'
-import { fmtBytes, fmtCompact, fmtPercent } from '../../i18n/format'
+import type { SkillAllowanceSource, SkillBudgetResponse, SkillBudgetRow } from '../../types'
+import { fmtBytes, fmtCompact, fmtNumber, fmtPercent, joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { titleWords } from '../../utils/titleWords'
 
 type SortKey = 'cost' | 'size' | 'recent'
+
+/** One whole sentence per allowance and source, so no locale has to splice a
+ *  source phrase into a sentence it cannot reorder. */
+const indexAllowanceText = (chars: number, source: SkillAllowanceSource) => {
+  const values = { chars: fmtNumber(chars) }
+  if (source === 'policy') return i18nT('pages.overview.skillsTab.budget_index_allowance_policy', values)
+  if (source === 'config') return i18nT('pages.overview.skillsTab.budget_index_allowance_config', values)
+  return i18nT('pages.overview.skillsTab.budget_index_allowance_default', values)
+}
+
+const projectAllowanceText = (chars: number, source: SkillAllowanceSource) => {
+  const values = { chars: fmtNumber(chars) }
+  if (source === 'policy') return i18nT('pages.overview.skillsTab.budget_project_allowance_policy', values)
+  if (source === 'config') return i18nT('pages.overview.skillsTab.budget_project_allowance_config', values)
+  return i18nT('pages.overview.skillsTab.budget_project_allowance_default', values)
+}
 
 /** Humanize a skill name for display.
  *
  *  Deliberately identical to `SkillsTab`'s helper, applied to the same field:
  *  deriving this from `row.key` instead dropped the category segment, so one
  *  skill read differently in the browse list and here. */
-const displayName = (name: string) =>
-  name.replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+const displayName = (name: string) => titleWords(name.replace(/[-_]/g, ' '))
 
 /** Measured 30-day cost. null (an `always: true` skill, injected every turn but
  *  never recorded in the ledger) contributes nothing to sums or ordering. */
@@ -174,6 +190,17 @@ export default function SkillContextBudget({ onBack }: { onBack: () => void }) {
           {data.index_listed < data.index_total && (
             <> {i18nT('pages.overview.skillsTab.budget_startup_index_hidden')}</>
           )}
+        </p>
+      )}
+      {/* The two allowances in use and who set them: an operator who raised one,
+       *  or whose organization's policy did, sees which value won. */}
+      {data?.index_budget_chars != null && data.index_budget_source != null && (
+        <p className="text-[12.5px] text-muted mb-1" data-testid="skill-allowances">
+          {joinSentences([
+            indexAllowanceText(data.index_budget_chars, data.index_budget_source),
+            data.project_always_budget_chars != null && data.project_always_budget_source != null
+              && projectAllowanceText(data.project_always_budget_chars, data.project_always_budget_source),
+          ])}
         </p>
       )}
       <p className="text-[12.5px] text-muted mb-3">{i18nT('pages.overview.skillsTab.budget_why')}</p>

@@ -353,6 +353,8 @@ def _windows_chain_to_root(
 def _windows_process_descendant_identities(
     root_pid: int,
     candidate_pids: set[int] | None = None,
+    *,
+    inconclusive_chains: list[tuple[int, ...]] | None = None,
 ) -> list[ProcessDescendantIdentity] | None:
     """Return creation-time-bound Windows descendants or listener candidates.
 
@@ -363,6 +365,11 @@ def _windows_process_descendant_identities(
     unparseable order makes that candidate inconclusive. Unrelated helper
     siblings may appear or disappear without invalidating a stable listener
     owner's chain.
+
+    *inconclusive_chains*, when given, receives the candidate-to-root chain of
+    each candidate left inconclusive (each snapshot's non-empty chain where the
+    two differ, ``()`` on a cycle), so a caller can tell which part of the tree
+    went unproven.
     """
     try:
         first_map = _windows_process_parent_map()
@@ -409,15 +416,24 @@ def _windows_process_descendant_identities(
 
     identities: list[ProcessDescendantIdentity] = []
     inconclusive = False
+
+    def _unproven(chain: tuple[int, ...] | None) -> bool:
+        if inconclusive_chains is not None:
+            inconclusive_chains.append(chain or ())
+        return True
+
     for candidate_pid in candidates:
         first_chain = first_chains[candidate_pid]
         second_chain = second_chains[candidate_pid]
         if first_chain is None or second_chain is None:
-            inconclusive = True
+            inconclusive = _unproven(())
             continue
         if first_chain != second_chain:
             if first_chain or second_chain:
-                inconclusive = True
+                # A chain that is empty in one snapshot names a process that
+                # ended or was never below the root; the other chain says where.
+                for chain in (first_chain, second_chain):
+                    inconclusive = _unproven(chain) if chain else True
             continue
         if not first_chain:
             continue
@@ -427,7 +443,7 @@ def _windows_process_descendant_identities(
             or second_ids.get(process_pid) != first_ids[process_pid]
             for process_pid in first_chain
         ):
-            inconclusive = True
+            inconclusive = _unproven(first_chain)
             continue
         creation_order_valid = True
         creation_order_inconclusive = False
@@ -445,13 +461,13 @@ def _windows_process_descendant_identities(
                 creation_order_valid = False
                 break
         if creation_order_inconclusive:
-            inconclusive = True
+            inconclusive = _unproven(first_chain)
             continue
         if not creation_order_valid:
             continue
         start_id = first_ids[candidate_pid]
         if not isinstance(start_id, str):
-            inconclusive = True
+            inconclusive = _unproven(first_chain)
             continue
         identities.append(
             ProcessDescendantIdentity(

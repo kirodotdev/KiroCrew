@@ -21,8 +21,9 @@ The fix:
     (older remotes, or a gateway that isn't running) makes mint fall back to the
     candidate search, so nothing regresses.
 
-    A gateway serving from a non-default data home (``KIROCREW_HOME``) also leaves
-    ``gateway-<port>.home`` in the DEFAULT run dir, naming that home and its launcher,
+    A gateway serving from a non-default data home (``KIROCREW_HOME``), outside
+    ``--test-mode``, also leaves ``gateway-<port>.home`` in the DEFAULT run dir,
+    naming that home and its launcher,
     so a remote shell without ``KIROCREW_HOME`` runs that launcher when there is one
     and that home has a marker.
 
@@ -74,6 +75,7 @@ _MARKER_SUFFIX = ".bin"
 _PID_SUFFIX = ".pid"
 _START_SUFFIX = ".start"
 _SECRET_SUFFIX = ".secret"
+_LOGIN_HOST_SUFFIX = ".login-host"
 _MAX_PID_BYTES = 64
 #: Cap for the whole pid file: the digits plus surrounding whitespace and a
 #: trailing newline, with room to spare so a legitimate record is never
@@ -325,6 +327,36 @@ def listener_secret_path(port: int, host: str) -> Path:
     needs in order to know the credential belongs to the party it reached.
     """
     return _run_dir() / listener_secret_file_name(port, host)
+
+
+def write_login_host(port: int, address: str) -> bool:
+    """Best-effort: record the loopback address login links for *port* name, or clear it.
+
+    The gateway writes *address*, the loopback literal it holds, when it could
+    not hold the other family for any reason but the host lacking it:
+    ``localhost`` can then reach another process on that family, so a link
+    carrying a credential names the held literal instead. Any other outcome
+    passes ``""``, which removes the record, including one a crashed generation
+    left. Never raises: without the record every link names ``localhost``.
+    Returns whether the record now says what was asked, so a caller that relies
+    on it can act on a failed write.
+    """
+    try:
+        path = _run_dir() / f"{_MARKER_PREFIX}{int(port)}{_LOGIN_HOST_SUFFIX}"
+        if address:
+            atomic_write(path, address + "\n", mode=0o600)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("Could not record the login-link host for port %s: %s", port, exc)
+        return False
+    return True
+
+
+def read_login_host(port: int) -> str:
+    """The loopback literal :func:`write_login_host` recorded for *port*, or ``""``."""
+    address = _read_sidecar(port, _LOGIN_HOST_SUFFIX)
+    return address if address in ("127.0.0.1", "::1") else ""
 
 
 def read_secret(port: int) -> str:
@@ -855,6 +887,11 @@ def _record_names_another_live_gateway(port: int, pid: int) -> bool:
         return False
     if not platform_compat.pid_exists(recorded_pid):
         return False
+    if platform_compat.pid_is_zombie(recorded_pid) is True:
+        # Exited, not yet reaped: on a host whose PID 1 never reaps (a container
+        # started on a plain command) a crashed pod's gateway stays a zombie with
+        # its start time readable, and it serves no port.
+        return False
     if pid == os.getpid() and platform_compat.is_exec_supervisor_of_this_process(recorded_pid):
         # An in-app restart through a supervising launcher leaves the previous
         # image alive as this gateway's ancestor, token unchanged, now running
@@ -907,7 +944,7 @@ def write_identity_record(port: int) -> None:
             logger.warning("Could not write the pid record for port %s: %s", port, e)
 
 
-def write_marker(port: int) -> None:
+def write_marker(port: int, *, publish_pointer: bool = True) -> None:
     """Best-effort: record that this gateway serves *port*, plus its pid.
 
     Writes up to four files, then prunes markers left by earlier runs on other ports:
@@ -943,7 +980,9 @@ def write_marker(port: int) -> None:
     the lock removes the pointer instead. A default-home gateway unlinks its port's
     pointer, whoever wrote it. Neither happens unless this process published a
     listener covering 127.0.0.1 on the port, mint's IPv4 target; that skip is
-    logged too.
+    logged too. With *publish_pointer* false (a ``--test-mode`` gateway) the
+    default run dir is not touched at all: a throwaway test gateway is not a
+    crew a remote mint should reach.
 
     The start file is written FIRST. Both orders fail closed — a pid without a
     token reads as unproven, and a token without a pid is never consulted — but
@@ -996,7 +1035,9 @@ def write_marker(port: int) -> None:
             atomic_write(marker_path(port), (launcher + "\n") if launcher else "", mode=0o600)
             _write_identity_files(port, pid)
             pointer = _DEFAULT_RUN_DIR / f"{_MARKER_PREFIX}{int(port)}.home"
-            if published_listeners(port).isdisjoint(_LOOPBACK_FAMILY_BINDS["v4"]):
+            if not publish_pointer:
+                logger.debug("No pointer for port %s: the gateway does not publish one", port)
+            elif published_listeners(port).isdisjoint(_LOOPBACK_FAMILY_BINDS["v4"]):
                 logger.info("No pointer for port %s: no published listener covers 127.0.0.1", port)
             elif (config_dir() / RUN_DIR_NAME).resolve() == _DEFAULT_RUN_DIR.resolve():
                 pointer.unlink(missing_ok=True)
@@ -1255,7 +1296,9 @@ def clear_marker(port: int) -> None:
 
     The start identity goes with the pid it attests: on its own it names nothing,
     and leaving it beside a pid file a later gateway rewrites is exactly the
-    stale-token pairing the freshness check exists to refuse.
+    stale-token pairing the freshness check exists to refuse. So does the
+    login-link host record (:func:`write_login_host`), which describes this
+    generation's binds.
 
     The credentials go too -- the port-keyed one, and the listener-keyed entries
     THIS PROCESS published (:func:`note_published_listener`). Each names a
@@ -1283,6 +1326,7 @@ def clear_marker(port: int) -> None:
         _start_path_for(pid_path(port)),
         secret_path(port),
         *(listener_secret_path(port, address) for address in published_listeners(port)),
+        _run_dir() / f"{_MARKER_PREFIX}{int(port)}{_LOGIN_HOST_SUFFIX}",
     ):
         try:
             path.unlink(missing_ok=True)

@@ -58,9 +58,30 @@ test("posixDescendantPids returns [] when ps never exits", async (t) => {
   assert.deepStrictEqual(await pending, []);
 });
 
+// Why the real-tree test cannot run here, or null. It needs a /bin/ps that
+// lists this process with its parent: a sandbox may have no ps, or a ps that
+// reads another pid namespace, and the helper then answers [] by design.
+function realPsUnavailable() {
+  return new Promise((resolve) => {
+    execFile("/bin/ps", ["-A", "-o", "pid=,ppid="], (error, stdout) => {
+      if (error) return resolve(`/bin/ps cannot run here: ${error.code || error.message}`);
+      const listed = String(stdout).split("\n").some((line) => {
+        const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+        return pid === process.pid && ppid === process.ppid;
+      });
+      resolve(listed ? null : "/bin/ps does not list this process: it reads another pid namespace");
+    });
+  });
+}
+
 test("posixDescendantPids finds a gateway a shim forked, on a real process tree", {
   skip: process.platform === "win32",
-}, async () => {
+}, async (t) => {
+  const unavailable = await realPsUnavailable();
+  if (unavailable) {
+    t.skip(unavailable);
+    return;
+  }
   // shim (our child) -> gateway (its child). The shim does NOT exec.
   const gatewayCode = "setInterval(()=>{}, 1e9)";
   const shimCode = "const c=require('child_process').spawn(process.execPath,['-e',"

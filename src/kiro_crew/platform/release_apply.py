@@ -23,7 +23,10 @@ The order is fixed:
    ``agent.kas_bundle`` says: no update switches to a release without its engine
    (the engine guarantee). A host the engine cannot run on at all is the
    one exception, reported by the child, which exits 0;
-3. only then is the release switched to: the wheel engine promotes the stable
+3. the wheel route then has the new tree do what its first start would wait for
+   (:mod:`kiro_crew.first_start_prep`), while the old version still serves. Only a
+   cancel stops the update here;
+4. only then is the release switched to: the wheel engine promotes the stable
    link, the git callers restart. A failed or timed-out engine install fails the
    update before that switch, and the old version keeps running.
 
@@ -56,10 +59,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, overload
 
-from kiro_crew import dep_sync, extras
+from kiro_crew import dep_sync, extras, step_progress
 from kiro_crew.config.paths import data_home
 from kiro_crew.platform.wheel_engine_build_child import _redacted_detail, _spawn_build_child
-from kiro_crew.platform.wheel_engine_contract import ApplyCancel, WheelUpdateError, _BuildContext
+from kiro_crew.platform.wheel_engine_contract import (
+    ApplyCancel,
+    WheelUpdateCancelled,
+    WheelUpdateError,
+    _BuildContext,
+)
 from kiro_crew.platform_compat import trusted_system_path
 
 logger = logging.getLogger(__name__)
@@ -83,7 +91,16 @@ DATA_HOME_ENV = "KIROCREW_HOME"
 
 #: The progress line both routes show while the engine step runs.
 ENGINE_STEP_MESSAGE = "Installing the KAS engine the new version pins…"
+#: What the engine step's errors and "still running" lines call it.
+_ENGINE_STEP = "the KAS engine install"
 
+
+#: The new release's own preparation of its first start, on its own interpreter.
+FIRST_START_ARGS = ("-I", "-P", "-m", "kiro_crew.first_start_prep")
+#: Its bound. It takes about 20 s, most of it at low priority.
+FIRST_START_TIMEOUT_SECS = 300.0
+#: The progress line of that step.
+FIRST_START_MESSAGE = "Preparing the new version's first start…"
 
 #: What argparse prints when the target release predates the engine step: one with
 #: no ``kas`` command at all, or one whose ``kas install`` has no ``--if-in-use``.
@@ -163,7 +180,7 @@ def _install_engine(python: Path, ctx: _BuildContext) -> None:
     rc, _out, err = _spawn_build_child(
         [str(python), *ENGINE_INSTALL_ARGS],
         ENGINE_INSTALL_TIMEOUT_SECS,
-        "the KAS engine install",
+        _ENGINE_STEP,
         ctx=ctx,
         want_stdout=True,
         env_overrides=_data_home_env(),
@@ -174,6 +191,33 @@ def _install_engine(python: Path, ctx: _BuildContext) -> None:
         detail = _redacted_detail(err)
         raise EngineInstallError(
             f"the new version's KAS engine install exited {rc}" + (f": {detail}" if detail else "")
+        )
+
+
+def _prepare_first_start(python: Path, ctx: _BuildContext) -> None:
+    """Have the new release do on *python* what its first start would wait for.
+
+    Best effort: a failure costs the first start some seconds, so it is logged and the
+    update goes on. A target release without the module is one such failure. A cancel
+    propagates.
+    """
+    try:
+        rc, _out, err = _spawn_build_child(
+            [str(python), *FIRST_START_ARGS],
+            FIRST_START_TIMEOUT_SECS,
+            "the preparation of the first start",
+            ctx=ctx,
+        )
+    except WheelUpdateCancelled:
+        raise
+    except WheelUpdateError as exc:
+        logger.info("The new version's first start was not prepared: %s", exc)
+        return
+    if rc != 0:
+        logger.info(
+            "The new version's first start was not prepared (exit %s): %s",
+            rc,
+            _redacted_detail(err),
         )
 
 
@@ -193,10 +237,11 @@ def _apply_git(release: GitRelease) -> int:
         # gateway's own environment, as dep_sync's pip step there does; refusing
         # it would fail every git update on a platform that route supports.
         trusted = release.trusted_env and trusted_system_path() is not None
+        still = step_progress.still_running(_ENGINE_STEP, lambda m: release.emit(m, False))
         try:
             _install_engine(
                 release.target_py,
-                _BuildContext(cancel=release.cancel, trusted_env=trusted),
+                _BuildContext(cancel=release.cancel, trusted_env=trusted, progress=still),
             )
         except WheelUpdateError as exc:
             release.emit(
@@ -219,9 +264,13 @@ def _apply_wheel(release: WheelRelease) -> Path:
 
     def _engine(tree: Path, ctx: _BuildContext) -> None:
         release.progress(ENGINE_STEP_MESSAGE)
+        still = step_progress.still_running(_ENGINE_STEP, release.progress)
         # The managed venv is POSIX-only; the wheel engine spells its
         # interpreter the same way when it builds the tree.
-        _install_engine(tree / "bin" / "python3", ctx)
+        python = tree / "bin" / "python3"
+        _install_engine(python, dataclasses.replace(ctx, progress=still))
+        release.progress(FIRST_START_MESSAGE)
+        _prepare_first_start(python, ctx)
 
     tree = wheel_engine.apply_wheel_update(
         channel=release.channel,

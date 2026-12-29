@@ -13,13 +13,12 @@ vi.mock('../api/client', async importOriginal => {
       ...mod.api,
       kasLoginStatus: vi.fn(),
       kirocrewConfig: vi.fn(),
+      viewerOwnerOk: vi.fn(async () => true),
       kasLoginSources: vi.fn().mockResolvedValue({
         active: 'none',
         kiro_crew: { stored: false },
-        kiro_cli: { stored: false, usable: false },
+        kiro_cli: { stored: false },
         name_pending: false,
-        same_account: null,
-        can_use_kiro_cli: false,
       }),
     },
   }
@@ -27,6 +26,7 @@ vi.mock('../api/client', async importOriginal => {
 
 const kasLoginStatus = vi.mocked(api.kasLoginStatus)
 const kirocrewConfig = vi.mocked(api.kirocrewConfig)
+const viewerOwnerOk = vi.mocked(api.viewerOwnerOk)
 type Cfg = Awaited<ReturnType<typeof api.kirocrewConfig>>
 
 const SIGNED_OUT: KasLoginStatus = {
@@ -59,6 +59,8 @@ describe('KiroAccountUnlocks', () => {
   beforeEach(() => {
     kasLoginStatus.mockReset()
     kirocrewConfig.mockReset()
+    viewerOwnerOk.mockReset()
+    viewerOwnerOk.mockResolvedValue(true)
   })
 
   it('lists what the account unlocks under the signed-out choices', async () => {
@@ -152,6 +154,22 @@ describe('KiroAccountUnlocks', () => {
       expect(within(row).getByText('Not active')).toBeInTheDocument()
       expect(within(row).queryByText('Active')).toBeNull()
       expect(within(row).queryByRole('link')).toBeNull()
+    }
+  })
+
+  it("points a Shared Crew teammate at the Crew's owner, not a fresh sign-in, when the sign-in lapsed", async () => {
+    viewerOwnerOk.mockResolvedValue(false)
+    kasLoginStatus.mockResolvedValue({ ...SIGNED_IN, usable: false })
+    kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'kas' } } as Cfg)
+    renderWithProviders(<KiroAccountUnlocksCard />)
+    // The card waits on the status and config reads; the owner read answers separately.
+    expect(await screen.findAllByText("Ask the Crew's owner to sign this Crew in again.")).toHaveLength(ROW_IDS.length)
+    for (const id of ROW_IDS) {
+      const row = screen.getByTestId(id)
+      expect(row).toHaveAttribute('data-state', 'missing')
+      expect(within(row).getByText("Ask the Crew's owner to sign this Crew in again.")).toBeInTheDocument()
+      expect(within(row).queryByText('Sign in again to use it.')).toBeNull()
+      expect(within(row).getByText('Not active')).toBeInTheDocument()
     }
   })
 

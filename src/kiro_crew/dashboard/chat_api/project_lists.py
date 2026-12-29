@@ -139,13 +139,18 @@ def _load_favorite_projects(*, strict: bool = False) -> list[str]:
     DISPLAY, but `strict=True` raises `FavoritesUnreadable` instead: the write paths
     pass it, because writing back an empty snapshot would silently replace the
     user's whole list, which unlike the recents window cannot be rebuilt.
+
+    The read goes through `read_bytes_with_retry`, as the recents load does, so a
+    Windows sharing violation from a handle outside this process (an indexer or an
+    AV scanner on the file a write just renamed into place) is retried rather than
+    read as an unreadable list.
     """
 
     fp = _favorite_projects_path()
     if not fp.is_file():
         return []
     try:
-        stored = json.loads(fp.read_text(encoding="utf-8"))
+        stored = json.loads(read_bytes_with_retry(fp).decode("utf-8"))
     except Exception as exc:
         if strict:
             raise FavoritesUnreadable(str(exc)) from exc
@@ -312,8 +317,8 @@ async def api_favorite_project_add(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "path must be a string", "code": "path_not_a_string"}, status=400
         )
-    path = path.strip()
-    if not path:
+    # Kept as sent: a folder name can end in a space.
+    if not path.strip():
         return web.json_response({"error": "path is required", "code": "path_required"}, status=400)
     path, is_dir, sensitive = await asyncio.to_thread(_probe_favorite_candidate, path)
     if not is_dir:
@@ -364,8 +369,8 @@ async def api_favorite_project_remove(request: web.Request) -> web.Response:
     denied = deny_non_dashboard_caller(request, "favorite_project_remove")
     if denied is not None:
         return denied
-    path = (request.query.get("path") or "").strip()
-    if not path:
+    path = request.query.get("path") or ""
+    if not path.strip():
         return web.json_response({"error": "path is required", "code": "path_required"}, status=400)
     try:
         dirs = await asyncio.to_thread(_remove_favorite_project, path)

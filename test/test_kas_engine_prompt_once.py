@@ -88,7 +88,6 @@ def _crews_own_engine(monkeypatch, tmp_path, version: str) -> None:
         acp_server=engine / "acp-server.js",
         root=engine,
     )
-    monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: True)
     monkeypatch.setattr(acp_kas_bundle, "installed_bundle", lambda: bundle)
     monkeypatch.setattr(acp_kas_bundle, "engine_roots", lambda: [engine])
     monkeypatch.setattr(kas_harness, "ensure_engine_bundle_cache", lambda argv, **_kw: None)
@@ -159,6 +158,40 @@ async def test_a_bots_worker_on_crews_own_engine_gets_its_inline_prompt_once(
     assert PERSONA not in wire_message
     # The document is still named, so the model knows where its prompt came from.
     assert f"{AGENT}.json#prompt]" in wire_message
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["engine-holds-it", "no-record"])
+@pytest.mark.asyncio
+async def test_a_bots_chat_has_its_prompt_once_after_a_compaction(env, held):
+    """Its essentials carry the persona whenever the engine's record does not."""
+    from test_critical_rules_ask_held import _Wire
+
+    (env.project / ".kiro" / "agents" / f"{AGENT}.json").write_text(
+        json.dumps({"name": AGENT, "prompt": PERSONA}), encoding="utf-8"
+    )
+    wire = _Wire(ACP_BACKEND_KAS, env.project)
+    if held:
+        wire.native_context_documents[f"template://{AGENT}#prompt"] = PERSONA
+    target = AcpSessionProvider(wire, wire)
+    for fresh in (True, False):
+        message = env.builder.build_message(
+            "CURRENT_REQUEST",
+            fresh,
+            "dashboard:worker",
+            memory_store=env.store,
+            member=env.member,
+            agent=AGENT,
+            context_provider=target,
+            project=str(env.project),
+            needs_reinjection=not fresh,
+        )[0]
+        async for _ in target.essential_delivery.stream(
+            message, wire.stream_events, lambda: target.context_incarnation
+        ):
+            pass
+    after = wire.sent[-1]
+    assert after.count(PERSONA) == (0 if held else 1)
+    assert f"{AGENT}.json#prompt]" in after
 
 
 @pytest.mark.asyncio

@@ -197,6 +197,7 @@ class TestSelectiveStaging:
         the staging dir must still be created so the manifest write does not fail.
         """
         (src / "crons.json").unlink(missing_ok=True)
+        (src / "cron-store" / "crons.json").unlink(missing_ok=True)
         snap = _extract(_snapshot(tmp_path / "out", ["--components", "crons"]), tmp_path / "x5")
         m = json.loads((snap / "MANIFEST.json").read_text(encoding="utf-8"))
         assert m["components"] == {"crons": "unresolved"}

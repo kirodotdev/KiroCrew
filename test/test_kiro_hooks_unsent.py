@@ -155,9 +155,7 @@ class TestUnsentHookDocuments:
         assert kiro_hooks._document_audit_muted.get() is False
 
 
-# --------------------------------------------------------------------------- #
 # GET /api/kiro-hooks
-# --------------------------------------------------------------------------- #
 _P_AGENTS_DIR = "kiro_crew.agent.KIRO_AGENTS_DIR"
 _P_DEFAULTS = "kiro_crew.dashboard.handlers.hooks._shipped_defaults"
 _P_CONFIG = "kiro_crew.agent._mc_config_path"

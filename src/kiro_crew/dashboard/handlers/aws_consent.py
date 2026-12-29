@@ -73,22 +73,26 @@ async def _deny_non_owner(request: web.Request, operation: str) -> web.Response 
     """
     if is_owner_dashboard_request(request):
         return None
+    claim = request.get("app")
     # Names the calling APP, never a credential -- worded to say so plainly, since
     # "token" in a logger literal reads as a possible secret to the SAST rule.
     logger.warning(
         "refused %s: confirming AWS charges is a dashboard owner action (app=%s)",
         operation,
-        request.get("app"),
+        claim,
     )
     # Off the event loop. ``audit_decision`` writes the security event log, and
     # the first write on a fresh gateway also initialises it, so a large or
     # corrupt log tail would make one refused request stall the requests behind
-    # it and the heartbeat.
+    # it and the heartbeat. The app claim lands as the row's ``metadata.app``, so
+    # a refused app's row names it, as the shared owner gate's row does; a
+    # dashboard session's ``""`` and an internal caller's absent claim add no key.
     await asyncio.to_thread(
         aws_consent.audit_decision,
         "*",
         outcome="denied",
         detail=f"{operation}: non-owner caller refused",
+        app=claim if isinstance(claim, str) else "",
     )
     # Deny decision made above; only the response label changes for a signed
     # pre-owner bootstrap subject (see stale_owner_session_response).
@@ -132,9 +136,9 @@ async def _effective_target(
         return _vc.aws_profile, _vc.region
 
     if service in (aws_consent.SERVICE_S3, aws_consent.SERVICE_COST_EXPLORER):
-        # AWS Control's paid services run against a HEALTHY key of the account
-        # the deploy profile registry's default entry names, chosen by
-        # ``accounts._pick_profile`` — the same resolution the engine uses for
+        # An app's paid services run against a HEALTHY key of the account the
+        # deploy profile registry's default entry names, chosen by the app's
+        # account policy — the same resolution the app uses for
         # the call itself, so the confirmation names the key that would really
         # bill. That resolver also owns the degraded answer (name the registry
         # default so the card can say why nothing is authorizable) and the
@@ -156,7 +160,7 @@ async def _effective_target(
         # two cards loads it first anyway -- and paying it is the point, since
         # health is exactly what a registry-only read cannot see.
         #
-        # That policy is the aws-control app's, asked through the
+        # That policy is an app's, asked through the
         # ``aws_account_policy`` seam so core never imports the app. With no app
         # providing it the answer is the empty profile below, the same one a
         # failed resolution degrades to.
@@ -275,7 +279,7 @@ async def api_aws_consent_get(request: web.Request) -> web.Response:
     # reconcile_drift is pinned to this grant's id, so a replacement recorded
     # mid-probe -- even one for the SAME target -- is never judged by its
     # predecessor's evidence. The other services' targets come from live
-    # config, and their drift check stays the unpinned one it was.
+    # config, so their drift check is not pinned to a grant.
     pre_probe = None
     if service == aws_consent.SERVICE_BEDROCK_KB:
         pre_probe = await asyncio.to_thread(aws_consent.read_grant, service)
@@ -283,7 +287,17 @@ async def api_aws_consent_get(request: web.Request) -> web.Response:
 
     # Drift check BEFORE reading the grant back, so a revoked-as-stale grant is
     # reported as absent in this same response instead of one request later.
-    if service != aws_consent.SERVICE_BEDROCK_KB:
+    if service in (aws_consent.SERVICE_S3, aws_consent.SERVICE_COST_EXPLORER):
+        # With no app to name the account's key the target is the default credential
+        # chain, whose account says nothing about a grant for a named profile.
+        drifted = await asyncio.to_thread(
+            aws_consent.reconcile_drift,
+            service,
+            identity,
+            probed_profile=profile,
+            probed_region=region,
+        )
+    elif service != aws_consent.SERVICE_BEDROCK_KB:
         drifted = await asyncio.to_thread(aws_consent.reconcile_drift, service, identity)
     elif pre_probe is not None:
         # The probed target is passed through so reconcile_drift only judges a

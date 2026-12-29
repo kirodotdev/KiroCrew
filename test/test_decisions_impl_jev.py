@@ -185,9 +185,18 @@ class TestRequestShape:
         """``provider.api_key`` is agent-writable: a literal there could be any
         secret the agent read, so it is not a credential and nothing is sent."""
         rec = _Recorder(body=_ok_body({"is_urgent": _yes()}))
-        with pytest.raises(JevProtocolError, match="no api key"):
+        with pytest.raises(JevProtocolError, match="no api key") as raised:
             asyncio.run(_run(rec, [URGENT], api_key="sk-live-abc"))
         assert rec.requests == []
+        # Not "No key" on the Decisions card: a saved key would not be read either.
+        assert not hasattr(raised.value, "failure")
+
+    def test_a_reference_to_another_entry_is_not_a_missing_key(self):
+        rec = _Recorder(body=_ok_body({"is_urgent": _yes()}))
+        with pytest.raises(JevProtocolError, match="no api key") as raised:
+            asyncio.run(_run(rec, [URGENT], api_key="secret://ANOTHER_KEY"))
+        assert rec.requests == []
+        assert not hasattr(raised.value, "failure")
 
     @pytest.mark.parametrize(
         "model",
@@ -641,8 +650,9 @@ class TestFailures:
     def test_no_api_key_raises_before_any_request(self):
         """An empty bearer would come back 401 and be indistinguishable from a bad key."""
         rec = _Recorder(body=_ok_body({"is_urgent": _yes(0.1)}))
-        with pytest.raises(JevProtocolError, match="no api key"):
+        with pytest.raises(JevProtocolError, match="no api key") as raised:
             asyncio.run(_run(rec, [URGENT], api_key=""))
+        assert raised.value.failure == "no_key"
         assert rec.requests == [], "nothing may reach the network without a key"
 
     def test_no_questions_raises(self):
@@ -782,7 +792,8 @@ class TestResolveApiKey:
             constructed == []
         ), "only TYPESAFE_API_KEY may be read; nothing else touches the vault"
 
-    def test_a_vault_error_resolves_to_empty_rather_than_raising(self, monkeypatch, tmp_path):
+    def test_a_vault_that_cannot_be_read_is_not_a_missing_key(self, monkeypatch, tmp_path):
+        """The key may be there, so the Decisions card must not ask for one."""
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
         import kiro_crew.secrets.vault as vault_mod
 
@@ -791,7 +802,10 @@ class TestResolveApiKey:
                 raise OSError("vault key unreadable")
 
         monkeypatch.setattr(vault_mod, "SecretVault", _Vault)
-        assert resolve_api_key("secret://ANY") == ""
+        with pytest.raises(JevProtocolError, match="vault could not be read") as raised:
+            resolve_api_key("secret://TYPESAFE_API_KEY")
+        assert not hasattr(raised.value, "failure")
+        assert "unreadable" not in str(raised.value)
 
 
 # Defaults
@@ -1487,7 +1501,22 @@ class TestForwardProxy:
         monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
         assert asyncio.run(impl_jev._proxy_for(endpoint)) is None
 
-    def test_a_socks_proxy_is_not_passed_to_the_client(self, monkeypatch):
-        # httpx needs its socks extra for one, which the product does not ship.
-        monkeypatch.setenv("HTTPS_PROXY", "socks5://proxy.invalid:1080")
-        assert asyncio.run(impl_jev._proxy_for("https://decisions.invalid/v1/systemone")) is None
+    @pytest.mark.parametrize("variable", ["HTTPS_PROXY", "ALL_PROXY"])
+    def test_a_schemeless_proxy_with_userinfo_is_an_http_proxy(self, monkeypatch, variable):
+        # httpx is not aiohttp: it reads ``user:pw@host:port`` as an HTTP proxy, as on main.
+        for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+            monkeypatch.delenv(name.lower(), raising=False)
+        monkeypatch.setenv(variable, "kc:pw@proxy.invalid:3128")
+        assert (
+            asyncio.run(impl_jev._proxy_for("https://decisions.invalid/v1/systemone"))
+            == "http://kc:pw@proxy.invalid:3128"
+        )
+
+    def test_an_unsupported_proxy_refuses_a_direct_connection(self, monkeypatch):
+        # httpx needs its socks extra for SOCKS and cannot speak FTP either.
+        monkeypatch.setenv("HTTPS_PROXY", "socks5://user:secret@proxy.invalid:1080")
+        with pytest.raises(impl_jev.ProviderProtocolError) as caught:
+            asyncio.run(impl_jev._proxy_for("https://decisions.invalid/v1/systemone"))
+        assert "socks5://proxy.invalid:1080" in str(caught.value)
+        assert "user:secret" not in str(caught.value)

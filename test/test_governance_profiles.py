@@ -1725,9 +1725,7 @@ def test_resolution_is_checked_before_bind_lookups(profiles_dir, monkeypatch):
     assert not looked_up, "resolution must be checked BEFORE any bind lookup"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # fallback_profile_names — visibility into which profiles are deny-all fallbacks
-# ──────────────────────────────────────────────────────────────────────────
 
 
 def test_fallback_profile_names_empty_on_valid_profiles(profiles_dir):

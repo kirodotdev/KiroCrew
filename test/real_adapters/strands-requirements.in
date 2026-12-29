@@ -4,5 +4,5 @@
 # floor that release requires. Regenerate with:
 #   uv pip compile --python-version 3.12 --generate-hashes --no-header \
 #     -o strands-requirements.txt strands-requirements.in
-strands-harness==0.6.0
-strands-agents==1.67.0
+strands-harness==0.7.0
+strands-agents==1.69.0

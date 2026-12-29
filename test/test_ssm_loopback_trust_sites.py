@@ -20,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import source_corpus
 from aiohttp.test_utils import make_mocked_request
 from source_corpus import untraced
 
@@ -101,8 +102,21 @@ PREDICATE_SITES = {
     # has marked what it admits, so the predicate refuses an SSM request here. The
     # router that serves the recorded port still refuses by listener first.
     "apps/pane_ports.py": 1,
+    # ``pod_open`` hands out a pod link on this machine's loopback only to a browser on
+    # it (``host_pods_sdk.browser_here``): it runs inside token auth, after the SSM gate
+    # has marked what it admits, so the predicate refuses an SSM request here.
+    "apps/host_pods_sdk.py": 1,
     "dashboard/file_api/desktop.py": 1,
-    "dashboard/handlers/core.py": 2,
+    # A Bot's chat app tokens are written from the gateway's own machine only, as
+    # every channel settings save is; runs inside token auth.
+    "dashboard/handlers/bot_channels.py": 1,
+    "dashboard/handlers/core.py": 1,
+    # The second is ``/api/ready``'s ``page_ready``: the SSM listener admits or refuses
+    # every path before the probe bypass, so its mark is set by then.
+    "dashboard/liveness.py": 2,
+    # Before the SSM gate exists. A start that configures it is never a staged one, and
+    # the stage answers by its own token check like the whole application.
+    "dashboard/first_stage.py": 1,
     "dashboard/handlers/external_terminal.py": 1,
     "dashboard/handlers/knowledge_sources.py": 1,
     "dashboard/handlers/secrets.py": 1,
@@ -113,6 +127,12 @@ PREDICATE_SITES = {
     # Local authorization's four routes: token auth admits an SSM request and sets
     # its mark before the method-scoped bypass these routes pass through.
     "dashboard/routes/local_authorization.py": 1,
+    # The embed page's routes: an SSM request reaches these handlers with the SSM
+    # gate's mark set, so the predicate refuses it here.
+    "dashboard/crew_api_embed.py": 1,
+    # Making and renewing the owner's remote credential: runs inside token auth, after
+    # the SSM gate's mark. ``test_crew_api_owner_remote.py`` sends both as an SSM guest.
+    "dashboard/crew_api_entry_grants.py": 1,
     "dashboard/crew_api_auth.py": 2,
     "dashboard/messaging_api/discord_settings.py": 2,
     "dashboard/messaging_api/feishu_settings.py": 3,
@@ -135,14 +155,11 @@ RAW_LOOPBACK_SITES = {
     # Internal-secret paths. The SSM gate refuses X-Internal-Secret and strict
     # internal paths before any of this runs.
     "dashboard/token_auth.py": 1,
-    # Each of these also requires the internal secret, X-Local-Secret or
-    # ``internal_auth``, none of which an SSM guest holds.
-    "apps/builtins/dev_fleet/agent_pod_api.py": 1,
     # ``ctx.is_local_internal_caller``: ``internal_auth`` decides, an SSM-admitted
     # request is refused, and loopback only narrows a verified caller further.
     "apps/local_caller_sdk.py": 1,
-    "dashboard/handlers/core.py": 2,
-    "dashboard/handlers/core_local_token.py": 1,
+    "dashboard/handlers/core.py": 1,
+    "dashboard/local_secret_routes.py": 2,
     "dashboard/handlers/external_terminal.py": 1,
     "dashboard/handlers/relay_viewer.py": 1,
     "dashboard/handlers/search_segment.py": 1,
@@ -162,9 +179,11 @@ def _call_sites() -> tuple[dict[str, int], dict[str, int]]:
     # The walk only parses source text and runs no package code, so pausing the
     # coverage tracer loses no measured line.
     with untraced():
-        for path in SRC.rglob("*.py"):
-            rel = path.relative_to(SRC).as_posix()
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        for path, _text, tree in source_corpus.parsed_candidates(
+            require_any=("is_direct_local_request", "is_loopback"), skip_syntax_errors=False
+        ):
+            rel = path.relative_to(source_corpus.src_root()).as_posix()
+            for node in ast.walk(tree):
                 if not isinstance(node, ast.Call):
                     continue
                 func = node.func
@@ -197,10 +216,9 @@ def test_every_loopback_trust_site_is_classified() -> None:
 def test_the_raw_sites_that_grant_something_read_the_marker_or_a_secret() -> None:
     """The secret-or-marker claim above is checked, not just stated."""
     needs_secret_or_marker = {
-        "apps/builtins/dev_fleet/agent_pod_api.py",
         "apps/local_caller_sdk.py",
         "dashboard/handlers/core.py",
-        "dashboard/handlers/core_local_token.py",
+        "dashboard/local_secret_routes.py",
         "dashboard/handlers/external_terminal.py",
         "dashboard/handlers/relay_viewer.py",
         "dashboard/handlers/search_segment.py",

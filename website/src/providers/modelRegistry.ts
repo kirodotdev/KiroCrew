@@ -14,6 +14,7 @@ type Entry = {
   window: number
   default?: boolean
   supports_effort?: boolean
+  supports_image?: boolean
   supports_auto?: boolean
   released_at?: string
   aliases?: string[]
@@ -127,6 +128,15 @@ export function supportsEffort(name: string): boolean | null {
   const key = canonicalKey(name)
   if (key === null) return null
   const declared = REGISTRY[key].supports_effort
+  return declared === undefined ? null : Boolean(declared)
+}
+
+/** Registry-declared image-input support, or `null` when the row declares none
+ *  or the id is unregistered; mirrors `model_registry.supports_image`. */
+export function supportsImage(name: string): boolean | null {
+  const key = canonicalKey(name)
+  if (key === null) return null
+  const declared = REGISTRY[key].supports_image
   return declared === undefined ? null : Boolean(declared)
 }
 

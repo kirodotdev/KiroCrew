@@ -22,6 +22,27 @@ test("writes dump file and returns ok on success", async () => {
   assert.match(writes[0][1], /frozen_frame/);
 });
 
+test("the default runner starts py-spy with no console window on Windows", async (t) => {
+  // pyspy-dump.js binds child_process.execFile when it loads, so load a fresh copy under the mock.
+  const calls = [];
+  t.mock.method(require("node:child_process"), "execFile", (file, args, options, cb) => {
+    calls.push(options);
+    cb(null, "Thread 0x1 (idle)\n", "");
+  });
+  const modPath = require.resolve("../pyspy-dump");
+  delete require.cache[modPath];
+  t.after(() => { delete require.cache[modPath]; });
+  const res = await require("../pyspy-dump").capturePySpyDump({
+    pid: 4242,
+    dumpDir: "/tmp/dumps",
+    bin: "py-spy",
+    writeFileSync: () => {},
+  });
+  assert.strictEqual(res.ok, true);
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].windowsHide, true);
+});
+
 test("returns ok:false with install hint when py-spy is missing (ENOENT)", async () => {
   const err = new Error("spawn py-spy ENOENT");
   err.code = "ENOENT";

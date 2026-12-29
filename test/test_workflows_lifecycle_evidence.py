@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import sys
 from datetime import datetime
 
 import pytest
@@ -70,9 +71,7 @@ GOOD_SCRIPT = (
 )
 
 
-# --------------------------------------------------------------------------- #
 # (1) HOST per-event clock, separate from the fixed script ctx.now
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -110,9 +109,7 @@ async def test_host_event_clock_is_deterministic_when_patched(monkeypatch) -> No
     assert all(s != NOW_SENTINEL for s in stamps)
 
 
-# --------------------------------------------------------------------------- #
 # (2) Restart writeback through a real WorkflowRunStore on disk
-# --------------------------------------------------------------------------- #
 
 
 def _seed_running(base_dir, run_id: str = "wf_r1", **overrides) -> None:
@@ -216,9 +213,7 @@ def test_demoted_host_run_remains_reopenable_after_writeback(tmp_path) -> None:
     assert reg.get("wf_host").status == STATUS_RUNNING
 
 
-# --------------------------------------------------------------------------- #
 # (3) Caller cancellation drains cleanup BEFORE the terminal event
-# --------------------------------------------------------------------------- #
 
 
 def _assert_terminal_after_cleanup(res) -> None:
@@ -346,9 +341,7 @@ async def test_cancel_drains_async_cleanup_that_raises_without_unhandled_error()
     assert unhandled == []
 
 
-# --------------------------------------------------------------------------- #
 # (4a) Agent-return matrix: the engine pins the payload, not its business meaning
-# --------------------------------------------------------------------------- #
 
 _ONE_CALL = (
     'META = {"name": "one"}\n' "async def workflow(ctx):\n" '    return await ctx.agent("go")\n'
@@ -394,9 +387,7 @@ async def test_agent_return_matrix_pins_payloads_and_errors(
         assert res.agent_errors.get(0) == expected_error
 
 
-# --------------------------------------------------------------------------- #
 # (4b) One held call must not starve independent fast calls at concurrency=2
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -449,9 +440,7 @@ async def test_concurrency_two_one_held_call_does_not_block_later_fast_calls() -
     assert res.result[1:] == ["fast:f0", "fast:f1", "fast:f2", "fast:f3", "fast:f4"]
 
 
-# --------------------------------------------------------------------------- #
 # (4c) A FINISHED run exposes its settled per-call outputs additively
-# --------------------------------------------------------------------------- #
 
 
 def test_finished_snapshot_exposes_agent_results_in_full_detail() -> None:
@@ -847,14 +836,23 @@ async def test_real_store_failures_reach_registry_durability_reporting(
 
             patch.setattr(Path, "mkdir", mkdir)
         elif failure == "write":
-            original = Path.write_text
+            # The record is written while its random temp is staged; fail that.
+            def write(*args, **kwargs):
+                raise OSError(sentinel)
 
-            def write(candidate, *args, **kwargs):
-                if candidate == path.with_suffix(".json.tmp"):
-                    raise OSError(sentinel)
-                return original(candidate, *args, **kwargs)
+            if sys.platform == "win32":
+                # Windows writes through the handle that creates the temp; fail that open.
+                original_open = store_module.os.open
 
-            patch.setattr(Path, "write_text", write)
+                def open_failing_temp(name, *args, **kwargs):
+                    candidate = Path(name)
+                    if candidate.parent == store.runs_dir and candidate.name.endswith(".tmp"):
+                        raise OSError(sentinel)
+                    return original_open(name, *args, **kwargs)
+
+                patch.setattr(store_module.os, "open", open_failing_temp)
+            else:
+                patch.setattr(store_module, "atomic_write", write)
         else:
             original = store_module.os.replace
 
@@ -871,6 +869,7 @@ async def test_real_store_failures_reach_registry_durability_reporting(
         assert snapshot["result"] == {"kept": True}
         assert path.read_bytes() == saved
         assert not path.with_suffix(".json.tmp").exists()
+        assert not list(store.runs_dir.glob("*.tmp"))
         assert sentinel not in caplog.text
         assert str(tmp_path) not in caplog.text
         assert all(

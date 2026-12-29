@@ -262,6 +262,8 @@ _STRUCTURAL_KEYS = frozenset(
         "yolo_max_seconds",
         "mcp_registry_local_control_plane",
         "mcp_registry_mode",
+        "skill_budgets",
+        "deny_rule_min_stop",
     }
 )
 
@@ -609,6 +611,9 @@ def parse_policy(
         "mcp_registry_local_control_plane", data.get("mcp_registry_local_control_plane")
     )
     registry_mode = _parse_policy_flag("mcp_registry_mode", data.get("mcp_registry_mode"))
+    skill_index_chars, skill_project_always_chars = _parse_skill_budgets(data.get("skill_budgets"))
+    # Only an absent key means no minimum; an explicit ``null`` is refused below.
+    deny_rule_min_stop = _parse_deny_rule_min_stop(data.get("deny_rule_min_stop", {}))
     raw_distribution = data.get("distribution")
     if raw_distribution is not None and not isinstance(raw_distribution, dict):
         raise PlatformCompositionError("security policy 'distribution' must be an object")
@@ -657,6 +662,9 @@ def parse_policy(
         yolo_max_seconds=yolo_max_seconds,
         mcp_registry_local_control_plane=registry_local_control_plane,
         mcp_registry_mode=registry_mode,
+        skill_index_budget_chars=skill_index_chars,
+        skill_project_always_budget_chars=skill_project_always_chars,
+        deny_rule_min_stop=deny_rule_min_stop,
         retired_rows=tuple(retired),
     )
 
@@ -690,6 +698,86 @@ def _parse_yolo_max_seconds(raw: object) -> int:
             f"security policy 'yolo_max_seconds' must be a positive integer, got {raw!r}"
         )
     return raw
+
+
+#: The deny-rule stops a ``deny_rule_min_stop`` entry may name, lowest first. The
+#: ladder is ``security.deny_scope.STOPS`` without ``off``: a minimum keeps a rule
+#: that is on from reaching fewer modes, and ``off`` would be no minimum at all.
+#: Spelled here because this module is the trust root and must not import the
+#: deny-rule gate; ``test_deny_rule_min_stop.py`` pins them equal.
+DENY_RULE_MIN_STOPS = ("normal", "approve_for_me", "trust", "yolo")
+#: The ``deny_rule_min_stop`` key that sets the minimum of every rule.
+DENY_RULE_MIN_STOP_ALL = "*"
+
+
+def _parse_deny_rule_min_stop(raw: object) -> Dict[str, str]:
+    """The policy's ``deny_rule_min_stop``: rule id (or ``*``) -> lowest stop, or ``{}``.
+
+    Fails closed on any other shape: a key that names no built-in rule or a stop
+    outside :data:`DENY_RULE_MIN_STOPS` is refused, since a minimum that matches
+    nothing would read as a control that holds. A ``null`` is refused too: it
+    would otherwise read as no minimum at all.
+    """
+    if not isinstance(raw, dict):
+        raise PlatformCompositionError(
+            "security policy 'deny_rule_min_stop' must be an object of rule id -> stop"
+        )
+    from kiro_crew.security.denied_rules_catalog import BUILTIN_DENIED_RULES
+
+    # shortcut: names built-in rules only (edition rules and custom rules are
+    # reached through "*"); add the edition's ids when an organisation needs one.
+    known = {rule.id for rule in BUILTIN_DENIED_RULES} | {DENY_RULE_MIN_STOP_ALL}
+    out: Dict[str, str] = {}
+    for key, stop in raw.items():
+        if key not in known:
+            raise PlatformCompositionError(
+                f"security policy 'deny_rule_min_stop' names {key!r}, which is not a "
+                "built-in denied-command rule id or '*'"
+            )
+        if stop not in DENY_RULE_MIN_STOPS:
+            raise PlatformCompositionError(
+                f"security policy 'deny_rule_min_stop' sets {key!r} to {stop!r}; a stop "
+                f"must be one of {', '.join(DENY_RULE_MIN_STOPS)}"
+            )
+        out[key] = stop
+    return out
+
+
+_SKILL_BUDGET_KEYS = ("index_budget_chars", "project_always_budget_chars")
+
+
+def _parse_skill_budgets(raw: object) -> tuple[int, int]:
+    """The policy's ``skill_budgets``: ``(index, project always-on)`` characters.
+
+    An object whose only keys are ``index_budget_chars`` and
+    ``project_always_budget_chars``, each a positive whole number; a key left out
+    (or the whole object) is 0, so the host's own config decides it. Fails closed
+    on anything else, like every other policy field: a typo'd key that parsed
+    clean would leave the fleet value unset with a green validation.
+    """
+    if raw is None:
+        return 0, 0
+    if not isinstance(raw, dict):
+        raise PlatformCompositionError("security policy 'skill_budgets' must be an object")
+    unknown = sorted(set(raw) - set(_SKILL_BUDGET_KEYS))
+    if unknown:
+        raise PlatformCompositionError(
+            f"security policy 'skill_budgets' has unknown key(s) {unknown}; "
+            f"expected {list(_SKILL_BUDGET_KEYS)}"
+        )
+    values: List[int] = []
+    for key in _SKILL_BUDGET_KEYS:
+        value = raw.get(key)
+        if value is None:
+            values.append(0)
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise PlatformCompositionError(
+                f"security policy 'skill_budgets.{key}' must be a positive integer, "
+                f"got {value!r}"
+            )
+        values.append(value)
+    return values[0], values[1]
 
 
 def parse_profile(data: Mapping[str, object]) -> Profile:
@@ -754,6 +842,18 @@ def parse_profile(data: Mapping[str, object]) -> Profile:
     if "mcp_registry_mode" in data:
         raise PlatformCompositionError(
             "profiles may not set 'mcp_registry_mode' — the fleet's registry mode is policy-only"
+        )
+    # ``skill_budgets`` is POLICY-ONLY for the same mechanical reason: it sizes a
+    # whole host's skill allowances, not one surface's.
+    if "skill_budgets" in data:
+        raise PlatformCompositionError(
+            "profiles may not set 'skill_budgets' — the fleet's skill allowances are " "policy-only"
+        )
+    # ``deny_rule_min_stop`` is POLICY-ONLY for the same mechanical reason: a rule's
+    # stop is read gateway-wide, not per surface.
+    if "deny_rule_min_stop" in data:
+        raise PlatformCompositionError(
+            "profiles may not set 'deny_rule_min_stop' — the deny-rule minimum is policy-only"
         )
     if "fallback" in data:
         raise PlatformCompositionError(

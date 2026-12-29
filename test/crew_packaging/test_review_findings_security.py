@@ -61,9 +61,7 @@ def _build(mod, home: pathlib.Path, work: pathlib.Path, select=None):
     return mod.build_bundle(crew, spec, cands, plan, work / "bundle")
 
 
-# ---------------------------------------------------------------------------
 # F1: the marker write must not follow a planted link
-# ---------------------------------------------------------------------------
 @pytest.mark.skipif(os.name != "posix", reason="needs symlink semantics the fix relies on")
 def test_a_planted_marker_symlink_is_refused_and_the_target_survives(
     tmp_path: pathlib.Path,
@@ -134,9 +132,7 @@ def test_a_successful_build_still_leaves_no_marker(tmp_path: pathlib.Path) -> No
     assert not (work / "bundle.staging.owned").exists()
 
 
-# ---------------------------------------------------------------------------
 # F2: a crew name is a name
-# ---------------------------------------------------------------------------
 @pytest.mark.parametrize(
     "name",
     ["../../etc/passwd", "..", "a/b", "a\\b", "/absolute", "", "sub/../../out"],
@@ -260,9 +256,7 @@ def mod_resolve(root: pathlib.Path, name: str):
     return load_build().resolve_crew(name, root)
 
 
-# ---------------------------------------------------------------------------
 # F3: the anchor root itself must not be a link
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_prompt_inside_a_real_agents_directory_still_inlines(
     tmp_path: pathlib.Path,
@@ -277,9 +271,7 @@ def test_a_prompt_inside_a_real_agents_directory_still_inlines(
     assert "the real persona" in result.spec["prompt"]
 
 
-# ---------------------------------------------------------------------------
 # F4: ownership must be more than "a file is here"
-# ---------------------------------------------------------------------------
 def test_a_foreign_file_at_the_marker_path_does_not_authorise_deletion(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -343,9 +335,7 @@ def test_the_marker_this_build_writes_is_recognised_as_its_own(tmp_path: pathlib
     assert marker.read_text(encoding="utf-8").startswith(mod._STAGING_MARKER_TOKEN)
 
 
-# ---------------------------------------------------------------------------
 # F5: a malformed tools field gets a reason, not a traceback
-# ---------------------------------------------------------------------------
 @_posix_only
 @pytest.mark.parametrize("field", ["tools", "allowedTools"])
 @pytest.mark.parametrize("value", [3, "fs_read", {"a": 1}, True])
@@ -380,7 +370,6 @@ def test_a_list_tool_field_still_works(tmp_path: pathlib.Path) -> None:
     assert result.spec["tools"] == ["fs_read"]
 
 
-# ---------------------------------------------------------------------------
 # Round-11 GPT F1: a redirected skills ROOT must be refused, not traversed
 #
 # The per-entry guard already blocks a redirected SKILL.md and the chain guard
@@ -388,7 +377,6 @@ def test_a_list_tool_field_still_works(tmp_path: pathlib.Path) -> None:
 # uncovered variant: a symlinked ``<source>/skills`` makes ``rglob`` enumerate a
 # tree outside ``--source`` while every id still reads in-bounds, so files sourced
 # elsewhere ship in the bundle.
-# ---------------------------------------------------------------------------
 @pytest.mark.skipif(os.name != "posix", reason="needs symlink semantics the fix relies on")
 def test_a_symlinked_skills_root_is_refused(tmp_path: pathlib.Path) -> None:
     """A skills root that redirects outside --source is refused before enumeration.
@@ -440,12 +428,10 @@ def test_MUTATION_a_symlinked_skills_root_would_leak_without_the_guard(
     )
 
 
-# ---------------------------------------------------------------------------
 # Round-22 GPT: a non-string ELEMENT of tools/allowedTools must be refused, not
 # str()-coerced (tools) or silently dropped (allowedTools). Coercion fabricates a
 # capability grant in a SIGNED bundle; a dropped grant is a silent capability
 # change. Both invent/alter information -- invalid input gets ExportRefused.
-# ---------------------------------------------------------------------------
 @_posix_only
 @pytest.mark.parametrize("field", ["tools", "allowedTools"])
 @pytest.mark.parametrize("bad", [{"name": "fs_read"}, 7, ["nested"], True])
@@ -561,7 +547,6 @@ def test_an_ordinary_dotted_identifier_is_not_a_false_vendor_token() -> None:
         ), f"{benign!r} is not a credential but the standalone scan flagged it"
 
 
-# ---------------------------------------------------------------------------
 # The ``already_resolved=True`` pinned open at the _inline_prompt anchor site
 # (pipeline/prompt.py) refuses a component swapped for a symlink between the caller's
 # resolve and this open.
@@ -572,7 +557,6 @@ def test_an_ordinary_dotted_identifier_is_not_a_false_vendor_token() -> None:
 # that becomes a symlink after the value was computed fails its OWN open, and no
 # path string is re-resolved once the walk starts. The two tests below prove the
 # refusal and, by mutation, that ``O_NOFOLLOW`` is what enforces it.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_already_resolved_pinned_open_refuses_a_post_resolve_component_swap(
     tmp_path: pathlib.Path,
@@ -723,14 +707,12 @@ def test_bundle_digest_refuses_a_staged_leaf_swapped_for_a_symlink(
     ), "the refusal must be about a redirect, not a hash of the link target"
 
 
-# ---------------------------------------------------------------------------
 # A skill file that is a HARD LINK to a file outside the skill must be refused,
 # not copied into the signed bundle. The name and location checks clear a file
 # by its PATH; a hard link gives an outside file a second innocent name inside
 # the skill, so its bytes ship while the path reads clean. ``st_nlink > 1`` on
 # the opened descriptor is the identity a name check cannot see, which is why the
 # read routes through ``hooks.safe_read_file_bytes_nolink``.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_hard_linked_skill_file_is_refused_and_names_the_file(
     tmp_path: pathlib.Path,
@@ -837,7 +819,6 @@ def test_MUTATION_a_by_name_read_ships_a_hard_linked_skill_file(
     )
 
 
-# ---------------------------------------------------------------------------
 # The SAME defect at the ENUMERATION site: ``skill_candidates`` scans each skill
 # file for credentials on a path that never asked the authority. The name and
 # location checks clear a file by its PATH and ``scan_text`` reads content that a
@@ -847,7 +828,6 @@ def test_MUTATION_a_by_name_read_ships_a_hard_linked_skill_file(
 # ``hooks.safe_read_file_bytes_nolink`` blocks the candidate here, where the plan is
 # written, because ``st_nlink > 1`` on the opened descriptor is the identity neither
 # a name check nor ``scan_text`` can see.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_hard_linked_skill_file_blocks_the_candidate_at_enumeration(
     tmp_path: pathlib.Path,
@@ -1013,7 +993,6 @@ def test_MUTATION_a_by_name_enumeration_scan_marks_a_hard_linked_skill_selectabl
     )
 
 
-# ---------------------------------------------------------------------------
 # The vendor-token bounds and word boundaries, answered with a test rather than
 # a regex change.
 #
@@ -1026,7 +1005,6 @@ def test_MUTATION_a_by_name_enumeration_scan_marks_a_hard_linked_skill_selectabl
 # character and the hyphen, so a token followed by a hyphen matches exactly as the
 # bare token does. Replacing ``\b`` with a token-char lookaround would instead
 # treat the hyphen as a body character and MASK it, so the boundary form is kept.
-# ---------------------------------------------------------------------------
 def test_the_standalone_scan_catches_a_realistic_length_pypi_token() -> None:
     """A PyPI token at a real body length is caught; a truncated 15-char shape is not.
 
@@ -1074,7 +1052,6 @@ def test_a_trailing_hyphen_still_catches_a_supported_vendor_token(
     )
 
 
-# ---------------------------------------------------------------------------
 # The digest walk must REFUSE any entry it cannot judge as a readable regular
 # file, not skip it: a skipped entry still SHIPS, so a redirect or a special
 # file left out of the walk is content the signed manifest never covered. Only a
@@ -1082,7 +1059,6 @@ def test_a_trailing_hyphen_still_catches_a_supported_vendor_token(
 # ``test_bundle_digest_refuses_a_staged_leaf_swapped_for_a_symlink`` covers a
 # leaf that is a symlink to a FILE; these cover a symlink to a DIRECTORY and a
 # special file, the two shapes a bare ``is_file()`` skip let ship unsigned.
-# ---------------------------------------------------------------------------
 def _digest_tree(root: pathlib.Path) -> None:
     (root / "skills").mkdir(parents=True)
     (root / "agent.json").write_text('{"name": "frontdesk"}\n', encoding="utf-8")

@@ -115,9 +115,7 @@ def _settled_turn(log: _Log, turn: int, prompt: str, reply: str) -> None:
     log.completed(turn)
 
 
-# --------------------------------------------------------------------------- #
 # which rows exist
-# --------------------------------------------------------------------------- #
 
 
 class TestTheRowPopulation:
@@ -260,9 +258,7 @@ class TestTheRowPopulation:
         assert "one succession unit" in str(caught.value)
 
 
-# --------------------------------------------------------------------------- #
 # what a row carries
-# --------------------------------------------------------------------------- #
 
 
 class TestWhatARowCarries:
@@ -690,9 +686,7 @@ class TestWhatARowCarries:
         assert "refused" not in log.row(1)
 
 
-# --------------------------------------------------------------------------- #
 # what never reaches a row
-# --------------------------------------------------------------------------- #
 
 
 class TestWhatNeverReachesARow:
@@ -783,9 +777,7 @@ class TestWhatNeverReachesARow:
             assert crew_log._FOLDS["outline"].touched_by_type(entry_type), entry_type
 
 
-# --------------------------------------------------------------------------- #
 # registry wiring and cost
-# --------------------------------------------------------------------------- #
 
 
 class TestTheRegistryWiring:

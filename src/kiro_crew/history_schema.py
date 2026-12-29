@@ -16,6 +16,11 @@ _COMPACT_OWNED_META_KEYS: frozenset[str] = frozenset(
     {"_type", "created_at", "last_consolidated", "compacted_at"}
 )
 
+#: Where a read finds the running local turn: its generation, and the rows it is
+#: anchored to (``history_turn_state.overlay``).
+TURN_GENERATION_KEY = "turn_in_flight_generation"
+TURN_ANCHOR_KEY = "turn_in_flight_anchor"
+
 # The keys the dashboard's slot save is authoritative for. It reconstructs the
 # line from the slot's in-memory state, so for THESE absence is meaningful (a
 # cleared title, an un-pinned slot, a reopened tab) — hence they are named here
@@ -59,9 +64,15 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         # and an unowned key would carry the stale "template" forward forever.
         "agent_kind",
         "crew_mode_agent",
+        # Slot-owned so a fixed setting's clear (``reply_language.turn_language``)
+        # reaches disk and a later Auto judges the chat again.
+        "reply_language",
         # The app-owned agent binding (see _ChatSlot.app_agent_owner). Slot-owned so a
         # session that carries none clears it instead of inheriting a stale one.
         "app_agent_owner",
+        # The one-shot title notice a Sessions New row's create recorded. Slot-owned so
+        # a full save of a slot that sent or dropped it clears it instead of carrying it.
+        "session_title_notice",
         "project",
         # Whether a person picked that project. Slot-owned so absence clears it:
         # left unowned, a cleared pick would be carried forward forever.
@@ -73,15 +84,14 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         "instance_id",
         "remote_slot",
         # Local-turn crash marker: the generation of the turn ``_run_chat``
-        # admitted, written before provider dispatch and omitted once the turn
-        # reaches teardown. Owned because absence IS the clear: a
-        # carried-forward value would flag every later restart as interrupted
-        # after one clean completion.
-        "turn_in_flight_generation",
-        # The row that opened that turn (role, content, cls, ts, meta), carried
-        # with the generation so a restart inside the periodic flush window
-        # can put the prompt back before flagging the interruption. Cleared by
-        # omission alongside the generation.
+        # admitted and the rows it is anchored to. A read finds both in
+        # ``history_turn_state``; no save writes them here. Owned so that no save
+        # copies them onto the line either, and so that a marker an earlier
+        # release left on the line is cleared by the first save.
+        TURN_GENERATION_KEY,
+        TURN_ANCHOR_KEY,
+        # An earlier release's copy of the row that opened that turn, still read
+        # by a restore. The row itself is saved when the turn starts.
         "turn_in_flight_prompt",
         "folder_id",
         "app",
@@ -111,6 +121,7 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         "tags",
         "forked_from",
         "forked_from_created_at",
+        "fork_copy_end_mid",
         "fork_point_mid",
         "fork_point_ts",
         "fork_direction",
@@ -240,11 +251,24 @@ def carry_unowned_metadata(
 
     Returns *rebuilt*, mutated in place.
     """
-    for meta_key, value in existing.items():
+    for meta_key, value in without_running_turn(existing).items():
         if meta_key in owned or meta_key in rebuilt:
             continue
         rebuilt[meta_key] = value
     return rebuilt
+
+
+def without_running_turn(metadata: dict) -> dict:
+    """*metadata*, as a read returned it, without what may not be written to the line.
+
+    That is the running turn the read added from ``history_turn_state``: its anchor
+    says it came from there. That file still holds it, and a copy on the line would
+    outlive the turn. A turn an earlier release left on the line has no anchor and stays.
+    """
+    if TURN_ANCHOR_KEY not in metadata:
+        return metadata
+    beside = (TURN_GENERATION_KEY, TURN_ANCHOR_KEY)
+    return {key: value for key, value in metadata.items() if key not in beside}
 
 
 # The fields that record where a message came from: the session key it arrived
@@ -285,6 +309,45 @@ def carry_provenance(dest: dict, src: dict) -> None:
 #: than exclude the machine callers it happens to know about: an unmarked row
 #: simply does not count, which keeps the next machine caller harmless by default.
 HUMAN_TURN_META_KEY = "human"
+
+#: The row was stamped at delivery after a queue or hold, not at send time.
+DELAYED_DELIVERY_META_KEY = "delayed_delivery"
+
+#: ``meta`` key marking a row whose turn first ran WITHOUT the person's authority
+#: over session directives (an app's, a peer session's or a restored queue card's
+#: turn), or narrowed as a linked channel's turn. Regenerate reads it instead of
+#: guessing that authority from the row's other marks. Only the literal ``True`` counts, and the mark is never written as
+#: ``False``: a planted one can only take that authority away from a row.
+PERSON_AUTHORITY_WITHHELD_META_KEY = "personAuthorityWithheld"
+
+#: ``meta`` key marking a row whose text first reached its turn through a
+#: messaging channel (a linked Slack thread, a channel hand-off, a channel steer),
+#: so that turn ran with the channel's narrower limits. Regenerate re-runs the row
+#: under the same limits. Same contract as :data:`PERSON_AUTHORITY_WITHHELD_META_KEY`:
+#: only the literal ``True`` counts, so a planted one can only narrow the re-run.
+CHANNEL_ORIGIN_META_KEY = "channelOrigin"
+
+
+def first_run_provenance_marks(*, person_sent: bool, channel_origin: bool) -> dict[str, bool]:
+    """The marks a row's first run leaves for a later Regenerate of it.
+
+    A row the session's own person sent here gets none. Any other row withholds the
+    person's authority, and a channel's text also says it came through the channel.
+    """
+    if person_sent and not channel_origin:
+        return {}
+    marks = {PERSON_AUTHORITY_WITHHELD_META_KEY: True}
+    if channel_origin:
+        marks[CHANNEL_ORIGIN_META_KEY] = True
+    return marks
+
+
+#: ``meta`` key marking a ``user`` row the session importer wrote from a bundle
+#: message marked ``injected`` (``session_transfer_install._build_redacted_rows``):
+#: a turn a cron, an app or the gateway opened. The exporter sends such a row as an
+#: injected turn again, so the next import withholds the person's authority too.
+#: Only the literal ``True`` counts: a planted one can only take that authority away.
+IMPORTED_INJECTED_TURN_META_KEY = "importedInjected"
 
 #: ``meta.steerState`` of a steer the person took back before the turn read it
 #: (``dashboard/steer_retract.py``).
@@ -332,9 +395,13 @@ def transcript_sort_key(ts: str) -> tuple[int, float]:
     parsed = _parse_transcript_ts(ts)
     if parsed is None:
         return (1, 0.0)
-    if parsed.tzinfo is None:
-        parsed = parsed.astimezone()
-    return (0, parsed.timestamp())
+    try:
+        if parsed.tzinfo is None:
+            parsed = parsed.astimezone()
+        return (0, parsed.timestamp())
+    except (ValueError, OverflowError, OSError):
+        # A naive stamp at year 1 or 9999 cannot take a local offset.
+        return (1, 0.0)
 
 
 def _parse_transcript_ts(ts: str) -> datetime | None:

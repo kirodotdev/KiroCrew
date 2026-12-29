@@ -482,6 +482,182 @@ class TestAnEditOutsideTheDashboard:
         assert bot.chat.model == ""
 
 
+class TestAChatThatInheritsTheBotsEffort:
+    """The chat holds no level of its own, so its live session runs the Bot's."""
+
+    @pytest.fixture(autouse=True)
+    def _inherits(self, bot):
+        bot.chat.reasoning_effort = ""
+
+    @pytest.mark.asyncio
+    async def test_an_editor_effort_save_restarts_it_at_its_next_turn(self, bot):
+        await _put(bot.app, {"reasoning_effort": "high"})
+
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+        bot.state.sessions.reset.assert_not_called()
+        assert (bot.chat.model, bot.chat.reasoning_effort) == (OLD_MODEL, "")
+
+    @pytest.mark.asyncio
+    async def test_an_effort_edit_outside_the_dashboard_restarts_it(self, bot, watcher):
+        await watcher(_edit(reasoning_effort="low"))
+
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+
+    @pytest.mark.asyncio
+    async def test_an_effort_save_over_a_queued_effort_pick_restarts_it(self, bot):
+        from kiro_crew.dashboard.session_control_parts.model_switch import PendingModelPick
+
+        # The pick has not landed, so the live session still runs the Bot's old level.
+        bot.chat._pending_model_pick = PendingModelPick(
+            model=None,
+            caller_session_key="dashboard:chat-9-9",
+            caller_tab_id="tab",
+            caller_fenced=False,
+            pick_gen=bot.chat._model_pick_gen,
+            reasoning_effort="high",
+            effort_gen=bot.chat._effort_pick_gen,
+        )
+
+        await _put(bot.app, {"reasoning_effort": "high"})
+
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "live, body",
+        [
+            (False, {"reasoning_effort": "high"}),
+            (False, {"model": "auto"}),
+            (True, {"model": NEW_MODEL}),
+        ],
+    )
+    async def test_no_live_session_or_a_model_save_queues_no_reset(self, bot, live, body):
+        # The chat inherits the Bot's model as well, which turn admission re-checks.
+        bot.chat.model = ""
+        if not live:
+            bot.state.sessions.get_provider = MagicMock(return_value=None)
+
+        await _put(bot.app, body)
+
+        assert not bot.chat._pending_reset_history_key
+
+
+class TestAChatThatInheritsTheBotsModel:
+    """The chat holds no model of its own, so its live session runs the Bot's pin.
+
+    With the Default Model on Auto (the install default), a turn after the Bot
+    goes back to Auto has no inherited model to compare that session with.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _inherits(self, bot):
+        bot.chat.model = ""
+
+    @pytest.mark.asyncio
+    async def test_an_editor_save_to_auto_restarts_it_at_its_next_turn(self, bot):
+        await _put(bot.app, {"model": "auto"})
+
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+        bot.state.sessions.reset.assert_not_called()
+        assert (bot.chat.model, bot.chat.reasoning_effort) == ("", "max")
+
+    @pytest.mark.asyncio
+    async def test_an_auto_edit_outside_the_dashboard_restarts_it(self, bot, watcher):
+        await watcher(_edit(model="auto"))
+
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+
+    @pytest.mark.asyncio
+    async def test_a_save_to_auto_over_a_queued_model_pick_restarts_it(self, bot):
+        from kiro_crew.dashboard.session_control_parts.model_switch import PendingModelPick
+
+        # The pick has not landed, so the live session still runs the Bot's pin.
+        bot.chat._pending_model_pick = PendingModelPick(
+            model=NEW_MODEL,
+            caller_session_key="dashboard:chat-9-9",
+            caller_tab_id="tab",
+            caller_fenced=False,
+            pick_gen=bot.chat._model_pick_gen,
+            reasoning_effort=None,
+            effort_gen=bot.chat._effort_pick_gen,
+        )
+
+        await _put(bot.app, {"model": "auto"})
+
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+
+
+class TestAChatWhoseSessionStartedOnAuto:
+    """The chat holds no model of its own and its live session started with the Bot on Auto.
+
+    That session recorded no start model, so a save of the Bot's model queues the
+    restart that moves the chat onto it, as the chat's next turn would.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _started_on_auto(self, bot):
+        _edit(model="")
+        bot.chat.model = ""
+        bot.state.sessions.allocation_requested_model = MagicMock(return_value="")
+
+    @pytest.mark.asyncio
+    async def test_an_editor_save_to_a_model_restarts_it_at_its_next_turn(self, bot):
+        await _put(bot.app, {"model": NEW_MODEL})
+
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+        # The start record read is the chat's live session's.
+        bot.state.sessions.allocation_requested_model.assert_called_once_with(f"dashboard:{KEY}")
+        bot.state.sessions.reset.assert_not_called()
+        assert (bot.chat.model, bot.chat.reasoning_effort) == ("", "max")
+
+    @pytest.mark.asyncio
+    async def test_a_model_edit_outside_the_dashboard_restarts_it(self, bot, watcher):
+        await watcher(_edit(model=NEW_MODEL))
+
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+
+    @pytest.mark.asyncio
+    async def test_a_session_that_recorded_its_start_model_is_left_to_the_next_turn(self, bot):
+        # A concrete Default Model: the turn compares it with the Bot's new model.
+        bot.state.sessions.allocation_requested_model = MagicMock(return_value=OLD_MODEL)
+
+        await _put(bot.app, {"model": NEW_MODEL})
+
+        assert not bot.chat._pending_reset_history_key
+
+    @pytest.mark.asyncio
+    async def test_a_chat_already_moved_onto_the_saved_model_is_left_to_the_next_turn(self, bot):
+        # A model picked in the chat moved the live session in place, which leaves
+        # its start record empty; the save clears the pick the session already runs
+        # and queues nothing (the chat's next turn restarts it once).
+        bot.chat.model = NEW_MODEL
+
+        await _put(bot.app, {"model": NEW_MODEL})
+
+        assert bot.chat.model == ""
+        assert not bot.chat._pending_reset_history_key
+
+    @pytest.mark.asyncio
+    async def test_no_live_session_queues_no_reset(self, bot):
+        bot.state.sessions.get_provider = MagicMock(return_value=None)
+
+        await _put(bot.app, {"model": NEW_MODEL})
+
+        assert not bot.chat._pending_reset_history_key
+
+    @pytest.mark.asyncio
+    async def test_a_session_still_starting_is_restarted_too(self, bot):
+        # Nothing is registered yet, and the start in flight began with the Bot on Auto.
+        bot.state.sessions.get_provider = MagicMock(return_value=None)
+        starting = asyncio.get_running_loop().create_future()
+        bot.chat._eager_spawn_task = starting
+
+        await _put(bot.app, {"model": NEW_MODEL})
+        starting.cancel()
+
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+
+
 @pytest.mark.asyncio
 async def test_an_effort_edited_outside_the_editor_rebuilds_the_factory():
     # The factory reads a Bot's effort from the config it was built with, so the

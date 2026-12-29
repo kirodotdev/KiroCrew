@@ -28,6 +28,12 @@ function fakeFrame(): HTMLIFrameElement {
 }
 
 /** A real, focusable iframe in its own holder, with a unique window. */
+/** The ring round the frame the button is for: [left, top, width, height]. */
+function ringBox(): number[] {
+  const { left, top, width, height } = document.querySelector<HTMLElement>('[data-frame-link-chip-ring]')!.style
+  return [left, top, width, height].map((v) => Number.parseFloat(v))
+}
+
 function realFrame(): { holder: HTMLDivElement; frame: HTMLIFrameElement; win: Window } {
   const holder = document.createElement('div')
   holder.setAttribute('data-test-holder', '')
@@ -442,6 +448,121 @@ describe('tying the click to the asking frame', () => {
     expect(onDismiss).toHaveBeenCalled()
   })
 
+  it('draws the button above a hover card frame and above a popover holding the frame', () => {
+    const card = realFrame()
+    Object.assign(card.frame.style, { position: 'fixed', zIndex: '2147482000' })
+    const popover = realFrame()
+    Object.assign(popover.holder.style, { position: 'fixed', zIndex: '2147482000' })
+    for (const { frame } of [card, popover]) {
+      const { unmount } = render(<FrameLinkChip url={URL_A} frame={frame} onOpen={vi.fn()} onDismiss={vi.fn()} />)
+      expect(Number(chip()!.style.zIndex)).toBeGreaterThan(2147482000)
+      unmount()
+    }
+  })
+
+  it('keeps the button on the overlay layer, as before, for a frame in the page', () => {
+    const { frame } = realFrame()
+    render(<FrameLinkChip url={URL_A} frame={frame} onOpen={vi.fn()} onDismiss={vi.fn()} />)
+    expect(chip()!.style.zIndex).toBe('10000')
+  })
+
+  it('keeps the button on the top layer when a frame claims the highest one', () => {
+    const { frame } = realFrame()
+    Object.assign(frame.style, { position: 'fixed', zIndex: '2147483647' })
+    render(<FrameLinkChip url={URL_A} frame={frame} onOpen={vi.fn()} onDismiss={vi.fn()} />)
+    expect(chip()!.style.zIndex).toBe('2147483647')
+  })
+
+  it('touches the frame outside its top or bottom edge, squared where it meets it, and sits inset inside only with no room on either side', () => {
+    // [frame top, frame height] in a 1024 by 768 window; the frame spans x 600 to 900.
+    const cases: Array<[number, number, { top?: number; bottom?: number; rightEdge: number }, string | null, number[]]> = [
+      // Room above: the button's bottom edge is the frame's top edge.
+      [200, 200, { bottom: 200, rightEdge: 900 }, 'rounded-b-none', [598, 198, 304, 204]],
+      // Room only below: the button's top edge is the frame's bottom edge.
+      [20, 200, { top: 220, rightEdge: 900 }, 'rounded-t-none', [598, 18, 304, 204]],
+      // Room on neither side: inside the top right corner, 8 px in from each edge.
+      [10, 750, { top: 18, rightEdge: 892 }, null, [598, 8, 304, 754]],
+    ]
+    for (const [top, height, want, joined, ring] of cases) {
+      const { frame } = realFrame()
+      frame.getBoundingClientRect = () => new DOMRect(600, top, 300, height)
+      const { unmount } = render(<FrameLinkChip url={URL_A} frame={frame} onOpen={vi.fn()} onDismiss={vi.fn()} />)
+      const style = chip()!.style
+      const got = {
+        ...(style.top ? { top: Number.parseFloat(style.top) } : {}),
+        ...(style.bottom ? { bottom: window.innerHeight - Number.parseFloat(style.bottom) } : {}),
+        rightEdge: window.innerWidth - Number.parseFloat(style.right),
+      }
+      expect(got).toEqual(want)
+      const classes = [...chip()!.classList]
+      expect(classes.filter((c) => /^rounded-[tb]-none$/.test(c))).toEqual(joined ? [joined] : [])
+      expect(classes.some((c) => /^shadow-(?!none)/.test(c))).toBe(false)
+      expect(classes.some((c) => /^focus-visible:outline-offset-\[-/.test(c))).toBe(true)
+      // A 2 px ring just outside the frame, cut to the window, marks which frame it is for.
+      expect(ringBox()).toEqual(ring)
+      unmount()
+    }
+  })
+
+  it('counts room, and sits inside, within the scrolling box that clips the frame, not the window', () => {
+    // The holder clips at x 100 to 1000, y 60 to 700, like the page an artifact scrolls in.
+    const cases: Array<[DOMRect, { top: number; rightEdge: number }, number[]]> = [
+      // The frame runs past the holder on every side: inside the part that shows, 8 px in,
+      // and the ring is cut to the holder.
+      [new DOMRect(150, -400, 900, 2000), { top: 68, rightEdge: 992 }, [148, 60, 852, 640]],
+      // 20 px above the frame are left in the holder, too few: under the frame instead.
+      [new DOMRect(150, 80, 900, 200), { top: 280, rightEdge: 1000 }, [148, 78, 852, 204]],
+    ]
+    for (const [rect, want, ring] of cases) {
+      const { holder, frame } = realFrame()
+      holder.style.overflow = 'auto'
+      holder.getBoundingClientRect = () => new DOMRect(100, 60, 900, 640)
+      frame.getBoundingClientRect = () => rect
+      const { unmount } = render(<FrameLinkChip url={URL_A} frame={frame} onOpen={vi.fn()} onDismiss={vi.fn()} />)
+      const style = chip()!.style
+      expect({ top: Number.parseFloat(style.top), rightEdge: window.innerWidth - Number.parseFloat(style.right) }).toEqual(want)
+      expect(ringBox()).toEqual(ring)
+      unmount()
+      holder.remove()
+    }
+  })
+
+  it('ignores a box that only hides its overflow, so a framed artifact keeps the button outside', () => {
+    const { holder, frame } = realFrame()
+    holder.style.overflow = 'hidden'
+    holder.getBoundingClientRect = () => new DOMRect(600, 200, 300, 200)
+    frame.getBoundingClientRect = () => new DOMRect(600, 200, 300, 200)
+    render(<FrameLinkChip url={URL_A} frame={frame} onOpen={vi.fn()} onDismiss={vi.fn()} />)
+    expect(window.innerHeight - Number.parseFloat(chip()!.style.bottom)).toBe(200)
+    expect(ringBox()).toEqual([598, 198, 304, 204])
+  })
+
+  it('places the button again when its frame changes size', () => {
+    let resized: (() => void) | null = null
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { resized = cb }
+      observe() {}
+      disconnect() { resized = null }
+    })
+    const { frame } = realFrame()
+    let rect = new DOMRect(600, 200, 300, 200)
+    frame.getBoundingClientRect = () => rect
+    const onDismiss = vi.fn()
+    const { unmount } = render(<FrameLinkChip url={URL_A} frame={frame} onOpen={vi.fn()} onDismiss={onDismiss} />)
+    expect(window.innerWidth - Number.parseFloat(chip()!.style.right)).toBe(900)
+    // The card grows to the left and up: its top right corner moves.
+    rect = new DOMRect(500, 150, 300, 250)
+    act(() => { resized?.() })
+    expect(window.innerWidth - Number.parseFloat(chip()!.style.right)).toBe(800)
+    expect(window.innerHeight - Number.parseFloat(chip()!.style.bottom)).toBe(150)
+    // A scroll elsewhere after the move leaves the frame where it now is: the button stays.
+    act(() => { document.body.dispatchEvent(new Event('scroll')) })
+    expect(onDismiss).not.toHaveBeenCalled()
+    unmount()
+    expect(resized).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
   it('keeps the button however long it waits, and takes it away on a click elsewhere or Escape', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const other = realFrame().frame
@@ -592,6 +713,44 @@ describe('a page of this dashboard', () => {
 describe('a link the host claims', () => {
   let uninstall: (() => void) | null = null
   afterEach(() => { uninstall?.(); uninstall = null })
+
+  it('names a link that opens in place by where it goes, with no new-window icon', () => {
+    uninstall = setInternalNavHandler({ origins: [], open: vi.fn() })
+    const { frame, win } = realFrame()
+    render(<LocalOverlayRoot><Host frame={frame} open={vi.fn()} tied={() => false} /></LocalOverlayRoot>)
+    post({ type: OPEN_MESSAGE_TYPE, url: '/chat?sid=chat-1-1797016549' }, win)
+    expect(screen.getByRole('button', { name: 'Open chat' }).querySelector('svg')).toBeNull()
+    post({ type: OPEN_MESSAGE_TYPE, url: '/schedule' }, win)
+    expect(screen.getByRole('button', { name: 'Open Schedule' }).querySelector('svg')).toBeNull()
+  })
+
+  it('names each dashboard page by the name the dashboard gives it', () => {
+    uninstall = setInternalNavHandler({ origins: [], open: vi.fn() })
+    const { frame, win } = realFrame()
+    render(<LocalOverlayRoot><Host frame={frame} open={vi.fn()} tied={() => false} /></LocalOverlayRoot>)
+    const names: Array<[string, string]> = [
+      ['/settings/general', 'Open Settings'],
+      ['/capabilities?tab=skills', 'Open Skills'],
+      ['/apps/library', 'Open Library'],
+      ['/logs', 'Open Logs'],
+      // A page with no rail row, Customize tab or Search Everywhere title.
+      ['/crew-board', 'Open page'],
+    ]
+    for (const [url, name] of names) {
+      post({ type: OPEN_MESSAGE_TYPE, url }, win)
+      expect(screen.getByRole('button', { name })).toBeTruthy()
+    }
+  })
+
+  it('names the host, with the new-window icon, for a link that opens a new tab', () => {
+    uninstall = setInternalNavHandler({ origins: [], open: vi.fn() })
+    const { frame, win } = realFrame()
+    render(<LocalOverlayRoot><Host frame={frame} open={vi.fn()} tied={() => false} /></LocalOverlayRoot>)
+    post({ type: OPEN_MESSAGE_TYPE, url: '/chat?sid=chat-1-1797016549', tab: true }, win)
+    expect(screen.getByRole('button', { name: `Open ${window.location.host}` }).querySelector('svg')).not.toBeNull()
+    post({ type: OPEN_MESSAGE_TYPE, url: URL_A }, win)
+    expect(screen.getByRole('button', { name: 'Open github.com' }).querySelector('svg')).not.toBeNull()
+  })
 
   it('goes to the claim before the in-app navigator and the new tab', () => {
     const navigate = vi.fn()

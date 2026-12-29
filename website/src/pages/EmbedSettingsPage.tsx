@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowLeft, Palette, MessageSquare, Bell } from 'lucide-react'
+import { ArrowLeft, Palette, MessageSquare, Bell, Settings2 } from 'lucide-react'
 import { useAppSelector } from '../store'
+import { GeneralSettings } from './settings/GeneralSettings'
 import { DisplayPanel } from './settings/DisplayPanel'
 import { ChatPanel } from './settings/ChatPanel'
 import { NotificationsPanel } from './settings/NotificationsPanel'
@@ -15,12 +16,15 @@ import { i18nT } from '../i18n/t'
  * leave the tab bar English after a language switch. Called once per render.
  *
  * The labels REUSE the settings-page tab keys rather than adding duplicates:
- * these three tabs render the very same DisplayPanel / ChatPanel /
- * NotificationsPanel that `settings.tabs.{display,chat,notifications}` name in
- * the full settings rail, so the two must not be able to drift apart.
+ * these tabs render the very same GeneralSettings / DisplayPanel / ChatPanel /
+ * NotificationsPanel that `settings.tabs.{general,display,chat,notifications}`
+ * name in the full settings rail, so the two must not be able to drift apart.
+ * General comes first, as in the rail: it holds the language picker and the
+ * Controls rows, which no other tab here shows.
  */
 function buildTabs() {
   return [
+    { key: 'general', label: i18nT('settings.tabs.general.label'), icon: <Settings2 size={14} /> },
     { key: 'display', label: i18nT('settings.tabs.display.label'), icon: <Palette size={14} /> },
     { key: 'chat', label: i18nT('settings.tabs.chat.label'), icon: <MessageSquare size={14} /> },
     { key: 'notifications', label: i18nT('settings.tabs.notifications.label'), icon: <Bell size={14} /> },
@@ -29,7 +33,7 @@ function buildTabs() {
 
 export default function EmbedSettingsPage() {
   const navigate = useNavigate()
-  const [tab, setTab] = useState('display')
+  const [tab, setTab] = useState('general')
   const activeSlot = useAppSelector(s => s.chat.activeSlot)
   const tabs = buildTabs()
 
@@ -72,6 +76,7 @@ export default function EmbedSettingsPage() {
 
         {/* Panel content */}
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
+          <TabsContent value="general"><GeneralSettings /></TabsContent>
           <TabsContent value="display"><DisplayPanel /></TabsContent>
           <TabsContent value="chat"><ChatPanel /></TabsContent>
           <TabsContent value="notifications"><NotificationsPanel /></TabsContent>

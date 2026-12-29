@@ -11,7 +11,12 @@ file tools refuse (:mod:`kiro_crew.member_records`):
   approved. ``manager_records`` reads and writes it through
   ``_read_approved_grants`` / ``_write_approved_grants``. Beside it,
   ``app-grants/<app>.agent-tools-revoked.json`` names the ``agentTools`` the owner
-  turned off on the app's page; only the owner's revoke and turn-on write it.
+  turned off on the app's page; only the owner's revoke and turn-on write it. And
+  ``app-grants/<app>.owner-held.json`` names the entries of a built-in's set only its
+  owner approves that they approved on the install's trust card or the app's page
+  (``apps.builtin_owner_held``); only the owner's install consent or approval on the
+  app's page writes it, and a failed uninstall, install or approval puts back the text
+  it read before (:func:`owner_held_snapshot`).
 * ``app-disabled/<app>`` -- present while the owner's disable of the app stands. Every
   read of an app's ``installed.json`` reports the app disabled while it exists, whatever
   the file says; only the owner-authenticated enable and an uninstall remove it.
@@ -34,6 +39,13 @@ app-token exchange and the proxy signature both use it). Only the gateway writes
 and an app's backend receives it from the gateway at spawn, so no sandboxed process
 reads it from disk.
 
+And one bound: ``app-token-floors/<app>``, the latest ``iat`` an app token for the name
+was stamped with ahead of the clock. A record ``manager_records`` creates for the name,
+and every write of it that leaves the app disabled, starts its token cutoff past it, so
+such a token dies at an uninstall or a disable as an ordinary one does, even after the
+app lowers the cutoff in its own record. Only the gateway's app-token mints write it,
+and nothing removes it.
+
 Inside a sandbox the directory is masked, so a read there finds no record: an
 approved set reads as empty, no disable is seen and no secret is found. Authorization
 is decided in the gateway, which reads them all.
@@ -47,13 +59,15 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
+import stat
 from collections.abc import Iterator
 from pathlib import Path
 
 from kiro_crew import member_records
 from kiro_crew.apps.execution import APP_NAME_RE
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.platform_lock_compat import acquire_lock, open_create_or_existing, release_lock
 
@@ -66,6 +80,8 @@ APP_SECRETS_KIND = "app-secrets"
 APP_CRONS_DELETED_KIND = "app-crons-deleted"
 APP_BROWSER_SITES_KIND = "app-browser-sites"
 APP_STARTUP_KIND = "app-startup"
+APP_TOKEN_FLOORS_KIND = "app-token-floors"
+APP_UPDATE_TREES_KIND = "app-update-trees"
 
 #: Written in ``app-grants/`` once every app's set has been carried over from the app
 #: tree. Once it exists a missing record means nothing is approved.
@@ -78,11 +94,35 @@ def _record_path(kind: str, app_name: str, suffix: str) -> Path:
     """``member-records/<kind>/<app><suffix>``, containment-checked. Raises ``ValueError``."""
     if not isinstance(app_name, str) or not APP_NAME_RE.fullmatch(app_name):
         raise ValueError(f"unsafe app name: {app_name!r}")
-    root = member_records.records_dir(kind).resolve()
-    target = (root / f"{app_name}{suffix}").resolve()
+    from kiro_crew.gate_walk import walk_answer  # noqa: PLC0415 - kept out of the imports
+
+    named = member_records.named_records_dir(kind)
+    root = walk_answer(("member-records", str(named)), [str(named)], named.resolve)
+    target = _resolved_child(root, f"{app_name}{suffix}")
     if target.parent != root:
         raise ValueError(f"app name {app_name!r} escapes {root}")
     return target
+
+
+def _resolved_child(root: Path, name: str) -> Path:
+    """``(root / name).resolve()`` for a *root* that is resolved and one plain *name*.
+
+    Only a link at the name can lead elsewhere, so one look at the name answers for a
+    record that is missing, a regular file or a directory. Everything else, a look that
+    failed included, is resolved. A gateway start asks this for every app several times,
+    and a resolution opens the path three times on Windows.
+    """
+    child = root / name
+    try:
+        found = os.lstat(child)
+    except FileNotFoundError:
+        return child
+    except OSError:
+        return child.resolve()
+    plain = stat.S_ISREG(found.st_mode) or stat.S_ISDIR(found.st_mode)
+    if plain and not getattr(found, "st_reparse_tag", 0):
+        return child
+    return child.resolve()
 
 
 def grants_path(app_name: str) -> Path:
@@ -92,7 +132,7 @@ def grants_path(app_name: str) -> Path:
 
 def grants_imported() -> bool:
     """Whether the one-time carry-over from the app trees has finished."""
-    return (member_records.records_dir(APP_GRANTS_KIND) / GRANTS_IMPORT_MARKER).is_file()
+    return (member_records.named_records_dir(APP_GRANTS_KIND) / GRANTS_IMPORT_MARKER).is_file()
 
 
 def mark_grants_imported() -> None:
@@ -181,6 +221,28 @@ def write_startup_text(app_name: str, text: str | None) -> None:
     atomic_write(path, text)
 
 
+def write_update_stem(app_name: str, stem: str | None) -> None:
+    """Record the stem of *app_name*'s open update swap trees; ``None`` removes it.
+
+    Written before the swap moves the old entries out, so adoption recovery restores only
+    a tree this gateway made, never one found in the staging folder (``manager_adopt``).
+    """
+    path = _record_path(APP_UPDATE_TREES_KIND, app_name, "")
+    if stem is None:
+        path.unlink(missing_ok=True)
+        return
+    mkdirs_owner_only(path.parent)
+    atomic_write(path, stem)
+
+
+def read_update_stem(app_name: str) -> str | None:
+    """The recorded update swap stem, or ``None`` when there is none. Other faults raise."""
+    try:
+        return _record_path(APP_UPDATE_TREES_KIND, app_name, "").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+
+
 def read_startup_text(app_name: str) -> str | None:
     """The stored startup approval's text, or ``None`` when there is none. Other faults raise."""
     try:
@@ -199,6 +261,17 @@ def owner_disabled(app_name: str) -> bool:
     A name this store cannot hold has no record. A record that cannot be checked for
     any other reason reads as standing, so a fault never turns an app back on.
     """
+    if not isinstance(app_name, str) or not APP_NAME_RE.fullmatch(app_name):
+        return False
+    # One look by the store's own spelling answers for a record that is not there, every
+    # enabled app's case. It leads to the same entry as the resolved folder does.
+    direct = member_records.named_records_dir(APP_DISABLED_KIND) / app_name
+    try:
+        os.lstat(direct)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
     try:
         path = _disabled_path(app_name)
     except ValueError:
@@ -213,11 +286,17 @@ def owner_disabled(app_name: str) -> bool:
 
 
 def set_owner_disabled(app_name: str, disabled: bool) -> None:
-    """Record, or end, the owner's disable of *app_name*."""
+    """Record, or end, the owner's disable of *app_name*.
+
+    A disable is synced to disk before this returns, its folder's entry included (the
+    folder may be created here), so a power loss cannot turn the app back on.
+    """
     path = _disabled_path(app_name)
     if disabled:
         mkdirs_owner_only(path.parent)
-        atomic_write(path, "1\n")
+        atomic_write(path, "1\n", fsync=True)
+        fsync_dir(path.parent)
+        fsync_dir(path.parent.parent)
     else:
         path.unlink(missing_ok=True)
     from kiro_crew.apps.hidden_sessions import request_hiding_refresh
@@ -432,27 +511,112 @@ def restore_revoked_tools(app_name: str, text: str | None) -> None:
         logger.warning("Could not restore an app's revoked agent tools", exc_info=True)
 
 
-def snapshot_app(app_name: str) -> tuple[str | None, bool, str | None, str | None]:
+AppSnapshot = tuple[str | None, bool, str | None, str | None, str | None]
+
+
+def snapshot_app(app_name: str) -> AppSnapshot:
     """Every record of *app_name*, for :func:`restore_app` after a failed uninstall."""
     return (
         read_grants_text(app_name),
         owner_disabled(app_name),
         read_startup_text(app_name),
         _read_revoked_text(app_name),
+        owner_held_snapshot(app_name),
     )
 
 
-def restore_app(app_name: str, snapshot: tuple[str | None, bool, str | None, str | None]) -> None:
+def restore_app(app_name: str, snapshot: AppSnapshot) -> None:
     """Put back what :func:`snapshot_app` read; the disable first, so a fault keeps it."""
-    grants_text, disabled, startup_text, revoked_text = snapshot
+    grants_text, disabled, startup_text, revoked_text, held_text = snapshot
     set_owner_disabled(app_name, disabled)
+    # Before the set, as every write of it: a held entry the set stores counts only
+    # once this names it again.
+    restore_owner_held(app_name, held_text)
     write_grants_text(app_name, grants_text)
     write_startup_text(app_name, startup_text)
     _write_revoked_text(app_name, revoked_text)
 
 
+def _owner_held_path(app_name: str) -> Path:
+    return _record_path(APP_GRANTS_KIND, app_name, ".owner-held.json")
+
+
+def read_owner_held_consent(app_name: str) -> dict[str, frozenset[str]]:
+    """The entries, by family, of *app_name*'s set only its owner approves that they approved.
+
+    Raises ``OSError``/``ValueError`` when the record cannot be read, so a caller that
+    approves from it fails closed (``apps.builtin_owner_held``).
+    """
+    try:
+        data = json.loads(_owner_held_path(app_name).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("an app's owner-held approvals record is not a mapping")
+    return {
+        family: frozenset(e for e in entries if isinstance(e, str))
+        for family, entries in data.items()
+        if isinstance(entries, list)
+    }
+
+
+def add_owner_held_consent(
+    app_name: str,
+    entries: dict[str, frozenset[str]],
+    *,
+    replace: bool = False,
+    keep: dict[str, frozenset[str]] | None = None,
+) -> None:
+    """Add *entries* to *app_name*'s owner-held approvals, under one lock.
+
+    ``replace`` makes them the whole record instead, and with none removes it: a fresh
+    install, which no earlier approval under the name covers. A family *keep* names
+    keeps only those of its earlier entries, so a record of approvals a later set no
+    longer stores does not grow. Only the owner's install consent and approval on the
+    app's page call this. Raises ``OSError``/``ValueError`` when the record cannot be
+    read or written.
+    """
+    path = _owner_held_path(app_name)
+    if replace and not any(entries.values()):
+        path.unlink(missing_ok=True)
+        return
+    with _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".owner-held.lock")):
+        held = {} if replace else dict(read_owner_held_consent(app_name))
+        for family, kept in (keep or {}).items():
+            held[family] = held.get(family, frozenset()) & kept
+        merged = {
+            f: sorted(held.get(f, frozenset()) | entries.get(f, frozenset()))
+            for f in {*held, *entries}
+        }
+        mkdirs_owner_only(path.parent)
+        atomic_write(path, json.dumps({f: e for f, e in sorted(merged.items()) if e}) + "\n")
+
+
+def owner_held_snapshot(app_name: str) -> str | None:
+    """The owner-held record's text, including absence, before a write a failure undoes."""
+    try:
+        return _owner_held_path(app_name).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+
+
+def restore_owner_held(app_name: str, text: str | None) -> None:
+    """Put back what :func:`owner_held_snapshot` read; ``None`` removes a record written since.
+
+    Raises ``OSError``/``ValueError`` when the record cannot be written.
+    """
+    path = _owner_held_path(app_name)
+    if text is None:
+        path.unlink(missing_ok=True)
+        return
+    with _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".owner-held.lock")):
+        mkdirs_owner_only(path.parent)
+        atomic_write(path, text)
+
+
 def forget_grants(app_name: str) -> None:
-    """Remove the approved set, the startup approval and the revoked tools, for an uninstall.
+    """Remove the approved set, the startup approval, the revoked tools and the owner-held
+    approvals, for an uninstall.
 
     A later app under the name starts clean. The disable record stays until the
     uninstall commits (``uninstall_app`` removes it then), so the app is never
@@ -462,6 +626,7 @@ def forget_grants(app_name: str) -> None:
         write_grants_text(app_name, None)
         _record_path(APP_STARTUP_KIND, app_name, ".json").unlink(missing_ok=True)
         _write_revoked_text(app_name, None)
+        _owner_held_path(app_name).unlink(missing_ok=True)
 
 
 def secret_path(app_name: str) -> Path:
@@ -482,3 +647,33 @@ def write_secret(app_name: str, secret: str) -> None:
     path = secret_path(app_name)
     mkdirs_owner_only(path.parent)
     atomic_write(path, secret, restrict_to_owner=True)
+
+
+def _token_floor_path(app_name: str) -> Path:
+    return _record_path(APP_TOKEN_FLOORS_KIND, app_name, "")
+
+
+def token_floor(app_name: str) -> float:
+    """The latest ``iat`` an app token for *app_name* was stamped with ahead of the clock,
+    or 0 when none was. A name this store cannot hold has none. Any other fault but a
+    missing record raises, a value that is not a finite number included."""
+    try:
+        path = _token_floor_path(app_name)
+    except ValueError:
+        return 0.0
+    try:
+        value = float(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return 0.0
+    if not math.isfinite(value):
+        raise ValueError(f"the app token floor of {app_name!r} is not a finite number")
+    return value
+
+
+def raise_token_floor(app_name: str, floor: float) -> None:
+    """Record *floor* as *app_name*'s token floor, unless a later one stands. Raises on a
+    fault, so the caller stamps no ``iat`` past the clock that is not recorded."""
+    path = _token_floor_path(app_name)
+    with _exclusive_lock(_record_path(APP_TOKEN_FLOORS_KIND, app_name, ".lock")):
+        if token_floor(app_name) < floor:
+            atomic_write(path, f"{floor!r}\n", restrict_to_owner=True)

@@ -14,7 +14,7 @@
  * since param-less IS the root list there), and back deletes it.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, cleanup, fireEvent } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, within } from '@testing-library/react'
 import { MemoryRouter, useLocation, useNavigationType } from 'react-router-dom'
 import SidePanelLayout, { type SidePanelTab } from '../components/SidePanelLayout'
 import { SUBNAV_PUSH_STATE } from '../components/subNavParams'
@@ -50,6 +50,18 @@ describe('mobile iOS-style two-level navigation', () => {
     expect(screen.queryByTestId('pane')).toBeNull()
     // Group headers render for grouped tabs.
     expect(screen.getByText('System')).toBeTruthy()
+  })
+
+  it('owns every row through a list, with the section groups outside the lists', () => {
+    renderAt('')
+    // A list may own only listitems, so a group between a list and its rows
+    // leaves the rows without a list parent (axe aria-required-parent).
+    const items = screen.getAllByRole('listitem')
+    expect(items).toHaveLength(TABS.length)
+    for (const item of items) expect(item.parentElement).toHaveAttribute('role', 'list')
+    const system = screen.getByRole('group', { name: 'System' })
+    expect(within(within(system).getByRole('list')).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(screen.getByRole('group', { name: 'Settings' })).getAllByRole('list')).toHaveLength(2)
   })
 
   it('drills into a tab on tap and shows a back bar named after the page', () => {

@@ -23,7 +23,12 @@ from tapped_option_helpers import BODY, LABEL, recording_builder
 import kiro_crew.discord.transport_dispatch as td_mod
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, AcpEvent
 from kiro_crew.discord.client import DiscordInteraction
-from kiro_crew.discord.commands import COMMAND_SPEC, application_command_payload, parse_command
+from kiro_crew.discord.commands import (
+    COMMAND_SPEC,
+    MESSAGE_COMMAND_NAME,
+    application_command_payload,
+    parse_command,
+)
 from kiro_crew.discord.renderer import DiscordApprovalDecider, session_provenance_tag
 from kiro_crew.messaging.queue_receipt import receipt_text as _receipt_text
 from kiro_crew.messaging.transport import InboundMessage
@@ -732,7 +737,7 @@ class TestContextThresholdNotices:
         d, cli, sess = _dispatcher({"u1"})
         sess.check_context_usage = lambda key, provider: 85.0  # >= soft (80)
 
-        await d._maybe_notice("chan1", "scope1", "key", object())
+        await d._maybe_notice("chan1", "scope1", "key", object(), gen=d._conv.current_gen("scope1"))
 
         assert any("!compact" in s[0] for s in cli.sent)
 
@@ -744,7 +749,7 @@ class TestContextThresholdNotices:
         sess.check_context_usage = lambda key, provider: 85.0
         provider = SimpleNamespace(manual_compact_unsupported_backend="kas")
 
-        await d._maybe_notice("chan1", "scope1", "key", provider)
+        await d._maybe_notice("chan1", "scope1", "key", provider, gen=d._conv.current_gen("scope1"))
 
         assert cli.sent == []
 
@@ -753,7 +758,7 @@ class TestContextThresholdNotices:
         d, cli, sess = _dispatcher({"u1"})
         sess.check_context_usage = lambda key, provider: 10.0
 
-        await d._maybe_notice("chan1", "scope1", "key", object())
+        await d._maybe_notice("chan1", "scope1", "key", object(), gen=d._conv.current_gen("scope1"))
 
         assert cli.sent == []
 
@@ -1028,8 +1033,10 @@ class TestCommandSurfaceParity:
         assert parse_command(f"/{name}") == name
 
     def test_the_registered_payload_covers_exactly_the_catalogue(self) -> None:
+        # The catalogue's slash rows, then the one message command.
         assert [row["name"] for row in application_command_payload()] == [
-            name for name, _desc in COMMAND_SPEC
+            *(name for name, _desc in COMMAND_SPEC),
+            MESSAGE_COMMAND_NAME,
         ]
 
 

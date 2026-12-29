@@ -8,6 +8,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 
+import { i18next } from '../i18n/all'
 import { ANNOUNCEMENT_HOLD_MS, announcementTail, pendingApprovalsOf, sentSpokenSource, useTranscriptAnnouncement } from './useTranscriptAnnouncement'
 
 const streaming = { role: 'streaming', content: 'partial' }
@@ -559,6 +560,16 @@ describe('useTranscriptAnnouncement rows that arrive finished', () => {
     expect(result.current).toBe('Delivery not confirmed yet.')
   })
 
+  it('speaks a pinned-memory change card as a notice, and no other card', () => {
+    const user = { role: 'user', content: 'hi', meta: { clientTs: 'c1' } }
+    const { result, rerender } = render([user])
+    rerender({ rows: [user, { role: 'card', content: 'Pinned: reply in Chinese', meta: { card: { surface: 'pinned' } } }], streamingNow: false })
+    expect(result.current).toBe('Pinned: reply in Chinese')
+    const lesson = render([user])
+    lesson.rerender({ rows: [user, { role: 'card', content: 'Lesson saved: use pnpm', meta: { card: { surface: 'lesson' } } }], streamingNow: false })
+    expect(lesson.result.current).not.toBe('Lesson saved: use pnpm')
+  })
+
   it('holds a notice and a gateway status row that arrive during a running turn, and speaks each once', () => {
     const user = { role: 'user', content: 'go', meta: { clientTs: 'c1' } }
     const notice = { role: 'notice', content: 'Switched to a fallback model.', ts: 't-n' }
@@ -618,6 +629,17 @@ describe('useTranscriptAnnouncement sent messages', () => {
     const tail = announcementTail([row])
     expect(tail?.content).not.toBe('RAW ENGLISH FALLBACK')
     expect(announcementTail([{ role: 'assistant', content: 'plain', cls: '' }])?.content).toBe('plain')
+  })
+
+  it('reads a pinned-memory change in the reader\'s language, not its English content', async () => {
+    const card = { surface: 'pinned', id: 'p1', slot: 's', text: 'reply in Chinese', status: 'unpinned' }
+    const row = { role: 'card', content: 'Unpinned: reply in Chinese', meta: { card } }
+    await i18next.changeLanguage('de')
+    try {
+      expect(announcementTail([row])?.content).toBe('Entpinnt: reply in Chinese')
+    } finally {
+      await i18next.changeLanguage('en')
+    }
   })
 
   describe('rows a poll adds above the tail', () => {
@@ -741,6 +763,27 @@ describe('useTranscriptAnnouncement sent messages', () => {
       const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
       rerender({ tail: { role: 'notice', content: 'Delivery delayed', meta: { mid: 'n1' } }, priors: [user('u0', 'old ask'), reply('r0', 'old'), user('u1', 'Ask'), reply('r1', 'Answer')], running: false, count: 5 })
       expect(result.current.announcement).toBe('Bo: Ask\nKiro Crew: Answer\nDelivery delayed')
+    })
+
+    it('speaks a pinned-memory change card above the tail as a notice', () => {
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+      const pinned = { row: { role: 'card', content: 'Pinned: run the related tests', meta: { mid: 'p1', card: { surface: 'pinned' } } }, speaker: YOU }
+      rerender({ tail: { ...settled('Done.'), meta: { mid: 'r1' } }, priors: [user('u0', 'old ask'), reply('r0', 'old'), pinned], running: false, count: 4 })
+      expect(result.current.announcement).toContain('Pinned: run the related tests')
+    })
+
+    it('speaks a pinned-memory change above the tail in the reader\'s language', async () => {
+      await i18next.changeLanguage('de')
+      try {
+        const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+        const card = { surface: 'pinned', id: 'p1', slot: 's', text: 'run the related tests', status: 'pinned' }
+        const pinned = { row: { role: 'card', content: 'Pinned: run the related tests', meta: { mid: 'p1', card } }, speaker: YOU }
+        rerender({ tail: { ...settled('Done.'), meta: { mid: 'r1' } }, priors: [user('u0', 'old ask'), reply('r0', 'old'), pinned], running: false, count: 4 })
+        expect(result.current.announcement).toContain('Angepinnt: run the related tests')
+        expect(result.current.announcement).not.toContain('Pinned: run the related tests')
+      } finally {
+        await i18next.changeLanguage('en')
+      }
     })
 
     it('speaks a turn\'s last reply when a workflow result another writer appends follows it', () => {

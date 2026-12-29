@@ -39,9 +39,7 @@ from kiro_crew.dashboard.crash_dump_store import (
     record_healthy_boot,
 )
 
-# ---------------------------------------------------------------------------
 # Helpers
-# ---------------------------------------------------------------------------
 
 
 class _DashCfg:
@@ -115,9 +113,7 @@ def _reset_decision_cache():
     cautious_boot._reset_for_tests()
 
 
-# ---------------------------------------------------------------------------
 # _evaluate — decision matrix
-# ---------------------------------------------------------------------------
 
 
 class TestEvaluate:
@@ -203,9 +199,7 @@ class TestEvaluate:
         assert d.active
 
 
-# ---------------------------------------------------------------------------
 # initialize / pause_before — async plumbing
-# ---------------------------------------------------------------------------
 
 
 class TestInitializeAndPause:
@@ -265,6 +259,28 @@ class TestInitializeAndPause:
         assert slept == [MAX_DELAY_SECS]
 
     @pytest.mark.asyncio
+    async def test_groups_that_ask_together_get_one_window_each(self, monkeypatch):
+        """The app backends start on their own task beside the MCP probe. Sharing one
+        window would launch both together, on the host this mode exists to spare."""
+        cautious_boot._decision = CautiousBootDecision(True, MILD_DELAY_SECS, "recent dump")
+        from types import SimpleNamespace
+
+        slept: list[float] = []
+
+        async def _record_sleep(secs):
+            slept.append(secs)
+
+        clock = SimpleNamespace(time=lambda: 1_000.0)
+        monkeypatch.setattr(
+            cautious_boot,
+            "asyncio",
+            SimpleNamespace(get_running_loop=lambda: clock, sleep=_record_sleep),
+        )
+        await pause_before("app backends")
+        await pause_before("MCP server probe")
+        assert slept == [MILD_DELAY_SECS, 2 * MILD_DELAY_SECS]
+
+    @pytest.mark.asyncio
     async def test_pause_before_never_raises_into_boot(self, monkeypatch, caplog):
         """The pause is best-effort: even a pathological sleep failure must not
         propagate into (and abort) gateway startup — asyncio.sleep only raises
@@ -273,15 +289,43 @@ class TestInitializeAndPause:
         cautious_boot._decision = CautiousBootDecision(True, 0.0, "recent dump")
         # Zero delay: still logs + sleeps(0).
         with caplog.at_level(logging.INFO, logger=cautious_boot.logger.name):
-            await pause_before("session restore")
+            await pause_before("cron scheduler")
         name = cautious_boot.logger.name
         messages = [r.getMessage() for r in caplog.records if r.name == name]
-        assert messages == ["cautious boot: pausing 0s before starting session restore"]
+        assert messages == ["cautious boot: pausing 0s before starting cron scheduler"]
+
+    @pytest.mark.asyncio
+    async def test_the_session_restore_never_pauses(self, tmp_path, monkeypatch):
+        """Rebuilding a chat starts no process, and the chats are what a person whose
+        gateway just crashed looks for first."""
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from chat_test_helpers import _make_state
+
+        from kiro_crew.dashboard import server as srv
+
+        cautious_boot._decision = CautiousBootDecision(True, MAX_DELAY_SECS, "recent dump")
+
+        async def _paused(group):
+            raise AssertionError(f"the restore paused before {group}")
+
+        monkeypatch.setattr(cautious_boot, "pause_before", _paused)
+        restored = AsyncMock(return_value=0)
+        monkeypatch.setattr(srv.chat, "restore_open_slots_async", restored)
+        monkeypatch.setattr(srv.chat, "restore_recent_sessions_async", AsyncMock(return_value=0))
+        dashboard = SimpleNamespace(
+            restore_window_minutes=30,
+            restore_sessions=True,
+            idle_slot_sweep_days=0,
+            surface_channel_sessions=False,
+        )
+        cfg = SimpleNamespace(dashboard=dashboard)
+        await srv._restore_dashboard_sessions(_make_state(tmp_path), cfg)
+        assert restored.await_count == 1
 
 
-# ---------------------------------------------------------------------------
 # Config plumbing
-# ---------------------------------------------------------------------------
 
 
 class TestConfigKey:
@@ -298,16 +342,19 @@ class TestConfigKey:
         assert _safe_bool(None, True) is True
 
 
-# ---------------------------------------------------------------------------
 # The previous instance's readiness — a stall during startup and a stall after
 # hours of service must not be treated the same.
-# ---------------------------------------------------------------------------
 
 
 def _create_owned_dump(
-    dumps_dir: Path, *, pid: int = 4242, domain: str = "host-a", start_id: str = "999"
+    dumps_dir: Path,
+    *,
+    pid: int = 4242,
+    domain: str = "host-a",
+    start_id: str = "999",
+    age_secs: float = 0.0,
 ) -> Path:
-    """A stacked dump whose header carries the full identity triple."""
+    """A stacked dump whose header carries the full identity triple, aged *age_secs*."""
     p = dumps_dir / f"{DUMP_PREFIX}20260810T030000Z{DUMP_SUFFIX}"
     p.write_text(
         "# Kiro Crew loop-stall crash dump — opened 20260810T030000Z\n"
@@ -318,13 +365,25 @@ def _create_owned_dump(
         '  File "example.py", line 1 in main\n',
         encoding="utf-8",
     )
+    if age_secs:
+        old = time.time() - age_secs
+        os.utime(p, (old, old))
     return p
 
 
 def _write_marker(
-    dumps_dir: Path, *, pid: int = 4242, domain: str = "host-a", start_id: str = "999"
+    dumps_dir: Path,
+    *,
+    pid: int = 4242,
+    domain: str = "host-a",
+    start_id: str = "999",
+    age_secs: float = 60.0,
 ) -> None:
-    (dumps_dir / HEALTHY_MARKER_NAME).write_text(f"{pid} {domain} {start_id}\n", encoding="utf-8")
+    """Write the marker *age_secs* ago: by default before the stall, as an owner's own is."""
+    marker = dumps_dir / HEALTHY_MARKER_NAME
+    marker.write_text(f"{pid} {domain} {start_id}\n", encoding="utf-8")
+    old = time.time() - age_secs
+    os.utime(marker, (old, old))
 
 
 class TestPriorInstanceReachedServing:
@@ -386,6 +445,42 @@ class TestPriorInstanceReachedServing:
         """The legacy `# PID: n` header carries no identity; stay conservative."""
         _create_stacked_dump(dumps_dir)
         _write_marker(dumps_dir, pid=12345)
+        monkeypatch.setattr(resource_status, "probe", _fake_probe(resource_status.POSTURE_CRITICAL))
+        d = _evaluate(cfg=_Cfg(), dumps_dir=dumps_dir)
+        assert d.delay_secs == MAX_DELAY_SECS
+
+
+class TestLaterInstanceReachedServing:
+    """The marker names only the newest gateway that finished its start."""
+
+    def test_a_later_healthy_boot_on_a_calm_host_boots_normally(self, dumps_dir, monkeypatch):
+        _create_owned_dump(dumps_dir, pid=4242, start_id="999", age_secs=120.0)
+        _write_marker(dumps_dir, pid=5151, start_id="2000", age_secs=0.0)
+        monkeypatch.setattr(resource_status, "probe", _fake_probe(resource_status.POSTURE_AMPLE))
+        d = _evaluate(cfg=_Cfg(), dumps_dir=dumps_dir)
+        assert d.active is False
+        assert d.delay_secs == 0.0
+        assert "a later instance reached a serving state" in d.reason
+
+    def test_a_still_pressured_host_keeps_a_mild_stagger(self, dumps_dir, monkeypatch):
+        _create_owned_dump(dumps_dir, pid=4242, start_id="999", age_secs=120.0)
+        _write_marker(dumps_dir, pid=5151, start_id="2000", age_secs=0.0)
+        monkeypatch.setattr(resource_status, "probe", _fake_probe(resource_status.POSTURE_TIGHT))
+        d = _evaluate(cfg=_Cfg(), dumps_dir=dumps_dir)
+        assert d.active is True
+        assert d.delay_secs == MILD_DELAY_SECS
+
+    def test_a_marker_older_than_the_dump_still_staggers(self, dumps_dir, monkeypatch):
+        _create_owned_dump(dumps_dir, pid=4242, start_id="999")
+        _write_marker(dumps_dir, pid=5151, start_id="2000", age_secs=60.0)
+        monkeypatch.setattr(resource_status, "probe", _fake_probe(resource_status.POSTURE_AMPLE))
+        d = _evaluate(cfg=_Cfg(), dumps_dir=dumps_dir)
+        assert d.active is True
+        assert d.delay_secs == MILD_DELAY_SECS
+
+    def test_a_later_marker_from_another_host_is_not_evidence(self, dumps_dir, monkeypatch):
+        _create_owned_dump(dumps_dir, domain="host-a", age_secs=120.0)
+        _write_marker(dumps_dir, pid=5151, domain="host-b", start_id="2000", age_secs=0.0)
         monkeypatch.setattr(resource_status, "probe", _fake_probe(resource_status.POSTURE_CRITICAL))
         d = _evaluate(cfg=_Cfg(), dumps_dir=dumps_dir)
         assert d.delay_secs == MAX_DELAY_SECS
@@ -453,7 +548,7 @@ class TestHealthyMarkerIsReadDefensively:
     def test_an_oversized_marker_is_bounded_rather_than_read_whole(self, dumps_dir):
         dump = _create_owned_dump(dumps_dir)
         (dumps_dir / HEALTHY_MARKER_NAME).write_text("x" * 100_000, encoding="utf-8")
-        assert len(crash_dump_store._read_healthy_marker(dumps_dir)) <= 256
+        assert len(crash_dump_store._read_healthy_marker(dumps_dir)[0]) <= 256
         assert dump_owner_reached_healthy(dump, dumps_dir) is False
 
 

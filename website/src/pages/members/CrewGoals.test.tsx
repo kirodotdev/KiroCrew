@@ -99,6 +99,17 @@ describe('CrewGoalsPane', () => {
     expect(report).toHaveTextContent(/Weekly report · /)
   })
 
+  it('offers Retry beside Ask the agent on a failed goal-record read, and Retry reads it again', async () => {
+    memberGoals.get.mockRejectedValueOnce(new Error('read failed')).mockResolvedValue(record())
+    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    const notice = await screen.findByTestId('crew-goals-error')
+    expect(within(notice).getByRole('button', { name: 'Ask the agent' })).toBeEnabled()
+    const callsBefore = memberGoals.get.mock.calls.length
+    fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(memberGoals.get.mock.calls.length).toBe(callsBefore + 1))
+    expect(await screen.findByTestId('crew-goals-long-term-text')).toHaveTextContent('Keep the release notes current')
+  })
+
   it('shows no short-term goals: the work ledger says what the mate is doing now', async () => {
     memberGoals.get.mockResolvedValue(record())
     renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
@@ -199,6 +210,12 @@ describe('CrewGoalsPane', () => {
     expect(none).toHaveTextContent('No reports yet. Turn on Weekly report or Monthly review in Schedules.')
     fireEvent.click(within(none).getByRole('button', { name: 'Schedules' }))
     expect(switchTab).toHaveBeenLastCalledWith('schedule')
+  })
+
+  it.each(['weekly', 'monthly'])('does not ask to turn on a %s check-in that is on before its first report', async (cadence) => {
+    memberGoals.get.mockResolvedValue(record({ reports: [], schedules: { ...record().schedules, [cadence]: true } }))
+    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    expect((await screen.findByTestId('crew-goals-reports-none')).textContent).toBe('No report yet')
   })
 
   it('opens a milestone page with its earlier updates and its actions, and comes back', async () => {
@@ -330,10 +347,11 @@ describe('CrewGoalsPane', () => {
       renderWithProviders(<CrewHeartbeatRow slug="scout" member="scout" />)
       const row = await screen.findByTestId('crew-heartbeat-row')
       const picker = within(row).getByRole('combobox', { name: 'How often' })
-      expect(Array.from((picker as HTMLSelectElement).options).map(o => o.value)).toEqual(['30', '60', '120', '240'])
+      expect(Array.from((picker as HTMLSelectElement).options).map(o => o.value)).toEqual(['10', '30', '60', '120', '240'])
       // Each option names its own daily bound, so the user can size the spend before choosing.
       // Intl puts a no-break space between number and unit; compare the words.
       expect(Array.from((picker as HTMLSelectElement).options).map(o => (o.textContent ?? '').replace(/\s/g, ' '))).toEqual([
+        'Every 10 min · up to 144 runs a day',
         'Every 30 min · up to 48 runs a day',
         'Every 1 hr · up to 24 runs a day',
         'Every 2 hr · up to 12 runs a day',
@@ -399,12 +417,15 @@ describe('CrewGoalsPane', () => {
   })
 
   it('reports a failed goal-record read where the heartbeat row would be', async () => {
-    memberGoals.get.mockRejectedValue(new Error('read failed'))
+    memberGoals.get.mockRejectedValueOnce(new Error('read failed')).mockResolvedValue(record())
     renderWithProviders(<CrewHeartbeatRow slug="scout" member="scout" />)
     const notice = await screen.findByTestId('crew-heartbeat-load-error')
     expect(notice).toHaveTextContent("Couldn't load the goals.")
     expect(within(notice).getByRole('button', { name: 'Ask the agent' })).toBeEnabled()
     expect(screen.queryByTestId('crew-heartbeat-row')).toBeNull()
+    fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByTestId('crew-heartbeat-row')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-heartbeat-load-error')).toBeNull()
   })
 
   it('publishes a heartbeat write as busy to the host guard until it settles', async () => {
@@ -482,6 +503,32 @@ describe('CrewGoalsPane', () => {
     fireEvent.change(screen.getByTestId('crew-goals-long-term-input'), { target: { value: 'Mine' } })
     fireEvent.click(screen.getByTestId('crew-goals-long-term-save'))
     await waitFor(() => expect(memberGoals.setGoal).toHaveBeenCalledWith('scout', 'scout', 'Mine', 'g00000001', 'Keep the release notes current'))
+  })
+
+  it('names the invisible characters a save took out where it leaves the user, and none for a clean save', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.setGoal.mockResolvedValue({ ...record({ goals: [goal(1, 'Ship the badge')] }), dropped_characters: ['U+200D', 'U+202E'] })
+    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    fireEvent.click(await screen.findByTestId('crew-goals-goal'))
+    fireEvent.change(screen.getByTestId('crew-goals-long-term-input'), { target: { value: 'Ship\u200d the badge\u202e' } })
+    fireEvent.click(screen.getByTestId('crew-goals-long-term-save'))
+    // A goal's page closes on its save, so the note is on the first page.
+    expect(await screen.findByTestId('crew-goals-dropped-characters')).toHaveTextContent(
+      'Saved without an invisible character (U+200D) and an invisible character (U+202E).',
+    )
+    expect(screen.queryByTestId('crew-goals-long-term-input')).toBeNull()
+    // A milestone's editor closes on the milestone's page, which shows it.
+    memberGoals.setKeyResults.mockResolvedValueOnce({ ...record(), dropped_characters: ['U+2066'] })
+    fireEvent.click((await screen.findAllByTestId('goal-key-result-open'))[1])
+    expect(screen.queryByTestId('crew-goals-dropped-characters')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit milestone' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByTestId('crew-goals-dropped-characters')).toHaveTextContent('Saved without an invisible character (U+2066).')
+    memberGoals.setKeyResults.mockResolvedValueOnce(record())
+    fireEvent.click(screen.getByRole('button', { name: 'Edit milestone' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(memberGoals.setKeyResults).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByTestId('crew-goals-dropped-characters')).toBeNull())
   })
 
   it('saves a milestone edit against the set it started from, keyed by id', async () => {
@@ -874,11 +921,15 @@ describe('CrewSpendSections credits used', () => {
   })
 
   it('says the credits could not be loaded when the goal read fails, and keeps Usage', async () => {
-    memberGoals.get.mockRejectedValue(new Error('boom'))
+    memberGoals.get.mockRejectedValueOnce(new Error('boom')).mockResolvedValue(record({ spend: { status: 'reported', credits: 3.75, partial: false } }))
     renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
-    expect(await screen.findByTestId('crew-spend-error')).toHaveTextContent("Couldn't load the credits used.")
+    const notice = await screen.findByTestId('crew-spend-error')
+    expect(notice).toHaveTextContent("Couldn't load the credits used.")
     expect(screen.queryByTestId('crew-goals-spend')).toBeNull()
     await waitFor(() => expect(memberGoals.usage).toHaveBeenCalled())
+    fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByTestId('crew-goals-spend')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-spend-error')).toBeNull()
   })
 
   it('says "at least" when the fold could not carry all the work', async () => {

@@ -21,11 +21,12 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 from test_sandbox_launcher_program import rendered_payload
 
 from kiro_crew import agent, sandbox
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.hooks import TOOL_DENY, HookManager, HooksConfig
+from kiro_crew.hooks import TOOL_DENY
 from kiro_crew.platform import (
     BASELINE_DENY,
     PROFILE_ENTERPRISE,
@@ -171,7 +172,8 @@ def test_effective_patterns_superset_of_baseline_and_overlay(enterprise_ctx) -> 
 
 def test_hooks_caller_blocks_overlay_pattern(enterprise_ctx) -> None:
     """The hooks.py deny check routes through the context authority overlay."""
-    mgr = HookManager(HooksConfig())
+    # Every built-in rule ships off; the owner turned them on.
+    mgr = manager_with_builtins_on()
     # An overlay-only pattern (not in baseline) is now blocked — proving the
     # hooks caller consults current_context().security, not bare security.
     result = mgr.on_tool_call("please get_sso_cookie now")

@@ -84,9 +84,19 @@ export function useKnowledgeFetch(slotKey?: string | null) {
   const [searchQuery, setSearchQuery] = useState<string | null>(null)
 
   const { data: searchData, isFetching: loading, error: searchError, refetch } = useQuery<SearchResponse>({
-    queryKey: ['knowledge-search', searchQuery],
-    queryFn: () => api.knowledgeSearch(searchQuery!) as Promise<SearchResponse>,
+    // Keyed by the chat too: the same query reads another bot's documents in another chat.
+    queryKey: ['knowledge-search', searchQuery, slotKey ?? null],
+    queryFn: () => api.knowledgeSearch(searchQuery!, slotKey ?? null) as Promise<SearchResponse>,
     enabled: !!searchQuery,
+    // The client default never goes stale and no server event invalidates this
+    // key, so sending the same `@kb` query again would show the first answer:
+    // an edited document's old text, a deleted one, or no hit for one added
+    // since. Stale at once, so each send asks the gateway. A stale open picker
+    // would also refetch on tab focus or reconnect and swap its list for the
+    // Searching state under the person's selection; it searches on send only.
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
   // A refused search used to fall through to the picker's "no knowledge found"
   // empty state, which is a claim the failed request cannot back. Exposed as the
@@ -118,6 +128,8 @@ export function useKnowledgeFetch(slotKey?: string | null) {
 
   const clearPending = useCallback(() => setPendingKnowledge(null), [])
   const clearResults = useCallback(() => { setSearchQuery(null); setQuery('') }, [])
+  // What `slot` has staged: the live selection while it is shown, else the one kept for it.
+  const pendingFor = useCallback((slot: string) => (slot === prevSlotRef.current ? pendingKnowledge : slotMapRef.current.get(slot) ?? null), [pendingKnowledge])
 
-  return { results, query, loading, error, retrySearch, pendingKnowledge, searchKnowledge, inject, clearPending, clearResults }
+  return { results, query, loading, error, retrySearch, pendingKnowledge, pendingFor, searchKnowledge, inject, clearPending, clearResults }
 }

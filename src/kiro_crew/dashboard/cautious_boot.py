@@ -4,7 +4,7 @@ When the gateway starts and the crash-dump store holds a RECENT loop-stall
 dump, the previous instance wedged and hard-exited only minutes ago — very
 likely under host resource pressure that has not cleared yet. Launching the
 entire startup battery at once (MCP gateway, cron scheduler, app backends,
-MCP probes, session restores) onto such a host is exactly what re-wedges the
+MCP probes) onto such a host is exactly what re-wedges the
 new instance: the gateway *had* the signal (it logs the prior dump at boot)
 but did not act on it.
 
@@ -17,16 +17,16 @@ the kernel's reclaim machinery) time between spikes.
 
 Three signals pick the delay: how recent the dump is, the CURRENT resource
 posture (``resource_status``), and whether the instance that WROTE the dump
-ever reached a serving state:
+ever finished its start, or a later one has since:
 
 * recent dump + ``tight``/``critical`` host → maximum caution (longer pauses)
 * recent dump + ``ample``/``unknown`` host  → mild stagger only
-* …but if that instance had finished starting up, or the dump shows the host
-  stopped running it (a host-wide pause, not a wedge), one step gentler: mild
-  on a still-pressured host, none at all on a calm one.
+* …but if that instance had finished starting up, a later one has since, or
+  the dump shows the host stopped running it (a host-wide pause, not a wedge),
+  one step gentler: mild on a still-pressured host, none at all on a calm one.
 
 The third signal exists because the stagger protects the startup BATTERY. An
-instance that reached a serving state got the whole battery away before it
+instance that finished its start got the whole battery away before it
 stalled, so the battery is not what wedged it — and staggering the next boot
 makes the recovery boot the slowest one, on the host that most needs to come
 back up. It is a downgrade rather than an off-switch: a host that is still
@@ -50,6 +50,7 @@ from kiro_crew.dashboard.crash_dump_store import (
     dump_age_seconds,
     dump_host_pause_secs,
     dump_owner_reached_healthy,
+    later_boot_reached_healthy,
     newest_dump_with_stacks,
 )
 
@@ -77,6 +78,11 @@ class CautiousBootDecision:
     delay_secs: float
     reason: str
 
+
+# The loop time the last group's pause ends at. Groups that ask at the same time (the
+# app backends start on their own task, the MCP probe on another) then get one window each
+# instead of sharing one, which would launch them together.
+_window_ends: float = 0.0
 
 # Boot-scoped cache. Written exactly once by ``initialize()`` (awaited on the
 # gateway loop before any pause site runs) and only read by ``pause_before``.
@@ -120,12 +126,14 @@ def _evaluate(
         )
         # Third signal: did the instance that wrote this dump ever finish
         # starting up? The stagger exists to protect the startup battery from a
-        # host that wedges while it runs. An instance that reached a serving
-        # state got the whole battery away before it stalled, so the battery is
-        # not what wedged it - and staggering the next boot only makes the
-        # recovery boot the slowest one, on the host that most needs to come
-        # back. Downgraded rather than switched off: a host that is STILL tight
-        # keeps a mild stagger, because current pressure is its own signal.
+        # host that wedges while it runs. An instance that finished its start got
+        # the whole battery away before it stalled, so the battery is not what
+        # wedged it - and staggering the next boot only makes the recovery boot
+        # the slowest one, on the host that most needs to come back. Downgraded
+        # rather than switched off: a host that is STILL tight keeps a mild
+        # stagger, because current pressure is its own signal.
+        # A later instance that finished its start after the stall takes the
+        # same downgrade: the whole battery has run on this host since.
         # A host-wide pause is the same downgrade: the alarm fired late because
         # the host was not running the process, so no gateway code, startup
         # battery included, is what stopped it.
@@ -136,6 +144,8 @@ def _evaluate(
             )
         elif dump_owner_reached_healthy(dump, dumps_dir):
             exonerated = "that instance reached a serving state"
+        elif later_boot_reached_healthy(dump, dumps_dir):
+            exonerated = "a later instance reached a serving state"
         else:
             exonerated = ""
         if exonerated:
@@ -197,16 +207,36 @@ async def pause_before(group: str) -> None:
 
     No-op when inactive or never initialized. The cached decision is immutable,
     so nothing read before this await can go stale because of it; callers'
-    own post-await state is unaffected (this function only sleeps).
+    own post-await state is unaffected (this function only sleeps). A group that asks
+    while another one is still pausing waits that one's window out first, then its own.
+    """
+    global _window_ends
+    decision = _decision
+    if decision is None or not decision.active:
+        return
+    now = asyncio.get_running_loop().time()
+    delay = max(0.0, _window_ends - now) + decision.delay_secs
+    _window_ends = now + delay
+    logger.info("cautious boot: pausing %.0fs before starting %s", delay, group)
+    await asyncio.sleep(delay)
+
+
+async def pauses_over() -> None:
+    """Wait until no group is pausing any more; return at once when none is.
+
+    For a caller that needs a group whose own task is still pausing: asking for it now
+    would start it inside that pause.
     """
     decision = _decision
     if decision is None or not decision.active:
         return
-    logger.info("cautious boot: pausing %.0fs before starting %s", decision.delay_secs, group)
-    await asyncio.sleep(decision.delay_secs)
+    left = _window_ends - asyncio.get_running_loop().time()
+    if left > 0:
+        await asyncio.sleep(left)
 
 
 def _reset_for_tests() -> None:
     """Clear the boot-scoped cache (test isolation only)."""
-    global _decision
+    global _decision, _window_ends
     _decision = None
+    _window_ends = 0.0

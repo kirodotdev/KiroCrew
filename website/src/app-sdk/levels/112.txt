@@ -1,0 +1,2 @@
+#59190
+The gateway-only ctx.webhook_connections and permissions.webhookConnections: an app makes, lists, rotates and removes webhook connections to its own Bots and chats.

@@ -23,6 +23,7 @@ import pytest
 from kiro_crew import cli_open, members
 from kiro_crew.apps import manifest_names
 from kiro_crew.cli_open import DeepLinkError, build_deep_link, open_url
+from kiro_crew.computer_use import windows_desktop
 from kiro_crew.instances import registry as instances_registry
 from kiro_crew.instances import validation as instances_validation
 from kiro_crew.instances.registry import _ID_RE
@@ -117,6 +118,7 @@ class TestOpenUrl:
     def test_windows_uses_startfile_not_the_shared_launcher(self, monkeypatch):
         # A user's own lookup value keeps the faked opener in process on Windows too.
         monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
+        monkeypatch.setattr(windows_desktop, "session_id", lambda: 1)
         opened = []
         monkeypatch.setattr(cli_open.os, "startfile", opened.append, raising=False)
 
@@ -133,8 +135,25 @@ class TestOpenUrl:
 
         # A user's own lookup value keeps the faked opener in process on Windows too.
         monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
+        monkeypatch.setattr(windows_desktop, "session_id", lambda: 1)
         monkeypatch.setattr(cli_open.os, "startfile", boom, raising=False)
         assert open_url("kirocrew://", platform="win32") == (False, "no application is associated")
+
+    @pytest.mark.parametrize(
+        ("session", "reason"),
+        [(0, windows_desktop.SESSION0_REASON), (None, windows_desktop.UNREADABLE_REASON)],
+        ids=["session-0", "unreadable"],
+    )
+    def test_windows_without_a_desktop_session_names_it_and_starts_nothing(
+        self, monkeypatch, session, reason
+    ):
+        def refuse(url):
+            raise AssertionError("in Session 0 os.startfile opens nothing anyone sees")
+
+        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
+        monkeypatch.setattr(windows_desktop, "session_id", lambda: session)
+        monkeypatch.setattr(cli_open.os, "startfile", refuse, raising=False)
+        assert open_url("kirocrew://", platform="win32") == (False, reason)
 
 
 class TestCli:

@@ -71,7 +71,7 @@ def _place_all(
     placements,
     cap: int = 10,
     native=lambda w, a, b="": False,
-    pins=lambda w, a, t: False,
+    pins=lambda w, a, t, **_kw: False,
 ) -> list[_Runtime]:
     spawn, made = _spawner()
 
@@ -145,6 +145,23 @@ def test_an_agent_without_a_tool_search_loader_never_joins_another_agents_proces
     assert bare.key.agent == "no-loader" and bare.key.spec_generation == "nl"
 
 
+def test_a_pinned_bot_worker_never_shares_its_process():
+    # The Bot's own file decides the worker's tool surface per session, and the
+    # key's spec generation reads only the stock worker spec.
+    from kiro_crew import mate_worker
+
+    worker = mate_worker.MATE_WORKER_AGENT
+    first = _kas_placement(
+        WORKER_A, LEAD, agent=worker, spec_generation="w", tool_surface_pinned=True
+    )
+    twin = _kas_placement(
+        WORKER_B, LEAD, agent=worker, spec_generation="w", tool_surface_pinned=True
+    )
+    placed = _place_all([first, twin])
+    assert placed[0].pid != placed[1].pid
+    assert twin.joined is False and twin.joinable is False
+
+
 def _tool_search(enabled: bool):
     return SimpleNamespace(enabled=enabled)
 
@@ -164,7 +181,7 @@ def test_a_spec_that_loses_its_loader_during_placement_takes_its_own_process():
     # read again once the process is in hand.
     lead = _kas_placement(LEAD, LEAD, agent="kirocrew-team-lead")
     worker = _kas_placement(WORKER_A, LEAD, agent="kirocrew-worker")
-    placed = _place_all([lead, worker], pins=lambda w, a, t: a == "kirocrew-worker")
+    placed = _place_all([lead, worker], pins=lambda w, a, t, **_kw: a == "kirocrew-worker")
     assert placed[0].pid != placed[1].pid
     assert worker.joinable is False and worker.joined is False
 
@@ -238,6 +255,41 @@ def test_an_unreadable_spec_pins_its_process():
         patch("kiro_crew.acp.harness.kas.resolve_projected_spec", side_effect=OSError("x")),
     ):
         assert sharing.agent_pins_tool_surface("/w", "a", _tool_search(True)) is True
+
+
+def test_a_bot_worker_is_pinned_on_the_spec_its_session_runs(tmp_path, monkeypatch):
+    # The stock worker grants the loader; the Bot's own file, merged in for the
+    # session, excludes it. Judged on the stock spec it would join a process
+    # whose wire offers a loader its session cannot reach.
+    from kiro_crew import mate_worker
+    from kiro_crew.config import paths
+
+    worker = mate_worker.MATE_WORKER_AGENT
+    stock = {"name": worker, "prompt": "You are the worker.", "tools": ["*"]}
+    bot = {"name": "pixel", "prompt": "", "excludedTools": ["tool_search"]}
+    mates = tmp_path / "mates"
+    mates.mkdir()
+    (mates / "pixel.json").write_text(
+        '{"name": "pixel", "prompt": "", "excludedTools": ["tool_search"]}', encoding="utf-8"
+    )
+    monkeypatch.setattr(paths, "mate_agents_dir", lambda: mates)
+    monkeypatch.setattr(
+        "kiro_crew.acp.kas_agents.load_agent_spec",
+        lambda _dir, agent_id, *a, **_kw: dict(bot if agent_id == "pixel" else stock),
+    )
+    monkeypatch.setattr(mate_worker, "mate_file_for_member", lambda member_id, config=None: "pixel")
+    monkeypatch.setattr(
+        "kiro_crew.execution_context.read_session_execution",
+        lambda key: SimpleNamespace(member_id="pixel"),
+    )
+    with patch(
+        "kiro_crew.acp.harness.kas.resolve_projected_spec",
+        side_effect=lambda *a, **_kw: (dict(stock), tmp_path),
+    ):
+        assert sharing.agent_pins_tool_surface(
+            "/w", worker, _tool_search(True), session_key=WORKER_A
+        )
+        assert not sharing.agent_pins_tool_surface("/w", worker, _tool_search(True))
 
 
 @pytest.mark.parametrize("field", sorted(sharing.KAS_PER_SESSION_FIELDS))
@@ -321,7 +373,7 @@ def test_a_claude_lead_and_workers_with_different_agents_land_on_one_process():
             WORKER_B, LEAD, agent="kirocrew-worker", configured_model="", spec_generation="w2"
         ),
     ]
-    placed = _place_all(tree, pins=lambda w, a, t: True)
+    placed = _place_all(tree, pins=lambda w, a, t, **_kw: True)
     assert len({rt.pid for rt in placed}) == 1
     assert [p.joined for p in tree] == [False, True, True]
 
@@ -415,30 +467,56 @@ def test_a_grandchild_roots_at_the_top_of_its_creator_chain():
         CONDUCTOR: _slot(CONDUCTOR, LEAD),
         WORKER_A: _slot(WORKER_A, CONDUCTOR),
     }
-    assert crew_mode.share_tree_root(slots, WORKER_A) == LEAD
-    assert crew_mode.share_tree_root(slots, CONDUCTOR) == LEAD
+    assert crew_mode.share_tree_placement(slots, WORKER_A)[0] == LEAD
+    assert crew_mode.share_tree_placement(slots, CONDUCTOR)[0] == LEAD
 
 
 def test_a_parentless_chat_is_its_own_tree():
     slots = {LEAD: _slot(LEAD), OTHER_LEAD: _slot(OTHER_LEAD)}
-    assert crew_mode.share_tree_root(slots, OTHER_LEAD) == OTHER_LEAD
+    assert crew_mode.share_tree_placement(slots, OTHER_LEAD)[0] == OTHER_LEAD
 
 
 def test_a_closed_creator_is_followed_through_the_persisted_lineage():
     slots = {WORKER_A: _slot(WORKER_A, CONDUCTOR)}
-    with patch.object(crew_mode, "persisted_parents", return_value={CONDUCTOR: LEAD}):
-        assert crew_mode.share_tree_root(slots, WORKER_A) == LEAD
+    edges = {CONDUCTOR: (LEAD, True)}
+    with patch.object(crew_mode.LineageView, "edge", lambda self, k: edges.get(k, ("", True))):
+        assert crew_mode.share_tree_placement(slots, WORKER_A)[0] == LEAD
+
+
+@pytest.mark.parametrize(
+    "edges,verified",
+    [
+        (
+            {WORKER_A: (CONDUCTOR, True), CONDUCTOR: (WORKER_B, False), WORKER_B: (LEAD, True)},
+            False,
+        ),
+        ({WORKER_A: (CONDUCTOR, True), CONDUCTOR: (WORKER_B, True)}, False),
+        ({WORKER_A: (CONDUCTOR, True), CONDUCTOR: (WORKER_B, True), WORKER_B: (LEAD, True)}, True),
+    ],
+)
+def test_a_jump_to_the_frames_live_ancestor_is_certified_only_by_the_persisted_edges(
+    edges, verified
+):
+    """``parent.key`` may name the live ancestor past a closed creator; the placement
+    is verified only when every persisted edge from that creator up to it is."""
+    slots = {WORKER_A: _slot(WORKER_A, CONDUCTOR), LEAD: _slot(LEAD)}
+    parents = {WORKER_A: {"key": LEAD, "slot": CONDUCTOR}}
+    with patch.object(crew_mode.LineageView, "edge", lambda self, k: edges.get(k, ("", True))):
+        assert crew_mode.share_tree_placement(slots, WORKER_A, parents, settled=True) == (
+            LEAD,
+            verified,
+        )
 
 
 def test_a_cycle_in_the_records_stops_the_walk():
     slots = {WORKER_A: _slot(WORKER_A, WORKER_B), WORKER_B: _slot(WORKER_B, WORKER_A)}
-    assert crew_mode.share_tree_root(slots, WORKER_A) in {WORKER_A, WORKER_B}
+    assert crew_mode.share_tree_placement(slots, WORKER_A)[0] in {WORKER_A, WORKER_B}
 
 
 def test_the_gateway_reader_finds_the_lead_root_from_a_prefixed_worker_session_key():
     # The provider hands ``dashboard:<slot>`` while slots are keyed by slot name: an
     # unfolded lookup misses every row and each chat becomes its own tree.
-    from kiro_crew.dashboard.state_parts.dashboard_state import _share_tree_root
+    from kiro_crew.dashboard.state_parts.dashboard_state import _share_tree_placement
 
     state = SimpleNamespace(
         _slots={
@@ -447,24 +525,24 @@ def test_the_gateway_reader_finds_the_lead_root_from_a_prefixed_worker_session_k
             WORKER_A: _slot(WORKER_A, CONDUCTOR),
         }
     )
-    sharing.set_share_tree_reader(lambda key: _share_tree_root(state, key))
+    sharing.set_share_tree_placement_reader(lambda key: _share_tree_placement(state, key))
     try:
         assert share_tree_root_of(f"dashboard:{WORKER_A}") == f"dashboard:{LEAD}"
         assert share_tree_root_of(f"dashboard:{CONDUCTOR}") == f"dashboard:{LEAD}"
         assert share_tree_root_of(f"dashboard:{LEAD}") == f"dashboard:{LEAD}"
     finally:
-        sharing.set_share_tree_reader(None)
+        sharing.set_share_tree_placement_reader(None)
 
 
 @pytest.mark.parametrize(
-    "reader", [None, lambda key: "", lambda key: (_ for _ in ()).throw(RuntimeError("x"))]
+    "reader", [None, lambda key: ("", True), lambda key: (_ for _ in ()).throw(RuntimeError("x"))]
 )
 def test_an_unreadable_lineage_is_a_tree_of_one(reader):
-    sharing.set_share_tree_reader(reader)
+    sharing.set_share_tree_placement_reader(reader)
     try:
         assert share_tree_root_of(WORKER_A) == WORKER_A
     finally:
-        sharing.set_share_tree_reader(None)
+        sharing.set_share_tree_placement_reader(None)
 
 
 # -- resolve: Bot trees and the preview ------------------------------------------
@@ -492,7 +570,7 @@ def _resolve(provider, *, on=True, roots=None, scopes=None):
     scopes = scopes or {}
 
     async def scenario():
-        sharing.set_share_tree_reader(lambda key: roots.get(key, key))
+        sharing.set_share_tree_placement_reader(lambda key: (roots.get(key, key), True))
         try:
             with (
                 patch("kiro_crew.config.live.snapshot", return_value=_cfg(on)),
@@ -515,7 +593,7 @@ def _resolve(provider, *, on=True, roots=None, scopes=None):
                     remote_workspace=False,
                 )
         finally:
-            sharing.set_share_tree_reader(None)
+            sharing.set_share_tree_placement_reader(None)
 
     return asyncio.run(scenario())
 
@@ -580,7 +658,7 @@ def test_a_backend_that_never_shares_reads_no_tree_and_no_member_record():
     provider._client.backend = ACP_BACKEND_KIRO
 
     async def scenario():
-        sharing.set_share_tree_reader(lambda key: walked.append(key) or LEAD)
+        sharing.set_share_tree_placement_reader(lambda key: walked.append(key) or (LEAD, True))
         try:
             with (
                 patch("kiro_crew.config.live.snapshot", return_value=_cfg(True)),
@@ -600,7 +678,7 @@ def test_a_backend_that_never_shares_reads_no_tree_and_no_member_record():
                 )
                 return placed, scope.call_count
         finally:
-            sharing.set_share_tree_reader(None)
+            sharing.set_share_tree_placement_reader(None)
 
     placed, scope_reads = asyncio.run(scenario())
     assert placed is None
@@ -618,7 +696,7 @@ def test_the_preview_off_reads_no_tree_and_places_nothing():
     asked: list[str] = []
 
     async def scenario():
-        sharing.set_share_tree_reader(lambda key: asked.append(key) or LEAD)
+        sharing.set_share_tree_placement_reader(lambda key: asked.append(key) or (LEAD, True))
         try:
             with patch("kiro_crew.config.live.snapshot", return_value=_cfg(False)):
                 return await resolve_chat_share(
@@ -634,7 +712,7 @@ def test_the_preview_off_reads_no_tree_and_places_nothing():
                     remote_workspace=False,
                 )
         finally:
-            sharing.set_share_tree_reader(None)
+            sharing.set_share_tree_placement_reader(None)
 
     assert asyncio.run(scenario()) is None
     assert asked == []

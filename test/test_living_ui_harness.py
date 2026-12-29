@@ -19,13 +19,13 @@ import ast
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
+from node_vm_child import require_node
 from skill_script_helpers import load_skill_script
 
 from kiro_crew import dashboard_frame
@@ -228,8 +228,7 @@ setTimeout(() => { console.log(JSON.stringify({ seen, posted })); }, 20);
 
 def test_a_widget_preview_hands_web_links_to_the_page(harness: Any) -> None:
     """The frame's link relay, run in Node over stand-in links and events."""
-    node = shutil.which("node")
-    assert node is not None, "Node is needed on PATH to run the frame's link relay"
+    node = require_node()
     done = subprocess.run(
         [node, "-"],
         check=False,
@@ -337,8 +336,7 @@ def test_a_preview_opens_only_a_click_tied_to_its_frame_and_offers_a_button_othe
     harness: Any,
 ) -> None:
     """The page script's open path, run in Node over stand-ins for the page."""
-    node = shutil.which("node")
-    assert node is not None, "Node is needed on PATH to run the page script"
+    node = require_node()
     config = _config(harness.page("<p>x</p>"))
     program = "\n".join(
         (
@@ -568,9 +566,7 @@ def test_refuses_a_missing_widget_and_writing_over_it(harness: Any, tmp_path: Pa
     assert widget.read_text(encoding="utf-8") == "<p>x</p>"
 
 
-# --------------------------------------------------------------------------- #
 # The Dashboard mode
-# --------------------------------------------------------------------------- #
 
 
 def _host_read(harness: Any, fields: dict[str, Any]) -> dict[str, Any]:
@@ -756,8 +752,7 @@ console.log(JSON.stringify(out));
 
 def test_the_frame_answers_fields_and_subscribe_as_the_host_does(harness: Any) -> None:
     """Run the host's own bootstrap over the island and pushes the page carries."""
-    node = shutil.which("node")
-    assert node is not None, "Node is needed on PATH to run the frame's bootstrap"
+    node = require_node()
     pushes = (("next.json", {"n": 5}), ("later.json", {"m": "x"}))
     config = _config(harness.dashboard_page("<p>x</p>", {"n": 2, "m": "a"}, pushes))
     island = config["body"].split('id="kirocrew-dashboard-data">', 1)[1].split("</script>", 1)[0]
@@ -835,6 +830,17 @@ def test_writes_a_dashboard_preview_and_names_each_push(
     assert captured.err == ""
 
 
+#: Runs a script with this tree's ``src/`` first on the path. ``-I`` drops
+#: ``PYTHONPATH``, so an isolated child would otherwise import whatever
+#: ``kiro_crew`` the venv installed, perhaps another checkout's.
+_RUN_FROM_TREE = (
+    "import runpy, sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "sys.argv = sys.argv[2:]\n"
+    "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+)
+
+
 def test_the_dashboard_mode_reruns_under_the_runtime_python(
     harness: Any,
     tmp_path: Path,
@@ -855,7 +861,9 @@ def test_the_dashboard_mode_reruns_under_the_runtime_python(
 
     def bounded(command: list[str], **kwargs: Any) -> int:
         started.append((command, kwargs["env"].get("LIVING_UI_HARNESS_REEXEC")))
-        return real_call(command, timeout=60, cwd=str(tmp_path), **kwargs)
+        # Same flags, but the child frames the page with this tree's dashboard_frame.
+        tree = [*command[:3], "-c", _RUN_FROM_TREE, str(ROOT / "src"), *command[3:]]
+        return real_call(tree, timeout=60, cwd=str(tmp_path), **kwargs)
 
     monkeypatch.setattr(harness.subprocess, "call", bounded)
     monkeypatch.delenv("LIVING_UI_HARNESS_REEXEC", raising=False)

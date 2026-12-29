@@ -385,7 +385,8 @@ export function CrewGroupSection({ group, rows, collapsed, onToggle, hideWhenEmp
           {!group.error && group.foldersError && (
             <ErrorNotice
               title={i18nT('pages.chatSidebar.crew_spaces_unavailable', { name: group.name })}
-              message={group.foldersError}
+              message={group.foldersError.message}
+              report={group.foldersError.report}
               askAgent
               actionPlacement="below"
               className="mx-2 mb-1"

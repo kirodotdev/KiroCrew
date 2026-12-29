@@ -4,13 +4,10 @@ import { useRef } from 'react'
 import { menuItemsOf, useMenuKeyboard } from './useMenuKeyboard'
 
 /**
- * The shared `role="menu"` keyboard contract (#6231) — the extraction of
- * `MenuBtn`'s roving-focus keydown logic. These tests pin the seam itself
+ * The shared `role="menu"` keyboard contract (#6231). These tests pin the seam itself
  * (item discovery, wrap at both ends, Home/End, entry-from-outside, Tab
  * containment per #2533, the IME claim, the editable-outside guard, and the
  * degenerate item lists), so each consuming surface only needs a wiring test.
- * `MenuBtn`'s own DevFleetPage tests double as the extraction's
- * behaviour-preservation proof and are deliberately untouched.
  */
 
 function Harness({

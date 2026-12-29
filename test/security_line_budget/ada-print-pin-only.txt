@@ -1,0 +1,2 @@
++32
+The ada credentials print row leaves the default-on catalog for a pin-only tuple, so an administrator's governance pin of its pattern still resolves and is enforced; the tables, argv rules and effective-list builder learn the second tuple, and the no-config default set adds the active ceiling's pins.

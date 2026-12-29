@@ -257,6 +257,8 @@ describe('addressNamedByMessage', () => {
     const produced = edgeChallengeMessage('framed') as string
     const switched = `${produced} [neu gerendert]`
     vi.spyOn(i18next, 't').mockReturnValue(switched as unknown as string)
+    // The switch's own event, which drops i18nT's cached answers.
+    i18next.emit('languageChanged', i18next.language)
     expect(edgeChallengeMessage('framed')).not.toBe(produced)
     // Provenance is remembered, not re-derived, so the first message keeps its address.
     expect(addressNamedByMessage(produced)).toBe(new URL(HERE).origin)

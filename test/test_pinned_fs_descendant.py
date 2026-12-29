@@ -32,9 +32,7 @@ def _fstat_ino(fd: int) -> tuple[int, int]:
     return (st.st_dev, st.st_ino)
 
 
-# ---------------------------------------------------------------------------
 # The pinned (POSIX) arm
-# ---------------------------------------------------------------------------
 
 
 @requires_o_nofollow
@@ -148,9 +146,7 @@ class TestPinnedArm:
         assert all(flags & os.O_NOFOLLOW for flags in seen_flags), seen_flags
 
 
-# ---------------------------------------------------------------------------
 # The by-name (Windows) arm, forced by monkeypatching supports_pinned_walk
-# ---------------------------------------------------------------------------
 
 
 class TestByNameArm:

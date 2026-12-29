@@ -18,6 +18,7 @@ import {
 import { __resetInstanceFailuresForTests } from '../utils/instanceFailureReport'
 import { mockConnectedCd1 } from './InstancesViewportTestUtils'
 import { CHAT_COMPLETE_NOTIFY_KEY, saveChatCompleteNotify } from '../hooks/chatCompleteNotify'
+import { NOTIFICATION_DND_KEY } from '../hooks/useNotificationDnd'
 import { namedCeiling } from './namedCeiling'
 
 // The postinstall patch (scripts/patch-happy-dom-iframe.mjs) makes happy-dom's
@@ -520,6 +521,45 @@ describe('InstancesViewport', () => {
     expect(api.disconnectInstance).not.toHaveBeenCalled()
   })
 
+  it('K-cap eviction drops a re-warmable pane before a relayed one, whose drafts live only in its document', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue({ instances: [], warm_set_cap: 2 })
+    const store = createTestStore({
+      instances: {
+        warm: {
+          'cd-1': { port: 7778, token: 'a', relayCapability: 'cap-1', relayCapabilityPort: 7778 },
+          'cd-2': { port: 7779, token: 'b' },
+          'cd-3': { port: 7780, token: 'c' },
+        },
+        activeId: 'cd-3',
+        mru: ['cd-3', 'cd-2', 'cd-1'],
+        unread: {},
+      },
+    })
+    renderWithProviders(<InstancesViewport />, { store })
+
+    // cd-1 is the least recently used, but it is relayed: cd-2 goes instead.
+    await waitFor(() => expect(store.getState().instances.warm['cd-2']).toBeUndefined())
+    expect(store.getState().instances.warm['cd-1']?.relayCapability).toBe('cap-1')
+  })
+
+  it('K-cap eviction still keeps the cap when only relayed panes are over it', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue({ instances: [], warm_set_cap: 1 })
+    const store = createTestStore({
+      instances: {
+        warm: {
+          'cd-1': { port: 7778, token: 'a', relayCapability: 'cap-1', relayCapabilityPort: 7778 },
+          'cd-2': { port: 7779, token: 'b', relayCapability: 'cap-2', relayCapabilityPort: 7779 },
+        },
+        activeId: 'cd-2',
+        mru: ['cd-2', 'cd-1'],
+        unread: {},
+      },
+    })
+    renderWithProviders(<InstancesViewport />, { store })
+    await waitFor(() => expect(store.getState().instances.warm['cd-1']).toBeUndefined())
+    expect(store.getState().instances.warm['cd-2']).toBeDefined()
+  })
+
   it('shows a loading overlay WITH the tab strip for an active warm pane that has not announced readiness', async () => {
     // Regression (strand bug): after Retry succeeds, setWarm mounts the iframe
     // and the error panel (with its escape-hatch tab strip) unmounted
@@ -694,6 +734,21 @@ describe('InstancesViewport', () => {
     await waitFor(() => expect(lastModel()).toMatchObject({ type: 'mc-host-model', chatCompleteNotify: true }))
     act(() => { saveChatCompleteNotify(false) })
     await waitFor(() => expect(lastModel()).toMatchObject({ type: 'mc-host-model', chatCompleteNotify: false }))
+  })
+
+  it("relays this gateway's Do Not Disturb and re-sends it when it changes", async () => {
+    mockConnectedCd1()
+    const store = createTestStore({
+      instances: { warm: { 'cd-1': { port: 7778, token: 'tok' } }, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: { 'cd-1': true } },
+    })
+    const { queryClient } = renderWithProviders(<InstancesViewport />, { store })
+    await waitFor(() => expect(document.querySelector('iframe')).toBeTruthy())
+    const post = vi.fn()
+    Object.defineProperty(document.querySelector('iframe'), 'contentWindow', { get: () => ({ postMessage: post }) })
+    for (const dnd of [{ until: null, manual: true }, { until: 1_800_000_000, manual: false }, { until: null, manual: false }]) {
+      act(() => { queryClient.setQueryData(NOTIFICATION_DND_KEY, dnd) })
+      await waitFor(() => expect(post.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'mc-host-model', dnd }))
+    }
   })
 
   it('relays an SSM crew to its pane under its instance id, the machine the local bar names (#34698)', async () => {

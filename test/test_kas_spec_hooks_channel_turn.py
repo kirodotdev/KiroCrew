@@ -41,6 +41,9 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_STRANDS,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.config import live
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.config.sections import KiroCrewAgentConfig
 from kiro_crew.constants import DENY_CAUSE_POLICY
 from kiro_crew.hooks import (
     HOOK_EVENT_AGENT_SPAWN,
@@ -91,7 +94,7 @@ class _Runs:
 @pytest.fixture
 def runs(tmp_path, monkeypatch) -> _Runs:
     record = _Runs()
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda *_a, **_k: None)
 
     async def run(hook, context="", hook_event=None, **_kwargs):
         record.seen.append(
@@ -131,7 +134,7 @@ def wire(monkeypatch) -> SimpleNamespace:
     async def _no_refusal(_event):
         return None
 
-    async def _steer(_provider, _title, reason, *, cause, bound_secs):
+    async def _steer(_provider, _title, reason, *, cause, bound_secs, reason_sent=False):
         seen.steers.append((reason, cause))
         return ""
 
@@ -238,7 +241,7 @@ class _Provider:
     async def approve_tool(self, request_id, **_kw):
         self.approved.append(request_id)
 
-    async def reject_tool(self, request_id):
+    async def reject_tool(self, request_id, reason: str = ""):
         self.rejected.append(request_id)
 
 
@@ -270,6 +273,35 @@ async def test_a_spec_pre_tool_use_deny_refuses_a_granted_call(tmp_path, runs, s
     assert "denied by the guard" in wire.steers[0][0]
     # Audited before the steer and the reject, under its own reason.
     assert any("reason=pre_tool_hook" in row for row in wire.audit)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["spec", "hooks-page", "hook-file"])
+async def test_a_native_sub_agents_call_is_refused_by_each_hook_the_turn_fires(
+    tmp_path, monkeypatch, runs, store, wire, source
+):
+    """A native sub-agent's request arrives on its parent's session, so the session
+    agent's spec guard, the Hooks page's and a ``~/.kiro/hooks`` file's each get the
+    sub-agent's own command, and an exit 2 from any of them refuses the call."""
+    import dataclasses
+
+    _write_spec(_SPEC_HOOKS if source == "spec" else {})
+    if source == "hooks-page":
+        store.create({"name": "store-guard", "event": HOOK_EVENT_PRE_TOOL_USE, "command": "deny"})
+    if source == "hook-file":
+        _write_user_hook_file(tmp_path, monkeypatch)
+    command = {"spec": "guard", "hooks-page": "deny", "hook-file": "file-guard"}[source]
+    runs.exits[command] = 2
+    events = _shell_call(finished=False)
+    events[1] = dataclasses.replace(events[1], native_child_call=True, requesting_subagent="kid")
+    provider = _Provider(events, tmp_path)
+
+    await _driver(provider).run("run touch")
+
+    gate = [e for e in runs.seen if e[0] == HOOK_EVENT_PRE_TOOL_USE and e[1] == command][-1]
+    assert gate[3]["tool_input"] == {"command": "touch /tmp/hooktest-ran"}
+    assert provider.approved == []
+    assert provider.rejected == ["r1"]
 
 
 @pytest.mark.asyncio
@@ -515,6 +547,49 @@ async def test_a_channel_turn_gates_on_the_agent_its_session_was_started_with(
     assert runs.commands(spec=True) == ([(HOOK_EVENT_PRE_TOOL_USE, "guard")] if guarded else [])
     assert provider.rejected == (["r1"] if guarded else [])
     assert provider.approved == ([] if guarded else ["r1"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hook_agent", [_AGENT, "crew-bot", ""])
+async def test_a_session_started_under_a_crew_bot_name_gates_on_its_template(
+    tmp_path, runs, store, wire, monkeypatch, hook_agent
+):
+    """A Crew Bot's own name has no spec: a session started under it reads the Bot's
+    template, whatever agent the channel names, as a native Slack turn does."""
+    cfg = KiroCrewConfig.load()
+    cfg.agents["crew-bot"] = KiroCrewAgentConfig(kiro_agent=_AGENT)
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+    _write_spec({"preToolUse": [{"matcher": "*", "command": "guard"}]})
+    runs.exits["guard"] = 2
+    provider = _Provider(_shell_call(finished=False), tmp_path, backend=ACP_BACKEND_GOOSE)
+    provider.kas_projected_agent = ""
+    provider._client = SimpleNamespace(_agent="crew-bot")
+    await _driver(provider, hook_agent=hook_agent).run("run touch")
+    assert runs.commands(spec=True) == [(HOOK_EVENT_PRE_TOOL_USE, "guard")]
+    assert provider.rejected == ["r1"]
+    assert provider.approved == []
+
+
+@pytest.mark.asyncio
+async def test_a_started_name_with_its_own_spec_keeps_it_though_a_bot_shares_it(
+    tmp_path, runs, store, wire, monkeypatch
+):
+    """A session started under a template keeps it when a Crew Bot has the same key."""
+    cfg = KiroCrewConfig.load()
+    cfg.agents[_AGENT] = KiroCrewAgentConfig(kiro_agent="unguarded")
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+    _write_spec({"preToolUse": [{"matcher": "*", "command": "guard"}]})
+    agents = paths_mod.kiro_agents_dir()
+    (agents / "unguarded.json").write_text(
+        json.dumps({"name": "unguarded", "prompt": "p", "tools": ["*"]}), encoding="utf-8"
+    )
+    runs.exits["guard"] = 2
+    provider = _Provider(_shell_call(finished=False), tmp_path, backend=ACP_BACKEND_GOOSE)
+    provider.kas_projected_agent = ""
+    provider._client = SimpleNamespace(_agent=_AGENT)
+    await _driver(provider, hook_agent="unguarded").run("run touch")
+    assert runs.commands(spec=True) == [(HOOK_EVENT_PRE_TOOL_USE, "guard")]
+    assert provider.rejected == ["r1"]
 
 
 @pytest.mark.asyncio

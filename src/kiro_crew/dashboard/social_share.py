@@ -87,8 +87,11 @@ def is_share_denied() -> bool:
     return not getattr(decision, "permitted", False)
 
 
-#: The share sites the dialog offers, by the id a policy's ``sites`` list names.
-SHARE_SITES = ("x", "linkedin")
+#: Every share destination the dashboard offers, by the id a policy's ``sites``
+#: list names: the X and LinkedIn post boxes, the Instagram link the Wrapped menu
+#: opens, and ``native``, the device share panel (which can reach any app). Each
+#: destination is drawn and opened only while its own id is permitted.
+SHARE_SITES = ("x", "linkedin", "instagram", "native")
 
 
 def permitted_sites() -> list[str]:
@@ -98,7 +101,8 @@ def permitted_sites() -> list[str]:
     pinned surface, audited and fail-closed like :func:`is_share_denied`. A gate
     pinned off permits none; a policy with no ``sites`` list permits all, as
     before the list existed. The dashboard draws a site's button only when its id
-    is here, and asks again just before it opens the site.
+    is here, and asks again just before it opens the site. ``native`` is kept
+    only when every other id is permitted as well.
     """
     sites = []
     for site in SHARE_SITES:
@@ -117,6 +121,11 @@ def permitted_sites() -> list[str]:
             continue
         if getattr(decision, "permitted", False):
             sites.append(site)
+    # The device panel can reach every app, so it is offered only when every
+    # other destination is permitted too; a deny-list naming only `x` must not
+    # leave a panel that posts to X.
+    if "native" in sites and not all(s in sites for s in SHARE_SITES if s != "native"):
+        sites.remove("native")
     return sites
 
 

@@ -718,8 +718,8 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
                 covers the content area it is Exit fullscreen instead, because
                 Linux/Windows have no fullscreen chord and the way out must be
                 visible. Same element in both states, so focus stays on it.
-                Both carry a visible word: an icon alone did not read as
-                "hide" (a chevron read as "next", a panel glyph as "move"). */}
+                Hide is icon-only like More actions: the eye-slash reads as
+                "hide" on its own, and title + aria-label carry the name. */}
             {fullscreen && fullscreenAllowed ? (
             <button
               className="flex items-center gap-1.5 h-7 px-2 rounded-md text-[12px] text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 whitespace-nowrap"
@@ -740,7 +740,7 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
             </button>
             ) : (
             <button
-              className="flex items-center gap-1.5 h-7 px-2 rounded-md text-[12px] text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 whitespace-nowrap"
+              className="flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0"
               // A double-click on Exit fullscreen lands its second click here
               // (same element); only a fresh click hides the panel.
               onClick={e => { if (e.detail <= 1) closeBottomTerminal() }}
@@ -748,8 +748,7 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
               aria-label={i18nT('components.bottomTerminalPanel.hide_terminal_panel')}
               data-testid="terminal-hide"
             >
-              <EyeOff size={13} aria-hidden="true" />
-              {i18nT('components.bottomTerminalPanel.hide')}
+              <EyeOff size={14} aria-hidden="true" />
             </button>
             )}
           </div>

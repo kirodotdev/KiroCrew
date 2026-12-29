@@ -206,7 +206,7 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
       api.recordArtifactReference(slug, slot)
         .then(() => {
           // Re-run the involvement scan so the row moves sections live.
-          queryClient.invalidateQueries({ queryKey: ['session-artifact-records', slot] })
+          queryClient.invalidateQueries({ queryKey: ['artifacts', 'session-records', slot] })
         })
         .catch((e) => {
           // An incognito slot answers 403 by design; anything else -- an
@@ -223,6 +223,7 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
     // not correctness.
     let kind: Artifact['kind'] = 'markdown'
     let content = ''
+    let title: string | undefined
     try {
       const art = await queryClient.fetchQuery<Artifact>({
         queryKey: ['artifact', slug],
@@ -231,8 +232,10 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
       })
       kind = art.kind
       content = art.content ?? ''
+      title = art.name || undefined
     } catch { /* fall through — the panel's own query renders the error state */ }
-    tabsCtl.openArtifact({ slug, kind }, content, slot)
+    // A widget from a reply has a computed id for a slug: its name labels the tab.
+    tabsCtl.openArtifact({ slug, kind, title }, content, slot)
     onOpened?.()
   }, [queryClient, tabsCtl, slotRef, showActionError, onOpened])
 

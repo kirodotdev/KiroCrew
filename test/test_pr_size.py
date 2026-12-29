@@ -25,16 +25,22 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 
 ps = load_skill_script("pr_size_under_test", SCRIPT)
 
+HINT = ps.FILES_HINT
+STOP = ps.FILES_STOP
+# File counts over the stop level: what an approval records, and a wider pull it covers.
+OVER = STOP + 10
+WIDE = STOP + 40
+
 NOW = datetime(2026, 10, 21, 12, 0, tzinfo=timezone.utc)
 BOT = {"login": "github-actions[bot]"}
 HEAD = "a" * 40
 
 
-def _marker(actor: str = "owner1", files: int = 90) -> str:
+def _marker(actor: str = "owner1", files: int = OVER) -> str:
     return ps.render_marker(actor, files, HEAD, "123", "2026-10-20T10:00:00Z")
 
 
-def _approval_comment(files: int = 90, login: str = "github-actions[bot]") -> dict[str, Any]:
+def _approval_comment(files: int = OVER, login: str = "github-actions[bot]") -> dict[str, Any]:
     return {
         "user": {"login": login},
         "body": _marker(files=files) + "\n## PR size approved\n",
@@ -93,8 +99,8 @@ def test_ships_in_shadow() -> None:
     assert ps.PR_SIZE_ENFORCED is False
 
 
-def test_thresholds_are_the_ones_the_rfc_accepted() -> None:
-    assert (ps.FILES_HINT, ps.FILES_STOP, ps.HOURS_AGING) == (50, 80, 168)
+def test_thresholds_are_the_ones_the_maintainer_set() -> None:
+    assert (ps.FILES_HINT, ps.FILES_STOP, ps.HOURS_AGING) == (150, 250, 168)
     assert (ps.GROWTH_PERCENT, ps.GROWTH_FILES) == (25, 10)
     assert (ps.REASON_MIN, ps.REASON_MAX) == (12, 500)
 
@@ -144,26 +150,26 @@ def test_parse_approve_strips_control_characters() -> None:
 
 @pytest.mark.parametrize("permission", ["write", "maintain", "admin"])
 def test_a_writer_who_is_not_the_author_may_approve(permission: str) -> None:
-    assert ps.authorize(permission, "owner1", "author1", 90) == (True, "")
+    assert ps.authorize(permission, "owner1", "author1", OVER) == (True, "")
 
 
 @pytest.mark.parametrize("permission", ["", "read", "triage", "none"])
 def test_a_non_writer_may_not(permission: str) -> None:
-    ok, why = ps.authorize(permission, "owner1", "author1", 90)
+    ok, why = ps.authorize(permission, "owner1", "author1", OVER)
     assert not ok
     assert "writer" in why
 
 
 def test_the_author_may_approve_only_as_admin() -> None:
-    ok, why = ps.authorize("write", "Author1", "author1", 90)
+    ok, why = ps.authorize("write", "Author1", "author1", OVER)
     assert not ok
     assert "author" in why
-    assert ps.authorize("maintain", "author1", "author1", 90)[0] is False
-    assert ps.authorize("admin", "author1", "author1", 90) == (True, "")
+    assert ps.authorize("maintain", "author1", "author1", OVER)[0] is False
+    assert ps.authorize("admin", "author1", "author1", OVER) == (True, "")
 
 
 def test_nothing_to_approve_under_the_limit() -> None:
-    ok, why = ps.authorize("admin", "owner1", "author1", 79)
+    ok, why = ps.authorize("admin", "owner1", "author1", STOP - 1)
     assert not ok
     assert "nothing to approve" in why
 
@@ -229,7 +235,7 @@ def test_only_the_bot_can_write_a_marker() -> None:
     assert ps.best_approval([_approval_comment(login="github-actions")]) is None
     found = ps.best_approval([_approval_comment()])
     assert found is not None
-    assert (found.actor, found.files) == ("owner1", 90)
+    assert (found.actor, found.files) == ("owner1", OVER)
 
 
 def test_the_largest_recorded_approval_wins() -> None:
@@ -258,50 +264,51 @@ def test_an_approval_covers_growth_of_a_quarter_plus_ten(recorded: int, cap: int
 
 
 def test_under_the_hint_is_quiet_and_ok() -> None:
-    v = ps.evaluate(49, 5, None, enforced=True)
+    v = ps.evaluate(HINT - 1, 5, None, enforced=True)
     assert not v.red
     assert not any(line.startswith("::") for line in v.annotations)
 
 
 def test_the_hint_is_a_notice_never_red() -> None:
-    v = ps.evaluate(50, 5, None, enforced=True)
+    v = ps.evaluate(HINT, 5, None, enforced=True)
     assert not v.red
-    assert v.annotations[0].startswith("::notice::PR Size: 50 files")
+    assert v.annotations[0].startswith(f"::notice::PR Size: {HINT} files")
 
 
 def test_at_the_limit_shadow_warns_and_passes() -> None:
-    v = ps.evaluate(80, 5, None, enforced=False)
+    v = ps.evaluate(STOP, 5, None, enforced=False)
     assert not v.red
-    assert v.annotations[0].startswith("::warning::PR Size (shadow, not enforced): 80 files")
+    assert v.annotations[0].startswith(f"::warning::PR Size (shadow, not enforced): {STOP} files")
     assert "This would be red" in v.annotations[0]
     assert "/pr-size approve" in v.annotations[0]
 
 
 def test_at_the_limit_enforced_is_red_without_an_approval() -> None:
-    v = ps.evaluate(80, 5, None, enforced=True)
+    v = ps.evaluate(STOP, 5, None, enforced=True)
     assert v.red
-    assert v.annotations[0].startswith("::error::PR Size: 80 files")
+    assert v.annotations[0].startswith(f"::error::PR Size: {STOP} files")
 
 
 def test_just_under_the_limit_is_not_red_even_when_enforced() -> None:
-    assert not ps.evaluate(79, 5, None, enforced=True).red
+    assert not ps.evaluate(STOP - 1, 5, None, enforced=True).red
 
 
 def test_an_approval_turns_the_enforced_check_green_and_stays_visible() -> None:
-    approval = ps.Approval("owner1", 90, "https://example.invalid/c")
-    v = ps.evaluate(90, 5, approval, enforced=True)
+    approval = ps.Approval("owner1", OVER, "https://example.invalid/c")
+    v = ps.evaluate(OVER, 5, approval, enforced=True)
     assert not v.red
     assert v.annotations[0].startswith(
-        "::warning::PR Size: 90 files is over the limit of 80; approved by @owner1"
+        f"::warning::PR Size: {OVER} files is over the limit of {STOP}; approved by @owner1"
     )
 
 
 def test_growth_past_the_cover_needs_a_new_decision() -> None:
-    approval = ps.Approval("owner1", 90, "")
-    assert not ps.evaluate(122, 5, approval, enforced=True).red
-    v = ps.evaluate(123, 5, approval, enforced=True)
+    approval = ps.Approval("owner1", OVER, "")
+    cover = ps.covered_up_to(OVER)
+    assert not ps.evaluate(cover, 5, approval, enforced=True).red
+    v = ps.evaluate(cover + 1, 5, approval, enforced=True)
     assert v.red
-    assert "covers up to 122" in v.annotations[0]
+    assert f"covers up to {cover}" in v.annotations[0]
 
 
 def test_age_is_a_notice_and_never_red() -> None:
@@ -321,36 +328,36 @@ def test_age_is_a_notice_and_never_red() -> None:
 def test_shadow_check_passes_a_wide_pr_and_says_it_would_be_red(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert _check(FakeGh(_pull(120)), enforced=False) == 0
+    assert _check(FakeGh(_pull(WIDE)), enforced=False) == 0
     assert "shadow, not enforced" in capsys.readouterr().out
 
 
 def test_enforced_check_is_red_for_a_wide_pr_without_approval(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert _check(FakeGh(_pull(120)), enforced=True) == 1
-    assert "::error::PR Size: 120 files" in capsys.readouterr().out
+    assert _check(FakeGh(_pull(WIDE)), enforced=True) == 1
+    assert f"::error::PR Size: {WIDE} files" in capsys.readouterr().out
 
 
 def test_enforced_check_is_green_with_a_bot_approval_on_either_page() -> None:
     noise = [{"user": {"login": "x"}, "body": "hi"}] * 3
-    for comments in ([_approval_comment(100)] + noise, noise + [_approval_comment(100)]):
-        assert _check(FakeGh(_pull(120), comments), enforced=True) == 0
+    for comments in ([_approval_comment(OVER)] + noise, noise + [_approval_comment(OVER)]):
+        assert _check(FakeGh(_pull(WIDE), comments), enforced=True) == 0
 
 
 def test_enforced_check_ignores_a_marker_typed_by_a_human() -> None:
     forged = [_approval_comment(500, login="author1")]
-    assert _check(FakeGh(_pull(120), forged), enforced=True) == 1
+    assert _check(FakeGh(_pull(WIDE), forged), enforced=True) == 1
 
 
 def test_comments_are_read_only_at_the_limit() -> None:
-    gh = FakeGh(_pull(60))
+    gh = FakeGh(_pull(STOP - 1))
     assert _check(gh, enforced=True) == 0
     assert [call[1] for call in gh.calls] == ["repos/o/r/pulls/1"]
 
 
 def test_one_pull_read_when_under_the_limit_and_one_comment_listing_over_it() -> None:
-    gh = FakeGh(_pull(90), [_approval_comment(90)])
+    gh = FakeGh(_pull(OVER), [_approval_comment(OVER)])
     _check(gh, enforced=True)
     assert [call[1] for call in gh.calls] == [
         "repos/o/r/pulls/1",
@@ -432,10 +439,12 @@ def test_cli_parse_approve_prints_the_reason_or_the_refusal() -> None:
 
 def test_cli_authorize_exit_codes() -> None:
     ok = _cli(
-        "authorize", "--permission", "write", "--actor", "o", "--author", "a", "--files", "90"
+        "authorize", "--permission", "write", "--actor", "o", "--author", "a", "--files", str(OVER)
     )
     assert (ok.returncode, ok.stdout) == (0, "")
-    no = _cli("authorize", "--permission", "read", "--actor", "o", "--author", "a", "--files", "90")
+    no = _cli(
+        "authorize", "--permission", "read", "--actor", "o", "--author", "a", "--files", str(OVER)
+    )
     assert no.returncode == 3
     assert "writer" in no.stdout
 
@@ -484,7 +493,7 @@ def _triggers(workflow: dict[str, Any]) -> Any:
 
 
 # PR Size is a step of the PR Policy job (pr-policy.yml), alongside PR Scope,
-# Cross-Platform Portability and Screenshot Evidence.
+# Cross-Platform Portability, Spec Touch and Screenshot Evidence.
 POLICY_WORKFLOW = "pr-policy.yml"
 SIZE_STEP = "Measure files and hours open"
 

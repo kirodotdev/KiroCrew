@@ -316,9 +316,7 @@ def test_a_header_published_after_the_listing_is_still_seen_on_a_cache_hit(
     assert store.session_units_for_slot(SLOT) == ("acp-pending",)
 
 
-# --------------------------------------------------------------------------- #
 # The eager folder's pass after each append lists the unit root at most once.
-# --------------------------------------------------------------------------- #
 
 BOARD = "member-cache-board"
 BOARD_UNIT = "acp-cache-board"

@@ -1,7 +1,10 @@
-import { QueryClient } from '@tanstack/react-query'
+import { QueryCache, QueryClient, type Query } from '@tanstack/react-query'
 import { isEdgeChallengeError, isPermissionRefusal } from './apiError'
 import { edgeThrottleDelayMs } from './edgeThrottleRetry'
+import { lateOutageFailure, sharedRetryDelayMs } from './transportHealth'
 import { isInstancesDisabledError } from '../utils/instancesDisabled'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { paneReadsOffline } from '../lib/paneOffline'
 
 /**
  * True when the error is an HTTP 429 (edge/proxy rate limit). When the
@@ -122,14 +125,17 @@ export const refetchWhileFailed = (query: { state: { status: string; error?: unk
   query.state.status === 'error' && !isPermissionRefusal(query.state.error) ? 30_000 : false
 
 /**
- * Jittered exponential backoff for throttles (1s → 2s → 4s → 8s, ±500ms so
- * parallel queries don't re-burst in lockstep and re-trip the edge limit);
- * react-query's default curve for everything else.
+ * While the gateway is unreachable (api/transportHealth), a failure of that
+ * outage waits for its one shared retry time, which honours `Retry-After`.
+ * Otherwise: jittered exponential backoff for throttles (1s → 2s → 4s → 8s,
+ * ±500ms so parallel queries don't re-burst in lockstep and re-trip the edge
+ * limit); react-query's default curve for everything else.
  */
 export const retryDelayPolicy = (attempt: number, error: unknown): number =>
-  isThrottleError(error)
-    ? edgeThrottleDelayMs(attempt)
-    : Math.min(1_000 * 2 ** attempt, 30_000)
+  sharedRetryDelayMs(error)
+    ?? (isThrottleError(error)
+      ? edgeThrottleDelayMs(attempt)
+      : Math.min(1_000 * 2 ** attempt, 30_000))
 
 /**
  * A client carrying the dashboard's caching policy.
@@ -142,7 +148,19 @@ export const retryDelayPolicy = (attempt: number, error: unknown): number =>
  * client can reach another's through a mutated object.
  */
 export function newQueryClient(): QueryClient {
+  const readAgain = new WeakMap<Query<unknown, unknown, unknown>, number>()
   const client = new QueryClient({
+    queryCache: new QueryCache({
+      onError: (error, query) => {
+        // Answered with the ended outage's refusal: read it again, once, and take
+        // the error back first so nothing shows it meanwhile.
+        const ended = lateOutageFailure(error)
+        if (!ended || !query.isActive() || readAgain.get(query) === ended) return
+        readAgain.set(query, ended)
+        query.setState({ ...query.state, error: null, status: query.state.data === undefined ? 'pending' : 'success' })
+        queueMicrotask(() => { query.fetch().catch(() => {}) })
+      },
+    }),
     defaultOptions: {
       queries: {
         retry: retryPolicy,
@@ -155,6 +173,10 @@ export function newQueryClient(): QueryClient {
         // still refetch on focus as React Query intends.
         staleTime: Infinity,
       },
+      // An embedded pane offline refuses every write at the API client. With
+      // the default 'online' mode a mutation would instead pause while the
+      // browser is offline and run on reconnect with no new press.
+      ...(paneReadsOffline() ? { mutations: { networkMode: 'always' as const } } : {}),
     },
   })
   client.setQueryDefaults(['instances'], instancesQueryDefaults)
@@ -214,6 +236,29 @@ export function invalidateAcrossQueryClients(
   for (const client of recoverableQueryClients()) void client.invalidateQueries(filters)
 }
 
+/**
+ * After a sign-in recovers the session, refetch only the queries that failed and
+ * never held data: the ones the lapse broke.
+ *
+ * `status === 'error'` alone is not enough. React Query KEEPS the last
+ * successful `data` when a later refetch fails: measured against
+ * `@tanstack/query-core`, a query that succeeds and then fails a refetch reports
+ * `status: 'error'` with its `data` still defined and unchanged. Refetching one
+ * of those re-delivers data to whatever watches it, and `McpOwnServerDialog`'s
+ * effect refills its form from the saved setup on every change of that query's
+ * data -- so an unsaved draft would be silently overwritten by the server's copy. A no-argument `invalidateQueries()` does that to every panel
+ * at once, which is the wider version of the same bug. `data === undefined`
+ * narrows it to queries that never carried a successful value, the only ones
+ * with nothing to overwrite a draft with.
+ */
+export function refetchQueriesThatNeverLoaded(): void {
+  invalidateAcrossQueryClients({
+    // `meta.refetchAfterOutage` opts in a failed query whose data no draft is
+    // built from (a sign-in poll stopped on a transport error mid-flow).
+    predicate: (q) => q.state.status === 'error' && (q.state.data === undefined || q.meta?.refetchAfterOutage === true),
+  })
+}
+
 type DefaultMemoryMode = 'persistent' | 'incognito' | 'temporary'
 type DashboardConfigMemoryMode = { default_memory_mode?: unknown }
 
@@ -225,6 +270,17 @@ const DEFAULT_MEMORY_MODES: ReadonlySet<DefaultMemoryMode> = new Set([
 let pendingDefaultMemoryMode: { token: symbol; value: DefaultMemoryMode } | undefined
 let defaultMemoryModeGeneration = 0
 let defaultMemoryModeWriteTail: Promise<void> = Promise.resolve()
+
+/** Test seam: no registered app client and no mode write in flight, as at load.
+ *  The generation moves on rather than back to 0, so a read an earlier test left
+ *  in flight still sees a change and retries. */
+function __resetQueryClientStateForTests(): void {
+  registeredClients.clear()
+  pendingDefaultMemoryMode = undefined
+  defaultMemoryModeGeneration += 1
+  defaultMemoryModeWriteTail = Promise.resolve()
+}
+registerModuleStateReset(__resetQueryClientStateForTests)
 
 function beginDefaultMemoryModeUpdate(value: DefaultMemoryMode): symbol {
   const token = Symbol('default-memory-mode-update')

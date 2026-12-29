@@ -2,7 +2,8 @@
 
 Telegram delivers an album as one ``message`` update per member, sharing a
 ``media_group_id``; the members are buffered and flushed as ONE merged message after an
-idle window or a hard ceiling, so a four-picture album is one turn. Each function here
+idle window, a hard ceiling or the sender's next message in that chat, so a
+four-picture album is one turn. Each function here
 whose first parameter is ``self`` is bound as the ``TelegramClient`` attribute of the
 same name in :mod:`kiro_crew.telegram.client`, which keeps the client's state, so
 ``self.<name>(...)`` calls and instance and class patches reach it as they reach a
@@ -161,6 +162,20 @@ def _flush_album(self: TelegramClient, group_id: str) -> None:
     # as a unit in its finally, because replaying half an album would deliver the
     # same photos again under a caption that does not match.
     self._spawn_handler(merged, tuple(pending))
+
+
+def _flush_sender_albums(self: TelegramClient, inbound: TelegramInbound) -> None:
+    """Flush the albums *inbound*'s sender is still holding in its chat.
+
+    Telegram numbers one chat's updates in send order, so the sender's next
+    message means their album is complete. Waiting out the idle window instead
+    would hand the handler that message first, and its turn would start without
+    the photos it refers to.
+    """
+    prefix = f"{inbound.chat_id}:"
+    for group_id, members in list(self._albums.items()):
+        if group_id.startswith(prefix) and members and members[0].user_id == inbound.user_id:
+            self._flush_album(group_id)
 
 
 def _flush_all_albums(self: TelegramClient) -> None:

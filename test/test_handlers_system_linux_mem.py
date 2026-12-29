@@ -123,4 +123,4 @@ class TestContainerCeiling:
     def test_the_dashboard_reads_the_measured_bounds(self) -> None:
         bounds = MagicMock(return_value=(8 << 30, None))
         _collect_with_meminfo(self._VM, bounds=bounds)
-        bounds.assert_called_once_with(measured_only=True)
+        bounds.assert_called_once_with(measured_only=True, agents=True)

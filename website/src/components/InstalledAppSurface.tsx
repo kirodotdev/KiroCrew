@@ -12,7 +12,7 @@
  * can keep running, hidden, after the person leaves (`useKeepAlive`); this route
  * only lends it a place on screen. AppHost's guard states render here as before.
  */
-import AppHost from './AppHost'
+import AppHost from './LazyAppHost'
 import type { AppHostProps } from './AppHost'
 import { KeptAppSlot, useKeptAppPages } from './KeptAppPages'
 import { useAppViewMetrics } from '../lib/appViewTelemetry'
@@ -30,7 +30,7 @@ export default function InstalledAppSurface({
   // not-installed state has no app to count.
   useAppViewMetrics(app?.name ?? null)
   const keptPages = useKeptAppPages()
-  if (keptPages && app && app.enabled !== false && !app.unavailable && app.manifest?.ui?.entry) {
+  if (keptPages && app && app.enabled !== false && app.manifest?.ui?.entry) {
     return <KeptAppSlot store={keptPages} app={app} />
   }
   // AppHost guards a null `app` itself (its "not installed" state); its prop type

@@ -29,9 +29,7 @@ import pytest
 from .test_producer import load_build, make_crew
 
 
-# ---------------------------------------------------------------------------
 # V1
-# ---------------------------------------------------------------------------
 def test_a_symlinked_persona_outside_the_agents_dir_still_works(tmp_path: pathlib.Path) -> None:
     """The supported case, pinned again here because a fix already broke it once.
 
@@ -90,9 +88,7 @@ def test_an_ordinary_absolute_link_is_not_refused_by_that_check(tmp_path: pathli
     assert mod._resolve_prompt_path(f"file://{link}", agents_dir) == link
 
 
-# ---------------------------------------------------------------------------
 # V2
-# ---------------------------------------------------------------------------
 @pytest.mark.skipif(
     os.name != "posix",
     reason="drives the builder end to end; the builder is POSIX-only until an atomic no-follow primitive lands, so this behaviour is verified on POSIX",

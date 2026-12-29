@@ -35,8 +35,21 @@ function backendOf(appOutDir) {
 }
 
 describe("universal-backend-dist afterPack hook", () => {
-  it("is wired as build.afterPack", () => {
-    assert.equal(pkg.build.afterPack, "scripts/universal-backend-dist.js");
+  it("runs from the build.afterPack hook", async () => {
+    const afterPack = require(path.join("..", pkg.build.afterPack)).default;
+    const dist = fs.mkdtempSync(path.join(os.tmpdir(), "kc-ubd-"));
+    try {
+      const x64 = makeApp(dist, "mac-universal-x64-temp", true);
+      await afterPack({
+        appOutDir: x64,
+        electronPlatformName: "darwin",
+        packager: { appInfo: { productFilename: PRODUCT } },
+      });
+      assert.equal(fs.existsSync(backendOf(x64)), false);
+      assert.equal(fs.existsSync(path.join(dist, ".backend-dist-x64")), true);
+    } finally {
+      fs.rmSync(dist, { recursive: true, force: true });
+    }
   });
 
   it("takes backend-dist out of both temp apps and puts the x64 copy back in the merged app", async () => {

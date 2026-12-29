@@ -31,6 +31,7 @@ from kiro_crew.apps.manager import (
     is_app_enabled,
     list_apps,
     uninstall_app,
+    update_app,
 )
 
 # InstalledApp dataclass
@@ -665,6 +666,24 @@ class TestRecordThatIsNotAnObject:
             _read_installed("bad-record")
         assert app_enabled_state("bad-record") is None
 
+    @pytest.mark.parametrize("payload", [[], None, "x", 3])
+    def test_install_and_update_refuse_it_and_leave_it_as_it_is(self, app_home, tmp_path, payload):
+        from kiro_crew.apps.manager_records import InstalledRecordShapeError
+
+        src = _make_app_source(tmp_path, name="bad-record")
+        bad = self._write(app_home, "bad-record", payload)
+        before = bad.read_bytes()
+
+        try:
+            results = (install_app(src), update_app(src, expected_name="bad-record"))
+        except InstalledRecordShapeError as exc:
+            pytest.fail(f"the damaged record escaped as an exception: {exc}")
+        for result in results:
+            assert result.ok is False
+            assert result.to_dict()["code"] == "app_record_damaged"
+            assert "'bad-record' has a damaged installed.json" in result.error
+        assert bad.read_bytes() == before
+
     def test_the_orphan_scan_never_marks_it_for_teardown(self, app_home):
         from kiro_crew.apps.manager_builtins import (
             detect_orphaned_builtins,
@@ -737,7 +756,8 @@ class TestListingReusesTheWalk:
 
         assert [r["name"] for r in list_apps()] == ["real-app"]
         (app_home / "apps" / "stray" / "data").mkdir(parents=True)
-        self._settle(app_home, ns=self._SETTLED_NS + 1_000_000_000)
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        self._settle(app_home, ns=self._SETTLED_NS + 2_000_000_000)
         assert [r["name"] for r in list_apps()] == ["real-app"]
 
         assert walks == [os.fspath(app_home / "apps")] * 2
@@ -1089,9 +1109,10 @@ class TestTheRowAndItsConsentCheckShareOneManifestRead:
 
 
 class TestARecordReaderThatUsesNoConsentFlagSkipsTheCheck:
-    """``builtin_owns_installed`` and the frame-sources scan read an app's record only.
+    """``builtin_owns_installed``, the frame-sources scan and the skills catalog's
+    disabled-app check read an app's record only.
 
-    Neither reads ``sessionApprovalConsentPending``, so each reads the record with
+    None reads ``sessionApprovalConsentPending``, so each reads the record with
     ``check_consent=False`` and opens no ``app.json`` for the consent check. The
     owner's disable still applies, and every other field is the one the check reads.
     """
@@ -1183,6 +1204,24 @@ class TestARecordReaderThatUsesNoConsentFlagSkipsTheCheck:
         assert frame_sources._scan() == []
         assert reads == {}
         assert manager._read_installed("held-off", check_consent=False).enabled is False
+
+    def test_the_skills_disabled_app_check_reads_no_manifest(self, app_home, monkeypatch):
+        # Asked on every message; the answer is the one a listing gives, an app whose
+        # app.json does not parse included, without opening any app.json.
+        from kiro_crew.apps import protected_app_state
+        from kiro_crew.skill_runtime import catalog
+
+        self._app(app_home, "on-app")
+        self._app(app_home, "off-app", record={"enabled": False})
+        self._app(app_home, "held-off")
+        protected_app_state.set_owner_disabled("held-off", True)
+        self._app(app_home, "broken", record={"enabled": False})
+        (app_home / "apps" / "broken" / "app.json").write_text("{", encoding="utf-8")
+        listed = {app["name"] for app in list_apps() if not app["enabled"]}
+        reads = self._count_manifest_reads(monkeypatch, app_home)
+
+        assert catalog._disabled_app_names() == listed == {"off-app", "held-off", "broken"}
+        assert reads == {}
 
     def test_only_the_pending_flag_differs_from_a_checked_read(self, app_home):
         # The stored flag, then the record with the check: declared and never consented,

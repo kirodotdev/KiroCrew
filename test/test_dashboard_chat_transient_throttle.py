@@ -1,16 +1,16 @@
-"""Dashboard chat: a throttled turn is re-sent with ONE copy of the prompt in history.
+"""Dashboard chat: a turn that failed before output is re-sent with ONE copy of the prompt in history.
 
 KAS stores the user row before it asks the model, so a turn that fails on a
-throttle leaves that row behind and a plain re-send adds another. The fake
-provider here models exactly that: every ``stream`` call appends the prompt to
-``history``, and ``discard_unanswered_prompt`` takes the unanswered one back out.
+throttle or a 5xx leaves that row behind and a plain re-send adds another. The
+fake provider here models exactly that: every ``stream`` call appends the prompt
+to ``history``, and ``discard_unanswered_prompt`` takes the unanswered one back out.
 
 Pinned: after N throttled attempts and a success the history holds one copy, the
 landed row's ``turn_stats`` says N retries, the throttle ladder starts near one KAS
-attempt (~6 s), and telemetry counts the recovery. The nearby inputs keep the plain
-retry: a non-throttle 5xx (2 s ladder, no rewind), a throttle after partial output
-(continuation on the throttle curve, no rewind) and a Stop during the backoff (no
-re-send, no rewind).
+attempt (~6 s), and telemetry counts the recovery. A non-throttle 5xx keeps its 2 s
+ladder and leaves one copy too. The nearby inputs keep the plain retry: a throttle
+after partial output (continuation on the throttle curve, no rewind) and a Stop
+during the backoff (no re-send, no rewind).
 """
 
 from __future__ import annotations
@@ -236,7 +236,7 @@ class TestThrottledTurnRetry:
         outcomes.assert_called_once_with("throttle", "exhausted", TRANSIENT_RETRIES)
 
     @pytest.mark.asyncio
-    async def test_a_non_throttle_5xx_keeps_the_2s_ladder_and_no_rewind(
+    async def test_a_non_throttle_5xx_keeps_the_2s_ladder_and_leaves_one_copy(
         self, tmp_path, monkeypatch
     ):
         kas = _KasHistory(failures=2, frame=_FIVE_XX_FRAME)
@@ -244,8 +244,8 @@ class TestThrottledTurnRetry:
         _state, slot, client, outcomes = await self._run(tmp_path, monkeypatch, kas, waits=waits)
 
         assert kas.calls == 3
-        client.discard_unanswered_prompt.assert_not_awaited()
-        assert kas.copies("hello") == 3
+        assert client.discard_unanswered_prompt.await_count == 2
+        assert kas.copies("hello") == 1, kas.history
         assert len(waits) == 2
         assert 2.0 <= waits[0] <= 2.5
         assert 4.0 <= waits[1] <= 5.0
@@ -363,7 +363,8 @@ class TestThrottledTurnRetry:
             assert "provider" not in row["content"].lower(), row["content"]
 
     @pytest.mark.asyncio
-    async def test_throttle_fallback_swap_rewinds_before_its_resend(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("frame", [_THROTTLE_FRAME, _FIVE_XX_FRAME], ids=["throttle", "5xx"])
+    async def test_a_fallback_swap_rewinds_before_its_resend(self, tmp_path, monkeypatch, frame):
         """The model-fallback re-send replays the same prompt, so it rewinds too."""
         from kiro_crew.llm_helpers import TRANSIENT_RETRIES
 
@@ -372,7 +373,7 @@ class TestThrottledTurnRetry:
         )
         # The swap's own short wait before the fallback attempt, not the ladder's.
         monkeypatch.setattr("kiro_crew.dashboard.chat_runner.transient_retry_delay", lambda _a: 0.0)
-        kas = _KasHistory(failures=TRANSIENT_RETRIES + 1, frame=_THROTTLE_FRAME)
+        kas = _KasHistory(failures=TRANSIENT_RETRIES + 1, frame=frame)
         _state, slot, client, _outcomes = await self._run(
             tmp_path, monkeypatch, kas, moves_on_set_model=True
         )

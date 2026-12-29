@@ -23,6 +23,7 @@ from kiro_crew.sel import sel
 
 from .dedup import SCHEDULED_FUZZY_BUCKET_CAP, dedup_sweep
 from .embedder import embedder_signature
+from .extractor import _is_harness_refusal
 from .folder_watcher import FolderWatcher, folder_chunk_budget
 from .ingestion import (
     FileTooLargeError,
@@ -37,6 +38,10 @@ from .store import KnowledgeStore
 logger = logging.getLogger(__name__)
 
 FOLDER_SOURCE_TYPES = {"local_folder", "obsidian_vault"}
+
+# sync_status values the sweep leaves alone, for folders and single files alike:
+# the owner paused the source, or has not confirmed it yet.
+_UNSWEPT_STATUSES = ("paused", "pending_confirmation")
 
 # Stale-item count at which the watcher's self-heal rebuild logs a prominent
 # warning before starting: a count this large usually means an embedder
@@ -118,8 +123,39 @@ class KnowledgeWatcher:
         return await asyncio.to_thread(
             lambda: self.store.db.execute(sql, params).fetchall())
 
+    async def _remove_auto_registered_folders(self) -> None:
+        """Remove the folders an older Kiro Crew added itself that nobody touched.
+
+        On the sweep rather than at store open, so the write lock it takes never
+        sits on the startup path. The store's maintenance window and the deletes
+        both run on the worker thread, never on the loop; with nothing to remove,
+        the pass is the window plus one read of the walking sources at
+        ``pending_confirmation``. One audit line per removed source, beside the
+        scan funnel's ``knowledge.source.scan_denied``, written on the worker
+        thread right after that source's delete commits.
+        """
+        def audit(source: dict) -> None:
+            logger.info(
+                "Removed knowledge source %s (%s, %d items): an older Kiro Crew "
+                "registered it by itself and nobody confirmed it",
+                source["id"], source["uri"], source["items"],
+            )
+            sel().log_tool_invocation(
+                session_key="watcher", agent="folder-watcher",
+                tool_name="knowledge.source.auto_registered_removed",
+                outcome="success",
+                resources=f"source_id={source['id']} items={source['items']}",
+            )
+
+        await asyncio.to_thread(self.store.remove_auto_registered_folders, audit)
+
     async def _scan(self):
         """Check all watched sources for changes."""
+        try:
+            await self._remove_auto_registered_folders()
+        except Exception:
+            # Never blocks the sweep; the next sweep runs the pass again.
+            logger.exception("Removing auto-registered knowledge folders failed")
         # Global sweep budget: caps total extraction calls across ALL sources in
         # one sweep. Read live so the knob takes effect without a restart.
         sweep_budget = self._sweep_chunk_budget()
@@ -197,7 +233,7 @@ class KnowledgeWatcher:
                     # inside the properties JSON instead would let a pause recorded
                     # only in the column keep walking and delete-reconciling the
                     # whole folder every sweep.
-                    if source.get("sync_status") in ("paused", "pending_confirmation"):
+                    if source.get("sync_status") in _UNSWEPT_STATUSES:
                         continue
                     # Every folder source is one the user added by hand, and it is
                     # paced: the whole folder still arrives -- newest files first,
@@ -262,8 +298,14 @@ class KnowledgeWatcher:
             rows = sorted(rows, key=_attempt_order_key)
 
             deferred = 0
+            harness_refused = False
             for row in rows:
                 try:
+                    # The folder loop's gate, on the same column. First, so the
+                    # file of a paused or unconfirmed source is not even stat-ed
+                    # and a pause is not replaced by the 'missing' marker below.
+                    if row["sync_status"] in _UNSWEPT_STATUSES:
+                        continue
                     uri = row["uri"]
                     if not uri or uri.startswith(("upload://", "code://", "http://", "https://")):
                         continue
@@ -296,8 +338,9 @@ class KnowledgeWatcher:
                     # from it. This gate is what bounds the loop: without it a
                     # library with many changed local_file sources re-ingests all
                     # of them in one unpaced burst -- the burst the sweep budget
-                    # exists to spread.
-                    if sweep_budget and sweep_chunks_used >= sweep_budget:
+                    # exists to spread. A harness refusal defers the rest the same
+                    # way: no file can be extracted until the harness is fixed.
+                    if harness_refused or (sweep_budget and sweep_chunks_used >= sweep_budget):
                         deferred += 1
                         continue
 
@@ -310,7 +353,7 @@ class KnowledgeWatcher:
                     # an mtime that never advanced, so the gate reports 'unchanged'
                     # about a file it has not read. Deletion is exactly the event
                     # that breaks the mtime heuristic, so read the content instead.
-                    if mtime > stored_mtime or row["sync_status"] == "missing":
+                    if mtime != stored_mtime or row["sync_status"] == "missing":
                         # The gate is held from the hash hop through the pipeline
                         # call: those awaits are where an itemless row with a
                         # terminal status ('missing', or 'error' from an earlier
@@ -321,11 +364,15 @@ class KnowledgeWatcher:
                             # sweep, read outside the hold; the orphan sweep can
                             # take it in between. Re-read it under the hold and
                             # leave a row that is gone alone, so the ingest below
-                            # cannot re-create items for a deleted source.
-                            if await self._store_rows(
-                                "SELECT id FROM sources WHERE id = ?", (row["id"],)
-                            ) == []:
+                            # cannot re-create items for a deleted source. A row
+                            # paused since the snapshot is left alone the same way.
+                            current = await self._store_rows(
+                                "SELECT sync_status FROM sources WHERE id = ?", (row["id"],)
+                            )
+                            if not current:
                                 logger.info("Source %s removed before its sync; skipping", row["id"])
+                                continue
+                            if current[0]["sync_status"] in _UNSWEPT_STATUSES:
                                 continue
                             # Check content hash to avoid re-ingesting touched-but-unchanged files
                             content_hash = await asyncio.get_running_loop().run_in_executor(
@@ -388,9 +435,14 @@ class KnowledgeWatcher:
                                     # (config is read live) then recovers it automatically.
                                     # Stamped as an attempt below, so the oversized row
                                     # rotates to the back instead of being re-hashed at
-                                    # the front of every sweep.
+                                    # the front of every sweep. ``if_sync_status``
+                                    # because the size guard writes no status of its
+                                    # own: a row paused while its file was hashed
+                                    # keeps the pause.
                                     await asyncio.to_thread(
-                                        self.store.update_source, row["id"], sync_status="error")
+                                        self.store.update_source, row["id"],
+                                        sync_status="error",
+                                        if_sync_status=current[0]["sync_status"])
                                     await self._stamp_attempt(row["id"])
                                     continue
                                 except Exception:
@@ -450,13 +502,22 @@ class KnowledgeWatcher:
                         await asyncio.to_thread(
                             self.store.update_source, row["id"],
                             sync_status="synced", if_sync_status="missing")
-                except Exception:
+                except Exception as exc:
+                    if _is_harness_refusal(exc):
+                        # The refusal says nothing about the file: one warning for the
+                        # sweep, and the rows after this one wait for the next one.
+                        harness_refused = True
+                        logger.warning(
+                            "Knowledge extraction refused for %s; the remaining single-file "
+                            "sources wait for the next sweep: %s", row["uri"] or row["id"], exc,
+                        )
+                        continue
                     # sqlite3.Row has no .get(): the previous spelling raised
                     # AttributeError from inside the handler, which replaced the real
                     # error with a confusing one AND escaped the loop, abandoning
                     # every source after this one for the rest of the sweep.
                     logger.exception("Error checking source %s", row["uri"] or row["id"])
-            if deferred:
+            if deferred and not harness_refused:
                 logger.info(
                     "Sweep chunk budget exhausted (%d/%d); deferred %d local_file "
                     "source(s) to next sweep", sweep_chunks_used, sweep_budget, deferred,

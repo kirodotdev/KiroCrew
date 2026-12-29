@@ -45,6 +45,10 @@ class _FakeSlot:
         # link change (mirrors the real _ChatSlot so the injector can call it).
         self._dismissed_source_links: set[str] = set()
         self._dismissed_hydrated = True
+        # The tab's own settings a minted tab seeds from the line (tab_marks).
+        self.muted = False
+        self.mutes_opened = False
+        self.autocompact_pct: float | None = None
 
     def invalidate_source_links(self) -> None:
         pass
@@ -79,6 +83,7 @@ class _FakeState:
         self.broadcasts: list[tuple[str, dict]] = []
         self.created: list[str] = []
         self._folders: list[dict] = []
+        self.sessions = None
 
     def get_slot(self, name):
         return self._slots.get(name)
@@ -214,9 +219,51 @@ def test_summary_marks_an_oversized_result_as_truncated(result: dict) -> None:
     for block in _json_blocks(body):
         json.loads(block)
     assert "truncated" in body.lower()
-    assert str(len(full)) in body and "4000" in body
-    assert full[:200] in body
+    kept = int(re.search(r"first (\d+) of", body).group(1))
+    assert f"of {len(full)} characters" in body and 0 < kept <= 4000
+    assert full[:kept] in body
     assert "workflow_result('wf_big')" in body and "`result`" in body
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Résumé prêt", "日本語の回答です", "done — next", "shipped ✅", "“quoted”"],
+    ids=["accented", "japanese", "em-dash", "emoji", "curly-quotes"],
+)
+def test_summary_shows_a_non_ascii_result_as_written(text: str) -> None:
+    result = {"answer": text}
+    body = _summarize(_finished("wf_text", result))
+    assert text in body
+    assert "\\u" not in body
+    blocks = _json_blocks(body)
+    assert len(blocks) == 1 and json.loads(blocks[0]) == result
+
+
+@pytest.mark.parametrize("chars", [700, 1000, 3000])
+def test_summary_keeps_a_short_cjk_result_whole(chars: int) -> None:
+    """The cap counts the characters the reader sees, not their \\u escapes."""
+    result = {"k": "東" * chars}
+    body = _summarize(_finished("wf_cjk", result))
+    assert "truncat" not in body.lower()
+    assert _json_blocks(body) == [json.dumps(result, indent=2, ensure_ascii=False)]
+
+
+def test_summary_reports_a_long_cjk_result_by_its_own_size() -> None:
+    result = {"k": "東" * 5000}
+    shown = json.dumps(result, indent=2, ensure_ascii=False)
+    body = _summarize(_finished("wf_cjk_big", result))
+    # The cut ends in the one-character mark, inside the cap, and the count leaves it out.
+    assert f"first 3999 of {len(shown)} characters" in body
+    assert str(len(json.dumps(result, indent=2))) not in body
+    assert shown[:3999] + "\u2026" in body
+
+
+def test_summary_keeps_escapes_for_a_result_with_a_lone_surrogate() -> None:
+    """A lone surrogate cannot be written as UTF-8, so that result stays escaped."""
+    result = {"k": "a\ud800b é"}
+    body = _summarize(_finished("wf_surrogate", result))
+    body.encode("utf-8")
+    assert _json_blocks(body) == [json.dumps(result, indent=2)]
 
 
 def test_summary_does_not_label_an_unserializable_result_as_json() -> None:
@@ -242,10 +289,8 @@ def test_summary_header_format_is_pinned_for_frontend() -> None:
     assert lines[1] == "Workflow `pizza` (wf_1) \u2192 **finished**"
 
 
-# --------------------------------------------------------------------------- #
 # Routing: result lands in the ORIGINATING chat slot, not a separate
 # workflow-<id> slot the user never sees.
-# --------------------------------------------------------------------------- #
 
 
 def test_slot_key_from_session_strips_prefix() -> None:
@@ -507,12 +552,10 @@ def test_inject_dedups_on_refire() -> None:
     assert len(origin.messages) == 1  # not double-injected
 
 
-# --------------------------------------------------------------------------- #
 # Auto-turn callback: on a finished chat-linked run, on_injected fires exactly
 # once for the LIVE ORIGINATING slot so the gateway can run an agent turn that
 # interprets the result. It must NOT fire for the workflow-<id> fallback slot,
 # a dedup re-fire, or a UI-only run (no session_key).
-# --------------------------------------------------------------------------- #
 
 
 def test_on_injected_fires_for_originating_slot() -> None:

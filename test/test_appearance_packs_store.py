@@ -489,12 +489,12 @@ def test_concurrent_saves_publish_one_complete_pack(tmp_path, monkeypatch):
     manifest_a_written = threading.Event()
     b_at_publish = threading.Event()
     release_b = threading.Event()
-    original_write_text = type(tmp_path).write_text
+    original_write_bytes = type(tmp_path).write_bytes
     original_replace = os.replace
 
-    def controlled_write_text(path, data, *args, **kwargs):
-        result = original_write_text(path, data, *args, **kwargs)
-        if path.name == "manifest.json" and '"name": "A"' in data:
+    def controlled_write_bytes(path, data, *args, **kwargs):
+        result = original_write_bytes(path, data, *args, **kwargs)
+        if path.name == "manifest.json" and b'"name": "A"' in data:
             manifest_a_written.set()
             assert b_at_publish.wait(5)
         return result
@@ -507,7 +507,7 @@ def test_concurrent_saves_publish_one_complete_pack(tmp_path, monkeypatch):
             assert release_b.wait(5)
         return original_replace(src, dst, *args, **kwargs)
 
-    monkeypatch.setattr(type(tmp_path), "write_text", controlled_write_text)
+    monkeypatch.setattr(type(tmp_path), "write_bytes", controlled_write_bytes)
     monkeypatch.setattr(os, "replace", controlled_replace)
     results = {}
 
@@ -534,6 +534,7 @@ def test_concurrent_saves_publish_one_complete_pack(tmp_path, monkeypatch):
     a.join(10)
     b.join(10)
     assert not a.is_alive() and not b.is_alive()
+    assert manifest_a_written.is_set() and b_at_publish.is_set()
 
     target = tmp_path / "appearances" / "demo"
     manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))

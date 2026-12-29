@@ -77,9 +77,11 @@ _SOURCES = (
     _SRC / "mcp_secrets.py",
     _SRC / "kas_connection_bridge.py",
     _SRC / "mcp_dashboard.py",
+    _SRC / "remote_turn.py",
     _SRC / "mcp_shared.py",
     _SRC / "mcp_shared_policy.py",
     _SRC / "mcp_listing_relay.py",
+    _SRC / "mcp_relay_first.py",
     _SRC / "mcp_work.py",
     _SRC / "mcp_crew_log.py",
     _SRC / "mcp_debug.py",
@@ -97,6 +99,7 @@ _SOURCES = (
     _SRC / "cli_server.py",
     _SRC / "cli_server_peer.py",
     _SRC / "cli_server_requests.py",
+    _SRC / "cli_server_status.py",
     _SRC / "cli_server_stop.py",
     _SRC / "cli_server_restart.py",
     _SRC / "cli_restart_idle.py",
@@ -161,7 +164,8 @@ _KNOWN_UNRESOLVED = frozenset(
         # /api path to resolve because the peer is the CDN, and no secret is
         # attached (the feed is unauthenticated display metadata; the signed
         # manifest is verified by the wheel engine before anything installs).
-        "cli_server_update.py:_update_wheel",
+        # The fetch runs in ``_update_wheel``'s nested ``_fetch``, on a daemon thread.
+        "cli_server_update.py:_fetch",
     }
 )
 
@@ -1018,7 +1022,7 @@ class TestMcpCallSiteAuthCoverage:
                 if "/tests/" in f"/{rel}" or path.name.startswith("test_"):
                     continue
                 # OUT OF SCOPE BY SHAPE, not by exception: a container image's own source
-                # under ``apps/builtins/<app>/crew/runtime/**``. This guard exists because a
+                # under ``crew_image/runtime/**``. This guard exists because a
                 # module that reaches THE DASHBOARD with the internal secret must have its
                 # call sites checked. That tree is not in the dashboard's process: it is
                 # built into a Linux image and its secret header is passed between the
@@ -1026,7 +1030,7 @@ class TestMcpCallSiteAuthCoverage:
                 # also not importable from here, which is what
                 # ``test_spawn_audit.py::test_container_image_assets_are_not_imported``
                 # holds, so adding it to ``_SOURCES`` is not available either.
-                if "/crew/runtime/" in f"/{rel}":
+                if rel.startswith("crew_image/runtime/"):
                     continue
                 text = path.read_text(encoding="utf-8")
                 tree = ast.parse(text)

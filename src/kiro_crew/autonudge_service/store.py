@@ -57,6 +57,9 @@ _QUARANTINE_FILE = "autonudge.quarantine.json"
 # agent-writable, and a sandboxed process can neither read nor write this directory.
 _ROW_DIGESTS_FILE = "autonudge-row-digests.json"
 _STORE_VERSION = 1
+# How long each rename of a save (sidecar, digest record, store) waits out a Windows handle
+# on either path. The default retry gives up after about 0.45 s and refuses the save.
+_REPLACE_BUDGET_SECONDS = 2.0
 
 
 def row_digest(row: Any) -> str:
@@ -219,8 +222,8 @@ class LoopStore:
         from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
         # Atomic write (temp file in the same dir, fsync, replace) so readers never see
-        # a partial file. replace_with_retry covers Windows PermissionError while an
-        # indexer / AV holds the temp file. Blocking: async callers use an executor.
+        # a partial file. replace_with_retry waits _REPLACE_BUDGET_SECONDS while a
+        # Windows indexer / AV holds the temp file. Blocking: async callers use an executor.
         # Refuse rather than report success: callers roll back on any exception, and a
         # false success confirms a row that vanishes on restart.
         if self.load_refused:
@@ -250,7 +253,7 @@ class LoopStore:
                 # a committed row without a digest would load stopped at the next start.
                 superset = (self.read_row_digests() or frozenset()) | digests
                 self._write_row_digests(superset)
-                seams.replace_with_retry(tmp_path, self.path)
+                seams.replace_with_retry(tmp_path, self.path, budget_s=_REPLACE_BUDGET_SECONDS)
                 self._commits += 1
                 commit = self._commits
                 self._record_stops_committed(payload)
@@ -347,7 +350,9 @@ class LoopStore:
                 json.dump(payload, fh)
                 fh.flush()
                 os.fsync(fh.fileno())
-            seams.replace_with_retry(tmp_path, self.row_digests_path)
+            seams.replace_with_retry(
+                tmp_path, self.row_digests_path, budget_s=_REPLACE_BUDGET_SECONDS
+            )
         except BaseException:
             with contextlib.suppress(OSError):
                 os.unlink(tmp_path)
@@ -432,10 +437,12 @@ class LoopStore:
         re-fire past its cycle cap after a restart.
         """
         try:
-            raw = json.loads(self.quarantine_path.read_text(encoding="utf-8"))
+            # Copied inside the try: a sidecar nested deeper than ``deepcopy`` follows still
+            # parses, and the copy ``_load`` takes of each row would raise out of ``start()``.
+            raw = deepcopy(json.loads(self.quarantine_path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             return []
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):  # RecursionError: nested too deep
             logger.warning(
                 "autonudge: quarantine sidecar at %s is unreadable; refusing writes so "
                 "it is not replaced or unlinked before it can be recovered",
@@ -580,11 +587,13 @@ class LoopStore:
             raw = self.quarantine_path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return []
-        except OSError:
+        # A byte that is not UTF-8 is unreadable too: raising here, inside the move-aside's
+        # revalidation at startup, ends the process with the sidecar still at its name.
+        except (OSError, UnicodeDecodeError):
             return None
         try:
-            data = json.loads(raw)
-        except ValueError:
+            data = deepcopy(json.loads(raw))  # too deep to copy is unreadable, as at the first read
+        except (ValueError, RecursionError):
             return None
         if not isinstance(data, dict):
             return None
@@ -714,7 +723,9 @@ class LoopStore:
                 json.dump(payload, fh, indent=2)
                 fh.flush()
                 os.fsync(fh.fileno())
-            seams.replace_with_retry(tmp_path, self.quarantine_path)
+            seams.replace_with_retry(
+                tmp_path, self.quarantine_path, budget_s=_REPLACE_BUDGET_SECONDS
+            )
             # Fsyncing the bytes leaves the RENAME unflushed, so a crash could drop
             # these rows from the only place still holding them.
             seams.fsync_dir(self.quarantine_path.parent)

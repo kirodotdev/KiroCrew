@@ -63,7 +63,7 @@ from kiro_crew.apps.manager import (
     hold_app_record_lock,
     holds_app_record_locks,
 )
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.edition_locks import LOCKED_BY_POLICY
 from kiro_crew.extension_governance import developer_mode_permitted
 from kiro_crew.security import is_sensitive_path, path_contains_sensitive
@@ -229,10 +229,15 @@ def _read_dev_grants_for_update() -> dict[str, str] | None:
 
 
 def _write_dev_grants(grants: dict[str, str]) -> None:
-    """Atomically write the operator grant map to the grants file."""
+    """Atomically write the operator grant map to the grants file.
+
+    The file and its directory are synced before this returns, so a revoked grant
+    stays revoked after a power loss.
+    """
     path = _grants_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, json.dumps(grants, indent=2, sort_keys=True) + "\n")
+    atomic_write(path, json.dumps(grants, indent=2, sort_keys=True) + "\n", fsync=True)
+    fsync_dir(path.parent)
 
 
 def _grant_record_unwritable() -> str | None:
@@ -301,16 +306,19 @@ def _scan_installed_dev_apps() -> set[str]:
     root = apps_dir()
     if not root.is_dir():
         return keep
-    for entry in sorted(root.iterdir()):
-        if _is_sidecar_entry(entry.name) or not entry.is_dir():
-            continue
-        try:
-            meta = _read_installed(entry.name)
-        except Exception:
-            # An install record that fails to load is left out, like a missing one.
-            continue
-        if meta is not None and meta.dev:
-            keep.add(entry.name)
+    from kiro_crew.gate_walk import one_walk
+
+    with one_walk():
+        for entry in sorted(root.iterdir()):
+            if _is_sidecar_entry(entry.name) or not entry.is_dir():
+                continue
+            try:
+                meta = _read_installed(entry.name, check_consent=False)
+            except Exception:
+                # An install record that fails to load is left out, like a missing one.
+                continue
+            if meta is not None and meta.dev:
+                keep.add(entry.name)
     return keep
 
 

@@ -13,24 +13,27 @@ host and nothing here starts a process or touches the network.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import base64
 import hashlib
 import json
 import os
+import threading
 import time
 import types
 from pathlib import Path
 
 import pytest
 
-from kiro_crew import update_boot_apply, update_next_start
+from kiro_crew import platform_compat, update_boot_apply, update_next_start
 from kiro_crew.platform import desktop_installer_update as desktop
 from kiro_crew.platform.update_capability import (
     MANAGED_BY_ELECTRON,
     auto_update_effect,
     derive_capability,
 )
+from kiro_crew.testing.wait import async_wait_until, wait_until
 
 ART = "https://download.crew.kiro.dev"
 GOOD_SIGNATURE = {
@@ -291,6 +294,220 @@ class TestVerification:
         path = self._stage(self._release(), b"MZinstaller")
         assert path.read_bytes() == b"MZinstaller"
 
+    def test_two_stagers_of_one_release_both_get_the_installer(self, headless):
+        release = self._release()
+        target = desktop.staged_path(release)
+        parts: list[Path] = []
+
+        async def run() -> list[object]:
+            both_written = asyncio.Event()
+
+            async def download(_release, dest: Path) -> None:
+                dest.write_bytes(b"MZinstaller")
+                parts.append(dest)
+                if len(parts) == 2:
+                    both_written.set()
+                await async_wait_until(both_written.is_set)
+
+            def one():
+                return desktop.stage(
+                    release,
+                    PUBLISHERS,
+                    download=download,
+                    signature_reader=lambda _p: dict(GOOD_SIGNATURE),
+                )
+
+            return await asyncio.gather(one(), one(), return_exceptions=True)
+
+        results = asyncio.run(run())
+        assert results == [target, target]
+        assert len(set(parts)) == 2
+        assert target.read_bytes() == b"MZinstaller"
+        assert list(desktop.staging_dir().iterdir()) == [target]
+
+    def test_staging_drops_what_earlier_updates_left(self, headless):
+        release = self._release()
+        staging = desktop.staging_dir()
+        run_copy = staging / f"{desktop.RUN_COPY_PREFIX}0123"
+        run_copy.mkdir(parents=True)
+        (run_copy / "0.0.1-KiroCrew-Setup.exe").write_bytes(b"MZ")
+        (staging / "0.0.1-KiroCrew-Setup.exe").write_bytes(b"MZ")
+        other = staging / "not-ours"
+        other.mkdir()
+
+        async def download(_release, dest: Path) -> None:
+            dest.write_bytes(b"MZinstaller")
+
+        target = asyncio.run(
+            desktop.stage(
+                release,
+                PUBLISHERS,
+                download=download,
+                signature_reader=lambda _p: dict(GOOD_SIGNATURE),
+            )
+        )
+        assert sorted(staging.iterdir()) == sorted([target, other])
+
+    def test_a_read_during_a_siblings_replace_costs_neither_stager_the_installer(
+        self, headless, monkeypatch
+    ):
+        # Windows can show no file at a name another process is replacing. One
+        # stager's read lands in that window; the sibling's file must survive it.
+        release = self._release()
+        target = desktop.staged_path(release)
+        real_replace, real_verify = os.replace, desktop.verify_digest
+        b_started, reading_target, window_open = (threading.Event() for _ in range(3))
+        read_missed, replaced, a_done = (threading.Event() for _ in range(3))
+
+        def replace(src, dst):
+            if Path(dst) == target and target.exists():
+                os.unlink(dst)
+                window_open.set()
+                if reading_target.is_set():
+                    wait_until(read_missed.is_set)
+                real_replace(src, dst)
+                replaced.set()
+            else:
+                real_replace(src, dst)
+
+        def verify_digest(path, rel):
+            if Path(path) != target:
+                return real_verify(path, rel)
+            if not reading_target.is_set():
+                reading_target.set()
+                wait_until(window_open.is_set)
+                try:
+                    return real_verify(path, rel)
+                except desktop.DesktopUpdateError:
+                    read_missed.set()
+                    wait_until(replaced.is_set)
+                    raise
+            wait_until(a_done.is_set)
+            return real_verify(path, rel)
+
+        monkeypatch.setattr(os, "replace", replace)
+        monkeypatch.setattr(desktop, "verify_digest", verify_digest)
+
+        async def download_a(_release, dest: Path) -> None:
+            await async_wait_until(b_started.is_set)
+            dest.write_bytes(b"MZinstaller")
+
+        async def download_b(_release, dest: Path) -> None:
+            b_started.set()
+            await async_wait_until(lambda: reading_target.is_set() or a_done.is_set())
+            dest.write_bytes(b"MZinstaller")
+
+        async def stager(download, done: threading.Event | None = None):
+            try:
+                return await desktop.stage(
+                    release,
+                    PUBLISHERS,
+                    download=download,
+                    signature_reader=lambda _p: dict(GOOD_SIGNATURE),
+                )
+            finally:
+                if done is not None:
+                    done.set()
+
+        async def run() -> list[object]:
+            return await asyncio.gather(
+                stager(download_a, a_done), stager(download_b), return_exceptions=True
+            )
+
+        assert asyncio.run(run()) == [target, target]
+        assert target.read_bytes() == b"MZinstaller"
+        assert list(desktop.staging_dir().iterdir()) == [target]
+
+    def test_a_staged_file_that_fails_its_check_is_replaced_not_deleted(
+        self, headless, monkeypatch
+    ):
+        release = self._release()
+        target = desktop.staged_path(release)
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"MZinstallez")
+        unlinked: list[Path] = []
+        real_unlink = desktop._unlink_quietly
+
+        def unlink(path: Path) -> None:
+            unlinked.append(path)
+            real_unlink(path)
+
+        monkeypatch.setattr(desktop, "_unlink_quietly", unlink)
+        assert self._stage(release, b"MZinstaller") == target
+        assert target.read_bytes() == b"MZinstaller"
+        assert target not in unlinked
+
+    def _refuse_renames_onto(self, monkeypatch, target: Path, held) -> list[Path]:
+        # Windows refuses a rename onto a file another stager holds open to check it.
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        # No wait budget: the rename after this stager's own check is the one that counts.
+        monkeypatch.setattr(desktop, "_SIGNATURE_TIMEOUT_SECS", 0.0)
+        real_replace = os.replace
+        refused: list[Path] = []
+
+        def replace(src, dst):
+            if Path(dst) == target and held():
+                refused.append(Path(src))
+                raise PermissionError(13, "The file is in use", str(dst))
+            real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", replace)
+        return refused
+
+    def test_a_rename_refused_while_a_bad_leftover_is_checked_is_tried_after_the_check(
+        self, headless, monkeypatch
+    ):
+        release = self._release()
+        target = desktop.staged_path(release)
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"MZinstallez")
+        checks: list[Path] = []
+        real_verify_digest = desktop.verify_digest
+
+        def verify_digest(path, feed_release):
+            if Path(path) == target:
+                checks.append(Path(path))
+            return real_verify_digest(path, feed_release)
+
+        monkeypatch.setattr(desktop, "verify_digest", verify_digest)
+        # The sibling lets go of the leftover only once this stager has checked it again.
+        refused = self._refuse_renames_onto(monkeypatch, target, held=lambda: len(checks) < 2)
+        try:
+            staged = self._stage(release, b"MZinstaller")
+        except desktop.DesktopUpdateError as exc:
+            pytest.fail(f"the verified download was dropped for the bad leftover: {exc}")
+        assert staged == target
+        assert refused
+        assert target.read_bytes() == b"MZinstaller"
+        assert list(desktop.staging_dir().iterdir()) == [target]
+
+    def test_a_rename_refused_past_the_check_over_a_bad_leftover_fails_and_drops_the_part(
+        self, headless, monkeypatch
+    ):
+        release = self._release()
+        target = desktop.staged_path(release)
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"MZinstallez")
+        refused = self._refuse_renames_onto(monkeypatch, target, held=lambda: True)
+        with pytest.raises(desktop.DesktopUpdateError, match="could not be staged"):
+            self._stage(release, b"MZinstaller")
+        assert refused
+        assert target.read_bytes() == b"MZinstallez"
+        assert list(desktop.staging_dir().iterdir()) == [target]
+
+    def test_pruning_keeps_the_live_parts_of_the_release_it_keeps(self, headless):
+        keep = desktop.staged_path(self._release())
+        keep.parent.mkdir(parents=True)
+        sibling = keep.with_name(f"{keep.name}.0123.part.exe")
+        abandoned = keep.with_name(f"{keep.name}.4567.part.exe")
+        older = keep.with_name("0.13.0-KiroCrew-Setup.exe")
+        for path in (keep, sibling, abandoned, older):
+            path.write_bytes(b"MZ")
+        past = time.time() - desktop.DOWNLOAD_TIMEOUT_SECS - desktop._SIGNATURE_TIMEOUT_SECS - 60
+        os.utime(abandoned, (past, past))
+        desktop._prune_staging(keep)
+        assert sorted(keep.parent.iterdir()) == sorted([keep, sibling])
+
     def test_the_install_directory_needs_the_apps_executable(self, tmp_path):
         with pytest.raises(desktop.DesktopUpdateError) as err:
             desktop.app_executable(tmp_path)
@@ -414,6 +631,14 @@ class TestHelper:
         assert f"'{doubled}\\python.exe'" in script
         assert f"O{quote}B" not in script.replace(quote * 2, "")
 
+    def test_too_little_disk_space_is_said_in_words(self):
+        """The installer leaves the old version in place and exits 5 for it."""
+        script = desktop.helper_script(_plan())
+        space = script.index(
+            "$proc.ExitCode -eq 5) { throw 'the disk has too little free space; an update needs about 2 GB' }"
+        )
+        assert space < script.index("$proc.ExitCode -ne 0) { throw")
+
     def test_it_waits_then_reverifies_a_locked_copy_then_installs_then_checks(self):
         script = desktop.helper_script(_plan())
         order = [
@@ -426,6 +651,9 @@ class TestHelper:
             "$Publishers -notcontains $signer",
             "Join-Path $InstallDir $AppExe",
             '-ArgumentList \'/S\', "/$Scope", "/D=$dest" -PassThru',
+            # The start record names the installer too, so a helper ended while it
+            # runs is not taken for one that ended without a result.
+            "Save-Started $proc.Id",
             "$dir.Equals($InstallDir.TrimEnd",
             "$now -ne $Version",
             "Finish $true",
@@ -494,7 +722,15 @@ class _Prepared:
 def boot(headless, monkeypatch):
     monkeypatch.setattr("kiro_crew.__version__", "0.13.0")
     monkeypatch.setattr(desktop, "headless_desktop_install", lambda dist=None: True)
-    seen: dict[str, object] = {"handoffs": []}
+    seen: dict[str, object] = {"handoffs": [], "probes": [], "helper_alive": True}
+
+    def helper_alive(pid):
+        # The probe runs only once the helper was started.
+        seen["probes"].append((pid, len(seen["handoffs"])))
+        return bool(seen["helper_alive"])
+
+    monkeypatch.setattr(update_boot_apply, "HELPER_CONFIRM_SECS", 0.0)
+    monkeypatch.setattr(platform_compat, "pid_exists", helper_alive)
 
     async def prepare(running, *, expected_version=None):
         seen["prepare"] = (running, expected_version)
@@ -524,7 +760,50 @@ class TestBootHandOff:
         ((version, pids, restart),) = boot["handoffs"]
         assert version == "0.13.1" and restart is True and len(pids) == 1
         assert update_next_start.handed_off(pids[0]) is True
+        assert boot["probes"] == [(777, 1)]
         # The arm stays until the new version runs, so a failure can be reported.
+        assert update_next_start.read().armed is True
+
+    def test_a_helper_that_exits_at_once_keeps_this_start_on_the_old_version(self, boot):
+        """No process is left to start the gateway again, so this start must not end."""
+        boot["helper_alive"] = False
+        update_next_start.arm("0.13.1")
+        assert asyncio.run(update_boot_apply.apply_armed_update_at_boot()) is False
+        assert boot["probes"] == [(777, 1)]
+        assert not update_next_start.handed_off(os.getpid())
+        assert update_next_start.applying_started(os.getpid()) is None
+        state = update_next_start.read()
+        assert state.armed is False
+        assert "helper (pid 777) exited" in state.pending_apply_error
+
+    @pytest.mark.parametrize("alive", [True, False])
+    def test_a_stop_while_the_helper_is_checked_records_what_it_found(
+        self, boot, monkeypatch, alive
+    ):
+        """A running helper still installs and restarts, so a waiter must see it; a gone one not."""
+
+        async def scenario():
+            loop = asyncio.get_running_loop()
+            probes: list[int] = []
+
+            def probe(pid):
+                probes.append(pid)
+                if len(probes) == 1:
+                    # The stop lands while the gateway awaits this probe's answer.
+                    loop.call_soon_threadsafe(task.cancel)
+                return alive
+
+            monkeypatch.setattr(platform_compat, "pid_exists", probe)
+            task = asyncio.ensure_future(update_boot_apply.apply_armed_update_at_boot())
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert probes == [777, 777]
+
+        update_next_start.arm("0.13.1")
+        asyncio.run(scenario())
+        assert update_next_start.handed_off(os.getpid()) is alive
+        if not alive:
+            assert update_next_start.applying_started(os.getpid()) is None
         assert update_next_start.read().armed is True
 
     def test_a_refusal_keeps_the_old_install_and_reports_it(self, boot):
@@ -547,6 +826,89 @@ class TestBootHandOff:
         assert update_next_start.read().pending_apply_error == "the installer exited with 2"
         assert desktop.read_result() is None
 
+    @pytest.mark.parametrize("alive", [False, True])
+    def test_a_helper_that_ended_without_a_result_is_named_and_not_handed_off_again(
+        self, boot, monkeypatch, capsys, alive
+    ):
+        """Only the helper starts the gateway again, so one that ended is reported."""
+        from kiro_crew import cli_server_status
+
+        def refused(*_args, **_kwargs):
+            raise ConnectionRefusedError(111, "Connection refused")
+
+        update_next_start.arm("0.13.1")
+        desktop._result_path().write_text(
+            '{"version": "0.13.1", "phase": "started", "pid": 4242}', encoding="utf-8-sig"
+        )
+        boot["helper_alive"] = alive
+        monkeypatch.setattr("kiro_crew.cli_server.loopback_urlopen", refused)
+        with pytest.raises(SystemExit):
+            cli_server_status._status(argparse.Namespace(port=5476))
+        ended = "The installer helper (pid 4242) ended without a result for the update to 0.13.1."
+        lines = ["Kiro Crew gateway is not running.", *([] if alive else [f"  {ended}"])]
+        assert capsys.readouterr().out.splitlines() == [*lines, "  Start it with: kirocrew gateway"]
+        if alive:
+            # A helper still waiting or installing: the next start hands off as before.
+            with pytest.raises(SystemExit):
+                asyncio.run(update_boot_apply.apply_armed_update_at_boot())
+            assert len(boot["handoffs"]) == 1
+            return
+        assert asyncio.run(update_boot_apply.apply_armed_update_at_boot()) is False
+        assert boot["handoffs"] == []
+        assert update_next_start.read().pending_apply_error == ended
+
+    def test_a_helper_ended_while_its_installer_runs_is_handed_off_again(
+        self, boot, monkeypatch, capsys
+    ):
+        """The installer may still be replacing files, so this start does not serve from them."""
+        from kiro_crew import cli_server_status
+
+        def refused(*_args, **_kwargs):
+            raise ConnectionRefusedError(111, "Connection refused")
+
+        update_next_start.arm("0.13.1")
+        desktop._result_path().write_text(
+            '{"version": "0.13.1", "phase": "started", "pid": 4242, "installer": 4343}',
+            encoding="utf-8-sig",
+        )
+        # The helper (4242) is gone; its installer (4343) and the next helper (777) run.
+        monkeypatch.setattr(platform_compat, "pid_exists", lambda pid: pid != 4242)
+        monkeypatch.setattr("kiro_crew.cli_server.loopback_urlopen", refused)
+        with pytest.raises(SystemExit):
+            cli_server_status._status(argparse.Namespace(port=5476))
+        assert capsys.readouterr().out.splitlines() == [
+            "Kiro Crew gateway is not running.",
+            "  Start it with: kirocrew gateway",
+        ]
+        with pytest.raises(SystemExit):
+            asyncio.run(update_boot_apply.apply_armed_update_at_boot())
+        assert len(boot["handoffs"]) == 1
+
+    def test_a_helper_gone_at_the_check_leaves_no_record_to_end_a_later_arm(
+        self, boot, monkeypatch
+    ):
+        """`kirocrew update` arms the same version again: that start hands off, not fails."""
+
+        def hand_off(prepared, *, wait_pids, restart):
+            boot["handoffs"].append((prepared.release.version, wait_pids, restart))
+            pid = 776 + len(boot["handoffs"])
+            # What the real helper writes first, with its own pid.
+            record = {"version": prepared.release.version, "phase": "started", "pid": pid}
+            desktop._result_path().write_text(json.dumps(record), encoding="utf-8-sig")
+            return pid
+
+        monkeypatch.setattr(desktop, "hand_off", hand_off)
+        # The first helper (777) is gone at the check; the second (778) runs.
+        monkeypatch.setattr(platform_compat, "pid_exists", lambda pid: pid == 778)
+        update_next_start.arm("0.13.1")
+        assert asyncio.run(update_boot_apply.apply_armed_update_at_boot()) is False
+        assert "helper (pid 777) exited" in update_next_start.read().pending_apply_error
+        assert desktop.read_result() is None
+        update_next_start.arm("0.13.1")
+        with pytest.raises(SystemExit):
+            asyncio.run(update_boot_apply.apply_armed_update_at_boot())
+        assert [version for version, _pids, _restart in boot["handoffs"]] == ["0.13.1", "0.13.1"]
+
     def test_the_new_version_running_clears_the_arm(self, boot, monkeypatch):
         update_next_start.arm("0.13.1")
         update_next_start.mark_handed_off(4242)
@@ -555,6 +917,16 @@ class TestBootHandOff:
         assert update_next_start.read().armed is False
         assert boot["handoffs"] == []
         assert not update_next_start.handed_off(4242)
+
+    def test_the_new_version_running_drops_its_staged_installer(self, boot, monkeypatch):
+        update_next_start.arm("0.13.1")
+        desktop.staging_dir().mkdir(parents=True)
+        for name in ("0.13.1-KiroCrew-Setup.exe", "0.13.10-KiroCrew-Setup.exe", "notes.txt"):
+            (desktop.staging_dir() / name).write_bytes(b"MZ")
+        monkeypatch.setattr("kiro_crew.__version__", "0.13.1")
+        asyncio.run(update_boot_apply.apply_armed_update_at_boot())
+        kept = sorted(p.name for p in desktop.staging_dir().iterdir())
+        assert kept == ["0.13.10-KiroCrew-Setup.exe", "notes.txt"]
 
     def test_a_memory_copy_that_did_not_land_installs_nothing(self, boot, monkeypatch):
         from kiro_crew.platform import wheel_apply

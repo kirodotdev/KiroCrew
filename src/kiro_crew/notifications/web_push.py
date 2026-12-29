@@ -242,7 +242,7 @@ async def send_web_push(
     service worker / declarative renderer receives. ``vapid`` is what
     :func:`load_vapid_keys` returns. Returns a :class:`PushResult`;
     the caller deletes the subscription when ``gone`` is set (404/410). Network
-    and encryption errors are caught and reported as a non-ok, non-gone result
+    and encryption errors are caught, logged and returned with ``gone=False``,
     so one dead endpoint never blocks fan-out to the others.
     """
     endpoint = subscription["endpoint"]

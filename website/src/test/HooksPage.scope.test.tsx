@@ -3,10 +3,11 @@
  * the form sends the scope it shows.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { i18nT } from '../i18n/t'
+import { MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
 
 const createHook = vi.fn(async (_body: object) => ({ ok: true }))
 const hooksResponse = {
@@ -39,6 +40,7 @@ const ROSTER = [
 let roster: unknown[] = ROSTER
 let rosterGate: Promise<void> = Promise.resolve()
 let rosterFails = false
+let rosterReads = 0
 
 let phone = false
 vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => phone }))
@@ -49,6 +51,7 @@ vi.mock('../api/client', () => ({
       if (prop === 'hooks') return vi.fn(async () => hooksResponse)
       if (prop === 'members') {
         return vi.fn(async () => {
+          rosterReads += 1
           await rosterGate
           if (rosterFails) throw new Error('roster read failed')
           return { members: roster }
@@ -73,13 +76,13 @@ import HooksPage from '../pages/HooksPage'
 
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return render(
+  return { qc, ...render(
     <QueryClientProvider client={qc}>
       <MemoryRouter>
         <HooksPage />
       </MemoryRouter>
     </QueryClientProvider>,
-  )
+  ) }
 }
 
 beforeEach(() => {
@@ -169,6 +172,33 @@ describe('hooks page — scope', () => {
       await waitFor(() => expect(screen.queryByText(i18nT('pages.hooksPage.failed_to_load', { section: i18nT('nav.crew_members') }))).toBeNull())
     } finally {
       rosterFails = false
+    }
+  }, 30000)
+
+  // A re-read of a roster that never loaded clears `error` while it runs (a
+  // failed read re-reads every 30s): the notice and its message hold through
+  // it, and go only once a read succeeds.
+  it('keeps the Bots roster notice and its message up while the failed roster re-reads', async () => {
+    rosterFails = true
+    try {
+      const { qc } = renderPage()
+      expect(await screen.findByTestId('hooks-roster-error', {}, { timeout: 15000 })).toHaveTextContent('roster read failed')
+      let release!: () => void
+      rosterGate = new Promise<void>(done => { release = done })
+      const reads = rosterReads
+      await act(async () => {
+        void qc.refetchQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
+        await new Promise(done => setTimeout(done, 0))
+      })
+      expect(rosterReads).toBe(reads + 1)
+      expect(qc.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.fetchStatus).toBe('fetching')
+      expect(screen.getByTestId('hooks-roster-error')).toHaveTextContent('roster read failed')
+      rosterFails = false
+      await act(async () => { release() })
+      await waitFor(() => expect(screen.queryByTestId('hooks-roster-error')).toBeNull())
+    } finally {
+      rosterFails = false
+      rosterGate = Promise.resolve()
     }
   }, 30000)
 

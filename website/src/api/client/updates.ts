@@ -9,9 +9,10 @@ import { askAppConfirm } from '../../lib/appConfirm'
 import { clearGatewayRestart, noteGatewayRestart } from '../../lib/gatewayRestart'
 import { i18nT } from '../../i18n/t'
 import { asWorkInFlight, WorkConfirmDeclined, workInFlightNotice, type WorkInFlight } from '../../utils/workInFlight'
+import { ApiError } from '../apiError'
 import type { ClientTransport } from './transport'
 
-export function createUpdatesEndpoints({ post, del, j, jfetch: fetch }: ClientTransport) {
+export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: ClientTransport) {
   /**
    * The one confirmation for a restart that would cut running work. Every
    * caller of `restartGateway` gets it from here: the gateway answers with what
@@ -59,6 +60,28 @@ export function createUpdatesEndpoints({ post, del, j, jfetch: fetch }: ClientTr
     }
   }
 
+  /**
+   * The same question for a restart that does not go through `/api/restart`
+   * (the desktop app's own stop and respawn): `GET /api/restart` reads what is
+   * running and restarts nothing. Resolves when nothing is, or the person
+   * confirms; a "no" throws `WorkConfirmDeclined`. A read that fails asks
+   * nothing, as the POST restarts when its census cannot be read: the restart
+   * is the person's own act, and the gateway may be what is broken. A 409 is the
+   * gateway's refusal (its policy file cannot be read) and is thrown: the new
+   * gateway would not start. Read again after a "yes", as the file can break while
+   * the question is open; work that runs is not asked about twice.
+   */
+  const confirmRestartIfWorkRunning = async (): Promise<void> => {
+    const read = () => get('/api/restart').then(j).catch((err: unknown) => {
+      if (err instanceof ApiError && err.status === 409) throw err
+      return null
+    })
+    const work = asWorkInFlight(await read())
+    if (!work) return
+    await confirmRestartUnderWork(work)
+    await read()
+  }
+
   const lifecycle = {
     // Update
     /** `manual` (a click in About) POSTs, so the owner's git config may sign the fetch in. */
@@ -76,10 +99,10 @@ export function createUpdatesEndpoints({ post, del, j, jfetch: fetch }: ClientTr
     disarmUpdate: () => post('/api/update', { when: 'cancel' }).then(j) as Promise<{ armed?: boolean }>,
     setAutoUpdate: (enabled: boolean) => post('/api/update/auto', { enabled }).then(j),
     /**
-     * Whether config.local.json pins `auto_update`, and whose entry it is (`overlay_source`
+     * Whether config.local.json pins `overnight_update`, and whose entry it is (`overlay_source`
      * `user` or `policy`, with the policy's `{label, detail}`), read without running a check.
      */
-    autoUpdatePin: () => fetch('/api/update/auto').then(j) as Promise<{ overlay_override?: unknown; overlay_source?: unknown; overlay_policy?: unknown }>,
+    autoUpdatePin: () => fetch('/api/update/auto').then(j) as Promise<{ overlay_override?: unknown; overlay_source?: unknown; overlay_policy?: unknown; overnight_update_applies?: unknown }>,
     /**
      * Move this install onto another release channel. Changes which feed the next
      * check compares against; it never installs anything, so the response is the
@@ -87,6 +110,7 @@ export function createUpdatesEndpoints({ post, del, j, jfetch: fetch }: ClientTr
      */
     setUpdateChannel: (channel: string) => post('/api/update/channel', { channel }).then(j) as Promise<UpdateCheckResult>,
     restartGateway,
+    confirmRestartIfWorkRunning,
     // In-app wheel update step-up: arming records the request and returns the
     // host command to run; the approval nonce never reaches this client.
     //

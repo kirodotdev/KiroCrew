@@ -9,9 +9,10 @@ import { AlertTriangle, Brain, CheckCircle, RefreshCw } from 'lucide-react'
 import { api } from '../../api/client'
 import { pollWhileVisible } from '../../lib/pollWhileVisible'
 import { Btn } from '../../components/ui'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import { queryReadFailed } from '../../utils/queryReadFailed'
+import TruncatedText from '../../components/TruncatedText'
 import { embeddingSetupStepLabel, embeddingSetupWarning, embeddingSetupError, embeddingSetupErrorPointer, embeddingSetupDiagnostic, embeddingRepairMessage, enableEmbeddingsErrorMessage, embedModelDisclosure, EMBED_MODEL_PATH_ID, type EmbeddingSetupFields } from './embeddingStatusText'
 import { setupRunning, useEmbeddingStatus, useVectorStats } from './useVectorMemoryState'
 
@@ -29,6 +30,7 @@ interface EmbeddingStatus extends EmbeddingSetupFields {
   download_attempt?: number
   bytes_downloaded?: number
   bytes_total?: number
+  can_retry?: boolean
 }
 
 const extractError = (err: unknown): string => {
@@ -107,7 +109,9 @@ export default function EmbeddingSetupStatus() {
     if (inProgress && !pollRef.current) {
       setEnabling(true)
       poll()
-      return () => { if (pollRef.current) { pollRef.current(); pollRef.current = null } }
+      // A poll still running here means a read the tick did not make (the page's
+      // re-read, a remount) saw the setup end first, so the progress view ends too.
+      return () => { if (pollRef.current) { pollRef.current(); pollRef.current = null; setEnabling(false) } }
     }
   }, [inProgress, poll])
   useEffect(() => () => { if (pollRef.current) pollRef.current() }, [])
@@ -126,32 +130,40 @@ export default function EmbeddingSetupStatus() {
   // The path field sits in this same card, so a path error points at it instead of repeating it.
   const pointer = embeddingSetupErrorPointer(status)
   const failed = queryReadFailed(embeddingRead)
+  const readNotice = embeddingRead.error ? extractError(embeddingRead.error) : undefined
   const disclosure = embedModelDisclosure(status)
+  const retry = <Btn onClick={start}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.vectorMemoryCard.retry')}</Btn>
 
   return <div className="mb-3 flex flex-col gap-2 empty:hidden" data-testid="embedding-setup-status">
     {/* The store's counts only tell an idle store from a running one; their read failing hides nothing here. */}
-    <ErrorNotice message={embeddingRead.error ? extractError(embeddingRead.error) : undefined} askAgent={false} />
-    {failed && <Btn className="w-fit aria-disabled:cursor-default aria-disabled:opacity-30" aria-disabled={embeddingRead.isFetching || undefined} onClick={() => { if (!embeddingRead.isFetching) void load() }}>{i18nT('pages.overview.vectorMemoryCard.retry')}</Btn>}
+    <ErrorNotice message={readNotice} askAgent={false} />
+    {failed && <HiddenWhileWaiting message={readNotice}><Btn className="w-fit aria-disabled:cursor-default aria-disabled:opacity-30" aria-disabled={embeddingRead.isFetching || undefined} onClick={() => { if (!embeddingRead.isFetching) void load() }}>{i18nT('pages.overview.vectorMemoryCard.retry')}</Btn></HiddenWhileWaiting>}
     {warning && <p role="status" data-testid="embedding-setup-warning" className="flex items-start gap-1.5 text-[12px] text-warn">
       <AlertTriangle className="lucide-inline mt-0.5 shrink-0" />
       <span>{warning}{' '}<a href={`#${EMBED_MODEL_PATH_ID}`} className="whitespace-nowrap underline transition-colors hover:text-accent">{i18nT('pages.overview.vectorMemoryCard.open_embedding_model_settings')}</a></span>
     </p>}
     {/* With inherited vectors the warning above already points at the path field. */}
+    {/* No hand-off: navigating away would discard the unsaved model path typed in this card. */}
     {active && error && !(pointer && status?.setup_warning_code === 'legacy_embedding_vectors') && (pointer
       ? <div className="flex flex-wrap items-center gap-1.5 text-[12px]" data-testid="embedding-setup-error-pointer">
         <ErrorNotice message={pointer} variant="inline" askAgent={false} />
         {/* Focuses the path field below. */}
         <a href={`#${EMBED_MODEL_PATH_ID}`} className="whitespace-nowrap text-danger underline transition-colors hover:text-accent">{i18nT('pages.overview.vectorMemoryCard.open_embedding_model_settings')}</a>
       </div>
-      : <ErrorNotice message={error} variant="inline" askAgent={false} />)}
-    {active && error && diagnostic && <SetupDiagnostic text={diagnostic} />}
+      : status?.can_retry
+        ? <div className="flex items-center gap-2">
+          <ErrorNotice message={startError || error} variant="inline" askAgent={false} />
+          {retry}
+        </div>
+        : <ErrorNotice message={error} variant="inline" askAgent={false} />)}
+    {active && error && !startError && diagnostic && <SetupDiagnostic text={diagnostic} />}
     {/* Which model makes the vectors: the file name for a custom one, its path in the tooltip. */}
-    {active && disclosure && <p className="truncate text-[11px] text-muted" title={disclosure.title}>{disclosure.label}</p>}
+    {active && disclosure && <p className="flex min-w-0 text-[11px] text-muted"><TruncatedText full={disclosure.title} className="min-w-0">{disclosure.label}</TruncatedText></p>}
     {!active && !enabling && !failed && !statsRead.isPending && embeddingRead.data && (startError || error
       ? <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-2">
           <ErrorNotice message={startError || error} variant="inline" askAgent={false} />
-          <Btn onClick={start}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.vectorMemoryCard.retry')}</Btn>
+          {retry}
         </div>
         {!startError && diagnostic && <SetupDiagnostic text={diagnostic} />}
       </div>

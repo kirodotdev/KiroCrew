@@ -457,6 +457,32 @@ def test_windows_child_path_is_unchanged_when_the_gateway_already_has_the_folder
     assert engine.tool_spawn_env(str(tmp_path / "aws"))["PATH"] == inherited
 
 
+def test_windows_finds_a_cli_installed_after_start_in_its_installer_folder(monkeypatch, tmp_path):
+    """The CLI v2 installer also adds its folder to the registry PATH only."""
+    from kiro_crew import github_runner
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setattr(engine, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setattr(engine, "_REFUSED_AWS_BIN_DIRS", set())
+    monkeypatch.setattr(github_runner, "validate_provider_directory", lambda d: d)
+    monkeypatch.setattr(github_runner, "validate_provider_executable", lambda c: c)
+    assert engine.resolve_aws_bin() == "aws"
+
+    cli_dir = tmp_path / "Amazon" / "AWSCLIV2"
+    cli_dir.mkdir(parents=True)
+    cli = cli_dir / ("aws" + (".exe" if os.name == "nt" else ""))
+    cli.write_text("")
+    cli.chmod(0o755)
+
+    found = engine.resolve_aws_bin()
+    assert found != "aws" and os.path.samefile(found, cli)
+    child_path = engine.tool_spawn_env(found)["PATH"].split(os.pathsep)
+    assert child_path == [str(empty), str(cli_dir)]
+
+
 # --- the same minimal-PATH gap for session-manager-plugin -------------
 
 
@@ -745,7 +771,20 @@ def test_trust_refresh_serializes_validation_and_publish(monkeypatch, tmp_path):
     assert engine._TRUSTED_AWS_BIN_DIRS == ()
 
 
+def _ask_only_the_directory_rules(monkeypatch):
+    """The gateway is the uid that owns ``tmp_path``: to any other, that account's private
+    group is somebody else's. A suite run as root borrows one, as root is refused outright.
+    The group can still be a shared one, so a test of a folder it made pins the umask too."""
+    from kiro_crew import github_runner
+
+    uid = os.getuid() or 1000
+    monkeypatch.setattr(github_runner.os, "geteuid", lambda: uid)
+    monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+    monkeypatch.setattr(github_runner, "check_provider_path_component", lambda *a, **kw: None)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics")
+@pytest.mark.usefixtures("umask_022")
 def test_trust_refresh_publishes_a_fallback_symlinks_canonical_target(monkeypatch, tmp_path):
     target = tmp_path / "target"
     target.mkdir()
@@ -755,11 +794,7 @@ def test_trust_refresh_publishes_a_fallback_symlinks_canonical_target(monkeypatc
     monkeypatch.setenv("PATH", str(inherited))
     monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(fallback),))
     monkeypatch.setattr(engine, "_TRUSTED_AWS_BIN_DIRS", ())
-    from kiro_crew import github_runner
-
-    monkeypatch.setattr(github_runner.os, "geteuid", lambda: 1000)
-    monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
-    monkeypatch.setattr(github_runner, "check_provider_path_component", lambda *a, **kw: None)
+    _ask_only_the_directory_rules(monkeypatch)
 
     engine._refresh_aws_bin_dir_trust()
 
@@ -771,6 +806,7 @@ def test_trust_refresh_publishes_a_fallback_symlinks_canonical_target(monkeypatc
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics")
+@pytest.mark.usefixtures("umask_022")
 def test_retargeting_a_fallback_link_does_not_change_the_child_path(monkeypatch, tmp_path):
     first_target = tmp_path / "first-target"
     second_target = tmp_path / "second-target"
@@ -782,11 +818,7 @@ def test_retargeting_a_fallback_link_does_not_change_the_child_path(monkeypatch,
     monkeypatch.setenv("PATH", str(inherited))
     monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(fallback),))
     monkeypatch.setattr(engine, "_TRUSTED_AWS_BIN_DIRS", ())
-    from kiro_crew import github_runner
-
-    monkeypatch.setattr(github_runner.os, "geteuid", lambda: 1000)
-    monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
-    monkeypatch.setattr(github_runner, "check_provider_path_component", lambda *a, **kw: None)
+    _ask_only_the_directory_rules(monkeypatch)
 
     engine._refresh_aws_bin_dir_trust()
     fallback.unlink()
@@ -1260,7 +1292,7 @@ def test_provider_directory_uses_windows_acl_policy(monkeypatch, tmp_path):
     monkeypatch.setattr(github_runner.platform_compat, "current_user_sid", lambda: "S-1-5-21-me")
     monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
 
-    def _check(path, *, label, me_sid, strict):
+    def _check(path, *, label, me_sid, strict, volume_root=False):
         checked.append((path, label, me_sid, strict))
 
     monkeypatch.setattr(github_runner, "check_provider_path_component_windows", _check)

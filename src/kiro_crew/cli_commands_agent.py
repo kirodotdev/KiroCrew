@@ -491,6 +491,17 @@ def _handle_agent(args: argparse.Namespace) -> None:
             )
             sys.exit(1)
 
+        # The teardown below removes the crew's goal check-in jobs from the cron store,
+        # which a sandboxed process cannot write; refuse before the delete commits.
+        from kiro_crew.cron_service.store_location import sandbox_store_refusal
+
+        refusal = sandbox_store_refusal(
+            "kirocrew agent delete", "Run it from your own terminal, outside the sandbox."
+        )
+        if refusal:
+            print(refusal, file=sys.stderr)
+            sys.exit(1)
+
         bound_template = ""
 
         def _mutate_agent_delete(doc: dict) -> dict:
@@ -569,6 +580,8 @@ def _handle_agent(args: argparse.Namespace) -> None:
 _LEFTOVER_FAILED = {
     "avatar": "the avatar",
     "goal check-in": "the goal check-ins",
+    "page refresh job": "the page refresh jobs",
+    "schedule": "the schedules",
     "worktree": "the worktrees",
     "private template copy": "the private template copy",
 }
@@ -594,13 +607,14 @@ def _remove_deleted_agent_leftovers(name: str, cfg: KiroCrewConfig, bound_templa
     try:
         crons = CronService(base_dir=config_dir())
     except Exception:  # noqa: BLE001 - the other steps still run
-        report.append(("failed", "goal check-in", ""))
+        report += [("failed", "goal check-in", ""), ("failed", "page refresh job", "")]
     report += asyncio.run(_remove_member_leftovers(name, cfg, bound_template, crons, "cli"))
     ok = True
     for outcome, kind, detail in report:
         shown = f": {safe_terminal_line(detail)}" if detail else ""
         if outcome == "failed":
-            print(f"Error: could not remove {_LEFTOVER_FAILED[kind]} of '{name}'", file=sys.stderr)
+            verb = "pause" if kind == "schedule" else "remove"
+            print(f"Error: could not {verb} {_LEFTOVER_FAILED[kind]} of '{name}'", file=sys.stderr)
             ok = False
         else:
             print(f"{outcome.capitalize()} {kind}{shown}")
@@ -643,4 +657,4 @@ def _agent_reset_model(args: argparse.Namespace) -> None:
         print(f"✅ Cleared {name}'s pinned model ({previous!r}) in {str(spec_path)!r}")
     else:
         print(f"✅ {name} had no pinned model in {str(spec_path)!r}")
-    print("   It now tracks the shipped default; restart the gateway to apply.")
+    print("   It has no pin of its own now; restart the gateway to apply.")

@@ -24,6 +24,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import autonudge_stop_log, validation
+from kiro_crew.atomic_write import retry_read_sharing_window
 from kiro_crew.autonudge_service.gate import _MAX_QUIET_STREAK
 from kiro_crew.autonudge_service.model import (
     _MAX_IDLE_SECS,
@@ -50,6 +51,7 @@ from kiro_crew.autonudge_service.subject import (
     _PR_FACTS_STILL_COMPUTING,
 )
 from kiro_crew.constants import MAX_BANNER_CHARS
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.monitoring.models import (
     MONITOR_STATE_VERSION,
     MONITOR_STOP_COMPLETION_UNAVAILABLE,
@@ -132,7 +134,7 @@ def scrubbed_judge_spec(spec: dict) -> dict:
     for key in ("wake_when", "quiet_when"):
         value = out.get(key)
         if isinstance(value, str) and value:
-            out[key] = scrub_loop_text(value)[:_JUDGE_MAX_CRITERION_CHARS]
+            out[key] = cut_head(scrub_loop_text(value), _JUDGE_MAX_CRITERION_CHARS)
     targets = out.get("targets")  # noqa: F811 -- a local, not the probes.targets module
     if isinstance(targets, (list, tuple)):
         out["targets"] = [
@@ -159,7 +161,7 @@ def _bounded_judge_cursors(raw: object) -> dict:
 
 
 def _bounded_judge_pr_seen(raw: object) -> dict:
-    """The stored pull-request baseline: a fixed-width digest, capped ids, settled values.
+    """The stored pull-request baseline: a digest, capped ids, their body digests, settled values.
 
     The store is agent-writable, so the loader bounds whatever the file holds; unknown
     keys are dropped, and ``settled`` keeps only the facts GitHub computes in the
@@ -181,6 +183,20 @@ def _bounded_judge_pr_seen(raw: object) -> dict:
         if isinstance(ident, str) and ident.strip():
             ids.append(ident.strip()[:_JUDGE_MAX_TARGET_CHARS])
     out["remarks"] = ids
+    # One body digest per RETAINED id, so the map is bounded by the id cap. An empty
+    # digest is kept: it is a blank body, and text added to it later is an edit. A
+    # digest dropped here falls back to id-only freshness for that remark.
+    stored_bodies = raw.get("bodies")
+    retained = set(ids)
+    bodies = {
+        ident.strip()[:_JUDGE_MAX_TARGET_CHARS]: digest.strip()[:_JUDGE_PR_SEEN_DIGEST_CHARS]
+        for ident, digest in (stored_bodies.items() if isinstance(stored_bodies, dict) else ())
+        if isinstance(ident, str)
+        and ident.strip()[:_JUDGE_MAX_TARGET_CHARS] in retained
+        and isinstance(digest, str)
+    }
+    if bodies:
+        out["bodies"] = bodies
     stored_settled = raw.get("settled")
     settled = {
         name: value.strip()[:_JUDGE_MAX_TARGET_CHARS]
@@ -441,8 +457,18 @@ def _load(self: AutoNudgeService) -> None:
     """
     from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
-    with _locked_file(self._path, "r") as fh:
-        data = json.load(fh)
+    def read_once() -> tuple[Any, ValueError | RecursionError | None]:
+        with _locked_file(self._path, "r") as fh:
+            try:
+                return json.load(fh), None
+            except (ValueError, RecursionError) as exc:
+                # ValueError is the JSONDecodeError of an empty or cut-short store and the
+                # UnicodeDecodeError of an invalid byte; RecursionError is nesting too deep.
+                return None, exc
+
+    # A Windows program that holds the store without sharing writes (a backup or sync
+    # tool) refuses the open for a moment; the read waits that out like other stores.
+    data, parse_error = retry_read_sharing_window(read_once, self._path)
     # Reset per load: a re-read must not inherit a refusal from a prior one.
     self._store.load_refused = False
     # Prior quarantine is re-read and kept HELD: repairing the offending field is
@@ -482,6 +508,19 @@ def _load(self: AutoNudgeService) -> None:
             "vetted. The store is left untouched (writes are refused while this "
             "holds); fix the host and restart.",
             exc_info=True,
+        )
+        return
+    # A store that does not parse is refused like a wrong-shape root below: raising
+    # here stops every gateway start, and reading it as empty lets the next write
+    # replace the file and delete every row it held.
+    if parse_error is not None:
+        self._store.load_refused = True
+        logger.error(
+            "AutoNudge: refusing to arm any loop — the store at %s cannot be parsed (%s), "
+            "so no row can be read. Writes are refused (a write would delete them); fix "
+            "the file and restart.",
+            self._path,
+            parse_error,
         )
         return
     # The list guard below cannot see a NON-DICT root: ``"loops" in []`` is False, so

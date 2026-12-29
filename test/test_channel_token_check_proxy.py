@@ -85,16 +85,26 @@ async def test_token_check_uses_the_channel_proxy(
     [
         (messaging._validate_discord_token, "discord.com", None),
         (messaging._validate_discord_token, "other.example", _PROXY),
+        (messaging._validate_telegram_token, "api.telegram.org", None),
+        (messaging._validate_telegram_token, "other.example", _PROXY),
         (messaging._validate_webex_token, "webexapis.com", None),
         (messaging._validate_webex_token, "other.example", _PROXY),
     ],
-    ids=["discord-bypassed", "discord-proxied", "webex-bypassed", "webex-proxied"],
+    ids=[
+        "discord-bypassed",
+        "discord-proxied",
+        "telegram-bypassed",
+        "telegram-proxied",
+        "webex-bypassed",
+        "webex-proxied",
+    ],
 )
 async def test_token_check_honours_no_proxy_for_an_os_proxy(
     monkeypatch: pytest.MonkeyPatch, check: Any, no_proxy: str, expected: str | None
 ) -> None:
     for var in _PROXY_VARS:
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.delenv("TELEGRAM_API_BASE_URL", raising=False)
     monkeypatch.setenv("NO_PROXY", no_proxy)
     monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", lambda: {"https": _PROXY})
     proxies: list[str | None] = []

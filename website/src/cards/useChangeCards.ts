@@ -12,6 +12,13 @@ import { cardsApi, cardsQueryKey, mergeCard, type Card } from '../api/cards'
 
 const LIVE: ReadonlySet<string> = new Set(['pending', 'applying'])
 
+/** How often a slot's cards are read again while one can change with no frame to
+ *  this tab: a live card can expire server-side while the tab sleeps, and a read
+ *  answered while a step ran can land after that step's end frame. */
+export function cardsRereadMs(cards: readonly Card[]): number | false {
+  return cards.some(c => LIVE.has(c.status) || c.step_running === true) ? 60_000 : false
+}
+
 export function useChangeCards(slot: string | null) {
   const queryClient = useQueryClient()
   const key = cardsQueryKey(slot)
@@ -20,8 +27,7 @@ export function useChangeCards(slot: string | null) {
     queryFn: () => cardsApi.pending(slot as string),
     enabled: !!slot,
     refetchOnWindowFocus: true,
-    // A card that expires server-side sends no frame to a tab that was asleep.
-    refetchInterval: q => (q.state.data ?? []).some(c => LIVE.has(c.status)) ? 60_000 : false,
+    refetchInterval: q => cardsRereadMs(q.state.data ?? []),
     retry: false,
     staleTime: 5_000,
   })

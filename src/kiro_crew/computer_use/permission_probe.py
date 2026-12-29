@@ -3,9 +3,11 @@
     python -m kiro_crew.computer_use.permission_probe
 
 Prints the driver's ADVISORY permission block as one JSON object on stdout
-(``accessibility``, ``screen_recording``, ``responsible_hint``) and exits 0. The
-dashboard's ``GET /api/computer-use/config`` spawns it with the gateway's own
-interpreter and parses the line.
+(``accessibility``, ``screen_recording``, ``responsible``, ``responsible_hint``) and
+exits 0. The dashboard's ``GET /api/computer-use/config`` spawns it with the gateway's
+own interpreter and parses the line. ``responsible`` is the app macOS holds responsible
+for the gateway, this process's parent, as a kind and a name; ``responsible_hint`` stays
+on the wire, always empty, for clients that still read it.
 
 It runs out of process because the native probe is ctypes: a missing
 ``argtypes`` is a SIGSEGV rather than an exception, and inside the gateway that
@@ -29,19 +31,22 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 
 from kiro_crew.computer_use.permissions import (
     KEY_ACCESSIBILITY,
     KEY_RESPONSIBLE_HINT,
     KEY_SCREEN_RECORDING,
+    responsible_app,
 )
+from kiro_crew.computer_use.responsible import KEY_RESPONSIBLE
 from kiro_crew.computer_use.types import PERMISSION_UNKNOWN
 
 logger = logging.getLogger(__name__)
 
 
-def probe_payload() -> dict[str, str]:
+def probe_payload() -> dict[str, object]:
     """The current platform driver's permission block. ADVISORY. Never raises.
 
     A driver that cannot be built or probed answers ``unknown`` for both grants,
@@ -50,19 +55,17 @@ def probe_payload() -> dict[str, str]:
     """
     from kiro_crew.computer_use.backend import get_shared_backend
 
+    accessibility = screen_recording = PERMISSION_UNKNOWN
     try:
         probe = get_shared_backend().probe_permissions()
+        accessibility, screen_recording = probe.accessibility, probe.screen_recording
     except Exception:
         logger.debug("computer-use permission probe failed", exc_info=True)
-        return {
-            KEY_ACCESSIBILITY: PERMISSION_UNKNOWN,
-            KEY_SCREEN_RECORDING: PERMISSION_UNKNOWN,
-            KEY_RESPONSIBLE_HINT: "",
-        }
     return {
-        KEY_ACCESSIBILITY: probe.accessibility,
-        KEY_SCREEN_RECORDING: probe.screen_recording,
-        KEY_RESPONSIBLE_HINT: probe.responsible_hint,
+        KEY_ACCESSIBILITY: accessibility,
+        KEY_SCREEN_RECORDING: screen_recording,
+        KEY_RESPONSIBLE: responsible_app(os.getppid()).as_dict(),
+        KEY_RESPONSIBLE_HINT: "",
     }
 
 

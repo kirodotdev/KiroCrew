@@ -18,7 +18,11 @@ from typing import Any
 # them on whatever a caller hands it; the catalogue below builds rows against the
 # same two so a description this module truncates and one the client truncates
 # cannot disagree.
-from kiro_crew.discord.client import _APP_COMMAND_DESC_LIMIT, _APP_COMMAND_NAME_RE
+from kiro_crew.discord.client import (
+    _APP_COMMAND_DESC_LIMIT,
+    _APP_COMMAND_MESSAGE,
+    _APP_COMMAND_NAME_RE,
+)
 from kiro_crew.messaging.conversation import ConversationState  # noqa: F401
 
 # ── Command constants (each accepts ! and / prefixes) ──
@@ -193,6 +197,14 @@ _APP_CONTEXT_BOT_DM = 1
 #: never emitted.
 _APP_COMMAND_CONTEXTS = (_APP_CONTEXT_GUILD, _APP_CONTEXT_BOT_DM)
 
+#: The message command (right-click a message -> Apps), Slack's message shortcut.
+#: A message command's name is what the menu shows, so unlike a slash name it may
+#: hold capitals and spaces (still at most 32 characters), and it carries no
+#: description. Discord allows at most 5 per app. The dispatcher matches it by
+#: :data:`MESSAGE_COMMAND_KEY`, the name as the gateway lowercases it.
+MESSAGE_COMMAND_NAME = "Ask Kiro about this"
+MESSAGE_COMMAND_KEY = MESSAGE_COMMAND_NAME.lower()
+
 #: Option rows for the commands that take an argument, keyed by command name;
 #: a command absent here takes none. Option names obey the same
 #: ``[a-z0-9_-]{1,32}`` rule as a command name and descriptions the same
@@ -260,10 +272,11 @@ def _option_payload(option: dict[str, Any]) -> dict[str, Any]:
 
 
 def application_command_payload() -> list[dict[str, Any]]:
-    """``COMMAND_SPEC`` shaped as Discord's bulk-overwrite command array.
+    """``COMMAND_SPEC`` shaped as Discord's bulk-overwrite command array, then
+    the :data:`MESSAGE_COMMAND_NAME` message command.
 
     The array is the whole global command set for
-    ``PUT /applications/{id}/commands``. Rows that break Discord's own
+    ``PUT /applications/{id}/commands``. Slash rows that break Discord's own
     constraints (name ``[a-z0-9_-]{1,32}``, non-empty description) are skipped
     rather than sent, because Discord rejects the ENTIRE array on one bad row:
     a single malformed entry would otherwise cost the user every slash command.
@@ -282,6 +295,14 @@ def application_command_payload() -> list[dict[str, Any]]:
         if options:
             row["options"] = [_option_payload(opt) for opt in options]
         rows.append(row)
+    # Its own row: the slash-name rule above would drop a name with spaces.
+    rows.append(
+        {
+            "name": MESSAGE_COMMAND_NAME,
+            "type": _APP_COMMAND_MESSAGE,
+            "contexts": list(_APP_COMMAND_CONTEXTS),
+        }
+    )
     return rows
 
 

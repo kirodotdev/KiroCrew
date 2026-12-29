@@ -187,3 +187,25 @@ def test_a_plain_resume_stays_slim(tmp_path):
     assert "[SESSION RESUMED" in msg
     assert "[AGENT SYSTEM PROMPT]\n" not in msg
     assert "[REINJECTED AFTER COMPACTION" not in msg
+
+
+@pytest.mark.parametrize("needs_reinjection", [False, True], ids=["slim", "re-injecting"])
+def test_the_resume_marker_does_not_place_the_session_start_in_the_history(
+    tmp_path, needs_reinjection
+):
+    """An engine that holds the agent prompt as its own never had it in the history."""
+    msg, _ = _builder(tmp_path).build_message(
+        "carry on",
+        is_new_session=True,
+        resumed=True,
+        needs_reinjection=needs_reinjection,
+        session_key="dashboard:s1",
+        agent="kirocrew",
+    )
+    start = msg.index("[SESSION RESUMED")
+    marker = msg[start : msg.index("]\n", start)]
+    assert "is not repeated, except what this message carries again" in marker
+    # A head re-send puts the agent prompt before the marker, so it names no place.
+    assert "above" not in marker and "below" not in marker
+    # What a re-injecting resume does repeat follows the marker.
+    assert ("[AGENT SYSTEM PROMPT]\n" in msg[start:]) is needs_reinjection

@@ -63,6 +63,7 @@ def harnesses_apart(config: Any, session_key: str, execution: Any) -> tuple[str,
             crew_backend=(
                 crewmate_harness.crewmate_backend_pin(config, session_key) if pick is None else None
             ),
+            required_pick=None,
         )
         bot = crewmate_harness.pinned_backend(
             config, crew, resolve_selected_backend(config.agent.member_acp_backend)

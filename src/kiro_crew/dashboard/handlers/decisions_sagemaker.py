@@ -202,35 +202,50 @@ def endpoint_refused(endpoint: str, *, audit: bool = True) -> bool:
 
     A ``sagemaker://`` address is asked as the regional runtime URL the client is
     pinned to. The same question the send path asks, so an option the answer refuses
-    is one a decision could never use. Blocking: call off the event loop.
+    is one a decision could never use. An entry an edition registered is asked as
+    the host its ``policy_endpoint`` names, and the ``models`` list is asked about
+    its model in the same question: the model is the entry's own, never the
+    owner's to set, so a model the list refuses is refused where the owner picks,
+    not only on each decision. Blocking: call off the event loop.
     """
+    from kiro_crew import decision_models
     from kiro_crew.decisions import capability, impl_sagemaker
 
+    model = None
     try:
-        url = (
-            impl_sagemaker.policy_endpoint(endpoint)
-            if impl_sagemaker.is_sagemaker_endpoint(endpoint)
-            else endpoint
-        )
-    except (impl_sagemaker.SageMakerConfigError, ValueError):
+        entry = decision_models.for_endpoint(endpoint)
+        if entry is not None:
+            url, model = entry.policy_endpoint, entry.model
+        elif decision_models.is_entry_endpoint(endpoint):
+            raise LookupError("no registered decision model for this address")
+        elif impl_sagemaker.is_sagemaker_endpoint(endpoint):
+            url = impl_sagemaker.policy_endpoint(endpoint)
+        else:
+            url = endpoint
+    except (impl_sagemaker.SageMakerConfigError, ValueError, LookupError):
         # An address that names no host cannot be sent to, which is the send
         # path's own answer (``gate._targets_denied`` denies on the same raise).
         return True
-    return capability.targets_denied(point=None, model=None, endpoint=url, audit=audit)
+    return capability.targets_denied(point=None, model=model, endpoint=url, audit=audit)
 
 
 def consent_endpoint_refused(endpoint: str) -> bool:
     """Whether turning consent on for *endpoint* is refused by the ceiling's ``endpoints`` list.
 
-    Only the hosted default and a ``sagemaker://`` address leave the machine through a
-    host the picker offers; anything else (a local preset, "none", a hand-written
-    address) is not asked here. Blocking: call off the event loop.
+    Only the hosted default, a ``sagemaker://`` address and an entry an edition
+    registered leave the machine through a host the picker offers; anything else (a
+    local preset, "none", a hand-written address) is not asked here. For an entry
+    the ``models`` list is asked with it (:func:`endpoint_refused`). Blocking: call
+    off the event loop.
     """
+    from kiro_crew import decision_models
     from kiro_crew.config.sections import DECISION_PROVIDER_ENDPOINT_DEFAULT
     from kiro_crew.decisions import impl_sagemaker
 
-    if endpoint != DECISION_PROVIDER_ENDPOINT_DEFAULT and not impl_sagemaker.is_sagemaker_endpoint(
-        endpoint
+    if (
+        endpoint != DECISION_PROVIDER_ENDPOINT_DEFAULT
+        and not impl_sagemaker.is_sagemaker_endpoint(endpoint)
+        and not decision_models.is_entry_endpoint(endpoint)
     ):
         return False
     return endpoint_refused(endpoint)

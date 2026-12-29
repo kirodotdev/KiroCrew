@@ -18,6 +18,8 @@
  *  component and a hook mounted by a different subtree, and the fact is genuinely
  *  page-global: at any instant either the composer just resized or it did not. */
 
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 /** How long a composer resize keeps explaining a viewport change.
  *
  *  A ResizeObserver callback runs before the next paint, so the honest gap is one
@@ -42,3 +44,4 @@ export function composerExplainsViewportChange(now: number = Date.now()): boolea
 export function __resetComposerResizeMark(): void {
   lastComposerResizeAt = 0
 }
+registerModuleStateReset(__resetComposerResizeMark)

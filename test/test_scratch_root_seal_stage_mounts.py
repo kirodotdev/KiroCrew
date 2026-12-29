@@ -399,9 +399,7 @@ def _libc(cls: type, ns: _Namespace, *, stuck: bool = False) -> Any:
     return libc
 
 
-# --------------------------------------------------------------------------- #
 # The model against the kernel: one sequence of mount calls, here and on a real kernel.
-# --------------------------------------------------------------------------- #
 
 #: Mounts a tmpfs stage on ``D/stage``, pins ``D`` (a recursive bind over itself) before or
 #: after that, makes ``entry`` on the stage through a descriptor held on the stage's root, binds
@@ -500,9 +498,7 @@ def test_the_model_answers_the_mount_sequence_as_a_kernel_does(
     assert scope["result"] == KERNEL_ANSWERS[pin_first]
 
 
-# --------------------------------------------------------------------------- #
 # The launcher's own order, judged by the model.
-# --------------------------------------------------------------------------- #
 
 #: The steps ``run_child`` takes after the masks, stubbed: they confine and exec this process.
 _AFTER_THE_MASKS = (
@@ -890,6 +886,7 @@ def _temp_candidates(monkeypatch: pytest.MonkeyPatch, platform: list[str]) -> No
 
     monkeypatch.setattr(tempfile, "_candidate_tempdir_list", _candidates)
     monkeypatch.setattr(program, "_TEMP_PLATFORM_DIRS", tuple(platform))
+    monkeypatch.setattr(program, "_STAGE_PARENT_DIRS", tuple(platform))
 
 
 @pytest.mark.parametrize("case", ["TMPDIR inside an entry", "inside an exception"])
@@ -914,6 +911,8 @@ def test_the_stage_is_kept_out_of_the_operator_layer_when_another_place_is_usabl
     temp.mkdir(parents=True)
     monkeypatch.setenv("TMPDIR", str(temp))
     monkeypatch.setenv("TEMP", str(layout.safe))
+    # The same two in place of the system temp directories the stage is made in first.
+    monkeypatch.setattr(program, "_STAGE_PARENT_DIRS", (str(temp), str(layout.safe)))
     libc = _libc(_KernelLayerLibc, kernel)
     _run, message = _run_child(
         tmp_path,

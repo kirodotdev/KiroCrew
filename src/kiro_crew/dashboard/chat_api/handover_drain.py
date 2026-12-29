@@ -83,6 +83,7 @@ async def _owed_prompts_lost_on_line(
     the same seam every other blocking read this module performs takes.
     """
     owed = slot.durable_queue_entries()
+    slot._handed_over_ids = frozenset(entry["id"] for entry in owed)
     if not owed:
         return 0
     holder = state._slots.get(name)
@@ -134,6 +135,8 @@ def _report_lost_queued_prompts(
                 "not recoverable."
             ),
             meta={"slot": name, "count": count, "history_key": history_key},
+            # They run only if the person sends them again.
+            waits_on_person=True,
         )
     except Exception:
         logger.error(
@@ -301,7 +304,7 @@ async def _persist_handover_tail(
                 name,
             )
         try:
-            slot.flush_deferred_notes(broadcast=False, retain=False)
+            slot.flush_deferred_notes(markers_only=False, broadcast=False, retain=False)
         except Exception:
             _report_held_note_preparation_failure()
             # A held note IS a row owed that did not reach disk, which the contract

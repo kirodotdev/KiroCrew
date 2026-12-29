@@ -18,7 +18,7 @@ const MAX_TINT = MAX_RECENT_TINT_COUNT
  *      stays the bare /settings; legacy ?tab= links translate to the path)
  *  (c) Config mutation round-trip via the "Highlight recent sessions" stepper
  *      (dashboard.recent_tint_count — server-persisted, cosmetic, test-safe)
- *  (d) Redirect contracts: /overview → /settings/overview,
+ *  (d) Redirect contracts: /overview → /settings/about,
  *      /instances → /settings/instances
  *  (e) The two-pane section list stays in view while the settings scroll,
  *      and a list taller than the scroll area scrolls on its own
@@ -31,21 +31,24 @@ test.describe('Settings Page', () => {
     await expect(page.getByText('Settings').first()).toBeVisible({ timeout: 10000 })
 
     // Verify a selection of real tab labels exist as clickable buttons
-    await expect(page.getByRole('button', { name: 'Overview', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'General', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Usage', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Display', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Chat', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Remote Crew', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'About', exact: true })).toBeVisible()
+    // Overview was split into About, Usage and Remote Crew.
+    await expect(page.getByRole('button', { name: 'Overview', exact: true })).toHaveCount(0)
   })
 
-  test('defaults to the overview tab at the bare /settings path', async ({ page }) => {
+  test('defaults to the first tab at the bare /settings path', async ({ page }) => {
     await page.goto('/settings', { waitUntil: 'domcontentloaded' })
-    // Overview is the first tab and renders when no segment is present.
-    // The content area heading should show "Overview"
-    await expect(page.getByRole('heading', { name: 'Overview' }).or(
-      page.locator('div').filter({ hasText: /^Overview$/ }).first()
-    )).toBeVisible({ timeout: 10000 })
-    // Desktop first tab is the segment-less base path — no /overview segment,
+    // The first entry of the section list (Kiro account when the build offers
+    // Kiro sign-in, else General) is open when no segment is present.
+    const sections = page.getByTestId('side-panel-tab-list').getByRole('button')
+    await expect(sections.first()).toHaveAttribute('aria-current', 'page', { timeout: 10000 })
+    await expect(sections.first()).toHaveText(/^(Kiro account|General)/)
+    // Desktop first tab is the segment-less base path — no tab segment,
     // and never a legacy ?tab= param.
     expect(page.url()).not.toContain('tab=')
     expect(new URL(page.url()).pathname).toBe('/settings')
@@ -61,7 +64,7 @@ test.describe('Settings Page', () => {
 
     // URL should update to the path segment — navigation state lives in the
     // path now, never in ?tab=. Display is a rail, so its first item's segment
-    // may follow the tab (as Chat's does), e.g. /settings/display/view.
+    // may follow the tab (as Chat's does), e.g. /settings/display/appearance.
     await expect(page).toHaveURL(/\/settings\/display(?:\/[a-z-]+)?(?:[?#]|$)/)
 
     // Click About tab button
@@ -88,14 +91,14 @@ test.describe('Settings Page', () => {
     expect(page.url()).not.toContain('tab=')
   })
 
-  test('config mutation round-trip: recent_tint_count via Display stepper', async ({ page, request }) => {
+  test('config mutation round-trip: recent_tint_count via Chat > Sessions stepper', async ({ page, request }) => {
     // Read the current value via API
     const before = await (await request.get('/api/config/kirocrew')).json()
     const originalCount: number = before?.dashboard?.recent_tint_count ?? 0
 
-    // Navigate to the Display tab's Sidebar Colors rail item, where the
-    // "Highlight recent sessions" stepper now lives after the rail split.
-    await page.goto('/settings/display/sidebar', { waitUntil: 'domcontentloaded' })
+    // Session colors, with the "Highlight recent sessions" stepper, sit at the
+    // bottom of Chat > Sessions (the old /settings/display/sidebar forwards there).
+    await page.goto('/settings/chat/sessions', { waitUntil: 'domcontentloaded' })
 
     // Find the "Highlight recent sessions" stepper
     const field = page.locator('[data-setting-label="Highlight recent sessions"]')
@@ -103,7 +106,7 @@ test.describe('Settings Page', () => {
 
     // Step in whichever direction is actually available. clampTintCount
     // (recencyTint.ts:21) floors the value into [0, MAX_RECENT_TINT_COUNT],
-    // and DisplayPanel passes no `disabled` prop, so at the maximum the
+    // and SessionColorsSettings disables it only while the config loads, so at the maximum the
     // Increase button is still clickable but the persisted value stays at the
     // bound -- an assertion of originalCount + 1 would then poll for a value
     // one past the bound until it times out. The harness always starts at the 0
@@ -129,14 +132,14 @@ test.describe('Settings Page', () => {
     })
   })
 
-  test('/overview redirects to /settings/overview', async ({ page }) => {
+  test('/overview redirects to /settings/about', async ({ page }) => {
     await page.goto('/overview', { waitUntil: 'domcontentloaded' })
     // React Router Navigate with replace — the redirect mints the PATH form,
     // and nothing rewrites it afterwards (the tab-sync effect short-circuits
     // on a present segment).
-    await page.waitForURL('**/settings/overview', { timeout: 10000 })
-    expect(new URL(page.url()).pathname).toBe('/settings/overview')
-    // The Overview panel content should render: its health hero reads one of
+    await page.waitForURL('**/settings/about', { timeout: 10000 })
+    expect(new URL(page.url()).pathname).toBe('/settings/about')
+    // About opens with the status that was Overview's: its health hero reads one of
     // these three states. Matched inside the page content only, because until
     // the first socket opens the top bar also reads "Connecting to the
     // gateway…", in its status region and in its hidden hint copy, and a

@@ -285,9 +285,7 @@ def _by_name_imports() -> dict[str, set[str]]:
     return importers
 
 
-# ---------------------------------------------------------------------------
 # The surface
-# ---------------------------------------------------------------------------
 
 
 class TestTheSurfaceSurvivesTheSplit:
@@ -398,16 +396,14 @@ class TestTheSurfaceSurvivesTheSplit:
         assert declared == dict(facade._EXPORTS)
 
     def test_the_crew_name_guard_runtime_prose_points_at_still_resolves(self, facade) -> None:
-        # ``crew/runtime/container/supervisor/bundle.py`` names ``_validated_crew_name`` in
+        # ``crew_image/runtime/container/supervisor/bundle.py`` names ``_validated_crew_name`` in
         # ``packaging/pipeline/crew.py`` as the builder's copy of its own guard.
         assert facade._validated_crew_name is _owner("crew")._validated_crew_name
         with pytest.raises(facade.ExportRefused):
             facade._validated_crew_name("../x")
 
 
-# ---------------------------------------------------------------------------
 # One namespace for writes
-# ---------------------------------------------------------------------------
 
 
 def _spy_report_owner(mod: types.ModuleType, tmp_path: Path) -> list[Path]:
@@ -539,9 +535,7 @@ class TestOneNamespaceForWrites:
             assert owners and all(vars(o).get("os") is not fake for o in owners)
 
 
-# ---------------------------------------------------------------------------
 # Every write through the facade
-# ---------------------------------------------------------------------------
 
 #: Directory names a repository-wide scan never enters.
 _NOT_SCANNED = frozenset({".worktrees", "node_modules", ".venv", "__pycache__"})
@@ -1398,9 +1392,7 @@ class TestPatchSpellings:
         ), f"{unexpected}; allowlisted but not found: {sorted(_ALLOWED_WRITES - found)}"
 
 
-# ---------------------------------------------------------------------------
 # Layering
-# ---------------------------------------------------------------------------
 
 
 def test_an_owner_imports_only_owners_below_it_and_never_the_facade() -> None:

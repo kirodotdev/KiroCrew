@@ -3,12 +3,17 @@ import { useSearchParams } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useAppSelector, useAppDispatch } from '../store'
-import { ackNotification } from '../store/notificationsSlice'
-import { PageHeader, StatCard, Card, CardTitle, EmptyState } from '../components/ui'
+import { ackNotification, isLocalApprovalRow } from '../store/notificationsSlice'
+import { Btn, PageHeader, StatCard, Card, CardTitle, EmptyState } from '../components/ui'
 import InfoTip from '../components/InfoTip'
 import NotificationFeed from '../components/notifications/NotificationFeed'
+import { useShownNotes, useShownUnreadCount } from '../components/notifications/useShownNotes'
 import NotificationDetailPanel from '../components/notifications/NotificationDetailPanel'
+import NotificationInboxPane from '../components/notifications/NotificationInboxPane'
+import { inboxItemForNote } from '../components/notifications/notificationInboxModel'
+import { useBellInbox } from '../components/notifications/useNotificationInbox'
 import { useFeedFocusOnDetailClose } from '../components/notifications/feedFocus'
+import { useSmartNotificationKept } from '../utils/smartNotification'
 import type { Notification } from '../types'
 
 import { i18nT } from '../i18n/t'
@@ -21,15 +26,35 @@ import { fmtNumber } from '../i18n/format'
  *  docs/system-specs/modules/app-notifications.md. */
 export const NOTE_DEEP_LINK_PARAM = 'note'
 
+/** Deep-link query param naming a notification by its `key` instead:
+ *  `/notifications?note_key=<key>` opens the note with that key. For an
+ *  in-app link to a note whose `ts` the linking page cannot know, such as the
+ *  `config-syntax-error` note a refused save points at. */
+export const NOTE_KEY_DEEP_LINK_PARAM = 'note_key'
+
 /**
  * Full Notifications page (route /notifications). Page chrome + master/detail
  * layout only; the feed (filter/list) and detail view are the same shared
  * components rendered by the topbar bell popover, so behavior stays identical
  * in both surfaces. This page owns the selection state and stat cards.
+ *
+ * With Smart notification on it draws the bell's own inbox (NotificationInboxPane)
+ * instead; the notes already read, which that list leaves out, stay in the feed
+ * behind "Show read".
  */
 export default function NotificationsPage() {
   const dispatch = useAppDispatch()
-  const items = useAppSelector(s => s.notifications.items)
+  const shown = useShownNotes()
+  // With Smart notification on the page lists only what waits on the person.
+  const smart = useSmartNotificationKept()
+  const bellInbox = useBellInbox()
+  const inbox = smart ? bellInbox : null
+  const [readView, setReadView] = useState(false)
+  const read = useMemo(() => shown.filter(n => n.acked && !isLocalApprovalRow(n)), [shown])
+  // What the feed below lists: beside the inbox, only the notes already read.
+  const items = inbox ? read : shown
+  const drawInbox = inbox !== null && !readView
+  const feedLoaded = useAppSelector(s => s.notifications.loaded === true)
   const [selectedTs, setSelectedTs] = useState<string | null>(null)
   const [searchParams, setSearchParams] = useSearchParams()
   // Deep-link id captured off the URL, held here until the feed can resolve
@@ -37,6 +62,11 @@ export default function NotificationsPage() {
   // over WS), so the id must survive past first render instead of being
   // resolved against a possibly-empty list.
   const [pendingNoteTs, setPendingNoteTs] = useState<string | null>(null)
+  const [pendingNoteKey, setPendingNoteKey] = useState<string | null>(null)
+  // A link by key that the loaded feed has no note for says so, instead of an
+  // unexplained empty page. It goes once the note arrives or any note is picked.
+  const keyedNoteMissing = pendingNoteKey !== null && feedLoaded
+    && !shown.some(i => i.key === pendingNoteKey)
   const isMobile = useIsMobile()
 
   // Mobile shares ONE page-level scroll container between feed and detail
@@ -60,7 +90,7 @@ export default function NotificationsPage() {
     }
   }, [isMobile, selectedTs])
 
-  const unread = items.filter(n => !n.acked).length
+  const unread = useShownUnreadCount(items)
   const byCat = useCallback((k: string) => items.filter(n => n.kind === k).length, [items])
   // Derived from items so deleting/clearing the selected notification clears the
   // detail automatically (no separate selection bookkeeping needed).
@@ -105,6 +135,7 @@ export default function NotificationsPage() {
     // Back can return them to the same place (the effect above restores it).
     if (scrollRef.current) feedScrollTop.current = scrollRef.current.scrollTop
     setPendingNoteTs(null)
+    setPendingNoteKey(null)
     setSelectedTs(n.ts)
     if (!n.acked) dispatch(ackNotification(n.ts))
   }, [dispatch])
@@ -115,11 +146,14 @@ export default function NotificationsPage() {
   // param cannot drop a deep link the still-loading feed has yet to satisfy.
   useEffect(() => {
     const id = searchParams.get(NOTE_DEEP_LINK_PARAM)
-    if (!id) return
-    setPendingNoteTs(id)
+    const key = searchParams.get(NOTE_KEY_DEEP_LINK_PARAM)
+    if (!id && !key) return
+    if (id) setPendingNoteTs(id)
+    else setPendingNoteKey(key)
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete(NOTE_DEEP_LINK_PARAM)
+      next.delete(NOTE_KEY_DEEP_LINK_PARAM)
       return next
     }, { replace: true })
   }, [searchParams, setSearchParams])
@@ -137,37 +171,66 @@ export default function NotificationsPage() {
   // delivers it, and an expired/cleared id simply never matches — the plain
   // page renders with nothing selected and no error surface.
   useEffect(() => {
-    if (!pendingNoteTs) return
-    const n = items.find(i => i.ts === pendingNoteTs)
+    if (!pendingNoteTs && !pendingNoteKey) return
+    // The bell keeps one note per (source, key), so a key names one note.
+    const n = pendingNoteTs
+      ? shown.find(i => i.ts === pendingNoteTs)
+      : shown.find(i => i.key === pendingNoteKey)
     if (!n) return
-    handleSelect(n)
+    if (inbox && inboxItemForNote(inbox.items, n.ts)) {
+      // It still waits: its card opens in the inbox, unread until it is answered.
+      setPendingNoteTs(null)
+      setPendingNoteKey(null)
+      setReadView(false)
+    } else if (inbox && !n.acked) {
+      return
+    } else {
+      if (inbox) setReadView(true)
+      handleSelect(n)
+    }
     setRevealTs(n.ts)
-  }, [pendingNoteTs, items, handleSelect])
+  }, [pendingNoteTs, pendingNoteKey, shown, inbox, handleSelect])
 
   return (
     <>
-      <PageHeader title={i18nT('pages.notificationsPage.notifications')} subtitle={i18nT('pages.notificationsPage.all_agent_activity_cron_results_webhooks_and_app')} />
+      <PageHeader title={i18nT('pages.notificationsPage.notifications')} subtitle={smart ? undefined : i18nT('pages.notificationsPage.all_agent_activity_cron_results_webhooks_and_app')} />
       {/* Desktop height-locks the primary/detail split so feed and detail scroll
           as independent panes. On mobile the split collapses to one column and
           the stat grid stacks several rows tall, so height-locking would pin
           the feed/detail to the sliver left under the grid; the page scrolls as
           a whole instead (the standard page skeleton). */}
-      <div ref={scrollRef} className={`px-4 md:px-6 pb-8 flex-1 min-h-0 flex flex-col ${isMobile ? 'overflow-y-auto' : 'overflow-hidden'}`}>
-        <div className="grid gap-3.5 grid-cols-[repeat(auto-fit,minmax(120px,1fr))] mb-4 shrink-0">
+      <div ref={scrollRef} className={`px-4 md:px-6 pb-8 flex-1 min-h-0 flex flex-col ${isMobile && !drawInbox ? 'overflow-y-auto' : 'overflow-hidden'}`}>
+        {!inbox && <div className="grid gap-3.5 grid-cols-[repeat(auto-fit,minmax(120px,1fr))] mb-4 shrink-0">
           <StatCard label={i18nT('pages.notificationsPage.total')} value={fmtNumber(items.length)} accent />
           <StatCard label={i18nT('pages.notificationsPage.unread')} value={fmtNumber(unread)} />
           <StatCard label={i18nT('pages.notificationsPage.cron')} value={fmtNumber(byCat('cron'))} />
           <StatCard label={i18nT('pages.notificationsPage.hooks')} value={fmtNumber(byCat('hook'))} />
           <StatCard label={i18nT('pages.notificationsPage.heartbeat')} value={fmtNumber(byCat('heartbeat'))} />
-        </div>
+        </div>}
+
+        {keyedNoteMissing && (
+          <p role="status" className="m-0 mb-3 text-[13px] text-muted shrink-0" data-testid="note-key-missing">
+            {i18nT('pages.notificationsPage.note_key_missing')}
+          </p>
+        )}
+
+        {drawInbox && <NotificationInboxPane inbox={inbox} revealTs={revealTs} headerAction={read.length > 0 && (
+          <Btn className="px-2 text-[12px]" onClick={() => { setRevealTs(null); setReadView(true) }}>
+            {i18nT('components.notifications.notificationInbox.show_read_count', { count: read.length })}
+          </Btn>
+        )} />}
 
         {/* Split layout: feed + detail */}
-        <div className={`flex gap-4 ${isMobile ? '' : 'flex-1 min-h-0'}`}>
+        {!drawInbox && <div className={`flex gap-4 ${isMobile ? '' : 'flex-1 min-h-0'}`}>
           {/* Left: feed */}
           <div ref={feedRef} className={`flex flex-col shrink-0 ${isMobile ? 'w-full' : 'min-w-[320px] max-w-[420px] w-[40%]'} ${isMobile && selected ? 'hidden' : ''}`}>
             <Card className="flex flex-col flex-1 min-h-0">
-              <CardTitle>{i18nT('pages.notificationsPage.activity_feed')} <InfoTip text={i18nT('pages.notificationsPage.click_a_notification_to_view_details_jump_to_the')} /></CardTitle>
-              <NotificationFeed selectedTs={selectedTs} onSelect={handleSelect} revealTs={revealTs} />
+              {inbox
+                ? <Btn className="self-start mb-2 px-2 text-[12px]" onClick={() => { setSelectedTs(null); setRevealTs(null); setReadView(false) }}>
+                  <ArrowLeft size={14} aria-hidden="true" /> {i18nT('components.notifications.notificationInbox.title')}
+                </Btn>
+                : <CardTitle>{i18nT('pages.notificationsPage.activity_feed')} <InfoTip text={i18nT('pages.notificationsPage.click_a_notification_to_view_details_jump_to_the')} /></CardTitle>}
+              <NotificationFeed notes={inbox ? read : undefined} selectedTs={selectedTs} onSelect={handleSelect} revealTs={revealTs} />
             </Card>
           </div>
 
@@ -202,7 +265,7 @@ export default function NotificationsPage() {
               </Card>
             )}
           </div>}
-        </div>
+        </div>}
       </div>
     </>
   )

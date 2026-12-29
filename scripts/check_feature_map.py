@@ -170,21 +170,23 @@ def git(args: list[str]) -> str:
 
     ``errors="replace"`` because ``git show`` emits file content, which may not
     be valid UTF-8; a strict decode would raise inside ``subprocess`` and turn a
-    verdict into a traceback. Everything parsed here (name-status records,
-    NUL-separated paths) is ASCII.
+    verdict into a traceback. A ``-z`` listing is captured as bytes and decoded
+    here: text mode turns a CR inside a listed name into a newline.
     """
     try:
-        proc = subprocess.run(
+        if "-z" in args:
+            listing = subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, check=True)
+            return listing.stdout.decode("utf-8", "replace")
+        return subprocess.run(
             ["git", *args],
             cwd=REPO_ROOT,
             capture_output=True,
             check=True,
             encoding="utf-8",
             errors="replace",
-        )
+        ).stdout
     except (subprocess.CalledProcessError, OSError) as exc:
         raise DiffUnreadable(str(exc)) from exc
-    return proc.stdout
 
 
 _SCOPE_MODULE = None

@@ -142,6 +142,50 @@ async def test_kas_flags_a_preregistered_provider_without_blocking_it(isolated, 
 
 
 @pytest.mark.asyncio
+async def test_kas_offers_crew_sign_in_only_where_turning_it_on_would_serve(isolated, monkeypatch):
+    from kiro_crew import edition_locks
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE
+
+    locked = {"feature_previews": False}
+    monkeypatch.setattr(edition_locks, "local_enable_locked", lambda key: locked.get(key, False))
+    _on_backend(monkeypatch, ACP_BACKEND_KAS)
+    github = _by_slug(await status.collect_connection_statuses())["github"]
+    assert github["backendLacksOauth"] is True
+    assert github["crewSignInOffered"] is True
+
+    # A build that locks feature previews off cannot turn the switch on.
+    locked["feature_previews"] = True
+    github = _by_slug(await status.collect_connection_statuses())["github"]
+    assert github["backendLacksOauth"] is True
+    assert "crewSignInOffered" not in github
+    locked["feature_previews"] = False
+
+    # An entry that sends its own credential header keeps its own path, which the
+    # switch never takes over; the registry's own entry is still offered.
+    from kiro_crew import mcp_discovery
+
+    entry_headers: dict[str, str] = {"Authorization": "Bearer configured-by-owner"}
+    monkeypatch.setattr(
+        mcp_discovery,
+        "list_servers",
+        lambda *a, **kw: [
+            SimpleNamespace(name="github", url=GITHUB_MCP_URL, headers=entry_headers)
+        ],
+    )
+    github = _by_slug(await status.collect_connection_statuses())["github"]
+    assert "crewSignInOffered" not in github
+    entry_headers.clear()
+    github = _by_slug(await status.collect_connection_statuses())["github"]
+    assert github["crewSignInOffered"] is True
+
+    # A backend the gateway bridge never reaches gains nothing from the switch.
+    _on_backend(monkeypatch, ACP_BACKEND_OPENCODE)
+    github = _by_slug(await status.collect_connection_statuses())["github"]
+    assert github["backendLacksOauth"] is True
+    assert "crewSignInOffered" not in github
+
+
+@pytest.mark.asyncio
 async def test_kas_leaves_a_dcr_provider_alone(isolated, monkeypatch):
     _on_backend(monkeypatch, ACP_BACKEND_KAS)
     notion = _by_slug(await status.collect_connection_statuses())["notion"]

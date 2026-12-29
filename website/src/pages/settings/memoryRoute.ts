@@ -1,6 +1,7 @@
 /** Settings > Memory's address, and the query it reads: `store` (a bot's store;
- *  absent is Global memory), `focus` (`lessons` or `failures`) and `lesson` (the
- *  saved lesson a chat's "Review lessons" link opens). */
+ *  absent is Global memory), `focus` (`lessons`, `failures`, `graph`, or
+ *  `settings` for Global memory's Settings tab) and `lesson` (the saved lesson a
+ *  chat's "Review lessons" link opens). */
 export const MEMORY_PATH = '/settings/memory'
 export const MEMORY_PARAMS = ['store', 'focus', 'lesson'] as const
 

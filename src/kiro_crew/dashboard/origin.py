@@ -57,6 +57,7 @@ from kiro_crew.dashboard.urls import (  # noqa: F401
     origin_permitted,
     parse_dashboard_url,
     resolve_dashboard_host,
+    served_pod_link_tag,
     should_canonicalize_host,
 )
 from kiro_crew.shared_crew import access
@@ -164,6 +165,25 @@ def is_direct_local_request(request: web.Request) -> bool:
     if not is_loopback(request.remote or ""):
         return False
     return not any(h in request.headers for h in _PROXY_FORWARD_HEADERS)
+
+
+def names_its_own_port(request: web.Request) -> bool:
+    """Whether *request*'s ``Host`` names the port its TCP connection arrived on.
+
+    A browser writes in ``Host`` the port it connected to (none for HTTP's 80). A relay
+    from another computer to this one (``kirocrew cloud connect``, an ``ssh -L`` from
+    another port) delivers the browser's own port instead, so the two differ. A relay
+    that keeps the port number reads as this machine still, as
+    :func:`is_direct_local_request` documents.
+    """
+    transport = request.transport
+    sockname = transport.get_extra_info("sockname") if transport is not None else None
+    if not isinstance(sockname, tuple) or len(sockname) < 2:
+        return False
+    parts = _split_authority(request.headers.get("Host", ""))
+    if parts is None or not parts[0]:
+        return False
+    return (parts[1][1:] or "80") == str(sockname[1])
 
 
 def is_host_forwarded_request(request: web.Request) -> bool:
@@ -282,6 +302,20 @@ def is_https_request(request: web.Request) -> bool:
     return False
 
 
+def caller_origin(request: web.Request) -> str:
+    """The gateway's ``scheme://host[:port]`` as the client that sent *request* reaches it.
+
+    For an address shown to a person. ``https`` when :func:`is_https_request` says so, which
+    alone decides whether a forwarded header counts. A proxy that rewrites ``Host`` to this
+    listener's own loopback address leaves the address that works here, plain HTTP, as it is.
+    """
+    origin = request.url.origin()
+    own = is_loopback(origin.host or "") and names_its_own_port(request)
+    if is_https_request(request) and not own:
+        origin = origin.with_scheme("https")
+    return str(origin)
+
+
 # ---------------------------------------------------------------------------
 # Per-request origin check
 # ---------------------------------------------------------------------------
@@ -327,6 +361,14 @@ def request_is_unix_socket(request: web.Request) -> bool:
 #: ``server`` from a handler is a cycle. Same reason ``check_origin`` itself
 #: lives here.
 AUDIT_CLAIMED_KEY = "_kc_audit_claimed"
+
+#: Request key meaning "this response is a refusal its handler counted into a
+#: summary row instead of writing a row for it". Read by both chains'
+#: ``sel_audit_middleware``, which then writes no request row for it either: the
+#: summary row is the record, and one request row per refusal would bring back
+#: the log volume the count removes. Only server code sets it, after the
+#: handler has decided; nothing a client sends can.
+AUDIT_COUNTED_KEY = "_kc_audit_counted"
 
 
 def _split_authority(authority: str) -> tuple[str, str] | None:
@@ -404,6 +446,16 @@ def mark_audit_claimed(request: web.Request) -> None:
     reason, which is the whole point of the guarantee being positional.
     """
     request[AUDIT_CLAIMED_KEY] = True
+
+
+def mark_audit_counted(request: web.Request) -> None:
+    """Declare that this request's refusal is counted in a summary row.
+
+    Call it only where a module writes that summary itself
+    (``app_token_denials``). The request audit then skips its own row for this
+    request; a raised error is still recorded.
+    """
+    request[AUDIT_COUNTED_KEY] = True
 
 
 #: Seconds during which a repeat refusal for the same (reason, origin) pair is
@@ -500,6 +552,12 @@ def _ssm_origins_for(request: web.Request) -> set[str]:
     return ssm_gate.origins(gate.port)
 
 
+def _own_pod_link_tag(request: web.Request, origin: str) -> bool:
+    """Whether *origin* is a tag of the pod link this gateway serves (``urls.served_pod_link_tag``)."""
+    port = request.app.get("served_port") or request.app.get("port")
+    return isinstance(port, int) and served_pod_link_tag(origin, port)
+
+
 def check_origin(
     request: web.Request,
     *,
@@ -534,6 +592,8 @@ def check_origin(
         return not require
     origin_base = "/".join(origin.split("/")[:3]) if "://" in origin else ""
     if origin_base in allowed:
+        return True
+    if _own_pod_link_tag(request, origin_base):
         return True
     # Same-origin loopback fallback: allow a loopback Origin when it
     # matches the request's own Host, i.e. a genuine same-origin request. This
@@ -655,7 +715,8 @@ def check_host(request: web.Request) -> bool:
     if not host:
         return False
     allowed = {_canonical_host(h) for h in build_allowed_hosts(allowed_origins)}
-    return host in allowed
+    # A tag of this pod's own link names its port too.
+    return host in allowed or _own_pod_link_tag(request, f"http://{host}{parts[1]}")
 
 
 def withdraw_refused_origins(app: web.Application, loop: asyncio.AbstractEventLoop) -> None:
@@ -683,7 +744,9 @@ def withdraw_refused_origins(app: web.Application, loop: asyncio.AbstractEventLo
         served = app.get("served_port")
         if served and served != app["port"]:
             floor |= origin_floor(served, tailnet_origin, https_port)
-        return floor | {dashboard_origin(url) for url in access.tailnet_direct().urls}
+        # The bound listeners' origins, not the shown links: the plain MagicDNS link is
+        # not shown while the HTTPS sites run, and its listener still serves.
+        return floor | access.tailnet_direct().origins
 
     allowed: set[str] = app["allowed_origins"]
     refused = {
@@ -752,7 +815,7 @@ def _withdraw_ssm_origins(app: web.Application, loop: asyncio.AbstractEventLoop)
 # directive 'frame-ancestors' does not support the source expression" and the entry
 # is dropped (verified in Chrome 152) — so there is no valid spelling for an
 # IPv6-loopback ancestor and emitting one only adds console noise.
-_FRAME_ANCESTOR_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?$")
+_FRAME_ANCESTOR_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?\Z")
 
 
 def frame_ancestors_value(extra: "Iterable[str]" = ()) -> str:
@@ -786,6 +849,10 @@ def frame_ancestors_value(extra: "Iterable[str]" = ()) -> str:
     """
     origins = ["'self'"]
     for candidate in extra:
-        if candidate and _FRAME_ANCESTOR_ORIGIN_RE.match(candidate) and candidate not in origins:
+        if (
+            candidate
+            and _FRAME_ANCESTOR_ORIGIN_RE.fullmatch(candidate)
+            and candidate not in origins
+        ):
             origins.append(candidate)
     return " ".join(origins)

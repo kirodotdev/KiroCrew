@@ -1,0 +1,2 @@
+#60880
+The backend SDK's win_offset on file_lock: the byte its mandatory Windows lock holds. An app that locks a data file puts that byte far past the data and any range a reader asks for, so readers of the file are not refused.

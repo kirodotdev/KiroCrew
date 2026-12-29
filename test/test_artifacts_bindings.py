@@ -67,7 +67,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_read_image_asset_bytes": ("function", "28ad0b76c969", "artifacts_disk"),
     "_read_meta_file": ("function", "201a7da6e6c3", "artifacts_disk"),
     "_read_text": ("function", "cb1683d46405", "artifacts_disk"),
-    "_refuse_write_outside_root": ("function", "63c8b896d7a8", "artifacts_disk"),
+    "_refuse_outside_root": ("function", "9b3068c46583", "artifacts_disk"),
     "_rescan_comment_anchors_locked": ("function", "62dd383602a3", "artifacts_comments"),
     "_rmtree": ("staticmethod", "826b485bf8d1", "artifacts_disk"),
     "_rotate_content_token_locked": ("function", "4ee404357605", "artifacts_disk"),
@@ -118,7 +118,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "set_publication": ("function", "0403ef194407", "artifacts"),
     "settle_blank": ("function", "043dda7da009", "artifacts_writes"),
     "unmark_webapp_expired": ("function", "9eb144e76c6f", "artifacts"),
-    "update": ("function", "58ad30705e7d", "artifacts_writes"),
+    "update": ("function", "ca4e6b18184a", "artifacts_writes"),
     "update_comment": ("function", "3f14f2247459", "artifacts_comments"),
     "update_fork_metadata": ("function", "1f932bc5c33b", "artifacts"),
     "update_publication": ("function", "1f932bc5c33b", "artifacts"),
@@ -169,9 +169,7 @@ def _self_functions(tree: ast.Module, owner: str = "") -> list[ast.FunctionDef]:
     ]
 
 
-# --------------------------------------------------------------------------- #
 # The member inventory and the bindings.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_member_set_is_the_frozen_inventory() -> None:
@@ -362,9 +360,7 @@ def test_owners_log_under_the_facade_logger(owner: str) -> None:
     assert vars(sys.modules[owner])["logger"] is art_mod.logger
 
 
-# --------------------------------------------------------------------------- #
 # The mirror: a write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 
 def _patched_through_the_facade() -> set[str]:
@@ -453,9 +449,7 @@ def test_a_patch_through_the_facade_lands_on_every_holder_and_is_undone(
     assert [vars(owner)["_now_iso"] for owner in holders] == [before] * len(holders)
 
 
-# --------------------------------------------------------------------------- #
 # Forwarded names: what a read, write, delete, ``hasattr`` and ``dir()`` get.
-# --------------------------------------------------------------------------- #
 
 
 def _forward(name: str = "MAX_TAGS") -> tuple[str, ModuleType]:

@@ -10,6 +10,7 @@ import type { AutomationRecord } from '../../monitoring/automation'
 import type { CronJob } from '../../types'
 import CrewScheduleList from './CrewScheduleList'
 import CrewHeldLimits from './CrewHeldLimits'
+import CrewProfileFaceEdit from './CrewProfileFaceEdit'
 // Loaded on first open, so the export view stays out of the profile card's chunk.
 const CrewExportView = lazy(() => import('./CrewExportView'))
 import { cn } from '../../lib/utils'
@@ -141,6 +142,9 @@ export interface CrewProfilePanelProps {
    *  the chat composer. Its pickers are pages it pushes over the card through
    *  `ProfilePagePushContext`, like the Goals tab's pages. */
   settingsBody?: ReactNode
+  /** The Bot's Channels group (BotChannelsSection), under the doors: the owner's
+   *  only, and empty unless the Channel servers preview is on. */
+  channelsBody?: ReactNode
   onClose: () => void
   /** Runs a pushed-page back action through the host's draft guard. */
   onRequestBack: (proceed: () => void) => void
@@ -151,6 +155,12 @@ export interface CrewProfilePanelProps {
    *  offered, since the copy lands through the same import card. */
   canCopy?: boolean
   onEdit: () => void
+  /** The face opens the avatar builder, and Apply saves the avatar: the
+   *  owner's only, as Pause and Make a copy are. Absent: the face is a picture. */
+  avatarEditable?: boolean
+  /** The face's avatar builder is open (an unapplied pick) or its save is in
+   *  flight: the host's exit guards ask, or refuse, before dropping it. */
+  onAvatarDraftChange?: (dirty: boolean, busy: boolean) => void
   onOpenFiles: () => void
   /** Fresh start: stop any turn and start a clean conversation on the same
    *  thread. Absent while the thread is unbound or a reset runs. */
@@ -448,23 +458,26 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
         >
           {/* No hairline under the title bar, so the head starts right below it. */}
           <div className="relative flex flex-col items-center gap-1.5 pt-1 pb-3 text-center">
-            <span
-              ref={p.faceRef}
-              className="flex rounded-full"
-              style={p.faceHidden ? { visibility: 'hidden' } : undefined}
-              data-testid="crew-profile-face"
-            >
-              <CrewMonitoredAvatar
-                seed={p.member.name}
-                avatar={p.member.avatar}
-                slotKey={p.slotKey}
-                running={p.running}
-                automation={p.automation}
-                indicatorTestId="crew-profile-loop-indicator"
-                size={PROFILE_FACE_PX}
-                working="full"
-              />
-            </span>
+            <CrewProfileFaceEdit enabled={!!p.avatarEditable} name={p.member.name} size={PROFILE_FACE_PX} onDraftChange={p.onAvatarDraftChange}>
+              <span
+                ref={p.faceRef}
+                className="flex rounded-full"
+                style={p.faceHidden ? { visibility: 'hidden' } : undefined}
+                data-testid="crew-profile-face"
+              >
+                <CrewMonitoredAvatar
+                  seed={p.member.name}
+                  avatar={p.member.avatar}
+                  slotKey={p.slotKey}
+                  running={p.running}
+                  automation={p.automation}
+                  surface="elevated"
+                  indicatorTestId="crew-profile-loop-indicator"
+                  size={PROFILE_FACE_PX}
+                  working="full"
+                />
+              </span>
+            </CrewProfileFaceEdit>
             {/* Face and name only: the id, the role and the activity line were
                 dropped from the head (they live in the pill and the editor). */}
             <div className="mt-1 text-[19px] font-bold tracking-tight text-text-strong leading-tight" data-testid="crew-profile-name">{name}</div>
@@ -598,6 +611,7 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
                   {p.canCopy && <Row icon={<Copy size={16} />} tone="info" label={t('pages.membersPage.copy_row')} sub={t('pages.membersPage.copy_row_sub')} onClick={() => push('copy')} testId="crew-profile-copy" />}
                   <ProfilePagePushContext.Provider value={pagePush}>{p.settingsBody}</ProfilePagePushContext.Provider>
                 </div>
+                {p.channelsBody}
               </div>
             )}
             {tab === 'schedule' && (

@@ -17,8 +17,8 @@
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Trans } from 'react-i18next'
 import { ArrowUp, Camera, GitFork, Globe, RefreshCw, Upload } from 'lucide-react'
-import { fetchSlots } from '../store/dashboardSlice'
 import { safeHttpUrl } from '../lib/safeUrl'
 import { api } from '../api/client'
 import { PageHeader, Card, Btn } from '../components/ui'
@@ -38,7 +38,7 @@ import {
   type PendingAnchor, useArtifactDetailPageComments, useArtifactDetailPageComposer,
   useArtifactDetailPageThreads,
 } from './useArtifactDetailPageComments'
-import { pickBoundSlot, useArtifactDetailPageCompanion } from './useArtifactDetailPageCompanion'
+import { useArtifactDetailPageCompanion } from './useArtifactDetailPageCompanion'
 import { useArtifactDetailPageMenu, ArtifactDetailPageHeader } from './ArtifactDetailPageHeader'
 import { ArtifactDetailPageBody } from './ArtifactDetailPageBody'
 import { lazyRetry } from '../components/lazyRetry'
@@ -60,7 +60,7 @@ const ArtifactDetailPageCanvas = lazyRetry(() => import('./ArtifactDetailPageCan
 export default function ArtifactDetailPage({ popout = false }: { popout?: boolean } = {}) {
   const stateRead = useArtifactDetailPageState()
   const {
-    slug, navigate, confirm, confirmDialog, confirmOpen, queryClient, dispatch, selectedVersion, setSelectedVersion, editing,
+    slug, navigate, confirm, confirmDialog, confirmOpen, queryClient, selectedVersion, setSelectedVersion, editing,
     setSaving, setSaveError, editGenerationRef,
   } = stateRead
   // ── Inline-comment state (durable via /api/artifacts/:slug/comments) ──
@@ -141,12 +141,12 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
     })
   }, [slug, displayCommentCount, isMobile])
   const documentRead = useArtifactDetailPageDocument({ popout, stateRead })
-  const { detailQuery, isCurrent, versionQuery, artifact, dirty } = documentRead
+  const { detailQuery, isCurrent, versionQuery, artifact, revertable, dirty } = documentRead
   const editorRead = useArtifactDetailPageEditor({ stateRead, documentRead })
   const slugRef = useRef(slug)
   useEffect(() => { slugRef.current = slug }, [slug])
   const handleRevert = useCallback(async () => {
-    if (!artifact || !selectedVersion || isCurrent || confirmOpen) return
+    if (!artifact || !selectedVersion || !revertable || confirmOpen) return
     const targetSlug = artifact.slug
     const targetVersion = selectedVersion
     const newVersion = (detailQuery.data?.version ?? 1) + 1
@@ -173,6 +173,9 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
       // timeline can render it as a revert (not a generic edit) and skip
       // the broken 'from session dashboard:ui' link.
       const versionData = await api.artifactVersion(targetSlug, targetVersion)
+      // The version read masks like the live one; its placeholders must not become
+      // the live text.
+      if (versionData.content_redacted) return
       await api.updateArtifact(targetSlug, {
         content: versionData.content ?? '',
         event_type: 'reverted',
@@ -189,7 +192,7 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
     } finally {
       if (editGenerationRef.current === editGeneration) setSaving(false)
     }
-  }, [artifact, selectedVersion, isCurrent, detailQuery.data?.version, confirm, confirmOpen, queryClient, editGenerationRef, setSaveError, setSaving, setSelectedVersion])
+  }, [artifact, selectedVersion, revertable, detailQuery.data?.version, confirm, confirmOpen, queryClient, editGenerationRef, setSaveError, setSaving, setSelectedVersion])
   const commentsRead = useArtifactDetailPageComments({ durableComments, stateRead, documentRead })
   const { postAnchoredMut } = commentsRead
   // Anchored add (from the selection toolbar's composer).
@@ -246,7 +249,7 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
     durableComments, panel, setPanel, sidebarUserToggledRef, buildCompanionContext, popout, stateRead, documentRead,
   })
   const {
-    sendNav, slotsLoaded, boundSlot, sessionOpBusyRef, injectedVersionRef, injectContextMut,
+    sendNav, slotListComplete, findBoundSlot, boundSlot, sessionOpBusyRef, injectedVersionRef, injectContextMut,
     createBoundSession,
   } = companionRead
   /** Sparkle flow: resume the active bound session if one exists, else create a
@@ -257,25 +260,25 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
    *  prefill is always picked up.) */
   const openCompanionChat = useCallback(async (opts?: { address?: boolean }) => {
     if (!artifact) return
-    if (sessionOpBusyRef.current) return
     const address = opts?.address ?? false
+    // A press that closes the chat also ends the wait for the list (`findBoundSlot`).
+    if (sessionOpBusyRef.current && (sessionOpBusyRef.current !== 'lookup' || address || panel !== 'chat')) return
     if (!address && panel === 'chat') { sidebarUserToggledRef.current = true; setPanel('none'); return }
     sidebarUserToggledRef.current = true
     const addressMsg = address && commentCount > 0
       ? `Please review and address the ${commentCount} open comment${commentCount === 1 ? '' : 's'} on this artifact.`
       : ''
     let bound = boundSlot
-    if (!bound && !slotsLoaded) {
-      // Cold load: the slots snapshot is still `[]` because the first fetch has
-      // not landed, NOT because this artifact has no session. Creating here would
-      // add a second active bound session for the slug the moment the real one
-      // arrives. Resolve authoritatively first, applying the same tie-break rule.
+    if (!bound && !slotListComplete) {
+      // The list has not landed, or the gateway is still restoring sessions: this
+      // artifact's session may just not be listed yet. Creating here would add a
+      // second active bound session for the slug the moment the real one arrives.
       setPanel('chat')
       sessionOpBusyRef.current = true
       try {
-        bound = pickBoundSlot(await dispatch(fetchSlots()).unwrap(), slug)
-      } catch {
-        bound = null   // fetch failed — fall through and create
+        const found = await findBoundSlot()
+        if (found === undefined) return
+        bound = found
       } finally {
         sessionOpBusyRef.current = false
       }
@@ -314,7 +317,7 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
       injectedVersionRef.current.set(boundSlotResolved.key, nudgeVersion)
       injectContextMut.mutate({ slotKey: boundSlotResolved.key, version: nudgeVersion, slug, refresh: true })
     }
-  }, [artifact, panel, commentCount, boundSlot, slotsLoaded, slug, dispatch,
+  }, [artifact, panel, commentCount, boundSlot, slotListComplete, findBoundSlot, slug,
       createBoundSession, injectContextMut, injectedVersionRef, sessionOpBusyRef])
   // Deleted-artifact handling (consumes the `artifact_update {deleted}` WS event
   // relayed by useWebSocket as a window event): leave the page in the main
@@ -677,7 +680,7 @@ function UpstreamSyncBanner({ artifact, busy = false, onPulled, onBeforeMutate, 
       <span className="flex-1">
         {fm ? (
           <>
-            {i18nT('pages.artifactDetailPage.forked_from')} <strong>{fm.upstream_owner || 'someone'}</strong>{i18nT('pages.artifactDetailPage.s_artifact')}
+            <Trans i18nKey="pages.artifactDetailPage.forked_from_owner" components={{ owner: <strong>{fm.upstream_owner || 'someone'}</strong> }} />
             {fm.forked_at ? ` on ${fm.forked_at.slice(0, 10)}` : ''}
           </>
         ) : (

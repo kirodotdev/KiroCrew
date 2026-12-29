@@ -104,7 +104,9 @@ class TestTheMeasurement:
         resp = _bundle_session_new()
         assert "models" not in resp
         assert "availableModels" not in resp
-        assert catalog.catalog_rows_from_session(resp) == []
+        # On 0.66.178, as on 0.66.157, the response carries the same select the
+        # update does (0.66.117, 0.66.127 and 0.66.173 sent it only in the update).
+        assert [r["model_name"] for r in catalog.catalog_rows_from_session(resp)] == ["auto"]
         select = _bundle_model_select()
         assert "models" not in select
         rows = catalog.catalog_rows_from_session(select)
@@ -237,6 +239,42 @@ class TestRecording:
         catalog.record_catalog(_select([_option("auto")]), ACP_BACKEND_KAS, identity=_ID)
         assert catalog.record_catalog({"sessionId": "s"}, ACP_BACKEND_KAS, identity=_ID) is False
         assert _recorded() is not None
+
+    def test_an_auto_only_select_does_not_replace_the_accounts_models(self):
+        """A reopened chat on an engine whose model list has not landed answers
+        ``session/load`` with ``auto`` alone; the account's recorded list stays, and
+        an ``auto``-only select still records on a cold catalog or for another account."""
+        full = _select([_option("auto"), _option("m-1")])
+        auto_only = _select([_option("auto")])
+        assert catalog.record_catalog(full, ACP_BACKEND_KAS, identity=_ID) is True
+        assert catalog.record_catalog(auto_only, ACP_BACKEND_KAS, identity=_ID) is False
+        assert [r["model_name"] for r in _recorded() or []] == ["auto", "m-1"]
+        assert catalog.record_catalog(auto_only, ACP_BACKEND_KAS, identity="account-b") is True
+        assert catalog.recorded_catalog_snapshot("account-b") == [
+            {"model_id": "auto", "model_name": "auto", "display_name": "auto", "description": ""}
+        ]
+
+    def test_the_recorded_line_is_logged_only_when_the_catalog_changes(self, caplog):
+        """A KAS start records the same select more than once; only a recording that
+        changes the rows or the account is logged, and every one still records."""
+        full = _select([_option("auto"), _option("m-1")])
+        with caplog.at_level(logging.DEBUG, logger=catalog.logger.name):
+            assert catalog.record_catalog(full, ACP_BACKEND_KAS, identity=_ID) is True
+            assert catalog.record_catalog(full, ACP_BACKEND_KAS, identity=_ID) is True
+            more = _select([_option("auto"), _option("m-1"), _option("m-2")])
+            assert catalog.record_catalog(more, ACP_BACKEND_KAS, identity=_ID) is True
+            assert catalog.record_catalog(more, ACP_BACKEND_KAS, identity="account-b") is True
+        recorded = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == catalog.logger.name and "catalog recorded" in r.getMessage()
+        ]
+        assert recorded == [
+            "KAS model catalog recorded from the session's model select (2 rows)",
+            "KAS model catalog recorded from the session's model select (3 rows)",
+            "KAS model catalog recorded from the session's model select (3 rows)",
+        ]
+        assert catalog.recorded_catalog_snapshot("account-b") is not None
 
     def test_the_reader_gets_a_copy(self):
         catalog.record_catalog(_select([_option("auto")]), ACP_BACKEND_KAS, identity=_ID)
@@ -373,3 +411,14 @@ class TestTheVaultIdentity:
         kas = await KasHarness().session_extras("", work_dir=None)
         assert kas.vault_identity == _ID
         assert reads == ["vault"]
+
+
+class TestPickerRows:
+    def test_ergo_row_carries_the_static_context_window(self):
+        # The engine's select has no context window, so the KAS picker reads
+        # Ergo's 1M from the registry instead of leaving the meter blank.
+        from kiro_crew.dashboard.handlers.models_kas_bundle import _picker_row
+
+        row = _picker_row({"model_name": "amazon-ergo"})
+
+        assert row["context_window"] == 1_000_000

@@ -80,6 +80,7 @@ async def _resolved_birth_project(
     from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
 
     not_a_directory = (400, {"error": "Not a directory", "code": "not_a_directory"})
+    # Judged as sent, like the project route: a folder name can end in a space.
     if not isinstance(raw, str) or not raw.strip():
         return "", not_a_directory
     # The text can come from an app, so on Windows a share outside the gateway's own
@@ -87,12 +88,18 @@ async def _resolved_birth_project(
     # Off the loop: the first call resolves and caches the trusted roots.
     if (
         os.name == "nt"
-        and is_unc_shape(raw.strip())
-        and not await asyncio.to_thread(unc_probe_allowed, raw.strip())
+        and is_unc_shape(raw)
+        and not await asyncio.to_thread(unc_probe_allowed, raw)
     ):
         return "", not_a_directory
-    probed = await asyncio.to_thread(probe_project_dir, raw.strip())
+    probed = await asyncio.to_thread(probe_project_dir, raw)
     if probed is None or not probed[1]:
+        from kiro_crew.dashboard.chat_folders_paths import wsl_spelling_hint
+
+        # Off the loop: the WSL probes read /proc and binfmt_misc, which can automount.
+        hint = await asyncio.to_thread(wsl_spelling_hint, raw)
+        if hint:
+            return "", (400, {"error": f"Not a directory. {hint}", "code": "not_a_directory"})
         return "", not_a_directory
     project, _is_dir, sensitive = probed
     refusal = "sensitive path" if sensitive else ""
@@ -196,7 +203,13 @@ async def _previous_chat_source(
         return None
     if resolve_agent_identity(cfg, agent, selection_kind=agent_kind)[0]:
         return None
-    source = state._slots.get(_normalize_slot_key(key))
+    # One a start is still bringing back lends its directory once it is here; a New chat
+    # does not fail for it.
+    from kiro_crew.dashboard import owed_tabs
+
+    previous = _normalize_slot_key(key)
+    await owed_tabs.wait_for_tab(state, previous, owed_tabs.CHANGE_WAIT_SECONDS)
+    source = state._slots.get(previous)
     if source is None or not _previous_chat_lends_project(source):
         return None
     return source

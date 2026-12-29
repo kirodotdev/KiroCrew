@@ -248,7 +248,7 @@ describe('transcript scroll shell pane width', () => {
     const topSentinelRef = useRef<HTMLDivElement | null>(null)
     const bottomSentinelRef = useRef<HTMLDivElement | null>(null)
     return (
-      <TranscriptScrollShell scrollerRef={scrollerRef} onScroll={() => {}} loadingOlder={false}
+      <TranscriptScrollShell scrollerRef={scrollerRef} onScroll={() => {}}
         virt={{ topSentinelRef, bottomSentinelRef, offsetBefore: 0, offsetAfter: 0 }}>
         <div data-testid="row" />
         {widened && <div className="markdown-table" data-expanded="" />}

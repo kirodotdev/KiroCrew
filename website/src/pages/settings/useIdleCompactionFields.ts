@@ -11,6 +11,7 @@
  */
 import { useState, useRef, useEffect } from 'react'
 import { useMutation, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
+import { saveFailureText } from '../../api/apiError'
 import { api } from '../../api/client'
 import { fmtPercent } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
@@ -47,8 +48,8 @@ export function useIdleCompactionFields({
       path: () => TOGGLE_PATH,
       displayValue: v => v,
       applyToCache: (cached, v) => setConfigPathValue(cached as KirocrewConfigShape, TOGGLE_PATH, v),
-      onFailure: () => {
-        setPathSaveError(TOGGLE_PATH, i18nT('pages.settings.chatPanel.failed_to_save_idle_compaction'))
+      onFailure: (err: unknown) => {
+        setPathSaveError(TOGGLE_PATH, saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_idle_compaction')))
         onSaveFailure()
       },
       onSupersede: clearOwnPathError,

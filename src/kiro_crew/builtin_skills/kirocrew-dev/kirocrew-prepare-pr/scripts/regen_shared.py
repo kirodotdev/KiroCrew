@@ -34,7 +34,6 @@ Stdlib only; Python 3.10+.
 import fnmatch
 import importlib.util
 import os
-import shlex
 import subprocess
 import sys
 
@@ -61,6 +60,8 @@ _tool_argv = _sibling("_tool_argv.py", "_prepare_pr_regen_tool_argv")
 _base_ref = _sibling("_base_ref.py", "_prepare_pr_regen_base_ref")
 # A timed run that a launcher's child cannot hold past its timeout on Windows.
 _bounded_run = _sibling("_bounded_run.py", "_prepare_pr_regen_bounded_run")
+# The amend hint's lines, quoted for each shell it may be pasted into.
+_quoting = _sibling("_review_quoting.py", "_prepare_pr_regen_quoting")
 
 # One entry per generator that exists today. ``files`` are the repo-relative paths it
 # writes (and the only ones it may write); ``requires`` are paths that must exist for
@@ -76,6 +77,7 @@ REGEN = [
         "files": [
             "src/kiro_crew/docs/ui-index.generated.json",
             "website/src/uiLocations/guidePlans.gen.ts",
+            "website/src/uiLocations/guideIndex.gen.ts",
         ],
         "requires": ["website/scripts/gen-ui-index.mjs"],
         "inputs": [
@@ -130,6 +132,11 @@ def run(args, cwd=None):
     if refused:
         return refused
     try:
+        if "-z" in args:
+            # Bytes, decoded here: text mode turns a CR inside a name into a newline.
+            raw = subprocess.run(argv, cwd=cwd, capture_output=True)
+            stderr = raw.stderr.decode("utf-8", "replace")
+            return raw.returncode, raw.stdout.decode("utf-8", "replace"), stderr
         p = subprocess.run(
             argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace"
         )
@@ -324,12 +331,10 @@ def regen(root, base, entries):
         )
 
     if rewritten:
-        lines.append(
-            "amend what changed: "
-            + " ".join(
-                shlex.quote(part)
-                for part in ["python3", PUSH_GUARD, "--amend", "--", *sorted(set(rewritten))]
-            )
+        lines.append("amend what changed:")
+        lines += _quoting.shell_lines(
+            [[sys.executable, PUSH_GUARD, "--amend", "--", *sorted(set(rewritten))]],
+            windows=os.name == "nt",
         )
         return 20, lines
     return 0, lines

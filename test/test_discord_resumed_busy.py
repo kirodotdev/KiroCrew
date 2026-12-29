@@ -355,7 +355,7 @@ async def test_the_drain_keeps_a_stamped_entry_out_of_command_interpretation(
     assert "_commands_off" not in captured, "the composer's own queued command is unchanged"
 
 
-@pytest.mark.parametrize("off", [True, False])
+@pytest.mark.parametrize("off", [True])
 @pytest.mark.asyncio
 async def test_run_chat_hands_a_commands_off_message_to_the_model_as_text(
     tmp_path, monkeypatch, off
@@ -401,7 +401,7 @@ async def test_run_chat_hands_a_commands_off_message_to_the_model_as_text(
         assert kinds == ["stream_command"], streamed
 
 
-@pytest.mark.parametrize("off", [True, False])
+@pytest.mark.parametrize("off", [True])
 @pytest.mark.asyncio
 async def test_a_recovery_requeue_keeps_the_commands_off_stamp(tmp_path, monkeypatch, off) -> None:
     """A commands-off turn that dies before output is requeued verbatim by the

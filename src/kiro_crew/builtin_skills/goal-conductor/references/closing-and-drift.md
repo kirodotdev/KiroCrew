@@ -48,5 +48,5 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    say nothing. Then write each read's `total` into `next` as that item's
    cursor with `session_ledger_record`. Cost: at most
    two reads per open item per patrol turn (the `since` read, plus the newest
-   10 only on overflow), so at most 20 rows per item, and patrol turns come
+   10 only on overflow), and patrol turns come
    only from a report, a flag or the quiet-run floor.

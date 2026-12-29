@@ -49,14 +49,14 @@ describe('SlackPanel → Connections Slack card link', () => {
     mount({})
     const link = await screen.findByTestId('slack-connections-link')
     expect(link).toHaveTextContent('Set it up on the Slack card in Connections')
-    expect(link).toHaveAttribute('href', '/settings/connections?provider=slack')
+    expect(link).toHaveAttribute('href', '/settings/connections/connections?provider=slack')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
   })
 
   it('is absent while the Connections gallery is off', async () => {
     const { queryClient } = mount({ connections_ui: false })
-    await screen.findByText(/Talk to your agents from Slack over Socket Mode/)
+    await screen.findByText('Get your credentials')
     // Assert only once the flag has actually been read: an unread config also hides the link.
     await waitFor(() => expect(queryClient.getQueryData(['kirocrewConfig'])).toEqual({ connections_ui: false }))
     expect(screen.queryByTestId('slack-connections-link')).toBeNull()

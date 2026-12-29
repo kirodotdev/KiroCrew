@@ -421,6 +421,28 @@ class TestPeerTextIsRedactedAndAllowlisted:
         }
 
     @pytest.mark.asyncio
+    async def test_a_peer_nest_edge_keeps_via_nest_and_nothing_else_does(self, monkeypatch):
+        """The sidebar tells an owner-named parent from a creator by ``via``."""
+        _enable_instances(monkeypatch)
+        rows = [
+            {"key": "h1", "parent": {"slot": "lead", "key": "lead", "via": "nest"}},
+            {"key": "h2", "parent": {"slot": "gone", "key": None, "via": "nest"}},
+            {"key": "h3", "parent": {"slot": "lead", "key": "lead", "via": "creator"}},
+            {"key": "h4", "parent": {"slot": "lead", "key": "lead", "via": ["nest"]}},
+            {"key": "h5", "parent": {"via": "nest"}},
+        ]
+        mgr = _manager(body=json.dumps(rows).encode())
+
+        data = await _body(await hi.api_instances_chat_slots(_request(_state(mgr))))
+
+        by_key = {r["key"]: r for r in data}
+        assert by_key["h1"]["parent"] == {"slot": "lead", "key": "lead", "via": "nest"}
+        assert by_key["h2"]["parent"] == {"slot": "gone", "via": "nest"}
+        assert by_key["h3"]["parent"] == {"slot": "lead", "key": "lead"}
+        assert by_key["h4"]["parent"] == {"slot": "lead", "key": "lead"}
+        assert "parent" not in by_key["h5"]
+
+    @pytest.mark.asyncio
     async def test_lineage_pending_is_forwarded_only_when_literally_true(self, monkeypatch):
         """The lane tests PRESENCE to skip a provisional frame when it records what
         the user has opened. ``"yes"`` or ``1`` must not read as a settled flag, and
@@ -870,6 +892,19 @@ class TestCarrierFailures:
             resp = await hi.api_instances_chat_slots(_request(_state(mgr)))
 
             assert (resp.status, (await _body(resp))["code"]) == expected
+
+    async def test_a_crew_that_still_loads_its_chats_is_restarting_not_refusing(self, monkeypatch):
+        """The crew holds the list until every saved chat is back, then answers 409. It can
+        have restarted by itself, so the hub's own restart window does not decide."""
+        from kiro_crew.dashboard import tab_waits
+
+        _enable_instances(monkeypatch)
+        loading = tab_waits.sessions_loading()
+        mgr = _manager(status=loading.status, body=loading.body)
+
+        resp = await hi.api_instances_chat_slots(_request(_state(mgr)))
+
+        assert (resp.status, (await _body(resp))["code"]) == (503, "proxy_peer_restarting")
 
     async def test_no_instances_manager_is_a_503(self, monkeypatch):
         """A gateway built without the feature answers "unavailable", not 500."""

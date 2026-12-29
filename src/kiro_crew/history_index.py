@@ -328,6 +328,28 @@ def _sqlite_stat_identity(value: int) -> int | str:
     return f"{_WIDE_STAT_ID_PREFIX}{value}"
 
 
+class PreparedRow(NamedTuple):
+    """Everything :meth:`SessionSearchIndex.sync` stores, derived from the texts."""
+
+    folded: str
+    doc_chars: int
+    chunks: list[tuple[int, bytes]]
+    digest: bytes
+    cjk: str
+
+
+def prepare_row(texts: Sequence[str]) -> PreparedRow:
+    """Derive one session's index row from its message *texts* (the slow, lock-free part)."""
+    folded = fold_texts(texts)
+    return PreparedRow(
+        folded,
+        sum(len(t) for t in texts),
+        _chunk_texts(texts),
+        content_digest(texts),
+        cjk_inventory(folded),
+    )
+
+
 class SessionSearchIndex:
     """Candidate index over session folded text, with stat-based freshness.
 
@@ -444,10 +466,16 @@ class SessionSearchIndex:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS index_meta(name TEXT PRIMARY KEY, value TEXT NOT NULL)"
         )
-        conn.execute(
-            "INSERT OR REPLACE INTO index_meta(name, value) VALUES ('redaction_rules', ?)",
-            (rules,),
-        )
+        # Written only when it differs. An index already at these rules has nothing
+        # to write, and a write here waits on the index worker's write lock (held
+        # for a large chat's whole sync); past busy_timeout the open fails and
+        # ``available`` stays off for the life of the caller's log. The CREATE ...
+        # IF NOT EXISTS statements above take no write lock once the tables exist.
+        if _stored_rules(conn) != rules:
+            conn.execute(
+                "INSERT OR REPLACE INTO index_meta(name, value) VALUES ('redaction_rules', ?)",
+                (rules,),
+            )
         if not version:
             conn.execute(f"PRAGMA user_version={_INDEX_VERSION}")
 
@@ -504,8 +532,13 @@ class SessionSearchIndex:
         dev: int,
         ino: int,
         texts: Sequence[str],
+        prepared: PreparedRow | None = None,
     ) -> None:
         """Record *key*'s message *texts* as of the given stat.
+
+        *prepared*, from :func:`prepare_row` over the same *texts*, skips deriving
+        the row here: a caller that holds the transcript lock only for this write
+        derives it beforehand, outside the lock.
 
         Both projections the search path needs are derived here rather than by
         the caller, so the folded document can never drift from the raw texts it
@@ -528,10 +561,8 @@ class SessionSearchIndex:
             # Deriving the rows sits inside the guard too: a text this cannot
             # encode would otherwise escape to the backfill and stop it at this
             # session, leaving every older one unindexed.
-            folded = fold_texts(texts)
-            doc_chars = sum(len(t) for t in texts)
-            chunks = _chunk_texts(texts)
-            digest = content_digest(texts)
+            row = prepared if prepared is not None else prepare_row(texts)
+            folded, doc_chars, chunks, digest, cjk = row
             stored_dev = _sqlite_stat_identity(dev)
             stored_ino = _sqlite_stat_identity(ino)
             conn = self._ensure_open()
@@ -549,7 +580,7 @@ class SessionSearchIndex:
                 # Same rowid in both FTS tables so one entry addresses both.
                 conn.execute(
                     "INSERT INTO session_cjk(rowid, chars) VALUES (?,?)",
-                    (rowid, cjk_inventory(folded)),
+                    (rowid, cjk),
                 )
                 # A freed rowid can be reused; clear anything a crash left behind.
                 conn.execute("DELETE FROM session_text WHERE fts_rowid=?", (rowid,))
@@ -669,8 +700,12 @@ class SessionSearchIndex:
             return None
         return [b[0] for b in blobs]
 
-    def drop(self, keys: Iterable[str]) -> bool:
+    def drop(self, keys: Iterable[str], *, erase: bool = True) -> bool:
         """Remove *keys*, reporting whether the removal is known to have happened.
+
+        *erase* ``False`` is for a row about to be written again from the same
+        chat (a reindex): its text is not being erased, so the WAL truncate
+        below, which waits on every reader of the index, is skipped.
 
         Returns ``False`` on any failure INSTEAD of swallowing it, because one
         caller is a deletion funnel: this store holds a copy of each session's
@@ -705,7 +740,7 @@ class SessionSearchIndex:
                     conn.execute("DELETE FROM session_text WHERE fts_rowid=?", (row[0],))
                     conn.execute("DELETE FROM session_entry WHERE session_key=?", (key,))
             # Outside the transaction: a checkpoint cannot run inside one.
-            return self._truncate_wal(conn)
+            return self._truncate_wal(conn) if erase else True
         except Exception:
             return False
 
@@ -896,8 +931,10 @@ class SessionSearchIndex:
 
     # ------------------------------------------------------------ maintenance
 
-    def optimize(self) -> None:
+    def optimize(self) -> bool:
         """Merge segments and reclaim the pages a delete left behind.
+
+        Returns whether the whole job ran, the WAL truncate included.
 
         Two separate jobs, both on this slow cadence rather than per write.
 
@@ -927,7 +964,7 @@ class SessionSearchIndex:
         fragments' lifetime to one maintenance interval.
         """
         if not self.available:
-            return
+            return False
         try:
             conn = self._ensure_open()
             with conn:
@@ -935,10 +972,48 @@ class SessionSearchIndex:
                 conn.execute("INSERT INTO session_cjk(session_cjk) VALUES('optimize')")
             # Outside the transaction: neither VACUUM nor a checkpoint runs inside one.
             conn.execute("VACUUM")
-            self._truncate_wal(conn)
+            return self._truncate_wal(conn)
         except Exception:
             # A failed pass runs again at the next maintenance interval.
-            pass
+            return False
+
+    def optimize_if_written(self, last: tuple[int, int, int] | None) -> tuple[int, int, int] | None:
+        """Run :meth:`optimize` unless no commit landed since the one that returned *last*.
+
+        Returns the marker to pass to the next call. An index nobody has written
+        since a complete optimize holds no tombstone and no freed page, so
+        rewriting it again would only cost the disk. The marker pairs the
+        ``PRAGMA data_version`` read BEFORE the optimize (another connection's
+        commit while it runs still counts as a change) with this connection's
+        ``total_changes`` after it (its own writes do not). ``None`` after a
+        failed or partial optimize, or when the marker cannot be read, so the
+        next call optimizes.
+        """
+        before = self._change_marker()
+        if before is not None and before == last:
+            return last
+        if not self.optimize():
+            return None
+        after = self._change_marker()
+        if before is None or after is None or after[0] != before[0]:
+            return None
+        return before[0], before[1], after[2]
+
+    def _change_marker(self) -> tuple[int, int, int] | None:
+        """``(connection id, PRAGMA data_version, total_changes)`` for this thread's connection.
+
+        ``data_version`` moves when ANOTHER connection commits and ``total_changes``
+        counts this connection's own writes; both restart on a new connection,
+        hence its identity. ``None`` when it cannot be read.
+        """
+        if not self.available:
+            return None
+        try:
+            conn = self._ensure_open()
+            version = conn.execute("PRAGMA data_version").fetchone()[0]
+            return id(conn), int(version), conn.total_changes
+        except Exception:
+            return None
 
     def close(self) -> None:
         """Release the CALLING thread's connection.

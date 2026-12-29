@@ -19,8 +19,9 @@ Refresh one from several green runs (the artifacts are kept 7 days)::
     gh run download <run-id> -p 'windows-pytest-progress-*' -D <dir>/<run-id>
     python scripts/ci_file_shard_pins.py --platform windows <dir>/<run-id> [...]
 
-``scripts/ci_file_shard_pins_refresh.py`` makes the ``--every-file`` Linux plan
-every week from pull-request runs and rewrites the pin file only past a bar.
+``scripts/ci_file_shard_pins_refresh.py`` makes both platforms' plans every
+week from pull-request runs, and rewrites a pin file and its weights file only
+past a bar.
 
 Each file's weight is its median share of a run's total test time, scaled by the
 median total, so one slow runner does not dominate. Pins are placed heaviest
@@ -37,7 +38,9 @@ the lightest-shard rule would put every such file on the same shard.
 The same run also writes the platform's weights file, the measured seconds of
 every file with a weight, next to the pin file. ``scripts.ci_file_shards`` reads
 it to spread a ``--file-shard-targets`` list across the shards: the pins say
-where a file runs in the full suite, which says nothing about a subset. A
+where a file runs in the full suite, which says nothing about a subset. With
+no targets list it places every listed file the same way, which is how the
+macOS lane plans a shard count no pin file is made for. A
 custom ``--out`` writes no weights file unless ``--weights-out`` names one, so a
 trial plan cannot overwrite the checked-in weights.
 """
@@ -54,7 +57,9 @@ from collections.abc import Iterable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+# Only when it is missing: a test process has the root behind ``test/`` already.
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from scripts.ci_file_shards import DEFAULT_WEIGHTS, hash_shard  # noqa: E402
 

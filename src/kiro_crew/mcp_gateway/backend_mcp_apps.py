@@ -10,7 +10,7 @@ binds it by name, so it reads and writes the backend's own state on the instance
 patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_apps_declared_uris``, ``_apps_tasks``,
-``_pending_requests``, ``_served_tool_surfaces``.
+``_pending_requests``, ``_served_tool_surfaces``, ``_stale_tools``.
 
 Instance fields read: ``pool_key``, ``stdin``.
 """
@@ -18,7 +18,6 @@ Instance fields read: ``pool_key``, ``stdin``.
 from __future__ import annotations
 
 import asyncio
-import logging
 import os
 import time
 from typing import TYPE_CHECKING, Any
@@ -31,6 +30,7 @@ from kiro_crew.mcp_gateway.apps import (
     strip_model_hidden_tools,
     write_spool,
 )
+from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_wire import (
     INTERNAL_STUB_PREFIXES,
     _PendingRequest,
@@ -41,9 +41,6 @@ from kiro_crew.sel import SecurityEventLog
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend import Backend
-
-#: The facade's logger: log capture and filters select this code's records by that name.
-logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 
 # MCP Apps (SEP-1865): extension key + MIME profile the gateway advertises to
@@ -231,10 +228,22 @@ async def _maybe_intercept_ui_result(
             # :mod:`kiro_crew.mcp_gateway.tool_surface`.
             partial = pending.list_paginated or result.get("nextCursor") is not None
             projected = None if partial else project_tool_surface(result)
-            if projected is None:
-                self._served_tool_surfaces.pop(pending.stub_uuid, None)
-            else:
+            # A reply to a listing the client cancelled changes neither: the
+            # client abandoned it, so its calls are still built against what it
+            # held before.
+            if pending.cancelled:
+                pass
+            elif projected is not None:
                 self._served_tool_surfaces[pending.stub_uuid] = projected
+                # The session has now read what this server publishes, so calls
+                # it builds from here on match it: a stale-tool refusal a
+                # respawn left for this stub is lifted.
+                self._stale_tools.pop(pending.stub_uuid, None)
+            elif pending.stub_uuid not in self._stale_tools:
+                self._served_tool_surfaces.pop(pending.stub_uuid, None)
+            # Otherwise the listing gave the session no readable schema: the
+            # refusal stays, and so does the last readable anchor, so a later
+            # respawn can still check against it.
             # SEP-1865 MUST: a tool whose visibility omits "model" is not
             # the agent's to see. Mutates the response in place before the
             # caller delivers it. Reachable ONLY for model-facing listings —

@@ -179,7 +179,7 @@ describe('SttSettings provider-aware install surface', () => {
     // The prerequisite command from the backend is rendered verbatim…
     expect(screen.getByText(/amazon-transcribe>=0\.6,<1/)).toBeTruthy()
     // …with the next step that makes it take effect.
-    expect(screen.getByText(/restart the gateway/i)).toBeTruthy()
+    expect(screen.getByTitle(/restart the gateway/i)).toBeTruthy()
     expect(screen.getByRole('button', { name: /restart gateway/i })).toBeTruthy()
   })
 
@@ -308,6 +308,7 @@ describe('SttSettings provider-aware install surface', () => {
     await loaded()
     expect(screen.getByText('sudo apt-get install -y ffmpeg')).toBeTruthy()
     expect(screen.queryByText(/restart the gateway/i)).toBeNull()
+    expect(screen.queryByTitle(/restart the gateway/i)).toBeNull()
   })
 
   it('surfaces the ffmpeg gap for the local provider too', async () => {

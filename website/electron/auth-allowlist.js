@@ -4,14 +4,19 @@
 // contents, opt-in per EDITION at build time.
 //
 // Chromium answers a server's `WWW-Authenticate: Negotiate` challenge only for
-// hosts on an allowlist; with none set, an embedded page on a Kerberos-gated
-// intranet gets a 401 even when the OS holds a valid ticket. Electron takes that
+// hosts on an allowlist; with none set on macOS and Linux, an embedded page on a
+// Kerberos-gated intranet gets a 401 even when the OS holds a valid ticket. On
+// Windows, with no allowlist set, Chromium asks the Windows security-zone policy
+// instead (net/http/url_security_manager_win.cc): it answers NTLM and Negotiate
+// for a host that policy maps to the Intranet zone or sets to automatic logon.
+// A baked list replaces that zone check with the list. Electron takes that
 // list as a command-line switch (ELECTRON_SWITCH below, the name Electron
 // documents and the one verified to fix a Browser panel 401), which must be set
 // before app ready, so a Dock or Start-menu launch -- which passes
 // no arguments -- can only get it from code inside the app.
 //
-// The public build bakes nothing and appends nothing. An edition that ships to a
+// The public build bakes nothing and appends nothing, so on Windows it follows
+// the zone policy above and elsewhere it answers for no host. An edition that ships to a
 // managed intranet sets KIROCREW_AUTH_SERVER_ALLOWLIST when it runs
 // packaging/build-desktop.sh, which validates it with parseAuthServerAllowlist
 // below and stages it as AUTH-SERVER-ALLOWLIST next to this module; package.json

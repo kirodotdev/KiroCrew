@@ -90,6 +90,7 @@ class CardPublisher:
         valid: Callable[[CardEntry], bool],
         changed: Callable[[str], None],
         *,
+        published: Callable[[str], None] | None = None,
         budget: CardBudget = CardBudget(),
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
@@ -98,6 +99,9 @@ class CardPublisher:
         self.generate = generate
         self.valid = valid
         self.changed = changed
+        #: Told a key once a generation's payload is STORED, so work owed after the publish
+        #: (a re-bind the payload would otherwise overwrite) runs after it, never before.
+        self.published = published
         self.clock = clock
         self.wall_clock = wall_clock
         self.entries: OrderedDict[str, CardEntry] = OrderedDict()
@@ -216,6 +220,7 @@ class CardPublisher:
         self.last_attempt[entry.binding] = now
         revision, event_at = entry.revision, entry.event_at
         self.changed(entry.key)
+        stored = False
         try:
             payload = await asyncio.wait_for(self.generate(entry), self.budget.timeout)
             if self.entries.get(entry.key) is not entry or not self.valid(entry):
@@ -230,10 +235,18 @@ class CardPublisher:
                 entry.content_event_at = event_at
                 entry.published_revision = revision
                 entry.published_source = entry.generated_source
+                stored = True
         except Exception:
             entry.failed = True
             logger.debug("Dynamic card generation failed", exc_info=True)
         finally:
             self.active = None
             self.changed(entry.key)
+        if stored and self.published is not None:
+            # Contained like a failed generation: a broken re-bind must not end the worker
+            # that publishes every other queued card.
+            try:
+                self.published(entry.key)
+            except Exception:
+                logger.warning("Dynamic card post-publish step failed", exc_info=True)
         return 1

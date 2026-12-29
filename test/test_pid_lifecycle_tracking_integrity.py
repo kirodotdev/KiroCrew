@@ -7,6 +7,8 @@ atomic rewrites and a lock file that is never truncated.
 
 from __future__ import annotations
 
+import errno
+import json
 import logging
 import os
 import subprocess
@@ -25,7 +27,9 @@ from pid_lifecycle_helpers import (  # noqa: F401 -- fixtures are requested by n
     session_pid_file_fixture,
 )
 
+from conftest import requires_symlinks
 from kiro_crew import platform_compat
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # ── PID-recycle identity guard + cross-platform spawn grace ───────────
 # The quit->reopen race: a stale ``<dead_gw>:<pid>`` entry whose PID has been
@@ -498,6 +502,135 @@ class TestSandboxedAgentRootIsRecognised:
             "these command lines are NOT Crew's sandbox launcher yet opened its wrapped "
             f"slot, which authorizes a SIGKILL of a tree Crew never spawned: {admitted}"
         )
+
+    def test_a_launcher_started_as_the_gateways_program_by_pid_is_managed(self) -> None:
+        """``/proc/<pid>/exe`` is the launcher's ``argv[0]`` once the gateway's runtime
+        was replaced while it runs (``supervised_tree.running_interpreter_path``)."""
+        from kiro_crew.session_pid import _cmdline_names_a_harness
+
+        cmdline = _launcher_cmdline("/usr/local/bin/kiro-cli", "acp", interpreter="/proc/1234/exe")
+        assert _cmdline_names_a_harness(cmdline) is True
+
+    @pytest.mark.parametrize(
+        "interpreter",
+        [
+            "/proc/self/exe",
+            "/proc/12a/exe",
+            "/proc/1234/exe/x",
+            "/tmp/proc/1234/exe",
+            "/home/1234/exe",
+            "/proc/1234/cwd",
+            "/proc/0123/exe",
+            "/proc//exe",
+            "/proc/exe",
+            "proc/1234/exe",
+            "/PROC/1234/EXE",
+        ],
+    )
+    def test_no_other_proc_spelling_opens_the_slot(self, interpreter: str) -> None:
+        """Only the exact spelling the writer produces names the gateway's program."""
+        from kiro_crew.session_pid import _cmdline_names_a_harness
+
+        cmdline = _launcher_cmdline("/usr/local/bin/kiro-cli", "acp", interpreter=interpreter)
+        assert _cmdline_names_a_harness(cmdline) is False
+
+    def test_the_proc_spelling_keeps_every_other_condition(self) -> None:
+        """``/proc/<pid>/exe`` stands for the interpreter only: each near miss of the
+        launcher shape still opens no slot with it in ``argv[0]``."""
+        from kiro_crew.session_pid import _cmdline_names_a_harness
+
+        admitted = [
+            broken
+            for broken, argv in self._near_misses().items()
+            if broken != "not the interpreter"
+            and _cmdline_names_a_harness(
+                b"\x00".join(t.encode() for t in ("/proc/1234/exe", *argv[1:]))
+            )
+        ]
+        assert not admitted, admitted
+
+    def test_the_mcp_sweep_reaches_a_launcher_started_by_pid(self) -> None:
+        """A launcher whose gateway died is reached by the orphan-MCP sweep with either
+        interpreter spelling, and ``/proc/<pid>/exe`` admits nothing but the launcher."""
+        import kiro_crew.session_pid as sp
+
+        by_pid = _launcher_cmdline("/usr/local/bin/kiro-cli", "acp", interpreter="/proc/1234/exe")
+        assert sp._is_orphan_mcp(by_pid) is True
+        stub = b"\x00".join(
+            t.encode() for t in ("/proc/1234/exe", "-m", "kiro_crew.mcp_gateway.stub")
+        )
+        assert sp._is_orphan_mcp(stub) is False
+        for other in ("/proc/self/exe", "/tmp/proc/1234/exe", "/proc/12a/exe"):
+            cmdline = _launcher_cmdline("/usr/local/bin/kiro-cli", "acp", interpreter=other)
+            assert sp._is_orphan_mcp(cmdline) is False, other
+
+    _LOADER = "/lib64/ld-linux-x86-64.so.2"
+
+    @staticmethod
+    def _through_loader(cmdline: bytes, *options: str) -> bytes:
+        """*cmdline* as a runtime started through the dynamic loader runs it."""
+        loader = TestSandboxedAgentRootIsRecognised._LOADER.encode()
+        return b"\x00".join([loader, *(o.encode() for o in options), cmdline])
+
+    @pytest.mark.parametrize(
+        "options",
+        [
+            (),
+            ("--library-path", "/opt/rt/lib:/opt/rt/lib64"),
+            ("--inhibit-cache", "--library-path", "/opt/rt/lib", "--argv0", "python3.12"),
+            ("--library-path", "/opt/rt/lib", "--"),
+            ("--library-path", ""),
+        ],
+    )
+    def test_a_launcher_started_through_the_dynamic_loader_is_managed(
+        self, options: tuple[str, ...]
+    ) -> None:
+        """A runtime started as ``ld-linux... [options] python`` puts the loader first;
+        the launcher behind it is still Crew's, for the reclaim gate and the MCP sweep."""
+        import kiro_crew.session_pid as sp
+        from kiro_crew.session_pid import _cmdline_names_a_harness
+
+        launcher = _launcher_cmdline(
+            "/usr/local/bin/kiro-cli", "acp", interpreter="/opt/rt/bin/real/python3.12"
+        )
+        cmdline = self._through_loader(launcher, *options)
+        assert _cmdline_names_a_harness(cmdline) is True
+        assert sp._is_orphan_mcp(cmdline) is True
+
+    @pytest.mark.parametrize(
+        "options",
+        [
+            ("--list",),
+            ("--library-path",),
+            ("--preload", "/tmp/x.so", "--unknown"),
+        ],
+    )
+    def test_the_dynamic_loader_with_options_it_cannot_read_opens_no_slot(
+        self, options: tuple[str, ...]
+    ) -> None:
+        """An option the recogniser does not know, or one missing its value, leaves the
+        command line unrecognised: a missed reclaim, never a kill of another tree."""
+        import kiro_crew.session_pid as sp
+        from kiro_crew.session_pid import _cmdline_names_a_harness
+
+        launcher = _launcher_cmdline("/usr/local/bin/kiro-cli", "acp")
+        cmdline = self._through_loader(launcher, *options)
+        assert _cmdline_names_a_harness(cmdline) is False
+        assert sp._is_orphan_mcp(cmdline) is False
+
+    def test_the_dynamic_loader_keeps_every_other_condition(self) -> None:
+        """The loader stands in front of the interpreter only: each near miss of the
+        launcher shape still opens no slot behind it."""
+        from kiro_crew.session_pid import _cmdline_names_a_harness
+
+        admitted = [
+            broken
+            for broken, argv in self._near_misses().items()
+            if _cmdline_names_a_harness(
+                self._through_loader(b"\x00".join(t.encode() for t in argv), "--library-path", "/l")
+            )
+        ]
+        assert not admitted, admitted
 
     def test_a_default_home_under_a_dot_dot_HOME_still_matches(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -1026,6 +1159,157 @@ class TestPidFileRewriteIsAtomic:
             "mid-write silently drops entries and leaks their runtimes until "
             "the host reboots."
         )
+
+
+#: The kernel cuts each append itself: a file-size limit that ends partway through the
+#: new line gives the short write a full disk gives. In a child, as the limit is per process.
+_CUT_APPEND_CHILD = """
+import json, resource, signal
+from pathlib import Path
+from kiro_crew import session_pid as sp
+
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+_, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+
+
+def cut_then_next(name, track, whole_lines_that_fit=0):
+    ledger = Path(name + ".txt").resolve()
+    sp._session_pid_file_path = sp._pid_file_path = lambda: ledger
+    track(400001)
+    whole = ledger.read_text(encoding="utf-8")
+    line = whole.splitlines()[0] + "\\n"
+    room = len(whole) + whole_lines_that_fit * len(line) + len(line) - 3
+    resource.setrlimit(resource.RLIMIT_FSIZE, (room, hard))
+    try:
+        track(400021)
+        raised = False
+    except OSError:
+        raised = True
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (hard, hard))
+    after_cut = ledger.read_text(encoding="utf-8")
+    track(400041)
+    return {
+        "raised": raised,
+        "whole": whole,
+        "after_cut": after_cut,
+        "after_next": ledger.read_text(encoding="utf-8"),
+        "gateway": sp.os.getpid(),
+        "recorded": sorted(sp.recorded_session_pids(sp.os.getpid())),
+    }
+
+
+print(json.dumps({
+    "session": cut_then_next("session", lambda pid: sp._track_session_pid(pid, "7777777")),
+    "root": cut_then_next("root", sp._track_pid),
+    "child": cut_then_next(
+        "child",
+        lambda pid: sp._track_child_pids({pid + 1: ("7", "a"), pid: ("7", "b")}, pid + 9),
+        whole_lines_that_fit=1,
+    ),
+}))
+"""
+
+
+@pytest.fixture(scope="module")
+def cut_appends(tmp_path_factory: pytest.TempPathFactory) -> dict:
+    """What each writer left behind, by writer; one child runs them all."""
+    home = tmp_path_factory.mktemp("cut_appends")
+    done = subprocess.run(
+        [sys.executable, "-c", _CUT_APPEND_CHILD],
+        cwd=str(home),
+        env={**os.environ, "KIROCREW_HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+class TestACutAppendDoesNotSwallowTheNextEntry:
+    """A disk that fills partway through one entry must not cost the entry after it."""
+
+    @_POSIX_ONLY
+    @pytest.mark.xdist_group("pid_ledger_cut_append")
+    def test_the_next_root_is_recorded_in_the_session_ledger(self, cut_appends: dict) -> None:
+        seen = cut_appends["session"]
+        assert seen["raised"], "the spawn path must still see the refused append"
+        assert seen["after_cut"] == seen["whole"]
+        assert seen["after_next"] == seen["whole"] + f"{seen['gateway']}:400041:7777777\n"
+        assert seen["recorded"] == [400001, 400041]
+
+    @_POSIX_ONLY
+    @pytest.mark.xdist_group("pid_ledger_cut_append")
+    def test_the_next_root_is_recorded_in_the_pid_file(self, cut_appends: dict) -> None:
+        seen = cut_appends["root"]
+        assert seen["raised"]
+        assert seen["after_next"] == "400001\n400041\n"
+
+    @_POSIX_ONLY
+    @pytest.mark.xdist_group("pid_ledger_cut_append")
+    def test_children_that_fit_stay_and_the_cut_one_is_taken_back(self, cut_appends: dict) -> None:
+        seen = cut_appends["child"]
+        assert seen["raised"]
+        assert seen["after_cut"] == seen["whole"] + "400022:400030:7\n"
+        assert seen["after_next"] == seen["after_cut"] + "400042:400050:7\n400041:400050:7\n"
+
+    def test_an_entry_after_a_torn_tail_starts_on_its_own_line(
+        self, session_pid_file: Path, pid_file: Path
+    ) -> None:
+        """A writer killed mid-append ran no handler, so its fragment is still there.
+
+        The fragment's pid is cut short, so it must not become an entry of its own.
+        """
+        from kiro_crew.session_pid import (
+            _track_child_pids,
+            _track_pid,
+            _track_session_pid,
+            recorded_session_pids,
+        )
+
+        gw = os.getpid()
+        session_pid_file.write_text(f"{gw}:400001:1111111\n{gw}:4000", encoding="utf-8")
+        _track_session_pid(400003, "3333333")
+        assert recorded_session_pids(gw) == {400001, 400003}
+
+        # The root whose number the fragment spells is recorded, not taken for a re-track.
+        session_pid_file.write_text(f"{gw}:4000", encoding="utf-8")
+        with patch("kiro_crew.session_pid._pid_start_token", return_value=None):
+            _track_session_pid(4000)
+        assert session_pid_file.read_text(encoding="utf-8") == f"{gw}:4000\n"
+
+        pid_file.write_text("400001\n50000", encoding="utf-8")
+        _track_child_pids({500003: ("7", "node")}, 400003)
+        assert pid_file.read_text(encoding="utf-8") == "400001\n500003:400003:7\n"
+
+        pid_file.write_text("50000", encoding="utf-8")
+        _track_pid(400003)
+        assert pid_file.read_text(encoding="utf-8") == "400003\n"
+
+    def test_removing_a_cut_entry_needs_no_room_for_a_second_file(self, pid_file: Path) -> None:
+        from kiro_crew.session_pid import _track_pid
+
+        pid_file.write_text("400001\n50000", encoding="utf-8")
+        full = OSError(errno.ENOSPC, "no space for a staged copy")
+        with patch("kiro_crew.session_pid.atomic_write", side_effect=full):
+            _track_pid(400003)
+        assert pid_file.read_text(encoding="utf-8") == "400001\n400003\n"
+
+    @requires_symlinks
+    def test_a_symlinked_ledger_with_a_cut_entry_is_refused_untouched(self, pid_file: Path) -> None:
+        from kiro_crew.session_pid import _track_pid
+
+        target = pid_file.with_name("elsewhere.txt")
+        target.write_text("400001\n50000", encoding="utf-8")
+        pid_file.symlink_to(target)
+        # Windows has no O_NOFOLLOW, so the refusal must not rest on this opener's flag.
+        with patch("kiro_crew.owner_only_files._O_NOFOLLOW", 0), pytest.raises(OSError) as refused:
+            _track_pid(400003)
+        assert refused.value.errno == errno.ELOOP
+        assert pid_file.is_symlink()
+        assert target.read_text(encoding="utf-8") == "400001\n50000"
 
 
 class TestAcquiringAPidLockDoesNotTruncateTheLockFile:

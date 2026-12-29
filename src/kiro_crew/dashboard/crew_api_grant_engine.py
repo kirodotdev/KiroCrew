@@ -20,13 +20,14 @@ So such a session starts only where Kiro Crew can keep the engine from doing tha
 
 Which sessions these apply to is a process-local set of session keys, bound by the turn
 before it claims its session (``chat_turn.turn_admission``), as an app-owned agent's
-binding is (``apps.agent_launch``). No route creates such a session yet.
+binding is (``apps.agent_launch``).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import stat
 import threading
 from pathlib import Path
 from typing import Any, Final
@@ -110,8 +111,23 @@ def engine_refusal(backend: str | None) -> str:
     return "" if backend == ACP_BACKEND_KAS else _OTHER_ENGINE
 
 
+def _may_exist(path: Path) -> bool:
+    """Whether *path* is a file, or cannot be ruled out as one (its stat fails otherwise)."""
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
 def _rule_files() -> list[Path]:
-    """The permission rule files the engine reads by itself, those present."""
+    """The permission rule files the engine reads by itself, those that may be present.
+
+    Only a missing ``workspace-roots`` folder holds no rule file. One that cannot be
+    listed is returned itself, and a file that cannot be stat'ed is kept, so
+    :func:`_allows` refuses either as unreadable.
+    """
     from kiro_crew.config.paths import kiro_home
 
     home = kiro_home()
@@ -119,11 +135,13 @@ def _rule_files() -> list[Path]:
     files = [home / "settings" / name for name in names]
     roots = home / "workspace-roots"
     try:
-        buckets = sorted(p for p in roots.iterdir() if p.is_dir())
-    except OSError:
+        buckets = sorted(roots.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
         buckets = []
+    except OSError:
+        return [roots]
     files.extend(bucket / name for bucket in buckets for name in names)
-    return [f for f in files if f.is_file()]
+    return [f for f in files if _may_exist(f)]
 
 
 def _allows(path: Path) -> str:

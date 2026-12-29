@@ -63,6 +63,9 @@ class TestModelSupportsEffort:
     def test_opus_sonnet_fable_gpt_supported(self, model: str):
         assert model_supports_effort(model)
 
+    def test_ergo_supported(self):
+        assert model_supports_effort("amazon-ergo")
+
     @pytest.mark.parametrize(
         "model",
         [
@@ -197,8 +200,10 @@ class TestEffortSettingsKey:
     def test_claude_and_default_use_output_config(self, model: str | None):
         assert effort_settings_key(model) == "output_config"
 
-    @pytest.mark.parametrize("model", ["gpt-5.6-sol", "gpt-5.6-luna", "gpt-5.5", "GPT-5.6-Terra"])
-    def test_gpt_uses_reasoning(self, model: str):
+    @pytest.mark.parametrize(
+        "model", ["gpt-5.6-sol", "gpt-5.6-luna", "gpt-5.5", "GPT-5.6-Terra", "amazon-ergo"]
+    )
+    def test_gpt_and_ergo_use_reasoning(self, model: str):
         assert effort_settings_key(model) == "reasoning"
 
 
@@ -361,6 +366,7 @@ class TestCliOverlay:
         "model,current_key,stale_key",
         [
             ("gpt-5.6-luna", "reasoning", "output_config"),
+            ("amazon-ergo", "reasoning", "output_config"),
             ("claude-opus-4.7", "output_config", "reasoning"),
         ],
     )

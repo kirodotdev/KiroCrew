@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { cancelReclickPanelToggle } from '../lib/reclickPanelToggle'
+import { useDrawnPageStart } from '../hooks/useDrawnPageStart'
 import { useAnchoredTriggerRect } from '../hooks/useAnchoredTriggerRect'
 import { useSessionPalette } from '../hooks/useSessionPalette'
 import { resolveSessionColor, headerBandStyle } from '../utils/sessionColors'
@@ -7,14 +8,15 @@ import { useAppSelector, store, type AppDispatch } from '../store'
 import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 import { useUserRowSpeaker } from './chat/shared-crew/MessageByline'
 import {
-  switchSlot, openActivityPanel, openActivityToTab, selectSubagent, mcpAppKey, selectSlotToolLog, setPendingInput, selectPageLoaded,
+  switchSlot, openActivityPanel, openActivityToTab, selectSubagent, mcpAppKey, selectSlotToolLog, setPendingInput, selectPageLoaded, abortActiveOlderFetch,
+  crewItemsRows,
 } from '../store/chatSlice'
 import { isDraftApplied, mergeReplyIntoDraft } from '../utils/chatDrafts'
 import type { ComposeSendOutcome, ComposeSendResult } from '../components/chat/GrillCard'
 import { DeliveryWarningStrip } from '../components/DeliveryWarningStrip'
 import { useDeliveryWarningStrip } from '../components/useDeliveryWarningStrip'
 import { mergeSentTurns, parseSentTurn, type SentTurnRestore } from './chat/page/composerSend'
-import { slotIsRemoteBound } from '../store/dashboardSlice'
+import { selectSlotListComplete, slotIsRemoteBound } from '../store/dashboardSlice'
 import { useScrollManager } from './chat/useScrollManager'
 import { useStableCallbackProps } from './chat/useStableCallbackProps'
 import { EngineSubagentLiveCard } from './chat/EngineSubagentRecord'
@@ -22,7 +24,7 @@ import { useChatPageTranscriptEarlyController } from './chat/useChatPageTranscri
 import { useChatPageSessionController } from './chat/useChatPageSessionController'
 import { usePromoteSlot } from './chat/usePromoteSlot'
 import { useChatPageResourcesController } from './chat/useChatPageResourcesController'
-import { useComposerDraftLifecycle, useComposerDraftStores, useStagedDraftPersistence } from './chat/page/composerDrafts'
+import { useComposerDraftLifecycle, useComposerDraftStores, useSplitPaneDrafts, useStagedDraftPersistence } from './chat/page/composerDrafts'
 import { useComposerStaging, useStagedFolderRefs } from './chat/page/composerStaging'
 import { useFileMentionActions } from './chat/page/composerFileMentions'
 import { useChatEventBridges, useColdFileTabHydration } from './chat/page/eventBridges'
@@ -34,27 +36,31 @@ import { useModelPickerModels, useNewSessionPicks, useSessionChoices, useSlotSel
 import { useCrewModeSwitch } from './chat/page/crewModeSwitch'
 import ConductorModeEffect from '../components/crew/ConductorModeEffect'
 import { crewModeRoot, crewRootOf, mateRootOf, showsAsCrewMode } from '../lib/crewMode'
-import { useCrewMode } from '../hooks/usePreviewFlag'
+import { useCrewMode, usePreviewFlag } from '../hooks/usePreviewFlag'
+import { PREVIEW_CREW_API_DATA } from '../utils/previewFlags'
 import { useCrewRoot } from '../components/crew/useCrewRoot'
 import { useSteerDelivery, useRefusedPress, useRegenerate } from './chat/page/turnActions'
 import { useTranscriptScrollRefs, useTranscriptPaging } from './chat/page/transcriptPaging'
 import { useRunInTerminalConfig, useAppPanelReveal } from './chat/page/panelTabs'
-import { useComposerSend } from './chat/page/composerSend'
+import { cardMaySend, useComposerSend } from './chat/page/composerSend'
+import { useClearExternalPrefillWhenEmpty } from './chat/page/externalPrefillGate'
 import { useFollowupCardActions, useFollowupStarts } from './chat/page/followupCardActions'
 import { usePaneLayoutState, usePanelLayout } from './chat/page/paneLayout'
 import { usePageSelectionActions, useMessageActions } from './chat/page/messageActions'
 import { useTranscriptPins } from './chat/page/transcriptPins'
 import { useTranscriptRendering } from './chat/page/transcriptRendering'
+import { useReplyUnreadMark } from './chat/page/replyUnreadMark'
 import { useSessionsDrawer } from './chat/page/sessionsDrawer'
-import { useWelcomeState } from './chat/page/welcomeState'
+import { useTranscriptAway, useWelcomeState } from './chat/page/welcomeState'
 import { useSessionRosters } from './chat/page/sessionRosters'
 import { useAppLaunchIntake, useAutoSendIntake, useErrorHandoffIntake, usePendingInputIntake } from './chat/page/launchIntake'
 import { useFollowUpChips } from './chat/page/followUpChips'
-import { useComposerSessionControls, useSessionControlChips } from './chat/page/sessionControls'
+import { useComposerSessionControls, useSessionControlChips } from '../hooks/composerSessionControls'
 import { useComposerChips } from './chat/page/composerChips'
 import { useTurnRecovery } from './chat/page/turnRecovery'
 import { useComposerAboveBand } from './chat/page/composerDock'
 import { useStableRowKeys, useTranscriptRows } from './chat/page/transcriptRows'
+import { useDrivingRuns, useForgetGoneRuns } from './chat/turnLiveCards'
 import { DrawnTranscriptReport } from '../app-sdk/chatPanelTranscriptContext'
 import { useBusyTurnControls } from './chat/page/busyTurnControls'
 import { useSignedLinkAnchor, useForkSession, useOpenFollowupSession, useOpenSideChatForPane } from './useChatPageSlotSwitches'
@@ -63,8 +69,10 @@ import SessionsSidebarChrome from './chat/page/SessionsSidebarChrome'
 import ChatPaneChrome from './chat/page/ChatPaneChrome'
 import ChatEmptyState from './chat/page/ChatEmptyState'
 import ChatTitleOverlay from './chat/page/ChatTitleOverlay'
+import { OpeningSessionCover, dockWhile, heldWhile, useOpeningSession } from './chat/page/OpeningSession'
 import ChatTranscriptView from './chat/page/ChatTranscriptView'
 import ComposerDockView from './chat/page/ComposerDockView'
+import KeyboardChatViewport from '../components/chat-input/KeyboardChatViewport'
 import { useComposerTypingLock } from './chat/shared-crew/useComposerTypingLock'
 import { SessionPresence, usePresentOthers } from './chat/shared-crew/PresenceChips'
 import { useComposerEditWithTyping } from './chat/shared-crew/typingSignal'
@@ -73,6 +81,8 @@ import { busySteerFlag, slotBusySteer } from '../components/chat-input/busySend'
 import { useSessionAutomation } from './chat/page/sessionAutomation'
 import { useTranscriptJumps } from './chat/page/transcriptJumps'
 import { useTranscriptWidth } from './chat/TranscriptScrollShell'
+import OlderMessagesSpinner from './chat/OlderMessagesSpinner'
+import { useEndJumpOnScroll, useReaderScrollBy } from './chat/page/useEndJumpOnScroll'
 
 
 // No arbitrary cap on pinned-jump page loads: the loop terminates when the
@@ -89,7 +99,7 @@ import { usePinnedScrollOrigin } from '../hooks/usePinnedScrollOrigin'
 import { usePromptAbove } from '../api/promptAbove'
 import { PROMPT_ABOVE_IDX } from '../utils/pinnedPrompt'
 
-import ChatDropOverlay from '../components/ChatDropOverlay'
+import ChatDropOverlay, { READ_ONLY_DROP } from '../components/ChatDropOverlay'
 import SessionGridView from '../components/SessionGridView'
 import { mcpAppTabTitle } from '../lib/mcpAppSrcdoc'
 import { holdChatTranscriptMount } from '../lib/mountedChatTranscript'
@@ -97,6 +107,10 @@ import { slotApprovalMode } from '../utils/slotApprovalMode'
 import { isComposerSendHeld, useComposerSendHeld } from '../utils/composerSendHolds'
 
 import JumpRevealContext from '../hooks/JumpRevealContext'
+import SearchHighlightContext from '../hooks/SearchHighlightContext'
+import { CronForkProvider } from './chat/CronForkHint'
+import type { ChatHistoryHostActions } from '../components/chatHistorySearch/ChatHistorySearch'
+import type { ChatHistoryHit } from '../api/client'
 import { useJumpMark } from './chat/page/jumpMark'
 import { useChatProjectDir } from '../components/sessionEnvironmentHooks'
 import { loadChatConfig, CONTENT_WIDTH, type ChatConfig } from './chat/ChatSettings'
@@ -111,7 +125,10 @@ import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 
 
 import { i18nT } from '../i18n/t'
-import { isUntitledSession } from '../utils/sessionDisplayTitle'
+import { isUntitledSession, sessionDisplayTitle } from '../utils/sessionDisplayTitle'
+import { linkSlotKey } from '../utils/sessionKeys'
+import { openPinnedMemory, PinnedMemoryRevealContext } from './chat/PinnedMemoryTab'
+import { FilePopoutHost } from '../components/FilePopoutHost'
 
 /**
  * Horizontal room the chat pane reclaims (negative margin) while the desktop
@@ -184,7 +201,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const {
     messages, messagesRef, kiroCrewVersion, completedTurnCount, knowledgeFetch, knowledgeFetchRef, softStopAtMapRef, sentMessages, slotRunning, slotRunningRef, turnDisclosure, setTurnDisclosureFor,
     toolDisclosure, setToolDisclosureFor, turnRowMayBeLive, composerBusy, projectLocked, slotStopping, slotLoading, slotSwitchTarget, pendingQuestion, restoredQuestionNotice, pendingFollowup,
-    folderSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip,
+    folderSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip, tipError, tipTurnId,
     slotState, contextPct, contextTokens, activityOpen, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, olderFailed, activeViewIsBoundedPage, history, historyHasMore, environmentStart,
   } = useActiveSlotState({
     embedded, embedMode, popout, navigate, searchParams, activeSlot,
@@ -193,13 +210,14 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const draftStores = useComposerDraftStores()
   const { drafts, fileDrafts, pasteDrafts, sessionRefDrafts, saveDrafts, saveDraftsDebounced } = draftStores
   const {
-    prevSlot, activeSlotRef, composerSlotRef, composerMountedRef, composerDraft, setInput, insertDashboardReply, inputNonBlank, inputRef, sendingRef,
+    prevSlot, activeSlotRef, composerSlotRef, composerMountedRef, composerDraft, setInput, insertDashboardReply, inputRef, sendingRef,
   } = useComposerDraftState({
     activeSlot, drafts,
   })
-  // The empty-transcript welcome screen and its "Continue a previous chat?" suggestions.
-  const { updateHistoryQuery, historySuggestions, isWelcomeState, showHistorySuggestions } = useWelcomeState({
-    messages, slotRunning, slotLoading, sendingRef, knowledgeFetch, pendingQuestion, history,
+  // The empty-transcript welcome screen.
+  const transcriptAway = useTranscriptAway(slots, activeSlot, messages.length)
+  const { isWelcomeState } = useWelcomeState({
+    messages, slotRunning, slotLoading: slotLoading || transcriptAway, sendingRef, knowledgeFetch, pendingQuestion,
   })
   const pendingInput = useAppSelector(s => s.chat.pendingInput)
   const pendingInputSend = useAppSelector(s => s.chat.pendingInputSend)
@@ -266,7 +284,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     applyAutomationChange,
   } = useSessionAutomation({ activeSlot, queryClient, dispatch })
   const approvalMode = useAppSelector(s => s.dashboard.approvalMode)
-  const slotsLoaded = useAppSelector(s => s.dashboard.slotsLoaded)
+  const slotsLoaded = useAppSelector(selectSlotListComplete)
 
   // Close the slot-scoped automation surface on navigation. Its record comes
   // from the same Redux collection the sidebar reads; the WebSocket hook owns
@@ -281,7 +299,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
 
   // Share the settled cache scope and live-layout measurement gate with every
   // transcript host. Layout itself still follows the pane without a debounce.
-  const { widthBucket: scrollerWidthBucket, canMeasure, bindScroller } = useTranscriptWidth()
+  const { widthBucket: scrollerWidthBucket, canMeasure, bindScroller, scroller: liveScroller } = useTranscriptWidth()
   const {
     vGetFollowRef, vScrollerElRef, lastRealInputAtRef, sentinelPagesSinceInputRef, walkPagesSinceInputRef, walkLastInputAtRef, vScrollToBottomRef, vFarmIsMeasuredRef, earlierBarInViewRef,
     mountIndexRef, estimateRowTopRef,
@@ -356,9 +374,13 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // The sessions-only embed renders no transcript, so its active slot stays off
   // screen; a pane hidden by its container is off screen too.
   useEffect(() => (embedMode === 'sessions' ? undefined : holdChatTranscriptMount(chatPaneEl)), [embedMode, chatPaneEl])
+  // Split View panes show this page's draft of their chat and keep the saved copy here current.
+  const paneDraftHost = useSplitPaneDrafts({ prevSlot, composerSlotRef, inputRef, setInput, stores: draftStores, staging, quote: messageQuote.pendingQuote, knowledgeFetchRef, widgetPrefillRef })
   const { reconcileFileChipsRef, onComposerDraftCommit, noCarryCreateIdsRef } = useComposerDraftLifecycle({
     activeSlot,
     stores: draftStores,
+    putFirst: paneDraftHost.putFirst,
+    paneWrites: paneDraftHost.paneWrites,
     staging,
     prevSlot,
     composerSlotRef,
@@ -372,28 +394,10 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     raisePrefillHint,
     setPrefillHint,
     setActionError,
-    updateHistoryQuery,
   })
   const { rect: agentBtnRect, anchorTo: anchorAgentBtn } = useAnchoredTriggerRect(agentDropdown)
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
   const { rect: projectBtnRect, anchorTo: anchorProjectBtn } = useAnchoredTriggerRect(projectPickerOpen)
-
-  // Prevent Chrome from navigating to dropped files.
-  // Must be on document to catch drops anywhere on the page.
-  useEffect(() => {
-    const preventNav = (e: DragEvent) => {
-      if (e.dataTransfer?.types?.includes('Files')) {
-        e.preventDefault()
-        e.dataTransfer.dropEffect = 'copy'
-      }
-    }
-    document.addEventListener('dragover', preventNav)
-    document.addEventListener('drop', preventNav)
-    return () => {
-      document.removeEventListener('dragover', preventNav)
-      document.removeEventListener('drop', preventNav)
-    }
-  }, [])
 
   const pendingDirs = useStagedFolderRefs(composerDraft)
   // Live persistence of every staged resource, then the composer-key advance,
@@ -564,14 +568,11 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     activeSlotRef,
     connected,
     dispatch,
-    drafts,
     embedMode,
     embedded,
-    fileDrafts,
     filteredSlots,
     filteredSlotsRef,
-    history,
-    inputNonBlank,
+    createdChatOpensTab: chatConfig.sidebarClickOpensTab,
     isMobile,
     locationKey: location.key,
     locationPathname: location.pathname,
@@ -581,11 +582,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     navigationType,
     newSessionRef,
     noUrlSync,
-    pasteDrafts,
     popout,
-    prevSlot,
-    saveDrafts,
     searchParams,
+    slotLoading,
     slots,
     splitMode,
     tokenConsumingRef,
@@ -597,7 +596,6 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     closeSessionTab,
     drawerPopRef,
     ensureSlotTab,
-    handleResumeSession,
     highlightTs,
     landedTs,
     launchedDraftInteracted,
@@ -682,6 +680,12 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // The same hosts whose transcript hides Fork: a fork would move the global
   // active session away from the session the host panel is bound to.
   const forkUnavailable = !!embedded && !popout
+  // A cron tab's refused call offers this: the whole transcript, from the head.
+  const forkWholeChat = useMemo(
+    () => (forkUnavailable ? null : () => handleFork(undefined, undefined, 'head')),
+    [forkUnavailable, handleFork],
+  )
+  useClearExternalPrefillWhenEmpty(activeSlot, composerDraft)
   const {
     send, restoreSentTurn, composerSend,
   } = useComposerSend({
@@ -893,7 +897,10 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // Session mode of the active slot. In the unified chat view the page-level
   // `mode` prop is always '' — the slot's own mode is the source of truth.
   const effectiveMode = currentSlot?.mode || mode
-  const title = currentSlot?.title && !isUntitledSession(currentSlot) ? currentSlot.title : activeSlot || ''
+  const openingSession = useOpeningSession()
+  /** The chat the title row is about: the open one, or with none open the one opening. */
+  const titleSlot = activeSlot ?? (openingSession && linkSlotKey(openingSession.key))
+  const title = openingSession ? sessionDisplayTitle(openingSession) : currentSlot?.title && !isUntitledSession(currentSlot) ? currentSlot.title : activeSlot || ''
   const displayMode = slotApprovalMode(approvalMode, currentSlot, selectionCapabilitiesQ.data?.approve_for_me)
   // What the composer's model, effort and project chips show.
   const {
@@ -930,7 +937,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // ---- Continue the thread ---------------------------------------------------
   const {
     continuable, interrupted, sendUnconfirmed, continuing, handleContinue,
-    openModelPickerFromError, openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openTurnLimitSetting,
+    openModelPickerFromError, openProjectPickerFromError, openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openTurnLimitSetting,
     cardOwnsRecovery, resumeAfterSignIn,
     freshSession, handleFreshSession,
     repairImages, handleRepairImages,
@@ -942,6 +949,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     anchorModelBtn,
     setModelDropdown,
     modelPickerReturnsFocusRef,
+    anchorProjectBtn,
+    setProjectPickerOpen,
     showRefusedPress,
   })
   const {
@@ -956,7 +965,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   })
   const {
     handleEditResend, editLast, setEditLast, editSeqRef, farmPassRef, handleEditConsumed, renderUserContentCb, lastRole, streamTick, transcriptHot, railWidth, winW,
-    effectiveSidebarWidth, toggleAct, handleSpeak, handleApplyPlan,
+    effectiveSidebarWidth, toggleAct, handleSpeak, handleApplyPlan, sideTerminalAsk, dropSideTerminalAsk,
   } = useMessageActions({
     dispatch, navigate, filteredSlotsRef, connected, activeSlot, messages, messagesRef, slotRunning, activityOpen, activeSlotRef, activeSlotRemoteBound, showActionError, showRefusedPress, handleFileOpen, handleFolderOpen, handleArtifactOpen,
     tabsCtl, sessionTitles, selectSessionTab, linkPreviewsOn, planTaskId, setSidebarPinned, sidebarAutoHidden, sidebarWidth, setRegenerating, announceSent,
@@ -964,14 +973,20 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     embedChatFrame: embedMode === 'chat' && (popout || location.pathname.startsWith('/embed/')),
   })
 
-  // The rows the virtualizer draws (see transcriptRows).
-  const { renderedTranscript, renderedDisplayItems } = useTranscriptRows({
-    messages, transcriptLoaded: !slotLoading && slotSwitchTarget !== activeSlot, slotRunning, activeSlot, appToolCallIds, displayItemsRef, scrollerRef,
+  // The rows the virtualizer draws (see transcriptRows). The stored rows stay
+  // on /api so cache restores, live merges and other consumers never reuse the overlay.
+  const crewItemsPreview = usePreviewFlag(PREVIEW_CREW_API_DATA)
+  const overlay = useAppSelector(s => crewItemsPreview ? s.chat.crewItemsOverlay : undefined)
+  const visibleMessages = crewItemsRows(messages, overlay)
+  const drivingRuns = useDrivingRuns(activeSlot)
+  useForgetGoneRuns(activeSlot, drivingRuns, visibleMessages)
+  const { renderedTranscript, renderedDisplayItems, turnLive } = useTranscriptRows({
+    messages: visibleMessages, transcriptLoaded: !slotLoading && slotSwitchTarget !== activeSlot, slotRunning, activeSlot, crewItemsPreview, crewItemsOverlay: overlay, appToolCallIds, drivingRuns, displayItemsRef, scrollerRef,
   })
   // The rows draw the deferred snapshot, which trails the live list while a
   // landed page waits to render: in that window a loaded message can have no
   // row yet, and the jumps wait for the rows instead of giving the message up.
-  const rowsTrailList = renderedTranscript.messages !== messages
+  const rowsTrailList = renderedTranscript.messages !== visibleMessages
 
   // Pinned prompt: keep the enablement ref in sync (updatePinnedPrompt is declared
   // above chatConfig and reads it through a ref), and recompute after the list
@@ -983,7 +998,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   useEffect(() => { updatePinnedPrompt() }, [renderedDisplayItems, updatePinnedPrompt])
   // The newest prompt above the loaded rows, which the page read carried
   // (api/promptAbove): the banner's answer while no loaded prompt is above the fold.
-  const promptAbove = usePromptAbove(activeSlot, cursorIsForActiveSlot && slotHasMore ? slotOldestIndex : null)
+  // Looked up by the first index of the rows drawn, which trail the list while a landed page waits to render.
+  const drawnPageStart = useDrawnPageStart(activeSlot, cursorIsForActiveSlot && slotHasMore ? slotOldestIndex : null, rowsTrailList)
+  const promptAbove = usePromptAbove(activeSlot, drawnPageStart)
   useEffect(() => {
     promptAboveRef.current = promptAbove?.message ?? null
     updatePinnedPrompt()
@@ -1003,12 +1020,14 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const { stableMsgKey, stableAnchorId, anchorAltId, prefetchStartIndex, virtualKey } = useStableRowKeys({
     renderedDisplayItems, appToolCallIds, activeSlot,
   })
+  // Set by the pins hook while a jump to a message is pending; read by the paging hook's scroll listener.
+  const jumpWalkingRef = useRef(false)
   const {
-    handleLoadEarlier, virt, isAtBottom, visibleDisplayItems, spinnerNearTop, reportSlashRefusal,
+    handleLoadEarlier, virt, isAtBottom, visibleDisplayItems, spinnerNearTop, reportSlashRefusal, noteReaderInput,
   } = useTranscriptPaging({
     dispatch, activeSlot, slotRunning, slotHasMore, scrollerRef, canMeasure, scrollerWidthBucket, vGetFollowRef, vScrollerElRef, lastRealInputAtRef, sentinelPagesSinceInputRef, walkPagesSinceInputRef,
     walkLastInputAtRef, vScrollToBottomRef, vFarmIsMeasuredRef, earlierBarInViewRef, mountIndexRef, estimateRowTopRef, displayItemsRef, setPinExpanded, setPinned, updatePinnedPrompt, isStreaming,
-    setRefusedPress, renderedDisplayItems, anchorAltId, prefetchStartIndex, stableAnchorId, virtualKey,
+    setRefusedPress, renderedDisplayItems, anchorAltId, prefetchStartIndex, stableAnchorId, virtualKey, jumpWalkingRef,
   })
   // A busy turn: steer into it, answer its question card, stop it, and the queued-message cards.
   const {
@@ -1046,10 +1065,10 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // composer's steer-only mode, so it steers where Send would steer. Assigned in
   // render so the voice callback (composerHost.ts) always reaches the latest send() and steer().
   voiceSubmitRef.current = () => {
-    // The composer is held (the Crew Mode switch in flight, or a crew member's
-    // closed conductor): an endpoint sends nothing. Dictation stops, its text
+    // The composer is held (the Crew Mode switch in flight, a crew member's closed
+    // conductor, or a closed session opening): an endpoint sends nothing. Dictation stops, its text
     // stays in the box, exactly as an upload hold does in send().
-    if (crewModeSwitching || crewRootClosed) { composerRef.current?.voice()?.disarmForSend(); return }
+    if (crewModeSwitching || crewRootClosed || openingSession) { composerRef.current?.voice()?.disarmForSend(); return }
     const slot = activeSlotRef.current
     // send() owns the disconnected guard and upload hold, so route either state there before steer() can consume the composer.
     if (!connected || isComposerSendHeld(slot) || isComposerSendHeld(composerSlotRef.current)) { void send(); return }
@@ -1073,20 +1092,36 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   )
   const {
     messageToDisplayIdx, navigateToTurn, chatNav, turnStepAnnouncement, chatPins, chatPinsLoading, isPinned, setPendingPinnedJump, handleEditLastRequest, handleJumpToPinnedMessage, handleJumpToQuote,
-    handleJumpToPin, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, handleShowPins, pinError, pinStatus, dismissPinStatus, quoteJumpFor, quoteMark,
+    handleJumpToPin, handleJumpToSearchHit, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, handleShowPins, pinError, pinStatus, dismissPinStatus, pageWalkShown, cancelPageWalk, quoteJumpFor, quoteMark,
   } = useTranscriptPins({
     embedded, dispatch, isMobile, activeSlot, messages, messagesRef, slotRunning, splitMode, crewWindow, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, activeViewIsBoundedPage,
-    isWelcomeState, activeSlotRemoteBound, scrollerRef, search, navToDisplayIndex, navToMessage, pinnedJumpChrome, scrollToPinnedPrompt, markStep, markJump, splitFeatureEnabled, regenerating, setEditLast, editSeqRef,
-    renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer: insertDashboardReply,
+    isWelcomeState, activeSlotRemoteBound, scrollerRef, search, navToDisplayIndex, navToMessage, pinnedJumpChrome, scrollToPinnedPrompt, rowOfMessage, markStep, markJump, splitFeatureEnabled, regenerating, setEditLast, editSeqRef,
+    renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer: insertDashboardReply, jumpWalkingRef,
   })
+  // The transcript's one older-messages spinner: for a page landing while the
+  // reader is near the top, and for the whole wait of any jump to a message.
+  // It lives in chrome that owns a line, never over the transcript: in the
+  // pinned card while one is shown; else, for a waiting jump, in the chat's
+  // title row (on a phone, the shell's top bar beside the title); and for a
+  // page landing near the top, in the earlier-messages bar at the top of the
+  // list. It is a sign, not a control: the reader's deliberate scroll ends a
+  // waiting jump, and ending it drops its in-flight page too, as the reader's
+  // scroll does for any page that is not a jump's.
+  const endPageWalk = useCallback(() => { cancelPageWalk(); abortActiveOlderFetch() }, [cancelPageWalk])
+  const olderSpinner = pageWalkShown || (loadingOlder && spinnerNearTop)
+    ? <OlderMessagesSpinner />
+    : null
+  useEndJumpOnScroll(pageWalkShown, liveScroller, endPageWalk)
+  const scrollTranscriptByReader = useReaderScrollBy(pageWalkShown, scrollTranscriptBy, endPageWalk)
   // The banner's jump. A prompt older than the loaded rows (PROMPT_ABOVE_IDX)
   // has no row to glide to, so the pinned-message jump pages older history in
-  // until it lands, with the "earlier messages" copy if the history is gone.
+  // until it lands, under the card as a loaded prompt lands, with the "earlier
+  // messages" copy if the history is gone.
   const jumpToBannerPrompt = useCallback((target: number) => {
     if (target !== PROMPT_ABOVE_IDX) { scrollToPinnedPrompt(target); return }
     const mid = pinned?.meta?.mid
     // The jump resolves by `mid` when there is one, else by `ts`.
-    if (typeof mid === 'string' || pinned?.ts) handleJumpToPinnedMessage(pinned?.ts ?? '', typeof mid === 'string' ? mid : undefined, { origin: 'earlier' })
+    if (typeof mid === 'string' || pinned?.ts) handleJumpToPinnedMessage(pinned?.ts ?? '', typeof mid === 'string' ? mid : undefined, { origin: 'earlier', landUnderCard: true })
   }, [scrollToPinnedPrompt, handleJumpToPinnedMessage, pinned?.ts, pinned?.meta])
   // The approval bar's "Show in chat", ?msg= deep links and Search all chats.
   useTranscriptJumps({
@@ -1104,26 +1139,39 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     markJump,
     handleJumpToPinnedMessage,
   })
+  // The history search's text, marked in this transcript while the search is
+  // open (`ChatHistorySearch` reports '' as it clears or closes).
+  const [historyTerm, setHistoryTerm] = useState('')
+  const transcriptHighlight = useMemo(() => ({
+    term: search.isOpen ? historyTerm : '', caseSensitive: false, currentMessageIdx: -1, currentOccurrenceIdx: -1,
+  }), [search.isOpen, historyTerm])
+  // "Show in chat" scrolls this transcript, which Split View does not draw.
+  const transcriptShown = !(splitMode && splitFeatureEnabled)
   // Quote and fork on the messages the history search previews,
   // offered where the transcript's own rows offer them.
   const closeHistorySearch = search.close
-  const historyActions = useMemo(() => ({
+  const historyActions = useMemo<ChatHistoryHostActions>(() => ({
+    onQueryChange: setHistoryTerm,
+    onShowInChat: transcriptShown ? (hit: ChatHistoryHit) => handleJumpToSearchHit(hit.ts ?? '', hit.mid) : undefined,
     onQuoteMessage: activeSlot && pageOwnsComposer ? messageQuote.quoteMessage : undefined,
     onForkMessage: embedded && !popout ? undefined : async (mid: string) => {
       const opened = await handleFork(0, mid)
       if (!opened) closeHistorySearch()
       return opened
     },
-  }), [activeSlot, pageOwnsComposer, messageQuote.quoteMessage, embedded, popout, handleFork, closeHistorySearch])
+  }), [activeSlot, pageOwnsComposer, messageQuote.quoteMessage, embedded, popout, handleFork, closeHistorySearch, transcriptShown, handleJumpToSearchHit])
+  const replyUnread = useReplyUnreadMark(activeSlot)
   const {
     activeSlotTitle, renderMessage, renderTurnItem, renderFarmItem,
   } = useTranscriptRendering({
+    ...replyUnread,
     embedded, mode, popout, filteredSlots, connected, activeSlot, voiceRecoverySlot, appToolCallIds, mcpAppPanel, messages, messagesRef, slotRunning, toolDisclosure, setToolDisclosureFor,
     activityOpen, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, chatConfig, activeSlotRemoteBound, automationId, setAutomationOpen, handleArtifactOpen, handleFileOpen,
     handleFolderOpen, handleOpenDiff, handleSubagentPanelOpen, sessionTitles, handleFork, forkDirectionChoice, highlightTs, landedTs, jumpMid, selectSessionTab, linkPreviewsOn, socialShareOn, connectionsUiOn, planTaskId, showRefusedPress, handleOpenCrewTab,
     decideRow, revealAppInPanel, lastTextIdx, regenerateIdx, regenerating, handleRegenerate, replacingMids, continuable, continuing, freshSession, handleContinue, handleFreshSession, repairImages, handleRepairImages, interrupted,
     openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openModelPickerFromError, openTurnLimitSetting, quoteWholeMessage, handleAsk, handleQuote, handleEditResend, editLast, farmPassRef,
-    handleEditConsumed, renderUserContentCb, transcriptHot, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
+    setProject, openProjectPickerFromError, projectLocked,
+    handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay: renderedTranscript.crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, turnLive, rowsShown: renderedTranscript.loaded && !rowsTrailList && renderedTranscript.messages.length > 0, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
     handleTogglePinForMessage, handleShowPins, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures,
     editSkillAgent: activeAgentName, editSkillProject: currentSlot?.project || '',
   })
@@ -1134,13 +1182,13 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   } = useSessionsDrawer({
     embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, personSlots, slotsLoaded, activeSlot, splitMode, crewWindow, activityOpen, showActionError, githubSourceHostsRef, hasBrowserTab,
     hasLiveAppTab, jiraSourceHostsRef, bitbucketServerSourceHostsRef, gerritSourceHostsRef, selectSource, setRevealedSources, setSourceDismissed, sourceHostsRef, tabsCtl, drawerPopRef, chatFolders, setSidebarPinned, sidebarPinned, sidebarPinnedRef,
-    sidebarAutoHidden, toggleAct,
+    sidebarAutoHidden, toggleAct, openingSince: openingSession?.startedAt,
   })
   // Desktop: a two-finger trackpad swipe drags the right side panel.
   const panelTrackpad = useChatPanelTrackpadSwipe({
     isMobile, embedded, activitySlot, activityOpen, sidePanelDock, toggleAct, dispatch, activeSlot: activeSlot ?? null,
   })
-  // "Open Sidebar Sessions in a Session Tab" (Settings > Chat > Sessions). A
+  // "Open Sessions in Their Own Tab" (Settings > Chat > Sessions). A
   // sidebar row's click, Enter/Space and source chip all call `onSelectSlot`
   // after their `switchSlot`, so one handler covers each; the flyout below is
   // the same list while the sidebar is collapsed.
@@ -1206,6 +1254,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     projectLocked,
     activeTip,
     dismissTip,
+    tipError,
     onSendNow: sendNowAfterRace,
   })
   const composerSessionControls = useSessionControlChips({ sessionControls, openSessionControl, activeSlot, sessionControlStatuses })
@@ -1224,22 +1273,44 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     </>
   ), [composerAbove, deliveryStrip.show, deliveryStrip.onDismiss])
 
+  // A pin line opens this page's side panel at its pin, switching to the line's chat first.
+  const revealPinnedMemory = useCallback((slot: string, pin: { kind: string; id: string }) => {
+    openPinnedMemory(dispatch, slot, activeSlot ?? null, pin)
+  }, [dispatch, activeSlot])
   // Split View's "show this session in that pane", for the sidebar's drop on a pane.
   const paneDropRef = useRef<((leafId: string, slot: string) => void) | null>(null)
   const showSessionInPane = useCallback((leafId: string, slot: string) => paneDropRef.current?.(leafId, slot), [])
+  // One title row whether the chat under it is open or, with none open, still opening: the
+  // title stands where it stays.
+  const titleRow = titleSlot && (
+    <ChatTitleOverlay
+      embedMode={embedMode} popout={popout} activeSlot={titleSlot} held={!!openingSession} dispatch={dispatch} filteredSlots={filteredSlots} isMobile={isMobile} titleInTopbar={titleInTopbar}
+      activityOpen={activityOpen} setActionError={setActionError} showActionError={showActionError} onPinCollapsedHeight={onPinCollapsedHeight} pinCardRef={pinCardRef}
+      pinExpanded={pinExpanded} pinFoldRef={pinFoldRef} pinned={openingSession ? null : pinned} pinnedSpinner={pinned ? olderSpinner : null} headerSpinner={!pinned && pageWalkShown && !titleInTopbar ? olderSpinner : null} scrollToPinnedPrompt={jumpToBannerPrompt} scrollTranscriptBy={scrollTranscriptByReader} noteReaderInput={noteReaderInput} setPinExpanded={setPinExpanded}
+      activePoppedOut={activePoppedOut} focusActivePopout={focusActivePopout} openActivePopout={openActivePopout} returnSelfToMain={returnSelfToMain} splitFeatureEnabled={splitFeatureEnabled}
+      currentSlot={openingSession ? undefined : currentSlot} headerColorStyle={openingSession ? undefined : headerColorStyle} headerBand={headerBand} effectiveMode={effectiveMode} title={title} activeIsSplitAnchor={activeIsSplitAnchor} editingTitle={editingTitle} enterSplit={enterSplit}
+      setEditingTitleSlot={setEditingTitleSlot} setSidebarPinned={setSidebarPinned} sidebarAutoHidden={sidebarAutoHidden} sidebarPinned={sidebarPinned} sidePanelDock={sidePanelDock}
+      splitAnchorForActive={splitAnchorForActive} toggleAct={toggleAct} openSidebar={openSidebar} sidebarOnScreen={sidebarOnScreen} sidebarOpen={sidebarOpen}
+      sidePanelWantsMount={sidePanelWantsMount} mobileNewSessionItem={mobileNewSessionItem} mobileSessionsToggle={mobileSessionsToggle}
+      onPromote={promote} promoting={promoting} onOpenSearch={search.open}
+    />
+  )
   return (
+    <PinnedMemoryRevealContext.Provider value={revealPinnedMemory}>
+    {/* A file link's menu pops the file out for the chat this page's side panel opens it for. */}
+    <FilePopoutHost slot={activeSlot ?? null}>
     <ChatPageFrame
       embedded={embedded} activeSlot={activeSlot} chatConfig={chatConfig} jiraSourceHosts={jiraSourceHosts} runInTerminalScope={runInTerminalScope} activitySlot={activitySlot}
       chatContainerRef={chatContainerRef} closedSessionActions={closedSessionActions} sidebarFolderActions={sidebarFolderActions}
     >
       <SessionsSidebarChrome
-        embedMode={embedMode} mode={mode} activeSlot={activeSlot} transcriptShown={renderedTranscript.loaded} connected={connected} creatingSlot={creatingSlot} dispatch={dispatch} filteredSlots={filteredSlots} personSlots={personSlots} isMobile={isMobile}
-        keyboardInset={keyboardInset} mobileNavRail={mobileNavRail} surfaceUnreadSlots={surfaceUnreadSlots} titleInTopbar={titleInTopbar} topbarSlot={topbarSlot} topbarTrailSlot={topbarTrailSlot}
+        embedMode={embedMode} mode={mode} activeSlot={activeSlot} titleSlot={titleSlot} transcriptShown={renderedTranscript.loaded} connected={connected} creatingSlot={creatingSlot} dispatch={dispatch} filteredSlots={filteredSlots} personSlots={personSlots} isMobile={isMobile}
+        keyboardInset={keyboardInset} mobileNavRail={mobileNavRail} surfaceUnreadSlots={surfaceUnreadSlots} titleInTopbar={titleInTopbar} topbarSlot={topbarSlot} topbarTrailSlot={topbarTrailSlot} topbarSpinner={!pinned && pageWalkShown && titleInTopbar ? olderSpinner : null}
         vv={vv} activityOpen={activityOpen} selectFromSidebar={selectFromSidebar} history={history} historyHasMore={historyHasMore} navigateToEmbeddedSlot={navigateToEmbeddedSlot}
         openEmbeddedCrewWindow={openEmbeddedCrewWindow} splitMode={splitMode} defaultAgent={defaultAgent} installedAgents={installedAgents} sidebarAgents={sidebarAgents} sidebarChoices={sidebarChoices}
-        setActionError={setActionError} showActionError={showActionError} canStageSessionRef={canStageSessionRef} chatPaneEl={chatPaneEl} stageSessionRef={stageSessionRef}
+        setActionError={setActionError} showActionError={showActionError} canStageSessionRef={canStageSessionRef && !openingSession} chatPaneEl={chatPaneEl} stageSessionRef={stageSessionRef}
         openSlotInNewTab={openSlotInNewTab} ownsSessionTabs={ownsSessionTabs} activePoppedOut={activePoppedOut} focusActivePopout={focusActivePopout} openActivePopout={openActivePopout}
-        splitFeatureEnabled={splitFeatureEnabled} currentSlot={currentSlot} effectiveMode={effectiveMode} title={title} activeIsSplitAnchor={activeIsSplitAnchor} editingTitle={editingTitle}
+        splitFeatureEnabled={splitFeatureEnabled} currentSlot={currentSlot} sessionOpening={!!openingSession} effectiveMode={effectiveMode} title={title} activeIsSplitAnchor={activeIsSplitAnchor} editingTitle={editingTitle}
         enterSplit={enterSplit} setEditingTitleSlot={setEditingTitleSlot} setSidebarDragging={setSidebarDragging} setSidebarWidth={setSidebarWidth} sidebarAutoHidden={sidebarAutoHidden}
         sidebarDragging={sidebarDragging} splitAnchorForActive={splitAnchorForActive} effectiveSidebarWidth={effectiveSidebarWidth} toggleAct={toggleAct} winW={winW} closeSidebar={closeSidebar}
         containerH={containerH} drawerDragging={drawerDragging} drawerMounted={drawerMounted} drawerPanelRef={drawerPanelRef} drawerScrim={drawerScrim} drawerScrimRef={drawerScrimRef}
@@ -1255,13 +1326,13 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
 
       {/* Chat pane */}
       {embedMode !== 'sessions' && (
-      <div ref={setChatPaneEl} data-chat-scope="" onPointerDownCapture={launchedDraftInteracted} onKeyDownCapture={launchedDraftInteracted} onInputCapture={launchedDraftInteracted} onChangeCapture={launchedDraftInteracted} className={`relative flex flex-col ${embedded || popout ? 'bg-bg ' : ''}min-w-0 min-h-0 h-full overflow-hidden ${(activityOpen && !activitySlot) || search.isOpen ? 'flex-[1_1_60%]' : 'flex-1'}`} style={{ transition: 'flex 0.2s', ...(!sidebarOpen && !isMobile ? { marginLeft: -COLLAPSED_PANE_RECLAIM_PX } : {}), '--mc-content-width': chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, isMobile).messages, '--mc-input-width': chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, isMobile).input } as React.CSSProperties}>
+      <div ref={setChatPaneEl} data-chat-scope="" onPointerDownCapture={launchedDraftInteracted} onKeyDownCapture={launchedDraftInteracted} onInputCapture={launchedDraftInteracted} onChangeCapture={launchedDraftInteracted} className={`relative flex flex-col ${embedded || popout ? 'bg-bg ' : ''}min-w-0 min-h-0 h-full overflow-hidden ${(activityOpen && !activitySlot) || search.isOpen ? 'flex-[1_1_60%]' : 'flex-1'}`} style={{ transition: 'flex 0.2s', ...(!sidebarOpen && !isMobile && !(splitMode && splitFeatureEnabled) ? { marginLeft: -COLLAPSED_PANE_RECLAIM_PX } : {}), '--mc-content-width': chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, isMobile).messages, '--mc-input-width': chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, isMobile).input } as React.CSSProperties}>
         <ChatPaneChrome
           embedded={embedded} activeSlot={activeSlot} connected={connected} dispatch={dispatch} isMobile={isMobile} navigate={navigate} provider={provider} setVoiceRecoverySlot={setVoiceRecoverySlot}
           switchSlotGone={switchSlotGone} retryOpen={retryOpen} titleInTopbar={titleInTopbar} undeletableHistory={undeletableHistory} unresumableResume={unresumableResume} crewWindow={crewWindow} messages={messages}
           slotRunning={slotRunning} splitMode={splitMode} selectionCapabilitiesQ={selectionCapabilitiesQ} actionError={actionError} setActionError={setActionError} setUploadError={setUploadError}
           setUploadHint={setUploadHint} snipFrame={snipFrame} uploadError={uploadError} uploadHint={uploadHint} handleSnipCancel={handleSnipCancel} handleSnipComplete={handleSnipComplete}
-          closeSessionTab={closeSessionTab} openShortNameMatch={openShortNameMatch} resumeSidClosed={resumeSidClosed} ownsSessionTabs={ownsSessionTabs} selectSessionTab={selectSessionTab} sessionTabs={sessionTabs}
+          closeSessionTab={closeSessionTab} openShortNameMatch={openShortNameMatch} resumeSidClosed={resumeSidClosed} ownsSessionTabs={ownsSessionTabs} selectSessionTab={selectSessionTab} sessionTabs={sessionTabs} sessionOpening={!!openingSession}
           setSidError={setSidError} setSidMatches={setSidMatches} sidError={sidError} sidMatches={sidMatches} splitFeatureEnabled={splitFeatureEnabled} chipDefault={chipDefault}
           dismissPinStatus={dismissPinStatus} pinError={pinError} pinStatus={pinStatus} inlineSidePanelShowing={inlineSidePanelShowing} openSidebar={openSidebar} sidebarOpen={sidebarOpen}
           COLLAPSED_SESSION_TABS_INSET={COLLAPSED_SESSION_TABS_INSET}
@@ -1288,7 +1359,10 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
             // would be rejected and blank that pane until reconnect.
             onFolderOpen={connected ? handleFolderOpen : undefined}
             onOpenCrewTab={handleOpenCrewTab}
+            // The single-chat surface's own opener and rule (transcriptRendering).
+            onOpenCapabilities={embedded || popout ? undefined : openMemberCapabilities}
             carryHostDraft={carryHostDraft}
+            draftHost={paneDraftHost}
             // The single-chat surface's own sign-in rule (transcriptRendering).
             noSignIn={embedded || popout}
             onClose={() => setSplitMode(false)}
@@ -1304,6 +1378,11 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               if (anchorTs) setPendingPinnedJump({ slotKey: slot, messageTs: anchorTs, mid: anchorMid, origin: 'earlier' })
             }}
           />
+        ) : !activeSlot && openingSession ? (
+          <div className="relative flex-1 min-h-0" {...READ_ONLY_DROP}>
+            <div className="contents" {...heldWhile(true)}>{titleRow}</div>
+            <OpeningSessionCover session={openingSession} />
+          </div>
         ) : !activeSlot ? (
           <ChatEmptyState
             mode={mode} dispatch={dispatch} pendingAgent={pendingAgent} pendingAgentKindRef={pendingAgentKindRef} pendingModel={pendingModel} newSessionRef={newSessionRef}
@@ -1312,43 +1391,43 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
           />
         ) : (
           <JumpRevealContext.Provider value={jumpReveal}>
-          <div className="relative flex flex-col flex-1 min-h-0" {...dropTargetProps}>
-            <ChatTitleOverlay
-              embedMode={embedMode} popout={popout} activeSlot={activeSlot} dispatch={dispatch} filteredSlots={filteredSlots} isMobile={isMobile} titleInTopbar={titleInTopbar}
-              activityOpen={activityOpen} setActionError={setActionError} showActionError={showActionError} onPinCollapsedHeight={onPinCollapsedHeight} pinCardRef={pinCardRef}
-              pinExpanded={pinExpanded} pinFoldRef={pinFoldRef} pinned={pinned} scrollToPinnedPrompt={jumpToBannerPrompt} scrollTranscriptBy={scrollTranscriptBy} setPinExpanded={setPinExpanded}
-              activePoppedOut={activePoppedOut} focusActivePopout={focusActivePopout} openActivePopout={openActivePopout} returnSelfToMain={returnSelfToMain} splitFeatureEnabled={splitFeatureEnabled}
-              currentSlot={currentSlot} headerColorStyle={headerColorStyle} headerBand={headerBand} effectiveMode={effectiveMode} title={title} activeIsSplitAnchor={activeIsSplitAnchor} editingTitle={editingTitle} enterSplit={enterSplit}
-              setEditingTitleSlot={setEditingTitleSlot} setSidebarPinned={setSidebarPinned} sidebarAutoHidden={sidebarAutoHidden} sidebarPinned={sidebarPinned} sidePanelDock={sidePanelDock}
-              splitAnchorForActive={splitAnchorForActive} toggleAct={toggleAct} openSidebar={openSidebar} sidebarOnScreen={sidebarOnScreen} sidebarOpen={sidebarOpen}
-              sidePanelWantsMount={sidePanelWantsMount} mobileNewSessionItem={mobileNewSessionItem} mobileSessionsToggle={mobileSessionsToggle}
-              onPromote={promote} promoting={promoting} onOpenSearch={search.open}
-            />
+          <KeyboardChatViewport className="relative flex flex-col flex-1 min-h-0" {...(openingSession ? READ_ONLY_DROP : dropTargetProps)}>
+            {/* No box of its own: what it holds is laid out as the pane's own children. */}
+            <div className="contents" {...heldWhile(!!openingSession)}>
+            {titleRow}
             <ChatDropOverlay active={dragOver} />
+            {/* The open history search's text, marked in the rows as the
+                preview marks it; no current match, so nothing here scrolls. */}
+            <SearchHighlightContext.Provider value={transcriptHighlight}>
+            <CronForkProvider fork={forkWholeChat}>
             <ChatTranscriptView
               embedded={embedded} popout={popout} steerOnly={!!(currentCrewRoot && currentSlot)} activeSlot={activeSlot} appToolCallIds={appToolCallIds} titleInTopbar={titleInTopbar} workerBreadcrumb={workerBreadcrumb} activityOpen={activityOpen}
               completedTurnCount={completedTurnCount} cursorIsForActiveSlot={cursorIsForActiveSlot} kiroCrewVersion={kiroCrewVersion} loadingOlder={loadingOlder} olderFailed={olderFailed}
-              setTurnDisclosureFor={setTurnDisclosureFor} slotHasMore={slotHasMore} slotLoading={slotLoading} slotRunning={slotRunning} slotState={slotState} environmentStart={environmentStart} slotStopping={slotStopping}
-              slotSwitchTarget={slotSwitchTarget} turnDisclosure={turnDisclosure} turnRowMayBeLive={turnRowMayBeLive} setInput={setInput} isWelcomeState={transcriptWelcome} crewModeOn={crewModeOn || crewWelcomeHeld} openTaskBoard={openTaskBoard} chatConfig={chatConfig}
+              setTurnDisclosureFor={setTurnDisclosureFor} slotHasMore={slotHasMore} slotLoading={slotLoading || transcriptAway} slotRunning={slotRunning} slotState={slotState} environmentStart={environmentStart} slotStopping={slotStopping}
+              slotSwitchTarget={slotSwitchTarget} turnDisclosure={turnDisclosure} turnRowMayBeLive={turnRowMayBeLive} setInput={setInput} sendCard={cardMaySend(connected, { memorySwitching, crewModeSwitching, crewRootClosed, typingLock, composerOptimizing, sendHeld, noChat: !activeSlot }) ? send : undefined} isWelcomeState={transcriptWelcome} crewModeOn={crewModeOn || crewWelcomeHeld} openTaskBoard={openTaskBoard} chatConfig={chatConfig}
               scrollerRef={scrollerRef} bindScroller={bindScroller} handleSurveyLayoutChange={handleSurveyLayoutChange} onScrollPin={onScrollPin} pinned={pinned} decideRow={decideRow}
               currentSlot={currentSlot} projectDir={transcriptProjectDir} regenerating={regenerating} sendUnconfirmed={sendUnconfirmed} dockH={dockH} lastRole={lastRole} streamTick={streamTick}
               footerActivityKey={!slotLoading && slotSwitchTarget !== activeSlot && (slotRunning || !currentSlot?.preparing) ? transcriptActivityKey(messages) : undefined}
               footerSentHere={turnSentHere(messages)}
               footerToolsReturned={footerToolsReturned}
+              tipTurnId={tipTurnId}
               liveFoot={<EngineSubagentLiveCard slot={activeSlot} running={slotRunning} turnMark={`${currentSlot?.turn_gen ?? ''}:${currentSlot?.turn ?? ''}`} />}
-              toggleAct={toggleAct} renderedDisplayItems={renderedDisplayItems} stableMsgKey={stableMsgKey} virtualKey={virtualKey} handleLoadEarlier={handleLoadEarlier}
-              spinnerNearTop={spinnerNearTop} virt={virt} visibleDisplayItems={visibleDisplayItems} chatNav={chatNav} navigateToTurn={navigateToTurn} turnStepAnnouncement={turnStepAnnouncement} announcement={announcement}
+              toggleAct={toggleAct} renderedDisplayItems={renderedDisplayItems} turnLive={turnLive} stableMsgKey={stableMsgKey} virtualKey={virtualKey} handleLoadEarlier={handleLoadEarlier}
+              barSpinner={pinned || pageWalkShown ? null : olderSpinner} virt={virt} visibleDisplayItems={visibleDisplayItems} chatNav={chatNav} navigateToTurn={navigateToTurn} turnStepAnnouncement={turnStepAnnouncement} announcement={announcement}
               renderFarmItem={renderFarmItem} renderMessage={renderMessage} renderTurnItem={renderTurnItem}
             />
+            </CronForkProvider>
+            </SearchHighlightContext.Provider>
             {/* An app's ChatPanel reports the rows this transcript drew, from the committed snapshot. */}
             {/* Not while a reading-position restore hides the rows behind the skeleton (ChatTranscriptView). */}
             <DrawnTranscriptReport messages={renderedTranscript.messages} loaded={renderedTranscript.loaded && !virt.restoreGate} />
             <ConductorModeEffect />
+            <div className={dockWhile(!!openingSession)}>
             <ComposerDockView
               embedded={embedded} forkUnavailable={forkUnavailable} mode={mode} activeSlot={activeSlot} connected={connected} dispatch={dispatch} navigate={navigate} provider={provider}
               activityOpen={activityOpen} composerBusy={composerBusy} contextPct={contextPct} contextTokens={contextTokens} knowledgeFetch={knowledgeFetch} messages={messages}
               pendingFollowup={pendingFollowup} pendingQuestion={pendingQuestion} projectLocked={projectLocked} restoredQuestionNotice={restoredQuestionNotice} sentMessages={sentMessages}
-              slotRunning={slotRunning} slotStopping={slotStopping} composerDraft={composerDraft} historySuggestions={historySuggestions} showHistorySuggestions={showHistorySuggestions}
+              slotRunning={slotRunning} slotStopping={slotStopping} composerDraft={composerDraft}
               closeSidePanel={toggleAct}
               chatConfig={chatConfig} agentDropdown={agentDropdown} agentDropdownRef={agentDropdownRef} agentFilter={agentFilter} agentInputRef={agentInputRef} defaultAgent={defaultAgent}
               defaultAgentFailed={defaultAgentFailed} effectiveAgents={effectiveAgents} filteredAgents={pickerAgents} installedAgents={installedAgents} setAgentDropdown={setAgentDropdown}
@@ -1364,7 +1443,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               anchorAgentBtn={anchorAgentBtn} projectPickerOpen={projectPickerOpen} setProjectPickerOpen={setProjectPickerOpen} anchorProjectBtn={anchorProjectBtn} projectBtnRect={projectBtnRect}
               pendingDirs={pendingDirs} composerRef={composerRef} composerVoiceOptions={composerVoiceOptions} isMac={isMac} composerUploadFiles={composerUploadFiles}
               dropTargetProps={dropTargetProps} handleCapture={handleCapture} handleFileOpen={handleFileOpen} handleOptimizeResult={handleOptimizeResult} tabsCtl={tabsCtl}
-              sendHeld={sendHeld} composerBandRef={composerBandRef} scrollBottom={scrollBottom} handleResumeSession={handleResumeSession}
+              sendHeld={sendHeld} composerBandRef={composerBandRef} scrollBottom={scrollBottom}
               composerRootChange={composerRootChange} composerUserEdit={composerUserEdit} followUpMulti={followUpMulti} followUpOptions={followUpOptions} followUpPicked={followUpPicked}
               followUpPickedRef={followUpPickedRef} followUpSourceKey={followUpSourceKey} followUpNotes={followUpNotes} toggleFollowUpOption={toggleFollowUpOption} dashCfg={dashCfg} jevAutoConsented={jevAutoConsented}
               refusedPress={refusedPress} setRefusedPress={setRefusedPress} send={send} composerSend={composerSend} pickModel={pickModel} setProject={setProject} projectSwitching={projectSwitching} switchAgent={pickAgent} currentSlot={currentSlot}
@@ -1405,7 +1484,10 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               steerWorker={currentCrewRoot && currentSlot ? (currentSlot.title || i18nT('commandCenter.worker_untitled')) : undefined}
               steerWorkerRoot={currentCrewRoot}
             />
-          </div>
+            </div>
+            </div>
+            {openingSession && <OpeningSessionCover session={openingSession} gutter={dockGutter} />}
+          </KeyboardChatViewport>
           </JumpRevealContext.Provider>
         )}
       </div>
@@ -1420,8 +1502,10 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
         chatNav={chatNav} chatPins={chatPins} chatPinsLoading={chatPinsLoading} handleJumpToPin={handleJumpToPin} handlePutPinInComposer={pageOwnsComposer ? handlePutPinInComposer : undefined} handleUnpinById={handleUnpinById} historyActions={historyActions}
         activeSlotTitle={activeSlotTitle} activitySlot={activitySlot} refreshActivitySlot={refreshActivitySlot} embedded={!!embedded || !!popout} chatPaneEl={chatPaneEl} hasTaskDashboard={hasTaskDashboard} sidebarOpen={sidebarOpen} sideOverlayPanelRef={sideOverlayPanelRef}
         sideOverlayPhase={sideOverlayPhase} sideOverlayX={sideOverlayX} panelFillWidth={panelFillWidth} panelMaximized={panelMaximized}
-        pinSummary={sidePanelPinSummary} trackpad={panelTrackpad}
+        pinSummary={sidePanelPinSummary} trackpad={panelTrackpad} sideTerminalAsk={sideTerminalAsk} dropSideTerminalAsk={dropSideTerminalAsk}
       />
     </ChatPageFrame>
+    </FilePopoutHost>
+    </PinnedMemoryRevealContext.Provider>
   )
 }

@@ -226,12 +226,18 @@ def named(store: Any, plan: dict, entries: list) -> dict:
     A hand pick (with its kind) is copied as is. A graph box's id (kind
     ``None``) is copied when the box's query and filters, read on Start's
     clock, still take it. Returns ``{"rows": [(kind, id)], "deleted": n}``,
-    counting the rows forgotten after Start.
+    counting the rows forgotten after Start, plus ``revisions`` for hand picks
+    that carry one (``[kind, id, revision]``).
     """
     from kiro_crew import memory_edit as edit
 
     if plan.get("query") is None:
-        return {"rows": [tuple(entry) for entry in entries], "deleted": 0}
+        # A card-started pick carries the revision the person reviewed as a third field.
+        return {
+            "rows": [(entry[0], entry[1]) for entry in entries],
+            "deleted": 0,
+            "revisions": {(e[0], e[1]): e[2] for e in entries if len(e) > 2},
+        }
     query, filters, excluded = _filter(plan)
     now = datetime.fromisoformat(plan["now"])
     wanted = [pair for entry in entries for pair in _candidates(entry)]
@@ -281,10 +287,18 @@ def plan(store: Any, selection: Any, now: str) -> tuple[tuple[dict, dict, int], 
     filters = query.get("filters") or {}
     if "box" not in filters:
         return jobs.rows_plan(query, exclude, pin(store), now), None
-    # With search words, only the box's lit matches: what the graph counted.
-    inside = edit._with_box(store, filters, query.get("q") or "")[memory_record_facets.BOX_IDS]
+    # With search words, only the box's lit matches: what the graph counted, in the
+    # search's mode. Over a search by meaning those ids are the whole selection: the
+    # words are not matched as words again at each id.
+    meaning = bool(query.get("meaning"))
+    inside = edit._with_box(store, filters, query.get("q") or "", meaning=meaning)[
+        memory_record_facets.BOX_IDS
+    ]
     rest = {key: value for key, value in filters.items() if key not in _BOX_KEYS}
-    terms = {key: value for key, value in query.items() if key != "filters"}
+    terms = {key: value for key, value in query.items() if key not in {"filters", "meaning"}}
+    if meaning:
+        # The ids already answer the meaning; empty words take every one of them.
+        terms["q"] = ""
     if rest:
         terms["filters"] = rest
     entries = [[None, identity] for identity in sorted(inside)]

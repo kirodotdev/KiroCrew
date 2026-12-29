@@ -1,0 +1,2 @@
++49
+The credential-mint check also judges the plain-only lexical fold (_fold_plain_literals_lexically, yielded by _literal_folds) when a payload does not parse, so the lexical fold that reads every literal form can only add refusals: a prefixed piece on each side of a run cannot fold the module name out of the view the check reads.

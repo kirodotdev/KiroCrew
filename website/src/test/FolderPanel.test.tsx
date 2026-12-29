@@ -230,15 +230,15 @@ describe('FolderPanel', () => {
     await waitFor(() => expect(within(menu).getByRole('menuitem', { name: label })).toBeTruthy())
   })
 
-  it('opens the folder in the chosen remote editor, as a folder link with no line suffix', async () => {
+  it('opens the folder in the chosen remote editor in a new window, with no line suffix', async () => {
     vi.spyOn(api, 'browseFiles').mockResolvedValue(LISTING)
     brandingEnv.remoteEditor = 'kiro'
     brandingEnv.remoteEditorHost = 'dev-box'
     renderWithProviders(<FolderPanel path="/Users/me/ws" onClose={vi.fn()} />)
     const menu = await openMoreMenu()
-    const link = within(menu).getByRole('menuitem', { name: 'Open in Kiro' })
+    const link = within(menu).getByRole('menuitem', { name: 'Open in Kiro IDE' })
     expect(link.tagName).toBe('A')
-    expect(link.getAttribute('href')).toBe('kiro://vscode-remote/ssh-remote+dev-box/Users/me/ws')
+    expect(link.getAttribute('href')).toBe('kiro://vscode-remote/ssh-remote+dev-box/Users/me/ws?windowId=_blank')
   })
 
   it('keeps the header to Refresh plus one overflow trigger holding Reveal and the editor link', async () => {
@@ -254,7 +254,7 @@ describe('FolderPanel', () => {
     expect(actions.map(el => el.getAttribute('aria-label'))).toEqual(['Refresh', 'More actions'])
     expect(within(row).queryByRole('link')).toBeNull()
     const menu = await openMoreMenu()
-    expect(within(menu).getAllByRole('menuitem').map(el => el.textContent)).toEqual(['Show in file manager', 'Open in Kiro'])
+    expect(within(menu).getAllByRole('menuitem').map(el => el.textContent)).toEqual(['Show in file manager', 'Open in Kiro IDE'])
   })
 
   it('offers no remote editor link while no editor is picked', async () => {

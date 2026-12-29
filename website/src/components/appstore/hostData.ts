@@ -6,7 +6,8 @@ import { i18nT } from '../../i18n/t'
  * grants nothing, so it is never shown as if it did.
  */
 export const HOST_DATA_ENTRIES = [
-  'awsProfiles.read', 'awsProfiles.edit', 'artifacts.read', 'export.snapshot', 'export.sessions', 'export.conversations',
+  'awsProfiles.read', 'awsProfiles.edit', 'artifacts.read', 'export.snapshot', 'export.sessions',
+  'export.sessions.attachments', 'export.conversations',
 ] as const
 
 export type HostDataEntry = (typeof HOST_DATA_ENTRIES)[number]
@@ -32,6 +33,7 @@ export function hostDataLine(entry: HostDataEntry): string {
     case 'artifacts.read': return i18nT('components.appstore.trustAppModal.host_data_artifacts_read')
     case 'export.snapshot': return i18nT('components.appstore.trustAppModal.host_data_export_snapshot')
     case 'export.sessions': return i18nT('components.appstore.trustAppModal.host_data_export_sessions')
+    case 'export.sessions.attachments': return i18nT('components.appstore.trustAppModal.host_data_export_sessions_attachments')
     case 'export.conversations': return i18nT('components.appstore.trustAppModal.host_data_export_conversations')
   }
 }

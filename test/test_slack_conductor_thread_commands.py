@@ -175,10 +175,86 @@ def test_a_public_channel_needs_the_opt_in(monkeypatch, dashboard):
     assert _refusal(_Slack(), PUBLIC) == ("", ROOM_PUBLIC)
 
 
-@pytest.mark.parametrize("shared", [True, None])
-def test_a_shared_or_unknown_channel_is_refused(monkeypatch, dashboard, shared):
+@pytest.mark.parametrize(
+    ("shared", "why"),
+    [
+        (True, "shared with another organisation (Slack Connect)"),
+        (None, "Slack did not say whether the channel is shared"),
+    ],
+)
+def test_a_shared_or_unknown_channel_is_refused(monkeypatch, dashboard, shared, why):
     _room(monkeypatch, shared=shared)
-    assert "shared outside this workspace" in _refusal(_Slack())[0]
+    assert why in _refusal(_Slack())[0]
+
+
+#: The flags of a channel shared only between workspaces of one Enterprise org.
+_ORG_ONLY = {
+    "is_shared": True,
+    "is_org_shared": True,
+    "is_ext_shared": False,
+    "is_pending_ext_shared": False,
+    "is_archived": False,
+    "is_mpim": False,
+}
+
+
+def _answers(monkeypatch, raw: dict[str, Any]) -> None:
+    """``conversations.info`` answers *raw* for every channel, parsed as in production."""
+    from kiro_crew.slack.code_channels import client as cc_client
+
+    async def info(channel: str) -> ChannelInfo:
+        return cc_client.parse_channel_info(channel, raw)
+
+    fake = SimpleNamespace(channel_info=info)
+    monkeypatch.setattr(cc_client.CodeChannelsClient, "from_slack", classmethod(lambda c, s: fake))
+
+
+@pytest.mark.parametrize(
+    ("raw", "public", "expected"),
+    [
+        ({**_ORG_ONLY, "is_private": True}, False, ("", ROOM_PRIVATE)),
+        ({**_ORG_ONLY, "is_private": False}, True, ("", ROOM_PUBLIC)),
+        ({**_ORG_ONLY, "is_private": False}, False, "public channels are off"),
+        ({**_ORG_ONLY, "is_private": True, "is_archived": True}, True, "archived"),
+        ({**_ORG_ONLY, "is_private": True, "is_mpim": True}, True, "a group DM"),
+        ({**_ORG_ONLY, "is_ext_shared": True}, True, "(Slack Connect)"),
+        ({**_ORG_ONLY, "is_org_shared": False, "is_ext_shared": True}, True, "(Slack Connect)"),
+        ({**_ORG_ONLY, "is_pending_ext_shared": True}, True, "(Slack Connect)"),
+        ({**_ORG_ONLY, "is_ext_ws_shared": True}, True, "(Slack Connect)"),
+        ({"is_shared": True, "is_archived": False, "is_mpim": False}, True, "did not say"),
+        ({**_ORG_ONLY, "is_pending_ext_shared": None}, True, "did not say"),
+        ({"is_archived": False, "is_mpim": False}, True, "did not say"),
+        ({**_ORG_ONLY, "is_shared": False, "is_org_shared": False}, True, ("", ROOM_PUBLIC)),
+    ],
+    ids=[
+        "org-private",
+        "org-public",
+        "org-public-opt-in-off",
+        "org-archived",
+        "org-group-dm",
+        "connect-and-org",
+        "connect",
+        "connect-pending",
+        "external-workspace",
+        "umbrella-flag-only",
+        "pending-flag-missing",
+        "no-flags",
+        "not-shared",
+    ],
+)
+def test_an_org_share_is_judged_as_its_room_and_an_outside_share_is_refused(
+    monkeypatch, dashboard, raw, public, expected
+):
+    monkeypatch.setattr(cc_binding, "live_config", lambda orch=None: _cfg(public=public))
+    _answers(monkeypatch, raw)
+    got = _refusal(_Slack(), PUBLIC)
+    if isinstance(expected, tuple):
+        assert got == expected
+    else:
+        assert expected in got[0] and got[1] == ""
+    if "Slack Connect" in got[0]:
+        outside = ("is_ext_shared", "is_pending_ext_shared", "is_ext_ws_shared")
+        assert any(raw.get(flag) for flag in outside)
 
 
 @pytest.mark.parametrize("channel", ["G0GROUPDM01", "C0GROUPDM01"])

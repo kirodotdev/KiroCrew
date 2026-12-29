@@ -6,11 +6,14 @@ jobs to remove." and every tool that takes a job id "job not found", while the j
 untouched in the file. Only ``cron_add`` said why. Each test drives the real
 ``POST /api/crons/tools`` route against a real ``CronService`` on the test's data home;
 only the transport attestation of the caller's session is stubbed, as
-``test_cron_tool_chat_folder`` does.
+``test_cron_tool_chat_folder`` does. The last tests drive the three readers that do not
+go through that route: the tools run in-process when no gateway answers, the chat
+``cron list`` command and ``kirocrew cron list``.
 """
 
 from __future__ import annotations
 
+import argparse
 from typing import Any
 
 import pytest
@@ -18,10 +21,11 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 
-from kiro_crew import mcp_cron_tool_list, mcp_shared, member_memory_auth
+from kiro_crew import cli_commands, mcp_cron, mcp_cron_tool_list, mcp_shared, member_memory_auth
 from kiro_crew.config.loader import config_dir
 from kiro_crew.cron import CronService
 from kiro_crew.dashboard.handlers import cron
+from kiro_crew.messaging.commands import cron_command_reply
 
 pytestmark = pytest.mark.asyncio
 
@@ -190,3 +194,54 @@ async def test_the_tools_work_again_once_the_store_is_readable(state) -> None:
 
     assert job_id in await _tool(state, "cron_list", {})
     assert await _tool(state, "cron_pause", {"job_id": job_id}) == f"Paused job: {job_id}"
+
+
+@pytest.mark.parametrize("tool", sorted(set(_SCHEMAS) - {"cron_add"}))
+async def test_a_tool_run_in_process_names_the_unreadable_store(
+    state, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    """The attended ``kirocrew chat`` path: no gateway answered, so the tool runs here."""
+    job_id = await _add_job(state)
+    _store_path().write_bytes(b"{ not json")
+    arguments = _arguments(tool, job_id)
+    if tool == "cron_update":
+        arguments["name"] = "renamed"
+    monkeypatch.setenv("KIROCREW_SESSION_KEY", "cli_chat")
+
+    reply = mcp_cron._call_tool_locally(tool, arguments)
+
+    assert _is_unreadable_refusal(reply), reply
+
+
+async def test_the_chat_cron_list_command_names_the_unreadable_store(state) -> None:
+    await _add_job(state)
+    _store_path().write_bytes(b"{ not json")
+
+    reply = await cron_command_reply("cron list", CronService(base_dir=config_dir()))
+
+    assert reply is not None, reply
+    assert "could not read" in reply and "Move the unreadable" in reply, reply
+
+
+async def test_kirocrew_cron_list_names_the_unreadable_store(
+    state, capsys: pytest.CaptureFixture[str]
+) -> None:
+    await _add_job(state)
+    _store_path().write_bytes(b"{ not json")
+
+    with pytest.raises(SystemExit) as exited:
+        cli_commands._cron(argparse.Namespace(cron_action="list"))
+
+    assert exited.value.code == 1
+    assert _is_unreadable_refusal(capsys.readouterr().err.splitlines()[-1])
+
+
+async def test_the_three_readers_answer_a_missing_store_as_empty(
+    state, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Control: no file is not an unreadable file, outside the route too."""
+    assert mcp_cron._call_tool_locally("cron_list", {}) == "No cron jobs."
+    svc = CronService(base_dir=config_dir())
+    assert await cron_command_reply("cron list", svc) == "No cron jobs scheduled."
+    cli_commands._cron(argparse.Namespace(cron_action="list"))
+    assert capsys.readouterr().out.splitlines()[-1] == "No cron jobs."

@@ -44,9 +44,7 @@ GOOD_SCRIPT = (
 )
 
 
-# --------------------------------------------------------------------------- #
 # Manifest
-# --------------------------------------------------------------------------- #
 
 
 def _load_manifest() -> AppManifest:
@@ -81,9 +79,7 @@ def test_app_json_ships_opt_in() -> None:
     assert raw.get("defaultEnabled") is False
 
 
-# --------------------------------------------------------------------------- #
 # handle_validate
-# --------------------------------------------------------------------------- #
 
 
 def test_handle_validate_good() -> None:
@@ -104,9 +100,7 @@ def test_handle_validate_non_string() -> None:
     assert out["ok"] is False
 
 
-# --------------------------------------------------------------------------- #
 # handle_run
-# --------------------------------------------------------------------------- #
 
 
 def test_handle_run_happy_path_returns_event_stream() -> None:
@@ -155,9 +149,7 @@ def test_handle_run_uses_injected_runner_and_agent() -> None:
     assert out["result"] == "INJECTED"
 
 
-# --------------------------------------------------------------------------- #
 # handle_examples
-# --------------------------------------------------------------------------- #
 
 
 def test_handle_examples_lists_shipped_dsl_examples() -> None:
@@ -173,11 +165,9 @@ def test_handle_examples_lists_shipped_dsl_examples() -> None:
         assert handle_validate({"source": ex["source"]})["ok"] is True, ex["name"]
 
 
-# --------------------------------------------------------------------------- #
 # Output redaction (security-controls): workflow result/events are LLM-derived
 # and must be scrubbed of credentials + exfiltration URLs before leaving this
 # backend, mirroring the gateway handlers (dashboard/handlers/workflows.py).
-# --------------------------------------------------------------------------- #
 
 # A planted GitHub token with a valid checksum, which the redactor masks,
 # and a planted URL whose credential parameter the redactor masks by value.
@@ -259,9 +249,7 @@ def test_handler_send_redacts_before_writing_to_the_wire() -> None:
     assert _PLANTED_URL_SHOWN in wire
 
 
-# --------------------------------------------------------------------------- #
 # Process entrypoint
-# --------------------------------------------------------------------------- #
 
 
 def _forbid_real_bind(monkeypatch) -> None:

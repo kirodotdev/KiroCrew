@@ -1007,12 +1007,46 @@ async def _jira_fetch(
     names: dict | None = None,
     schema: dict | None = None,
     entries: list[sections.JiraAuthEntry] | None = None,
+    url: str = "https://acme.atlassian.net/browse/PROJ-123",
 ) -> tuple[dict, list[str]]:
-    """Drive ``_fetch_jira_issue`` over a canned payload; return it and the URLs."""
+    """Drive ``_fetch_jira_issue`` over a canned payload; return it and the URLs.
+
+    *url* is the pasted link the ref is parsed from, the way the Issues panel
+    route parses it.
+    """
     response = {"fields": fields, "names": names or {}, "schema": schema or {}}
     seen = _jira_recording_session(monkeypatch, response, entries or [])
-    ref = source.parse_source_url("https://acme.atlassian.net/browse/PROJ-123")
+    ref = source.parse_source_url(url)
     return await source._fetch_jira_issue(ref), seen
+
+
+class TestJiraRestBaseContextPath:
+    """The REST base keeps a Server/DC context path and drops a Cloud one."""
+
+    @pytest.mark.asyncio
+    async def test_cloud_jira_browse_link_reads_the_site_root_api(self, monkeypatch) -> None:
+        """Atlassian's own copied link carries /jira, which Cloud's REST API has no use for."""
+        _issue, seen = await _jira_fetch(
+            monkeypatch, {"summary": "x"}, url="https://acme.atlassian.net/jira/browse/PROJ-123"
+        )
+        assert len(seen) == 1
+        assert seen[0].startswith("https://acme.atlassian.net/rest/api/3/issue/PROJ-123?")
+
+    @pytest.mark.asyncio
+    async def test_cloud_browse_link_is_unchanged(self, monkeypatch) -> None:
+        _issue, seen = await _jira_fetch(monkeypatch, {"summary": "x"})
+        assert len(seen) == 1
+        assert seen[0].startswith("https://acme.atlassian.net/rest/api/3/issue/PROJ-123?")
+
+    @pytest.mark.asyncio
+    async def test_server_link_keeps_its_context_path(self, monkeypatch) -> None:
+        """A Data Center instance served under /jira answers REST under /jira too."""
+        monkeypatch.setattr(source, "_allowed_jira_hosts", lambda: frozenset({"corp.example"}))
+        _issue, seen = await _jira_fetch(
+            monkeypatch, {"summary": "x"}, url="https://corp.example/jira/browse/PROJ-123"
+        )
+        assert len(seen) == 1
+        assert seen[0].startswith("https://corp.example/jira/rest/api/2/issue/PROJ-123?")
 
 
 class TestJiraFixVersionInPayload:

@@ -89,6 +89,7 @@ def _adopt_voice_reply(doc: dict) -> None:
     # off a live ``true`` rather than leave it speaking every thread.
     _vc.global_enabled = _enabled
     _vc.auto_speak = bool(_vr.get("auto_speak", False))
+    _vc.auto_speak_after_dictation = bool(_vr.get("auto_speak_after_dictation", False))
     # All ten string reads in this block go through the same coercion: each is
     # hand-editable JSON that reaches the dashboard's config GET verbatim.
     _vc.default_voice = _str_or_default(_vr.get("voice_id"), "Ruth")

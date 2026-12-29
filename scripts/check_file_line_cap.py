@@ -169,7 +169,13 @@ class Exemption:
 # record why that kind of file is out of scope.
 EXEMPTIONS: tuple[Exemption, ...] = (
     Exemption(
-        ("*.gen.ts", "*.generated.*", "config-baseline.json", "test/link_screen_sites.py"),
+        (
+            "*.gen.ts",
+            "*.generated.*",
+            "config-baseline.json",
+            "test/link_screen_sites.py",
+            "packages/kirocrew-client-py/kirocrew_client/_generated/*",
+        ),
         "generated output: regenerate it with its generator, never hand-split it",
     ),
     Exemption(

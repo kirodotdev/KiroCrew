@@ -116,18 +116,52 @@ def _doctor_vantage_confined() -> bool:
     return _process_userns_vantage_confined() is True
 
 
+def _crew_vault_hidden() -> str | None:
+    """The sign-in vault file a sandbox keeps this shell from reading, else ``None``.
+
+    The agent sandbox hides the data home's ``kas`` leaf, and on macOS that is a
+    refused read. The vault then fails closed as a sign-in that may not be usable, so
+    the sign-in rows would tell the user to sign in again or sign out of a sign-in
+    that is fine. Only a refused read from a confined shell
+    (:func:`_doctor_vantage_confined`) answers: a vault read and found empty or
+    lapsed, and an unreadable vault outside a sandbox, keep their rows.
+    """
+    try:
+        from kiro_crew.auth.bridge import default_token_store
+
+        default_token_store().holds_no_identity()
+    except PermissionError as exc:
+        if render._known_confined(_doctor_vantage_confined):
+            return render._safe_display(os.fsdecode(exc.filename or "the sign-in vault"))
+    except Exception:  # noqa: BLE001 - any other failure keeps the row's own verdict
+        return None
+    return None
+
+
 def _service_profile_applies(profile_path: Path, profile_name: str) -> bool:
     """True when the installed profile is ATTACHED to the launcher script this
     host currently resolves, and no ``AppArmorProfile=`` directive overrides it.
 
-    The decision is :func:`kiro_crew.service.apparmor.service_profile_attachment`,
-    the predicate the update engine's re-attach question uses too, read here
-    through the doctor facade's ``service_linux`` and ``apparmor`` handles.
+    systemd answers for the directive where it has loaded our unit: a drop-in can
+    set it or take it back. Otherwise the unit file does. The rest is
+    :func:`kiro_crew.service.apparmor.service_profile_attachment`, the predicate the
+    update engine's re-attach question uses too, for the unit file alone. Both are
+    read through the doctor facade's ``service_linux`` and ``apparmor`` handles.
     """
+    service = cli_doctor.service_linux
+    unit_path, directive = service.UNIT_PATH, None
+    with contextlib.suppress(OSError):  # no systemctl on this host
+        state = service._unit_state(user=False)
+        if state.ours and state.load == "loaded":
+            directive = service._loaded_property("AppArmorProfile", user=False)
+    if directive:
+        return False
+    if directive is not None:
+        unit_path = Path(os.devnull)  # systemd has none, whatever the file alone says
     return (
         cli_doctor.apparmor.service_profile_attachment(
-            cli_doctor.service_linux.service_attach_path(cli_doctor.service_linux.kirocrew_bin()),
-            cli_doctor.service_linux.UNIT_PATH,
+            service.service_attach_path(service.kirocrew_bin()),
+            unit_path,
             profile_path,
             profile_name,
         )
@@ -159,7 +193,8 @@ def _doctor_sandbox_apparmor(reason: str, issues: list[str]) -> None:
             f"This host restricts unprivileged user namespaces and the "
             f"{cli_doctor.apparmor.PROFILE_NAME} AppArmor profile is not installed, so no context "
             f"on this host can build the sandbox. Run `kirocrew service install` to "
-            f"install the profile and confine the gateway service with it."
+            f"install the profile and confine the gateway service with it. If something "
+            f"has to stop first, the command says what and how."
         )
         issues.append("sandbox: AppArmor profile not installed")
         return
@@ -181,13 +216,15 @@ def _doctor_sandbox_apparmor(reason: str, issues: list[str]) -> None:
         cli_doctor.apparmor.PROFILE_PATH, cli_doctor.apparmor.PROFILE_NAME
     ):
         print(f"  backend:     ❌ none — {reason}")
+        # A shared drop-in (`service.d`) is not named: its line may confine other services.
         render._print_wrapped(
             f"The {cli_doctor.apparmor.PROFILE_NAME} AppArmor profile is installed, but it is not "
             f"attached to the kirocrew launcher script this host currently resolves — "
             f"or the systemd unit still carries the retired `AppArmorProfile=` "
             f"directive, which silently overrides a path attachment (#3463). Either "
-            f"way nothing on this host runs confined by it. Run `kirocrew service "
-            f"install` to re-render both the profile and the unit."
+            f"way nothing on this host runs confined by it. If `systemctl cat kirocrew` "
+            f"shows a drop-in in `kirocrew.service.d` with that directive, take that line out "
+            f"first. Run `kirocrew service install` to re-render both the profile and the unit."
         )
         issues.append("sandbox: AppArmor profile installed but not attached")
         return
@@ -494,6 +531,37 @@ def _doctor_sandbox_backend(issues: list[str]) -> None:
                 "servers, app backends and the provider CLIs will report a "
                 "sandbox error. Remove the key to accept this platform's "
                 "default, or set it to true to allow unconfined execution."
+            )
+            return
+        # No config file was read, so the gate keeps its fail-closed default even
+        # where the platform default allows. Name the file, as the spawn refusal in
+        # sandbox_wrap does, rather than asking for an opt-in that may already be set.
+        from kiro_crew.config.paths import data_home_display
+
+        config_file = data_home_display("config.json")
+        config_state = cli_doctor.sandbox._config_not_read()
+        if config_state == cli_doctor.sandbox.CONFIG_UNREADABLE:
+            render._print_wrapped(
+                f"Kiro Crew could not read {config_file} (or "
+                "config.local.json), so it refuses unsandboxed execution "
+                "(agent.sandbox_allow_unsandboxed_exec) and MCP servers, app "
+                "backends and the provider CLIs will report a sandbox error. Make "
+                "the file readable, valid JSON (the log says why after 'Failed to "
+                "load config' or 'Config is not a JSON object').",
+                keep=(config_file,),
+            )
+        elif (
+            config_state == cli_doctor.sandbox.CONFIG_MISSING
+            and cli_doctor.sandbox._platform_allows_unsandboxed()
+        ):
+            render._print_wrapped(
+                f"There is no {config_file}, so Kiro Crew cannot tell "
+                "whether unsandboxed execution (agent.sandbox_allow_unsandboxed_exec) "
+                "is allowed and refuses it: MCP servers, app backends and the "
+                "provider CLIs will report a sandbox error. Restart the gateway "
+                "(`kirocrew restart`), which writes a default config.json when "
+                "none exists.",
+                keep=(config_file,),
             )
         else:
             # Undeclared AND fail-closed: a platform with no backend whose default

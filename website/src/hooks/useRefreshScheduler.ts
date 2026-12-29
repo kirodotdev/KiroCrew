@@ -27,7 +27,8 @@
  * 5. On 200, mutation.onSuccess invalidates ['auth-me'], which triggers
  *    refetch and step 3 reschedules off the new session_exp.
  * 6. On 401 with `refresh_chain_revoked`, mutation.onError calls
- *    onChainRevoked (or navigates to "/").
+ *    onChainRevoked, or else, after the desktop app's one sign-in try
+ *    (`api/desktopSignIn.ts`) fails or is absent, navigates to "/".
  * 7. On transient failure (5xx, network), exponential backoff:
  *    1m → 4m → 16m → cap at 1h.
  * 8. On tab visibility hidden when the timer fires, defer until the tab
@@ -40,7 +41,10 @@
 import { useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { refreshOnce } from '../api/refreshOnce'
+import { signInOrElse } from '../api/desktopSignIn'
+import { asFrontRead, gatedRead } from '../api/readGate'
 import { withBase } from '@/lib/basePath'
+import { MAX_TIMER_DELAY_MS } from '../utils/timerDelay'
 
 // Refresh `LEAD_MS` before the access cookie's session_exp.
 const LEAD_MS = 60 * 60 * 1000  // 1 hour
@@ -62,6 +66,11 @@ interface AuthMeResponse {
   session_exp: number  // epoch seconds
   refresh_exp: number  // epoch seconds (0 if no refresh cookie present)
 }
+
+/** The session read, in its turn among the reads that are out (`api/readGate`), and at the
+ *  front of them: an expired cookie is refreshed before the page's other reads need it. */
+const readAuthMe = (): Promise<Response> =>
+  asFrontRead(() => gatedRead('/api/auth/me', undefined, () => fetch('/api/auth/me', { credentials: 'include' })))
 
 interface RefreshError extends Error {
   status?: number
@@ -129,8 +138,22 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
         // eslint-disable-next-line no-console -- intentional auth breadcrumb
         console.warn('[refresh] chain revoked; re-auth required')
         const cb = onChainRevokedRef.current
-        if (cb) cb()
-        else window.location.assign(withBase('/'))
+        if (cb) {
+          cb()
+          return
+        }
+        // In the desktop app, let the app sign this page back in first: the
+        // navigation below would throw away whatever the person was typing.
+        // The try is the one the session banner shares, so a 401 both see asks
+        // the app once. Signed in, the scheduler resumes off the new session.
+        signInOrElse(
+          () => window.location.assign(withBase('/')),
+          () => {
+            stoppedRef.current = false
+            backoffIdxRef.current = 0
+            void queryClient.invalidateQueries({ queryKey: ['auth-me'] })
+          },
+        )
         return
       }
       // Transient (5xx / no_refresh_cookie / network) — exponential backoff.
@@ -145,7 +168,7 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
   const meQuery = useQuery({
     queryKey: ['auth-me'],
     queryFn: async (): Promise<AuthMeResponse | null> => {
-      const resp = await fetch('/api/auth/me', { credentials: 'include' })
+      const resp = await readAuthMe()
       if (resp.status === 404) {
         // Older server; no refresh-token support. Mark stopped, surface
         // null so the scheduling effect bails.
@@ -174,7 +197,7 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
           return null
         }
         // Cookies rotated; retry /api/auth/me ONCE.
-        const retry = await fetch('/api/auth/me', { credentials: 'include' })
+        const retry = await readAuthMe()
         if (retry.ok) return retry.json() as Promise<AuthMeResponse>
         // eslint-disable-next-line no-console -- intentional auth breadcrumb
         console.warn(`[refresh] re-auth retry still unauthenticated (${retry.status})`)
@@ -204,7 +227,7 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
 
   const scheduleNext = (delayMs: number): void => {
     clearTimer()
-    const delay = Math.max(MIN_DELAY_MS, Math.floor(delayMs))
+    const delay = Math.min(MAX_TIMER_DELAY_MS, Math.max(MIN_DELAY_MS, Math.floor(delayMs)))
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null
       backoffPendingRef.current = false

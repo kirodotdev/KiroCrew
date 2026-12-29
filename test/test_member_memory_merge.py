@@ -3,18 +3,28 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import threading
 import zipfile
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from member_memory_helpers import MEMBERS, forget_declared_stores, write_member_home
 
-from kiro_crew import member_memory_backup, member_memory_merge, memory_schema
+from kiro_crew import (
+    member_memory_backup,
+    member_memory_merge,
+    memory_recall_open,
+    memory_record_position,
+    memory_schema,
+    pinned_memory,
+)
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.config import loader
+from kiro_crew.memory_record_metadata import incarnation_of
 from kiro_crew.vector_memory import open_member_database
 
 pytestmark = pytest.mark.xdist_group("member_memory_backup")
@@ -128,6 +138,114 @@ def test_a_merged_row_clears_its_search_row_by_index_lookup(env):
             "EXPLAIN QUERY PLAN " + statement, (None,) * statement.count("?")
         ).fetchall()
         assert any("INDEX memory_fts_path" in row[-1] for row in plan), (statement, plan)
+
+
+def lost_records(env) -> dict[str, tuple[str, str]]:
+    """The rows only the superseded copy has: record id -> (kind, the id a pin names)."""
+    live = rows(env.live)
+    return {
+        rid: (row[1], row[2] or rid) for rid, row in rows(env.superseded).items() if rid not in live
+    }
+
+
+def test_a_pin_on_a_merged_row_is_still_sent(env):
+    """A chat's pin holds the life id its record had when it was pinned. A row merged
+    back keeps that id, so the pin's next send carries it instead of dropping it as
+    deleted."""
+    lost = lost_records(env)
+    with closing(sqlite3.connect(env.superseded.absolute().as_uri() + "?mode=ro", uri=True)) as src:
+        held = [
+            pinned_memory.Pin(kind, pin_id, incarnation_of(src, rid), 1.0)
+            for rid, (kind, pin_id) in lost.items()
+        ]
+    assert held and all(pin.incarnation for pin in held)
+    pins = pinned_memory.Pins(store="member-alice", pins=tuple(held))
+
+    member_memory_merge.merge_missing_rows(env.store, env.superseded, apply=True)
+
+    texts = [
+        pinned_memory.read_record(env.store, kind, pin_id).text for kind, pin_id in lost.values()
+    ]
+    assert pinned_memory.measure(pins, env.store) == (sum(map(len, texts)), [])
+
+
+def test_a_row_whose_id_already_has_a_live_life_id_is_a_named_conflict(env):
+    """The merge only adds: a missing row whose id already has a life id in the live
+    store is left out as a named conflict, the live id is kept, and the other rows are
+    merged."""
+    taken, *rest = sorted(lost_records(env))
+    assert rest
+    with env.store._db_lock:
+        env.store.db.execute(
+            "INSERT INTO memory_record_incarnation (record_id, token) VALUES (?, ?)",
+            (taken, "live-life"),
+        )
+        env.store.db.commit()
+
+    report = member_memory_merge.merge_missing_rows(env.store, env.superseded, apply=True)
+
+    assert [rid for rid, _ in report.conflicts] == [taken]
+    assert "memory_record_incarnation" in report.conflicts[0][1]
+    merged = set(rows(env.live))
+    assert taken not in merged and set(rest) <= merged
+    with env.store._db_lock:
+        assert incarnation_of(env.store.db, taken) == "live-life"
+
+
+SPAN = memory_record_position.Position(
+    "dashboard:chat-7", "2026-12-01T09:00:00+00:00", "2026-12-01T09:04:00+00:00", None, None
+)
+
+
+def lost_records_with_a_span(env) -> tuple[list[str], str]:
+    """Store SPAN in the superseded copy for each row only that copy has, as the pass
+    that wrote them stores it: at their last write. Returns the rows and that time."""
+    lost = list(lost_records(env))
+    assert lost
+    with closing(sqlite3.connect(str(env.superseded))) as src:
+        marks = ",".join("?" * len(lost))
+        (stored_at,) = src.execute(
+            f"SELECT MAX(updated_at) FROM memory_items WHERE id IN ({marks})", lost
+        ).fetchone()
+        assert memory_record_position.record_in_transaction(src, SPAN, lost, stored_at)
+        src.commit()
+    return lost, stored_at
+
+
+def test_a_merged_row_keeps_the_span_it_was_recorded_from(env):
+    """``memory_recall`` ``open`` finds a record's turns through its stored position, so
+    a row merged back keeps the position it had in the superseded copy, and ``open``
+    takes it as the row's own: the row was not written again after it."""
+    lost, stored_at = lost_records_with_a_span(env)
+
+    member_memory_merge.merge_missing_rows(env.store, env.superseded, apply=True)
+
+    found = {rid: memory_recall_open.find_record(env.store, rid, project_dir=None) for rid in lost}
+    assert all(found.values())
+    span = replace(SPAN, recorded_at=stored_at)
+    assert {rid: (r["position"], r["changed"]) for rid, r in found.items()} == dict.fromkeys(
+        lost, (span, False)
+    )
+
+
+def test_a_live_store_that_refuses_the_span_position_still_takes_the_row(env, caplog):
+    """A live position table of another shape refuses the copied position, as it
+    refuses a consolidation's: the row is still merged, with no position."""
+    lost, _ = lost_records_with_a_span(env)
+    with env.store._db_lock:
+        env.store.db.execute(f"CREATE TABLE {memory_record_position.TABLE} (record_id TEXT)")
+        env.store.db.commit()
+
+    with caplog.at_level(logging.WARNING, logger=memory_record_position.__name__):
+        report = member_memory_merge.merge_missing_rows(env.store, env.superseded, apply=True)
+
+    refused = [r for r in caplog.records if r.msg == memory_record_position.POSITION_NOT_STORED]
+    assert len(refused) == len(lost)
+    assert not report.conflicts and set(lost) <= set(rows(env.live))
+    with env.store._db_lock:
+        assert [memory_record_position.read(env.store.db, rid) for rid in lost] == [None] * len(
+            lost
+        )
 
 
 def test_rows_already_present_are_skipped_and_a_second_merge_adds_nothing(env):

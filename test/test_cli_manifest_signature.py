@@ -22,7 +22,7 @@ from installer_test_helpers import run_bounded
 from skill_script_helpers import load_skill_script
 
 from kiro_crew import platform_compat
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "packaging" / "signing" / "cli-manifest.py"
@@ -1174,7 +1174,14 @@ def test_publish_workflow_signing_step_runs_verbatim_against_the_helper(
         ["git", "add", "-A"],
         ["git", "commit", "-q", "-m", "fixture"],
     ):
-        subprocess.run(argv, check=True, cwd=checkout, env=hermetic, stdout=subprocess.DEVNULL)
+        subprocess.run(
+            argv,
+            check=True,
+            cwd=checkout,
+            env=hermetic,
+            stdout=subprocess.DEVNULL,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
     sha = subprocess.run(
         ["git", "rev-parse", "HEAD"],
         check=True,
@@ -1183,6 +1190,7 @@ def test_publish_workflow_signing_step_runs_verbatim_against_the_helper(
         stdout=subprocess.PIPE,
         text=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
     assert (checkout / ".git").is_dir(), "the fixture repository must live inside the fixture"
 

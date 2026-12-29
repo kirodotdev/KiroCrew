@@ -19,6 +19,8 @@ import pytest
 import yaml
 from git_maintenance_helpers import git_global_config_text
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
@@ -138,9 +140,10 @@ def _step_script(workflow: str, step_name: str) -> str:
     workflow = workflow.replace("\r\n", "\n").replace("\r", "\n")
     step_start = workflow.index(f"      - name: {step_name}")
     run_start = workflow.index("        run: |\n", step_start) + len("        run: |\n")
-    # The next step may begin with `- uses:` rather than `- name:`; stopping only
-    # at `- name:` would splice that step's YAML into the returned script.
-    nxt = re.search(r"\n      - (?:name|uses):", workflow[run_start:])
+    # The next step may begin with `- uses:` rather than `- name:`, and the last
+    # step of a job is followed by the next job's key or its comment block at two
+    # spaces; stopping only at `- name:` would splice that YAML into the script.
+    nxt = re.search(r"\n(?:      - (?:name|uses):|  [#A-Za-z0-9_-])", workflow[run_start:])
     step_end = len(workflow) if nxt is None else run_start + nxt.start()
     return "\n".join(
         line[10:] if line.startswith("          ") else line
@@ -735,6 +738,12 @@ EVIDENCE_ERR_TRAP = (
     " $BASH_COMMAND\" >&2' ERR\n"
 )
 
+#: What ``bash.exe`` exits with when Git for Windows' runtime kills it on a busy machine:
+#: a child's exit signal finds the shell not scheduled for 10 ms, and the shell dies of
+#: STATUS_SINGLE_STEP with no message (git-for-windows/git#6595, open). No script exits so,
+#: and a test that expects the step to fail must not take it for that failure.
+GIT_BASH_SIGNAL_CRASH = 0x80000004
+
 
 class UxEvidenceGateHarness:
     """The evidence-gate harness the UX evidence classes inherit.
@@ -1008,6 +1017,10 @@ class UxEvidenceGateHarness:
         detail = (
             f"exit {out.returncode}\n--- stdout ---\n{out.stdout}\n--- stderr ---\n{out.stderr}"
         )
+        assert out.returncode != GIT_BASH_SIGNAL_CRASH, (
+            "Git Bash itself died (git-for-windows/git#6595), so this run says nothing about "
+            f"the evidence step. {detail}"
+        )
         if expect_failure:
             assert out.returncode != 0, detail
         else:
@@ -1050,4 +1063,5 @@ class UxEvidenceGateHarness:
             encoding="utf-8",
             cwd=repo,
             env=self._git_env(repo.parent),
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()

@@ -247,6 +247,7 @@ def dashboard_capability_world(world, tmp_path, monkeypatch):
     monkeypatch.setattr(chat_runner, "generate_session_summary", AsyncMock())
     monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
     monkeypatch.setattr(chat_runner, "_prewarm_allowance", lambda: 1)
+    monkeypatch.setattr(chat_runner, "_prewarm_start_allowance", lambda: 1)
     monkeypatch.setattr(chat_runner, "_armed_prefetches", {})
     monkeypatch.setattr(chat_runner, "_arm_generation", 0)
     monkeypatch.setattr(chat_runner, "_eager_spawn_sem", asyncio.Semaphore(1))
@@ -1771,7 +1772,8 @@ async def test_saved_claude_member_uses_existing_essentials_path(world, monkeypa
     service, _, _, _, project, _, _ = world
     # A file:// resource must sit under the home directory; keep the project
     # inside it wherever the test's temporary tree happens to be.
-    monkeypatch.setenv("HOME", str(project.parent))
+    for name in ("HOME", "USERPROFILE"):  # Windows asks the second
+        monkeypatch.setenv(name, str(project.parent))
     resource = project / "member-guide.md"
     resource.write_text("SAVED_MEMBER_RESOURCE", encoding="utf-8")
     uri = "file://" + str(resource)

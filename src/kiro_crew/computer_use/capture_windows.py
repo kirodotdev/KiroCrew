@@ -2,7 +2,9 @@
 
 The counterpart of :mod:`capture_macos`, and it makes the same trade: the
 accessibility tree is the primary channel and the image is corroboration, so a
-capture failure degrades the result rather than failing the observation.
+capture failure degrades the result rather than failing the observation. The owner's
+live stream (:mod:`live_capture_windows`) captures through :func:`capture_window_frame`,
+the same floor and capture without the spool.
 
 **No new dependency.** GDI+ is used rather than WIC because ``gdiplus.dll``
 exposes a FLAT C API — no COM vtable dispatch, so none of the slot-index hazards
@@ -26,10 +28,19 @@ Three Windows-specific findings shape the capture:
   disclosure rather than a degradation.
 * **A capture reports SUCCESS while producing a blank frame**, so the return value
   cannot be trusted at all: a swapchain surface is simply not in the DC being
-  copied. The PIXELS are validated (:func:`_has_content`) and a uniform frame is a
-  failed capture, never relayed — handing the model a blank rectangle is worse than
-  handing it no image, because it would reason about the blank as though it were
-  the application.
+  copied. The PIXELS are validated (:func:`blank_frame.has_content`, the check every
+  driver shares) and a uniform frame is a failed capture, never relayed. Handing the
+  model a blank rectangle is worse than handing it no image, because it would
+  reason about the blank as though it were the application.
+
+Two more rules keep the capture from hurting the window it reads:
+
+* **A layered window is never captured.** ``PrintWindow`` on a ``WS_EX_LAYERED``
+  window can end the process that owns it, so the capture is refused with its own
+  note, and an unreadable style refuses too.
+* **The capture is bounded.** ``PrintWindow`` waits for the window to paint, and
+  nothing bounds that wait, so it runs on :mod:`capture_bound`'s pool and the
+  observation returns the tree at the deadline.
 
 The spool PATH, the ring trim and the owner-only protection are all shared with
 :mod:`capture_macos` (``shots_dir`` resolves through ``tempfile.gettempdir()``,
@@ -56,7 +67,8 @@ from dataclasses import replace
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import floors, windows_ffi
+from kiro_crew.computer_use import blank_frame, capture_bound, floors, windows_ffi
+from kiro_crew.computer_use.blank_frame import BlankFrame, PixelLayout
 from kiro_crew.computer_use.capture_macos import shots_dir, trim_shots_dir
 from kiro_crew.computer_use.types import (
     DEFAULT_SCREENSHOT_JPEG_QUALITY,
@@ -65,6 +77,7 @@ from kiro_crew.computer_use.types import (
     MIN_SCREENSHOT_MAX_PX,
     OMITTED_BLANK_FRAME,
     OMITTED_CAPTURE_FAILED,
+    OMITTED_LAYERED,
     OMITTED_MINIMIZED,
     SCREENSHOT_FILE_PREFIX,
     SCREENSHOT_FILE_SUFFIX,
@@ -100,14 +113,10 @@ _ENCODER_PARAMETER_VALUE_TYPE_LONG = 4
 _INTERPOLATION_HIGH_QUALITY_BICUBIC = 7
 _PIXEL_OFFSET_HALF = 4
 
-#: A frame whose pixels are all identical is a failed capture, not a screenshot.
-#: ``PrintWindow`` reports success while producing one, and relaying it would hand
-#: the model a blank rectangle it would then reason about as if it were the window.
-_MIN_DISTINCT_PIXELS = 2
-
-#: GDI+ ``PixelFormat32bppARGB``. Named rather than left as a magic literal: it is
-#: the format the scaled bitmap is allocated in before the downscale draw.
-_PIXELFORMAT_32BPP_ARGB = 0x00021808
+#: GDI+ ``PixelFormat24bppRGB`` (``8 | (24 << 8) | PixelFormatGDI``), the format the
+#: scaled bitmap is allocated in before the downscale draw. The frame is encoded as a
+#: JPEG, which carries no alpha, so the scaled copy needs none.
+_PIXELFORMAT_24BPP_RGB = 0x00021808
 
 _dir_lock = threading.Lock()
 _dir_ready = False
@@ -465,84 +474,6 @@ def _reset_dir_guard_for_test() -> None:
         _dir_ready = False
 
 
-def _has_content(pixels: bytes, *, width: int = 0, bits_per_pixel: int = _BITSPIXEL) -> bool:
-    """Whether a captured buffer holds more than one distinct PIXEL.
-
-    ``PrintWindow`` returns TRUE while producing a uniform bitmap for a swapchain
-    surface, so success cannot be read from the return value.
-
-    **Whole pixels, not individual bytes.** A byte-wise distinct count is defeated by
-    a uniform OPAQUE frame: 32bpp BGRA grey is ``20 20 20 FF``, two distinct byte
-    values from one repeated pixel, so a blank window passes a two-value threshold on
-    its alpha lane alone. Comparing pixels also makes the channel question disappear —
-    every channel is part of the compared value by construction, rather than depending
-    on a probe step landing on the one that differs.
-
-    The alpha lane is EXCLUDED from the comparison. GDI leaves it undefined on the
-    ``PrintWindow`` path (a fresh DIB section is zeroed, and what DWM writes there is
-    not specified), so including it makes the verdict depend on a byte no renderer
-    promises — in either direction: uniform alpha over varied colour is real content,
-    and varying alpha over uniform colour is not.
-
-    The sample is spread ACROSS the whole buffer, not taken from its head. The DIB
-    is top-down, so the first bytes are the top scanlines — a fixed 64 KiB prefix
-    on a large window is only the title bar (~11 rows of 1158), which produced two
-    real failures: a window with a solid caption bar over varied content read as
-    blank, and WindowsTerminal's present caption over an absent swapchain body read
-    as content and relayed a blank frame. Striding over the whole buffer inspects
-    the body those both hinge on.
-
-    Scanline padding is not a pixel either, and *width* is what excludes it. Rows are
-    DWORD-aligned; a 32bpp row is inherently aligned so there is nothing to skip
-    today, but the exclusion stays because it is what makes the function correct for
-    any ``bits_per_pixel`` rather than only the current one. It mattered concretely at
-    24bpp, where pad bytes on a blank frame supplied the second distinct value all by
-    themselves — measured on 694 of the 1245 padded widths in 300..1959, each relaying
-    a blank frame as content.
-
-    Falls back to a byte-wise comparison when *width* is unknown, which keeps the
-    function total: without a width there is no way to locate a pixel boundary. Every
-    in-tree caller passes one.
-    """
-    if not pixels:
-        return False
-    bytes_per_pixel = max(1, bits_per_pixel // 8)
-    if width <= 0:
-        # No pixel grid to walk: fall back to distinct bytes rather than raising.
-        return len({pixels[i] for i in range(0, len(pixels), max(1, len(pixels) // 4096))}) >= (
-            _MIN_DISTINCT_PIXELS
-        )
-    stride = ((width * bits_per_pixel + 31) // 32) * 4
-    # Compare the colour channels only; see the alpha note above. At 24bpp there is
-    # no alpha lane, so all three are compared.
-    colour_bytes = 3 if bytes_per_pixel >= 4 else bytes_per_pixel
-    height = len(pixels) // stride if stride else 0
-    total_pixels = width * height
-    if total_pixels <= 0:
-        return False
-    # ~4096 evenly-spaced probes, enough to catch a body that differs from a uniform
-    # caption without scanning megabytes each capture. Counted in PIXELS, so the step
-    # cannot alias onto a byte lane.
-    step = max(1, total_pixels // 4096)
-    seen = set()
-    for n in range(0, total_pixels, step):
-        row, col = divmod(n, width)
-        offset = row * stride + col * bytes_per_pixel
-        seen.add(pixels[offset : offset + colour_bytes])
-        if len(seen) >= _MIN_DISTINCT_PIXELS:
-            return True
-    return False
-
-
-class BlankFrame(Exception):
-    """``PrintWindow`` succeeded and the pixels were uniform, so the frame was dropped.
-
-    Distinct from the ``None`` of a failed GDI call because the two reach the model
-    as different notes: a swapchain window that draws no capturable pixels is a
-    known shape of the window (WindowsTerminal measured), not a fault.
-    """
-
-
 def _capture_window_bitmap(hwnd: int) -> "tuple[Any, int, int] | None":
     """Capture *hwnd* into a GDI+ bitmap. Returns ``(bitmap, width, height)``.
 
@@ -612,9 +543,16 @@ def _capture_window_bitmap(hwnd: int) -> "tuple[Any, int, int] | None":
 
         user32.PrintWindow(ctypes.c_void_p(hwnd), mem_dc, PW_RENDERFULLCONTENT)
         pixels = ctypes.string_at(bits, buffer_size)
-        # ``width`` is required: without it the row padding counts as a second
-        # distinct byte value and every blank frame passes.
-        if not _has_content(pixels, width=width):
+        # Colour bytes only: GDI leaves the alpha lane undefined on this path, so it
+        # is never part of the compared value.
+        layout = PixelLayout(
+            width=width,
+            height=height,
+            stride=stride,
+            bytes_per_pixel=_BITSPIXEL // 8,
+            colour_offset=0,
+        )
+        if not blank_frame.has_content(pixels, layout):
             logger.debug("computer-use capture of hwnd %#x produced a blank frame", hwnd)
             gdi32.SelectObject(mem_dc, previous)
             raise BlankFrame
@@ -636,6 +574,37 @@ def _capture_window_bitmap(hwnd: int) -> "tuple[Any, int, int] | None":
         if mem_dc:
             gdi32.DeleteDC(mem_dc)
         user32.ReleaseDC(ctypes.c_void_p(hwnd), window_dc)
+
+
+def _capture_in_scope(hwnd: int) -> "tuple[Any, int, int] | None":
+    """:func:`_capture_window_bitmap` inside the walk's DPI awareness scope.
+
+    The scope is per thread and the capture runs on a capture worker, not on the
+    thread that walked, so the worker enters the same awareness itself. A capture
+    taken under another awareness would crop a differently measured rectangle than
+    the frames the model was shown.
+
+    The whole GDI sequence runs here on one thread, because a window DC must be
+    released by the thread that took it.
+
+    A window whose ``WM_NULL`` probe (``windows_ffi.window_responds``) gets no answer
+    (it waits out ``RESPONSE_PROBE_MS``, the UI Automation connection timeout, or
+    returns at once for a thread the system counts as hung) is not asked to paint:
+    ``PrintWindow`` would wait on that thread, so ``None`` returns and the caller
+    reports the capture as failed. A probe send that fails any other way goes on to
+    the capture, which the capture deadline bounds.
+    """
+    with windows_ffi.dpi_awareness_scope():
+        if not windows_ffi.window_responds(hwnd):
+            logger.debug("computer-use capture skipped: window 0x%X is not answering", hwnd)
+            return None
+        return _capture_window_bitmap(hwnd)
+
+
+def _dispose_captured(captured: "tuple[Any, int, int] | None") -> None:
+    """Free the GDI+ bitmap of a capture that returned after its caller gave up."""
+    if captured is not None:
+        _gdi_libraries()[2].GdipDisposeImage(captured[0])
 
 
 def _encode_jpeg(
@@ -683,7 +652,7 @@ def _encode_jpeg(
             scaled = ctypes.c_void_p()
             if (
                 gdiplus.GdipCreateBitmapFromScan0(
-                    target_w, target_h, 0, _PIXELFORMAT_32BPP_ARGB, None, ctypes.byref(scaled)
+                    target_w, target_h, 0, _PIXELFORMAT_24BPP_RGB, None, ctypes.byref(scaled)
                 )
                 != _GDIP_OK
             ):
@@ -697,7 +666,7 @@ def _encode_jpeg(
                     gdiplus.GdipDeleteGraphics(graphics)
                     graphics = None
                     # The DRAW's status decides, not just the context's. A freshly
-                    # allocated ``Scan0`` bitmap is fully transparent, so committing to
+                    # allocated ``Scan0`` bitmap holds no picture, so committing to
                     # it after a failed draw encodes a BLANK image and reports it as a
                     # successful screenshot — the same "worse than no image" failure
                     # the blank-frame gate exists to prevent, arriving after that gate
@@ -803,8 +772,43 @@ def capture_snapshot_image(
     screenshot and silently got none retries in a loop, and the debug log is not
     where the model reads.
 
+    A layered window is never captured: ``PrintWindow`` on a ``WS_EX_LAYERED``
+    window can end the process that owns it, and losing the user's app is a far
+    worse outcome than a tree without an image. A window whose style cannot be read
+    is not captured either, for the same reason.
+
+    The capture is bounded (:mod:`capture_bound`). ``PrintWindow`` waits for the
+    window to paint, so a window whose thread hangs would otherwise hold the whole
+    observation. A window whose ``WM_NULL`` probe gets no answer is not asked to paint
+    at all (a probe send that fails any other way goes on to the capture), and a
+    window an earlier call is stuck in (:mod:`stuck_windows`) is not captured either.
+    Past ``CAPTURE_DEADLINE_SECS`` the
+    tree is returned with the capture-failed note, and the late capture is left to
+    finish on its own worker.
+
     Never raises. The tree is the primary channel, so a capture failure degrades
     the result rather than failing the observation.
+    """
+    captured = capture_window_frame(snap, max_px=max_px, quality=quality)
+    # A withheld window comes back as the same object, an omitted frame with its reason.
+    if captured is snap or not captured.image_jpeg:
+        return captured
+    path = persist_jpeg(captured.image_jpeg)
+    if not path:
+        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
+    # The live-view mirror is offered by ``service.snapshot`` once the frame is
+    # spooled, from one place for every backend; nothing is relayed from here.
+    return replace(captured, image_path=path)
+
+
+def capture_window_frame(snap: Snapshot, *, max_px: int, quality: int) -> Snapshot:
+    """Capture *snap*'s window into memory: the floor, the minimized check, the encode.
+
+    The half of :func:`capture_snapshot_image` before the spool, and the capture of the
+    owner's live stream (:mod:`live_capture_windows`), which never writes a file. The
+    snapshot comes back unchanged when the floor withholds the window, with
+    ``image_omitted`` set when an attempted capture attached nothing, and otherwise
+    with the JPEG and its encoded size. Never raises.
     """
     # The shared always-on floor (``floors.screenshot_permitted``); applied again by
     # ``service.snapshot`` to every backend's result.
@@ -829,51 +833,49 @@ def capture_snapshot_image(
         # state degrades to attempting the capture rather than failing the read.
         logger.debug("minimized-window probe failed", exc_info=True)
     try:
-        # The SAME awareness scope the walk ran in: a capture taken under a
-        # different DPI context would be a crop of a differently-measured
-        # rectangle than the frames the model was shown.
-        with windows_ffi.dpi_awareness_scope():
-            captured = _capture_window_bitmap(snap.app.window_id)
-            if captured is None:
-                return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
-            bitmap, width, height = captured
-            try:
-                raw, out_w, out_h = _encode_jpeg(
-                    bitmap, width, height, max_px=max_px, quality=quality
-                )
-            finally:
-                _gdi_libraries()[2].GdipDisposeImage(bitmap)
+        layered = windows_ffi.window_is_layered(snap.app.window_id)
+    except Exception:
+        # Unlike the minimized probe this one fails closed: a capture attempted on
+        # a layered window it could not see can crash the user's app.
+        logger.debug("layered-window probe failed; not capturing", exc_info=True)
+        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
+    if layered:
+        logger.debug("computer-use capture skipped: window 0x%X is layered", snap.app.window_id)
+        return replace(snap, image_omitted=OMITTED_LAYERED)
+    hwnd = snap.app.window_id
+    try:
+        captured = capture_bound.run_bounded(
+            hwnd, lambda: _capture_in_scope(hwnd), _dispose_captured
+        )
+        if captured is None:
+            return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
+        bitmap, width, height = captured
+        try:
+            raw, out_w, out_h = _encode_jpeg(bitmap, width, height, max_px=max_px, quality=quality)
+        finally:
+            _gdi_libraries()[2].GdipDisposeImage(bitmap)
     except BlankFrame:
         return replace(snap, image_omitted=OMITTED_BLANK_FRAME)
+    except capture_bound.CaptureTimedOut:
+        # Logged in capture_bound, where the deadline passed or the window's gate
+        # refused the call; the window is not answering, which the generic failure
+        # note covers without guessing at a cause.
+        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
     except Exception:
         logger.debug("computer-use window capture failed", exc_info=True)
         return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
     if not raw:
         return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
-    path = persist_jpeg(raw)
-    if not path:
-        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
     # out_w/out_h are the ACTUAL encoded dimensions (see _encode_jpeg): the encode
     # may have declined to scale, so recomputing from max_px here could mislabel a
     # full-size image as downscaled.
-    # A DISTINCT name from ``captured`` above, which is the ``_capture_window_bitmap``
-    # tuple: reusing it type-checked as "bitmap tuple" for the rest of the function and
-    # made the relay call below look like it was handed a bitmap rather than a Snapshot.
-    attached = replace(
-        snap,
-        image_jpeg=raw,
-        image_path=path,
-        image_width=out_w,
-        image_height=out_h,
-    )
-    # The live-view mirror is offered by ``service.snapshot`` once the frame is
-    # spooled, from one place for every backend; nothing is relayed from here.
-    return attached
+    return replace(snap, image_jpeg=raw, image_width=out_w, image_height=out_h)
 
 
 __all__ = [
     "PW_RENDERFULLCONTENT",
     "capture_snapshot_image",
+    "capture_window_frame",
     "ensure_shots_dir",
     "shots_dir",
 ]

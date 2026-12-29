@@ -36,7 +36,8 @@ PROBE_TIMEOUT_SECS = 90
 #: Modules a stub must not hold once it is bridging. Each has a large
 #: transitive graph and is reached, if at all, on a path a stub takes rarely:
 #: ``pool`` and ``manager`` are the daemon's side of the socket, ``metrics``
-#: counts a reconnect, ``jsonl_util`` writes a fallback record, and
+#: is the daemon's too (it counts a stub's reconnect), ``jsonl_util`` writes a
+#: fallback record, and
 #: ``config.loader`` resolves a ceiling the rewriter already resolved.
 #:
 #: Deliberately specific rather than a parent package: a parent would also

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -43,6 +44,7 @@ from kiro_crew.dashboard.source_providers.gerrit import (
 )
 from kiro_crew.platform_compat import is_link_or_junction
 from kiro_crew.secrets import SecretVault, items
+from kiro_crew.secrets.vault import parse_rotate_by
 
 logger = logging.getLogger(__name__)
 
@@ -76,25 +78,30 @@ _MANAGED_KIND_WAKATIME_OAUTH = "wakatime_oauth"
 
 
 def _connections_client_secret_owned(name: str) -> web.Response | None:
-    """Refuse a generic vault write to a Connections client secret.
+    """Refuse a generic vault write to a Connections client secret or access token.
 
     Those entries are one half of a two-store record whose other half lives in
     ``config.json``, and every change to them must also rebuild the agent spec
     and withdraw the slug's in-flight mint -- the OAuth-client routes do all of
     that under one lock. A write through this generic route would change the
     vault half alone and leave the runtime projection on the old credential, so
-    the panel lists these entries but does not edit them. Returns the 409 to
-    send, or ``None`` when the name is not one of ours.
+    the panel lists these entries but does not edit them. A card's access token
+    (``connections/access_token``) is the same: its other half is the server entry
+    that refers to it. Returns the 409 to send, or ``None`` when the name is not
+    one of ours.
     """
+    from kiro_crew.connections.access_token import managed_access_token_names
     from kiro_crew.connections.oauth_clients import managed_client_secret_names
 
-    slug = managed_client_secret_names().get(name)
+    slug, owner = managed_client_secret_names().get(name), "a Connections OAuth app"
+    if slug is None:
+        slug, owner = managed_access_token_names().get(name), "a Connections access token"
     if slug is None:
         return None
     return web.json_response(
         {
-            "error": "this secret belongs to a Connections OAuth app; change it under "
-            "Settings → Connections",
+            "error": f"this secret belongs to {owner}; "
+            "change it under Settings → Connections & MCP",
             "code": "managed_by_connections",
             "slug": slug,
         },
@@ -172,19 +179,92 @@ def _channel_referenced_names() -> frozenset[str] | None:
     )
 
 
+def _server_references(text: str, names: set[str]) -> None:
+    """Add to *names* each vault name a ``channel_servers.servers`` entry's env in the
+    config text *text* references: the whole reference and, for ``NAME#FIELD``, the
+    item it names, as the resolver may read either. Raises ``ValueError`` on text
+    that is not JSON."""
+    from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX
+
+    data = json.loads(text)
+    section = data.get("channel_servers") if isinstance(data, dict) else None
+    servers = section.get("servers") if isinstance(section, dict) else None
+    for entry in servers.values() if isinstance(servers, dict) else ():
+        env = entry.get("env") if isinstance(entry, dict) else None
+        for value in env.values() if isinstance(env, dict) else ():
+            if isinstance(value, str) and value.startswith(SECRET_URI_PREFIX):
+                whole = value[len(SECRET_URI_PREFIX) :]
+                names.update((whole, items.parse_reference(whole)[0]))
+
+
+def _channel_server_referenced_names() -> frozenset[str] | None:
+    """The vault names a channel server entry references, in ``config.json`` or
+    ``config.local.json``, as each is on disk and as its gateway-endorsed copy holds
+    it (a pending edit may have taken an entry off the disk while the gateway still
+    runs it). A missing file or copy references nothing; one that exists and cannot
+    be read or parsed returns ``None``, so the caller fails closed. Blocking file IO.
+    """
+    from kiro_crew.config import loosening_provenance
+    from kiro_crew.user_json import strip_utf8_bom
+
+    names: set[str] = set()
+    home = Path(config_dir())
+    for leaf in (loosening_provenance.LEAF_CONFIG, loosening_provenance.LEAF_CONFIG_LOCAL):
+        views: list[bytes] = []
+        try:
+            # Regular files only, both views: a FIFO or a device never blocks the read.
+            views.append(loosening_provenance.read_regular_with_retry(home / leaf))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return None
+        try:
+            endorsed = loosening_provenance.endorsed_bytes(leaf, strict=True)
+        except OSError:
+            return None
+        if endorsed is not None:
+            views.append(endorsed)
+        try:
+            for view in views:
+                # As the loader reads either: UTF-8, a leading BOM dropped.
+                _server_references(strip_utf8_bom(view.decode("utf-8")), names)
+        except (ValueError, RecursionError):
+            return None
+    return frozenset(names)
+
+
+def _channel_reserved_names() -> frozenset[str] | None:
+    """Every vault name a channel credential resolves from; ``None`` when one of
+    the files naming them cannot be read."""
+    env_names = _channel_referenced_names()
+    server_names = _channel_server_referenced_names()
+    if env_names is None or server_names is None:
+        return None
+    return env_names | server_names
+
+
 async def _remote_channel_reserved(request: web.Request) -> Callable[[str], bool]:
     """Whether *request* may not write a vault name, by the channel-credential rule.
 
     Always ``False`` for the machine running the gateway. For any other caller,
-    a name in ``VAULT_CHANNEL_CREDENTIAL_KEYS`` or one a channel key's ``.env``
-    line or environment value references; an unreadable ``.env`` reserves every
-    name. The ``.env`` is read once, so the predicate itself never blocks.
+    a name in ``VAULT_CHANNEL_CREDENTIAL_KEYS``, any name with the channel editor's
+    prefix (``bot_channels.VAULT_NAME_PREFIX``), one a channel key's ``.env`` line or
+    environment value references, or one a channel server's entry references; an
+    unreadable ``.env`` or config view reserves every name. The files are read once,
+    so the predicate itself never blocks.
     """
     if is_direct_local_request(request):
         return lambda _name: False
-    referenced = await asyncio.to_thread(_channel_referenced_names)
+    from kiro_crew.bot_channels import VAULT_NAME_PREFIX
+
+    referenced = await asyncio.to_thread(_channel_reserved_names)
+    # Every name the channel editor stores, referenced yet or not (a token staged
+    # before its entry is written, one a save rotated out): only the editor writes it.
     return lambda name: (
-        name in VAULT_CHANNEL_CREDENTIAL_KEYS or referenced is None or name in referenced
+        name in VAULT_CHANNEL_CREDENTIAL_KEYS
+        or name.startswith(VAULT_NAME_PREFIX)
+        or referenced is None
+        or name in referenced
     )
 
 
@@ -360,13 +440,16 @@ def _managed_secret_catalog(
             name = GERRIT_GLOBAL_CREDENTIAL_NAME
         catalog.append({"name": name, "kind": _MANAGED_KIND_GERRIT_HTTP_CREDENTIAL, "host": host})
     # Connections OAuth client secrets. Listed only when STORED: the entry field
-    # lives on Settings → Connections, so the Secrets panel's job is to label an
+    # lives on Settings → Connections & MCP, so the Secrets panel's job is to label an
     # existing entry with its owner (not offer an empty slot), and keep a cleanup
     # from reading it as a stray user secret. ``host`` carries the provider slug,
     # the same way the Jira rows carry their host.
+    # A card's stored access token is listed the same way, for the same reason.
+    from kiro_crew.connections.access_token import managed_access_token_names
     from kiro_crew.connections.oauth_clients import managed_client_secret_names
 
-    for name, slug in sorted(managed_client_secret_names().items()):
+    owned = {**managed_client_secret_names(), **managed_access_token_names()}
+    for name, slug in sorted(owned.items()):
         if name in name_set:
             catalog.append(
                 {"name": name, "kind": _MANAGED_KIND_CONNECTIONS_CLIENT_SECRET, "host": slug}
@@ -424,6 +507,8 @@ async def _owner_only(request: web.Request, operation: str) -> web.Response | No
     # Guarded because a FAILED warm leaves construction to retry here
     # and possibly raise — the audit must never change the outcome.
     caller = str(request.get("user") or "unknown")
+    # The app claim names a refused app token's app, as the shared owner gate's row does.
+    claim = request.get("app")
     try:
         _sel().log_api_access(
             caller=caller,
@@ -431,6 +516,7 @@ async def _owner_only(request: web.Request, operation: str) -> web.Response | No
             outcome="denied",
             source="dashboard",
             resources="non_owner_block",
+            app=claim if isinstance(claim, str) else "",
         )
     except Exception:  # pragma: no cover — audit must never change the outcome
         logger.debug("SEL audit for non-owner %s failed", operation, exc_info=True)
@@ -562,11 +648,31 @@ async def api_secrets_list(request: web.Request) -> web.Response:
         wakatime_enabled,
         gerrit_hosts,
     )
+    # Present only when an entry carries a date, so a vault with none answers
+    # exactly as before the field existed.
+    rotate_by = await asyncio.to_thread(vault.rotate_by_dates)
+    if rotate_by:
+        payload["rotate_by"] = rotate_by
     if unused:
         payload["unused"] = unused
     if managed_config_error:
         payload["managed_error"] = True
     return web.json_response(payload)
+
+
+def _ask_decision_model_again(name: str) -> None:
+    """The entry *name* was saved or removed. When the decision model in use is sent it, what
+    the model last failed with may be over."""
+    from kiro_crew.config import live
+    from kiro_crew.dashboard.handlers.secrets_usage_readers import reads_decision_key
+    from kiro_crew.decisions import pause
+    from kiro_crew.decisions.impl_systemone import VAULT_SECRET_NAME
+
+    config = live.snapshot()
+    if name != VAULT_SECRET_NAME or config is None:
+        return
+    if reads_decision_key(config.decisions.provider):
+        pause.clear()
 
 
 async def api_secrets_set(request: web.Request) -> web.Response:
@@ -668,10 +774,22 @@ async def api_secrets_set(request: web.Request) -> web.Response:
 
     cfg_dir = config_dir()
     vault = SecretVault(cfg_dir)
+    # An optional rotate-by date: absent, null or "" stores none, as before the
+    # field existed. A malformed one is dropped and logged; the value is saved
+    # either way.
+    raw_rotate_by = body.get("rotate_by")
+    rotate_by = parse_rotate_by(raw_rotate_by)
+    if rotate_by is None and raw_rotate_by not in (None, ""):
+        logger.warning(
+            "Vault entry '%s': rotate_by was dropped: it must be a date written YYYY-MM-DD",
+            _sanitize_for_log(name),
+        )
     # The revision names THIS write (a digest of its ciphertext, never the
     # value), so a caller that may delete it later can delete exactly it.
     try:
-        revision = await vault.set_item_with_revision(name, item_type, fields)
+        # Passed only when there is one, so a write without a date makes main's call.
+        dated = {"rotate_by": rotate_by} if rotate_by is not None else {}
+        revision = await vault.set_item_with_revision(name, item_type, fields, **dated)
     except items.ItemError as exc:
         # Validated inside the vault write, after a field the request left
         # out has been filled from the stored item (items.KEPT_WHEN_ABSENT).
@@ -716,6 +834,7 @@ async def api_secrets_set(request: web.Request) -> web.Response:
             status=500,
         )
     logger.info("Vault entry '%s' stored via dashboard", _sanitize_for_log(name))
+    _ask_decision_model_again(name)
     return web.json_response({"ok": True, "name": name, "type": item_type, "revision": revision})
 
 
@@ -757,6 +876,7 @@ async def api_secrets_delete(request: web.Request) -> web.Response:
     else:
         await vault.delete(name)
     logger.info("Vault entry '%s' deleted via dashboard", _sanitize_for_log(name))
+    _ask_decision_model_again(name)
     return web.json_response({"ok": True, "name": name})
 
 

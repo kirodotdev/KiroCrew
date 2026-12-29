@@ -22,7 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew.history_consolidation import (
+from kiro_crew.consolidation_marker_keys import (
     _CONSOLIDATION_META_KEYS,
     _CONSOLIDATION_SUBOFFSET_META_KEYS,
     AttemptedSpan,
@@ -52,8 +52,28 @@ def rotation_generation(self: ConversationLog, key: str) -> int:
     return int(self._read_metadata(key).get("rotation_generation", 0) or 0)
 
 
+class ConsolidationRows(list):
+    """Rows a bounded consolidation snapshot read, with where they sit.
+
+    ``start`` is the absolute index of the first row, ``offset`` the marker
+    read under the same lock hold, and ``appended`` (recheck reads only) the
+    rows from the ``since`` index to the end.
+    """
+
+    __slots__ = ("start", "offset", "appended")
+
+    start: int
+    offset: int
+    appended: list[dict] | None
+
+
 def snapshot_for_consolidation(
-    self: ConversationLog, key: str, *, withhold_restricted: bool = False
+    self: ConversationLog,
+    key: str,
+    *,
+    withhold_restricted: bool = False,
+    plan: Callable[[int, int, int], tuple[int, Callable[[list[dict]], bool] | None]] | None = None,
+    recheck: tuple[int, int, int] | None = None,
 ) -> tuple[list[dict], int, int, int]:
     """Atomically snapshot ``(unconsolidated_messages, total, generation, sub_offset)``.
 
@@ -76,6 +96,14 @@ def snapshot_for_consolidation(
     head is re-sliced from its start. Returns
     ``(messages[offset:], len(messages), generation, sub_offset)``; the list is
     a fresh slice, never the shared ``_read_messages`` cache object.
+
+    *plan* bounds the read: ``plan(offset, total, generation)`` names the first
+    row (at or past the marker) and an ``enough(rows)`` test that stops the read,
+    or ``None`` to read to the end. *recheck* ``(start, count, since)`` reads rows
+    ``[start, start + count)`` plus every row from *since*. Either way the rows
+    come back as :class:`ConsolidationRows`, which carries ``start`` and the
+    marker ``offset`` (and ``appended`` for *recheck*), so a long tail is never
+    decoded whole for a pass that prompts its head.
     """
     hold = (
         self.derivation_hold(transcript_lock_stems(key))
@@ -88,6 +116,8 @@ def snapshot_for_consolidation(
         meta = self._read_metadata(key)
         generation = int(meta.get("rotation_generation", 0) or 0)
         offset, sub_offset = _live_position(meta, generation)
+        if plan is not None or recheck is not None:
+            return _bounded_snapshot(self, key, offset, generation, sub_offset, plan, recheck)
         # Only the rows after the marker are decoded: a long transcript with a
         # short unconsolidated tail is not parsed whole for it.
         tail = self._read_projection.read_rows_from(key, offset)
@@ -96,6 +126,49 @@ def snapshot_for_consolidation(
             return rows, total, generation, sub_offset
         messages = self._read_messages(key)
         return list(messages[offset:]), len(messages), generation, sub_offset
+
+
+def _bounded_snapshot(log, key, offset, generation, sub_offset, plan, recheck):
+    """The *plan* / *recheck* reads of :func:`snapshot_for_consolidation` (lock held)."""
+    reads = log._read_projection
+
+    def _rows(start_of, enough_of):
+        window = reads.read_rows_window(key, lambda total: (start_of(total), enough_of))
+        if window is not None:
+            return window
+        messages = log._read_messages(key)
+        total = len(messages)
+        start = start_of(total)
+        return list(messages[start:]), total, start
+
+    if recheck is not None:
+        start, count, since = recheck
+        rows, total, start = _rows(lambda t: min(start, t), lambda got: len(got) >= count)
+        appended, _total2, _s = _rows(lambda t: min(since, t), None)
+        out = ConsolidationRows(rows[:count])
+        out.appended = appended
+    else:
+        enough_box: list = [None]
+
+        def _start(total: int) -> int:
+            marker = min(offset, total)
+            first, enough_box[0] = plan(marker, total, generation)
+            return max(marker, min(first, total))
+
+        window = reads.read_rows_window(key, lambda total: (_start(total), enough_box[0]))
+        if window is None:
+            messages = log._read_messages(key)
+            total = len(messages)
+            start = _start(total)
+            rows = list(messages[start:])
+        else:
+            rows, total, start = window
+        out = ConsolidationRows(rows)
+    out.start = start
+    out.offset = min(offset, total)
+    if recheck is None:
+        out.appended = None
+    return out, total, generation, sub_offset
 
 
 def _live_position(meta: dict, generation: int) -> tuple[int, int]:

@@ -10,6 +10,8 @@ import { ApiError, apiErrorCode } from '../api/apiError'
 import ErrorNotice from './ErrorNotice'
 import { SLOT_ENVIRONMENT_RETRY, START_POLL_MS, slotEnvironmentQueryKey, useEnvironmentStartLabel } from './sessionEnvironmentHooks'
 import { agentSwitchFailureMessage } from '../utils/agentSwitchFeedback'
+import { usePaneOnline } from '../lib/offlineReading'
+import { offlineProps } from '../utils/offline'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -27,17 +29,6 @@ const LOCAL_VALUE = '__local__'
  *  the card, short enough to feel like a tooltip. */
 const HOVER_OPEN_MS = 250
 const HOVER_CLOSE_MS = 200
-
-/** The `reason` a `choice_refused` body names (e.g. `private_chat`), or `''`. */
-const refusalReason = (error: unknown): string => {
-  if (!(error instanceof ApiError)) return ''
-  try {
-    const reason = (JSON.parse(error.body) as { reason?: unknown } | null)?.reason
-    return typeof reason === 'string' ? reason : ''
-  } catch {
-    return ''
-  }
-}
 
 function LockedRemoteChip({ slot, name, provider, title, children }: {
   slot: string; name: string; provider?: string; title: string; children: React.ReactNode
@@ -135,7 +126,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
   const key = slotEnvironmentQueryKey(slot)
   const { data, error, refetch } = useQuery({
     queryKey: key,
-    queryFn: () => api.chatSlotEnvironment(slot),
+    queryFn: ({ signal }) => api.chatSlotEnvironment(slot, signal),
     staleTime: 30_000,
     ...SLOT_ENVIRONMENT_RETRY,
     // Poll the start stage only while a turn runs on a remote environment.
@@ -149,6 +140,9 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
   }, [disabled, refetch])
   // The turn indicator's start (one query), including the pre-stage gap.
   const start = useEnvironmentStartLabel(slot, !!disabled)
+  const paneOnline = usePaneOnline()
+  // A menu left open as the pane went offline: its rows dim and name why.
+  const rowOffline = paneOnline ? {} : { offline: true, ...offlineProps(false, t('utils.offline.use_session_menus')) }
   const choose = useMutation({
     mutationFn: (profile: string | null) => api.setChatSlotEnvironment(slot, profile),
     onSuccess: async (result) => {
@@ -173,7 +167,6 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
     if (code === 'choices_unreadable') return t('sessionEnvironments.picker.choicesUnreadable')
     if (code === 'unknown_profile') return t('sessionEnvironments.picker.unknownProfile')
     if (code === 'environment_locked') return t('sessionEnvironments.picker.environmentLocked')
-    if (code === 'choice_refused' && refusalReason(error) === 'private_chat') return t('sessionEnvironments.picker.privateChat')
     return agentSwitchFailureMessage(error)
   }
   const chooseError = choose.isError
@@ -186,7 +179,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
     if (error instanceof ApiError && error.status === 403 && apiErrorCode(error) === 'owner_only') return null
     return (
       // No hand-off: the chat composer beside this chip may hold an unsent draft.
-      <ErrorNotice variant="inline" message={error.message || t('sessionEnvironments.loadError')} />
+      <ErrorNotice variant="inline" message={error.message || t('sessionEnvironments.loadError')} read />
     )
   }
   // Hidden only with nothing to pick and nothing bound. A chat still bound to a
@@ -239,11 +232,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
 
   // Which locked status follows where the chat is BOUND, not a pick still in
   // flight: a switch the lock overtook never ran, so it gets no health card.
-  // A Kiro Cloud sandbox has no machine metrics Kiro Crew can read (only its own
-  // agent reaches it), so its fixed chip is the plain status, with no health card.
-  const bound = data.profiles.find((p) => p.id === data.profile)
-  const cloudSandbox = (data.provider ?? bound?.provider) === 'kiro_cloud'
-  if (locked && (data.profile == null || cloudSandbox)) {
+  if (locked && data.profile == null) {
     // A muted status with a lock, so it does not read as the picker.
     return (
       <div className="flex items-center min-w-0 shrink-0 pr-2 border-r border-border">
@@ -292,6 +281,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
             disabled={disabled || choose.isPending}
             title={title}
             aria-label={title}
+            {...(paneOnline ? {} : offlineProps(false, t('utils.offline.use_session_menus')))}
             className={`inline-flex items-center gap-1.5 h-7 min-w-0 text-[12px] px-2.5 rounded-md bg-transparent hover:bg-[color-mix(in_srgb,var(--bg-elevated)_84%,var(--text))] transition-colors border-none cursor-pointer disabled:cursor-not-allowed disabled:hover:bg-transparent ${remote ? 'text-accent' : 'text-muted hover:text-text disabled:hover:text-muted'}`}
           >
             {content}
@@ -306,28 +296,26 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
           <DropdownMenuRadioGroup
             value={selected ?? LOCAL_VALUE}
             onValueChange={(value: string) => {
-              if (choose.isPending) return
+              // A menu left open as the pane went offline: refuse the pick.
+              if (choose.isPending || !paneOnline) return
               const next = value === LOCAL_VALUE ? null : value
               if (next !== data.profile) choose.mutate(next)
             }}
           >
-            <DropdownMenuRadioItem value={LOCAL_VALUE} disabled={choose.isPending}>
+            <DropdownMenuRadioItem value={LOCAL_VALUE} disabled={choose.isPending} {...rowOffline}>
               <Laptop className="lucide-inline shrink-0" aria-hidden />
               <span className="truncate">{t('sessionEnvironments.picker.thisMachine')}</span>
               {mark(LOCAL_VALUE)}
             </DropdownMenuRadioItem>
             <DropdownMenuSeparator />
             {data.profiles.map((p) => (
-              <DropdownMenuRadioItem key={p.id} value={p.id} title={p.workdir} disabled={choose.isPending}>
+              <DropdownMenuRadioItem key={p.id} value={p.id} title={p.workdir} disabled={choose.isPending} {...rowOffline}>
                 <ProviderGlyph provider={p.provider} size={14} />
                 <span className="flex flex-col min-w-0 flex-1">
                   <span className="truncate">{p.name}</span>
-                  {/* Profiles often share a folder; the template tells them apart. A Kiro
-                      Cloud profile has no directory Kiro Crew can see: its repositories. */}
+                  {/* Profiles often share a folder; the template tells them apart. */}
                   <span className="truncate text-[12px] text-muted font-mono">
-                    {p.provider === 'kiro_cloud'
-                      ? (p.repositories?.join(', ') || t('sessionEnvironments.kiroCloud.emptyWorkspace'))
-                      : (p.template || p.workdir)}
+                    {p.template || p.workdir}
                   </span>
                 </span>
                 {mark(p.id)}

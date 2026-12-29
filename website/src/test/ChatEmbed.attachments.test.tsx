@@ -124,6 +124,33 @@ describe('ChatEmbed attachments with the upload grant', () => {
     expect(screen.getByRole('button', { name: 'Queue message' })).toBeInTheDocument()
   })
 
+  it('holds Send in the Stop slot while a pasted image uploads during a turn', async () => {
+    // The image is staged only once its upload lands; a press in that gap
+    // must not stop the running turn instead of sending the image.
+    let settle!: (response: Response) => void
+    mockRaw.mockReturnValueOnce(new Promise<Response>(resolve => { settle = resolve }))
+    mockGet.mockResolvedValue({ messages: [{ role: 'user', content: 'hi', ts: 1 }], running: true, title: '' })
+    await act(async () => { mount(GRANTED) })
+    expect(await screen.findByTestId('stop-button-armed')).toBeInTheDocument()
+    fireEvent.paste(screen.getByLabelText('Chat message'), { clipboardData: { files: [png()], types: ['Files'] } })
+    await waitFor(() => expect(mockRaw).toHaveBeenCalledTimes(1))
+    expect(screen.queryByTestId('stop-button-armed')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
+    await act(async () => settle(new Response(JSON.stringify({ paths: ['/up/shot.png'] }))))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Queue message' })).not.toBeDisabled())
+    expect(screen.queryByTestId('stop-button-armed')).toBeNull()
+  })
+
+  it('gives the slot back to Stop when a pasted upload fails during a turn', async () => {
+    mockRaw.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'too big' }), { status: 413 }))
+    mockGet.mockResolvedValue({ messages: [{ role: 'user', content: 'hi', ts: 1 }], running: true, title: '' })
+    await act(async () => { mount(GRANTED) })
+    expect(await screen.findByTestId('stop-button-armed')).toBeInTheDocument()
+    fireEvent.paste(screen.getByLabelText('Chat message'), { clipboardData: { files: [png()], types: ['Files'] } })
+    await waitFor(() => expect(mockRaw).toHaveBeenCalledTimes(1))
+    expect(await screen.findByTestId('stop-button-armed')).toBeInTheDocument()
+  })
+
   it('leaves a plain-text paste to the textarea', async () => {
     await act(async () => { mount(GRANTED) })
     const box = screen.getByLabelText('Chat message')

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 import types
-from io import StringIO
+from io import BytesIO, StringIO
 from typing import Any
 
 import pytest
@@ -1362,15 +1362,18 @@ class TestCgroupAvailable:
         """All kernel inputs are synthetic, including membership and mounts."""
         files = {}
 
-        def read(path, **kwargs):
+        def read(path, mode="r", **kwargs):
             value = files.get(str(path))
             if value is None:
                 raise FileNotFoundError(path)
             if isinstance(value, Exception):
                 raise value
-            return StringIO(str(value))
+            return BytesIO(str(value).encode()) if "b" in mode else StringIO(str(value))
 
         monkeypatch.setattr(subagent, "open", read, raising=False)
+        # The agents slice's directory too: on a host that runs one, its real path
+        # sits under /sys/fs/cgroup and would decide which levels the walk counts.
+        monkeypatch.setattr(subagent, "_agents_slice_cgroup_dir", lambda: None)
         return files
 
     def test_v2_headroom(self, monkeypatch) -> None:

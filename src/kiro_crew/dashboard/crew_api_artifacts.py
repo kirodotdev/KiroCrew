@@ -13,7 +13,9 @@ record is the only part of it read (``ArtifactStore.get_meta``). An artifact an 
 creates gets an id the gateway draws at random, never one made from its name, so a
 name the user already used is not shown to the app by a ``-2`` suffix.
 
-The machine owner creates, lists and reads every artifact of the contract's kinds.
+The machine owner creates, lists and reads every artifact of the contract's kinds. An
+app whose grant already keeps :data:`GRANT_ARTIFACTS_MAX` artifacts is ``403
+artifact_limit_reached`` on create; the owner has no such limit.
 
 The content is stored as the caller sent it: nothing here renders, runs or sniffs it.
 An app may create only the kinds in :data:`APP_KINDS`, which the dashboard shows as
@@ -82,6 +84,9 @@ CREATE_FIELDS: Final = frozenset({"name", "content", "kind", "description", "tag
 BODY_OVERHEAD: Final = 1024 * 1024
 APP_ID_PREFIX: Final = "app-"
 _ID_ATTEMPTS: Final = 4
+#: The most artifacts ``POST /v1/crew/artifacts`` lets an app's grant keep at once. A
+#: delete makes room; the machine owner has no such limit.
+GRANT_ARTIFACTS_MAX: Final = 1000
 
 
 def _content_max() -> int:
@@ -97,6 +102,10 @@ def body_max() -> int:
 
 class _TooLarge(Exception):
     """The body or its content is over the limit."""
+
+
+class _LimitReached(Exception):
+    """The app's grant already keeps :data:`GRANT_ARTIFACTS_MAX` artifacts."""
 
 
 class _NoSuchArtifact(Exception):
@@ -118,7 +127,12 @@ def _unix(stamp: str) -> int:
 
 
 def served(art: Artifact, with_content: bool) -> dict[str, Any]:
-    """The contract's ``Artifact`` for *art*; the body only when *with_content*."""
+    """The contract's ``Artifact`` for *art*; the body only when *with_content*.
+
+    The ``content_token`` only when *art* carries the content it names, which is a read
+    of the current content and a write of content. A list or a change of metadata gives
+    none: its caller has not seen the content, and the token would let it overwrite it.
+    """
     row: dict[str, Any] = {
         "id": art.slug,
         "object": "artifact",
@@ -132,6 +146,8 @@ def served(art: Artifact, with_content: bool) -> dict[str, Any]:
     }
     if with_content:
         row["content"] = art.content or ""
+    if art.content is not None and art.content_token:
+        row["content_token"] = art.content_token
     return row
 
 
@@ -222,11 +238,17 @@ def _fields(raw: bytes, grant_id: str | None) -> dict[str, Any]:
 def _create_artifact(fields: dict[str, Any], grant_id: str | None) -> Artifact:
     """Create the artifact. File IO.
 
-    An app's artifact takes a random id; a draw that is taken is drawn again.
+    An app's artifact takes a random id; a draw that is taken is drawn again. Raises
+    :class:`_LimitReached`, with nothing written, when the app's grant already keeps
+    :data:`GRANT_ARTIFACTS_MAX` artifacts. Counted before the write and not under the
+    store's lock: requests made at the same moment can each take the last place.
     """
     store = _store()
     if grant_id is None:
         return store.create(source="unknown", **fields)
+    kept = sum(1 for art in store.list() if art.created_by_grant == grant_id)
+    if kept >= GRANT_ARTIFACTS_MAX:
+        raise _LimitReached
     for _ in range(_ID_ATTEMPTS):
         slug = f"{APP_ID_PREFIX}{secrets.token_hex(8)}"
         try:
@@ -265,6 +287,16 @@ async def _created(
     op = CREATE_OPERATION
     try:
         art = await asyncio.to_thread(_create_artifact, fields, grant_id)
+    except _LimitReached:
+        # 403 and not 429, as ``comment_limit_reached``: only a delete makes room, so
+        # waiting does not help, and SDKs retry 429 by themselves.
+        return await _refused(
+            request,
+            op,
+            403,
+            "artifact_limit_reached",
+            f"this app keeps {GRANT_ARTIFACTS_MAX} artifacts, the most it can; delete one",
+        )
     except ArtifactValidationError as invalid:
         # The store's own rule on a field the caller sent (name, description, tags).
         return await _refused(request, op, 400, "invalid_request", str(invalid))
@@ -371,7 +403,7 @@ def _read_one(grant_id: str | None, artifact_id: str, version: int | None) -> Ar
     store = _store()
     judged(store, grant_id, artifact_id)
     try:
-        art = store.get(artifact_id, version=version)
+        art = store.get(artifact_id, version=version, assign_token=True)
     except ArtifactNotFoundError as exc:
         raise _NoSuchArtifact from exc
     if not _visible(art, grant_id):

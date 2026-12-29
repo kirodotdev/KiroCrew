@@ -257,6 +257,7 @@ async def list_available_profiles(
     region: str,
     session: aiohttp.ClientSession,
     viewer_cps_url: str = "",
+    token_type: str = "",
 ) -> ProfileListing:
     """Return every Kiro profile the caller can use, deduped by ARN in first-seen order.
 
@@ -284,10 +285,15 @@ async def list_available_profiles(
     this sign-in to that host, so asking it here shares the token with no new party.
     Any failure there, a transport error included, counts as a refusal and the prod
     hosts are asked next.
+
+    *token_type* is passed to :func:`cps_headers` (``EXTERNAL_IDP`` for an
+    External IdP token).
     """
     limited: list[ControlPlaneThrottled] = []
     try:
-        return await _profiles_of_every_host(access_token, region, session, viewer_cps_url, limited)
+        return await _profiles_of_every_host(
+            access_token, region, session, viewer_cps_url, limited, token_type
+        )
     except (ControlPlaneError, aiohttp.ClientError, asyncio.TimeoutError) as err:
         if not limited or limited[0] is err:
             raise
@@ -300,6 +306,7 @@ async def _profiles_of_every_host(
     session: aiohttp.ClientSession,
     viewer_cps_url: str,
     limited: list[ControlPlaneThrottled],
+    token_type: str = "",
 ) -> ProfileListing:
     """The listing :func:`list_available_profiles` documents, host by host.
 
@@ -309,7 +316,9 @@ async def _profiles_of_every_host(
     empty: list[ProfileListing] = []
     if viewer_cps_url:
         try:
-            listing = await _list_profiles_at(viewer_cps_url, access_token, session, limited)
+            listing = await _list_profiles_at(
+                viewer_cps_url, access_token, session, limited, token_type=token_type
+            )
         except (ControlPlaneError, aiohttp.ClientError, asyncio.TimeoutError) as err:
             detail = _failure_detail(err)
             logger.warning("ListAvailableProfiles at %s failed: %s", viewer_cps_url, detail)
@@ -331,7 +340,7 @@ async def _profiles_of_every_host(
             continue  # already asked above
         try:
             listing = await _list_profiles_at(
-                url, access_token, session, limited, listed=bool(found)
+                url, access_token, session, limited, listed=bool(found), token_type=token_type
             )
         except ControlPlaneError as err:
             logger.warning("ListAvailableProfiles at %s failed: %s", url, err)
@@ -382,6 +391,7 @@ async def _list_profiles_at(
     limited: list[ControlPlaneThrottled],
     *,
     listed: bool = False,
+    token_type: str = "",
 ) -> ProfileListing:
     """Every profile CPS host *url* lists, following ``nextToken`` to the last page.
 
@@ -392,7 +402,7 @@ async def _list_profiles_at(
     profiles already read. A page refused as rate-limited is added to *limited*
     either way.
     """
-    headers = cps_headers(_TARGET, access_token)
+    headers = cps_headers(_TARGET, access_token, token_type=token_type)
     seen_tokens: set[str] = set()
     next_token: str | None = None
     profiles: list[KiroProfile] = []

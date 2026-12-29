@@ -16,17 +16,18 @@ from __future__ import annotations
 
 _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
     (
+        "Cron deny-rule refusal notes",
+        "dashboard/cron_deny_allow.py",
+        "The job name and the refused command named in the bell note and the line "
+        "posted to the job's channel when a deny rule refuses a cron run: "
+        "redact_exfiltration_urls, then redact_credentials against the display form "
+        "(redact_for_display, plus the text with emphasis and code marks dropped) "
+        "on each before it is cut.",
+    ),
+    (
         "Slack messages",
         "slack/handler_runtime/delivery.py",
         "StreamRedactor on the live edit stream plus a full pass on the final posted " "message.",
-    ),
-    (
-        "Ops Mission Control Slack board",
-        "apps/builtins/ops_mission_control/backend/slack_out.py",
-        "Incident titles, resources, and diagnoses mirrored to an ops channel. A "
-        "separate egress boundary from the Slack messages sink: this text originates in a "
-        "third-party provider's alarm payload (not a model turn) and lands in a "
-        "channel whose audience is usually wider than the dashboard's.",
     ),
     (
         "Slack code-channel posts",
@@ -101,6 +102,22 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "messaging/driver.py",
         "The channel-neutral TurnDriver's StreamRedactor — every non-Slack chat "
         "channel inherits redaction from this one egress.",
+    ),
+    (
+        "Slack line for a card a channel server turn waits on",
+        "channel_host/card_notice.py",
+        "A label for a tool approval or a host-exec grant card (the tool's name, the "
+        "app's name) posted in the Slack thread the turn came from: redact_credentials "
+        "and the URL scanner before it is cut to one short line. A question's or an "
+        "input request's text and every call's input stay in the dashboard.",
+    ),
+    (
+        "Approval prompt of a channel turn",
+        "messaging/late_cards.py",
+        "The fields a channel's approval card shows: the tool's title, its input, the "
+        "MCP server and tool names, and the option labels. The agent or a server "
+        "writes them, so each goes through messaging/driver.py's credential chain "
+        "(inside URLs too) before the prompt is dispatched to the channel's renderer.",
     ),
     (
         "Hook replies and memory refusals (shared channel pipeline)",
@@ -279,6 +296,16 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Streaming speech-to-text",
         "dashboard/stt_stream.py",
         "Transcription partials and finals are redacted before they leave the process.",
+    ),
+    (
+        "Duplex voice session",
+        "dashboard/duplex_voice.py",
+        "What the person said, and each sentence a voice provider is given to read, are redacted.",
+    ),
+    (
+        "Voice provider's own description",
+        "dashboard/handlers/desktop_agent_voice.py",
+        "The sentence a duplex voice provider says about itself is redacted for Settings.",
     ),
     (
         "Dashboard live log stream",
@@ -570,6 +597,21 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "is audited.",
     ),
     (
+        "Paged file diffs for the owner",
+        "dashboard/file_diff/handlers.py",
+        "The hunk pages, context lines and media sides the paged file diff routes "
+        "(/api/file-diff/summary, /hunks, /lines and /blob) return. The engine "
+        "redacts both normalized sides before git diffs them, in overlapping "
+        "chunks so a credential that crosses a chunk edge is matched whole, for "
+        "every caller EXCEPT the dashboard owner with credential redaction turned "
+        "off: then no redaction pass runs, the same verdict as the file read and "
+        "diff on the row above. A cached diff is keyed by that verdict, so a page "
+        "computed raw is never served to a caller that needs it masked. The routes "
+        "are owner-only; a media side (image, svg, pdf, video, audio) is served as "
+        "the file's own bytes, as the owner-only raw and stream file routes serve "
+        "media, with nosniff and, for svg, a script-free CSP.",
+    ),
+    (
         "File watch frames",
         "dashboard/file_api/transfer.py",
         "The file-watch SSE frames (api_file_watch) are redacted before they are "
@@ -684,81 +726,6 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "before an approved candidate is promoted to the live skills dir.",
     ),
     (
-        "Ops provider evidence",
-        "apps/builtins/ops_mission_control/backend/registry.py",
-        "Third-party ops payloads (CloudWatch log lines, Datadog monitor context, "
-        "and any companion-contributed EvidenceSource) are redacted at the single "
-        "gather_evidence choke before they reach a model prompt, a transcript, or "
-        "Slack — centrally, so an adapter author cannot leak a credential by "
-        "forgetting to redact. Routed through redact_via_context, so a loaded "
-        "companion's own credential patterns apply and a host that fails to compose "
-        "one fails closed rather than silently falling back to public patterns.",
-    ),
-    (
-        "Ops shared-ledger push",
-        "apps/builtins/ops_mission_control/backend/ledger_sync.py",
-        "The LAST gate before this app's one published artifact leaves the machine. "
-        "`ledger.jsonl` is committed and pushed to the team's git remote, so a "
-        "credential sitting in a legacy row — written by an older build, or by any "
-        "path other than the redacting POST /ledger route — would be fetched by every "
-        "teammate and require a history rewrite to recall. The pre-push scan takes the "
-        "UNION of `security.iter_credential_matches` and this app's own "
-        "`secrets.redact_tokens`, because neither is a superset: the core patterns "
-        "carry AKIA/ASIA and miss a prefixed Datadog application key, while "
-        "redact_tokens knows the provider shapes and misses an AWS access key id. A "
-        "flagged line REFUSES the push rather than redacting it in place — the ledger "
-        "is the operator's own knowledge and silently rewriting it would destroy the "
-        "lesson — and the refusal reports line NUMBERS only, never the matched text, "
-        "since it is logged to SEL and the console.",
-    ),
-    (
-        "Ops investigation brief",
-        "apps/builtins/ops_mission_control/backend/dispatch.py",
-        "The signal's own provider-controlled metadata — title, resource and provider "
-        "URL — is redacted before it is rendered into the investigation brief, which "
-        "goes into the agent's context and from there into the transcript and any "
-        "session artifact. A signed webhook is accepted from anything able to POST "
-        "JSON and a console link can carry a token in its query string, so this "
-        "metadata is exactly as untrusted as the evidence bodies gather_evidence "
-        "already covers, so it is redacted the same way. Routed through redact_via_context for the same companion-seam "
-        "reason. Fields this app assigns (source, severity, fired_at, fingerprint, "
-        "operating_mode) are deliberately not redacted: masking one could only "
-        "corrupt a value the agent needs to reason about.",
-    ),
-    (
-        "Ops knowledge ledger",
-        "apps/builtins/ops_mission_control/backend/routes.py",
-        "The learned pattern/fix pair is redacted on the WRITE path (POST /ledger), "
-        "before the content-addressed id is computed. This is the app's only artifact "
-        "that leaves the machine: ledger_sync commits ledger.jsonl to a shared git "
-        "remote, and a 'fix' field is the likeliest place for a pasted credential "
-        "because a command line is what a fix looks like. Write-path rather than "
-        "sync-path because the entry is on local disk and in the vector index long "
-        "before any sync runs, and an operator who enables sync later would otherwise "
-        "retroactively publish everything written before it. ledger_sync.push() adds a "
-        "second, independent refusal for entries that predate this redactor.",
-    ),
-    (
-        "Ops Mission Control desktop notifications",
-        "apps/builtins/ops_mission_control/backend/notify_out.py",
-        "Incident titles and provider failure reasons pushed onto the local "
-        "notification bus. A separate egress from the Slack board even though the "
-        "source text is the same third-party provider payload: this one lands in the "
-        "OS notification centre and in the persisted notification JSONL. Runs the "
-        "credential scanners (inside URLs too) plus the app's own provider-token "
-        "pass, matching the postmortem writer — core redaction alone leaves a "
-        "provider api_key inside a URL intact.",
-    ),
-    (
-        "Ops Mission Control incident postmortem",
-        "apps/builtins/ops_mission_control/backend/store.py",
-        "The per-incident Markdown artifact written when an incident closes "
-        "(incidents/<id>.md). A distinct boundary from the two above because the "
-        "file is a SHAREABLE local artifact — it exists so an operator can hand a "
-        "colleague, or a ticket, the investigation record — so its provider titles "
-        "and model-authored diagnosis are redacted at the write, not at a read.",
-    ),
-    (
         "Diagnostics support bundle",
         "diagnostics.py",
         "The redacted zip built by `kirocrew doctor --bundle` and Settings › About › "
@@ -813,19 +780,6 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "through this pass.",
     ),
     (
-        "AWS Control error responses",
-        "apps/builtins/aws_control/backend/routes.py",
-        "Error text returned by the aws-control builtin's HTTP surface. The app "
-        "shells out to the AWS CLI (via the deploy engine chokepoint), and a "
-        "failed call's stderr can quote back a `credential_process` command "
-        "line, an SSO URL, a role ARN, or an endpoint override carrying inline "
-        "credentials. Every outbound error string (the `aws_call_failed` "
-        "bodies, the bill card's `fetchError`, backup's `remoteError`, and the "
-        "library `not_pushable` message) funnels through one `_safe_error` "
-        "chokepoint that applies the deploy handlers' credential "
-        "chain (inside URLs too) before the text reaches the dashboard.",
-    ),
-    (
         "Job runtime error responses",
         "apps/job_routes.py",
         "Error text returned by the shared `_jobs/*` HTTP surface that every app's "
@@ -852,7 +806,7 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
     (
         "Host-side UI preference backup",
         "ui_prefs.py",
-        "Every value read back from `~/.kiro/crew/ui-prefs.json` before it is "
+        "Every value read back from `ui-prefs.json` before it is "
         "served by `GET /api/ui-prefs` and written into the renderer's "
         "localStorage. The values are opaque strings the server never parses, "
         "and the file sits in the agent-writable data home, so a credential "
@@ -991,5 +945,34 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "[Webhook wake] envelope is built and handed to the session's turn, and the "
         "session-written instruction is redacted with them. The same text reaches the "
         "pause notice on the bell.",
+    ),
+    (
+        "A Bot's posts through a channel server",
+        "channel_host/facade_bridge.py",
+        "Every string argument of a Bot's tool call to a channel server (the text it "
+        "posts, edits or uploads with) passes the URL and credential redactors in the "
+        "Bot's stdio facade before it reaches the server, the scrub the built-in "
+        "channel posts get.",
+    ),
+    (
+        "Kiro bot messaging text a Bot reads",
+        "channel_host/bot_messaging.py",
+        "The text of every Kiro bot messaging message that reaches a Bot's channel "
+        "session passes the URL and credential redactors whoever sent it, since a Bot "
+        "can post with its own key past the facade's scrub, before it is folded and "
+        "indented into the turn.",
+    ),
+    (
+        "Schedules a chat sets for itself",
+        "scheduling/chat_wakes.py",
+        "The text of a `schedule` call passes the URL and credential redactors before it is "
+        "signed and stored, since the inbox may be a service on another machine.",
+    ),
+    (
+        "MCP event subscriptions a chat holds",
+        "events/mcp_source.py",
+        "The instruction of a `subscribe` call passes the URL and credential redactors before "
+        "it is stored and sent with each wake, since the inbox may be a service on another "
+        "machine.",
     ),
 )

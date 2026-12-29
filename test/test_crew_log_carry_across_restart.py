@@ -329,6 +329,10 @@ def cold(monkeypatch):
 
 def _restart(patch: pytest.MonkeyPatch) -> None:
     """A new process: the writer, the carriers, the slot index and the orders are cold."""
+    # The setup's commits woke the eager folder and the primes it schedules, and each reads
+    # the slot's listing and order: one that read them after the reset would cache the
+    # proved order the job must read again, so they finish before it.
+    assert eager.drain(timeout=FALLBACK_TIMEOUT_SECS), "the eager folder never settled"
     emit.reset_caches()
     patch.setattr(store, "_slot_index", None)
     # Fresh cells, written through the facade, which reaches the owner that reads them.
@@ -509,10 +513,6 @@ def test_a_late_write_waits_while_its_slots_order_rests_on_a_failed_read(carryin
     """
     first, middle, last = ("N", "X", "Y") if case.startswith("bridge") else ("P", "N", "Y")
     _bridged(carrying, first, middle, last)
-    # The setup's commits woke the eager folder and the primes it schedules, and each reads
-    # the slot's order: one that read it after the restart would cache the proved order
-    # the job must read again, so they finish before it.
-    assert eager.drain(timeout=FALLBACK_TIMEOUT_SECS), "the eager folder never settled"
     faulted = "X" if case.startswith("bridge") else "N"
     times = 1 if case.endswith("cleared") else None
     with pytest.MonkeyPatch.context() as patch:

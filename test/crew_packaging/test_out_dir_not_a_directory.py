@@ -113,7 +113,6 @@ def test_rebuilding_over_a_previous_bundle_still_works(tmp_path):
     assert (out / "manifest.json").is_file()
 
 
-# ---------------------------------------------------------------------------
 # the mkdir itself failing -- a parent that passes the shape check but cannot be
 # written. ``_refuse_unusable_parent`` only judges shape (not a link, no file in
 # the way); a parent that exists and IS a directory but is unwritable makes the

@@ -18,6 +18,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 
 from kiro_crew.dashboard.handlers import api_project_git_branch_diff
 from kiro_crew.dashboard.handlers import files as files_mod
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROUTE = "/api/project/git/branch-diff"
 
@@ -67,7 +68,14 @@ def _git(cwd: Path, *args: str) -> None:
         "GIT_CONFIG_SYSTEM": os.devnull,
     }
     env.update(git_maintenance_off_entries(env))
-    subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, env=env)
+    subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        check=True,
+        capture_output=True,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 def _commit(repo: Path, message: str, **files: str | None) -> None:
@@ -298,7 +306,7 @@ async def test_a_partial_clone_never_fetches_a_missing_blob(
     """No transport starts, on a git that reads GIT_NO_LAZY_FETCH or one too old to."""
     # The variable arrived with the --no-lazy-fetch flag; a git without one has neither.
     has_flag = not subprocess.run(
-        ["git", "--no-lazy-fetch", "version"], capture_output=True
+        ["git", "--no-lazy-fetch", "version"], capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
     ).returncode
     if git_reads_no_lazy_fetch and not has_flag:
         pytest.skip("this git predates GIT_NO_LAZY_FETCH")

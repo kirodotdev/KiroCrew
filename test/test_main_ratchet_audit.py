@@ -418,6 +418,7 @@ class TestGateParityWithCi:
             "check_brand_name.py",
             "check_comment_history.py",
             "check_emoji_icons.py",
+            "check_min_text_size.py",
             "check_focus_cue.py",
             "check_harness_parity.py",
             # Only added lines are enforced; the whole-tree backlog is a report.
@@ -426,6 +427,8 @@ class TestGateParityWithCi:
             # Compares the base ref's ledger entries with the head's, so main's
             # own tree has nothing to be judged against.
             "check_decisions_history.py",
+            # Compares the base ref's level files with the head's, the same way.
+            "check_app_sdk_level_files.py",
             # Compares the metric manifest with its copy at the base ref.
             "check_metrics_schema_history.py",
             "check_per_file_coverage.py",

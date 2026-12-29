@@ -27,7 +27,7 @@ const config = (locked) => ({
   max_tree_nodes: 1200, max_tree_depth: 64, text_limit: 500, attach_screenshot: true,
   screenshot_max_px: 1280, screenshot_jpeg_quality: 55, cursor_motion: false,
   cursor_motion_supported: true, allowed_apps: [], extra_denied_apps: [],
-  permissions: { accessibility: 'granted', screen_recording: 'granted', responsible_hint: '' },
+  permissions: { accessibility: 'granted', screen_recording: 'granted', responsible: { kind: 'unknown', name: '' } },
   limits: { max_tree_nodes: [1, 5000], screenshot_max_px: [320, 4096] },
 })
 

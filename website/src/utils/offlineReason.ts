@@ -47,9 +47,11 @@ export function isRelayRetrying(cause: OfflineCause | null, relayCrewWindow: boo
  *  own fetch errors (all caused by the same lost connection) are hidden and
  *  inert, and while connected they show as they always did.
  *  - `relay`: a relay Crew window still retrying (`isRelayRetrying`).
- *  - `host`: the owner's own dashboard on this machine (a loopback origin) with
- *    the gateway gone. A relay reason, a relay Crew pane and any other origin
- *    (a tailnet, a Kiro Mobile WebView) keep their current surfaces.
+ *  - `host`: a dashboard on a loopback origin that cannot reach its gateway:
+ *    the gateway on this machine stopped, or the port forward to another
+ *    machine's gateway dropped (the page cannot tell which). A relay reason, a
+ *    relay Crew pane and any other origin (a tailnet, a Kiro Mobile WebView)
+ *    keep their current surfaces.
  *  Never before the first socket has failed, and never while sign-in is the
  *  cause: the session-expired banner names the fix. */
 export type OfflineCover = 'relay' | 'host' | null
@@ -61,11 +63,14 @@ export function offlineCover(s: {
   relayCrewWindow: boolean
   relayCrewPane: boolean
   hostname: string
+  /** An embedded pane under an offline experience keeps its loaded content
+   *  readable and its composer writable, so no cover hides them. */
+  readingKept?: boolean
 }): OfflineCover {
   if (s.connected || s.connecting || s.authRequired) return null
   if (s.relayCrewWindow) return isRelayRetrying(s.cause, true) ? 'relay' : null
   if (s.relayCrewPane || s.cause || !isLoopbackHost(s.hostname)) return null
-  return 'host'
+  return s.readingKept ? null : 'host'
 }
 
 /** The offline wording: the Kiro relay's reason when it gave one (a Crew opened

@@ -158,6 +158,9 @@ class LocalController:
         #: a queued revoke never lands on the pair a consent is re-enrolling.
         self.pair_lock = asyncio.Lock()
         self._off_reconcile_lock = asyncio.Lock()
+        #: True once this process ran the local Off (:meth:`off`) since it last
+        #: read the switch on; cleared then, so the next Off runs it again.
+        self._off_fenced = False
 
     # -- status -------------------------------------------------------------------
     def status(self) -> list[dict[str, Any]]:
@@ -217,14 +220,18 @@ class LocalController:
         if switch is not True:
             if switch is False:
                 # A repaired Off can normalize identically and never reach the watcher.
+                # Run once per Off seen even with no active grant: the Off
+                # generation it moves is what refuses a consent still open.
                 async with self._off_reconcile_lock:
-                    if await asyncio.to_thread(self.store.active):
+                    live = await asyncio.to_thread(self.store.active)
+                    if not self._off_fenced or live:
                         await self.off()
             await self.stop_all()
             # A revoke queued while the remote was unreachable still owes the
             # remote its forget; the preview being off is no reason to drop it.
             await self._drain_due_forgets()
             return
+        self._off_fenced = False
         if self._lock is not None and not await asyncio.to_thread(self._lock.acquire):
             # The other host of this computer's controller runs its connectors.
             self._elsewhere = True
@@ -308,6 +315,8 @@ class LocalController:
         background after the stop.
         """
         ended = await asyncio.to_thread(self.store.revoke_all)
+        # Any Off moved the generation; a reconcile reading the same Off need not again.
+        self._off_fenced = True
         await self.stop_all()
         self._kick_drain()
         return ended

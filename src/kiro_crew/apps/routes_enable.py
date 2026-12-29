@@ -13,7 +13,6 @@ as ``kiro_crew.apps.routes.<name>``, and a patch there reaches this module too
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import logging
 import os
@@ -24,9 +23,8 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import platform_compat
-from kiro_crew.apps import permissions_waiting_note
+from kiro_crew.apps import boot_start, permissions_waiting_note
 from kiro_crew.apps.backend import start_app_backend, stop_app_backend
-from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.dependencies import resolve_dependencies as _resolve_deps
 from kiro_crew.apps.event_bus import build_broadcast_fn
 from kiro_crew.apps.execution import app_execution_denied
@@ -47,6 +45,7 @@ from kiro_crew.apps.routes_kiro import kiro_consent_refusal
 from kiro_crew.apps.routes_lifecycle import (
     _backend_platform_refusal,
     _deregister_app_off_loop,
+    _get_app_or_refuse,
     _redact_warning,
     _refuse_while_startup_hook_runs,
     _register_app_off_loop,
@@ -80,31 +79,15 @@ logger = logging.getLogger("kiro_crew.apps.routes")
 #: accident. ``XDG_RUNTIME_DIR`` is absent because the allowlist already
 #: carries it.
 #:
-#: ``DBUS_SESSION_BUS_ADDRESS`` belongs here, and the child KEEPS it. Two
-#: things to know about that.
-#:
-#: This list decides it, not the sandbox. :func:`handle_open_app` wraps with
-#: ``wrap_argv`` + ``cgroup_scope_argv`` and spawns with an explicit ``env``
-#: built from ``scrub_env(minimal_env())`` plus these keys. The standard-mode
-#: credential scrub names neither locator, and ``cgroup_scope_argv`` only
-#: prepends the ``systemd-run`` wrapper. The restore-then-drop that
-#: ``sandbox._CGROUP_SCOPE_BUS_ENV_KEYS`` describes -- both locators put back
-#: after the scrub for ``systemd-run``'s own use, then removed again INSIDE
-#: the scope with an ``env -u`` shim -- happens only in
-#: ``sandbox.sandboxed_spawn_argv``, and this path does not call it. So the
-#: ``openCommand`` child holds ``XDG_RUNTIME_DIR`` (from the allowlist) and
-#: ``DBUS_SESSION_BUS_ADDRESS`` (from here) in every sandbox mode. The
-#: positive control in ``test/test_s29_spawn_env_regression.py`` pins the env
-#: and ``test/test_open_command_bus_locators.py`` pins the argv chain; change
-#: this comment and those tests together.
-#:
-#: Dropping the address alone would close no door. libdbus falls back to
-#: ``$XDG_RUNTIME_DIR/bus``, and ``XDG_RUNTIME_DIR`` is in ``minimal_env``'s
-#: allowlist because it is also where the Wayland socket lives -- so removing
-#: it to close the fallback would break every Wayland launch, which is the
-#: legitimate use this endpoint exists for. Whether a standard-mode
-#: ``openCommand`` child should hold a live user-bus address at all is a
-#: sandbox question, and not one this list settles.
+#: ``DBUS_SESSION_BUS_ADDRESS`` is listed so a launcher sees the gateway's value, but
+#: the sandbox decides what the child reaches, not this list: :func:`handle_open_app`
+#: wraps with ``wrap_argv``, and on Linux the sandbox hides the session and
+#: accessibility bus sockets and the user manager's directory on every tier and sets
+#: the bus address to ``disabled:`` inside. ``XDG_RUNTIME_DIR`` stays in
+#: ``minimal_env``'s allowlist because the Wayland socket lives there. The positive
+#: control in ``test/test_s29_spawn_env_regression.py`` pins the env and
+#: ``test/test_open_command_bus_locators.py`` pins the argv chain; change this
+#: comment and those tests together.
 _OPEN_COMMAND_DESKTOP_ENV_KEYS = (
     "DISPLAY",
     "WAYLAND_DISPLAY",
@@ -295,7 +278,7 @@ async def handle_enable_app(request: web.Request) -> web.Response:
         return denied
 
     name = request.match_info["name"]
-    info = await asyncio.to_thread(get_app, name)
+    info = await _get_app_or_refuse(name)
     if not info:
         return web.json_response({"error": f"app {name!r} not installed"}, status=404)
     from kiro_crew import bot_chat_app_tools
@@ -371,7 +354,17 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             )
             return web.json_response(result.to_dict(), status=400)
 
+        # Enabling a replacement install can revoke an older running turn's grant.
+        try:
+            from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_ended_grants
+
+            await stop_turns_of_ended_grants(request)
+        except Exception as exc:  # noqa: BLE001 - the enable is already committed
+            logger.warning("could not stop ended Crew API turns (%s)", type(exc).__name__)
+
         resp: dict[str, Any] = result.to_dict()
+        if result.warnings:
+            resp["warnings"] = [_redact_warning(line) for line in result.warnings]
         if grants_consent and grants_consent.get("browserRecipeWatch"):
             # A watch with nothing to run has ended; the new yes starts it again.
             from kiro_crew.dashboard.handlers.browser_media_watch import (  # noqa: PLC0415
@@ -400,6 +393,10 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             # call is queued after this handler returns, so a demotion could scrub in
             # between and the queued write would restore the dead url.
             resp["registration"] = reg.to_dict()
+            # A declared skill registration left out: the enable landed, so each is
+            # a warning the dashboard and the CLI show, not only a log line.
+            for line in reg.left_out:
+                resp.setdefault("warnings", []).append(_redact_warning(line))
             if backend:
                 resp["backend"] = backend.to_dict()
             # A native-Windows exec backend is refused with the same None as "no
@@ -446,6 +443,12 @@ async def handle_enable_app(request: web.Request) -> web.Response:
                 # `disable_app` fails closed (an unrecorded disable, an unrevoked
                 # host-exec grant), so only its result may say the app is off.
                 if disabled.ok:
+                    try:
+                        await stop_turns_of_ended_grants(request)
+                    except Exception as exc:  # noqa: BLE001 - the disable is committed
+                        logger.warning(
+                            "could not stop ended Crew API turns (%s)", type(exc).__name__
+                        )
                     error = "onEnable script failed — app remains disabled"
                 else:
                     error = _redact_warning(
@@ -476,6 +479,14 @@ async def handle_enable_app(request: web.Request) -> web.Response:
         # Invoke Python lifecycle hooks (routes + on_startup) — runs AFTER shell scripts
         try:
             state = request.app.get("state")
+            # An explicit enable starts afresh: a backoff left by an earlier failed
+            # load must neither delay the next attempt (this one, or the reconciler's
+            # next tick for an app that was already on) nor keep its traceback out of
+            # the log. Imported here so the ``kiro_crew.apps.routes`` facade, which
+            # mirrors every module-level name of this owner, does not grow one for it.
+            from kiro_crew.apps.hook_load_backoff import forget as forget_load_backoff
+
+            forget_load_backoff(name)
             hooks_result = (
                 None
                 if was_enabled
@@ -502,6 +513,10 @@ async def handle_enable_app(request: web.Request) -> web.Response:
                     hs = hooks_result["health_status"]
                     if "issues" in hs:
                         hs["issues"] = [_redact_warning(i) for i in hs["issues"]]
+                # A cron entry registration refused: the enable landed, so each is
+                # a warning the dashboard and the CLI show, not only a log line.
+                for line in hooks_result.pop("crons_refused", ()):
+                    resp.setdefault("warnings", []).append(_redact_warning(line))
                 resp["hooks"] = hooks_result
         except Exception as exc:
             logger.warning("Hook execution failed for %s: %s", name, exc)
@@ -577,6 +592,20 @@ async def handle_enable_app(request: web.Request) -> web.Response:
     return web.json_response(resp)
 
 
+async def _stop_crew_api_turns(request: web.Request, name: str) -> None:
+    """Stop the running Crew API turns of *name*'s grant, which its disable paused."""
+    from kiro_crew.apps.crew_api_grant import installed_grant_id
+    from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_grant
+
+    grant_id = await asyncio.to_thread(installed_grant_id, name)
+    if grant_id is None:
+        return
+    try:
+        await stop_turns_of_grant(request, grant_id)
+    except Exception as exc:  # noqa: BLE001 - the disable is done; its token is refused
+        logger.warning("could not stop %s's Crew API turns (%s)", name, type(exc).__name__)
+
+
 async def handle_disable_app(request: web.Request) -> web.Response:
     """POST /api/apps/{name}/disable — disable an app.
 
@@ -592,7 +621,7 @@ async def handle_disable_app(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     name = request.match_info["name"]
-    info = await asyncio.to_thread(get_app, name)
+    info = await _get_app_or_refuse(name)
     if not info:
         # No installed record, but a Bot chat may still run the app's tools: stop
         # those from the Bot tracking tables before answering.
@@ -618,8 +647,9 @@ async def handle_disable_app(request: web.Request) -> web.Response:
     # Per-app lifecycle lock: disable stops the backend and deregisters
     # resources — must not interleave with a concurrent install/update/
     # uninstall/enable of the same app. The stop fence spans the teardown and
-    # the disabled-state write, so no Bot chat mounts the app in between.
-    async with app_lifecycle_lock(name), app_stop_fence(name):
+    # the disabled-state write, so no Bot chat mounts the app in between. A gateway
+    # still starting the app holds that lock, and gives it up for as long as this lasts.
+    async with boot_start.given_up(name), app_lifecycle_lock(name), app_stop_fence(name):
         startup_refusal = await _refuse_while_startup_hook_runs(name, action="disable")
         if startup_refusal is not None:
             return startup_refusal
@@ -664,27 +694,7 @@ async def handle_disable_app(request: web.Request) -> web.Response:
             )
             return web.json_response(result.to_dict(), status=400)
         _unregister_notification_channels(request, name)
-
-        # Run builtin on_disable hook if available. `name` is the manifest name
-        # (hyphenated, e.g. `ops-mission-control`) while `BUILTIN_NAMES` and the
-        # package dirs use underscores, so the membership test and the import both
-        # need the normalized form — without it this hook is unreachable for every
-        # multi-word builtin, which is all of them but `mochi`.
-        module_name = name.replace("-", "_")
-        from kiro_crew.apps.builtin_adoption import builtin_package_released
-
-        # An adopted app's hooks are its own; the wheel package's must not run. The
-        # check walks the shipped manifests, so it runs off the loop.
-        if module_name in BUILTIN_NAMES and not await asyncio.to_thread(
-            builtin_package_released, module_name
-        ):
-            try:
-                mod = importlib.import_module(f"kiro_crew.apps.builtins.{module_name}")
-                if hasattr(mod, "on_disable"):
-                    mod.on_disable(request.app)
-            except Exception as exc:
-                logger.warning("on_disable hook for %s failed: %s", name, exc)
-                warnings.append(_redact_warning(f"on_disable hook failed: {exc}"))
+        await _stop_crew_api_turns(request, name)
 
         # Sync config.json and stop live service for builtin apps
         origin = info.get("origin", "")
@@ -799,7 +809,11 @@ def _announce_app_state(request: web.Request, name: str, *, enabled: bool) -> No
     so a tab takes any ``seq`` from a gateway that restarted (a pid can repeat, and
     the clock can restart lower). Best effort: the change has committed.
     """
-    state = request.app.get("state")
+    _announce_app_state_to(request.app.get("state"), name, enabled=enabled)
+
+
+def _announce_app_state_to(state: Any, name: str, *, enabled: bool) -> None:
+    """:func:`_announce_app_state` for a caller that holds the gateway state."""
     broadcast = getattr(state, "broadcast_ws", None) if state is not None else None
     if broadcast is None:
         return
@@ -820,7 +834,8 @@ async def handle_open_app(request: web.Request) -> web.Response:
     On cloud/remote environments (no display, and on Linux no desktop session
     the user's systemd manager names), returns the command for the user to run
     locally instead of executing it. On native Windows, which has no
-    ``/bin/sh``, answers 409 ``app_open_unsupported_platform``.
+    ``/bin/sh``, answers 409 ``app_open_unsupported_platform``. An app the host's
+    policy excludes answers 403 ``app_policy_denied`` on every other host.
     """
     # local import: avoids a circular import with dashboard.handlers
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
@@ -829,7 +844,7 @@ async def handle_open_app(request: web.Request) -> web.Response:
     if owner_denied is not None:
         return owner_denied
     name = request.match_info["name"]
-    info = await asyncio.to_thread(get_app, name)
+    info = await _get_app_or_refuse(name)
     if not info:
         return web.json_response({"error": f"app {name!r} not found"}, status=404)
 
@@ -876,6 +891,38 @@ async def handle_open_app(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": error, "code": "app_open_unsupported_platform"}, status=409
         )
+
+    # The host's policy (the governance ``apps`` scope and the admission policy), the
+    # question a restart of the app's backend asks. Enabling asked it once, and nothing
+    # turns the app off when the policy changes after that. Off-loop: it reads both.
+    # This check and the read of ``openCommand`` above are not one step: an update that
+    # lands between them is judged by the update route's own admission check, and the
+    # answer here is never looser than it was without this check. No lifecycle lock is
+    # taken for it, because Open would then wait for a running update.
+    # Local: the routes facade does not serve it.
+    from kiro_crew.apps.backend_runtime.restart import boot_refusal
+    from kiro_crew.apps.execution import UnreadDenial
+
+    try:
+        excluded = await asyncio.to_thread(boot_refusal, name)
+    except Exception as exc:  # noqa: BLE001 - a policy that cannot be asked refuses
+        excluded = f"it could not be asked ({type(exc).__name__})"
+    if excluded:
+        error = shown = f"blocked by the host's policy: {excluded}"
+        if isinstance(excluded, UnreadDenial):
+            # A policy file that does not read is refused in the words of an allow list
+            # that leaves the app out. The log row says what happened instead, and the
+            # answer gives no reason.
+            error = "blocked by the host's policy: the admission policy could not be read"
+            shown = "blocked by the host's policy"
+        sel().log_api_access(
+            caller="dashboard",
+            operation="app_open",
+            outcome="denied",
+            resources=name,
+            error=error,
+        )
+        return web.json_response({"error": shown, "code": "app_policy_denied"}, status=403)
 
     # Detect cloud/remote — no DISPLAY and not macOS desktop
     import platform

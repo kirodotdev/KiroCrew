@@ -14,7 +14,7 @@ import pytest
 
 import kiro_crew
 from kiro_crew.skills import _SHORT_DESC_CHARS, SkillsLoader
-from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY
+from kiro_crew.skills_body_reads import SKILL_READ_CAPACITY, kas_read_capacity
 from kiro_crew.trigger_match import MIN_TRIGGER_OVERLAP, trigger_score, words_of
 
 BUILTIN = Path(kiro_crew.__file__).resolve().parent / "builtin_skills"
@@ -26,8 +26,15 @@ def _skill(name: str) -> Path:
     return BUILTIN / name / "SKILL.md"
 
 
-def _body(name: str) -> str:
+def _text(name: str) -> str:
+    """The whole file, frontmatter included."""
     return _skill(name).read_text(encoding="utf-8")
+
+
+def _body(name: str) -> str:
+    """The text below the frontmatter, so a rule copied into the description
+    cannot stand in for the rule the steps carry."""
+    return SkillsLoader.strip_frontmatter(_text(name))
 
 
 def _front(name: str) -> dict:
@@ -43,7 +50,7 @@ def _rows(skill: str, rows: list) -> list:
 
 @pytest.mark.parametrize("skill", [BEST_OF_N, FIND_SOURCES])
 def test_the_body_fits_one_read(skill: str) -> None:
-    assert len(_body(skill)) < KAS_SKILL_READ_CAPACITY
+    assert len(_text(skill)) < kas_read_capacity(skill, SKILL_READ_CAPACITY)
 
 
 @pytest.mark.parametrize(
@@ -158,7 +165,7 @@ def test_best_of_n_index_line_carries_the_routing_sentence() -> None:
     ["git push", "git worktree remove", "rm -rf", "git stash", "--force", "git reset"],
 )
 def test_best_of_n_body_never_names_a_command_it_must_not_run(command: str) -> None:
-    assert command not in _body(BEST_OF_N), f"the skill names {command!r}, which it must never run"
+    assert command not in _text(BEST_OF_N), f"the skill names {command!r}, which it must never run"
 
 
 def _section(start: str, end: str) -> str:
@@ -241,7 +248,7 @@ def test_find_sources_ships_as_a_single_file() -> None:
 
 
 def test_find_sources_body_never_points_at_a_hidden_settings_page() -> None:
-    assert "advanced" not in _body(FIND_SOURCES).lower()
+    assert "advanced" not in _text(FIND_SOURCES).lower()
 
 
 @pytest.mark.parametrize(

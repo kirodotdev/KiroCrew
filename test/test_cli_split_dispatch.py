@@ -11,6 +11,7 @@ which handler each command reaches and with what.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import importlib
 import sys
@@ -107,6 +108,7 @@ _NAMESPACE_HANDLERS = [
     (("workspace", "list"), "kiro_crew.cli_commands", "_handle_workspace"),
     (("app", "list"), "kiro_crew.cli_commands", "_handle_app"),
     (("trace", "show", "some-turn"), "kiro_crew.tracing.render", "trace_show"),
+    (("trace", "list"), "kiro_crew.tracing.render", "trace_list"),
     (("logs",), "kiro_crew.cli_server", "_logs_cmd"),
     (("token",), "kiro_crew.cli_server", "_token"),
     (("status",), "kiro_crew.cli_server", "_status"),
@@ -184,6 +186,7 @@ _STATUS_HANDLERS = [
     (("perf", "sample"), None, "perf_cmd", set()),
     (("bench", "list"), None, "bench_cmd", set()),
     (("desktop", "metrics"), None, "desktop_cmd", set()),
+    (("security", "report"), "kiro_crew.cli_security_report", "security_report_cmd", set()),
     (("snapshot",), "kiro_crew.snapshot", "snapshot_main", {"parsed"}),
     (("restore",), "kiro_crew.snapshot", "restore_main", {"parsed"}),
 ]
@@ -282,6 +285,22 @@ def test_chat_reaches_the_chat_runner_with_its_flags(
     assert "jail:chat" in booted
 
 
+@pytest.mark.parametrize(
+    ("argv", "error"),
+    [((), "--json needs -m"), (("-m", ""), "--json needs -m"), (("-m", "hi"), None)]
+    + [(("-m", "hi", "--until-done"), "--until-done needs --headless")],
+)
+def test_chat_json_needs_a_message(booted, monkeypatch, capsys, argv, error) -> None:
+    from kiro_crew.cli_chat_runs import ChatRun
+
+    calls: list[Call] = []
+    monkeypatch.setattr(cli, "_run_chat", _recorder(calls))
+    with pytest.raises(SystemExit, match="2") if error else contextlib.nullcontext():
+        _run(monkeypatch, "chat", *argv, "--json")
+    sent = [(("hi", None), {"agent": None, "run": ChatRun(), "json_result": True})]
+    assert calls == ([] if error else sent) and (error or "") in capsys.readouterr().err
+
+
 def test_doctor_runs_even_when_the_platform_cannot_compose(
     booted: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -298,6 +317,31 @@ def test_doctor_runs_even_when_the_platform_cannot_compose(
         ((), {"platform_boot_error": failure, "bundle": True, "reconcile_memory": False})
     ]
     assert "repair_legacy_member_stores" not in booted
+
+
+@pytest.mark.parametrize(
+    ("action", "repaired"), [("report", False), ("verify", True)], ids=["report", "verify"]
+)
+def test_only_security_report_skips_the_member_store_repair(
+    booted: list[str], monkeypatch: pytest.MonkeyPatch, action: str, repaired: bool
+) -> None:
+    monkeypatch.setattr("kiro_crew.cli_commands._security", lambda args: None)
+    _run(monkeypatch, "security", action)
+    assert ("repair_legacy_member_stores" in booted) is repaired
+
+
+@pytest.mark.parametrize(
+    ("argv", "repaired"),
+    [(("slack-posts",), False), (("ledger-sweep",), True)],
+    ids=["slack-posts", "ledger-sweep"],
+)
+def test_the_read_only_slack_posts_listing_skips_the_member_store_repair(
+    booted: list[str], monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...], repaired: bool
+) -> None:
+    for module in ("kiro_crew.slack.sent_log", "kiro_crew.ledger_sweep"):
+        monkeypatch.setattr(importlib.import_module(module), "run_command", lambda **_kw: None)
+    _run(monkeypatch, *argv)
+    assert ("repair_legacy_member_stores" in booted) is repaired
 
 
 def test_an_unexpected_boot_error_does_not_stop_a_standalone_command(
@@ -347,6 +391,22 @@ def test_ledger_sweep_passes_its_purge_options(
     monkeypatch.setattr(sweep, "run_command", _recorder(calls))
     _run(monkeypatch, "ledger-sweep", "--purge", "--older-than-days", "7")
     assert calls == [((), {"purge": True, "older_than_days": 7.0, "purge_unreadable": False})]
+
+
+def test_slack_posts_passes_its_filters_and_defaults_to_seven_days(
+    booted: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[Call] = []
+    sent_log = importlib.import_module("kiro_crew.slack.sent_log")
+    monkeypatch.setattr(sent_log, "run_command", _recorder(calls))
+    _run(monkeypatch, "slack-posts")
+    _run(
+        monkeypatch, "slack-posts", "--days", "3", "--channel", "C1", "--sender", "cron:", "--json"
+    )
+    assert calls == [
+        ((), {"days": 7, "channel": "", "sender": "", "as_json": False}),
+        ((), {"days": 3, "channel": "C1", "sender": "cron:", "as_json": True}),
+    ]
 
 
 def test_computer_forwards_its_remaining_arguments(
@@ -466,18 +526,6 @@ def test_an_internal_mcp_command_starts_its_server(
     # A child of a gateway: it takes the tree hold every non-gateway command takes, and
     # skips the member-store repair its gateway already ran.
     assert booted == ["hold_running_tree_lock", "ensure_data_home", "logging", "boot_platform"]
-
-
-def test_a_builtin_app_mcp_command_runs_that_apps_server(
-    booted: list[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    name = cli._BUILTIN_NAMES[0]
-    calls: list[Call] = []
-    monkeypatch.setattr(cli, "_builtin_mcp_server_available", lambda candidate: True)
-    commands = importlib.import_module("kiro_crew.cli_commands")
-    monkeypatch.setattr(commands, "_run_app_mcp_server", _recorder(calls))
-    _run(monkeypatch, f"mcp-{name}")
-    assert calls == [((name,), {})]
 
 
 def test_no_command_prints_the_banner_and_the_help(

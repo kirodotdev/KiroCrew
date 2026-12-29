@@ -5,6 +5,7 @@ const { test } = require("node:test");
 const assert = require("node:assert");
 const { EventEmitter } = require("node:events");
 const cp = require("node:child_process");
+const fs = require("node:fs");
 
 const { createManagedExec } = require("../runtime/update/managed-exec");
 const { runArmedApply } = require("../runtime/update/armed-apply");
@@ -110,6 +111,41 @@ test("on Windows a timeout ends the command's whole process tree with taskkill",
   assert.strictEqual(child.killed, false, "the tree kill replaces the single cmd.exe kill");
   assert.ok(!lines.some((l) => l.includes("tree kill failed")), lines.join("\n"));
   assert.deepStrictEqual({ timedOut: r.timedOut, failed: r.failed }, { timedOut: true, failed: true });
+});
+
+// The shell and taskkill sit under the Windows directory the kernel names,
+// never under a SystemRoot the user's own environment points elsewhere.
+test("on Windows the shell and taskkill ignore a planted SystemRoot", { timeout: 5_000 }, async (t) => {
+  const origSpawn = cp.spawn;
+  const origExecFile = cp.execFile;
+  const origRoot = process.env.SYSTEMROOT;
+  t.after(() => {
+    cp.spawn = origSpawn;
+    cp.execFile = origExecFile;
+    if (origRoot === undefined) delete process.env.SYSTEMROOT;
+    else process.env.SYSTEMROOT = origRoot;
+  });
+  asWindows(t);
+  // Spelled as a SYSTEM process carries it: the name's case must not matter.
+  process.env.SYSTEMROOT = "C:\\Planted";
+  const realpath = fs.realpathSync.native;
+  t.mock.method(fs.realpathSync, "native",
+    (p) => (p === "\\\\?\\GLOBALROOT\\SystemRoot" ? "\\\\?\\D:\\Windows" : realpath(p)));
+  const child = fakeWindowsChild(4247);
+  const shells = [];
+  cp.spawn = (command, opts) => { shells.push(opts.shell); return child; };
+  const killers = [];
+  cp.execFile = (file, args, opts, cb) => {
+    const roots = Object.entries(opts.env ?? {}).filter(([k]) => k.toLowerCase() === "systemroot");
+    killers.push({ file, roots });
+    setImmediate(() => { child.emit("close", 1, null); cb(null, "", ""); });
+  };
+  const { log } = recordingLog();
+  await execFor("pkgtool update", log).runManagedCommand("pkgtool update", { timeout: 1 });
+  assert.deepStrictEqual(shells, ["D:\\Windows\\System32\\cmd.exe"]);
+  assert.deepStrictEqual(killers, [
+    { file: "D:\\Windows\\System32\\taskkill.exe", roots: [["SystemRoot", "D:\\Windows"]] },
+  ]);
 });
 
 // Records the lines logged by the time the fallback kill runs.

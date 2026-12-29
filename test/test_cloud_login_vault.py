@@ -149,9 +149,7 @@ class TestScriptText:
         assert "kiro-cli" not in lines
 
 
-# ---------------------------------------------------------------------------
 # The local Python's reading of the vault branch's outputs.
-# ---------------------------------------------------------------------------
 
 
 def _result(stdout: str, status: str = "Success", exit_code: int = 0) -> ssm.CommandResult:
@@ -340,9 +338,7 @@ class TestLocalIdentityOnTheBundleRoute:
         assert "own sign-in on this computer has expired" in capsys.readouterr().out
 
 
-# ---------------------------------------------------------------------------
 # The scripts under bash, against stub programs, one HOME per route.
-# ---------------------------------------------------------------------------
 
 #: The stub's `kas route` line: a warning on stderr (as the real config loader
 #: emits for a loose config.local.json) and the answer on stdout. Variants below
@@ -555,9 +551,7 @@ def test_a_kiro_cli_logout_still_ends_zero_and_reprobes(box, monkeypatch):
     assert login_vault.VAULT_LOGOUT_FAILED_SENTINEL not in out.stdout
 
 
-# ---------------------------------------------------------------------------
 # A box with NO sign-in program: kiro-cli absent and the route probe not kas-bundle.
-# ---------------------------------------------------------------------------
 
 #: A ``kirocrew`` whose ``kas route`` fails the way the real verb does on an
 #: unreadable config: a plain message on stderr and exit 1.

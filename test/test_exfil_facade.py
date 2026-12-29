@@ -65,15 +65,14 @@ _SPELLS_THE_FACADE = re.compile(
     rf"security\.{LEAF}\b|security import[^\n]*\b{LEAF}\b|security import \("
 )
 
-#: Names the test trees are known to patch, by the spelling they use: the SEL writer the OAuth
-#: audit events use, the discovered endpoint set, the exempt-host lookups, the operator file
-#: loader, the endpoint approval lookup, the extension memo and audit set, the extension audit
-#: emitter, the Slack manifest memo and the URL redactor. The scan must find all of them, so a
-#: scanner that stops matching goes red instead of passing over nothing.
+#: Names the test trees are known to patch, by the spelling they use: the discovered endpoint
+#: set, the exempt-host lookups, the operator file loader, the endpoint approval lookup, the
+#: extension memo and audit set, the extension audit emitter, the Slack manifest memo and the
+#: URL redactor. The scan must find all of them, so a scanner that stops matching goes red
+#: instead of passing over nothing.
 _KNOWN_SEAMS: dict[str, frozenset[str]] = {
     FACADE: frozenset(
         {
-            "SecurityEventLog",
             "_OAUTH_DISCOVERED_ENDPOINTS",
             "_exempt_exact_hosts",
             "_exfil_exempt_hosts",
@@ -109,9 +108,7 @@ def _family_sources() -> dict[str, str]:
     return {name: path.read_text(encoding="utf-8") for name, path in files.items()}
 
 
-# --------------------------------------------------------------------------- #
 # The patch scan
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:
@@ -126,7 +123,7 @@ def _test_tree_files() -> list[Path]:
         name = path.name
         if rel == "conftest.py" or path.is_relative_to(test_root):
             out.append(path)
-        elif rel.startswith("src/kiro_crew/apps/builtins/") and (
+        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
             "/tests/" in rel
             or name.startswith("test_")
             or name.endswith("_test.py")
@@ -276,9 +273,7 @@ _SPELLING_CASES = {
 }
 
 
-# --------------------------------------------------------------------------- #
 # Reach
-# --------------------------------------------------------------------------- #
 
 
 def reach_problems(
@@ -352,9 +347,7 @@ def test_a_patch_of_every_scanned_function_reaches_every_holder_and_undoes(
     assert _index().divergent() == ()
 
 
-# --------------------------------------------------------------------------- #
 # The family
-# --------------------------------------------------------------------------- #
 
 
 def _relative_owner_imports(tree: ast.Module) -> set[str]:

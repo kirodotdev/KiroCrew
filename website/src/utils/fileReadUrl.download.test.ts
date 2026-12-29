@@ -64,6 +64,20 @@ describe('downloadFileToDisk', () => {
     expect(onError).not.toHaveBeenCalled()
   })
 
+  it('hands a large file to the browser when a tunnel dropped Content-Length', async () => {
+    // An HTTP/2 tunnel re-frames the body and strips Content-Length; the
+    // gateway's X-File-Size still arrives and is what sizes the download.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('x', { status: 200, headers: { 'X-File-Size': String(BIG) } })),
+    )
+    const onError = vi.fn()
+    await downloadFileToDisk('/home/u/clip.mp4', onError)
+    expect(downloadUrl).toHaveBeenCalledWith('/api/file-download?path=%2Fhome%2Fu%2Fclip.mp4', 'clip.mp4')
+    expect(downloadBlob).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+  })
+
   it('reports a failed answer instead of saving its body', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => answer(404, BIG, '{"error":"nope"}')))
     const onError = vi.fn()

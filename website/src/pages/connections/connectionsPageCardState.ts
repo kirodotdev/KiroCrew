@@ -19,6 +19,7 @@
 import type { ConnectionMintState, ConnectionStatus } from '../../api/client'
 import type { ChatMessage, McpServer } from '../../types'
 import type { ErrorReport } from '../../utils/errorReport'
+import type { TokenListPage } from './connectionsPageView'
 import type { ConnectionProvider } from './registry'
 
 export type ConnectionCardState =
@@ -35,15 +36,17 @@ export type ConnectionCardState =
 
 type ConnectionAction = 'connect' | 'disconnect' | 'relay' | 'test'
 export type Feedback = {
-  // THREE kinds, because "the click did not do what you asked" splits in two. An
-  // `error` is a failure; a `warning` is a deliberate refusal that leaves the user
-  // a repair to make. Both must ANNOUNCE (role=alert) -- only `success` is a
-  // passing status update.
-  kind: 'success' | 'warning' | 'error'
+  // "The click did not do what you asked" splits in two: an `error` is a failure, a
+  // `warning` is a deliberate refusal that leaves the user a repair to make. Both must
+  // ANNOUNCE (role=alert); `success` and `info` are passing status updates. `info` says
+  // that a connection ended as asked: green is the colour of Connected.
+  kind: 'success' | 'info' | 'warning' | 'error'
   text: string
   /** Localized supplemental guidance appended after `text` (e.g. a provider's
    *  prerequisite steps on a zero-tools verdict). */
   detail?: string
+  /** The entry this line sends the reader to MCP Servers for. */
+  server?: string
   /**
    * Structured context for an `error` feedback, when the journal holds it.
    *
@@ -61,7 +64,16 @@ export type Feedback = {
    */
   report?: ErrorReport
   revoke?: { href: string; provider: string }
+  /** For a removed access token, in place of `revoke`: where the provider lists it. */
+  tokenPages?: { pages: TokenListPage[]; provider: string }
   help?: { href: string }
+  /** The line a card shows instead of `text` when turning MCP sign-in by Kiro
+   *  Crew on would serve it (`crewSignInOffered`), followed by the link to that
+   *  switch. */
+  crewSignIn?: { text: string }
+  /** The sign-in this page started ended with the provider's refusal, so the card
+   *  offers Try again beside it. */
+  declined?: true
 }
 export type OAuthState = {
   completed: boolean
@@ -149,12 +161,12 @@ export function undismissedOAuth(
  *  | failed     | pre-existing    | clear |  no   | YES   |    no     |
  *  | expired    | any             | clear |  no   |  no   |
  *
- *  No terminal state deletes configuration. An expired mint clears this tab's
- *  wait and leaves the entry in place, so the card shows needs-attention and the
- *  user retries with Connect or removes it with Disconnect. Deleting an entry on
- *  a timeout meant racing a sibling tab for the same slug-keyed row, and no
- *  amount of token fencing makes an automatic delete worth that: config removal
- *  is a decision the user makes explicitly.
+ *  No mint STATE deletes configuration. An expired mint clears this tab's wait
+ *  and leaves the entry in place, so the card shows needs-attention and the user
+ *  retries with Connect or removes it with Disconnect. Deleting an entry on a
+ *  timeout meant racing a sibling tab for the same slug-keyed row. The one
+ *  exception is a refusal the user made: a declined sign-in removes the entry
+ *  this very attempt added (`declinedNewConnect`), because nothing was agreed to.
  *
  *  Two rows carry the reasoning:
  *  - `granted` must PROBE. The card's cached status predates consent, so without
@@ -234,10 +246,23 @@ export function uninstallOnCancel(pending: PendingConnect | undefined): boolean 
   return pending?.kind === 'new'
 }
 
+/** The mint reasons that mean the provider turned this sign-in away: the user
+ *  pressed Decline there, or the provider did not accept what came back. */
+export function isDeclinedReason(reason: string | undefined): boolean {
+  return reason === 'crew_oauth_callback_access_denied' || reason === 'mint_sign_in_rejected'
+}
+
+/** A declined sign-in that was adding a connection takes the entry it added away
+ *  again. A reconnect keeps its entry, and so does an attempt this tab no longer
+ *  knows the kind of (a reload), because the entry may be older than it. */
+export function declinedNewConnect(pending: PendingConnect | undefined, reason: string | undefined): boolean {
+  return pending?.kind === 'new' && isDeclinedReason(reason)
+}
+
 export function disconnectFeedback(
   provider: Pick<ConnectionProvider, 'name' | 'revoke_page_url'>,
   text: string,
-  kind: Feedback['kind'] = 'success',
+  kind: Feedback['kind'] = 'info',
 ): Feedback {
   return {
     kind,

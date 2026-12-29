@@ -63,9 +63,7 @@ def _dispatch(handle: AcpSessionHandle, update: dict[str, Any]) -> list:
     return handle._handle_update(JsonRpcMessage(method="session/update", params={"update": update}))
 
 
-# --------------------------------------------------------------------------- #
 # Parsing the real frames
-# --------------------------------------------------------------------------- #
 
 
 def test_the_summary_frame_parses_to_its_categories_and_history_split():
@@ -188,9 +186,7 @@ def test_a_ttft_whose_stamps_run_backwards_is_dropped_or_partial():
     ) == {"total_ms": 2_000, "setup_ms": 1_000}
 
 
-# --------------------------------------------------------------------------- #
 # The handle: what reaches the per-turn stats
-# --------------------------------------------------------------------------- #
 
 
 def test_a_live_turn_records_breakdown_and_ttft_beside_its_credits():
@@ -274,9 +270,7 @@ def test_the_kiro_backend_never_reads_these_frames():
     assert handle.last_prompt_stats.kas_profile is None
 
 
-# --------------------------------------------------------------------------- #
 # The opt-in, through a real prompt
-# --------------------------------------------------------------------------- #
 
 
 def _runtime(backend: str) -> tuple[AcpSessionHandle, AcpRuntime]:
@@ -301,7 +295,7 @@ async def _run_one_turn(backend: str) -> tuple[dict[str, Any], AcpSessionHandle,
     handle, rt = _runtime(backend)
     sent: dict[str, Any] = {}
 
-    async def _send(method: str, params: dict[str, Any]) -> int:
+    async def _send(method: str, params: dict[str, Any], **_kwargs: Any) -> int:
         sent.update(method=method, params=params)
         for name in ("ttft_chunk.json", "turn_completion.summary.json"):
             params = {**_frame(name)["params"], "sessionId": "sA"}

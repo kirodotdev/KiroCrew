@@ -28,6 +28,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from kiro_prerequisite_helpers import _kiro_cli_runs_here  # noqa: F401
 
 import kiro_crew.sandbox as sandbox_mod
 from kiro_crew import lts_boot
@@ -336,7 +337,6 @@ async def test_oss_never_takes_the_carve_out(
     assert host.runs() == []
 
 
-# --------------------------------------------------------------------------- #
 # Reaping is opt-in on _run_process, default off
 
 

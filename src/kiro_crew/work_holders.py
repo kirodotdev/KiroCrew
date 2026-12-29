@@ -318,3 +318,30 @@ def provider_names(sessions: Any, slots: dict[str, str]) -> dict[int, str]:
         return {id(s.provider): session_name(k, slots) for k, s in list(table.items())}
     except Exception:
         return {}
+
+
+def subagent_providers(sessions: Any) -> set[int]:
+    """``id(provider)`` of each sub-agent run's own session (``subagent:<id>``), or ``set()``."""
+    try:
+        table = sessions._allocation_boundary()._sessions
+        return {id(s.provider) for k, s in list(table.items()) if str(k).startswith("subagent:")}
+    except Exception:
+        return set()
+
+
+async def track(in_flight: set[Any], work: Any) -> Any:
+    """Await *work* with the current task in *in_flight* until it ends, however it ends.
+
+    For work the in-flight census must see that has no other registry (a cron
+    fire, a reminder's send included).
+    """
+    import asyncio
+
+    task = asyncio.current_task()
+    if task is not None:
+        in_flight.add(task)
+    try:
+        return await work
+    finally:
+        if task is not None:
+            in_flight.discard(task)

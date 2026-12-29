@@ -13,9 +13,13 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 from typing import List as _List
+from typing import Literal
 
 from kiro_crew.deploy.webapp_types import WebAppMetadata
-from kiro_crew.publish_provider import DEFAULT_PROVIDER
+from kiro_crew.publish_provider import DEFAULT_PROVIDER, CommentStatus
+
+CommentScope = Literal["private", "shared"]
+CommentSyncState = Literal["local_only", "pending_push", "synced", "push_failed"]
 
 
 class ArtifactError(Exception):
@@ -219,7 +223,7 @@ class ArtifactComment:
     id: str  # local uuid
     origin: str = "local"  # "local" | "<provider>:<remote_id>"
     provider: str | None = None  # "<provider>" | None (for local)
-    scope: str = "private"  # "private" | "shared"
+    scope: CommentScope = "private"
     author: str = ""  # author user alias
     is_agent: bool = False  # authored by an AI agent
     body: str = ""
@@ -231,10 +235,10 @@ class ArtifactComment:
     anchor_version: int | None = None
     thread_id: str = ""  # root comment id (self for roots)
     parent_id: str | None = None  # parent comment id
-    status: str = "open"  # "open" | "review" | "resolved"
+    status: CommentStatus = "open"
     target_provider: str | None = None  # which publication to sync to
     target_external_id: str | None = None
-    sync_state: str = "local_only"  # local_only|pending_push|synced|push_failed
+    sync_state: CommentSyncState = "local_only"
     #: True when ``anchor_quote`` is not found in the content. The store's
     #: anchor rescan sets and clears it on every content write. It is not a
     #: ``sync_state`` value because that field tracks provider push status, and a
@@ -346,6 +350,16 @@ class Artifact:
     #: ``source_path`` producers (``/materialize``, ``/relocate``, a direct
     #: ``store.create``) keep the live pointer; only the copy verdict sets it.
     source_copy_only: bool = False
+    #: The file's ``mtime_ns:size`` stamp (then ``#`` and the sha256 of its bytes, when
+    #: read) when a save found ``source_path`` held
+    #: open by another program: reads serve ``current.html`` and the next save
+    #: or read retries the mirror. ``""`` when nothing is pending, and omitted.
+    source_mirror_pending: str = ""
+    #: True beside a ``source_mirror_pending`` stamp when ``current.html`` holds the save as
+    #: given. A save held by a store that did not yet write text as given has no mark, and
+    #: until that hold ends every write keeps its form, each ``\n`` as ``os.linesep``. Kept
+    #: in meta.json only beside a stamp.
+    source_mirror_pending_as_given: bool = False
     #: Folder membership; ``""`` means unfiled (library root). An opaque folder id
     #: (see :class:`ArtifactFolderStore`), never a path, so renaming a folder never
     #: rewrites artifact records. Set by :meth:`ArtifactStore.set_folder`, which
@@ -461,6 +475,11 @@ class Artifact:
             d.pop("created_by_grant", None)
         if not d.get("created_by_app"):
             d.pop("created_by_app", None)
+        if not d.get("source_mirror_pending"):
+            d.pop("source_mirror_pending", None)
+        # The as-given mark qualifies a held save for the store's own reads only.
+        if not (persist and d.get("source_mirror_pending") and self.source_mirror_pending_as_given):
+            d.pop("source_mirror_pending_as_given", None)
         if persist:
             # GET-time fields: a stored value goes stale as soon as the live state
             # changes through a path the store did not see (a stale

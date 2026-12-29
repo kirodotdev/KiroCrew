@@ -40,13 +40,9 @@ _NEEDLES = tuple(
 # The bundled llama.cpp binding is third-party source, not ours to restyle.
 _SKIP_DIRS = ("_vendor", "__pycache__", "node_modules")
 
-# This module asserts the ABSENCE of the pattern in another module, so the
-# needle appears there as string data rather than as a call.
-_ALLOWLIST = frozenset(
-    {
-        "src/kiro_crew/apps/builtins/ops_mission_control/tests/test_schedule_file.py",
-    }
-)
+# A module that asserts the ABSENCE of the pattern in another module names the
+# needle as string data rather than as a call; such a module is listed here.
+_ALLOWLIST: frozenset[str] = frozenset()
 
 
 def _candidate_files() -> list[Path]:

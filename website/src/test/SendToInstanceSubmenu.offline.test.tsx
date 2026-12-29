@@ -12,7 +12,8 @@ import { render, screen, fireEvent, act } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
-import { sseConnected } from '../store/dashboardSlice'
+import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
+import en from '../i18n/locales/en.manual.json'
 
 /** Long enough for a react-query mutation to reach its mutationFn. */
 const settle = () => act(async () => { await new Promise(r => setTimeout(r, 0)) })
@@ -74,9 +75,10 @@ vi.mock('../components/ui/context-menu', async importOriginal => ({
 
 import SendToInstanceSubmenu from '../components/SendToInstanceSubmenu'
 
-function mount(connected: boolean) {
+function mount(connected: boolean | 'connecting') {
   const store = createTestStore()
-  if (connected) store.dispatch(sseConnected())
+  // Offline is an outage: the first socket has closed. The boot state reads as connecting.
+  if (connected !== 'connecting') store.dispatch(connected ? sseConnected() : sseDisconnected())
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <Provider store={store}>
@@ -94,6 +96,20 @@ beforeEach(() => {
     instances: [{ id: 'peer-1', name: 'Laptop', status: { state: 'connected' } }],
   })
   mocks.sendSessionToInstance.mockResolvedValue({ resume_mode: 'session_load' })
+})
+
+describe('the send-to-instance submenu, while the first socket opens (#53269)', () => {
+  it('says what the top bar says on its trigger, its rows and its reason, and still refuses', async () => {
+    const { container } = mount('connecting')
+    const row = await screen.findByRole('button', { name: /Laptop/ })
+    expect(seen.trigger.title).toBe(en.app.gateway_connecting)
+    expect(row.title).toBe(en.app.gateway_connecting)
+    expect(row.getAttribute('aria-disabled')).toBe('true')
+    expect(container.querySelector('[data-testid="send-instance-offline-reason"]')!.textContent).toBe(en.app.gateway_connecting)
+    fireEvent.click(row)
+    await settle()
+    expect(mocks.sendSessionToInstance).not.toHaveBeenCalled()
+  })
 })
 
 describe('the send-to-instance submenu, offline', () => {

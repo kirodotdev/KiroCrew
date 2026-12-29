@@ -228,7 +228,7 @@ class TestADismissalOutlivesTheManager:
 
         monkeypatch.setattr(subagent_module, "record_panel_dismissal_outcome", record)
         manager = SimpleNamespace(
-            _agents={"a1": SimpleNamespace(id="a1", _ending_claimed=False, done=True)},
+            _agents={"a1": SimpleNamespace(id="a1", _ending_claimed=False, done=True, batch_id="")},
             _tasks={},
             _report_owners={},
         )
@@ -281,7 +281,7 @@ class TestAFailedDismissalWriteIsNotPublished:
 
     def manager(self):
         return SimpleNamespace(
-            _agents={"a1": SimpleNamespace(id="a1", _ending_claimed=False, done=True)},
+            _agents={"a1": SimpleNamespace(id="a1", _ending_claimed=False, done=True, batch_id="")},
             _tasks={"a1": object()},
             _report_owners={},
         )
@@ -1240,6 +1240,7 @@ class TestTheLiveManagerPathRecordsTheDismissalToo:
                     id="live1",
                     _ending_claimed=False,
                     done=True,
+                    batch_id="",
                     parent_session_key="dashboard:chat-1",
                 )
             },

@@ -92,7 +92,8 @@ async def classify_channel(
             return ChannelKind.UNAVAILABLE, None
         return ChannelKind.UNKNOWN, None
     # The audience reading the dispatch exemption judges (whether the channel is
-    # shared beyond this workspace), refreshed on every lookup -- see ``audience``.
+    # shared with another organisation), refreshed on every lookup -- see
+    # ``audience``.
     audience.note_channel_info(info)
     if not info.is_code_channel:
         _remember_ordinary(channel_id)

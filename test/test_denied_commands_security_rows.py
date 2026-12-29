@@ -833,15 +833,24 @@ class TestRecursiveForceRmFloor:
         assert rm_floor._pull_trailing_fd_prefix(seg) == ""  # type: ignore[arg-type]
         assert seg.reads <= 8  # 3 measured: the two tail elements and one slice
 
-    def test_the_floor_reports_the_catalog_row(self):
+    def test_the_floor_reports_its_own_id_with_the_row_on(self):
+        # The row would offer a waiver the floor then refuses, so the floor reports.
+        from kiro_crew.security import rm_floor
+
         reason = is_denied("rm -fr /")
         assert reason is not None
-        assert "local-destructive-rm-rf-root" in reason
+        assert reason.splitlines()[0].endswith(rm_floor.RM_UNGATED_FLOOR_IDS["root"])
 
-    def test_a_disabled_row_disables_its_floor(self):
+    def test_a_disabled_row_leaves_the_always_on_floor(self):
+        from kiro_crew.security import rm_floor
+
         only_home = ["rm -rf ~.*"]
-        assert is_denied("rm -fr /", denied_regexes=only_home) is None
-        assert is_denied("rm -fr ~", denied_regexes=only_home) is not None
+        root = is_denied("rm -fr /", denied_regexes=only_home)
+        assert root is not None
+        assert root.splitlines()[0].endswith(rm_floor.RM_UNGATED_FLOOR_IDS["root"])
+        home = is_denied("rm -fr ~", denied_regexes=only_home)
+        assert home is not None
+        assert home.splitlines()[0].endswith(rm_floor.RM_UNGATED_FLOOR_IDS["home"])
 
     def test_a_floor_error_refuses_only_a_command_that_could_hold_rm(self, monkeypatch):
         from kiro_crew.security import rm_floor

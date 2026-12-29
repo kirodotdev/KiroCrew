@@ -47,8 +47,9 @@ clock moved backwards (`website/electron/link-token-age.js`), so it never sends 
 the gateway's 300 s link window refuses. That refusal would be a `denied` security
 event, and its 403 would reset the reconcile to its 5 s base cadence
 (`MOCHI_PET_RECONCILE_MS`). Without that reset, a disabled pet's reconcile settles at
-its 300 s ceiling (`MOCHI_PET_RECONCILE_MAX_MS`). A borrowed session cookie is never aged out, and a
-401/403 still re-resolves the credential. Crew Companion, the app window host and the
+its 300 s ceiling (`MOCHI_PET_RECONCILE_MAX_MS`). A borrowed session cookie is never aged out and
+goes over Electron's own network stack (`gateway-request.js`), and a
+401/403 still re-resolves the credential. The app window host and the
 update lane's gateway arm (`runtime/update/gateway-arm.js`) use the same rule.
 
 **A non-answer never creates a pet.** Every probe the reconcile tick makes is
@@ -63,6 +64,25 @@ pointer to `self`. The pet overlay is a full-display window pinned at the
 machine with nothing to dismiss: a main-frame `did-fail-load` (gateway
 unreachable) and any `>=400` navigation both hide and latch the overlay, and
 the reconcile tick re-arms it once a target answers.
+
+**Showing the pet keeps the process type.** On macOS the overlay is a non-activating
+panel (`type: "panel"`), which alone keeps it over a full-screen app, so the call that
+puts it on every Space passes `skipTransformProcessType`. Kiro Crew never becomes an
+accessory for it: its Dock tile stays and an active app keeps activation
+(app-kit-platform §35). The chat panel and the crop window go on every Space without
+`visibleOnFullScreen`, and they pass `skipTransformProcessType` too. Without it Electron
+shows the app in the Dock again, and while the app is active that hands activation to the
+Dock and takes it back a moment later.
+
+**The crop window lives for one capture.** The capture shortcut opens the crop window hidden, from the crew the pet shows, and registers it with `capture-trust.js` as a one-shot surface: its first trusted request unregisters it, so a second request is refused. The stream that one request returns lives as long as the window, so the app bounds the window, not the page: it closes when its page asks (`mochi-snip:close`), when the pet moves to another crew or the reconcile tears Mochi down, and `SNIP_LIFETIME_MS` (90 s) after it opened, whatever the page sent; asking to be shown does not move that deadline. On macOS, where the session uses the system picker (`useSystemPicker`, `website/electron/runtime/window/session-security.js`), Electron may not call the display-media handler, so the one-shot grant does not apply there: a second request shows the OS picker again and needs the user to confirm it. Only the lifetime and teardown bounds hold on that path. Handing the page one still instead of a stream is #58141.
+
+**The pet page works in page pixels.** It loads from the dashboard's origin, so it
+renders at the dashboard's zoom. The shell converts these to page pixels at that
+zoom: the cursor and drag (`toPagePixels`), each display's bounds and work area in
+`mochi-pet:displays-info`, the default start position, and the position after the
+pet's display is removed. The page reports that display list to the app, so a move
+target computed from it is in page pixels too. A zoom change while the pet is open
+re-sends the display list.
 
 **The pet stands down for a record the window host serves.** The host probe has a
 fourth, definite answer, `hosted`: this computer's Mochi record declares a manifest

@@ -539,7 +539,23 @@ export function useReadingPositionEntry<T>(ctx: {
   const replaceCollapsedEntry = useCallback(() => {
     const entry = collapsedEntryRef.current
     collapsedEntryRef.current = null
-    if (!entry || entry.session !== sessionIdRef.current || readerMovedSinceEntry()) return
+    if (!entry) {
+      // A reader still following when the box comes back (the pane hidden
+      // behind another Crew tab) is placed by follow itself, from where the
+      // box came back. While the box had no height its scrollTop read 0, and
+      // the follow bookkeeping could take that 0 as our last write; the box
+      // then comes back at its old offset, which read as a scroll-up, released
+      // follow and left the chat far above the newest message. Resting on what
+      // the box shows lets the same resize's auto-pin carry them to the end,
+      // with its own guard for input already under way.
+      const el = scrollerRef.current
+      if (el && stickRef.current) {
+        lastWriteTopRef.current = el.scrollTop
+        lastWriteClientHRef.current = el.clientHeight
+      }
+      return
+    }
+    if (entry.session !== sessionIdRef.current || readerMovedSinceEntry()) return
     slotPinDoneRef.current = null
     pendingRestoreRef.current = entry.anchor
     returnRestoreRef.current = entry.returning
@@ -549,7 +565,7 @@ export function useReadingPositionEntry<T>(ctx: {
     lastWriteTopRef.current = -1
     lastWriteClientHRef.current = -1
     setRestoreEval((n) => n + 1)
-  }, [readerMovedSinceEntry, stickRef, lastWriteTopRef, lastWriteClientHRef])
+  }, [readerMovedSinceEntry, scrollerRef, stickRef, lastWriteTopRef, lastWriteClientHRef])
   // A pane hidden under a released reader collapses too. On show the chat lays
   // out again from estimates, so the old scrollTop no longer holds their row, and
   // a deep one is clamped to the end, which reads as a return to the bottom.

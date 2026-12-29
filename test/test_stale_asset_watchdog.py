@@ -95,13 +95,13 @@ async def test_watchdog_exits_cleanly_on_normal_shutdown():
 
 @pytest.mark.asyncio
 async def test_shutdown_exit_code_nonzero_only_when_watchdog_fired():
-    """The gateway exits non-zero iff the watchdog itself initiated shutdown.
+    """The reserved code maps only from a watchdog task that reported True.
 
-    This is the belt-and-braces for a supervisor still on `Restart=on-failure`
-    (a unit generated before `Restart=always`, or hand-edited back): a clean
-    exit 0 after an update prune left the gateway stranded, so the watchdog
-    path must NOT exit 0. Every other outcome must stay 0 so an operator's
-    `systemctl stop` is not turned into a restart.
+    The watchdog never reports True (it never sets the shutdown event), so
+    the gateway's term is 0 in every state it reaches. The mapping is pinned
+    so that only a task that set the event could ever give a non-zero code:
+    every other outcome stays 0 so an operator's `systemctl stop` is not
+    turned into a restart.
     """
     from kiro_crew.dashboard.stale_asset_watchdog import (
         STALE_ASSET_EXIT_CODE,

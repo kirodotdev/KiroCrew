@@ -74,6 +74,28 @@ if TYPE_CHECKING:
 _NUDGE_TURN_TIMEOUT = 1800.0  # 30 min
 
 
+def _error_after_text_notice(stop_reason: str) -> str:
+    """The sentence a plain wake's reply owes after an ``error:`` terminal, else ``""``.
+
+    ``stream_and_collect`` returns what streamed before the engine's ``error:`` as
+    it returns a finished reply, so the posted text would read as the whole answer.
+    It is the channel driver's sentence for an error after work; a failed
+    compaction is left out, as there, because the compaction status already said so.
+    """
+    from kiro_crew.messaging.driver import (
+        _ERROR_STOP_PREFIX,
+        STOP_REASON_COMPACTION_FAILED,
+        empty_turn_notice,
+    )
+
+    if not stop_reason.startswith(_ERROR_STOP_PREFIX) or stop_reason == (
+        STOP_REASON_COMPACTION_FAILED
+    ):
+        return ""
+    notice = empty_turn_notice("", completed=True, stop_reason=stop_reason, productive=True)
+    return "\n\n" + notice
+
+
 def _delivery_result(
     wake_message: str | None,
     result: MonitorDispatchResult,
@@ -168,12 +190,16 @@ async def _fire_slack_inner_nudge(
     key = loop.slot_key
     if self.sessions is None or self.slack is None:
         return _delivery_result(wake_message, MonitorDispatchResult.BUSY)
-    if wake_message is not None and not await channel_inbound_permitted("slack"):
+    if not await channel_inbound_permitted("slack"):
+        # Every tick, plain or structured: a ``channels`` deny added after Slack
+        # connected stops unattended turns as it stops real messages. The loop is
+        # kept, so the next tick after the deny is lifted runs again.
         logger.warning(
-            "AutoNudge: Slack inbound policy denied structured wake for loop %s",
+            "AutoNudge: Slack inbound policy denied %s for loop %s",
+            "structured wake" if wake_message is not None else "nudge tick",
             loop.id,
         )
-        return MonitorDispatchResult.UNAVAILABLE
+        return _delivery_result(wake_message, MonitorDispatchResult.UNAVAILABLE)
     if self.sessions.is_busy(key):
         logger.info("AutoNudge skip: slack session %s busy (loop %s)", key, loop.id)
         return _delivery_result(wake_message, MonitorDispatchResult.BUSY)
@@ -283,8 +309,11 @@ async def _fire_slack_inner_nudge(
         _turn_t0 = time.monotonic()
         _turn_started = True
         if wake_message is None:
+            _plain_stop = ""
 
             def _capture_raw_completion(event: LLMEvent) -> None:
+                nonlocal _plain_stop
+                _plain_stop = str(event.stop_reason or "")
                 if is_monitor_completion_evidence(
                     event.stop_reason,
                     synthetic=event.synthetic_completion,
@@ -323,6 +352,7 @@ async def _fire_slack_inner_nudge(
                     on_complete=_capture_raw_completion,
                     undelivered_watch_key=key,
                     on_event=directive_event_observer(_directives),
+                    restart_reply=_directives.restarts_reply,
                     # The spec PreToolUse hooks of the agent the live session runs, asked first.
                     spec_hooks=SessionSpecGate(client, key),
                 ),
@@ -335,8 +365,13 @@ async def _fire_slack_inner_nudge(
             if _directives.terminal_applied:
                 # A plain wake has no human-steer path. Its accepted quiet end
                 # is the reply, not any text the provider streams around it.
-                # Keep both Slack delivery and replay quiet.
+                # Keep both Slack delivery and replay quiet. A job notice read
+                # after it lifts it and restarts the reply (``restarts_reply``).
                 response = ""
+            elif not response.strip():
+                response = ""  # blank text is no reply: no post, no history row
+            else:
+                response += _error_after_text_notice(_plain_stop)
         else:
 
             async def _capture_completion(completion: Any) -> None:

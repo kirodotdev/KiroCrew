@@ -56,6 +56,7 @@ vi.mock('../app-sdk', () => ({
 import AppHost from '../components/AppHost'
 import { HiddenKeptAppsContext } from '../components/keptAppReloadHold'
 import { __resetAppBundleFreshnessForTests } from '../components/appBundleFreshness'
+import { noteAppEventFrame } from '../utils/appEvents'
 import { resetAppSlotPushForTests, setAppSlotPushConnected } from '../utils/appSlotPush'
 import type { SlotPush } from '../app-sdk/slotPush'
 
@@ -107,7 +108,8 @@ function renderHost(app: AppRecord) {
 
 /** Let React.lazy settle: the import rejects, then the catch's module renders. */
 async function settleBundle() {
-  await waitFor(() => expect(screen.getByRole('heading', { level: 3 })).toBeTruthy())
+  // Chain: React.lazy import -> its catch -> the fallback module's render.
+  await waitFor(() => expect(screen.getByRole('heading', { level: 3 })).toBeTruthy(), { timeout: 10_000 })
 }
 
 let reloadSpy: ReturnType<typeof vi.fn>
@@ -159,16 +161,9 @@ describe('AppHost — guard surfaces', () => {
     expect(screen.getByText('Enable this app from Apps to use it.')).toBeTruthy()
     expect(screen.queryByTestId('sdk-provider')).toBeNull()
 
+    // The app's details page carries the Enable control; the Apps landing does not.
     fireEvent.click(screen.getByRole('button', { name: /apps/i }))
-    expect(mockNavigate).toHaveBeenCalledWith('/apps')
-  })
-
-  it('explains a built-in skipped at boot instead of loading its bundle', () => {
-    renderHost(appRecord({ unavailable: { reason: 'PermissionError: denied' } }))
-
-    expect(screen.getByTestId('page-title').textContent).toBe('Ledger Lens')
-    expect(screen.getByText(/could not load when the gateway started.*PermissionError: denied/)).toBeTruthy()
-    expect(screen.queryByTestId('sdk-provider')).toBeNull()
+    expect(mockNavigate).toHaveBeenCalledWith(`/apps/detail/${NAME}`)
   })
 
   it('treats a missing ui.entry as an agent-only app, not an error', () => {
@@ -285,23 +280,35 @@ describe('AppHost — hosting a real bundle', () => {
 })
 
 describe('AppHost — the bridges handed to a hosted app', () => {
-  it('bridges host CustomEvents into an app subscription and unsubscribes on demand', async () => {
+  it('bridges the slots signal of the dashboard into an app subscription and unsubscribes on demand', async () => {
     renderHost(appRecord())
     await settleBundle()
 
     const cb = vi.fn()
-    const off = hosted().subscribeFn('ledger:updated', cb)
+    const off = hosted().subscribeFn('slots', cb)
 
     act(() => {
-      window.dispatchEvent(new CustomEvent('mc:app:ledger:updated', { detail: { total: 42 } }))
+      window.dispatchEvent(new CustomEvent('mc:app:slots', { detail: { total: 42 } }))
     })
     expect(cb).toHaveBeenCalledWith({ total: 42 })
 
     off()
     act(() => {
-      window.dispatchEvent(new CustomEvent('mc:app:ledger:updated', { detail: { total: 43 } }))
+      window.dispatchEvent(new CustomEvent('mc:app:slots', { detail: { total: 43 } }))
     })
     expect(cb).toHaveBeenCalledTimes(1)
+  })
+
+  it('hands the hosted app the events its own backend published, and no others', async () => {
+    renderHost(appRecord())
+    await settleBundle()
+    const cb = vi.fn()
+    hosted().subscribeFn('ledger:updated', cb)
+    act(() => {
+      noteAppEventFrame('app_event', { app: 'another-app', event: 'ledger:updated', data: { total: 1 } })
+      noteAppEventFrame('app_event', { app: appRecord().name, event: 'ledger:updated', data: { total: 2 } })
+    })
+    expect(cb.mock.calls).toEqual([[{ total: 2 }]])
   })
 
   it('routes an app navigation request through the host router', async () => {

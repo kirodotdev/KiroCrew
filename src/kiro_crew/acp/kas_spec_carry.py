@@ -53,7 +53,7 @@ def _source(raw: object) -> str | None:
     try:
         path = Path(expand_ref_vars(ref)).expanduser()
         # ``anchor``, not ``is_absolute``: on Windows ``/x`` is rooted with no drive.
-        if path.anchor and is_unsafe_prompt_path(path.resolve()):
+        if path.anchor and is_unsafe_prompt_path(path.resolve(), path):
             return None
     except (OSError, RuntimeError):
         # ``~nosuchuser`` cannot be expanded, a symlink loop cannot be resolved.

@@ -900,6 +900,7 @@ async def test_discovery_before_first_allocation_preserves_owner_template_pick(
     if allocation == "eager":
         monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
         monkeypatch.setattr(chat_runner, "_prewarm_allowance", lambda: 1)
+        monkeypatch.setattr(chat_runner, "_prewarm_start_allowance", lambda: 1)
         monkeypatch.setattr(chat_runner, "_armed_prefetches", {})
         await _finished(chat_runner._eager_spawn(state, slot), "the eager spawn")
         assert state.sessions.get_or_create.call_args.kwargs["speculative"] is True
@@ -968,6 +969,7 @@ async def test_prewarm_publication_retains_newer_owner_agent_pick(
     state.sessions.reset = AsyncMock(return_value=True)
     monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
     monkeypatch.setattr(chat_runner, "_prewarm_allowance", lambda: 1)
+    monkeypatch.setattr(chat_runner, "_prewarm_start_allowance", lambda: 1)
     monkeypatch.setattr(chat_runner, "_armed_prefetches", {})
     to_thread = asyncio.to_thread
     interleaved = False
@@ -1016,6 +1018,7 @@ async def test_cancelled_prewarm_cannot_overwrite_owner_pick(tmp_path, monkeypat
     state.sessions.reset = AsyncMock(return_value=True)
     monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
     monkeypatch.setattr(chat_runner, "_prewarm_allowance", lambda: 1)
+    monkeypatch.setattr(chat_runner, "_prewarm_start_allowance", lambda: 1)
     monkeypatch.setattr(chat_runner, "_armed_prefetches", {})
     started, release, finished = (threading.Event() for _ in range(3))
 

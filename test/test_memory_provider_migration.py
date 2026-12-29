@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from dataclasses import replace
 
 import pytest
 from member_memory_helpers import env  # noqa: F401 -- the fixture is requested by name
 from member_memory_helpers import make_request
-from memory_provider_helpers import FIXTURE_ID, fixture_provider
+from memory_provider_helpers import FIXTURE_ID, append_on_a_full_disk, fixture_provider
 
 from kiro_crew.config.loader_locations import memory_provider_migrations_dir
 from kiro_crew.memory_provider import migration
@@ -188,6 +189,38 @@ def test_a_restart_pauses_the_job_and_resume_continues_from_the_checkpoint() -> 
         "Three.",
         "Two.",
     ]
+
+
+@pytest.mark.parametrize(
+    ("dry_run", "source", "state", "loaded_state", "note"),
+    [
+        (True, "src", "planning", "cancelled", "plan again"),  # a plan a restart cut short
+        (True, "src", "running", "cancelled", "plan again"),  # any active state on a plan
+        (False, "src", "running", "paused", "resume to continue"),  # a real move: resume
+        (False, "file:abc", "running", "cancelled", "import the file again"),  # an import
+        (True, "src", "planned", "planned", None),  # a plan that finished
+        (True, "src", "failed", "failed", None),  # a plan that failed
+        (False, "src", "failed", "failed", None),  # a move that failed: resume
+    ],
+)
+def test_the_state_read_after_a_restart_only_offers_a_resume_the_route_takes(
+    dry_run: bool, source: str, state: str, loaded_state: str, note: str | None
+) -> None:
+    job = _job(dry_run=dry_run, source=source)
+    job.state = state
+    migration.save(job)
+    migration._live.clear()
+    loaded = migration.get_job(job.id)
+    assert loaded is not None
+    assert loaded.state == loaded_state
+    if note is not None:
+        assert note in loaded.notes[-1]
+    # The resume route takes only a paused or failed real move from a provider.
+    assert loaded.resumable is (not dry_run and source == "src" and state != "planned")
+
+
+def test_a_restart_with_no_run_finds_no_job() -> None:
+    assert migration.get_job("0" * 16) is None
 
 
 def test_a_job_found_running_after_a_restart_reads_as_paused() -> None:
@@ -868,6 +901,36 @@ def test_a_damaged_ledger_never_reads_as_nothing_to_undo() -> None:
     ledger.write_text(ledger.read_text(encoding="utf-8") + "{torn\n", encoding="utf-8")
     undone = asyncio.run(migration.rollback(done, target, TARGET))
     assert undone.state == "rollback_failed" and target.items
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the short write needs Linux RLIMIT_FSIZE")
+@pytest.mark.parametrize("resume", [False, True])
+def test_a_ledger_append_cut_by_a_full_disk_can_still_be_undone(
+    monkeypatch, tmp_path, resume
+) -> None:
+    source = _Memory(_items("One.", "Two.", "Three."))
+    target = _Memory()
+    job = _job()
+    ledger = migration._dir() / f"{job.id}.ledger.jsonl"
+    real = migration._append_ledger
+    before: list[bytes] = []
+
+    def append(job_id, lines) -> None:
+        if before or not ledger.exists():
+            return real(job_id, lines)
+        before.append(ledger.read_bytes())
+        append_on_a_full_disk(tmp_path, ledger, 60, real, job_id, lines)
+
+    monkeypatch.setattr(migration, "_append_ledger", append)
+    job = asyncio.run(migration.run_job(job, source, target, TARGET))
+    assert job.state == "failed" and job.pending_ids == ["s1"] and len(target.items) == 2
+    # Space is back from here on.
+    if resume:
+        job = asyncio.run(migration.run_job(job, source, target, TARGET))
+        assert job.state == "done" and job.verify["matched"] == job.verify["checked"]
+    undone = asyncio.run(migration.rollback(job, target, TARGET, source=source))
+    assert undone.state == "rolled_back" and target.items == {}
+    assert ledger.read_bytes().startswith(before[0])
 
 
 def test_a_failed_conformance_check_still_removes_its_probe() -> None:

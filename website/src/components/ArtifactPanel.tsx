@@ -1,4 +1,4 @@
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { forwardRef, memo, useCallback, useDeferredValue, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { OverlayPortal } from './overlayRoot'
 import { useQuery } from '@tanstack/react-query'
 import { Component, Copy, ExternalLink, MessageSquare, Loader2, Maximize2, Minimize2 } from 'lucide-react'
@@ -22,6 +22,7 @@ import { useArtifactLiveReload } from '../hooks/useArtifactLiveReload'
 import { useSentCommentIds } from '../hooks/useSentCommentIds'
 import type { Artifact } from '../types'
 import type { MarkdownPanelHandle } from './MarkdownPanel'
+import type { OtherDrafts } from '../hooks/useSelectionComposerAnchor'
 
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
@@ -54,6 +55,8 @@ interface Props {
    *  send path would silently refuse it. Defaults true for embeddings
    *  without a chat send path. */
   connected?: boolean
+  /** With `connected` false: the page's first socket is still opening (`useGatewayConnecting()`). */
+  connecting?: boolean
   /** Render as a SidePanel tab body (fills parent, no resize handle/border). */
   embedded?: boolean
   /** Stable cross-remount identity (slot + tab id) for the embedded body's
@@ -64,9 +67,10 @@ interface Props {
 }
 
 /** Lets a host close through the panel's own comment-draft guard, the way
- *  `MarkdownPanelHandle.requestClose` does for a file tab (the side panel's
- *  tab-strip × and middle-click). */
-export type ArtifactPanelHandle = Pick<MarkdownPanelHandle, 'requestClose'>
+ *  `MarkdownPanelHandle` does for a file tab: `requestClose` for the side
+ *  panel's tab-strip × and middle-click, `hasUnsavedComments` and
+ *  `discardComments` for its batch close. */
+export type ArtifactPanelHandle = Pick<MarkdownPanelHandle, 'requestClose' | 'hasUnsavedComments' | 'discardComments'>
 
 const BODY_HEIGHT_STYLE: React.CSSProperties = { height: '100%', minHeight: 0 }
 
@@ -91,7 +95,7 @@ const STACKED_SIDEBAR_STYLE: React.CSSProperties = { maxHeight: 280, minHeight: 
  * `onSubmitComments` (the local-file user-message path) rather than the
  * full-page `iterateWithAgent` navigate — and only for human comments.
  */
-export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPanel({ slug, kind, content, onClose, active: visible = true, onSubmitComments, connected = true, embedded, scrollMemoryKey }: Props, ref) {
+export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPanel({ slug, kind, content, onClose, active: visible = true, onSubmitComments, connected = true, connecting = false, embedded, scrollMemoryKey }: Props, ref) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const navigate = useNavigate()
   const previewRef = useRef<HTMLDivElement>(null)
@@ -128,6 +132,22 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   useArtifactLiveReload(slug, artifact?.source_path, visible)
   const effectiveKind = artifact?.kind ?? kind
   const effectiveContent = artifact?.content ?? content
+  // The natively-rendered body commits at low priority, so a republish of a
+  // large document does not block typing in the chat beside it: that body is
+  // parsed and laid out whole in one commit, and the panel is read-only, so the
+  // only writer is a republish or a refetch — an artifact read that arrives in
+  // one piece, never a stream. The first render is not deferred (useDeferredValue
+  // returns the current value with no previous one), so opening a tab is
+  // unchanged. Scoped to this surface on purpose: the iframe kinds build their
+  // document from `artifact.content` themselves, and the chat transcript has its
+  // own deferral in `hooks/useSlotDeferredValue`, which this must not reach.
+  // Kind and content are deferred as one value, and a deferred value of
+  // another kind is never shown: the urgent render already picks the body for
+  // the new kind, and old text read as that kind is a false parse error.
+  const currentBody = useMemo(() => ({ kind: effectiveKind, content: effectiveContent }), [effectiveKind, effectiveContent])
+  const deferredBody = useDeferredValue(currentBody)
+  const shownBody = deferredBody.kind === effectiveKind ? deferredBody : currentBody
+  const deferredContent = shownBody.content
   const name = artifact?.name ?? slug
   const usesIframe = effectiveKind === 'widget' || effectiveKind === 'html'
   // Where a selection can become an anchored comment: an iframe body (through
@@ -183,14 +203,17 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   // Code-block threads (source-offset anchors, see codeComments.ts) show no
   // chips here, and the prose overlay must not paint them on a prose copy of
   // the code line: each layer's overlay gets its comments without them.
+  // Read off the DEFERRED content, the same text the body it paints over is
+  // rendering: an overlay anchored against a newer document than the one on
+  // screen resolves its quotes against prose that is not there yet.
   const isMarkdownBody = effectiveKind === 'markdown'
   const faProse = useMemo(
-    () => (isMarkdownBody ? proseOverlayComments(effectiveContent ?? '', fa.comments) : fa.comments),
-    [isMarkdownBody, effectiveContent, fa.comments],
+    () => (isMarkdownBody ? proseOverlayComments(deferredContent ?? '', fa.comments) : fa.comments),
+    [isMarkdownBody, deferredContent, fa.comments],
   )
   const faFullProse = useMemo(
-    () => (isMarkdownBody ? proseOverlayComments(effectiveContent ?? '', faFull.comments) : faFull.comments),
-    [isMarkdownBody, effectiveContent, faFull.comments],
+    () => (isMarkdownBody ? proseOverlayComments(deferredContent ?? '', faFull.comments) : faFull.comments),
+    [isMarkdownBody, deferredContent, faFull.comments],
   )
   // The active comment layer for the visible surface.
   const active = fullscreen ? faFull : fa
@@ -200,13 +223,35 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   const guardDraft = active.guardCommentDraft
   const enterFullscreen = useCallback(() => { void guardDraft(() => setFullscreen(true)) }, [guardDraft])
   const exitFullscreen = useCallback(() => { void guardDraft(() => setFullscreen(false)) }, [guardDraft])
-  const requestClose = useCallback(() => { void guardDraft(onClose) }, [guardDraft, onClose])
+  // A close drops the artifact, so it asks about every draft stored for it,
+  // not only the open box's: one a chat switch stored would otherwise come
+  // back the next time its passage is selected.
+  // The Submit bar's typed instruction is lost with the tab too. In full
+  // screen both bars are mounted, each with its own text.
+  const submitDraftDirtyRef = useRef({ panel: false, fullscreen: false })
+  const onPanelSubmitDraftChange = useCallback((dirty: boolean) => { submitDraftDirtyRef.current.panel = dirty }, [])
+  const onFullscreenSubmitDraftChange = useCallback((dirty: boolean) => { submitDraftDirtyRef.current.fullscreen = dirty }, [])
+  const [submitDiscardSignal, setSubmitDiscardSignal] = useState(0)
+  const submitDraft: OtherDrafts = useMemo(() => ({
+    unsaved: () => submitDraftDirtyRef.current.panel || submitDraftDirtyRef.current.fullscreen,
+    discard: () => {
+      submitDraftDirtyRef.current = { panel: false, fullscreen: false }
+      setSubmitDiscardSignal(n => n + 1)
+    },
+  }), [])
+  const guardClose = active.guardCommentClose
+  const requestClose = useCallback(() => { void guardClose(onClose, submitDraft) }, [guardClose, onClose, submitDraft])
+  const hasUnsavedDraft = active.hasUnsavedDraft
+  const discardDrafts = active.discardDrafts
   useImperativeHandle(ref, () => ({
     requestClose: (opts) => {
       beforePromptRef.current = opts?.beforePrompt
-      void guardDraft(onClose).finally(() => { beforePromptRef.current = undefined })
+      void guardClose(onClose, submitDraft).finally(() => { beforePromptRef.current = undefined })
     },
-  }), [guardDraft, onClose])
+    // Both run, in order: `hasUnsavedDraft` records the stored drafts `discardDrafts` drops.
+    hasUnsavedComments: () => hasUnsavedDraft() || submitDraft.unsaved(),
+    discardComments: () => { discardDrafts(); submitDraft.discard() },
+  }), [guardClose, onClose, submitDraft, hasUnsavedDraft, discardDrafts])
 
   // Selecting text opens the layer's type-first comment composer (see
   // `useFileArtifactComments().selectionComposer`). No row action beside it:
@@ -388,7 +433,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
       ) : (
         <ArtifactBodyNative
           kind={effectiveKind}
-          content={effectiveContent}
+          content={deferredContent}
           editing={false}
           onChange={() => { /* read-only in the side panel */ }}
           previewRef={bodyPreviewRef}
@@ -400,6 +445,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
           unreadRootIds={layer.unreadRootIds}
           flush={flush}
           scrollMemoryKey={bodyScrollMemoryKey}
+          headingRail
         />
       )}
     </div>
@@ -471,7 +517,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
           <div className="mt-3 pr-2 shrink-0">{fa.sidebar}</div>
         )}
         {showSubmitBar && (
-          <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} hostReportsRefusal bleed />
+          <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal bleed shortcut={visible && !fullscreen} onDraftDirtyChange={onPanelSubmitDraftChange} discardSignal={submitDiscardSignal} />
         )}
       </div>
       {/* Listens on the preview itself, not the scroll box around it, so the
@@ -545,7 +591,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
         {faFull.popovers}
         {showSubmitBar && (
           <div className="shrink-0 px-16 pb-3">
-            <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} hostReportsRefusal />
+            <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal shortcut={visible} onDraftDirtyChange={onFullscreenSubmitDraftChange} discardSignal={submitDiscardSignal} />
           </div>
         )}
         <Clickable className="shrink-0 flex items-center px-16 h-6 text-[11px] text-muted font-mono truncate cursor-pointer hover:text-text transition-colors" title={i18nT('components.artifactPanel.click_to_copy_slug')} onClick={() => copyToClipboard(slug)}>{i18nT('components.artifactPanel.artifacts')}{slug}</Clickable>

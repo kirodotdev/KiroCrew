@@ -323,3 +323,25 @@ anyway.
   halved the gain and every 30 s nearly kept it; the break-even was not located.
 - Should a child also serve `recall` (the on-demand `memory_recall` tool)? It reads the same
   store and is not on the turn's critical path, so it is left out.
+
+## 11. Addendum: the `memory_recall` tool on V2 member stores (2026-12-04)
+
+Two non-goals above changed for one path, by the maintainer's decision on 2026-12-04: the
+`memory_recall` tool on a V2 member store now runs in recall children
+(`recall_pool_v2.py`), on by default with no setting. The V1 turn-context pool in this RFC is
+unchanged and stays behind `memory.recall_pool_processes`.
+
+- Why: 20 parallel `memory_recall` calls on two busy V2 stores timed out without the pool (35 to
+  39 of 60 past the route's deadline on main, on synthetic stores of 10,492 facts, 10,036
+  episodes and 2,089 lessons each; 0 with it), and the open question in §10 about serving
+  `recall` is answered by that measurement.
+- What bounds it: no process until a store's second recall within 30 s, none again 600 s after
+  its last; at most `MAX_CHILDREN` (half the cores, at most 8) children per gateway across all
+  stores; no child starts while less than `CHILD_MAX_RSS_MB` is free. A warm child is about
+  165 MB on glibc, where it returns the heap a read freed after each answer, and about 285 MB
+  without that trim (measured on Linux with the trim turned off).
+- Rollback: there is no switch; a user or operator cannot turn the pool off. Reverting the
+  change restores the previous behaviour, and since every call the pool does not answer
+  already takes the gateway path, nothing else has to move with it.
+- Behaviour and measurements: `docs/system-specs/modules/memory-skills-hooks.md` and the pull
+  request that added it.

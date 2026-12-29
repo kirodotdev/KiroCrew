@@ -272,4 +272,28 @@ export const LOCATIONS = {
     },
     placements: [{ surface: 'chat', parent: 'chat.side-panel.add', entry: 'menu' }],
   },
+  // The "+" menu's Context breakdown row: opens the Context breakdown tab
+  // (ContextBreakdownPanel), whose "Steering in this chat" list (ChatSteeringList)
+  // names each global, project and folder steering file and whether this chat
+  // receives it. People ask for that list, not the tab, hence the steering terms.
+  'chat.side-panel.context': {
+    kind: 'menu-item',
+    terms: {
+      en: [
+        'steering in this chat', 'steering files in this chat', 'which steering files does this chat use',
+        'is my project steering loaded', 'does this chat follow my steering', 'why is a steering file not included',
+        'what context did this chat get',
+      ],
+      'zh-CN': ['此聊天中的 Steering', '这个对话用了哪些 Steering 文件', '项目 Steering 有没有加载'],
+      ja: ['このチャットのステアリング', 'プロジェクトのステアリングが読み込まれているか'],
+      ko: ['이 채팅의 스티어링', '프로젝트 스티어링이 로드되었는지'],
+      es: ['steering en este chat', 'qué archivos de steering usa este chat'],
+      fr: ['steering dans ce chat', 'quels fichiers de steering ce chat utilise'],
+      de: ['Steering in diesem Chat', 'welche Steering-Dateien dieser Chat nutzt'],
+      pt: ['steering neste chat', 'quais arquivos de steering este chat usa'],
+      it: ['steering in questa chat', 'quali file di steering usa questa chat'],
+      ru: ['steering в этом чате', 'какие файлы steering использует этот чат'],
+    },
+    placements: [{ surface: 'chat', parent: 'chat.side-panel.add', entry: 'menu' }],
+  },
 } as const satisfies UiLocationArea

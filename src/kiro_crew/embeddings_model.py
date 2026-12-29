@@ -284,8 +284,12 @@ def _model_file_stamp_unaliased(path: Path) -> tuple[int, ...] | None:
     operator's own file, outside the seal, and keeps the plain stamp.
     """
     models_root = os.path.abspath(models_dir())
+    # normcase on both sides: Windows paths ignore case, so a configured path spelled in
+    # another case (a lower-case drive letter) still names a file under the models tree.
+    folded_root = os.path.normcase(models_root)
     try:
-        inside = os.path.commonpath([os.path.abspath(path), models_root]) == models_root
+        folded_path = os.path.normcase(os.path.abspath(path))
+        inside = os.path.commonpath([folded_path, folded_root]) == folded_root
     except ValueError:  # different Windows drives: not under the models tree
         inside = False
     if not inside:

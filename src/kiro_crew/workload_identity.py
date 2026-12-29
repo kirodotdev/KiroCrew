@@ -16,7 +16,9 @@ pod spec sets them), not anything an operator edits at runtime:
     The absolute path of the file the sidecar writes the JWT-SVID to.
 ``KIROCREW_WORKLOAD_IDENTITY_AUDIENCE``
     The audience the JWT-SVID must name: the Kiro runtime URL for the Crew's
-    stage. Required: nothing public names that URL yet.
+    stage and Region. Required: the profile ARN names no stage, and the sidecar
+    needs the same value. The Helm chart derives it for both
+    (``deploy/helm/kiro-crew/README.md``, "Kiro stage and Region").
 ``KIROCREW_WORKLOAD_IDENTITY_PROFILE_ARN``
     The Kiro profile the Crew is registered under.
 

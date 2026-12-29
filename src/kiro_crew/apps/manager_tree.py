@@ -15,6 +15,7 @@ as ``kiro_crew.apps.manager.<name>``, and a patch there reaches this module too
 from __future__ import annotations
 
 import contextlib
+import errno
 import logging
 import os
 import re
@@ -27,12 +28,15 @@ from kiro_crew.apps.manager_records import (
     APP_MANIFEST_FILENAME,
     APPROVED_GRANTS_FILENAME,
     INSTALLED_META_FILENAME,
+    UPDATE_STAGING_DIRNAME,
     UPDATE_TREE_PHASES,
     _update_tree_prefix,
     app_dir,
+    apps_dir,
 )
 from kiro_crew.apps.manifest import RESERVED_APP_NAME_CODE, AppManifest, is_reserved_app_name
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.owner_only_files import ensure_directory
 from kiro_crew.platform_compat import is_link_or_junction
 
 if TYPE_CHECKING:
@@ -264,6 +268,28 @@ def gateway_data_dir_obstruction(root: Path) -> str:
     )
 
 
+def git_checkout_obstruction(root: Path) -> str:
+    """Why an update must not replace the files in the app directory *root*, or ``""``.
+
+    A `.git` entry of any shape at the root makes the directory someone's git
+    checkout. The copy never carries one (``_COPY_IGNORE``), so it was put there
+    after the install, and the update's swap would retire it along with the files
+    it tracks. Asked before an update clones, stops or moves anything.
+    """
+    if not os.path.lexists(root / ".git"):
+        return ""
+    # Function-local: a module-level name here is served by the manager facade.
+    from kiro_crew.shell_quoting import shell_quoted
+
+    return (
+        f"The app's folder {root} is a git checkout, and updating the app would replace "
+        "its files. Nothing was changed. To keep the folder's version, copy the folder "
+        f"outside {root.parent}, remove the .git entry here, then run `kirocrew app update "
+        f"{shell_quoted(root.name)} --source <the copy>`. To replace it, remove the .git "
+        "entry and update again."
+    )
+
+
 def _owned_data_dir(path: Path) -> bool:
     """A directory the gateway can keep or move aside and put back: a real one, not a link.
 
@@ -469,9 +495,23 @@ def _remove_any_shape(path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def ensure_update_staging_dir() -> Path:
+    """The update staging folder, made (``0700``) when missing. A link at its
+    gateway-owned name is removed first (its target is untouched). Any other
+    non-directory there is left intact and refused with ``NotADirectoryError``."""
+    path = apps_dir() / UPDATE_STAGING_DIRNAME
+    if platform_compat.is_link_or_junction(path):
+        platform_compat.unlink_link_or_junction(path)
+    elif os.path.lexists(path) and not path.is_dir():
+        raise NotADirectoryError(errno.ENOTDIR, "update staging path is not a directory", str(path))
+    ensure_directory(path)
+    return path
+
+
 def _update_trees(name: str, stem: str) -> tuple[Path, Path, Path]:
-    """*name*'s ``new``, ``out`` and ``old`` update trees for *stem*, beside its pinned path."""
-    parent = _pinned_app_dir(name).parent
+    """*name*'s ``new``, ``out`` and ``old`` update trees for *stem*, in the sealed staging
+    folder beside its pinned path."""
+    parent = _pinned_app_dir(name).parent / UPDATE_STAGING_DIRNAME
     new, out, old = (parent / f"{_update_tree_prefix(name, p)}{stem}" for p in UPDATE_TREE_PHASES)
     return new, out, old
 

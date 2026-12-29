@@ -321,9 +321,7 @@ def builder_owners(mod: types.ModuleType) -> list[types.ModuleType]:
     return [module for name, module in sorted(sys.modules.items()) if name.startswith(prefix)]
 
 
-# ---------------------------------------------------------------------------
 # fixtures: a crew source (agents/<name>.json + skills/) the producer reads
-# ---------------------------------------------------------------------------
 def make_crew(
     root: Path,
     name: str = "frontdesk",
@@ -388,9 +386,7 @@ def sign_plan(
     return plan_path
 
 
-# ---------------------------------------------------------------------------
 # shape: the four-entry layout
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_empty_bundle_is_valid_and_well_shaped(tmp_path):
     mod = load_build()
@@ -452,9 +448,7 @@ def test_digest_matches_source_algorithm(tmp_path):
     assert json.loads((out / "manifest.json").read_text())["digest"] == expected
 
 
-# ---------------------------------------------------------------------------
 # GUARD 1: deny-by-default -- a fresh (even signed) plan ships nothing
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_signed_plan_selecting_nothing_ships_nothing(tmp_path):
     mod = load_build()
@@ -504,9 +498,7 @@ def test_MUTATION_deny_by_default(tmp_path):
     assert leaked.skill_count == 1, "mutation must leak the unselected skill"
 
 
-# ---------------------------------------------------------------------------
 # GUARD 2: the signature -- an unsigned plan that selects is refused
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_unsigned_plan_that_selects_is_refused(tmp_path):
     mod = load_build()
@@ -553,9 +545,7 @@ def test_MUTATION_signature(tmp_path):
     assert drift is not None, "mutation must let an unsigned plan pass verify"
 
 
-# ---------------------------------------------------------------------------
 # GUARD 3: the content pin -- a skill edited after approval is refused
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_changed_selected_skill_is_refused(tmp_path):
     mod = load_build()
@@ -596,9 +586,7 @@ def test_MUTATION_content_pin(tmp_path):
     assert drift is not None, "mutation must let laundered content pass verify"
 
 
-# ---------------------------------------------------------------------------
 # GUARD 4: credential content scan -- a secret refuses the build
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_skill_with_credential_is_blocked_and_refused(tmp_path):
     mod = load_build()
@@ -649,9 +637,7 @@ def test_MUTATION_credential_scan(tmp_path):
     assert not leaky.blocked, "mutation must stop the scanner blocking a credential skill"
 
 
-# ---------------------------------------------------------------------------
 # GUARD 5: credential-store filename refusal
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_skill_with_env_file_is_blocked(tmp_path):
     mod = load_build()
@@ -687,7 +673,6 @@ def test_MUTATION_credential_filename(tmp_path):
     assert not leaky.blocked, "mutation must stop the name gate blocking a .env skill"
 
 
-# ---------------------------------------------------------------------------
 # GUARD 5b: credential-store LOCATION refusal (nested credential directory).
 #
 # refused_by_name only fires on a FILE whose basename looks like a credential.
@@ -696,7 +681,6 @@ def test_MUTATION_credential_filename(tmp_path):
 # gate at both the enumeration site (skill_candidates) and the copy site
 # (_copy_skill) and would be written into a bundle handed to an untrusted agent.
 # Both sites must apply refused_by_location too.
-# ---------------------------------------------------------------------------
 def _add_nested_cred(src: Path, skill_id: str, relpath: str, body: str) -> Path:
     """Write a file at skills/<skill_id>/<relpath> under a crew source. Returns it."""
     p = src / "skills" / skill_id / relpath
@@ -791,9 +775,7 @@ def test_MUTATION_credential_location_copy(tmp_path):
     assert [p for p in dest.rglob("config")], "mutation must let the nested cred file ship"
 
 
-# ---------------------------------------------------------------------------
 # spec normalisation
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_file_prompt_without_target_is_refused(tmp_path):
     mod = load_build()
@@ -888,9 +870,7 @@ def test_plan_for_another_crew_is_refused(tmp_path):
         mod.merge_plans([plan_path], "frontdesk")
 
 
-# ---------------------------------------------------------------------------
 # CLI end-to-end via subprocess: SMC_BUNDLE_JSON is the LAST line
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_cli_build_prints_bundle_json_last_line(tmp_path):
     src = make_crew(tmp_path / "home", skills={"faq": {"SKILL.md": "# FAQ"}})
@@ -974,11 +954,9 @@ def test_cli_plan_writes_template_without_bundle(tmp_path):
     assert all(e["include"] is False for e in doc["skills"])
 
 
-# ---------------------------------------------------------------------------
 # The CLI subprocess must resolve the builder WITHOUT writing bytecode into the
 # source tree: run from inside the tree, the child's imports would drop __pycache__
 # dirs under it, and the residue would outlive the test.
-# ---------------------------------------------------------------------------
 def _pyc_files_under(root: Path) -> set[Path]:
     return {p for p in root.rglob("*.pyc")}
 
@@ -1057,12 +1035,10 @@ def test_cli_subprocess_leaves_no_pycache_in_the_source_tree(tmp_path):
     )
 
 
-# ---------------------------------------------------------------------------
 # Default curation home: with KIROCREW_HOME unset the skills root must be
 # ~/.kiro/crew/skills (the repo convention), NOT ~/.kirocrew, which appeared
 # nowhere else in the tree and made curation scan a nonexistent directory and
 # silently omit skills.
-# ---------------------------------------------------------------------------
 def test_default_config_dir_is_kiro_crew_not_kirocrew(tmp_path, monkeypatch):
     mod = load_build()
     monkeypatch.delenv("KIROCREW_HOME", raising=False)
@@ -1122,7 +1098,6 @@ def test_a_skills_root_that_is_a_file_is_refused_not_shipped_empty(tmp_path):
     assert "not a directory" in msg and "malformed" in msg
 
 
-# ---------------------------------------------------------------------------
 # The loader itself: an exec-loaded variant must not outlive the test.
 #
 # ``load_build`` registers the throwaway package under a unique ``smc_build_vN`` root,
@@ -1131,7 +1106,6 @@ def test_a_skills_root_that_is_a_file_is_refused_not_shipped_empty(tmp_path):
 # the test that loaded them runs. Left behind, a copy -- and most of this suite loads
 # MUTATED copies -- would stay importable by its name and hold its mutated guards for the
 # rest of the worker, so the next test's first ``load_build`` removes it.
-# ---------------------------------------------------------------------------
 def test_load_build_leaves_no_synthetic_module_in_sys_modules(monkeypatch) -> None:
     """A copy leaves ``sys.modules`` when the next test loads one, and never before.
 

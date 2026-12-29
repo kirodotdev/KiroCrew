@@ -127,10 +127,17 @@ def _mock_slack():
     return slack
 
 
+def _open_tab(name: str) -> SimpleNamespace:
+    """The open tab called *name*: the link reads the tab's own name off the slot."""
+    return SimpleNamespace(key=name)
+
+
 def _mock_state(slack):
     state = MagicMock()
     state.slack_client = slack
     state.owner_id = "U_OWNER"
+    # Whatever tab the session's key names is open.
+    state.get_slot = _open_tab
     return state
 
 
@@ -534,9 +541,10 @@ async def test_a_rate_limited_post_is_not_posted_again_and_says_why(caller_block
 # brittle than staging every session shape through the full HTTP handler.
 
 
-def _link_state():
+def _link_state(owner_id: str = "U_OWNER"):
     state = MagicMock()
-    state.owner_id = "U_OWNER"
+    state.owner_id = owner_id
+    state.get_slot = _open_tab
     return state
 
 
@@ -593,8 +601,7 @@ async def test_resolver_channel_origin_cron_omits_link(fixed_token, surfaced) ->
 @pytest.mark.asyncio
 async def test_resolver_mints_no_token_without_owner(fixed_token) -> None:
     """No owner id means no owner DM to post to, so no token is minted."""
-    state = MagicMock()
-    state.owner_id = ""
+    state = _link_state(owner_id="")
     with patch("kiro_crew.dashboard.handlers.messaging.KiroCrewConfig") as cfg_cls:
         cfg_cls.load.return_value = _cfg()
         url = await _resolve_session_link_url(state, "", _SESSION_KEY)

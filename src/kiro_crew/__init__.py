@@ -2,12 +2,59 @@
 
 from __future__ import annotations
 
-import asyncio
-import logging
 import os
-import re
 
-__version__ = "0.16.0"
+# A relayed MCP server that re-ran itself to wait light for its first request waits
+# here, before this package imports anything (kiro_crew.mcp_light_wait). One lookup
+# for every other process.
+if os.environ.get("KIROCREW_MCP_LIGHT_WAIT"):
+    from kiro_crew.mcp_light_wait import run_from_package as _wait_light
+
+    _wait_light()
+
+# A stdio MCP server its gateway lists for answers its first two requests here on
+# Linux, before the platform facade loads (kiro_crew.mcp_relay_first). Only
+# a process whose environment carries a session token looks further.
+if os.environ.get("KIROCREW_STUB_SESSION_TOKEN"):
+    from kiro_crew.mcp_relay_first import run as _relay_first
+
+    _relay_first()
+
+# A stdio MCP server that never speaks TLS starts without OpenSSL, before anything
+# imports ssl (kiro_crew.mcp_no_openssl). Every other process imports nothing here.
+import sys as _sys  # noqa: E402
+
+_argv: list[str] = getattr(_sys, "argv", [])
+if len(_argv) == 2 and _argv[1].startswith("mcp-"):
+    from kiro_crew.mcp_no_openssl import keep_openssl_out as _keep_openssl_out
+
+    _keep_openssl_out()
+    # No code here uses libyaml (no C loader or dumper), but PyYAML's package
+    # import loads it when present; a helper server then maps it for nothing
+    # (about 0.2 MB each). Absent, PyYAML keeps its pure-Python classes.
+    _sys.modules.setdefault("yaml._yaml", None)  # type: ignore[arg-type]
+elif (
+    _sys.platform == "win32"
+    and _argv[1:2] == ["gateway"]
+    and "--multiprocessing-fork" not in _sys.orig_argv
+):
+    # A gateway start waits for some 200 files one after another, the first one below. A
+    # few threads read them from here on (kiro_crew.boot_prefetch). A child process that
+    # ``multiprocessing`` starts for the gateway is given the gateway's own arguments.
+    from kiro_crew.boot_prefetch import start as _start_prefetch
+
+    _start_prefetch()
+del _argv
+
+# asyncio is not imported here, nor logging: a gateway start opens its boot image after
+# this package and before either, so it reads both from there (kiro_crew.boot_image).
+import re  # noqa: E402
+
+TYPE_CHECKING = False  # ``typing`` is one of the files a start would wait for
+if TYPE_CHECKING:
+    import asyncio
+
+__version__ = "0.19.0"
 
 # A distribution that repackages one core release as several builds of its own
 # (an enterprise bundle vending ``0.6.0.10``, ``0.6.0.11``, ... of the same
@@ -88,6 +135,8 @@ def _apply_build_version_file(base: str, package_dir: "str | None") -> str:
         return base
     override = _build_version_override(base, raw) if len(raw) <= _BUILD_VERSION_MAX_CHARS else None
     if override is None:
+        import logging
+
         logging.getLogger(__name__).warning(
             "%s %r does not name a build of kiro_crew %s "
             "(expected the base or base.N); ignoring it",
@@ -110,18 +159,64 @@ __version__ = _apply_build_version_file(__version__, os.path.dirname(__file__ or
 # already catches OSError and falls back to a non-WMI source (the PROCESSOR_*
 # env vars, sys.getwindowsversion), so raising it is the whole fix. Installed
 # here, before any submodule can call platform.machine() at import time.
+#
+# One query is answered instead: the OS version ``platform.uname()`` asks for. Its
+# fallback starts ``cmd /c ver``, a child process on the first ``platform.system()``. The
+# values given are the ones that fallback ends with.
+_WIN32_VER_QUERY = (
+    "OS",
+    "Version",
+    "ProductType",
+    "BuildType",
+    "ServicePackMajorVersion",
+    "ServicePackMinorVersion",
+)
 
 
 def _wmi_query_disabled(table: str, *keys: str) -> "list[str]":
+    if (table, *keys) == _WIN32_VER_QUERY:
+        return _os_version_row()
     raise OSError("WMI disabled by kiro_crew")
+
+
+def _os_version_row() -> "list[str]":
+    """The OS row ``platform._win32_ver`` reads, from ``sys.getwindowsversion()`` and the
+    registry's ``CurrentType``, as its own fallback reads them.
+
+    The build is the first three fields', which ``ver`` prints too. ``platform_version`` is
+    ``kernel32.dll``'s own number, and an update by enablement package leaves that behind:
+    Windows 10 22H2 is build 19045 with a 19041 ``kernel32.dll``."""
+    import sys
+
+    winver = sys.getwindowsversion()  # type: ignore[attr-defined]
+    major, minor, build = winver[:3]
+    ptype = ""
+    try:
+        import winreg
+
+        key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+        with winreg.OpenKeyEx(winreg.HKEY_LOCAL_MACHINE, key) as handle:  # type: ignore[attr-defined]
+            ptype = winreg.QueryValueEx(handle, "CurrentType")[0]  # type: ignore[attr-defined]
+    except (ImportError, OSError):
+        pass
+    return [
+        f"{major}.{minor}.{build}",
+        str(getattr(winver, "product_type", 1)),
+        ptype,
+        str(winver.service_pack_major),
+        "0",
+    ]
 
 
 def _install_wmi_free_platform() -> bool:
     """Replace ``platform._wmi_query`` on Windows; return whether it did."""
-    import platform
     import sys
 
-    if sys.platform != "win32" or not hasattr(platform, "_wmi_query"):
+    if sys.platform != "win32":
+        return False
+    import platform
+
+    if not hasattr(platform, "_wmi_query"):
         return False
     setattr(platform, "_wmi_query", _wmi_query_disabled)
     return True
@@ -196,10 +291,9 @@ class _LazyShutdownEvent:
         loop is running, which is what we want so we can fall back to
         pending state without accidentally binding to a stray loop.
 
-    For sync callers without a running loop (rare — in practice every
-    caller in this codebase is inside an async context or signal handler
-    registered on the running loop), we maintain a pending-set flag so
-    the intent is preserved until a loop is available.
+    A flag holds the state beside the Event. ``set`` and ``clear`` keep it, so a
+    call made with no running loop is applied to the Event once one exists, and
+    ``is_set`` answers from it alone: any thread, and any other loop, may ask.
     """
 
     __slots__ = ("_event", "_loop", "_pending_set")
@@ -207,8 +301,8 @@ class _LazyShutdownEvent:
     def __init__(self) -> None:
         self._event: "asyncio.Event | None" = None
         self._loop: "asyncio.AbstractEventLoop | None" = None
-        # Tracks set/clear calls made with no running loop, so the state
-        # is applied to the real Event once one becomes available.
+        # Whether the event is set, whichever loop (or none) the last ``set`` or
+        # ``clear`` ran on.
         self._pending_set: bool = False
 
     def _get_or_none(self) -> "asyncio.Event | None":
@@ -217,6 +311,8 @@ class _LazyShutdownEvent:
         Creates / rebinds the Event if needed.  Returns ``None`` when
         there is no running loop (caller must handle the pending state).
         """
+        import asyncio
+
         try:
             current_loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -242,10 +338,11 @@ class _LazyShutdownEvent:
 
     # ── asyncio.Event API ────────────────────────────────────────────
     def is_set(self) -> bool:
-        event = self._get_or_none()
-        if event is None:
-            return self._pending_set
-        return event.is_set()
+        # The flag alone, which ``set`` and ``clear`` keep. A read must not bind the
+        # Event: asked on a loop of another thread (a session a worker starts), it
+        # would take the Event from the loop whose ``wait`` is parked on it, and no
+        # later ``set`` would end that wait.
+        return self._pending_set
 
     def set(self) -> None:
         self._pending_set = True

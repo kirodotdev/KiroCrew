@@ -8,8 +8,9 @@ data home so it outlives the process that wrote it; nothing here starts a
 process, runs a command or restarts anything.
 
 The record holds the armed version, when it was armed, how many boot-time
-applies were started for it (a crash loop gives up), and the error a failed
-apply left for the dashboard to show.
+applies were started for it (a crash loop gives up), the version an apply that
+worked installed until a start says whether it runs, and the error a failed apply
+left for the dashboard to show.
 """
 
 from __future__ import annotations
@@ -59,6 +60,11 @@ class NextStartState:
     #: The version this process ran when the apply failed, so a start on a
     #: different version can tell the error describes another install.
     error_version: str = ""
+    #: The version a boot-time apply reported installed, kept for the start that
+    #: follows it to compare with what runs then, and the version that applied it.
+    #: Not an arm: no start applies it again.
+    applied_version: str = ""
+    applied_by: str = ""
 
     @property
     def armed(self) -> bool:
@@ -114,6 +120,8 @@ def _parse(data: bytes) -> NextStartState:
     error = raw.get("pending_apply_error")
     behind = raw.get("armed_behind")
     error_version = raw.get("error_version")
+    applied = raw.get("applied_version")
+    applied_by = raw.get("applied_by")
     return NextStartState(
         armed_version=version if isinstance(version, str) else "",
         armed_at=(
@@ -127,6 +135,8 @@ def _parse(data: bytes) -> NextStartState:
             behind if isinstance(behind, int) and not isinstance(behind, bool) and behind > 0 else 0
         ),
         error_version=error_version if isinstance(error_version, str) else "",
+        applied_version=applied if isinstance(applied, str) else "",
+        applied_by=applied_by if isinstance(applied_by, str) else "",
     )
 
 
@@ -140,11 +150,13 @@ def _write(state: NextStartState) -> None:
         "pending_apply_error": state.pending_apply_error,
         "armed_behind": state.armed_behind,
         "error_version": state.error_version,
+        "applied_version": state.applied_version,
+        "applied_by": state.applied_by,
     }
     atomic_write(_state_path(), json.dumps(payload, sort_keys=True), restrict_to_owner=True)
 
 
-def arm(version: str, *, behind: int = 0) -> NextStartState:
+def arm(version: str, *, behind: int = 0, by: str = "-") -> NextStartState:
     """Arm the update to *version*, which must name a release.
 
     A blank *version* raises ``ValueError``: an arm without one is consumed by the
@@ -157,6 +169,10 @@ def arm(version: str, *, behind: int = 0) -> NextStartState:
 
     A record still unreadable after the sharing-violation retry does not stop the
     arm: the person asked for it, so it is armed afresh with its attempts at 0.
+
+    *by* names who asked, for the log line, which also names the running version:
+    ``dashboard``, ``desktop`` (the desktop app's own arm, its overnight restart
+    included), ``cli`` or ``overnight``.
     """
     version = version.strip()
     if not version:
@@ -172,12 +188,56 @@ def arm(version: str, *, behind: int = 0) -> NextStartState:
                 exc_info=True,
             )
             old = NextStartState()
-        if old.armed and old.armed_version == version:
-            state = NextStartState(version, time.time(), old.attempts, "", behind)
-        else:
-            state = NextStartState(version, time.time(), 0, "", behind)
-        _write(state)
-    logger.info("Update armed for the next start: version=%s", version or "-")
+        state = _arm_over(old, version, behind)
+    _log_arm(version, by)
+    return state
+
+
+def _log_arm(version: str, by: str) -> None:
+    from kiro_crew import __version__
+    from kiro_crew.config.migration import GATEWAY_LOG_ONLY
+    from kiro_crew.log_gate import info_past_default_gate
+
+    # Kept off the terminal of ``kirocrew update``, which says it in its own words.
+    info_past_default_gate(
+        logger,
+        "Update armed for the next start: version=%s from=%s by=%s",
+        version,
+        __version__,
+        by,
+        extra={GATEWAY_LOG_ONLY: True},
+    )
+
+
+def _arm_over(old: NextStartState, version: str, behind: int) -> NextStartState:
+    """Write the arm of *version* over *old*; the caller holds ``_lock``."""
+    if old.armed and old.armed_version == version:
+        state = NextStartState(version, time.time(), old.attempts, "", behind)
+    else:
+        state = NextStartState(version, time.time(), 0, "", behind)
+    _write(state)
+    return state
+
+
+def arm_if_unarmed(version: str, *, by: str = "-") -> NextStartState | None:
+    """Arm *version* only when nothing is armed; ``None`` when an arm already stands.
+
+    For an unattended caller (the overnight restart) that takes its arm back when
+    its restart does not run: a stamp of its own on an arm a person made would let
+    that take-back drop the person's request. The check and the write share one
+    hold of the lock, so a person's arm cannot land between them. An unreadable
+    record raises: an unattended caller must not arm over a request it cannot read.
+    *by* is :func:`arm`'s.
+    """
+    version = version.strip()
+    if not version:
+        raise ValueError("an armed update needs a version")
+    with _lock:
+        old = _read_for_update()
+        if old.armed:
+            return None
+        state = _arm_over(old, version, 0)
+    _log_arm(version, by)
     return state
 
 
@@ -216,8 +276,12 @@ def note_boot_attempt() -> NextStartState:
     return state
 
 
-def finish(*, error: str = "") -> None:
-    """End the arm after a boot-time apply: cleared, with *error* kept when it failed."""
+def finish(*, error: str = "", applied: str = "") -> None:
+    """End the arm after a boot-time apply: cleared, with *error* kept when it failed.
+
+    *applied* is the version an apply that worked should have brought in, kept for the
+    start that follows.
+    """
     from kiro_crew import __version__
 
     with _lock:
@@ -225,8 +289,28 @@ def finish(*, error: str = "") -> None:
             NextStartState(
                 pending_apply_error=error[:_ERROR_MAX_CHARS],
                 error_version=__version__ if error else "",
+                applied_version=applied,
+                applied_by=__version__ if applied else "",
             )
         )
+
+
+def keep_error_unless_armed(error: str) -> None:
+    """Keep *error* as the last apply's error, unless an update is armed.
+
+    For the overnight update's check that refuses an update before it arms it:
+    an arm a person made stands. The check and the write share one hold of the
+    lock, as in :func:`arm_if_unarmed`.
+    """
+    from kiro_crew import __version__
+
+    with _lock:
+        if not _read_for_update().armed:
+            _write(
+                NextStartState(
+                    pending_apply_error=error[:_ERROR_MAX_CHARS], error_version=__version__
+                )
+            )
 
 
 def clear_error() -> None:
@@ -243,9 +327,12 @@ def installed_version() -> str | None:
     """The version a start from this install would run, or ``None`` when unknown.
 
     A managed venv answers with the tree its stable link resolves to
-    (``crew-venv-<version>``); any other install with its installed metadata,
-    read fresh from disk. A policy-command install that cannot be read answers
-    ``None``, and the caller treats that as "not known to differ".
+    (``crew-venv-<version>``); any other install with the metadata version of
+    the distribution it installs as (``kirocrew``, or ``kirocrew-lts`` for an
+    LTS build), read fresh from disk by
+    :func:`kiro_crew.release_channel.distribution_version`. A policy-command
+    install that cannot be read answers ``None``, and the caller treats that as
+    "not known to differ".
     """
     try:
         from kiro_crew.platform import wheel_engine
@@ -260,12 +347,9 @@ def installed_version() -> str | None:
                 return tree.name[len(prefix) :]
     except Exception:
         logger.debug("managed venv version unreadable", exc_info=True)
-    try:
-        from importlib import metadata
+    from kiro_crew.release_channel import distribution_version
 
-        return metadata.version("kirocrew")
-    except Exception:
-        return None
+    return distribution_version()
 
 
 def status_fields() -> dict[str, object]:

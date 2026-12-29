@@ -61,7 +61,7 @@ class _Disk:
         self.cancel_teardown_of: set[str] = set()
         self.raise_in_teardown_of: set[str] = set()
 
-    def list_apps(self) -> list[dict[str, Any]]:
+    def list_apps(self, **_: Any) -> list[dict[str, Any]]:
         return list(self.apps.values())
 
     def get_app(self, name: str) -> dict[str, Any] | None:

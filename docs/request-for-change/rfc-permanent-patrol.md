@@ -93,7 +93,10 @@ A model that arms a loop today also picks when the loop dies.
 - A spent bound on a work-ledger loop with open items is raised, up to the
   `monitoring.max_runtime_secs` ceiling (`autonudge_service/firing.py`
   `_extend_for_open_ledger`), 7 days as shipped (`monitoring/limits.py`
-  `DEFAULT_RUNTIME_CEILING_SECS`).
+  `DEFAULT_RUNTIME_CEILING_SECS`). A runtime budget already at the ceiling has
+  its clock (`created_ts`) moved forward to the ledger's last activity instead,
+  so the ceiling is measured from the newest ledger event, not from the loop's
+  creation (amended by #48435, section 12).
 
 ## 4. Event-driven wakes
 
@@ -144,7 +147,9 @@ A model that arms a loop today also picks when the loop dies.
 2. **A loop that wakes every interval keeps the 24-cycle default:** `gate=false`,
    or a gated loop with nothing to observe.
 3. **The runtime defaults to the operator ceiling**, `monitoring.max_runtime_secs`
-   (7 days as shipped): the one runaway backstop, kept on purpose.
+   (7 days as shipped): the one runaway backstop, kept on purpose. On a
+   work-ledger patrol with open items it is measured from the ledger's last
+   activity (section 12).
 4. **Explicit values are honoured**, except on a `watch="work-ledger"` patrol,
    which takes no bound from the model: the 300 s patrol interval, no cycle cap
    and the ceiling runtime, on `monitor_start`, on a `monitor_update` that adds
@@ -174,7 +179,9 @@ A model that arms a loop today also picks when the loop dies.
   (`_extend_for_open_ledger`), so the model's bound added only a way to fail.
 - **Cost stays bounded by the gate.** Quiet ticks are free, and delivered quiet
   turns are capped by the floors in section 5.
-- **7-day backstop.** Every loop still ends at `monitoring.max_runtime_secs`.
+- **7-day backstop.** Every loop still ends at `monitoring.max_runtime_secs`,
+  except that a work-ledger patrol with open items ends only once its ledger
+  has had no activity for that long (section 12).
 
 ## 8. Instruction simplification
 
@@ -233,8 +240,9 @@ This decision deliberately reverses the premise behind the 24-cycle default
 stop, and loop stores show that is not reliable). It does not claim models now
 stop reliably. It bounds the cost of one that does not instead: a gated loop's
 quiet tick costs no turn, the quiet floors limit delivered turns, every loop
-still ends at the 7-day ceiling, and a loop that wakes every interval keeps the
-24-cycle cap.
+still ends at the 7-day ceiling (a work-ledger patrol with open items: 7 days
+after its ledger last moved, section 12), and a loop that wakes every interval
+keeps the 24-cycle cap.
 
 - A model that never stops a finished patrol leaves it running until the 7-day
   backstop. On an idle ledger that costs one floor turn every 10 quiet ticks
@@ -242,3 +250,36 @@ still ends at the 7-day ceiling, and a loop that wakes every interval keeps the
 - The tool's directive replay reads no session log, so it cannot resolve a bare
   `PR <n>`. The implementation marks such a default cap and the applier decides
   it again with the log, so the cap follows the gate the loop actually gets.
+
+## 12. Amendment: the backstop on a live ledger (#48435)
+
+Measuring the backstop as the loop's age ended every patrol on day 7, open
+items and daily worker reports included. Nothing re-arms a system-stopped
+patrol except a later `bind`, so a goal longer than a week lost its patrol
+for good. Ruling (b) in section 10 is kept as a bound on runaway patrols, and
+now reads: a patrol ends once its ledger has had no activity for
+`monitoring.max_runtime_secs`.
+
+- **Activity** is the newest event on any item of the ledger, open or closed
+  (`probes/work_ledger.py` `last_activity_ts`). Every item write appends one
+  event, so a worker report, a create, a bind, a decide, a verdict, a close and
+  a person's steer all count. The conductor's own patrol turns do not.
+- **Quiet time** is the time since that event, never more than the loop's age,
+  so no loop ends sooner than the age rule alone would end it. An unreadable
+  ledger reads as quiet for the loop's whole age, which is the old rule. A stamp
+  up to an hour ahead of the clock reads as just now; one further ahead is not
+  trusted, so a clock stepped far back cannot hold a patrol open.
+- **Known limit:** the conductor's own item writes (a verdict, a decide, an ask)
+  count as activity, so a conductor that writes to an open item at least once
+  per ceiling keeps its patrol. Each such write is a model turn the conductor
+  chose to spend, and the quiet floors in section 5 still bound those turns.
+- **At the ceiling**, the budget cannot be raised (`update` refuses a value
+  above the ceiling), so `_extend_for_open_ledger` moves `created_ts` forward
+  by `age - quiet` and caps the budget at the live ceiling (`_reanchor_budget`),
+  in the same durable write the person-wait release makes, so an operator who
+  lowers the ceiling holds a renewed patrol to it. The budget then runs out one ceiling after the last activity,
+  and that tick reads the ledger again. A restart reads the stored
+  `created_ts`, so the moved clock survives it.
+- **Unchanged:** a quiet ledger ends its patrol with `runtime_budget` and the
+  `expired` event, as before; loops that watch no ledger, finished ledgers,
+  loops with no `created_ts`, and user or agent stops behave exactly as before.

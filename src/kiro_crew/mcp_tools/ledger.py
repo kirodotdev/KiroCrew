@@ -18,10 +18,11 @@ from typing import Any
 
 from kiro_crew import mcp_core
 from kiro_crew.constants import env_file_display
+from kiro_crew.mcp_reply_limit import length, page_limit, reply_limit
 from kiro_crew.mcp_tools.catalog.ledger import (  # noqa: F401
     schemas,
 )
-from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_string
+from kiro_crew.validation import sanitize_string
 
 # The read's own ceiling, because the GET does real work rather than serving a
 # stored document: ``/api/session-ledger`` folds the slot's crew log, which is
@@ -86,14 +87,15 @@ def session_ledger_read(name: str, args: dict[str, Any]) -> str:
 #: caps (50 tried pairs, 32 artifacts, a 20-event tail, 2,000 characters a field)
 #: admit a record several times the tool-reply cut, and the cut keeps the head:
 #: ``events`` is serialized last, so a cut reply is torn JSON missing its newest
-#: events. The same budget as ``work_ledger_read``'s, for the same reason.
+#: events. The same budget as ``work_ledger_read``'s, for the same reason. An
+#: engine whose cut is smaller gets a smaller one (``mcp_reply_limit.page_limit``).
 _READ_BUDGET_CHARS = 90_000
 
 
 def _fit_read(state: dict[str, Any], events: list[Any]) -> str:
     """The read as indented JSON the tool-reply cut leaves whole.
 
-    A reply that fits under ``MAX_RESPONSE_LEN`` is rendered exactly as before. One
+    A reply that fits under the calling engine's cut is rendered exactly as before. One
     that does not is trimmed until :func:`_arrives_whole` accepts it: the longer of
     ``tried`` and ``events`` loses its oldest entry, one at a time, until each holds
     only its newest; then the oldest artifacts go the same way. A leading
@@ -104,13 +106,21 @@ def _fit_read(state: dict[str, Any], events: list[Any]) -> str:
     sanitizer would change that text's JSON. If even the newest entries overflow,
     they go too, the newest event last: goal, phase and next fit on their own,
     under 60,000 characters escaped.
+
+    An engine that cuts a tool result shorter (``mcp_reply_limit``) moves both figures.
+    A goal and a next step
+    at the text cap can pass that smaller bound once escaped, so after every list
+    is empty the goal is halved until the reply fits, and ``omitted_goal_chars``
+    counts what it lost: the next step is what a resumed cycle acts on.
     """
+    ceiling, limit = reply_limit(), page_limit()
     text = json.dumps({"state": state, "events": events}, indent=2)
-    if len(text) <= MAX_RESPONSE_LEN:
+    if len(text) <= ceiling:
         return text
     events = list(events)
     tried = list(state.get("tried") or [])
     artifacts = dict(state.get("artifacts") or {})
+    goal = state.get("goal")
     counts = {"events": len(events), "tried": len(tried), "artifacts": len(artifacts)}
 
     def render(ensure_ascii: bool) -> str:
@@ -123,6 +133,9 @@ def _fit_read(state: dict[str, Any], events: list[Any]) -> str:
             "omitted_oldest_tried": counts["tried"] - len(tried),
             "omitted_oldest_artifacts": counts["artifacts"] - len(artifacts),
         }
+        if isinstance(goal, str) and goal != state.get("goal"):
+            doc["state"]["goal"] = goal
+            omitted["omitted_goal_chars"] = len(state["goal"]) - len(goal)
         if any(omitted.values()):
             note = {**omitted, "reason": "the full record is larger than one tool reply"}
             doc = {"truncated": note, **doc}
@@ -131,7 +144,7 @@ def _fit_read(state: dict[str, Any], events: list[Any]) -> str:
     while True:
         for ensure_ascii in (False, True):
             text = render(ensure_ascii)
-            if _arrives_whole(text):
+            if _arrives_whole(text, limit):
                 return text
         if len(tried) > 1 or len(events) > 1:
             (tried if len(tried) >= len(events) else events).pop(0)
@@ -143,28 +156,33 @@ def _fit_read(state: dict[str, Any], events: list[Any]) -> str:
             artifacts.clear()
         elif events:
             events.clear()
+        elif isinstance(goal, str) and len(goal) > 1:
+            # Only an engine's smaller cut reaches here: under the transport's
+            # goal, phase and next fit on their own.
+            goal = goal[: len(goal) // 2]
         else:
-            # shortcut: unreachable within the write caps (goal, phase and next are
-            # under 60,000 characters escaped); clip fields if the caps ever grow.
+            # shortcut: unreachable within the write caps (phase and next are under
+            # 26,000 characters escaped); clip fields if the caps ever grow.
             return text
 
 
-def _arrives_whole(text: str) -> bool:
+def _arrives_whole(text: str, limit: int = _READ_BUDGET_CHARS) -> bool:
     """Whether *text* reaches the reader as the trimmed read it encodes.
 
     ``build_tool_response`` runs every reply through ``sanitize_string`` before the
     cut, and on unescaped JSON that pass changes more than whitespace: NFC composes a
     combining mark into the ``n`` of a ``\\n`` escape, merges two artifact keys, and
     rewrites a decomposed file name in an artifact pointer. So the candidate must
-    fit and decode, as it will be sent, to exactly the document it encodes. The raw
-    length is checked first, because the sanitizer costs a pass over the whole text.
+    fit *limit* and decode, as it will be sent, to exactly the document it encodes.
+    The raw length is checked first, because the sanitizer costs a pass over the
+    whole text.
     """
     # shortcut: text the sanitizer would shrink (zero-width characters in an
     # artifact) is trimmed by its raw length; sanitize first if one ever matters.
-    if len(text) > _READ_BUDGET_CHARS:
+    if length(text) > limit:
         return False
     sent = sanitize_string(text)
-    if len(sent) > _READ_BUDGET_CHARS:
+    if length(sent) > limit:
         return False
     try:
         return bool(json.loads(sent) == json.loads(text))

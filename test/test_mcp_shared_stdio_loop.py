@@ -291,6 +291,23 @@ class TestStdioLoopStrayFrames:
         finally:
             harness.close()
 
+    @pytest.mark.parametrize("arguments", [["x"], "x", 5, True], ids=["list", "str", "int", "bool"])
+    def test_a_tools_call_with_non_object_arguments_is_invalid_params(self, monkeypatch, arguments):
+        """Refused like non-object params, not served as a call that sent no arguments."""
+        ran: list = []
+        harness = _LoopHarness(monkeypatch, lambda name, args: ran.append(name) or "ok")
+        try:
+            params = {"name": "echo", "arguments": arguments}
+            harness.send({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": params})
+            harness.send(_PING)
+            assert harness.wait_for(_answered(harness, 7))
+            reply = next(r for r in harness.responses if r[0] == 9)
+            assert reply[2] is not None and reply[2]["code"] == mcp_shared.JSONRPC_INVALID_PARAMS
+            assert ran == []
+            _assert_one_refusal_audited(harness)
+        finally:
+            harness.close()
+
     def test_an_envelope_error_on_a_request_is_answered(self, monkeypatch):
         """Answered, so the caller (the gateway's pending table) does not wait
         for the stub to detach or the hard ceiling."""

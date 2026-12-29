@@ -3,8 +3,10 @@
 X1 the report was written by the CALLER, after ``build_bundle`` had renamed the previous
    bundle aside and deleted it. So a report write that failed left a non-zero exit code, no
    report, and the operator's previous bundle gone -- a failure that had already replaced what
-   it was going to replace. Everything the report says is known before the swap, so it is
-   written there, inside the transaction that restores the previous bundle.
+   it was going to replace. Everything the report says is known before the swap, so its
+   run-id temp is written there, inside the transaction that restores the previous bundle.
+   The report is published from that temp by exclusive hard link after promotion, and before
+   the previous bundle is deleted.
 
 X2 the carried plan was read OUTSIDE the cleanup transaction, so an unreadable plan raised a
    bare ``OSError`` past every handler and stranded the staging tree AND its marker. The marker
@@ -49,9 +51,7 @@ def _build(mod, home: pathlib.Path, out: pathlib.Path, select):
     return mod.build_bundle(crew, spec, cands, plan, out)
 
 
-# ---------------------------------------------------------------------------
 # X1
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_the_report_exists_by_the_time_the_bundle_is_promoted(tmp_path: pathlib.Path) -> None:
     """``build_bundle`` writes it, so no later step can fail with the swap already done."""
@@ -96,9 +96,7 @@ def test_a_failing_report_write_leaves_the_previous_bundle(tmp_path: pathlib.Pat
     assert not (out.parent / f"{out.name}.staging").exists(), "staging was stranded"
 
 
-# ---------------------------------------------------------------------------
 # X2
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_an_unreadable_carried_plan_refuses_and_cleans_up(
     tmp_path: pathlib.Path, monkeypatch
@@ -153,9 +151,7 @@ def test_a_readable_carried_plan_is_still_carried(tmp_path: pathlib.Path) -> Non
     assert json.loads((out / mod.PLAN_FILENAME).read_text(encoding="utf-8")) == {"edited": True}
 
 
-# ---------------------------------------------------------------------------
 # X3
-# ---------------------------------------------------------------------------
 def test_runs_past_the_budget_are_reported_not_silently_skipped() -> None:
     """Unscanned must not be reported as clean."""
     mod = load_build(mutate=_NO_REDACTOR)

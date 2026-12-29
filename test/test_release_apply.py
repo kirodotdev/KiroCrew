@@ -7,6 +7,9 @@ What is pinned:
   failure and a refusal, and names ``kirocrew kas install``;
 * the wheel route hands the wheel engine an engine step that runs the new tree's
   own interpreter with the apply's build context;
+* the wheel route then has the new tree prepare its first start, and only a cancel of
+  that child stops the update;
+* while the engine child runs, both routes' progress lines say how long it has run;
 * the engine step itself runs ``<new python> -I -P -m kiro_crew kas install
   --if-in-use`` through the update's one child spawn, and a nonzero exit is an
   :class:`EngineInstallError` carrying the child's redacted reason;
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
 import threading
 from pathlib import Path
 
@@ -29,7 +33,12 @@ import pytest
 from kiro_crew import dep_sync, extras
 from kiro_crew.platform import release_apply, wheel_engine
 from kiro_crew.platform.release_apply import _install_engine as _real_install_engine
-from kiro_crew.platform.wheel_engine_contract import WheelUpdateError, _BuildContext
+from kiro_crew.platform.release_apply import _prepare_first_start as _real_prepare_first_start
+from kiro_crew.platform.wheel_engine_contract import (
+    WheelUpdateCancelled,
+    WheelUpdateError,
+    _BuildContext,
+)
 from kiro_crew.testing.wait import await_until
 
 _PY = Path("/venv/bin/python")
@@ -65,6 +74,17 @@ class TestGitRelease:
         assert order == ["code"]
         assert release_engine_installs == [(_PY, False)]
         assert (release_apply.ENGINE_STEP_MESSAGE, False) in messages
+
+    def test_a_running_engine_install_says_how_long_it_has_run(self, monkeypatch):
+        """The child's output goes to a file, so this line is all the terminal hears from it."""
+        monkeypatch.setattr(dep_sync, "sync_or_reinstall", lambda *a, **k: 0)
+        monkeypatch.setattr(release_apply, "_install_engine", lambda _py, ctx: ctx.progress(90))
+        messages: list[tuple[str, bool]] = []
+        assert release_apply.apply_release(_git(messages)) == 0
+        assert messages == [
+            (release_apply.ENGINE_STEP_MESSAGE, False),
+            ("Still running the KAS engine install: 1m30s so far", False),
+        ]
 
     @pytest.mark.parametrize(("trusted_path", "expected"), [("/usr/bin:/bin", True), (None, False)])
     def test_a_host_without_a_trusted_path_keeps_the_gateway_environment(
@@ -166,6 +186,12 @@ class TestWheelRelease:
         monkeypatch.setattr(
             release_apply, "_install_engine", lambda py, ctx: engine_calls.append((py, ctx))
         )
+        prepared: list[tuple[Path, _BuildContext, int]] = []
+        monkeypatch.setattr(
+            release_apply,
+            "_prepare_first_start",
+            lambda py, ctx: prepared.append((py, ctx, len(engine_calls))),
+        )
         progress: list[str] = []
         release = release_apply.WheelRelease(
             channel="stable",
@@ -180,8 +206,18 @@ class TestWheelRelease:
         assert passed["trusted_env"] is False
         ctx = _BuildContext(trusted_env=False)
         passed["install_engine"](tmp_path / "crew-venv-9.9.9", ctx)
-        assert engine_calls == [(tmp_path / "crew-venv-9.9.9" / "bin" / "python3", ctx)]
-        assert progress == [release_apply.ENGINE_STEP_MESSAGE]
+        [(python, engine_ctx)] = engine_calls
+        assert python == tmp_path / "crew-venv-9.9.9" / "bin" / "python3"
+        # The apply's own context, plus the step's "still running" line.
+        assert dataclasses.replace(engine_ctx, progress=None) == ctx
+        # The same interpreter, once the engine is in place.
+        assert prepared == [(python, ctx, 1)]
+        engine_ctx.progress(30)
+        assert progress == [
+            release_apply.ENGINE_STEP_MESSAGE,
+            release_apply.FIRST_START_MESSAGE,
+            "Still running the KAS engine install: 0m30s so far",
+        ]
 
     def test_the_update_names_a_package_the_new_tree_did_not_carry(
         self, monkeypatch, tmp_path, caplog
@@ -323,6 +359,39 @@ class TestWheelRelease:
         )
         with pytest.raises(release_apply.EngineInstallError, match="exited 2"):
             _real_install_engine(_PY, _BuildContext())
+
+    def test_the_first_start_is_prepared_by_the_new_release_itself(self, monkeypatch):
+        spawned: list = []
+
+        def spawn(argv, timeout, step, *, ctx):
+            spawned.append((argv, timeout, ctx))
+            return 0, b"", b""
+
+        monkeypatch.setattr(release_apply, "_spawn_build_child", spawn)
+        ctx = _BuildContext(trusted_env=True)
+        _real_prepare_first_start(_PY, ctx)
+        argv = [str(_PY), "-I", "-P", "-m", "kiro_crew.first_start_prep"]
+        assert spawned == [(argv, release_apply.FIRST_START_TIMEOUT_SECS, ctx)]
+
+    @pytest.mark.parametrize("ending", ["exit", "timeout"])
+    def test_an_unprepared_first_start_does_not_fail_the_update(self, monkeypatch, caplog, ending):
+        def spawn(*_a, **_k):
+            if ending == "timeout":
+                raise WheelUpdateError("the preparation of the first start timed out")
+            return 1, b"", b"No module named kiro_crew.first_start_prep\n"
+
+        monkeypatch.setattr(release_apply, "_spawn_build_child", spawn)
+        with caplog.at_level("INFO", logger=release_apply.__name__):
+            _real_prepare_first_start(_PY, _BuildContext())
+        assert "first start was not prepared" in caplog.text
+
+    def test_a_cancel_during_the_preparation_stops_the_update(self, monkeypatch):
+        def spawn(*_a, **_k):
+            raise WheelUpdateCancelled("the update was cancelled")
+
+        monkeypatch.setattr(release_apply, "_spawn_build_child", spawn)
+        with pytest.raises(WheelUpdateCancelled):
+            _real_prepare_first_start(_PY, _BuildContext())
 
     def test_an_engine_failure_is_a_wheel_update_failure(self):
         """So the wheel routes classify it as ``failed``: nothing was promoted."""

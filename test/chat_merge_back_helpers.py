@@ -323,9 +323,13 @@ async def _run_turn(
     state.context_builder.build_message.side_effect = lambda text, *_a, **_k: (text, None)
     state._background_tasks = set()
     slot.append("user", message, "msg msg-u")
-    with patch(
-        "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
-        new=AsyncMock(return_value=False),
+    with (
+        patch(
+            "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
+            new=AsyncMock(return_value=False),
+        ),
+        # *yolo* is the gateway grant, which ``yolo_reaches`` reads from the grant.
+        patch("kiro_crew.safety_override.SafetyOverride.has_grant", return_value=yolo),
     ):
         turn = asyncio.create_task(
             _run_chat(state, slot, message, _synthetic_payload=synthetic_payload)

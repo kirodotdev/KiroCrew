@@ -20,11 +20,9 @@ from prepare_pr_status_helpers import (
     _pr_payload,
 )
 
-# ---------------------------------------------------------------------------
 # The disposition gate -- one lane, one rationale per finding.
 # The computation is pinned byte-identical to pr_findings.py's copy by
 # test_prepare_pr_findings.py; these tests cover the GATING half.
-# ---------------------------------------------------------------------------
 
 
 def _gpt_finding_comment(module: ModuleType) -> tuple[dict, str]:
@@ -247,12 +245,10 @@ def test_prior_head_record_still_blocks_after_the_fix_push(capsys) -> None:
     assert "cross-lane" in status
 
 
-# ---------------------------------------------------------------------------
 # The disposition rule is enforced server-side, in pr-readiness.yml,
 # by calling THIS script's --disposition-gate mode -- so the rule keeps one
 # definition instead of gaining a workflow-side copy of the grammar. These pin
 # the JSON contract that workflow step parses.
-# ---------------------------------------------------------------------------
 
 
 def test_disposition_gate_reports_a_blanket_record_as_a_violation(capsys) -> None:
@@ -449,13 +445,11 @@ def test_disposition_gate_flattens_newlines_out_of_each_violation(capsys) -> Non
     assert report["violations"] == ["first second third"]
 
 
-# ---------------------------------------------------------------------------
 # An INDETERMINATE writer lookup must not read as "not a
 # writer". The adjudication ledger makes the identical lookup at review time, so
 # it can have admitted a record whose later verification here fails transiently
 # -- dropping it would leave the record's downgrade power intact while the
 # required status published success.
-# ---------------------------------------------------------------------------
 
 
 def _verdict_module(rc: int, out: str, err: str) -> ModuleType:

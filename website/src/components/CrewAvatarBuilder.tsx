@@ -371,6 +371,7 @@ export default function CrewAvatarBuilder({
   retiredCue = null,
   savedReactions,
   iconOnly = false,
+  applySaves,
   onCancel,
   onSave,
 }: {
@@ -413,6 +414,12 @@ export default function CrewAvatarBuilder({
    * the record by the editor, the same way `retiredCue` is.
    */
   savedReactions?: { motions?: boolean; sounds?: boolean }
+  /**
+   * Apply saves the Bot itself (the Profile card's face), so there is no second
+   * Save step to point at. The host owns the save: while `saving` the draft
+   * and footer hold, and a failed save leaves the dialog open with `error` above it.
+   */
+  applySaves?: { saving: boolean; error: string; onDismissError: () => void }
   onCancel: () => void
   /** null = reset to the name-derived face. */
   onSave: (next: CrewAvatarOverride | null) => void
@@ -521,15 +528,19 @@ export default function CrewAvatarBuilder({
   // editor with every unsaved crew edit in it. Cancel the default at the
   // window for the pane's lifetime; the drop zone's own handlers still run
   // first (bubbling) and stop propagation is not needed because both listen
-  // for the same default-cancelling outcome.
+  // for the same default-cancelling outcome. The dragenter is cancelled too:
+  // when a drag update moves onto a new element, Blink and WebKit dispatch
+  // only the dragenter and hold the dragover for the next update, so a drop
+  // right after that crossing reaches the page only when the dragenter was
+  // cancelled. Every drag is cancelled, not only file drags: a dropped link
+  // also loads by default, and WebKit can hide the Files type from a drag.
   useEffect(() => {
     if (!open || pane !== 'picture') return
     const swallow = (e: DragEvent) => { e.preventDefault() }
-    window.addEventListener('dragover', swallow)
-    window.addEventListener('drop', swallow)
+    const dragEvents = ['dragenter', 'dragover', 'drop'] as const
+    for (const type of dragEvents) window.addEventListener(type, swallow)
     return () => {
-      window.removeEventListener('dragover', swallow)
-      window.removeEventListener('drop', swallow)
+      for (const type of dragEvents) window.removeEventListener(type, swallow)
     }
   }, [open, pane])
 
@@ -857,7 +868,16 @@ export default function CrewAvatarBuilder({
         <DialogHeader>
           <DialogTitle>{t('components.avatarBuilder.title_named', { name })}</DialogTitle>
         </DialogHeader>
-        <DialogBody>
+        {/* Hold every draft control while its snapshot saves: a successful save
+            closes the builder, so edits made during the request would be lost.
+            React 18 needs a typed spread for the native inert attribute. */}
+        <DialogBody
+          {...({ inert: applySaves?.saving ? '' : undefined } as { inert?: string })}
+          onDropCapture={e => {
+            // Inert holds clicks and focus; explicitly refuse file drops too.
+            if (applySaves?.saving) { e.preventDefault(); e.stopPropagation() }
+          }}
+        >
           {/* Tier switch: hand-picked ghost vs uploaded picture, plus the
               reaction layer. Above every pane so switching never loses any
               side's in-progress state — the ghost draft, the pending picture
@@ -1262,6 +1282,19 @@ export default function CrewAvatarBuilder({
           </div>
           )}
         </DialogBody>
+        {/* No hand-off: the builder still holds the unapplied pick (a picture
+            not yet uploaded, a pose), and navigating to the chat would unmount
+            it and discard the pick. */}
+        {applySaves?.error && (
+          <div className="px-5 pb-2">
+            <ErrorNotice
+              variant="inline"
+              message={applySaves.error}
+              onDismiss={applySaves.onDismissError}
+              testId="avatar-builder-save-error"
+            />
+          </div>
+        )}
         {/* flex-wrap: at phone width the reset link + hint block and the
             action buttons cannot share one row; wrapping keeps Apply on
             screen instead of pushing it past the dialog's overflow-hidden
@@ -1291,6 +1324,7 @@ export default function CrewAvatarBuilder({
             {!iconOnly && <>
             <button
               type="button"
+              disabled={applySaves?.saving}
               onClick={() => {
                 pickGen.current += 1
                 setDraft(null)
@@ -1326,13 +1360,13 @@ export default function CrewAvatarBuilder({
             >
               {t('components.avatarBuilder.reset_default')}
             </button>
-            <span className="text-[11px] text-muted">{t('components.avatarBuilder.apply_hint')}</span>
+            {!applySaves && <span className="text-[11px] text-muted">{t('components.avatarBuilder.apply_hint')}</span>}
             </>}
           </div>
-          <Btn onClick={onCancel}>{t('components.avatarBuilder.cancel')}</Btn>
+          <Btn onClick={onCancel} disabled={applySaves?.saving}>{t('components.avatarBuilder.cancel')}</Btn>
           <Btn
             primary
-            disabled={applyDisabled}
+            disabled={applyDisabled || applySaves?.saving}
             onClick={() => onSave(buildResult())}
             data-testid="avatar-builder-save"
           >

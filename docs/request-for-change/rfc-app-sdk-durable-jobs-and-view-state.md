@@ -83,20 +83,21 @@ The registry is an app implementation, not an App SDK surface.
 
 ### Dev Fleet runs
 
-Dev Fleet tracks run descriptors in the module-memory `_RUNS` registry and
-keeps active tasks and subprocesses in `_ACTIVE_RUNS`
-(`src/kiro_crew/apps/builtins/dev_fleet/runtime.py`, `_RUNS` and `_ACTIVE_RUNS`).
+Dev Fleet runs from its own repository (`KiroCrewCaptain/kirocrew-app-dev-fleet`,
+at the commit its row in `src/kiro_crew/apps/adoption-pins.json` names). It tracks
+run descriptors in the module-memory `_RUNS` registry and keeps active tasks and
+subprocesses in `_ACTIVE_RUNS` (`backend/runtime.py`, `_RUNS` and `_ACTIVE_RUNS`).
 Its fleet payload overlays `sync_run_id` and per-worktree provision run IDs at
 request time in `_with_live_run_pointers`; `DevFleetPage` uses those pointers
-to reattach a mounted page to a current run (`http_api.py`,
-`_with_live_run_pointers`; `website/src/apps/dev-fleet/DevFleetPage.tsx`, sync and
+to reattach a mounted page to a current run (`backend/http_api.py`,
+`_with_live_run_pointers`; `ui/src/DevFleetPage.tsx`, sync and
 provision reattach effects).
 
 The run records and pointers are process memory, so this reattachment applies
 within the current gateway process rather than supplying restart durability.
 During `dev_fleet_cleanup`, the app closes admission for new runs, snapshots
-active work, and kills tracked process trees (`server.py`,
-`dev_fleet_cleanup`; `runtime.py`, `_kill_tree`). That cleanup prevents a stopped gateway
+active work, and kills tracked process trees (`backend/server.py`,
+`dev_fleet_cleanup`; `backend/runtime.py`, `_stop_tree`). That cleanup prevents a stopped gateway
 from leaving Dev Fleet subprocesses behind; it also shows why a durable record
 cannot imply that its original process is still executable.
 
@@ -114,8 +115,8 @@ An app declaring `backend.entryPoint` does not execute its work in that process.
 process with its own interpreter and rlimit profile
 (`src/kiro_crew/apps/backend.py`, `start_app_backend`), and that app's teardown
 hook runs on the backend's own aiohttp application rather than the gateway's
-(`src/kiro_crew/apps/builtins/dev_fleet/app.json`, `backend.entryPoint`;
-`dev_fleet/server.py`, `dev_fleet_cleanup` registered on `on_cleanup`).
+(Dev Fleet's `app.json`, `backend.entryPoint`; its `backend/server.py`,
+`dev_fleet_cleanup` registered on `on_cleanup`).
 `JobSDK.register` binds a kind to a Python callable held in the gateway
 (`job_sdk.py`, `JobSDK.register`), so a runner defined in a backend process has no
 registration path.

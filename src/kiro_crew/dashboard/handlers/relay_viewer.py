@@ -13,6 +13,8 @@ through the relay (``kiro_relay.limits`` refuses everything under
   person (``relay_viewer.crew_notices``).
 * ``POST /api/relay-viewer/crews/seen``: the owner's dashboard records that the
   person saw or opened those Crews, which clears their dot.
+* ``POST /api/relay-viewer/redact``: the desktop app, in the owner's dashboard session,
+  has what a relay Crew's inbox answered redacted before the page gets any of it.
 * ``POST /api/relay-viewer/token``: the desktop app's main process gets an access
   token for one of them. Admitted like ``/api/token/local``: loopback (or the
   dashboard's unix socket from this user), the local secret, and a verified host
@@ -82,6 +84,8 @@ _FORCED_AT: dict[str, float] = {}  # identity -> time.monotonic() of its last fo
 #: identity -> the lock a 401 handler holds across its re-read and forced refresh, so a
 #: second 401 on the same sign-in waits for that refresh instead of reporting signed out.
 _FORCE_LOCKS: dict[str, asyncio.Lock] = {}
+#: The last ``crews`` answer logged (a refusal code or "<n> listed"), see _log_crews.
+_last_crews_outcome: Optional[str] = None
 _T = TypeVar("_T")
 
 
@@ -372,6 +376,18 @@ def _own_endpoint_id() -> str:
     )
 
 
+def _log_crews(outcome: str) -> None:
+    """Log a ``crews`` answer at INFO when it differs from the last one, else at DEBUG.
+
+    The dashboard polls the list, so an unchanged answer would add the same INFO
+    line on every poll. A new count or a new refusal code still logs once at INFO.
+    """
+    global _last_crews_outcome
+    level = logging.DEBUG if outcome == _last_crews_outcome else logging.INFO
+    _last_crews_outcome = outcome
+    logger.log(level, "relay viewer: crews -> %s", outcome)
+
+
 async def api_relay_viewer_crews(request: web.Request) -> web.Response:
     """GET /api/relay-viewer/crews: the remote Crews this person can open, with no token.
 
@@ -407,7 +423,7 @@ async def api_relay_viewer_crews(request: web.Request) -> web.Response:
             ),
         )
     except cps.CpsRefused as exc:
-        logger.info("relay viewer: crews -> %s", exc.code)
+        _log_crews(exc.code)
         return _refused(exc)
     # Matched by endpoint ID alone: two machines can share a name. A Shared Crew's
     # own row stays, as its host's list always showed it.
@@ -419,7 +435,7 @@ async def api_relay_viewer_crews(request: web.Request) -> web.Response:
             (c for c in crews if c.endpoint_id != own or c.crew_type != "PERSONAL"),
             crews.off_domain,
         )
-    logger.info("relay viewer: crews -> %d listed", len(crews))
+    _log_crews(f"{len(crews)} listed")
     after = await vault_identity_snapshot() if before else None
     unseen = await _announce(request, crews)
     body: dict[str, Any] = {"crews": [_entry(c, c.endpoint_id in unseen) for c in crews]}
@@ -470,6 +486,35 @@ async def api_relay_viewer_crews_seen(request: web.Request) -> web.Response:
     if not await _off_loop(crew_notices.mark_seen, ids):
         return _error("Couldn't save that these Crews were seen.", "NOT_SAVED", 503)
     return _ok({"ok": True})
+
+
+async def api_relay_viewer_redact(request: web.Request) -> web.Response:
+    """POST /api/relay-viewer/redact: a relay Crew's inbox reply, redacted as a peer's.
+
+    The desktop app reads that Crew itself, so the reply never met the instance proxy's
+    redactor. The body is ``{"reply": ...}`` and the answer is the same JSON through the
+    same pass. Owner-only, and it stores nothing.
+    """
+    if await _settings() is None:
+        return _off()
+    from kiro_crew.dashboard.handlers_instances_peer import (
+        ProxyReplyUnredactable,
+        _redact_peer_payload,
+    )
+    from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
+
+    if published_relay_caller(request) is not None:
+        return _error("Not available through the relay.", "relay_local_credential", 403)
+    denied = await require_owner_dashboard_request(request, "relay_viewer.redact")
+    if denied is not None:
+        denied.headers.update(_NO_STORE)
+        return denied
+    raw = (await request.read()).decode("utf-8", "replace")
+    try:
+        text = await asyncio.to_thread(lambda: _redact_peer_payload(raw))
+    except ProxyReplyUnredactable:
+        return _error("The Crew's reply could not be read.", "INVALID_REQUEST", 400)
+    return web.Response(text=text, content_type="application/json", headers=_NO_STORE)
 
 
 def _audit(
@@ -557,12 +602,15 @@ async def _mint_checked(
         )
         if crew is None:
             raise cps.CpsRefused(cps.CREW_ACCESS_NOT_GRANTED, "this Crew isn't in your list")
-        # CPS opens a personal Crew only for its profile. A team Crew's mint is unchanged.
-        profile = profile_arn if crew.crew_type == "PERSONAL" else ""
-        if crew.crew_type == "PERSONAL" and not profile:
-            logger.info("relay viewer: personal Crew, but the sign-in has no profile")
+        # CPS needs the sign-in's profile to tell which account is asking, for a team
+        # Crew as much as a personal one: a mint that names no profile is refused with
+        # ValidationException "profileArn is required for this operation when signed in
+        # as a person". ListCrewEndpoints sends it for the same reason. A sign-in with
+        # no profile of its own (Builder ID) has none to send.
+        if not profile_arn:
+            logger.info("relay viewer: the sign-in has no profile; CPS may refuse this mint")
         grant = await cps.create_crew_access_token(
-            url, bearer, endpoint_id, token_type=token_type, profile_arn=profile
+            url, bearer, endpoint_id, token_type=token_type, profile_arn=profile_arn
         )
         return crew, grant
 

@@ -112,6 +112,19 @@ describe('ChatHistorySearch', () => {
     expect(mocks.chatHistorySearch).toHaveBeenCalledWith('chat-7', expect.objectContaining({ q: 'plum' }), expect.anything())
   })
 
+  it('draws the spans the gateway sent, not the words that were typed', async () => {
+    mocks.chatHistorySearch.mockResolvedValue({
+      hits: [{ index: 3, role: 'user', ts: '2026-11-18T09:00:00Z', mid: 'm-3', snippet: 'git push --force to main', marks: [[9, 16]] }],
+      next_before: null,
+      total: 5,
+    })
+    const { input } = open()
+    fireEvent.change(input, { target: { value: '--force' } })
+
+    const [option] = await screen.findAllByRole('option')
+    expect([...option.querySelectorAll('.text-accent.font-medium')].map(n => n.textContent)).toEqual(['--force'])
+  })
+
   it('lists one type from its entry, under that tab', async () => {
     open()
     fireEvent.click(screen.getByRole('button', { name: 'Images' }))
@@ -605,6 +618,21 @@ describe('ChatHistorySearch', () => {
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(await screen.findByText('before it')).toBeInTheDocument()
     expect(mocks.chatHistoryAround.mock.calls[0][4]).toBe('m-40')
+  })
+
+  it.each(['Enter', 'click'])('keeps the previous query’s hit closed on %s after replacing the input', async action => {
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    const [oldHit] = await screen.findAllByRole('option')
+    mocks.chatHistorySearch.mockResolvedValue({ ...HITS, hits: [] })
+
+    fireEvent.change(input, { target: { value: 'different' } })
+    if (action === 'Enter') fireEvent.keyDown(input, { key: 'Enter' })
+    else fireEvent.click(oldHit)
+
+    expect(screen.queryByTestId('chat-history-preview')).not.toBeInTheDocument()
+    expect(await screen.findByText('No messages match')).toBeVisible()
+    expect(mocks.chatHistoryAround).not.toHaveBeenCalled()
   })
 
   it('does not open a hit on the Enter that commits an IME composition', async () => {

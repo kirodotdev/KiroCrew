@@ -34,6 +34,7 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     _sel_log,
     _store,
     _task_registry,
+    hidden_source_refusal,
 )
 from kiro_crew.knowledge.agent_source import AGENT_SOURCE_URI
 from kiro_crew.knowledge.artifact_ingest import ARTIFACT_SOURCE_URI, ArtifactKnowledgeSync
@@ -316,8 +317,11 @@ def _add_source_unique(store, **kwargs) -> tuple[str, bool]:
 
 
 def _is_syncable(source) -> bool:  # type: ignore[no-untyped-def]
-    """False for the aggregate Auto-added source, whose uri is a control uri."""
-    return source["uri"] != AGENT_SOURCE_URI
+    """False for a row with nothing to re-read: the Auto-added source (a control
+    uri) and an uploaded document (``upload://`` names it; the staged copy is gone)."""
+    uri = source["uri"] or ""
+    # startswith: a bot's own Auto-added row is ``agent://bot/<id>``.
+    return not uri.startswith(AGENT_SOURCE_URI) and not uri.startswith("upload://")
 
 
 async def _claim_sync_for_task(  # type: ignore[no-untyped-def]
@@ -475,6 +479,8 @@ async def sync_source(request: web.Request) -> web.Response:
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.sync")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     pipeline = _pipeline(request)
     if pipeline is None:
         return await _sync_source_body(request)
@@ -490,7 +496,7 @@ async def _sync_source_body(request: web.Request) -> web.Response:
     store = _store(request)
     source = await asyncio.to_thread(_source_row, store, source_id)
     if not source:
-        return web.json_response({"error": "not found"}, status=404)
+        return web.json_response({"error": "not found", "code": "not_found"}, status=404)
 
     sync_scheduler = request.app.get("knowledge_sync")
     if sync_scheduler:
@@ -509,7 +515,10 @@ async def _sync_source_body(request: web.Request) -> web.Response:
     # The aggregate Auto-added source has nothing to fetch: its documents arrive
     # only when the agent submits text through knowledge_add_document. 'agent://'
     # is a control uri, so the URL-fetch fallback below could only fail and leave
-    # the row in a sticky 'error'. Refuse, and leave the status as it is.
+    # the row in a sticky 'error'. An uploaded document's 'upload://' uri is a
+    # label too: its staged copy is removed when the upload ends, so the
+    # local_file branch below could only fail the same way. Refuse, and leave
+    # the status as it is.
     if not _is_syncable(source):
         return web.json_response(
             {

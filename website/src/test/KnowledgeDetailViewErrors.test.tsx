@@ -100,6 +100,8 @@ describe('DetailView — failed requests are shown', () => {
     saveError = new Error('tags too long')
     renderDetail()
     fireEvent.click(await screen.findByRole('button', { name: EDIT }, DETAIL_REQUEST_CHAIN()))
+    // An unchanged field writes nothing, so give it an edit to save.
+    fireEvent.change(screen.getByLabelText(TAGS), { target: { value: 'alpha, beta' } })
     fireEvent.click(screen.getByRole('button', { name: SAVE }))
     await screen.findByTestId('knowledge-tags-save-error', {}, DETAIL_REQUEST_CHAIN())
     fireEvent.click(screen.getByRole('button', { name: CANCEL }))
@@ -120,6 +122,7 @@ describe('DetailView — failed requests are shown', () => {
     fireEvent.click(await screen.findByRole('button', { name: EDIT }, DETAIL_REQUEST_CHAIN()))
     // The save succeeds; the re-read it triggers fails.
     itemError = new Error('database is locked')
+    fireEvent.change(screen.getByLabelText(TAGS), { target: { value: 'alpha, beta' } })
     fireEvent.click(screen.getByRole('button', { name: SAVE }))
     const notice = await screen.findByTestId('knowledge-item-load-error', {}, DETAIL_REQUEST_CHAIN())
     expect(notice).toHaveTextContent('database is locked')

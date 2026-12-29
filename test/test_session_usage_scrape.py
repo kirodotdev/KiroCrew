@@ -23,6 +23,7 @@ from session_usage_helpers import (
 )
 
 import kiro_crew.dashboard.handlers.sessions as sessions_mod
+from kiro_crew.dashboard.handlers.sessions_parts import usage_refresh
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import finished
 
@@ -36,7 +37,7 @@ def _park_scrape_for_an_hour(monkeypatch) -> None:
     deadline is read from the same ManualClock the product reads, not the host clock.
     """
     clock = ManualClock()
-    clock.install(monkeypatch, sessions_mod)
+    clock.install(monkeypatch, usage_refresh)
     sessions_mod._usage_scrape_backoff_until = clock.monotonic() + 3600
 
 
@@ -337,6 +338,58 @@ class TestUnavailableReasonNamesTheRealRemedy:
         with self._scrape():
             await sessions_mod._fetch_usage_bg()
         assert sessions_mod._usage_cache == {"available": False, "reason": "plan_without_limit"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "grants, cached",
+        [
+            ("", {"available": False, "reason": "plan_without_limit"}),
+            (
+                "Bonus credits:\n  Welcome: 5/500 credits used, expires in 9 days\n",
+                {"available": False},
+            ),
+        ],
+        ids=["no-grant", "a-grant-has-a-limit"],
+    )
+    async def test_a_scrape_of_the_no_limit_placeholder_shows_no_balance(
+        self, monkeypatch, grants, cached
+    ):
+        # Only the scrape answered, and it worked: kiro-cli printed the service's
+        # 999999 no-personal-limit placeholder as the plan.
+        self._api(monkeypatch, None, sessions_mod.kiro_usage_api.AUTH_NO_CREDENTIAL)
+        stdout = "Estimated Usage\n" + grants + "Credits (0.00 of 999999 covered in plan)\n"
+        with self._scrape(stdout.encode()):
+            await sessions_mod._fetch_usage_bg()
+        assert sessions_mod._usage_cache == cached
+        assert sessions_mod._usage_scrape_failures == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "without_limit, cached",
+        [
+            (True, {"available": False, "reason": "plan_without_limit"}),
+            (False, {"available": False}),
+        ],
+        ids=["no-grant", "a-grant-has-a-limit"],
+    )
+    async def test_an_api_read_of_the_placeholder_runs_no_scrape(
+        self, monkeypatch, without_limit, cached
+    ):
+        # The API read the plan as the 999999 placeholder; kiro-cli's /usage reads
+        # the same answer, so no refresh spawns it and the back-off stays clear.
+        api = sessions_mod.kiro_usage_api
+        result = api.UsageResult(
+            None, api.AUTH_OTHER, plan_without_limit=without_limit, no_limit_placeholder=True
+        )
+        monkeypatch.setattr(api, "fetch_usage_limits", lambda **k: result)
+        spawn = AsyncMock(return_value=_mock_proc(b"Credits (0.00 of 999999 covered in plan)\n"))
+        with patch("asyncio.create_subprocess_exec", spawn):
+            for _ in range(sessions_mod._USAGE_SCRAPE_FAILURE_THRESHOLD + 2):
+                await sessions_mod._fetch_usage_bg()
+                assert sessions_mod._usage_cache == cached
+        assert spawn.await_count == 0
+        assert sessions_mod._usage_scrape_failures == 0
+        assert sessions_mod._scrape_in_backoff() is False
 
     @pytest.mark.asyncio
     async def test_a_switch_inside_the_refresh_drops_the_plan_reason(self, monkeypatch):

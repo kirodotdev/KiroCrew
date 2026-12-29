@@ -84,6 +84,60 @@ describe('IconButton label tip', () => {
     }
   })
 
+  it.each([
+    ['disabled', { disabled: true }],
+    ['aria-disabled', { 'aria-disabled': true }],
+    ['aria-disabled="true"', { 'aria-disabled': 'true' as const }],
+  ])('shows no hint while %s, on hover or on keyboard focus', (_, off) => {
+    render(<IconButton aria-label="Zoom out" {...off}>*</IconButton>)
+    const btn = screen.getByRole('button', { name: 'Zoom out' })
+    fireEvent.mouseEnter(btn)
+    act(() => { vi.advanceTimersByTime(OPEN_DELAY_MS) })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    act(() => { btn.focus() })
+    fireEvent.focus(btn)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it.each([
+    ['disabled', { disabled: true }],
+    ['aria-disabled', { 'aria-disabled': true }],
+  ])('closes an open hint when the button turns %s, and shows it again on the next hover once enabled', (_, off) => {
+    const { rerender } = render(<IconButton aria-label="Zoom out">*</IconButton>)
+    const btn = screen.getByRole('button', { name: 'Zoom out' })
+    fireEvent.mouseEnter(btn)
+    act(() => { vi.advanceTimersByTime(OPEN_DELAY_MS) })
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Zoom out')
+    rerender(<IconButton aria-label="Zoom out" {...off}>*</IconButton>)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    // Enabled again: the old bubble does not come back by itself.
+    rerender(<IconButton aria-label="Zoom out">*</IconButton>)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.mouseLeave(btn)
+    fireEvent.mouseEnter(btn)
+    act(() => { vi.advanceTimersByTime(OPEN_DELAY_MS) })
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Zoom out')
+  })
+
+  it('drops a pending open when the button turns disabled inside the intent delay', () => {
+    const { rerender } = render(<IconButton aria-label="Zoom out">*</IconButton>)
+    fireEvent.mouseEnter(screen.getByRole('button', { name: 'Zoom out' }))
+    rerender(<IconButton aria-label="Zoom out" aria-disabled>*</IconButton>)
+    act(() => { vi.advanceTimersByTime(OPEN_DELAY_MS) })
+    rerender(<IconButton aria-label="Zoom out">*</IconButton>)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('leaves no stale hint behind a caller title that comes and goes', () => {
+    const { rerender } = render(<IconButton aria-label="Copy">*</IconButton>)
+    fireEvent.mouseEnter(screen.getByRole('button', { name: 'Copy' }))
+    act(() => { vi.advanceTimersByTime(OPEN_DELAY_MS) })
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Copy')
+    rerender(<IconButton aria-label="Copy" title="">*</IconButton>)
+    rerender(<IconButton aria-label="Copy">*</IconButton>)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it('still runs the caller handlers for the same events', () => {
     const onFocus = vi.fn()
     const onMouseEnter = vi.fn()

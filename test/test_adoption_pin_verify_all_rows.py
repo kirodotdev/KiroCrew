@@ -29,9 +29,7 @@ def _fresh_cache():
     load_adoption_pins.cache_clear()
 
 
-# --------------------------------------------------------------------------- #
 # One row: what verify reports for it
-# --------------------------------------------------------------------------- #
 
 
 def test_the_pin_tool_verifies_a_pin_whose_wheel_copy_is_gone(monkeypatch, tmp_path, capsys):
@@ -137,9 +135,7 @@ def test_the_pin_tool_leaves_a_shipped_copy_to_serve_a_pin_too_new_for_it(
     assert tool._verify() == 0, capsys.readouterr().err
 
 
-# --------------------------------------------------------------------------- #
 # Every row: a failing row ends its own check, never the run
-# --------------------------------------------------------------------------- #
 
 #: A frozen copy of the shape a row carries; only the shape is read at load.
 _FROZEN_COPY = {"permissions": {}, "grants": {}}
@@ -251,6 +247,30 @@ def test_a_refused_row_and_a_pin_this_release_cannot_adopt_are_both_reported(
         " this release would refuse to adopt it (host_too_old)"
     ) in err
     assert err[-1] == "2 of 2 rows failed: alpha, zulu"
+
+
+def test_a_disclosure_that_differs_from_the_pinned_tree_fails_the_row(
+    monkeypatch, tmp_path, capsys
+):
+    """The trust card shows the row's disclosure, so it must be the pinned tree's."""
+    tool = _pin_tool(monkeypatch)
+    shipped = {"permissions": {"api": ["/api/apps/alpha"]}}
+    widened = {"permissions": {"api": ["/api/apps/alpha", "/api/apps/alpha/more"]}}
+    outcomes = {"alpha": {"disclosure": widened}, "middle": {"disclosure": {}}, "zulu": {}}
+    asked = _stubbed_table(monkeypatch, tmp_path, tool, outcomes)
+    document = json.loads(tool._PINS_PATH.read_text(encoding="utf-8"))
+    document["pins"][0]["disclosure"] = shipped
+    document["pins"][1]["disclosure"] = {}
+    tool._PINS_PATH.write_text(json.dumps(document), encoding="utf-8")
+
+    assert tool._verify() == 1
+    captured = capsys.readouterr()
+    assert asked == ["alpha", "middle", "zulu"]
+    # A row with no disclosure is still checked as before.
+    assert captured.out.splitlines() == ["middle: ok", "zulu: ok"]
+    err = captured.err.splitlines()
+    assert any(e.startswith("alpha: shipped ") and "/api/apps/alpha/more" in e for e in err)
+    assert err[-1] == "1 of 3 rows failed: alpha"
 
 
 def test_a_row_that_does_not_validate_leaves_the_valid_rows_checked(monkeypatch, tmp_path, capsys):

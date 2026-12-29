@@ -1,9 +1,9 @@
 """A safety-override grant dropped by a restart must not vanish silently.
 
-Grants live in memory, so a restart ends them -- that is the design and these
-tests do not challenge it. What they pin is the NOTICE: a timed grant that still
-had time left when the process went down is reported to the operator once, and
-the three cases that owe no notice stay quiet.
+A kept grant is restored at boot (``kept_yolo``), so a restart drops one only when
+the restore does not happen. What these tests pin is the NOTICE for that case: a
+timed grant that still had time left when the process went down is reported to
+the operator once, and the three cases that owe no notice stay quiet.
 
 The whole surface is a pure function of a small file plus the wall clock, so no
 restart is simulated: writing the record and then reading it back through
@@ -17,10 +17,12 @@ import os
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
 from conftest import requires_symlinks
+from kiro_crew import kept_grants, kept_yolo, platform_compat
 from kiro_crew import safety_override as so
 
 
@@ -85,11 +87,59 @@ class TestTheNoticeIsOwed:
     def test_the_notice_names_the_source_and_what_was_lost(self) -> None:
         text = so.describe_dropped_grant(so.DroppedGrant(source="slack", remaining_secs=7200))
         # The operator has to learn three things: it is OFF, how much they lost,
-        # and that this is what a restart does -- not a malfunction.
+        # and that the restart is what ended it.
         assert "OFF" in text
         assert "2h" in text
         assert "slack" in text
         assert "restart" in text.lower()
+
+    @pytest.mark.parametrize(
+        ("remaining_secs", "params"),
+        [
+            (7200, {"source": "dashboard", "hours": 2}),
+            (1830, {"source": "dashboard", "minutes": 30}),
+        ],
+    )
+    def test_the_note_copy_is_the_stored_english(self, remaining_secs: int, params: dict) -> None:
+        dropped = so.DroppedGrant(source="dashboard", remaining_secs=remaining_secs)
+        copy = so.dropped_grant_note_copy(dropped)
+        assert copy is not None
+        unit = "hours" if "hours" in params else "minutes"
+        assert copy == {"id": f"auto_approve_dropped_{unit}", "params": params}
+        catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+        notes = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+        copies = notes["systemNote"]
+        assert copies["auto_approve_dropped_title"] == "Auto-approve was dropped by a restart"
+        english = copies[f"{copy['id']}_body"].replace("{{productName}}", "Kiro Crew")
+        for name, value in params.items():
+            english = english.replace("{{" + name + "}}", str(value))
+        assert english == so.describe_dropped_grant(dropped)
+
+    def test_a_record_that_names_no_source_keeps_its_english(self) -> None:
+        assert so.dropped_grant_note_copy(so.DroppedGrant(source="", remaining_secs=600)) is None
+
+    @pytest.mark.asyncio
+    async def test_the_boot_note_names_its_dashboard_copy(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Through the facade: importing it binds the names the owner module reads.
+        from kiro_crew.dashboard import server as dashboard_server
+        from kiro_crew.dashboard.server import _notify_restart_dropped_grant
+
+        dropped = so.DroppedGrant(source="dashboard", remaining_secs=1830)
+        monkeypatch.setattr(kept_yolo, "restore_at_boot", lambda: None)
+        monkeypatch.setattr(kept_grants, "boot_verdict", lambda: kept_grants.VERDICT_KEPT)
+        # The owner's functions read their names from the facade's namespace.
+        monkeypatch.setattr(dashboard_server, "_take_prior_dropped_grant", lambda: dropped)
+        state = MagicMock()
+        await _notify_restart_dropped_grant(state)
+        [note] = state.notify.call_args_list
+        title = "Auto-approve was dropped by a restart"
+        assert note.args == ("safety", title, so.describe_dropped_grant(dropped))
+        assert note.kwargs["i18n"] == {
+            "id": "auto_approve_dropped_minutes",
+            "params": {"source": "dashboard", "minutes": 30},
+        }
 
     def test_the_drop_is_audited(self, _isolated_breadcrumb: Path, monkeypatch) -> None:
         calls: list[dict] = []
@@ -128,7 +178,7 @@ class TestNoNoticeIsOwed:
 
     def test_a_grant_with_no_expiry_is_silent(self, _isolated_breadcrumb: Path) -> None:
         # A declared grant is re-established from config on this same startup,
-        # and an until_shutdown grant is already contracted as ending here.
+        # and an until_shutdown grant is restored from its kept record, not dropped.
         _write(_isolated_breadcrumb, source="config", offset_secs=99999, permanent=True)
         assert so.take_dropped_grant() is None
 
@@ -539,9 +589,9 @@ class TestTheGrantLifecycleMaintainsTheRecord:
         override = so.safety_override()
         override.adhoc_ttl = 1
         override.activate("dashboard")
-        # Walk the monotonic clock past the deadline and let is_active() reap it.
-        real_monotonic = so.time.monotonic
-        monkeypatch.setattr(so.time, "monotonic", lambda: real_monotonic() + 10.0)
+        # Walk the grant clock past the deadline and let is_active() reap it.
+        real_now = platform_compat.deadline_now
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: real_now() + 10.0)
         assert override.is_active() is False
         assert _take() is None
 

@@ -1,7 +1,16 @@
 /**
- * SharedCrewsCards: Settings > Remote Crew's "Shared with me" section, the Crews
- * the signed-in person can open through the Kiro relay, and the "Set up a new
- * Shared Crew" card under it that points at the AWS Management Console.
+ * SharedCrewsCards: Settings > Remote Crew's Crews the signed-in person can open
+ * through the Kiro relay, and the "Set up a new Shared Crew" card that points at
+ * the AWS Management Console.
+ *
+ * The list holds two kinds. A PERSONAL Crew is one of the person's own machines
+ * hosting on their own sign-in; a TEAM Crew is one an admin shares with them.
+ * Every Crew but the PERSONAL ones goes under "Shared with me" and its admin
+ * note: listing the person's own machines there reads as if someone else had
+ * shared them. A page with a "My Crews" section lists them there
+ * (`usePersonalRelayCrews`, `PersonalRelayCrewRows`, and `pageListsPersonalCrews`
+ * here); otherwise these cards draw a "My Crews" section of their own above it,
+ * only when there is one.
  *
  * The list is the one behind the Crew switcher's Team Crews group
  * (`useRelayViewerCrews`, one cached read of `GET /api/relay-viewer/crews`), so
@@ -15,7 +24,7 @@
  * (`_entry` in `src/kiro_crew/dashboard/handlers/relay_viewer.py`); add them
  * here once CPS and the route return them.
  */
-import { useCallback, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { useInRouterContext } from 'react-router-dom'
@@ -116,14 +125,10 @@ function SharedCrewRow({ crew, refusal, onOpen }: {
   )
 }
 
-export default function SharedCrewsCards() {
-  const { t } = useTranslation()
-  // An embedded pane shows no list, so it reads none, like the list's other mounts.
-  const { hidden, crews, account, failed, offDomain } = useRelayViewerCrews(!isEmbeddedPane())
-  // Which account the list was read for: said here, not in the Crew switcher,
-  // whose Remote Crews group lists every remote Crew. Left out for an account
-  // with no label; no e-mail, the gateway sends none.
-  const provider = account ? accountProviderLabel(account.accountType, account.startUrl) : ''
+const isPersonal = (c: RelayCrewEntry) => c.crewType.toUpperCase() === 'PERSONAL'
+
+/** Opens a listed Crew as the switcher does, and keeps each row's notice. */
+function useCrewOpener(crews: RelayCrewEntry[]) {
   const [refusals, setRefusals] = useState<Record<string, RowRefusal>>({})
   const queryClient = useQueryClient()
   const dispatch = useAppDispatch()
@@ -146,11 +151,71 @@ export default function SharedCrewsCards() {
       })
     })
   }, [crews, dispatch, queryClient])
+  return { refusals, onOpen }
+}
+
+function CrewRows({ crews, label, refusals, onOpen }: {
+  crews: RelayCrewEntry[]
+  label: string
+  refusals: Record<string, RowRefusal>
+  onOpen: (endpointId: string) => void
+}) {
+  return (
+    <ul aria-label={label} className="divide-y divide-border">
+      {crews.map(c => (
+        <SharedCrewRow key={c.endpointId} crew={c} refusal={refusals[c.endpointId]} onOpen={onOpen} />
+      ))}
+    </ul>
+  )
+}
+
+/** The person's own relay Crews through the same gate as these cards: `crews`, empty while the
+ *  list is hidden; `settled`, the list answered, was refused or is off, so none of theirs is
+ *  unknown (false while unread or failed, as these cards' own empty text); `refresh`, the list's
+ *  paced re-read. */
+export function usePersonalRelayCrews(): { crews: RelayCrewEntry[]; settled: boolean; refresh: () => void } {
+  // An embedded pane shows no list, so it reads none, like the list's other mounts.
+  const { hidden, crews, pending, failed, refreshOnOpen } = useRelayViewerCrews(!isEmbeddedPane())
+  const personal = useMemo(() => (hidden ? [] : crews.filter(isPersonal)), [hidden, crews])
+  return { crews: personal, settled: !pending && !failed, refresh: refreshOnOpen }
+}
+
+/** The person's own relay Crews as rows of the page's "My Crews" section. */
+export function PersonalRelayCrewRows({ crews }: { crews: RelayCrewEntry[] }) {
+  const { t } = useTranslation()
+  const { refusals, onOpen } = useCrewOpener(crews)
+  if (crews.length === 0) return null
+  return <CrewRows crews={crews} label={t('pages.settings.remoteCrewPanel.my_crews')} refusals={refusals} onOpen={onOpen} />
+}
+
+export default function SharedCrewsCards({ pageListsPersonalCrews = false }: {
+  /** The page lists the person's own Crews in its own "My Crews" section (`PersonalRelayCrewRows`). */
+  pageListsPersonalCrews?: boolean
+} = {}) {
+  const { t } = useTranslation()
+  // An embedded pane shows no list, so it reads none, like the list's other mounts.
+  const { hidden, crews, account, failed, offDomain } = useRelayViewerCrews(!isEmbeddedPane())
+  // Which account the list was read for: said here, not in the Crew switcher,
+  // whose Remote Crews group lists every remote Crew. Left out for an account
+  // with no label; no e-mail, the gateway sends none.
+  const provider = account ? accountProviderLabel(account.accountType, account.startUrl) : ''
+  const { refusals, onOpen } = useCrewOpener(crews)
   if (hidden) return null
+  const personal = pageListsPersonalCrews ? [] : crews.filter(isPersonal)
+  const shared = crews.filter(c => !isPersonal(c))
+  const myCrews = t('pages.settings.remoteCrewPanel.my_crews')
   return (
     <>
+      {personal.length > 0 && (
+        <section aria-label={myCrews} className="space-y-2">
+          <PanelSectionHeader label={myCrews} count={personal.length} />
+          <Card data-testid="personal-crews-card">
+            <CrewRows crews={personal} label={myCrews} refusals={refusals} onOpen={onOpen} />
+          </Card>
+        </section>
+      )}
       <section aria-label={t('components.sharedCrews.section_title')} className="space-y-2">
-        <PanelSectionHeader label={t('components.sharedCrews.section_title')} count={crews.length} />
+        <PanelSectionHeader label={t('components.sharedCrews.section_title')} count={shared.length} />
         <Card data-testid="shared-crews-card">
           <p className="text-[12px] text-muted mb-2">{t('components.sharedCrews.managed_by_admin')}</p>
           {provider && <p className="text-[12px] text-muted mb-2 break-words" data-testid="shared-crews-account">{t('app.signed_in_with', { provider })}</p>}
@@ -158,14 +223,10 @@ export default function SharedCrewsCards() {
           {failed && <ErrorNotice variant="inline" impact={crews.length > 0 ? 'partial' : 'blocking'} message={t(crews.length > 0 ? 'components.relayCrews.refresh_failed' : 'components.relayCrews.refusal_list_generic')} className="pb-2" testId="shared-crews-refresh-failed" askAgent />}
           {/* askAgent on, as above: a wrong dev setting is one the agent can find and explain. */}
           {offDomain && <ErrorNotice variant="inline" impact="partial" message={t('components.relayCrews.off_domain', { setting: RELAY_DOMAIN_SETTING })} className="pb-2" testId="shared-crews-off-domain" askAgent />}
-          {crews.length === 0 ? (
+          {shared.length === 0 ? (
             !failed && !offDomain && <div className="text-[13px] text-muted py-1" data-testid="shared-crews-empty">{t('components.sharedCrews.empty')}</div>
           ) : (
-            <ul aria-label={t('components.sharedCrews.section_title')} className="divide-y divide-border">
-              {crews.map(c => (
-                <SharedCrewRow key={c.endpointId} crew={c} refusal={refusals[c.endpointId]} onOpen={onOpen} />
-              ))}
-            </ul>
+            <CrewRows crews={shared} label={t('components.sharedCrews.section_title')} refusals={refusals} onOpen={onOpen} />
           )}
         </Card>
         <Card data-testid="shared-crews-setup-card">

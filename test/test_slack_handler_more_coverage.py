@@ -50,7 +50,8 @@ from kiro_crew.task_reporter import build_status
 
 #: These tests start background helper turns, which are skipped while the host's
 #: memory posture is critical (see ``ample_host_free_memory``).
-pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
+# Some tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory", "task_runner_on")
 
 # doubles
 
@@ -162,7 +163,7 @@ class FakeSessions:
     async def close_all(self):
         pass
 
-    async def remove(self, key):
+    async def remove(self, key, *, forget_unused_start=False):
         pass
 
     async def destroy(self, key):
@@ -587,8 +588,8 @@ class TestAutoTitleToolRejection:
             "C1",
             "slack:t2",
             None,
-            "hi",
-            "hello",
+            "review the deploy plan",
+            "on it",
             pin=_PRESENT_PIN,
         )
         assert "slack:t2" not in h._titled_threads
@@ -1380,6 +1381,8 @@ class _Slot:
         self._deferred_notes: list[dict] = []
         self.appended: list[tuple[str, str]] = []
         self.queued: list[str] = []
+        self._last_turn_auth_required = False
+        self._queue: list[dict] = []
 
     def append(self, role, text, cls="", *, broadcast_user=False, meta=None):
         # Mirror the real ``_ChatSlot.append`` contract enough for
@@ -1445,6 +1448,7 @@ class TestLinkedThreadRouting:
             _commands_off,
             _expansions_off,
             _slack_voice,
+            _current_message,
         ):
             assert _directive_user_origin is True
             assert _directive_channel_origin is True

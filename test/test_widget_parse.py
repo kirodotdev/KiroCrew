@@ -5,7 +5,8 @@
 (``website/src/hooks/useBlockAssembler.ts``), because that index feeds the slug
 both sides derive. The fixtures in :data:`SHARED_FIXTURES` are duplicated in
 ``website/src/test/widgetSlug.test.ts`` (the ``parser parity`` block) with the
-same expected index/content, so a divergence fails both suites.
+same expected index/content, kept in step by hand: no test compares the two
+copies, so a parser change must update both.
 """
 
 from __future__ import annotations
@@ -115,6 +116,90 @@ SHARED_FIXTURES = [
         "a documented example does not shift the real widget's index",
         'Example: `<mcwidget>demo</mcwidget>`\n<mcwidget title="Real">body</mcwidget>',
         [(0, "body", "Real", "")],
+    ),
+    # A closing run glued to prose closes the fence, and the glued text is read
+    # again as its own line (parseBlocks's GLUED_CLOSE / isGluedProse).
+    (
+        "a closing fence glued to prose closes the fence",
+        '```diff\n-old\n+new\n```**Financial summary**\n<mcwidget title="Summary"><b>Q3</b></mcwidget>',
+        [(0, "<b>Q3</b>", "Summary", "")],
+    ),
+    (
+        "a widget glued to a closing fence is a widget",
+        '```python\nx = 1\n```<mcwidget title="Chart"><b>c</b></mcwidget>',
+        [(0, "<b>c</b>", "Chart", "")],
+    ),
+    (
+        "an inner fence closed glued to the close tag ends the widget",
+        '<mcwidget title="Code">\n```js\nlet a = 1\n```</mcwidget>\nThen:\n<mcwidget title="Chart">c</mcwidget>',
+        [(0, "```js\nlet a = 1\n```", "Code", ""), (1, "c", "Chart", "")],
+    ),
+    (
+        "a letter-first glued run has an info string's shape and closes nothing",
+        '```python\nx = 1\n```Summary\n<mcwidget title="Inert">in code</mcwidget>',
+        [],
+    ),
+    (
+        "a glued run shorter than the opener closes nothing",
+        '````python\nx = 1\n```**Summary**\n<mcwidget title="Inert">in code</mcwidget>',
+        [],
+    ),
+    (
+        "a glued run closes nothing while a nested example is open",
+        '```markdown\n```python\n````**Summary**\n<mcwidget title="Inert">in code</mcwidget>',
+        [],
+    ),
+    (
+        "a glued run shorter than a widget's inner fence closes nothing",
+        '<mcwidget title="Code">\n````js\nlet a = 1\n```**x**\n````\n</mcwidget>',
+        [(0, "````js\nlet a = 1\n```**x**\n````", "Code", "")],
+    ),
+    (
+        "a letter-first glued run closes nothing in a widget's inner fence",
+        '<mcwidget title="Code">\n```js\nlet a = 1\n```Summary\nlet b = 2\n```\n</mcwidget>',
+        [(0, "```js\nlet a = 1\n```Summary\nlet b = 2\n```", "Code", "")],
+    ),
+    (
+        "code punctuation glued to a closing run closes nothing",
+        '```python\ns = """\n```"""\n<mcwidget title="Inert">x</mcwidget>\n"""\n```',
+        [],
+    ),
+    (
+        "a tag with a brace block glued to a closing run is an info string",
+        '```python\nx = 1\n```js{1,3}\n<mcwidget title="Inert">x</mcwidget>',
+        [],
+    ),
+    (
+        "an underscore-first glued run is an info string",
+        '```python\nx = 1\n```_x\n<mcwidget title="Inert">x</mcwidget>',
+        [],
+    ),
+    # A CRLF, a lone CR and an LF each end a line, and a body is joined with LF,
+    # as parseBlocks splits its input.
+    (
+        "CRLF line endings give the body the chat draws",
+        '<mcwidget title="Report">\r\n<div>a</div>\r\n<div>b</div>\r\n</mcwidget>\r\nDone.',
+        [(0, "<div>a</div>\n<div>b</div>", "Report", "")],
+    ),
+    (
+        "a lone CR ends a line",
+        '<mcwidget title="A">a</mcwidget>\r<mcwidget title="B">b</mcwidget>',
+        [(0, "a", "A", ""), (1, "b", "B", "")],
+    ),
+    (
+        "a fence ended by lone CRs keeps its example inert",
+        '```html\r<mcwidget title="Doc">ex</mcwidget>\r```\r<mcwidget title="Real">real</mcwidget>',
+        [(0, "real", "Real", "")],
+    ),
+    (
+        "a fence closed after a lone CR ends there",
+        '```html\nx\r```\n<mcwidget title="Real">real</mcwidget>',
+        [(0, "real", "Real", "")],
+    ),
+    (
+        "a closing fence glued to prose closes a CRLF fence",
+        '```python\r\nx = 1\r\n```**Summary**\r\n<mcwidget title="S">s</mcwidget>',
+        [(0, "s", "S", "")],
     ),
 ]
 
@@ -270,6 +355,8 @@ class TestMaskInlineCode:
         'lead\n<mcwidget title="A">\n<b>x</b>\n</mcwidget>\ntail',
         'lead\n<mcwidget title="A">\n```\n</mcwidget>\n```\n</mcwidget> tail',
         'lead\n<mcwidget title="A">\nnever closed',
+        'lead\n```py\nx\n```<mcwidget title="A">one</mcwidget> tail',
+        'lead\n```py\nx\n```**Summary**\n<mcwidget title="A">\n```js\ny\n```</mcwidget> tail',
     ],
 )
 def test_a_widget_span_covers_the_tag_through_its_close(raw):
@@ -280,3 +367,9 @@ def test_a_widget_span_covers_the_tag_through_its_close(raw):
     assert widget.truncated or raw[:end].endswith("</mcwidget>")
     assert raw[:start].startswith("lead") and "<mcwidget" not in raw[:start]
     assert "<mcwidget" not in raw[end:] and "</mcwidget>" not in raw[end:]
+
+
+def test_spans_index_the_raw_text_across_every_line_ending():
+    raw = 'x\r\n<mcwidget title="A">a</mcwidget>\r<mcwidget title="B">\r\nb\r\n</mcwidget>\ry'
+    spans = [raw[start:end] for start, end in (w.span for w in parse_widgets(raw))]
+    assert spans == ['<mcwidget title="A">a</mcwidget>', '<mcwidget title="B">\r\nb\r\n</mcwidget>']

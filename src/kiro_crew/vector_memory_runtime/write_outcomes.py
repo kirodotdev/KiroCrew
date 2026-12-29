@@ -60,7 +60,7 @@ class EpisodicWriteOutcome(str, Enum):
     """What an episodic write DID, for callers that must tell refusals apart.
 
     ``write_episodic`` returns ``False`` for every refusal. A caller that
-    records refused rows as handled (the ops-mission-control ledger cursor) must
+    records refused rows as handled (a cursor over its own source rows) must
     retry an ``AT_CAPACITY`` refusal once space frees, but never a final one, and
     a copy counts a ``DUPLICATE`` as already there, so each needs the cause the
     store decided, not a guess made afterwards.
@@ -152,6 +152,19 @@ class LessonWriteResult:
     #: ``ENRICHED``. The chat row for a saved lesson carries it so the dashboard
     #: can open that row. ``None`` on every outcome that wrote nothing.
     key: str | None = None
+    #: On ``UNCHANGED``, the semantic key of the stored row that already holds this
+    #: exact rule, so a caller can act on the lesson as stored (pinned memory pins
+    #: it). ``None`` on every other outcome, ``DEDUPED`` included: a row that contains
+    #: the rule or is close to it can say the opposite. ``key`` keeps meaning "the
+    #: row this call wrote".
+    match_key: str | None = None
+    #: On ``REFUSED``, the id of the review proposal (a ``memory_revisions`` conflict
+    #: row) the store filed instead of writing, so a surface can name it. ``None`` on
+    #: a refusal that filed nothing, and on every other outcome.
+    proposal_id: int | None = None
+    #: With ``proposal_id``: the stored row is a removed lesson, which only the owner
+    #: can bring back, and accepting the proposal would restore it.
+    proposal_restores: bool = False
 
     def __bool__(self) -> bool:
         """``wrote`` -- the exact predicate the old ``bool`` return answered.

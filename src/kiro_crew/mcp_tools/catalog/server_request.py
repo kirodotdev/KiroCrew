@@ -16,7 +16,7 @@ _DESCRIPTION = (
     "change MCP servers: the MCP config files (mcp.json) are not writable by you. "
     "To give the agent you run on a server it lacks, use action 'add' with source "
     "'gateway' for a server this Kiro Crew already runs (its name on the MCP page) "
-    "or source 'registry' with the official MCP registry id; Kiro Crew builds the "
+    "or source 'registry' with its id in an MCP registry; Kiro Crew builds the "
     "entry, and the card lists every agent and open session it reaches. To add a "
     "new server to the MCP page, use action 'add' with source 'custom' and the "
     "server's entry ({command, args?, env?} or {url, headers?}). To change one, use "
@@ -63,8 +63,10 @@ _HOOK_SHELL, _HOOK_COMMAND_FIELD = _hook_shell(sys.platform)
 #: ``propose_hook``: the same card path, for a PreToolUse hook.
 _HOOK_DESCRIPTION = (
     "Ask the user to create a PreToolUse hook: a shell command Kiro Crew runs before "
-    "a tool call, which stops the call when it exits 2 (its stderr is the reason the "
-    "agent reads). Use it when a mistake can be caught by a rule on a tool call (a "
+    "a tool call, which stops the call when it exits 2. The agent then reads the first "
+    "line the command printed to stderr, so make that line block_message, written out "
+    "in full in command: what was stopped, then what to do instead, e.g. 'No pytest -n "
+    "here: run pytest in one process.' Use it when a mistake can be caught by a rule on a tool call (a "
     "command, a path, a flag): a hook stops it every time, a lesson only when it is "
     "read. matcher is the tool name the hook runs for, a glob or names joined by '|' "
     "(for shell commands 'execute_bash|shell|run_command'; empty for every tool). "
@@ -117,7 +119,7 @@ def schemas() -> list[dict[str, Any]]:
                     "registry_id": {
                         "type": "string",
                         "maxLength": 200,
-                        "description": "The official MCP registry id (source 'registry').",
+                        "description": "The server's id in an MCP registry (source 'registry').",
                     },
                     "uses_chat_folder": {
                         "type": "boolean",
@@ -169,13 +171,18 @@ def schemas() -> list[dict[str, Any]]:
                         "maxLength": 2000,
                         "description": _HOOK_COMMAND_FIELD,
                     },
+                    "block_message": {
+                        "type": "string",
+                        "maxLength": 2000,
+                        "description": "The one line the agent reads when this hook stops a call: what was stopped, then what to do instead. command must print it to stderr before it exits 2, written out word for word inside double quotes, not built from variables. The card shows it. E.g. 'No git fetch in /work/app: read files with git show instead.'",
+                    },
                     "reason": {
                         "type": "string",
                         "maxLength": 500,
                         "description": "Your own account of the mistake this hook stops: one full sentence in the first person, shown on the card as Why. E.g. 'I ran git fetch in the live checkout twice today.'",
                     },
                 },
-                "required": ["name", "does", "command", "reason"],
+                "required": ["name", "does", "command", "block_message", "reason"],
                 "additionalProperties": False,
             },
         },

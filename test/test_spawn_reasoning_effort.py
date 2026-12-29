@@ -605,6 +605,14 @@ class TestEffortDropReason:
     def test_capable_explicit_model_is_silent(self):
         assert self._reason("sonnet-test-model", "high") == ""
 
+    def test_ergo_explicit_model_reports_the_level_applied(self):
+        from kiro_crew.subagent import effort_applied_note, effort_drop_reason
+
+        with _hermetic_cfg(backend=None):
+            assert effort_drop_reason("amazon-ergo", "high", "", backend=None) == ""
+            applied = effort_applied_note("amazon-ergo", "high", "", backend=None)
+        assert applied.startswith("amazon-ergo → ")
+
     def test_capable_role_pin_is_silent(self):
         assert self._reason("", "high", role_models={"subagent": "sonnet-test-model"}) == ""
 
@@ -846,6 +854,34 @@ class TestApiSpawnEffortDropped:
         assert "effort_dropped" not in data
         assert data["id"] == "a1"
 
+    def test_a_gateway_default_start_keeps_the_default_receipt(self):
+        """A run that starts on the gateway default is reported as it always was,
+        naming the model's own effort field, not the default backend's config option."""
+        data = self._spawn(
+            {
+                "task": "x",
+                "model": "sonnet-test-model",
+                "reasoning_effort": "high",
+                "parent_session": "dashboard:1",
+            }
+        )
+        assert "output_config.effort" in data.get("effort_applied", "")
+
+    def test_a_run_that_names_no_kind_keeps_its_receipt_on_a_moved_start(self):
+        """Only a run that names a kind is judged on the backend its admitted
+        execution moves it to; any other run reports as it did before kinds."""
+        body = {
+            "task": "x",
+            "model": "sonnet-test-model",
+            "reasoning_effort": "high",
+            "parent_session": "dashboard:1",
+        }
+        baseline = self._spawn(dict(body))
+        with patch("kiro_crew.mate_worker.subagent_start_backend", return_value="claude"):
+            moved = self._spawn(dict(body))
+        assert moved.get("effort_applied") == baseline.get("effort_applied")
+        assert "output_config.effort" in moved.get("effort_applied", "")
+
     @pytest.mark.parametrize(
         "selection",
         [
@@ -908,6 +944,7 @@ class TestEffortAppliedNote:
             pytest.param(
                 "gpt-5.6-sol", "medium", "reasoning.effort", id="test_gpt_family_names_reasoning"
             ),
+            pytest.param("amazon-ergo", "high", "reasoning.effort", id="test_ergo_names_reasoning"),
         ],
     )
     def test_the_note_names_the_model_and_its_field(self, model, effort, field):
@@ -1410,7 +1447,9 @@ class TestVerdictOffTheEventLoop:
         cfg = KiroCrewConfig(agent=AgentConfig())
         seen: list[object] = []
 
-        def _recording_drop(model, effort, agent="", *, crew_agent=None, backend=None):
+        def _recording_drop(
+            model, effort, agent="", *, crew_agent=None, backend=None, task_kind=None
+        ):
             seen.append(threading.current_thread())
             return "recorded-drop"
 

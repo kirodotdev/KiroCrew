@@ -613,7 +613,8 @@ async def test_a_graph_box_copies_the_rows_inside_it_and_a_stale_box_is_refused(
         await asyncio.to_thread(built.wait_for_build, 50)
     page = await graph(graph_api.api_memory_graph_nodes, bbox="-1e9,-1e9,1e9,1e9")
     one = page["nodes"][0]
-    box = f"{one['x'] - 1e-6},{one['y'] - 1e-6},{one['x'] + 1e-6},{one['y'] + 1e-6}"
+    # One disc's box, as the page sends a box select: [disc, x0, y0, x1, y1].
+    box = [[one["cluster"], one["x"] - 1e-6, one["y"] - 1e-6, one["x"] + 1e-6, one["y"] + 1e-6]]
 
     def box_query(layout):
         return {"query": {"q": "", "kind": "all", "filters": {"box": box, "box_layout": layout}}}
@@ -623,11 +624,11 @@ async def test_a_graph_box_copies_the_rows_inside_it_and_a_stale_box_is_refused(
     real_box = memory_edit._with_box
     frozen = []
 
-    def relaid(store, filters, q=""):
+    def relaid(store, filters, q="", **kw):
         if frozen and "box" in filters:
             raise memory_edit.MemoryEditError("stale", "stale_memory_box", 409)
         frozen.append(True)
-        return real_box(store, filters, q)
+        return real_box(store, filters, q, **kw)
 
     memory_edit._with_box = relaid
     try:
@@ -636,7 +637,9 @@ async def test_a_graph_box_copies_the_rows_inside_it_and_a_stale_box_is_refused(
         memory_edit._with_box = real_box
     assert status == 200, job
     assert (job["span"], job["copied"], job["cutoff"]) == (1, 1, False)
-    assert env.tiers["member-alice"].get_semantic(one["id"].removeprefix("key:")) is not None
+    assert (
+        env.tiers["member-alice"].get_semantic(one["record"]["id"].removeprefix("key:")) is not None
+    )
 
     status, data = await _job(env, action="press-0002", selection=box_query("an-old-layout"))
     assert (status, data["code"]) == (409, "stale_memory_box")

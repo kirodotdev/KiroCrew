@@ -1,4 +1,4 @@
-"""What ``kirocrew gateway`` prepares in ``kiro_crew.cli.main`` before ``asyncio.run``.
+"""What ``kirocrew gateway`` prepares in ``gateway_entry.start`` before ``asyncio.run``.
 
 ``_resolve_gateway_args`` turns the parsed ``gateway`` arguments into the ``_gateway()``
 keyword arguments (the ``--test-mode`` bundle, the ``--port`` check and the
@@ -6,12 +6,13 @@ keyword arguments (the ``--test-mode`` bundle, the ``--port`` check and the
 on its own data home its own Kiro home; ``_install_child_watcher`` replaces the thread-per-child asyncio
 watcher; ``_diagnostic_port`` and ``_diagnostic_bind_address`` name the port and address a
 refused gateway lock reports; ``_refuse_unpersistable_data_home`` stops a start whose data home
-cannot hold files.
+cannot hold files or, on Windows, belongs to another account. ``_node_ok`` and
+``_ensure_node`` find or install the Node a gateway and a frontend build run on.
 
 Split out of ``kiro_crew.cli``, which stays the import path and the patch target: every name
 here is reached as ``kiro_crew.cli.<name>``, and a patch through that facade reaches this
 module (``kiro_crew._facade_mirror``). Nothing here imports the facade. New gateway-launch
-preparation goes here; the ``gateway`` dispatch branch itself stays in ``main``.
+preparation goes here; the order of a start's steps is ``gateway_entry.start``'s.
 """
 
 from __future__ import annotations
@@ -20,29 +21,41 @@ import argparse
 import asyncio
 import logging
 import os
+import select
+import shutil
+import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from kiro_crew import platform_compat
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.paths import config_dir, peek_data_home
+from kiro_crew.constants import (
+    MIN_NODE_VERSION,
+    node_too_old_message,
+    node_version_meets_floor,
+    parse_node_version,
+)
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 # The facade's logger, by name: records from here carry ``kiro_crew.cli``.
 logger = logging.getLogger("kiro_crew.cli")
 
 
 def _install_child_watcher() -> None:
-    """Install a non-thread-per-child asyncio child watcher (Linux: pidfd; macOS: SIGCHLD).
+    """Install a non-thread-per-child asyncio child watcher (Linux: pidfd; macOS: kqueue).
 
     CPython 3.10's default ThreadedChildWatcher spawns a daemon thread per
     subprocess that blocks on os.waitpid(pid, 0).  When many children die
     simultaneously the resulting GIL contention starves the event-loop thread
     for tens of seconds.  PidfdChildWatcher uses a single epoll fd (no extra
     threads) and is immune to this.  On macOS (no pidfd syscall) we install
-    SafeChildWatcher instead -- a single SIGCHLD handler, also free of the
+    KqueueChildWatcher instead -- a single kqueue, also free of the
     thread-per-child storm (the node_all_bin_dirs lru_cache only
     shrank the surface; the reaper storm itself remained on the default
-    watcher).
+    watcher).  SafeChildWatcher is the fallback only: on every SIGCHLD it calls
+    os.waitpid once per tracked child, and each call can wait for the GIL.
 
     Python 3.14: ``set_child_watcher`` / ``PidfdChildWatcher`` /
     ``SafeChildWatcher`` are deprecated in CPython 3.12 and REMOVED in 3.14 --
@@ -50,18 +63,18 @@ def _install_child_watcher() -> None:
     no-op there, short-circuited by the ``hasattr`` guard below; without it the
     unguarded Linux pidfd branch raised ``AttributeError: module 'asyncio' has
     no attribute 'set_child_watcher'`` and killed ``kirocrew gateway`` on
-    startup, before the port was ever bound.  The mitigation is not lost: 3.14
-    reaps with a single non-thread reaper, so the thread-per-child storm this
-    function exists to prevent cannot occur.
+    startup, before the port was ever bound.  With pidfd, 3.14 reaps without
+    threads.  Without it (macOS, or Linux lacking ``os.pidfd_open``) 3.14 starts
+    one thread per child and offers no public API to replace that.
     ``set_child_watcher`` on a pre-run policy is attached to the loop by
     ``asyncio.run`` -> ``set_event_loop`` (main thread), so installing before
-    ``asyncio.run`` here is correct on 3.10 for both watchers.
+    ``asyncio.run`` here is correct for every watcher.
 
-    Main-thread dependency (macOS): unlike the default ThreadedChildWatcher
+    Main-thread dependency: unlike the default ThreadedChildWatcher
     (whose ``is_active()`` is hard-coded True and whose ``attach_loop`` is a
-    no-op), SafeChildWatcher attaches a SIGCHLD handler via
-    ``loop.add_signal_handler`` -- which only runs when ``set_event_loop`` is
-    called on the MAIN thread, and is what makes ``is_active()`` True.  The
+    no-op), the installed watcher needs ``attach_loop`` -- which only runs when
+    ``set_event_loop`` is called on the MAIN thread, and is what makes
+    ``is_active()`` True.  The
     ``kirocrew gateway`` path satisfies this (``asyncio.run`` on the main thread
     before any subprocess spawns).  If a future caller ever drives this loop
     from a non-main thread, ``is_active()`` stays False and the FIRST
@@ -87,18 +100,15 @@ def _install_child_watcher() -> None:
     the exact wedge this function exists to prevent (8 ``_do_waitpid`` threads
     starving the loop past the watchdog's ``exit_after``, killing the gateway
     seconds after startup under a throttling model backend). Instead
-    fall through to the SIGCHLD-based SafeChildWatcher, the same watcher the
-    macOS path uses.
+    fall through to the SIGCHLD-based SafeChildWatcher.
     """
     # CPython 3.14 removed the child-watcher API (set_child_watcher,
     # PidfdChildWatcher, SafeChildWatcher, and the ThreadedChildWatcher default);
     # the Unix event loop reaps children itself. Bail out BEFORE the Linux pidfd
     # branch below, which references the removed names unconditionally and would
-    # raise AttributeError during `kirocrew gateway` startup. This is a true
-    # no-op and not a lost mitigation: 3.14's reaper spawns no thread per child,
-    # so the loop-starvation wedge cannot recur. Probed via hasattr rather than
-    # sys.version_info so a backport/vendored runtime that still ships the API
-    # keeps the mitigation.
+    # raise AttributeError during `kirocrew gateway` startup. Probed via hasattr
+    # rather than sys.version_info so a backport/vendored runtime that still
+    # ships the API keeps the mitigation.
     if not hasattr(asyncio, "set_child_watcher"):
         return
     if sys.platform == "linux":
@@ -120,18 +130,33 @@ def _install_child_watcher() -> None:
             # simultaneous os.waitpid() reaper threads then starve the single
             # event-loop thread past the loop-stall watchdog's exit_after budget,
             # so the gateway is killed seconds after it starts serving. Fall back
-            # to the SIGCHLD-based SafeChildWatcher (same mitigation as the macOS
-            # path below) instead of returning, so the thread storm cannot recur.
+            # to the SIGCHLD-based SafeChildWatcher below instead of returning, so
+            # the thread storm cannot recur.
             pass
         else:
             asyncio.set_child_watcher(asyncio.PidfdChildWatcher())
             return
-    # Reached on macOS / other non-Linux Unix (no pidfd syscall), AND on Linux
-    # when os.pidfd_open is unavailable (see the AttributeError fall-through
-    # above).  Replace the default thread-per-child ThreadedChildWatcher with the
-    # SIGCHLD-based SafeChildWatcher so a burst of simultaneously-dying
-    # kiro-cli/MCP children cannot spawn a thread storm that starves the event
-    # loop. SafeChildWatcher reaps only its own tracked children (unlike
+    elif hasattr(select, "kqueue"):
+        # macOS / BSD: one kqueue names the children that exited, so an exit costs
+        # one os.waitpid however many children are tracked.
+        try:
+            # Deferred: a gateway boot that does not use the watcher must not load it.
+            from kiro_crew.kqueue_child_watcher import KqueueChildWatcher
+
+            asyncio.set_child_watcher(KqueueChildWatcher())
+            return
+        except Exception:
+            logger.warning(
+                "Could not install KqueueChildWatcher; falling back to SafeChildWatcher "
+                "(each child exit scans every tracked child)",
+                exc_info=True,
+            )
+    # Reached on Linux when os.pidfd_open is unavailable (see the AttributeError
+    # fall-through above), AND off Linux when there is no usable kqueue.  Replace
+    # the default thread-per-child ThreadedChildWatcher with the SIGCHLD-based
+    # SafeChildWatcher so a burst of simultaneously-dying kiro-cli/MCP children
+    # cannot spawn a thread storm that starves the event loop. SafeChildWatcher
+    # reaps only its own tracked children (unlike
     # FastChildWatcher, which reaps every child and would clobber the manual
     # killpg/_kill_escaped_children path) and attaches its SIGCHLD handler when
     # the loop is set on the main thread -- same install point as the pidfd
@@ -153,6 +178,23 @@ def _install_child_watcher() -> None:
             exc_info=True,
         )
         return
+
+
+def _drop_backend_identity() -> None:
+    """Forget an app backend's identity a gateway started from inside one inherits.
+
+    The Dev Fleet detached restart passes no environment. With the per-app secret set,
+    ``sel()`` returns the backend's route client, so the gateway would post its own
+    security rows to its own route.
+    """
+    for name in (
+        "KIROCREW_SPAWNED",
+        "KIROCREW_APP_NAME",
+        "KIROCREW_GATEWAY_ORIGIN",
+        "KIROCREW_PROXY_SECRET",
+        "KIROCREW_SEL_ROUTE",
+    ):
+        os.environ.pop(name, None)
 
 
 def _isolate_test_mode_kiro_home(args: argparse.Namespace) -> Path | None:
@@ -349,19 +391,106 @@ def _diagnostic_bind_address() -> str | None:
 
 
 def _refuse_unpersistable_data_home() -> None:
-    """Exit 1 with the reason when the data home cannot hold files.
+    """Exit 1 with the reason when the data home cannot hold files, or is another account's.
 
     Files another account owns are named on the line after it (a home a root run
     created is the usual cause). ``config_dir()``, not the probe's own mkdir,
-    creates a missing home, so it is owner-only from the start.
+    creates a missing home, so it is owner-only from the start. On Windows a home
+    folder another account owns, or whose owner this account cannot read, is
+    refused too (``foreign_owner_refusal``), and so is a cron store folder this
+    account cannot open (``locked_cron_store_refusal``).
     """
+    from kiro_crew.data_home_owner import (
+        foreign_owner_refusal,
+        locked_cron_store_refusal,
+        print_if_data_home_not_owned,
+    )
+
     try:
         error = platform_compat.probe_file_persistence(config_dir())
     except OSError as exc:
         error = f"cannot create files in {peek_data_home()}: {exc}"
     if error is not None:
         print(f"❌ Cannot persist state: {error}", file=sys.stderr)
-        from kiro_crew.data_home_owner import print_if_data_home_not_owned
-
         print_if_data_home_not_owned(peek_data_home())
         raise SystemExit(1)
+    refusal = foreign_owner_refusal(peek_data_home()) or locked_cron_store_refusal(peek_data_home())
+    if refusal:
+        print(f"❌ {refusal}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+def _ensure_node(proj_dir: str = "", *, stop: threading.Event | None = None) -> bool:
+    """Run ensure-node.sh to guarantee a supported Node. Returns True if node is OK.
+
+    On POSIX a set *stop* ends the script's tree and answers False with no second
+    probe: the gateway start waiting on this thread was cancelled.
+
+    Skipped on Windows: ``bash`` there resolves to WSL's launcher
+    (``C:\\Windows\\System32\\bash.exe``), which installs nothing and prints a
+    UTF-16 "no installed distributions" banner into the inherited stdout, such as
+    a pod's log. ``env.ensure_node`` skips it for the same reason. A Windows host
+    gets Node from an installer or version manager, which ``_node_ok`` sees.
+    """
+    if platform_compat.IS_WINDOWS:
+        return _node_ok()
+    script = None
+    env_dir = os.environ.get("KIROCREW_PROJECT_DIR")
+    for candidate in [
+        Path(proj_dir) / "ensure-node.sh" if proj_dir else None,
+        Path(env_dir) / "ensure-node.sh" if env_dir else None,
+        Path(__file__).resolve().parent.parent.parent / "ensure-node.sh",
+    ]:
+        if candidate and candidate.is_file():
+            script = candidate
+            break
+    if not script:
+        return _node_ok(stop=stop)
+    try:
+        # In the caller's process group, so a Ctrl-C or hang-up still reaches the
+        # script; a timeout or a set ``stop`` also ends what it started.
+        result = platform_compat.run_stopping_own_tree_on_timeout(
+            ["bash", str(script)],
+            timeout=120,
+            capture_output=False,
+            stop=stop,
+        )
+        return result.returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        return False if stop is not None and stop.is_set() else _node_ok(stop=stop)
+
+
+def _node_ok(*, stop: threading.Event | None = None) -> bool:
+    """Check that a node of the supported MAJOR is on PATH.
+
+    The answer gates the ensure-node repair at gateway boot and stays major-only,
+    so the full floor adds no boot-time install. A node of that major but below
+    the full ``MIN_NODE_VERSION`` still passes and logs a warning naming the exact
+    required version and how to update. A set *stop* ends ``node -v`` as its
+    timeout does.
+    """
+    node = shutil.which("node")
+    if not node:
+        return False
+    try:
+        # A timeout or a set ``stop`` also ends what a shim started, not only the shim.
+        node_ver = platform_compat.run_stopping_own_tree_on_timeout(
+            # The RESOLVED path, not the bare name: ``shutil.which`` can answer a
+            # ``node.CMD`` shim on Windows (nvm-windows, volta, corepack), while
+            # ``CreateProcess`` extends a bare name with ``.exe`` only and would
+            # raise ``FileNotFoundError``.
+            [node, "-v"],
+            capture_output=True,
+            # node writes UTF-8 to a pipe on every OS, whatever the locale.
+            **UTF8_TEXT,
+            timeout=5,
+            stop=stop,
+        )
+        version = parse_node_version(node_ver.stdout)
+        if version is None:
+            return False
+        if not node_version_meets_floor(version, MIN_NODE_VERSION):
+            logger.warning(node_too_old_message(version, MIN_NODE_VERSION))
+        return version[0] >= MIN_NODE_VERSION[0]
+    except Exception:
+        return False

@@ -385,6 +385,30 @@ def test_a_source_that_cannot_be_read_is_named_by_its_kind_only(orch):
     assert _said(census) == "providers unreadable, subagents unreadable"
 
 
+def test_a_subagent_runs_own_session_is_subagent_work_not_a_turn(orch):
+    class _Provider:
+        def has_active_turn(self) -> bool:
+            return True
+
+    run, thread = _Provider(), _Provider()
+    table = {
+        "subagent:abc": SimpleNamespace(provider=run),
+        "slack:C1:1.0": SimpleNamespace(provider=thread),
+    }
+    sessions = SimpleNamespace(
+        active_providers=lambda: [run, thread],
+        _allocation_boundary=lambda: SimpleNamespace(_sessions=table),
+    )
+    orch.dashboard_state = SimpleNamespace(sessions=sessions, workflow_service=None)
+
+    held = orch._in_flight_work_census()
+
+    assert sorted((h.kind, h.name, h.turn) for h in held) == [
+        ("subagent", "", True),
+        ("turn", "", True),
+    ]
+
+
 def test_the_counts_are_the_sum_of_the_holders(orch, clock):
     _script_running(orch, clock, "a", "one")
     orch._session_tasks = {"s": _Task(), "done": _Task(done=True)}

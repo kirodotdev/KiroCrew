@@ -84,9 +84,7 @@ def _memo_sessions() -> set[str]:
     return {key[1] for key in crew_log._session_memos}
 
 
-# --------------------------------------------------------------------------- #
 # The fold advances off the append path
-# --------------------------------------------------------------------------- #
 
 
 def test_a_wake_advances_the_units_session_folds_with_no_reader():
@@ -137,6 +135,56 @@ def test_a_fold_the_batch_did_not_move_publishes_nothing():
 
     assert "tools" not in {event.fold for event in seen}, "tools did not move but was sent"
     assert crew_log.fold_session_warm(SESSION).revisions["tools"] == tools_before
+
+
+@pytest.mark.parametrize("turns", [1, 3])
+def test_a_value_a_reader_folded_first_is_still_published(turns):
+    """MUTATION-SENSITIVE: a reader that mints before the worker's pass leaves ``changed``
+    empty for that fold, and the worker must still publish the value."""
+    seen = _events()
+    handle = _log()
+    _wake(SESSION, "turn/completed", _turn(handle, 1))
+    for turn in range(2, turns + 2):
+        seq = _turn(handle, turn)
+        seen.clear()
+        read = crew_log.read_projection(SESSION, "status")  # the reader wins the race
+        assert "status" not in crew_log.fold_session_warm(SESSION).changed
+
+        _wake(SESSION, "turn/completed", seq)
+
+        status = [event for event in seen if event.fold == "status"]
+        assert [event.revision for event in status] == [
+            read.revision
+        ], f"turn {turn}: the live subscriber was handed {status} for revision {read.revision}"
+        assert status[0].value == read.value and status[0].seq == seq
+
+
+def test_a_value_already_published_is_not_sent_again():
+    """The worker compares with what IT published, so a second pass sends nothing."""
+    seen = _events()
+    handle = _log()
+    seq = _turn(handle, 1)
+    crew_log.read_projection(SESSION, "status")
+    _wake(SESSION, "turn/completed", seq)
+    assert seen, "the first pass published nothing"
+    seen.clear()
+
+    eager._advance_session(SESSION)
+
+    assert seen == [], f"an unmoved fold was sent twice: {[event.fold for event in seen]}"
+
+
+def test_the_published_session_revisions_are_bounded_and_dropped_on_close(monkeypatch):
+    monkeypatch.setattr(eager, "_SESSION_PUBLISHED_CAP", 2)
+    units = [f"{SESSION}-{index}" for index in range(3)]
+    handles = [_log(unit) for unit in units]
+    for unit, handle in zip(units, handles):
+        _wake(unit, "turn/completed", _turn(handle, 1))
+    assert [key[1] for key in eager._session_published] == units[1:]
+
+    closed = handles[2].append("session/closed", {"reason": "done"}, src=GATEWAY)
+    _wake(units[2], "session/closed", int(closed.seq))
+    assert [key[1] for key in eager._session_published] == units[1:2]
 
 
 def test_each_revision_of_one_fold_is_higher_than_the_last():
@@ -205,9 +253,7 @@ def test_the_disk_savepoint_is_brought_forward_by_the_warm_path():
     assert handle.last_seq - reloaded.saved_seq < savepoints.MIN_ADVANCE_ENTRIES
 
 
-# --------------------------------------------------------------------------- #
 # The byte budget
-# --------------------------------------------------------------------------- #
 
 
 def test_the_session_table_is_bounded_in_bytes_least_recently_advanced_first(monkeypatch):
@@ -248,9 +294,7 @@ def test_a_session_cell_is_charged_its_serialized_size():
     assert crew_log.session_fold_memo_bytes() == expected
 
 
-# --------------------------------------------------------------------------- #
 # The bus
-# --------------------------------------------------------------------------- #
 
 
 def test_the_bus_fans_out_in_registration_order_past_a_raising_subscriber():
@@ -263,9 +307,7 @@ def test_the_bus_fans_out_in_registration_order_past_a_raising_subscriber():
     assert bus.subscriber_count("k") == 3
 
 
-# --------------------------------------------------------------------------- #
 # The WS exporter and the route
-# --------------------------------------------------------------------------- #
 
 
 class _Sockets:
@@ -420,9 +462,7 @@ def test_the_shutdown_barrier_waits_for_the_eager_folder(monkeypatch):
     assert settled[0] >= emit._EAGER_SETTLE_FLOOR_SECONDS
 
 
-# --------------------------------------------------------------------------- #
 # A removal never unlinks a file a fold has open
-# --------------------------------------------------------------------------- #
 
 
 def test_a_removal_waits_for_a_fold_that_has_the_log_open(monkeypatch):

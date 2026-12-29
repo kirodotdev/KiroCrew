@@ -43,14 +43,29 @@ APP_NAME_RE = re.compile(rf"[a-z0-9][a-z0-9_-]{{0,{_MAX_GRANT_NAME_LEN - 1}}}")
 INSTALLED_AT_MAX_CHARS = 64
 
 
+class UnreadDenial(str):
+    """A refusal made because something could not be read: the app's install record, the
+    settings that hold the owner's trust, or the app admission policy.
+
+    It refuses like any other. The owner took nothing away, so whoever removes the app's
+    agent specs because of it copies them first (``bridges_agents._deregister_agents``).
+    The read that failed makes it, because a later one can work.
+    """
+
+
 def _builtin_manifest_sources() -> tuple[Path, ...]:
     """Return resolved builtin-manifest roots from core and the active edition.
 
     The platform seam is imported lazily because ``apps.manager`` imports this
     module while the platform graph is still being composed. A missing or
     unreadable edition source is omitted (fail-closed for that source); it can
-    never widen provenance to a mutable installed-app directory.
+    never widen provenance to a mutable installed-app directory. The sources are
+    asked for on every call. Inside one walk (``gate_walk``), and inside one pass over
+    the installed apps, the same sources are resolved once.
     """
+    from kiro_crew.build_reuse import BUILTIN_SOURCES, reuse  # noqa: PLC0415 - as below
+    from kiro_crew.gate_walk import walk_answer  # noqa: PLC0415 - kept out of the imports
+
     sources: list[Path] = [_BUILTINS_DIR]
     try:
         from kiro_crew.platform import current_context
@@ -58,7 +73,18 @@ def _builtin_manifest_sources() -> tuple[Path, ...]:
         sources.extend(Path(source) for source in current_context().apps_loader.manifest_sources())
     except Exception:  # noqa: BLE001 - unavailable composition must not admit code
         logger.debug("edition builtin manifest sources unavailable", exc_info=True)
+    named = tuple(sources)
 
+    def resolved() -> tuple[Path, ...]:
+        # One pass over every app asks this several times per app (``build_reuse``), and
+        # the folders are the installed Kiro Crew's own.
+        return reuse((BUILTIN_SOURCES, named), lambda: _resolved_sources(named), weight=len)
+
+    return walk_answer(("builtin-sources", named), map(str, named), resolved)
+
+
+def _resolved_sources(sources: tuple[Path, ...]) -> tuple[Path, ...]:
+    """The folders *sources* lead to, each once, without the ones that are not there."""
     roots: list[Path] = []
     seen: set[Path] = set()
     for source in sources:
@@ -112,7 +138,7 @@ def shipped_builtin_app_name_at(path: Path) -> str | None:
     """Return the manifest name of the shipped builtin whose root holds *path*.
 
     *path* must already be resolved. A package directory need not match its
-    manifest name (``auto_improvement`` ships ``auto-improvement``), so a
+    manifest name (``my_app`` ships ``my-app``), so a
     caller holding a path inside a package asks here instead of reading the
     directory name.
     """
@@ -245,6 +271,21 @@ def builtin_app_names() -> frozenset[str]:
     return frozenset(name for name in candidates if builtin_owns_installed(name))
 
 
+def is_builtin_app_name(app_name: str) -> bool:
+    """Whether *app_name* is in :func:`builtin_app_names`, for a caller with one name.
+
+    The same two conditions, asked about that name alone: a shipped manifest declares it
+    (the kept scan, :func:`_shipped_builtin_apps`) and its active record is
+    builtin-owned.
+    """
+    if not any(name == app_name for _, name in _shipped_builtin_apps()):
+        return False
+    # Deferred import, for the reason in builtin_app_names.
+    from kiro_crew.apps.manager import builtin_owns_installed
+
+    return builtin_owns_installed(app_name)
+
+
 def builtin_app_mcp_servers() -> frozenset[str]:
     """Canonical ``<app>:<server>`` names DECLARED in shipped builtin manifests.
 
@@ -354,9 +395,10 @@ def builtin_app_agents(adopted: frozenset[str] = frozenset()) -> dict[str, str]:
 
     For every first-party manifest (the SAME sources and builtin-owned-install
     narrowing as :func:`builtin_app_names`, plus each app in *adopted*: a former
-    built-in whose adopted record keeps the gate's own-server trust, named by
-    ``builtin_adoption_gate``), read each entry of its ``agents``
-    list and map that agent's declared ``name`` to the app that ships it. Both
+    built-in adopted from its pin whose record keeps the gate's own-server trust or
+    whose wheel copy declares agent tools, named by ``builtin_adoption_gate``), read
+    each entry of its ``agents`` list and map that agent's declared ``name`` to the
+    app that ships it. Both
     the bare name and the ``f"{app}--{agent}"`` link form (the filename
     ``bridges._safe_link_name`` registers it under) are emitted, because a chat
     slot may carry either spelling depending on which surface bound it; both are
@@ -369,7 +411,9 @@ def builtin_app_agents(adopted: frozenset[str] = frozenset()) -> dict[str, str]:
     empty ``_app`` and its calls to its OWN MCP server never satisfy the
     app-own-server auto-approve. Deriving the owner from the agent restores that
     intra-app UX without trusting anything the client sent: the mapping comes
-    only from shipped manifests, exactly like :func:`builtin_app_mcp_servers`.
+    only from shipped manifests, exactly like :func:`builtin_app_mcp_servers`. The
+    gate's ``app-own-tools`` row reads the same map to know an app's own agent
+    (``own_agent_tools.gate_grants``).
 
     An agent name declared by MORE than one app is dropped entirely rather than
     resolved arbitrarily — ambiguous provenance must not grant either app's
@@ -518,6 +562,13 @@ def is_builtin_app(*, app_root: Path | None = None, app_name: str | None = None)
     return shipped_root is not None and resolved.is_relative_to(shipped_root)
 
 
+def exempt_from_admission(app_name: str, origin: str) -> bool:
+    """Whether the admission policy leaves *app_name* out: first-party code that ships here
+    unsigned. An install record that says ``builtin`` is not enough, as with
+    :func:`is_builtin_app`. Blocking."""
+    return origin == "builtin" and shipped_builtin_app_root(app_name) is not None
+
+
 def _trust_settings() -> dict[str, object]:
     """The ``agent`` execution-grant fields, as raw config values.
 
@@ -540,7 +591,30 @@ def _trust_settings_of(config: Any) -> dict[str, object]:
         "names": copy.deepcopy(getattr(agent, "apps_trusted", [])),
         "repositories": copy.deepcopy(getattr(agent, "apps_trusted_repositories", {})),
         "local": copy.deepcopy(getattr(agent, "apps_trusted_local", [])),
+        # A config file, or its agent section, was there and did not read: the values
+        # above are then defaults, not what the owner set.
+        "unread": getattr(config, "_base_unreadable", False) is True
+        or getattr(config, "_overlay_unreadable", False) is True
+        or getattr(config, "_config_layer_unread", False) is True
+        or "agent" in (getattr(config, "_read_degraded_sections", None) or ()),
     }
+
+
+def _trust_unread(app_name: str) -> bool:
+    """Whether *app_name*'s missing trust may be a settings file that did not read.
+
+    Also when the trust is there on this second look: the first one failed then.
+    """
+    try:
+        settings = _trust_settings()
+        names = settings["names"]
+        return (
+            settings.get("unread") is True
+            or settings["allow_third_party"] is True
+            or (isinstance(names, list) and app_name in names)
+        )
+    except Exception:  # noqa: BLE001 - the settings cannot be loaded
+        return True
 
 
 def third_party_execution_allowed() -> bool:
@@ -680,22 +754,25 @@ def _repository_grant_denied_for_binding(
         # marker covers an empty coordinate without consulting mutable installed
         # metadata; that is what prevents an old name-only grant from authorising
         # a fresh same-name local takeover.
+        unread = False
         if repository is not None and repository.strip():
             repository_backed = True
         elif repository is not None and local_binding:
             return None
         else:
             repository_backed = True
+            unread = True  # until the record reads
             try:
                 from kiro_crew.apps.manager import get_app
                 from kiro_crew.apps.registry import resolve_installed_trust_repository
 
-                installed = get_app(app_name)
+                installed = get_app(app_name, grant_rows=False)
                 if installed is not None:
                     resolved, installed_repository = resolve_installed_trust_repository(
                         installed, allow_registry_lookup=False
                     )
                     repository_backed = not resolved or bool(installed_repository)
+                    unread = False
             except Exception:  # noqa: BLE001 - unknown provenance must fail closed
                 # This helper is also called while classifying config-derived
                 # grant names for the dashboard snapshot.  Config values are
@@ -712,27 +789,28 @@ def _repository_grant_denied_for_binding(
             return None
         # No coordinates cross this boundary. Repository URLs may contain
         # userinfo credentials and this reason is returned and audited broadly.
-        if local_binding:
-            return (
-                "local-source execution trust does not cover repository-backed "
-                "code; refresh the app listing, review its current repository, "
-                "and grant trust again"
-            )
-        return (
-            "execution trust predates repository binding and is inactive for "
+        reason = (
+            "local-source execution trust does not cover repository-backed "
+            "code; refresh the app listing, review its current repository, "
+            "and grant trust again"
+            if local_binding
+            else "execution trust predates repository binding and is inactive for "
             "repository-backed code; refresh the app listing, review its current "
             "repository, and grant trust again"
         )
+        return UnreadDenial(reason) if unread else reason
 
     actual = repository
+    unread = False
     if actual is None:
         try:
             from kiro_crew.apps.manager import get_app
             from kiro_crew.apps.registry import resolve_installed_trust_repository
 
-            installed = get_app(app_name)
+            installed = get_app(app_name, grant_rows=False)
             if installed is None:
                 actual = ""
+                unread = True
             else:
                 resolved, actual = resolve_installed_trust_repository(
                     installed, allow_registry_lookup=False
@@ -742,13 +820,24 @@ def _repository_grant_denied_for_binding(
         except Exception:  # noqa: BLE001 - provenance failure must deny execution
             logger.warning("bound app trust provenance could not be resolved")
             actual = ""
+            unread = True
 
     try:
         # Deferred with the resolver above to avoid execution -> registry import
         # recursion during module initialisation.
-        from kiro_crew.apps.registry import _same_git_target
+        from kiro_crew.apps.registry import _has_git_suffix, _same_git_target
 
         matches = bool(actual) and _same_git_target(binding, actual)
+        if (
+            matches
+            and repository is not None
+            and _has_git_suffix(binding) != _has_git_suffix(actual)
+        ):
+            # A clone target about to be used must carry the spelling the grant
+            # recorded. The one exception is the installed app's own recorded
+            # source: the update pin already holds it to that exact URL, so a
+            # grant stored without the suffix keeps covering its updates.
+            matches = _is_installed_source(app_name, actual)
     except Exception:  # noqa: BLE001 - comparison failure must not widen trust
         logger.warning("app trust repository comparison failed")
         matches = False
@@ -758,10 +847,21 @@ def _repository_grant_denied_for_binding(
     # credentials, and this denial is returned through APIs and logged by every
     # execution caller. The comparison above needs the exact values; the error
     # surface only needs the decision and remediation.
-    return (
+    reason = (
         "execution trust does not match the current code source; revoke the grant "
         "and review this source before granting it again"
     )
+    return UnreadDenial(reason) if unread else reason
+
+
+def _is_installed_source(app_name: str, repository: str) -> bool:
+    """Whether *repository* is, as text apart from credentials, *app_name*'s install URL."""
+    from kiro_crew.apps.manager import get_app
+    from kiro_crew.apps.registry import _same_git_url_text
+
+    installed = get_app(app_name, grant_rows=False)
+    source_url = installed.get("sourceUrl") if installed is not None else None
+    return isinstance(source_url, str) and _same_git_url_text(source_url, repository)
 
 
 def repository_bound_grant_denied(app_name: str, *, repository: str | None = None) -> str | None:
@@ -838,6 +938,8 @@ def _execution_admission(
         f"({_TRUST_SETTING_PATH}), or set {_ALLOW_ALL_SETTING_PATH}=true to allow "
         "every third-party app's Python, backend, and manifest shell code"
     )
+    if repository_denied is None and _trust_unread(app_name):
+        reason = UnreadDenial(reason)
     return reason, provenance
 
 
@@ -848,6 +950,7 @@ def app_execution_denied(
     app_root: Path | None = None,
     caller: str = "gateway",
     repository: str | None = None,
+    admitted: dict[str, int] | None = None,
 ) -> str | None:
     """Return a denial reason when an app execution surface must not run.
 
@@ -864,9 +967,16 @@ def app_execution_denied(
     The decision itself lives in :func:`_execution_admission`; this is that
     decision plus its audit row. Use THIS at every surface that is about to run
     code, so the admission or the refusal is recorded.
+
+    *admitted* is for one pass over every installed app: an admission is counted in it,
+    by provenance, and :func:`audit_admitted_apps` records them all in one row when the
+    pass is over. A refusal is always a row of its own.
     """
     reason, provenance = _execution_admission(app_name, app_root=app_root, repository=repository)
     if reason is None:
+        if admitted is not None:
+            admitted[provenance] = admitted.get(provenance, 0) + 1
+            return None
         try:
             sel().log_api_access(
                 caller=caller,
@@ -889,6 +999,23 @@ def app_execution_denied(
     except Exception:  # noqa: BLE001 - denial must survive audit unavailability
         logger.debug("app execution denial audit failed", exc_info=True)
     return reason
+
+
+def audit_admitted_apps(admitted: dict[str, int], *, action: str, caller: str = "gateway") -> None:
+    """Record the admissions :func:`app_execution_denied` counted, a row per provenance.
+
+    How many, never which: no row of this decision names an app.
+    """
+    for provenance, apps in admitted.items():
+        try:
+            sel().log_api_access(
+                caller=caller,
+                operation="app_execution_admission",
+                outcome="allowed",
+                resources=f"action={action!r} {provenance} apps={apps}",
+            )
+        except Exception:  # noqa: BLE001 - admission must survive audit unavailability
+            logger.debug("app execution admission audit failed", exc_info=True)
 
 
 def third_party_ceiling_closed(app_name: str) -> str | None:

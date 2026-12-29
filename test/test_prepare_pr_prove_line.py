@@ -21,6 +21,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -83,6 +84,7 @@ def _git(repo: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         env=_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return out.stdout.strip()
 
@@ -460,6 +462,7 @@ def test_the_inherited_hooks_path_would_have_run_without_the_pins(tmp_path: Path
         env=env,
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     if not marker.exists():
         pytest.skip("this git or shell does not run post-checkout hooks here")
@@ -620,13 +623,13 @@ def test_a_head_that_moves_during_the_run_does_not_change_what_was_proven(
     real_run_pytest = prove.run_pytest
     moved: list[str] = []
 
-    def commit_then_run(worktree: Path, test_files: list[str], report: Path, *watched):
+    def commit_then_run(worktree: Path, test_files: list[str], report: Path, *watched, **options):
         if not moved:  # during the first (baseline) run
             (repo / "later.py").write_text("x = 1\n")
             _git(repo, "add", "later.py")
             _git(repo, "commit", "-qm", "work done while the proof ran")
             moved.append(_git(repo, "rev-parse", "HEAD"))
-        return real_run_pytest(worktree, test_files, report, *watched)
+        return real_run_pytest(worktree, test_files, report, *watched, **options)
 
     monkeypatch.setattr(prove, "run_pytest", commit_then_run)
     monkeypatch.setattr(sys, "argv", ["prove.py", "--base", "main"])
@@ -667,7 +670,9 @@ def test_the_proof_runs_on_the_pinned_commit_not_on_head(tmp_path: Path, monkeyp
     real_run_pytest = prove.run_pytest
     pruned: list[Path] = []
 
-    def prune_out_of_sight_then_run(worktree: Path, test_files: list[str], report: Path, *watched):
+    def prune_out_of_sight_then_run(
+        worktree: Path, test_files: list[str], report: Path, *watched, **options
+    ):
         if not pruned:  # during the baseline run
             aside = worktree.with_name(worktree.name + "-out-of-sight")
             worktree.rename(aside)
@@ -676,7 +681,7 @@ def test_the_proof_runs_on_the_pinned_commit_not_on_head(tmp_path: Path, monkeyp
             finally:
                 aside.rename(worktree)
             pruned.append(worktree)
-        return real_run_pytest(worktree, test_files, report, *watched)
+        return real_run_pytest(worktree, test_files, report, *watched, **options)
 
     monkeypatch.setattr(prove, "run_pytest", prune_out_of_sight_then_run)
     try:

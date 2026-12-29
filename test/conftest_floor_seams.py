@@ -39,7 +39,7 @@ def _xdg_config_root(tmp_path_factory):
 def _isolate_xdg_config_home(_xdg_config_root, _floor_monkeypatch):
     """Point ``$XDG_CONFIG_HOME`` at a tmp dir so no test writes a real unit file.
 
-    ``dev_fleet._dropin_path()`` resolves the make-live systemd drop-in as
+    ``gateway_cutover.service._dropin_path()`` resolves the make-live systemd drop-in as
     ``$XDG_CONFIG_HOME/systemd/user/<live unit>.d/make-live.conf``, where the live
     unit is ``kirocrew.service`` or ``kirocrew-gateway.service``, and falls back to
     ``~/.config`` when the variable is unset — which is the
@@ -50,7 +50,7 @@ def _isolate_xdg_config_home(_xdg_config_root, _floor_monkeypatch):
     Redirecting the variable fixes the whole class rather than one call site,
     because the production code already honours it (its docstring notes a literal
     ``~/.config`` would be the wrong directory on a host that sets XDG). It is
-    also not dev-fleet-specific: any module that resolves against the same
+    also not cutover-specific: any module that resolves against the same
     variable stops touching the real config dir in its tests too.
 
     A test that wants its own value still wins — it sets XDG later, and reverts
@@ -262,6 +262,34 @@ def _isolate_sandbox_mount_source_roots(_sandbox_mount_source_root, _floor_monke
         return (set(), False)
 
     monkeypatch.setattr(sandbox_mod, "_bound_source_basenames", _unproven_bound_sources)
+    # Fourth half: the launcher makes each stage directory in the first usable entry of
+    # its fixed ``_STAGE_PARENT_DIRS`` (``/tmp`` first), not in the redirected tempdir.
+    # So an in-process launch would make it in the host's real /tmp, and one whose fake
+    # umount2 refuses the detach would leave it there. The stand-in parent is a sibling
+    # of the sweep's root, so the sweep root stays empty. A test that wants other parents
+    # patches the attribute itself. Not strict: a launcher without the attribute (an older
+    # tree a proof run tests against) has no stage parent to redirect.
+    try:
+        program = importlib.import_module("kiro_crew.sandbox_launcher_program")
+    except Exception:  # pragma: no cover - a partial checkout must not break collection
+        return
+    stage_parent = _sandbox_mount_source_root.parent / "sb-stage-parent"
+    stage_parent.mkdir(mode=0o700, exist_ok=True)
+    monkeypatch.setattr(program, "_STAGE_PARENT_DIRS", (str(stage_parent),), raising=False)
+    # A real launch runs the rendered program in its own process, where the patch above
+    # does not reach, and one refused before it retires its stage would leave it in the
+    # host's /tmp. So every launcher a spawn writes gets the same parent written in. The
+    # renderer itself is left alone: its tests compare its text with the module's.
+    argv_mod = importlib.import_module("kiro_crew.sandbox_argv")
+    build = argv_mod._build_launcher_script
+    fixed = "\n_STAGE_PARENT_DIRS = _TEMP_PLATFORM_DIRS\n"
+    redirected = "\n_STAGE_PARENT_DIRS = (%r,)\n" % str(stage_parent)
+
+    def _build_with_the_floor_stage_parent(*args, **kwargs):
+        text = build(*args, **kwargs)
+        return text.replace(fixed, redirected) if text.count(fixed) == 1 else text
+
+    monkeypatch.setattr(argv_mod, "_build_launcher_script", _build_with_the_floor_stage_parent)
 
 
 @floor_guard
@@ -338,6 +366,36 @@ def _pin_own_host_names(_floor_monkeypatch):
     monkeypatch.setattr(argv_floor, "_OWN_HOST_NAMES_CACHE", frozenset(names))
     monkeypatch.setattr(argv_floor, "_OWN_HOST_RESOLVE_NEXT_TRY", float("inf"))
     monkeypatch.setattr(argv_floor, "_NETLINK_ADDRS_PUBLISHED", True)
+
+
+@floor_guard
+def _pin_host_verdicts_not_self(_floor_monkeypatch):
+    """Answer the ssh floor's DNS-alias verdict for every host name as "not this host".
+
+    A host name in an ssh target position that the textual layers cannot place goes to
+    ``argv_floor._resolved_host_verdict``, which starts a ``kirocrew-host-verdict``
+    worker that runs ``socket.getaddrinfo`` on the name and caches the answer for the
+    process. Shell-vetting tests name made-up hosts (``host``, ``dev-dsk``, and ``s3``
+    when an ``aws s3`` argument is read as a host), so each such test asked the
+    runner's DNS about a name nobody serves, and a later test on the worker read
+    whatever it cached.
+
+    The pin answers what DNS answers for such a name, which resolves nowhere near this
+    machine: not self. A name that is this machine is still caught by the own-host set,
+    which runs first, and a dotless alias by the hosts-file layer. Tests of the verdict
+    layer bind the real function back, captured at import
+    (``_REAL_RESOLVED_HOST_VERDICT`` in ``test/denied_commands_security_helpers.py``),
+    and stub the resolver underneath it; their patch is applied after this one and wins.
+    """
+    try:
+        from kiro_crew.security import argv_floor
+    except Exception:  # pragma: no cover - a partial checkout must not break collection
+        return
+
+    def _not_self(_host: str, *, fail_closed: bool = True) -> bool:
+        return False
+
+    _floor_monkeypatch.setattr(argv_floor, "_resolved_host_verdict", _not_self)
 
 
 @floor_guard
@@ -576,6 +634,7 @@ def _isolate_pre_exec_stops(_floor_monkeypatch):
     from kiro_crew import pre_exec_stops
 
     _floor_monkeypatch.setattr(pre_exec_stops, "_stops", {})
+    _floor_monkeypatch.setattr(pre_exec_stops, "_force_exit_stops", {})
 
 
 @floor_guard

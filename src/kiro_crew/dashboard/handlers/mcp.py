@@ -18,9 +18,10 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 import kiro_crew._facade_mirror as _facade_mirror
-from kiro_crew import mcp_quarantine, platform_compat
+from kiro_crew import mcp_quarantine, mcp_server_policy, platform_compat
 from kiro_crew.agent import (
     AGENT_FILENAME,
+    CrewConfigUnreadable,
     SharedAgentHomeRefused,
     _atomic_json_write,
     _declares_server,
@@ -56,24 +57,30 @@ from kiro_crew.dashboard.handlers.mcp_agent_sync import (
     _app_owned_apply_refusal,
     _app_owned_mcp_servers,
     _app_owned_server_refusal,
+    _apply_refusal,
     _builtin_apply_refusal,
     _builtin_server_refusal,
     _builtin_stays_on,
     _mark_live_sessions,
     _mcp_hot_reload_active,
+    _rebuild_for_ask_lists,
+    _shared_token_refusal,
     _sync_mcp_to_agent,
     _sync_mcp_to_agent_batch,
     _toggle_all_skip,
 )
 from kiro_crew.dashboard.handlers.mcp_config_entries import (
+    STORE_NOT_WRITTEN,
+    _apply_kirocrew_change,
     _find_server_spec_anywhere,
     _kirocrew_entry_is_muted,
     _name_held_elsewhere,
+    _plan_shared_files,
     _remove_kirocrew_entry,
-    _scope_has_entry,
     _set_kirocrew_entry,
     _set_scope_entry,
     _set_tool_overrides,
+    saved_a_part,
 )
 from kiro_crew.dashboard.handlers.mcp_config_files import (  # noqa: F401 -- the hooks are patch seams
     _GLOBAL_MCP_JSON,
@@ -81,6 +88,8 @@ from kiro_crew.dashboard.handlers.mcp_config_files import (  # noqa: F401 -- the
     _MCP_LOCK_PATH,
     AmbiguousServerKey,
     McpConfigHasComments,
+    McpConfigWriteFailed,
+    _change_names,
     _config_key_for,
     _enabled_field,
     _extra_mcp_scopes,
@@ -88,14 +97,17 @@ from kiro_crew.dashboard.handlers.mcp_config_files import (  # noqa: F401 -- the
     _is_valid_mcp_name,
     _kirocrew_mcp_json,
     _load_config_or_refusal,
+    _mcp_change_refused,
     _mcp_config_busy,
     _mcp_config_corrupt,
     _mcp_config_unreadable,
     _mcp_lock_path,
+    _mcp_not_saved,
     _mcp_server_not_found,
     _mcp_spec_invalid,
     _mcp_write_failed,
     _offload_config_write,
+    _offload_named_write,
     _read_global_mcp_text,
     _refuse_commented_config,
     _string_identifier,
@@ -113,7 +125,6 @@ from kiro_crew.env import emit_env
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 from kiro_crew.mcp_discovery import (
-    SCOPE_KIRO_GLOBAL,
     SCOPE_KIROCREW,
     McpServerInfo,
     cached_probe_is_current,
@@ -122,7 +133,7 @@ from kiro_crew.mcp_discovery import (
     redact_mcp_error,
     redact_mcp_headers,
 )
-from kiro_crew.mcp_gateway import hazards, is_gateway_supported, launch_resolve
+from kiro_crew.mcp_gateway import hazards, is_gateway_supported, launch_resolve, live_manager
 from kiro_crew.mcp_gateway.hashing import hash_command
 from kiro_crew.mcp_gateway.launch_approval import (
     approve,
@@ -260,18 +271,26 @@ class _McpFileLock:
         # raise inside run_in_executor (executor shutdown RuntimeError,
         # fcntl.flock EINTR on POSIX, CancelledError while pending) would
         # abort __aenter__ and Python's async-CM protocol would skip
-        # __aexit__, leaking the fd. Close it in the except.
+        # __aexit__, leaking the fd. The except closes it, or hands it to the
+        # worker's return while the worker still polls.
+        acquire: asyncio.Future[None] | None = None
         try:
-            await asyncio.get_running_loop().run_in_executor(
+            acquire = asyncio.get_running_loop().run_in_executor(
                 None,
                 lambda: platform_compat.acquire_lock(fd.fileno(), exclusive=True),
             )
+            await asyncio.shield(acquire)
         except BaseException as exc:
-            fd.close()
+            if acquire is not None and not acquire.done():
+                # A cancel cannot stop the polling worker, and a closed fd's number goes
+                # to the next file opened, so the worker's return releases and closes it.
+                acquire.add_done_callback(lambda done: _close_after_acquire(fd, done))
+                raise
+            _close_after_acquire(fd, acquire)
             # Report the lock's OWN refusal only: acquire_lock fails closed
             # with an OSError, at once for a real fd defect or past its
-            # bounded ceiling for a stuck holder. A CancelledError while
-            # pending or an executor-shutdown RuntimeError is this caller's
+            # bounded ceiling for a stuck holder. A CancelledError or an
+            # executor-shutdown RuntimeError is this caller's
             # lifecycle, not a lock failure, and reporting it would send an
             # operator after a holder that does not exist. A stuck holder also
             # calls for a DIFFERENT operator action (find the process still
@@ -289,6 +308,15 @@ class _McpFileLock:
             platform_compat.release_lock(self._fd.fileno())
         finally:
             self._fd.close()
+
+
+def _close_after_acquire(fd: Any, acquire: asyncio.Future[None] | None) -> None:
+    """Close the lock fd of an acquire that did not enter, releasing it if it was taken."""
+    try:
+        if acquire is not None and not acquire.cancelled() and acquire.exception() is None:
+            platform_compat.release_lock(fd.fileno())
+    finally:
+        fd.close()
 
 
 def _get_mcp_lock() -> _McpFileLock:
@@ -345,6 +373,8 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     from kiro_crew.mcp_discovery import (  # noqa: F811
+        AgentHomeDeclined,
+        AgentSpecNotSynced,
         kirocrew_managed_names,
         sync_discovered_servers,
     )
@@ -365,7 +395,15 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
     # event loop — the sync is blocking file I/O, and sync_discovered_servers'
     # mutex is what keeps this handler and the sessions-restart pre-sync from
     # interleaving their read-modify-writes of the same files.
-    to_sync = await asyncio.to_thread(sync_discovered_servers)
+    try:
+        to_sync = await asyncio.to_thread(sync_discovered_servers)
+    except AgentHomeDeclined:
+        return _agent_home_not_owned_response("servers")
+    except (AgentSpecNotSynced, CrewConfigUnreadable):
+        # The rebuild kept the agent spec unwritten (or its sibling pass raised on
+        # an unreadable config.json): nothing below may write or count these servers.
+        logger.warning("mcp servers sync: the agent spec was not rewritten", exc_info=True)
+        return _mcp_config_unreadable("the agent spec or a file it is built from")
     synced = len(to_sync)
     if to_sync:
         # Also add to global mcp.json (what ACP actually reads)
@@ -537,6 +575,16 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
     )
 
 
+def _audit_flag_write(operation: str, name: str, path: Path, was_on: bool, enabled: bool) -> None:
+    """One security event for a server whose ``disabled`` flag *path* now holds."""
+    sel().log_api_access(
+        caller="dashboard",
+        operation=operation,
+        outcome="ok",
+        resources=f"{name} file={path} enabled={str(was_on).lower()}->{str(enabled).lower()}",
+    )
+
+
 async def api_mcp_toggle(request: web.Request) -> web.Response:
     """POST /api/mcp/toggle — enable or disable an MCP server globally.
 
@@ -607,6 +655,7 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
         # exist -- is left exactly as it was.
         store_action = "absent"
         if key is None:
+            store_was_on = not await asyncio.to_thread(_kirocrew_entry_is_muted, name)
             try:
                 store_action = await _offload_config_write(
                     _set_kirocrew_entry, name, enabled=enabled, existing_only=True
@@ -615,6 +664,8 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
                 raise
             except Exception:
                 return _mcp_write_failed("mcp toggle")
+            if store_action in ("enabled", "disabled"):
+                _audit_flag_write("mcp_toggle", name, _kirocrew_mcp_json(), store_was_on, enabled)
         if store_action == "ambiguous":
             return web.json_response(
                 {"error": f"{name!r} is ambiguous", "code": "mcp_server_name_ambiguous"},
@@ -656,6 +707,7 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
                     servers[key] = spec = {"command": spec}
                 else:
                     return _mcp_spec_invalid(name, spec)
+            was_on = not mcp_entry_is_muted(spec)
             if enabled:
                 spec.pop("disabled", None)
             else:
@@ -665,17 +717,20 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
                 await _offload_config_write(_write_mcp_json, data)
             except Exception:
                 return _mcp_write_failed("mcp toggle")
+            _audit_flag_write("mcp_toggle", name, _global_mcp_json(), was_on, enabled)
             if lift_store:
                 # A store it cannot read or resolve is left as it is: the
                 # global write above is the toggle's answer, as it always was.
                 try:
-                    await _offload_config_write(
+                    lifted = await _offload_config_write(
                         _set_kirocrew_entry, name, enabled=True, existing_only=True
                     )
                 except McpConfigHasComments:
                     raise
                 except Exception:
                     return _mcp_write_failed("mcp toggle")
+                if lifted == "enabled":
+                    _audit_flag_write("mcp_toggle", name, _kirocrew_mcp_json(), False, True)
 
         # 2. Sync to kirocrew.json tools/allowedTools (lock prevents lost updates vs agents.py)
         from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
@@ -692,6 +747,8 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
             except OSError:
                 return _mcp_write_failed("mcp toggle", "kirocrew.json")
 
+    if enabled:
+        await _rebuild_for_ask_lists([name])
     _mark_live_sessions(request)
     return web.json_response({"ok": True, "name": name, "enabled": enabled, "applied": True})
 
@@ -699,7 +756,8 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
 async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
     """POST /api/mcp/toggle-tool — enable or disable a specific tool in an MCP server.
 
-    Updates ``disabledTools`` in ``~/.kiro/settings/mcp.json``.
+    Updates ``disabledTools`` in ``~/.kiro/settings/mcp.json``. A data home that does
+    not own the shared agent specs is refused with 409 ``agent_home_not_owned``.
     """
     # Body-scope import, like the sibling gates in this package
     # (``connections.py``, ``mcp_apps.py``, ``files.py``): ``source_providers``
@@ -728,6 +786,11 @@ async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
             {"error": "server and tool are required", "code": "server_and_tool_required"},
             status=400,
         )
+
+    # Ownership BEFORE the write, as /toggle does: the owning home's sessions read this list.
+    not_owned = await asyncio.to_thread(_agent_home_not_owned, server)
+    if not_owned is not None:
+        return not_owned
 
     async with _get_mcp_lock():
         try:
@@ -835,36 +898,40 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
             return _mcp_config_corrupt()
 
         servers = data.get("mcpServers", {})
-        toggled: list[str] = []
+        was_enabled: dict[str, bool] = {}
         for name, spec in servers.items():
             if not isinstance(spec, dict) or skip(name):
                 continue
+            was_enabled[name] = not mcp_entry_is_muted(spec)
             if enabled:
                 spec.pop("disabled", None)
             else:
                 spec["disabled"] = True
-            toggled.append(name)
 
         try:
             await _offload_config_write(_write_mcp_json, data)
         except Exception:
             return _mcp_write_failed("mcp toggle-all")
+        for name, was_on in was_enabled.items():
+            _audit_flag_write("mcp_toggle_all", name, _global_mcp_json(), was_on, enabled)
 
         # Batch sync: single read-modify-write of kirocrew.json
         from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
 
         async with _get_config_lock():
             try:
-                await asyncio.to_thread(_sync_mcp_to_agent_batch, toggled, enabled)
+                await asyncio.to_thread(_sync_mcp_to_agent_batch, list(was_enabled), enabled)
             except SharedAgentHomeRefused:
                 # Ownership flipped after the preflight, so the registry
                 # change above landed with no spec change to match it.
-                return _agent_home_not_owned_response(", ".join(toggled) or "servers")
+                return _agent_home_not_owned_response(", ".join(was_enabled) or "servers")
             except PermissionError:
                 return _mcp_config_busy("mcp toggle-all")
             except OSError:
                 return _mcp_write_failed("mcp toggle-all", "kirocrew.json")
 
+    if enabled:
+        await _rebuild_for_ask_lists(was_enabled)
     _mark_live_sessions(request)
     return web.json_response({"ok": True, "enabled": enabled, "count": len(servers)})
 
@@ -910,9 +977,9 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
 
     logger.info("MCP remove: %r", name)
 
-    # Optional capability-manager uninstall (best-effort). The edition's
-    # capability manager owns the actual uninstall; only attempt when the seam
-    # reports it available so the handler stays fully functional without it.
+    # Optional, best-effort: the edition's capability manager owns the uninstall, so
+    # it is tried only when the seam reports one and the handler works without it.
+    from kiro_crew.apps.dependencies import uninstall_for_person
     from kiro_crew.dashboard.handlers._shared import _capability_manager
 
     # Before the uninstall and before either file is written, so a commented
@@ -936,7 +1003,7 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
     mgr = _capability_manager()
     if mgr.available():
         try:
-            res = await mgr.uninstall_mcp(name)
+            res = await uninstall_for_person(mgr, "mcp", name)
             logger.info(
                 "MCP uninstall via capability manager: ok=%s msg=%s", res.ok, res.message[:100]
             )
@@ -944,7 +1011,7 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
             logger.warning("capability-manager mcp uninstall failed for %r: %s", name, exc)
 
     # Remove from both the Kiro global (~/.kiro/settings/mcp.json) and the
-    # Kiro Crew store (<data home>/mcp.json). The Add Custom path writes a
+    # Kiro Crew store (<data home>/mcp.json). The Add your own path writes a
     # server ONLY to the store, so removing one of those left the entry (and
     # its projection into the agent spec) in place while the response said
     # removed:false. ``removed`` is true when EITHER store held the entry.
@@ -1000,27 +1067,20 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
     """PUT/DELETE /api/mcp/servers/{name} — register or remove an MCP server.
 
     PUT registers (or updates) an MCP server definition in the global
-    ``~/.kiro/settings/mcp.json`` config.  Requires the dashboard owner, or localhost +
-    X-Internal-Secret + an attested session key.
-
-    Body (PUT)::
+    ``~/.kiro/settings/mcp.json`` config; DELETE removes it. Body (PUT)::
 
         { "command": "node", "args": ["server.js"], "env": {"KEY": "val"} }
 
-    DELETE removes the server from the config.
+    ``/api/mcp/servers`` is a strict internal path (``server._STRICT_INTERNAL_API_PATHS``)
+    and a PUT writes a command later agent sessions run, so each caller has its own gate:
 
-    Two caller classes, two authorizations. ``/api/mcp/servers`` is listed in
-    ``server._STRICT_INTERNAL_API_PATHS``. ``token_auth`` grants a request that
-    presents ``X-Internal-Secret`` and marks it ``internal_auth``, and it deliberately
-    leaves ``request["app"]`` ABSENT for the person-behind-the-secret case, which
-    ``is_owner_dashboard_request`` reads as not-the-owner. A PUT writes a command later
-    agent sessions execute, so each class has its own gate:
-
-    * the internal caller must carry an ATTESTED session key
-      (``member_memory_auth.session_key_is_attested``). The secret alone, which any
-      process that can read the secret file holds, is refused;
+    * a caller ``token_auth`` marked ``internal_auth`` (it presented ``X-Internal-Secret``)
+      must carry an ATTESTED session key (``member_memory_auth.session_key_is_attested``):
+      the secret alone, which any process that can read the secret file holds, is
+      refused. A session ``token_auth`` attributes to an installed app (``request["app"]``)
+      is also held to that app's ``permissions.api`` scope, as the app's token is;
     * any other caller (a ``local_only=False`` deployment reclassifies strict paths
-      as mixed, so a browser session can arrive here) must be the owner.
+      as mixed, so a browser session can arrive here): the owner or a Crew teammate.
     """
     # Only authentication middleware publishes ``internal_auth``, and only on a
     # constant-time ``X-Internal-Secret`` match -- a request header claiming to
@@ -1036,7 +1096,9 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
         if denied is not None:
             return denied
     else:
-        # Body-scope import for the same reason as the gate above.
+        # Body-scope imports for the same reason as the gate above.
+        from kiro_crew.dashboard.crew_api_app_turn import grant_of_request
+        from kiro_crew.dashboard.token_auth import _enforce_app_scope, _prime_app_api_allowlist
         from kiro_crew.member_memory_auth import session_key_is_attested
 
         session_key = request.headers.get("X-Session-Key", "")
@@ -1061,6 +1123,11 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
                 {"error": "an attested session is required", "code": "attested_session_required"},
                 status=403,
             )
+        # A local grant has no ``permissions.api`` to hold its session to.
+        if (app := request.get("app")) and not grant_of_request(request):
+            await _prime_app_api_allowlist(app)
+            if (denied := _enforce_app_scope(request, app, request.path)) is not None:
+                return denied
     name = request.match_info["name"]
     if not name or not name.strip():
         return web.json_response(
@@ -1130,18 +1197,12 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
 
     # PUT — register or update
     #
-    # Validate the name on the WRITE path only. ``_is_valid_mcp_name`` is the
-    # predicate the validation-dependent readers enforce — several call sites in
-    # this module, plus ``mcp_custom``, ``mcp_discover`` and ``connections`` — so
-    # a key written outside it is filtered out by those and the entry cannot be
-    # managed through them. The listing, toggle and remove paths do not apply it,
-    # which is what keeps such an entry visible and clearable. Checked before the
-    # body is parsed so a malformed name costs no further work.
+    # Validate the name on the WRITE path only. Several readers enforce
+    # ``_is_valid_mcp_name``, so a key written outside it could not be managed
+    # through them. Checked before the body is parsed.
     #
-    # The removal paths stay permissive: DELETE above and ``api_mcp_remove`` both
-    # accept a name this guard would reject, which is how a junk key — including
-    # one written before this guard existed — can still be cleared. Guarding a
-    # remover would strand exactly what the writer guard is meant to prevent.
+    # DELETE above and ``api_mcp_remove`` stay permissive: that is how a junk key,
+    # including one written before this guard existed, can still be cleared.
     # Same writer-validates / remover-does-not split that ``security_trusted_apps.py``'s
     # trusted-app grant and revoke pair documents.
     if not _is_valid_mcp_name(name):
@@ -1170,7 +1231,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
     # Saved as before (back-compat), but a field of the wrong shape is named in
     # the reply: this file is the one kiro-cli reads too, and a list command,
     # string args or list env lands there unchanged. The shape rule is the
-    # Add Custom form's; body-scope import because mcp_custom imports this module.
+    # Add your own form's; body-scope import because mcp_custom imports this module.
     from kiro_crew.dashboard.handlers.mcp_custom import _validate_spec
 
     shape_error = _validate_spec({**entry, **({"env": body["env"]} if body.get("env") else {})})
@@ -1186,6 +1247,12 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
             entry["env"] = await asyncio.to_thread(emit_env, body["env"])
         else:
             entry["env"] = body["env"]
+
+    blocked = await asyncio.to_thread(
+        mcp_server_policy.policy_refusal_response, {name: entry}, action="mcp_server_register"
+    )
+    if blocked is not None:
+        return blocked
 
     # Write to global mcp.json
     from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
@@ -1210,6 +1277,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
             except OSError:
                 return _mcp_write_failed("mcp server register", "kirocrew.json")
 
+    await _rebuild_for_ask_lists([name])
     _mark_live_sessions(request)
     logger.info("MCP register via REST: %s command=%r", name, command)
     if warnings:
@@ -1229,13 +1297,14 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     import functools  # noqa: F401
+    from typing import NamedTuple  # noqa: F401
 
     from kiro_crew.config.loader import read_endorsed_config_text  # noqa: F401
     from kiro_crew.dashboard.handlers.mcp_agent_sync import (  # noqa: F401
         _builtin_mcp_server_names,
         _is_builtin_mcp_server,
-        _is_page_placeholder,
         _mark_agent_entries_disabled,
+        _page_withholds_grant,
         _shared_agent_home_declined,
         _sync_mcp_to_agent_batch_unlocked,
         _sync_mcp_to_agent_unlocked,
@@ -1243,14 +1312,26 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.mcp_config_entries import (  # noqa: F401
         _SWITCHED_OFF_KEY,
         _another_scope_declares,
+        _for_another_file,
         _get_kirocrew_entry,
+        _inherited_disabled_tools,
+        _keep_what_leaves,
         _kirocrew_switched_off_names,
+        _laid_over,
+        _mounted_shared_entry,
         _muted_raw_keys,
+        _plan_kirocrew,
         _remove_from_agent_file,
         _replace_kirocrew_spec,
         _rmw_remove_entry,
+        _scope_has_entry,
+        _shared_entries,
         _shared_mcp_servers,
+        _SharedEntry,
+        _SharedWrite,
+        _spec_for_another_scope,
         _switched_off_digest,
+        _tools_off_in,
     )
     from kiro_crew.dashboard.handlers.mcp_config_files import (  # noqa: F401
         _KIROCREW_MCP_JSON,
@@ -1258,6 +1339,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _VALID_MCP_NAME_RE,
         MCP_CONFIG_HAS_COMMENTS,
         _atomic_write,
+        _change_refused_text,
         _config_entry_for,
         _get_mcp_lock_sync,
         _has_json_comments_on_disk,
@@ -1265,7 +1347,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _load_config_or_reason,
         _load_json_or_empty,
         _McpFileLockSync,
+        _publish,
         _resolve_key_from_read,
+        _shown_path,
         _unreadable_mcp_files,
         api_mcp_global_scopes,
         api_mcp_unreadable_files,
@@ -1314,6 +1398,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MCP_PROBE_CACHE_SECS,
         _agent_mcp_server_names,
         _annotate_agent_drops,
+        _annotate_crew_sign_in_card,
         _annotate_harness_sign_in,
         _annotate_kas_chat_sign_in,
         _annotate_owner_sign_in,
@@ -1342,6 +1427,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_global_mcps,
         _recheck_routed,
         _record_probe_verdicts,
+        _rows_for_config_key,
         _run_mcp_probe,
         _sign_in_rows,
         _stamp_config_state,
@@ -1355,6 +1441,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_mcp_quarantine_clear,
         api_mcp_servers,
     )
+    from kiro_crew.mcp_discovery import SCOPE_KIRO_GLOBAL  # noqa: F401
+    from kiro_crew.mcp_error_hint import hint_for  # noqa: F401
     from kiro_crew.mcp_gateway import folder_use  # noqa: F401
     from kiro_crew.mcp_gateway.launch_approval_heal import forget_trust  # noqa: F401
 
@@ -1405,6 +1493,9 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
           ]
         }
 
+    An omitted ``kirocrew``, ``kiroGlobal`` or ``<id>Global`` key leaves that scope
+    as it is; ``false`` turns the server off there, or removes it from a global.
+
     Each change is processed in the order MC → Kiro → CC, with a
     preservation step first: if the user is removing the server from its
     only source AND MC is desired on, the full spec is copied into
@@ -1433,13 +1524,15 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
             status=400,
         )
 
-    if (refused := await _builtin_apply_refusal(changes, _get_mcp_lock)) is not None:
-        return refused
-    if (refused := await _app_owned_apply_refusal(changes)) is not None:
+    if (refused := await _apply_refusal(changes, _get_mcp_lock)) is not None:
         return refused
     results: list[dict] = []
     corrupt = False  # a scope file broke mid-batch: stop and refuse
     unreadable = False  # the store could not be read mid-batch: stop and refuse
+    not_taken: list[str] = []  # names a file could not take: the rest of the batch goes on
+    write_failed: McpConfigWriteFailed | None = None  # a file could not be written: stop
+    unsaved: list[Any] = []  # that change and every one after it
+    partly: str | None = None  # the server whose failed change was saved in another file
 
     # ── Phase 1 (BEFORE the MCP file lock): companion package uninstalls ──
     # Run capability-manager uninstalls FIRST, off the lock, so:
@@ -1463,16 +1556,7 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
     # Deduped, bounded-concurrent, under ONE phase-level deadline; results are
     # merged into each uninstall change's outcome inside the locked loop.
     capability_results: dict[str, dict[str, str]] = {}
-    uninstall_names = sorted(
-        {
-            n
-            for c in changes
-            if isinstance(c, dict)
-            and c.get("uninstall")
-            and (n := str(c.get("name", "")).strip())
-            and _is_valid_mcp_name(n)
-        }
-    )
+    uninstall_names = _change_names(changes, uninstall=True)
     # Names whose config the locked loop has already purged — so the
     # guaranteed-cleanup sweep does not redundantly re-purge them.
     purged_names: set[str] = set()
@@ -1490,15 +1574,7 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
     # applied. Presence is NOT carried forward from here: Phase 2's writers are
     # each one locked read-modify-write that decides from the read they write
     # back; the preflight's resolved key travels only as their tiebreaker.
-    change_names = sorted(
-        {
-            n
-            for c in changes
-            if isinstance(c, dict)
-            and (n := str(c.get("name", "")).strip())
-            and _is_valid_mcp_name(n)
-        }
-    )
+    change_names = _change_names(changes)
     change_keys: dict[str, PreflightKeys] = {}
     if change_names:
         # Ownership first, because an apply's own ordering puts the companion
@@ -1561,6 +1637,7 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
 
     try:
         if uninstall_names:
+            from kiro_crew.apps.dependencies import uninstall_for_person
             from kiro_crew.dashboard.handlers._shared import _capability_manager
             from kiro_crew.platform.capability_bound import (
                 CAPABILITY_UNINSTALL_TIMEOUT as _CAPABILITY_UNINSTALL_TIMEOUT,
@@ -1573,15 +1650,14 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                 async def _run_one_uninstall(uname: str) -> None:
                     async with sem:
                         try:
-                            res = await mgr.uninstall_mcp(uname)
+                            res = await uninstall_for_person(mgr, "mcp", uname)
                             capability_results[uname] = {
                                 "capability": "uninstalled" if res.ok else "uninstall_failed"
                             }
                         except asyncio.CancelledError:
-                            # Never mask cancellation as a companion error: the op
-                            # may or may not have completed, so leave the result
-                            # unset (the outer finally sweeps only CONFIRMED
-                            # "uninstalled" names) and let cancellation propagate.
+                            # Not a companion error: the op may or may not have
+                            # completed, so leave the result unset (the outer finally
+                            # sweeps only CONFIRMED "uninstalled" names) and propagate.
                             raise
                         except Exception as exc:
                             # Error strings may include env vars / AWS keys / URLs
@@ -1616,7 +1692,7 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                         capability_results.setdefault(uname, {"capability": "timed_out"})
 
         async with _get_mcp_lock():
-            for change in changes:
+            for position, change in enumerate(changes):
                 # Phases 0 and 1 skip a non-object change; this loop read it
                 # with `.get` and raised (500). Reported like an empty name.
                 if not isinstance(change, dict):
@@ -1649,10 +1725,11 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                     # file idempotently -- exactly the entries Phase 0 pinned, so
                     # nothing is resolved (or refused) after the package is gone.
                     try:
-                        outcome["actions"].update(
-                            await _offload_config_write(
-                                _purge_server_config, name, preferred=uninstall_keys.get(name, {})
-                            )
+                        await _offload_named_write(
+                            _purge_server_config,
+                            name,
+                            preferred=uninstall_keys.get(name, {}),
+                            actions=outcome["actions"],
                         )
                     except SharedAgentHomeRefused:
                         # Ownership was claimed after Phase 0's preflight. The
@@ -1682,70 +1759,52 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                     continue
 
                 # ── Scope toggles: compute desired + apply preservation ──
-                desired_mc = bool(change.get("kirocrew", True))
-                desired_kiro = bool(change.get("kiroGlobal", False))
-                extra_scopes = _extra_mcp_scopes()
-                # An omitted ``f"{id}Global"`` field means "preserve current presence"
-                # — the OSS frontend never sends it, so defaulting to False would
-                # delete a companion-contributed scope's entry on any unrelated apply
-                # (a Kiro/MC toggle or a tool-override change). Only an explicit value
-                # from an edition frontend changes a contributed scope.
-                desired_extra = {
-                    s.id: bool(change.get(f"{s.id}Global", _scope_has_entry(name, s.global_json)))
-                    for s in extra_scopes
-                }
+                # An omitted ``kirocrew``, ``kiroGlobal`` or ``f"{id}Global"`` leaves that
+                # scope as it is (a page sends only what its user changed, and does not
+                # know a companion's scopes) and counts as its current state below.
+                holds, writes, resolved_spec = await asyncio.to_thread(
+                    _plan_shared_files, name, change
+                )
 
-                # Preservation rule: if MC is desired ON and both globals are
-                # going to lose the entry (or never had it), copy the spec into
-                # <data home>/mcp.json so MC keeps its config via the merge.
-                preserved_spec: dict | None = None
-                if desired_mc and not desired_kiro and not any(desired_extra.values()):
-                    has_mc = _scope_has_entry(name, _kirocrew_mcp_json())
-                    if not has_mc:
-                        preserved_spec = _find_server_spec_anywhere(name)
-
-                # Apply MC first — flipping MC green needs the entry to exist or
-                # the disabled override removed.  Flipping MC gray writes
-                # disabled:true, preserving config for later re-enable.
-                desired_mc = desired_mc or await _builtin_stays_on(name)
+                # Apply MC first: it also takes over what only a shared entry removed below
+                # says. A store that could not take it leaves the shared files as they are.
                 keys = change_keys.get(name, {})
-                outcome["actions"]["kirocrew"] = await _offload_config_write(
-                    _set_kirocrew_entry,
+                desired_mc, stored = await _offload_named_write(
+                    _apply_kirocrew_change,
                     name,
-                    enabled=desired_mc,
-                    spec=preserved_spec,
+                    change,
                     preferred=keys.get(SCOPE_KIROCREW),
-                    record_switch_off=name not in app_owned
+                    stays_on=await _builtin_stays_on(name),
+                    record_switch_off="kirocrew" in change
+                    and name not in app_owned
                     and mcp_server_alias(name) not in app_owned,
                 )
-
-                # Apply Kiro and CC (add/remove from their respective globals).
-                # Resolve the spec ONCE before any scope mutation — otherwise
-                # the kiro removal can vacate the only source that had the
-                # spec, and the CC add would get "missing_spec" even though
-                # the user clearly intended it to move over.
-                resolved_spec = _find_server_spec_anywhere(name)
-                outcome["actions"]["kiroGlobal"] = await _offload_config_write(
-                    _set_scope_entry,
-                    _global_mcp_json(),
-                    name,
-                    enabled=desired_kiro,
-                    spec=resolved_spec,
-                    preferred=keys.get(SCOPE_KIRO_GLOBAL),
-                )
-                for scope in extra_scopes:
-                    outcome["actions"][f"{scope.id}Global"] = await _offload_config_write(
-                        _set_scope_entry,
-                        scope.global_json,
-                        name,
-                        enabled=desired_extra[scope.id],
-                        spec=resolved_spec,
-                        preferred=keys.get(f"{scope.id}Global"),
-                    )
-                if "unreadable" in outcome["actions"].values():
-                    unreadable = True
+                outcome["actions"]["kirocrew"] = stored
+                if stored in STORE_NOT_WRITTEN:
+                    unreadable = unreadable or stored == "unreadable"
+                    corrupt = corrupt or stored == "corrupt"
                     results.append(outcome)
+                    if stored == "ambiguous":
+                        not_taken.append(name)
+                        continue
                     break
+
+                # Then the shared files, adds first. A server that could not be put in its
+                # new file is not taken out of the old one.
+                acts = outcome["actions"]
+                acts.update(dict.fromkeys(holds, "noop"))
+                for field, path, enabled in writes:
+                    acts[field] = await _offload_named_write(
+                        _set_scope_entry,
+                        path,
+                        name,
+                        enabled=enabled,
+                        spec=resolved_spec,
+                        preferred=keys.get(field),
+                    )
+                    if acts[field] not in ("added", "enabled", "removed", "noop"):
+                        not_taken.append(name)
+                        break
                 if "corrupt" in outcome["actions"].values():
                     corrupt = True
                     results.append(outcome)
@@ -1753,13 +1812,11 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
 
                 # ── Per-tool overrides (disabledTools in <data home>/mcp.json) ──
                 tool_overrides = change.get("toolOverrides")
-                if isinstance(tool_overrides, dict) and tool_overrides:
-                    # Apply the same allowlist as server names — tool names are
-                    # persisted to <data home>/mcp.json and later consumed by
-                    # kiro-cli / other components, so reject anything that
-                    # could smuggle argv-injection chars or path traversal
-                    # into downstream reads.  Invalid names are filtered out
-                    # silently and audited separately.
+                if name not in not_taken and isinstance(tool_overrides, dict) and tool_overrides:
+                    # The allowlist of server names: tool names are persisted to
+                    # <data home>/mcp.json and read by kiro-cli and others, so one that
+                    # could smuggle argv-injection chars or path traversal is left out
+                    # and audited separately.
                     sanitized: dict[str, bool] = {}
                     rejected: list[str] = []
                     for k, v in tool_overrides.items():
@@ -1777,7 +1834,7 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                             resources=f"{name}:{','.join(rejected)[:128]}",
                         )
                     if sanitized:
-                        changed_tools = await _offload_config_write(
+                        changed_tools = await _offload_named_write(
                             _set_tool_overrides, name, sanitized
                         )
                         if changed_tools:
@@ -1787,21 +1844,33 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                 # controls which MCP servers (and therefore tools) are
                 # reachable from KiroCrew sessions — a permission-shaping
                 # event that belongs in the SEL log alongside uninstalls.
+                # Each scope also records what its write did (``added``,
+                # ``removed``, ``noop`` ...), so the row shows the prior state.
                 sel().log_api_access(
                     caller="dashboard",
                     operation="mcp_scope_apply",
-                    outcome="ok",
+                    outcome="error" if name in not_taken else "ok",
                     resources=(
                         f"{name} "
-                        f"mc={'on' if desired_mc else 'off'} "
-                        f"kiro={'on' if desired_kiro else 'off'}"
-                        + "".join(
-                            f" {sid}={'on' if on else 'off'}" for sid, on in desired_extra.items()
+                        f"mc={'on' if desired_mc else 'off'}({acts['kirocrew']}) "
+                        + " ".join(
+                            f"{field.removesuffix('Global')}={'on' if on else 'off'}({acts[field]})"
+                            for field, on in holds.items()
                         )
                     ),
                 )
 
                 results.append(outcome)
+    except McpConfigWriteFailed as exc:
+        # What the earlier changes saved still goes to new sessions, by the rebuild below.
+        write_failed, unsaved = exc, changes[position:]
+        partly = name if saved_a_part(outcome["actions"]) else None
+        sel().log_api_access(
+            caller="dashboard",
+            operation="mcp_scope_apply",
+            outcome="error",
+            resources=f"{name} {exc.reason_text}",
+        )
     finally:
         # Guaranteed cleanup for the package-first crash window: sweep the config
         # of every REQUESTED uninstall the loop did NOT purge. This finally pairs
@@ -1874,10 +1943,16 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
         logger.warning("rebuild_agent_config failed after apply: %s", exc)
     if unreadable:
         return _mcp_config_unreadable("the Kiro Crew mcp.json")
-    if rebuild_ok and results:
+    if rebuild_ok and (results or partly or uninstalled):
         _mark_live_sessions(request)
+    if write_failed is not None:
+        left = {*_change_names(unsaved, uninstall=True)} - uninstalled
+        if left := left.union(_change_names(unsaved, uninstall=False)):
+            return _mcp_not_saved(sorted(left), write_failed, partly=partly, changed=not_taken)
     if corrupt:
         return _mcp_config_corrupt()
+    if not_taken:
+        return _mcp_change_refused(not_taken)
     return web.json_response(
         {
             "ok": True,

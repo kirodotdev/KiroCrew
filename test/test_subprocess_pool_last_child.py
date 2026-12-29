@@ -96,6 +96,8 @@ def _pool(
     pool._stall_noted_at = float("-inf")
     pool._kill_seen = float("-inf")
     pool._hold_warned = False
+    pool._last_used = time.monotonic()
+    pool._dormant = False
     pool._spawn_error = None
     pool._failed_queued = False
     pool._shutdown = threading.Event()

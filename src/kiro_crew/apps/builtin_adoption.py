@@ -51,9 +51,14 @@ def builtin_released(name: str) -> bool:
 
     record = _read_installed(name)
     if record is not None:
-        # Adopted onto its pinned or marked repository. A builtin-owned record, and
-        # a user app shadowing the name, keep today's behaviour.
-        return not _builtin_owns_install(record) and is_adopted_record(name, record)
+        # A non-builtin record under a name pinned or marked for adoption: the wheel
+        # stands down so the installed app's own routes and hooks resolve against its
+        # own tree, not the wheel package's. This covers the adopted record, a local
+        # or git build of a former built-in that shadows the name, and a fork. The
+        # installed app is third party, so register_builtin_apps leaves it untouched
+        # and app_execution_denied gates its code like any other third-party app. A
+        # builtin-owned record keeps the wheel.
+        return not _builtin_owns_install(record) and name in _release_candidates()
     meta_path = app_dir(name) / INSTALLED_META_FILENAME
     if meta_path.exists() or not _absence_is_genuine(meta_path) or _update_in_progress(name):
         return False  # unreadable or mid-swap: keep today's behaviour
@@ -68,28 +73,12 @@ def builtin_released(name: str) -> bool:
         return False
 
 
-def builtin_package_released(package: str) -> bool:
-    """:func:`builtin_released` for a ``BUILTIN_NAMES`` package dir, without importing it.
-
-    The manifest name is read from the shipped ``app.json`` of the package whose
-    directory is *package*; no manifest found keeps today's behaviour (False).
-    """
-    from kiro_crew.apps.execution import _shipped_builtin_apps
-
-    try:
-        for root, manifest_name in _shipped_builtin_apps():
-            if root.name == package:
-                return builtin_released(manifest_name)
-    except Exception:  # noqa: BLE001 - an unanswerable question keeps today's routes
-        logger.debug("builtin package release check failed for %s", package, exc_info=True)
-    return False
-
-
 def _release_candidates() -> frozenset[str]:
     """The only names :func:`builtin_released` can answer True for: pinned or marked.
 
-    Its record branch needs a pin or a base marker for a repository to match, and
-    its no-record branch needs a marker, so every other name is False unread.
+    Both branches gate on membership here: the record branch releases a non-builtin
+    record only for a name in this set, and the no-record branch needs a marker, so
+    every other name is False unread.
     """
     names = set(adoption_pin_names())
     try:
@@ -114,40 +103,6 @@ def released_builtin_names() -> frozenset[str]:
                 released.add(name)
         except Exception:  # noqa: BLE001 - one unreadable record keeps today's behaviour
             logger.debug("builtin release check failed for %s", name, exc_info=True)
-    return frozenset(released)
-
-
-def released_builtin_packages(packages: list[str] | tuple[str, ...]) -> frozenset[str]:
-    """The *packages* whose app :func:`builtin_released` answers True for, in one walk.
-
-    The boot route loop asks this once for every ``BUILTIN_NAMES`` package, so the
-    shipped manifests are read once rather than once per package, and only a
-    pinned or marked app's record is read. With no pin and no marker it returns
-    at once, walking nothing. A package the question cannot be answered for is
-    left out (today's behaviour: it registers).
-    """
-    from kiro_crew.apps.execution import _shipped_builtin_apps
-
-    candidates = _release_candidates()
-    if not candidates:
-        return frozenset()
-    wanted = set(packages)
-    released: set[str] = set()
-    try:
-        names = {
-            root.name: name
-            for root, name in _shipped_builtin_apps()
-            if root.name in wanted and name in candidates
-        }
-    except Exception:  # noqa: BLE001 - an unanswerable question keeps today's routes
-        logger.debug("builtin package release check failed", exc_info=True)
-        return frozenset()
-    for package, manifest_name in names.items():
-        try:
-            if builtin_released(manifest_name):
-                released.add(package)
-        except Exception:  # noqa: BLE001 - one unreadable record keeps its routes
-            logger.debug("builtin release check failed for %s", package, exc_info=True)
     return frozenset(released)
 
 
@@ -217,6 +172,7 @@ def adoption_row(
     from the wheel pin, else from the copy the gateway recorded at adoption, and
     only for a record adopted from the pin's or marker's repository.
     """
+    from kiro_crew.apps.builtin_adoption_baseline import wheel_copy_ships
     from kiro_crew.apps.builtin_adoption_checks import ALL_REASON_CODES
     from kiro_crew.apps.builtin_adoption_state import read_ledger
     from kiro_crew.apps.manager import _builtin_owns_install
@@ -246,6 +202,8 @@ def adoption_row(
     row = {"state": state}
     if state in ("pending", "blocked") and ledger.reason in ALL_REASON_CODES:
         row["reason"] = ledger.reason
+        if not wheel_copy_ships(name):
+            row["copyGone"] = True
     return row
 
 
@@ -342,13 +300,14 @@ async def run_staging_pass(*, now: Callable[[], datetime]) -> dict[str, str]:
 
 async def stage_builtin_adoptions(
     *,
+    state: Any = None,
     now: Callable[[], datetime] | None = None,
     sleep: Callable[[float], Awaitable[Any]] | None = None,
 ) -> None:
     """Run STAGE passes in the background until nothing is pending and no pin raised."""
     from kiro_crew.apps.builtin_adoption_apply import staging_loop
 
-    await staging_loop(now=now, sleep=sleep)
+    await staging_loop(state=state, now=now, sleep=sleep)
 
 
 def pinned_tree_refusal(

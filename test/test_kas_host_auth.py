@@ -201,6 +201,30 @@ class TestVaultProbe:
             for r in caplog.records
         )
 
+    def test_only_the_spawn_probe_beside_a_stored_entry_reads_kiro_clis_store(
+        self, data_home, monkeypatch
+    ):
+        """kiro-cli's store cannot change the verdict, and each read of it writes an
+        SEL row: a timer probe never reads it, and the spawn-time probe reads it only
+        beside a stored entry, for the two-accounts warning."""
+        from kiro_crew import lts_sign_in
+
+        reads: list[str] = []
+
+        def _read_store():
+            reads.append("read")
+            return None
+
+        monkeypatch.setattr(lts_sign_in, "_read_kiro_cli_entry", _read_store)
+        assert vault_holds_identity(warn=False) is False
+        assert vault_holds_identity() is False
+        assert reads == []
+        TokenStore(data_home).save(_token())
+        assert vault_holds_identity(warn=False) is True
+        assert reads == []
+        assert vault_holds_identity() is True
+        assert reads == ["read"]
+
     def test_unexpected_error_degrades_to_no_identity(self, data_home):
         with patch("kiro_crew.auth.store.TokenStore.resolve", side_effect=RuntimeError("boom")):
             assert vault_holds_identity() is False

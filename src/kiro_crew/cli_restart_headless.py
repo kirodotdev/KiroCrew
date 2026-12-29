@@ -2,48 +2,21 @@
 
 The foreground restart repeats that flag. It reads the lock holder's own argv and
 parses the part after ``gateway`` with the gateway command's real arguments
-(``cli.add_gateway_arguments``), so an abbreviation such as ``--headl`` counts and
+(``cli_gateway_arguments``), so an abbreviation such as ``--headl`` counts and
 the text ``--headless`` inside another argument's value does not. Whenever a
 gateway of this home is alive and its arguments cannot be established, the answer
 is ``None``: the restart warns and goes on without the flag, as a restart that
 reads no mode does.
 """
 
-import argparse
 from collections.abc import Sequence
-from typing import NoReturn
 
 from kiro_crew import platform_compat
+from kiro_crew.cli_gateway_arguments import NotAGatewayStart, gateway_parser
 from kiro_crew.cli_server_peer import _recorded_gateway_pid
 from kiro_crew.config.paths import config_dir
 from kiro_crew.gateway_lock import LockProbeError, lock_holder
 from kiro_crew.port_resolution import _is_kirocrew_process
-
-
-class _Unparsed(Exception):
-    """The arguments do not parse as a gateway start."""
-
-
-class _GatewayArgs(argparse.ArgumentParser):
-    """The gateway command's parser, raising where argparse would print and exit."""
-
-    def error(self, message: str) -> NoReturn:
-        raise _Unparsed(message)
-
-    def exit(self, status: int = 0, message: str | None = None) -> NoReturn:
-        raise _Unparsed(message or "")
-
-    def print_help(self, file: object = None) -> None:
-        raise _Unparsed("help")
-
-
-def gateway_parser() -> argparse.ArgumentParser:
-    """A parser holding exactly the arguments ``main()`` gives ``gateway``."""
-    from kiro_crew.cli import add_gateway_arguments
-
-    parser = _GatewayArgs(prog="kirocrew gateway")
-    add_gateway_arguments(parser)
-    return parser
 
 
 def argv_headless(argv: Sequence[str]) -> bool | None:
@@ -69,7 +42,7 @@ def argv_headless(argv: Sequence[str]) -> bool | None:
         return None
     try:
         known, _unknown = gateway_parser().parse_known_args(rest)
-    except _Unparsed:
+    except NotAGatewayStart:
         return None
     return bool(known.headless)
 

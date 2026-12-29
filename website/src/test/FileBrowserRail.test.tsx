@@ -412,6 +412,38 @@ describe('FileBrowserRail New file…', () => {
     expect(within(dialog).getByRole('button', { name: 'Create' })).toBeEnabled()
   })
 
+  it('keeps Create on after a transport failure', async () => {
+    H.api.uploadToDirectory.mockReset().mockRejectedValueOnce(new Error('Failed to fetch'))
+    mount()
+    fireEvent.click(screen.getByTestId('new-file-request'))
+    const dialog = await screen.findByRole('dialog', { name: 'New file in drafts' })
+
+    fireEvent.change(within(dialog).getByLabelText('File name'), { target: { value: 'notes.md' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+
+    await within(dialog).findByTestId('new-file-error')
+    expect(within(dialog).getByRole('button', { name: 'Create' })).toBeEnabled()
+  })
+
+  it('keeps Create off after an invalid filename refusal until the name changes', async () => {
+    H.api.uploadToDirectory.mockReset()
+      .mockResolvedValueOnce({ ok: false, status: 400, code: 'invalid_filename', error: 'invalid filename' })
+    mount()
+    fireEvent.click(screen.getByTestId('new-file-request'))
+    const dialog = await screen.findByRole('dialog', { name: 'New file in drafts' })
+    const name = within(dialog).getByLabelText('File name')
+
+    fireEvent.change(name, { target: { value: 'a:b.md' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+
+    expect(await within(dialog).findByTestId('new-file-error')).toHaveTextContent('invalid filename')
+    // The server refuses the same name the same way on every try.
+    expect(within(dialog).getByRole('button', { name: 'Create' })).toBeDisabled()
+
+    fireEvent.change(name, { target: { value: 'a-b.md' } })
+    expect(within(dialog).getByRole('button', { name: 'Create' })).toBeEnabled()
+  })
+
   it('refuses a byte-backed filename without uploading it', async () => {
     H.api.uploadToDirectory.mockReset()
       .mockResolvedValue({ ok: true, path: `${DIR}/drafts/icon.svg`, name: 'icon.svg' })
@@ -623,7 +655,7 @@ describe('FileBrowserRail refresh', () => {
     const { qc } = mount()
     await waitFor(() =>
       expect(qc.getQueryState(['project-tree', DIR])?.status).toBe('error'))
-    expect(await screen.findByText("Couldn't load the file tree — Refresh to retry")).toBeInTheDocument()
+    expect(await screen.findByText('Loading the file tree timed out. A git repository or a smaller folder loads faster — Refresh to retry')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Retry/ })).not.toBeInTheDocument()
 
     const refresh = screen.getByLabelText('Refresh')
@@ -808,9 +840,9 @@ describe('FileBrowserRail resize grip', () => {
 })
 
   it.each([
-    ['a deadline', 'TimeoutError'],
-    ['any other failure', 'Error'],
-  ])('names the TREE, and Refresh as its remedy, when the bounded tree read fails with %s', async (_label, name) => {
+    ['a deadline', 'TimeoutError', 'Loading the file tree timed out. A git repository or a smaller folder loads faster'],
+    ['any other failure', 'Error', "Couldn't load the file tree"],
+  ])('names the TREE, and Refresh as its remedy, when the bounded tree read fails with %s', async (_label, name, copy) => {
     // Without this the rejected read painted an empty tree, which a reader takes as
     // "this project has no files" rather than as a gateway that never answered.
     H.api.projectTree.mockReset().mockRejectedValue(
@@ -822,12 +854,12 @@ describe('FileBrowserRail resize grip', () => {
     // header Refresh refetches this key, so the suffix FolderPanel's sibling arm carries is
     // as truthful here. Without it the icon-only Refresh above was the undiscoverable fix.
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent("Couldn't load the file tree — Refresh to retry")
+    expect(alert).toHaveTextContent(`${copy} — Refresh to retry`)
     expect(alert).not.toHaveTextContent(/Folder listing/)
   })
 
 describe('FileBrowserRail tree notice by mode', () => {
-  const TREE_NOTICE = "Couldn't load the file tree — Refresh to retry"
+  const TREE_NOTICE = 'Loading the file tree timed out. A git repository or a smaller folder loads faster — Refresh to retry'
   const treeFailed = (qc: QueryClient) =>
     waitFor(() => expect(qc.getQueryState(['project-tree', DIR])?.status).toBe('error'))
 
@@ -954,7 +986,7 @@ describe('FileBrowserRail tree notice by cause', () => {
 
   it.each([
     ['a deadline', Object.assign(new Error('slow'), { name: 'TimeoutError' }),
-      "Couldn't load the file tree", true],
+      'Loading the file tree timed out. A git repository or a smaller folder loads faster', true],
     ['a codeless failure', new Error('boom'), "Couldn't load the file tree", true],
     ['a refusal', new ApiError(403, 'no', JSON.stringify({ code: 'access_denied' })),
       'No access to this folder', false],
@@ -1319,15 +1351,18 @@ describe('FileBrowserRail content results', () => {
     await searchContents('needle')
     const status = await waitFor(() => {
       const el = screen.getByTestId('file-grep-status')
-      // The same word the sentence below the row uses: a reader should not have
-      // to wonder whether "capped" and "partial" are two different problems.
-      expect(el.textContent).toContain('partial')
+      // The sentence below the row is the ONE warning for a partial list; a
+      // second word for the same state here read as a second problem.
+      expect(el.textContent).toMatch(/one row per file/i)
+      // The count and the per-file unit, and nothing else.
+      expect(el.textContent?.split(' · ')).toHaveLength(2)
       return el
     })
     // The remedy is visible and keyboard-readable. The slow path DOES explain
     // itself, but by consequence rather than by name: "python" told the user
     // nothing they could act on, where "no ripgrep, slower scan" does.
-    expect(await screen.findByText(/Narrow the query/i)).toBeVisible()
+    expect(await screen.findByText(/Some matches may be missing from this list/i)).toBeVisible()
+    expect(screen.getAllByText(/Some matches may be missing from this list/i)).toHaveLength(1)
     expect(status).toHaveAttribute('title', expect.stringMatching(/slower/i))
     expect(status.getAttribute('title')).not.toContain('python')
   })
@@ -1355,7 +1390,7 @@ describe('FileBrowserRail content results', () => {
     // correction is visible text above the list -- not a hover tooltip, which
     // has no affordance and no keyboard path.
     await screen.findByText('slide 7')
-    expect(screen.getByTestId('file-grep-doc-note')).toHaveTextContent(/opens from the start/)
+    expect(screen.getByTestId('file-grep-doc-note')).toHaveTextContent(/opens at the start/)
   })
 
   it('opens a document hit from the start, not at a line', async () => {
@@ -1373,7 +1408,7 @@ describe('FileBrowserRail content results', () => {
     expect(onFileOpen).toHaveBeenCalledWith('/repo/docs/spec.pptx', false, undefined)
     // The badge still needs the note, because it still reads as a jump target.
     expect(screen.getByTestId('file-grep-doc-note')).toHaveTextContent(
-      /opens from the start/,
+      /opens at the start/,
     )
   })
 

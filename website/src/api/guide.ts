@@ -43,6 +43,12 @@ export interface GuideAction {
   auto_plan?: UiGuidePlan
   /** `ui.find`: what this tab last reported its search found. */
   find?: GuideFindReport
+  /** `app.show`: the declared control's label and the page inside the app that
+   *  shows it, from the app's manifest as the gateway read it; `caution` when
+   *  the label removes something. */
+  label?: string
+  page?: string
+  caution?: boolean
   /** The offering agent's own words for this action, shown under its FINAL
    *  step; plain text the gateway checked (no links, no markup). */
   note?: string

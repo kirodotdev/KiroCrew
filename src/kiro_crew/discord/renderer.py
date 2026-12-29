@@ -89,6 +89,7 @@ from kiro_crew.discord.client import (
     DISCORD_MAX_FILES_PER_MESSAGE,
     DISCORD_MAX_TEXT,
     DISCORD_MAX_TOTAL_UPLOAD_BYTES,
+    DISCORD_TRANSIENT,
     EDIT_GONE,
     EDIT_OK,
 )
@@ -166,7 +167,7 @@ logger = logging.getLogger("kiro_crew.discord.renderer")
 #: Sent in place of a length-rotation part that could not be delivered, so the
 #: parts on either side of the gap do not read as one continuous answer.
 LOST_PART_NOTICE = "Part of this reply may not have been delivered."
-#: The stop classes a steered turn with nothing left to seal ends quietly on.
+#: The stop classes a turn reads as done on; every other class closes as failed.
 _ENDED_WELL = frozenset({STOP_CLASS_SUCCEEDED, STOP_CLASS_CANCELLED})
 
 _UPLOAD_LIMITS = ExtractLimits(
@@ -235,6 +236,8 @@ class DiscordRenderer(Renderer):
         # Set while the turn waits on a human approval, so the stall watchdog
         # does not mark a turn that is behaving correctly.
         self._ladder_paused = False
+        # Set while the agent is done for now and the turn waits for an open card.
+        self._person_wait = False
         # When discord.show_thinking is on, reasoning is surfaced as its own
         # subtext note. Off (the default) it is never accumulated at all.
         self._show_thinking = show_thinking
@@ -324,13 +327,15 @@ class DiscordRenderer(Renderer):
         self._pending_chip = ""
         # User's own mid-turn steer texts (in order), recorded via note_steer.
         self._steer_texts: list[str] = []
+        # A person's steered follow-up sits below the live bubble; set by note_steer.
+        self._message_below = False
 
     async def on_steer_consumed(self, summary: str = "") -> None:
         """Seal the pre-steer segment at the driver's structured boundary."""
         self._materialize_chip()
         # Protocol is recognized only in canonical output. A delivery transform
         # may create marker-shaped text, but that remains ordinary content.
-        opts = self._take_canonical_options()
+        opts = self._take_canonical_options(hide_partial=True)
         # This segment is terminal, so a trailing table cannot grow.
         await self._convert_tables(final=True)
         await self._rotate_on_length()
@@ -356,7 +361,18 @@ class DiscordRenderer(Renderer):
         self._buf = []
         self._segment_uploads_safe = True
         self._delivery_text = None
-        if sealed:
+        # A bubble that sealed nothing is left only when the person's follow-up was posted
+        # below it; a host's own steer posts nothing, so its answer stays in that bubble.
+        if sealed or self._message_below:
+            mid = self._stream_mid
+            if not sealed and mid is not None and self._shown.endswith("…"):
+                # The tool line stays above the follow-up as the call's record, so its
+                # live "…" goes, and the Stop with it.
+                settled = self._seam_against(self._bubble_above, self._shown[:-1])
+                if await self._client.edit_message(self._channel_id, mid, settled, components=[]):
+                    self._record_sent(settled)
+                    if self._stop_mid == mid:
+                        self._stop_mid = None
             self._open_new_message()
 
     async def _rotate_on_length(self) -> None:
@@ -891,7 +907,7 @@ class DiscordRenderer(Renderer):
 
         A bubble still showing Stop is cleared before a new one gets it, so at most
         one message carries the button: that bubble's seal edit failed and its text
-        went out as a fresh send instead.
+        went out as a fresh send instead, or settling its tool line at a steer failed.
         """
         if self._finalized or self._context_source is None or not self._session_key:
             return None
@@ -907,9 +923,9 @@ class DiscordRenderer(Renderer):
     async def _clear_stop_button(self) -> None:
         """Best-effort: take the Stop button off the message still showing it.
 
-        Only reached for a bubble whose seal or finalize edit did not land, since a
-        landed one replaced the button. Harmless when it fails too: the nonce is
-        retired at turn end, so a press on a leftover button stops nothing.
+        Only reached for a bubble whose seal, finalize or steer-settle edit did not
+        land, since a landed one replaced the button. Harmless when it fails too: the
+        nonce is retired at turn end, so a press on a leftover button stops nothing.
         """
         mid, self._stop_mid = self._stop_mid, None
         if mid is None:
@@ -925,7 +941,11 @@ class DiscordRenderer(Renderer):
         files: list[OutboundFile],
         components: list[dict] | None,
     ) -> bool:
-        """Edit first, then send; fail softly so recovery can restore markup."""
+        """Edit first, then send; fail softly so recovery can restore markup.
+
+        A fresh send that Discord refused with a 429 is sent once more after the
+        hold the client recorded for it; no other failure is re-sent here.
+        """
         self._seals_attempted += 1
         try:
             edit_outcome = EDIT_OK
@@ -984,12 +1004,20 @@ class DiscordRenderer(Renderer):
             if fallback_predecessor:
                 regraded = self._seam_against(fallback_predecessor, text)
                 text = regraded
-            landed = (
-                await self._client.send_message_with_files(
-                    self._channel_id, text, files, components=components
-                )
-                is not None
+            result = await self._client.send_message_result(
+                self._channel_id, text, files=files, components=components
             )
+            if result.outcome == DISCORD_TRANSIENT and result.status == 429:
+                # The client serves at most ``_MAX_RETRY_AFTER_SECS`` of a 429
+                # inside one call and then gives up with the route still held for
+                # what Discord asked. A 429 certifies the create did not land, so
+                # this one re-drive cannot post the part twice; its pre-call wait
+                # serves that hold first. Every other failure (a timeout or 5xx
+                # that may have landed included) is not sent again.
+                result = await self._client.send_message_result(
+                    self._channel_id, text, files=files, components=components
+                )
+            landed = bool(result)
             if landed:
                 self._seals_landed += 1
                 self._tally_redactions(text)
@@ -1203,13 +1231,14 @@ class DiscordRenderer(Renderer):
         #   * NOT from ``on_done`` -- finalize seals with its own markers/footer;
         #   * NOT while a table is mid-stream (``_table_pending``) -- that would
         #     sever the table and strand header-less continuation rows, the same
-        #     state ``_stream_live``/``_rotate`` refuse;
+        #     state ``_stream_live`` refuses and ``on_text_chunk`` skips length rotation for;
         #   * NOT when the segment carries a protected local-image ref -- the seal
         #     with ``extract_uploads=False`` would ship the raw absolute path and
         #     lose the upload, the hold every other landing path applies.
         # And ``_buf`` is discarded ONLY when the seal actually LANDED: ``_seal_current``
         # swallows a failed send, so an unconditional clear would drop a segment the
         # reader never saw with no retry and no ``delivery_failed``.
+        tool_line_mid: str | None = None
         if (
             not from_on_done
             and self._stream_mid is not None
@@ -1220,9 +1249,22 @@ class DiscordRenderer(Renderer):
                 self._buf = []
                 self._delivery_text = None
                 self._open_new_message()
+            elif not self._segment_text().strip():
+                # Nothing sealed because the bubble shows only the tool line: the note
+                # replaces that line, and once that edit lands the answer opens below it.
+                tool_line_mid = self._stream_mid
         note = _as_subtext(f"💭 {body}")
         try:
-            posted = await self._client.send_message(self._channel_id, note)
+            posted: str | None = None
+            if tool_line_mid is not None and await self._client.edit_message(
+                self._channel_id, tool_line_mid, note, components=[]
+            ):
+                posted = tool_line_mid
+                self._open_new_message()
+                if self._stop_mid == tool_line_mid:
+                    self._stop_mid = None
+            if posted is None:
+                posted = await self._client.send_message(self._channel_id, note)
         except Exception:
             logger.debug("discord: thinking note send failed", exc_info=True)
             return
@@ -1239,7 +1281,7 @@ class DiscordRenderer(Renderer):
         # characters across two messages, is the leak this record guards.
         #
         # But when ``_stream_mid`` is STILL set -- the ``from_on_done`` path skips
-        # the seal, and a mid-turn seal that declined to fire leaves it too -- the
+        # the seal, and a declined seal or a failed tool-line edit leaves it too -- the
         # next thing shown is an EDIT of the bubble ABOVE the note, not a message
         # below it. Recording the note as that edit's predecessor would grade the
         # older bubble's own text against the note and, when the two join into a
@@ -1364,7 +1406,11 @@ class DiscordRenderer(Renderer):
         # raise or cancellation in the finalization below can skip it.
         retire_stop_turn(self._stop_nonce)
         self._stop_typing()
-        ok = stop_reason != "error"
+        # Only a succeeded or cancelled stop reads as done. Every other class is a
+        # failure: the ``error:`` family the ACP layer synthesises (a tool stall,
+        # a pipe death), a refusal, the limit and timeout stops, and the bare
+        # ``error`` this renderer's own teardown passes.
+        ok = classify_stop_reason(stop_reason).name in _ENDED_WELL
         if self._ladder is not None:
             self._ladder.finalize(error=not ok)
         # Reasoning that arrived without any answer text still belongs to the
@@ -1378,7 +1424,7 @@ class DiscordRenderer(Renderer):
         self._materialize_chip()
         # Consume protocol before table cards can join cells into marker-shaped
         # display text. Presentation output is never reinterpreted as control.
-        opts = self._take_canonical_options()
+        opts = self._take_canonical_options(hide_partial=False)
         # The stream is over, so a trailing table run is complete.
         await self._convert_tables(final=True)
         body_text, opts = apply_options_cap(self._segment_text(), opts, self.capabilities)
@@ -1415,10 +1461,7 @@ class DiscordRenderer(Renderer):
             # such as a tool stall included) is not carried: the live bubble its
             # `🔧 {tool}…` frame opened gets the failure text below.
             carried = self._seal_count > 0 and components is None and not self.empty_turn_notice
-            failed = not ok or (
-                carried and classify_stop_reason(stop_reason).name not in _ENDED_WELL
-            )
-            if carried and not failed:
+            if carried and ok:
                 await self._maybe_send_redaction_notice()
                 return
             # The driver's verdict first: a turn that CLOSED with no text is
@@ -1427,9 +1470,7 @@ class DiscordRenderer(Renderer):
             # reads as a finished reply. The bare ellipsis remains only for a
             # close the driver did not judge (a cancel); a close after an
             # exception keeps the explicit error placeholder.
-            placeholder = self.empty_turn_notice or (
-                "⚠️ Error — please try again" if failed else "…"
-            )
+            placeholder = self.empty_turn_notice or ("…" if ok else "⚠️ Error — please try again")
             if steer_summary:
                 # The chip is the USER's typed words, and this path hands them to
                 # the client directly rather than through `_seal_current`, so the
@@ -1537,6 +1578,7 @@ class DiscordRenderer(Renderer):
 
     # Bound from renderer_status: typing, reactions, footers.
     on_turn_start = _renderer_status.on_turn_start
+    on_person_wait = _renderer_status.on_person_wait
     _ensure_ladder = _renderer_status._ensure_ladder
     _set_phase = _renderer_status._set_phase
     _note_progress = _renderer_status._note_progress
@@ -1549,6 +1591,7 @@ class DiscordRenderer(Renderer):
 
     # Bound from renderer_live: chunk intake.
     on_text_chunk = _renderer_live.on_text_chunk
+    on_refusal_hop = _renderer_live.on_refusal_hop
     _render_tables_for_delivery = _renderer_live._render_tables_for_delivery
     _convert_tables = _renderer_live._convert_tables
     _take_canonical_options = _renderer_live._take_canonical_options

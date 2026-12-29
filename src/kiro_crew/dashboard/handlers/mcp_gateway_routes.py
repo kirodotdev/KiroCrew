@@ -30,7 +30,7 @@ from kiro_crew.dashboard.handlers.mcp_probe import _probe_view
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.mcp_discovery import managed_server_is_session_bound, probe_metadata
-from kiro_crew.mcp_gateway import hazards, is_gateway_supported, launch_resolve
+from kiro_crew.mcp_gateway import hazards, is_gateway_supported, launch_resolve, live_manager
 from kiro_crew.mcp_gateway.hashing import hash_command
 from kiro_crew.mcp_gateway.launch_approval import (
     load_approvals,
@@ -62,7 +62,7 @@ async def api_mcp_gateway_status(request: web.Request) -> web.Response:
 
     state: DashboardState = request.app["state"]
     manager = getattr(state, "_mcp_gateway_manager", None)
-    running = manager is not None and manager.is_running
+    running = await live_manager.broker_serving(manager)
     ping_ok = manager is not None and running and await manager.ping()
     cfg = KiroCrewConfig.load().mcp_gateway
     launch_refused = await asyncio.to_thread(refused_servers)
@@ -98,13 +98,18 @@ async def api_mcp_gateway_metrics(request: web.Request) -> web.Response:
 
     Returns ``{running, size, max_backends, backends:[{server, pid, alive,
     sessions, idle_s, rss_kb}]}``.  ``running=false`` (empty backends) when
-    the broker isn't up.
+    the broker isn't up; 503 when a spawned or adopted one gave no snapshot.
     """
     state: DashboardState = request.app["state"]
     manager = getattr(state, "_mcp_gateway_manager", None)
-    if manager is None or not manager.is_running:
+    # No ping first: a slow one would report an adopted daemon's pool as empty.
+    if manager is None or not (manager.is_running or getattr(manager, "_adopted", False) is True):
         return web.json_response({"running": False, "backends": []})
     snap = await manager.stats()
+    if not isinstance(snap.get("backends"), list):
+        return web.json_response(
+            {"error": "MCP gateway metrics unavailable", "code": "gateway_unavailable"}, status=503
+        )
     snap.pop("type", None)
     return web.json_response({"running": True, **snap})
 
@@ -374,6 +379,14 @@ async def api_mcp_gateway_enable(request: web.Request) -> web.Response:
                     await _offload_config_write(update_config_locked, path, mutate=_set_enabled)
                 except ConfigReadError:
                     return web.json_response({"error": "config.json is corrupt"}, status=500)
+                except OSError:
+                    # Full disk, read-only storage: the atomic write left the file as
+                    # it was, so this is a refusal the caller can report and retry.
+                    logger.warning("mcp gateway enable: config.json write failed", exc_info=True)
+                    return web.json_response(
+                        {"error": "failed to write config file", "code": "config_write_failed"},
+                        status=500,
+                    )
                 if section_not_object:
                     return web.json_response({"error": "mcp_gateway is not an object"}, status=500)
             try:
@@ -691,6 +704,8 @@ async def api_mcp_gateway_servers(request: web.Request) -> web.Response:
     # reported apart from ``cwd_roots``: no folder answer changes it, so the
     # row must not offer one.
     labelled = declarations.labelled_among(rows.keys())
+    # Kept per chat by the rewriter on every start too, for the edition's reason.
+    edition_kept = await asyncio.to_thread(folder_use.edition_per_chat, tuple(rows))
 
     result: list[dict[str, Any]] = []
     for name in sorted(rows):
@@ -698,14 +713,21 @@ async def api_mcp_gateway_servers(request: web.Request) -> web.Response:
         is_stdio = row["transport"] == "stdio"
         denylisted = name in UNPOOLABLE_SERVERS
         # Separated on purpose: ``can_stub`` is a property of the server (a
-        # stdio pipe, not denylisted, not asking roots, not session-labelled;
-        # the ``cwd_roots`` and ``session_label`` fields name which) while
+        # stdio pipe, not denylisted, not asking roots, not session-labelled,
+        # not kept per chat by the edition; the ``cwd_roots``, ``session_label``
+        # and ``edition_per_chat`` fields name which) while
         # ``stub`` is the operator's choice. The UI needs both — one disables
         # the control, the other sets it — and collapsing them would make an
         # unstubbable server look like one the operator declined.
         asked_roots = name in roots_excluded
         answer = folder_use.effective_answer(name, answers, bindings, declarations.launch(name))
-        can_stub = is_stdio and not denylisted and not asked_roots and name not in labelled
+        can_stub = (
+            is_stdio
+            and not denylisted
+            and not asked_roots
+            and name not in labelled
+            and name not in edition_kept
+        )
         # ``stub_servers`` is the only thing that produces a stub, so it is the
         # only thing this row may report. ``entry_poolable`` is still returned
         # below as information — a spec-level ``poolable: true`` does not opt a
@@ -781,6 +803,7 @@ async def api_mcp_gateway_servers(request: web.Request) -> web.Response:
                 # The session-label opt-in keeps it per chat on every start; no
                 # folder answer changes that.
                 "session_label": name in labelled,
+                "edition_per_chat": name in edition_kept,
                 "entry_poolable": row["entry_poolable"],
                 "pooling_blocked_by_env": pooling_blocked,
                 "pooling_blocked_by_env_when_shared": nothing_shared,

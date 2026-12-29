@@ -10,6 +10,10 @@ These tests install ``apps`` apps beside two shipped builtins, ask for the owner
 an agent no app declares (so every installed app is visited), and count the reads
 of the shipped ``app.json`` files. The total is pinned at one read per builtin, at
 a small and at a larger number of installed apps.
+
+A session start passes the names it sent servers under (``stop_after=``), and its
+walk ends at the last apps-folder entry so named; the budgets at the end of this
+file pin that a start reads no app past that entry.
 """
 
 from __future__ import annotations
@@ -100,4 +104,82 @@ def test_a_warm_lookup_reads_no_shipped_manifest(installed) -> None:
     assert installed.seen["reads"] == 0, (
         f"a second lookup over {installed.apps} installed apps read "
         f"{installed.seen['reads']} shipped manifests"
+    )
+
+
+# ── a session start ends its owner walk at the last entry its sent servers name ──
+#
+# A start asks for its agent's owner only to wait for that owner's own servers
+# among those it sent (``mcp_start_wait.servers_of``). An owner after the last
+# entry a sent server name names cannot be waited for, so walking on is work per
+# installed app on every start with nothing to show for it. These budgets ask, as
+# a start does, for an agent no app declares, and count the apps whose agents are
+# read. Where the start names an installed app it is the first entry, so the walk
+# ends there; the saving for a named entry further on is the entries after it.
+
+
+@pytest.mark.parametrize("installed", [2, 12], indirect=True, ids=["2-apps", "12-apps"])
+def test_a_start_that_sent_one_apps_servers_reads_one_app(installed, spy) -> None:
+    from kiro_crew.acp import mcp_start_wait
+
+    if sorted(p.name for p in manager_lookup.apps_dir().iterdir())[0] != "app-00":
+        harness_fail("app-00 is not the first entry, so the walk would not end there")
+    spy.wrap(manager_lookup, "_declared_agents", "apps_read")
+    for _ in range(LOOKUPS):
+        owner = mcp_start_wait.owning_app_for_start(
+            "an-agent-no-app-declares", frozenset({"app-00"})
+        )
+        assert owner == ""
+
+    assert spy.counts["apps_read"] == LOOKUPS, (
+        f"{LOOKUPS} starts that sent one app's servers read the agents of "
+        f"{spy.counts['apps_read']} apps over {installed.apps} installed apps"
+    )
+
+
+@pytest.mark.parametrize("installed", [2, 12], indirect=True, ids=["2-apps", "12-apps"])
+def test_a_start_that_sent_no_apps_servers_reads_no_app(installed, spy) -> None:
+    from kiro_crew.acp import mcp_start_wait
+
+    spy.wrap(manager_lookup, "_declared_agents", "apps_read")
+    for _ in range(LOOKUPS):
+        assert mcp_start_wait.owning_app_for_start("an-agent-no-app-declares", frozenset()) == ""
+
+    assert spy.counts["apps_read"] == 0, (
+        f"{LOOKUPS} starts that sent no app's servers read the agents of "
+        f"{spy.counts['apps_read']} apps over {installed.apps} installed apps"
+    )
+    # The same lookup without the sent apps still visits every app, so the spy
+    # sees the reads this budget is about.
+    manager_lookup.owning_app_for_agent("an-agent-no-app-declares")
+    if spy.counts["apps_read"] != installed.apps:
+        harness_fail(
+            f"a full lookup over {installed.apps} installed apps read {spy.counts['apps_read']}"
+            " apps: the spy no longer sees the per-app read"
+        )
+
+
+@pytest.mark.parametrize("installed", [2, 12], indirect=True, ids=["2-apps", "12-apps"])
+def test_a_start_whose_sent_names_name_no_installed_app_reads_no_app(installed, spy) -> None:
+    """A user's server ``docker:mcp`` names ``docker``, which no installed app is."""
+    from kiro_crew.acp import mcp_start_wait
+    from kiro_crew.apps import manager as manager_facade
+
+    spy.wrap(manager_lookup, "_declared_agents", "apps_read")
+    # Through the facade, which holds the name for every module that binds it.
+    spy.wrap(manager_facade, "apps_dir", "listings")
+    for _ in range(LOOKUPS):
+        owner = mcp_start_wait.owning_app_for_start(
+            "an-agent-no-app-declares", frozenset({"docker"})
+        )
+        assert owner == ""
+
+    if spy.counts["listings"] != LOOKUPS:
+        harness_fail(
+            f"{LOOKUPS} starts listed the apps folder {spy.counts['listings']} times: the"
+            " lookup no longer runs, so its reads are not what this budget counts"
+        )
+    assert spy.counts["apps_read"] == 0, (
+        f"{LOOKUPS} starts that sent servers of no installed app read the agents of "
+        f"{spy.counts['apps_read']} apps over {installed.apps} installed apps"
     )

@@ -13,7 +13,10 @@ of a dashboard sign-in page, with their status and authentication checks unchang
 
 Known limit: the embed pages (``/embed/chat/*``, ``/embed/sessions``,
 ``/embed/settings``) are routes inside the dashboard page, not routes the gateway
-registers. A headless gateway answers them 404 ``headless``.
+registers. A headless gateway answers them 404 ``headless``. It also refuses the
+approval embed's pages (``/embed``, ``/embed/sign-in``, ``/embed/confirm``): their
+sign-in window uses the dashboard cookie session, and a headless gateway serves no
+dashboard pages. The owner answers approvals through the Owner approval routes.
 """
 
 from __future__ import annotations
@@ -69,6 +72,12 @@ DASHBOARD_RESOURCES = frozenset(
         "/feature-videos/{release}/{name}",
         # A guide link opened as an address answers with the dashboard shell.
         "/go/{kind}/{target}",
+        # The approval embed's pages: their sign-in window uses the dashboard cookie
+        # session, and headless serves no dashboard pages. The owner answers
+        # approvals through the Owner approval routes instead.
+        "/embed",
+        "/embed/sign-in",
+        "/embed/confirm",
     }
 )
 

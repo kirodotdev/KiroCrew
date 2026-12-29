@@ -3,8 +3,8 @@
 ``kiro_crew.memory_fact_origin_gate`` reads the turn classes of
 ``kiro_crew.memory_origin_gate`` over the rows the model read, and
 ``memory.fact_origin_gate`` decides what that changes for ``pref.*`` / ``user.*``
-items and the preferences file: nothing under ``off``, only a bounded log under
-``shadow``, dropped under ``enforce``. Every other kind is written as before.
+items and the preferences file: nothing under ``off``, dropped under ``enforce``
+(the default). Every other kind is written as before.
 """
 
 from __future__ import annotations
@@ -68,10 +68,16 @@ def _log(store: VectorMemoryStore) -> dict[str, Any]:
 
 @pytest.mark.parametrize(
     "raw, mode",
-    [("off", "off"), ("shadow", "shadow"), ("enforce", "enforce"), ("ENFORCE", "off"), (1, "off")],
+    [
+        ("off", "off"),
+        ("shadow", "enforce"),
+        ("enforce", "enforce"),
+        ("ENFORCE", "enforce"),
+        (1, "enforce"),
+    ],
 )
-def test_the_setting_defaults_to_off(raw, mode) -> None:
-    assert _build_memory_config({}).fact_origin_gate == "off"
+def test_the_setting_defaults_to_enforce_and_a_stored_shadow_reads_as_enforce(raw, mode) -> None:
+    assert _build_memory_config({}).fact_origin_gate == "enforce"
     assert _build_memory_config({"fact_origin_gate": raw}).fact_origin_gate == mode
     assert mfg.gate_consolidation_facts(_answer(), [RELAY], raw).mode == mode
 
@@ -84,15 +90,10 @@ def test_off_hands_back_the_answer_itself_and_reads_nothing() -> None:
     assert not gate.loggable
 
 
-def test_shadow_writes_the_answer_unchanged_and_counts_what_it_would_hold() -> None:
-    answer = _answer()
-    gate = mfg.gate_consolidation_facts(answer, [RELAY, ASSISTANT, NUDGE], "shadow")
-    assert gate.result is answer
-    assert answer == _answer()
+def test_enforce_counts_what_it_holds_back_by_kind() -> None:
+    gate = mfg.gate_consolidation_facts(_answer(), [RELAY, ASSISTANT, NUDGE], "enforce")
     assert gate.no_human
     assert gate.by_kind == (("pref", 2, 2), ("preferences_file", 1, 1), ("user", 1, 1))
-    assert gate.gated_keys == ("pref.reply_length", "user.role", "pref.old_style")
-    assert gate.kept_keys == ()
 
 
 def test_enforce_drops_person_facts_from_an_agent_span_and_keeps_the_rest() -> None:
@@ -114,9 +115,8 @@ def test_enforce_keeps_every_fact_when_a_person_spoke(rows) -> None:
     answer = _answer()
     gate = mfg.gate_consolidation_facts(answer, rows, "enforce")
     assert gate.result is answer
-    assert not gate.no_human and gate.gated_keys == ()
-    assert gate.kept_keys == ("pref.reply_length", "user.role", "pref.old_style")
-    assert all(held == 0 for _, _, held in gate.by_kind)
+    assert not gate.no_human
+    assert gate.by_kind == (("pref", 2, 0), ("preferences_file", 1, 0), ("user", 1, 0))
 
 
 def test_an_answer_without_person_facts_is_not_logged() -> None:
@@ -143,14 +143,12 @@ def test_a_person_fact_past_the_writer_cap_is_still_held_back() -> None:
     answer = {"semantic": [*deletes, dict(PREF), dict(PROJECT)]}
     gate = mfg.gate_consolidation_facts(answer, [RELAY], "enforce")
     assert gate.result["semantic"] == [*deletes, PROJECT]
-    assert gate.gated_keys == ("pref.reply_length",)
+    assert gate.by_kind == (("pref", 1, 1),)
 
 
-def test_the_log_counts_by_mode_and_kind_and_keeps_keys_only_in_shadow(tmp_path) -> None:
+def test_the_log_counts_by_mode_and_kind_and_never_a_key_or_value(tmp_path) -> None:
     store = _v1(tmp_path)
     try:
-        shadow = mfg.gate_consolidation_facts(_answer(), [RELAY], "shadow")
-        assert mfg.record_fact_origin_gate(store, shadow, now=_T0, session_key="dashboard:c1")
         enforce = mfg.gate_consolidation_facts(_answer(), [RELAY], "enforce")
         assert mfg.record_fact_origin_gate(store, enforce, now=_T0)
         off = mfg.gate_consolidation_facts(_answer(), [RELAY], "off")
@@ -163,13 +161,10 @@ def test_the_log_counts_by_mode_and_kind_and_keeps_keys_only_in_shadow(tmp_path)
         "user": {"passes": 1, "no_human": 1, "facts": 1, "gated": 1},
         "preferences_file": {"passes": 1, "no_human": 1, "facts": 1, "gated": 1},
     }
-    assert log[mfg.COUNTS_PREFIX + "2026-10-01"] == {"shadow": by_kind, "enforce": by_kind}
-    ids = log[mfg.IDS_PREFIX + "2026-10-01"]
-    assert [i["key"] for i in ids] == list(shadow.gated_keys), "enforce adds no ids"
-    assert all(set(i) <= {"key", "path", "rules", "at", "sk"} for i in ids)
+    assert log == {mfg.COUNTS_PREFIX + "2026-10-01": {"enforce": by_kind}}, "no id or control row"
     text = json.dumps(log)
-    for value in ("short", "maintainer", "Keeps replies short"):
-        assert value not in text, "keys and counts only, never a value"
+    for value in ("short", "maintainer", "Keeps replies short", "pref.reply_length"):
+        assert value not in text, "counts only, never a key or a value"
 
 
 def test_member_store_writes_no_person_fact_under_enforce(tmp_path, monkeypatch) -> None:
@@ -272,16 +267,11 @@ async def test_the_pass_holds_back_person_facts_only_under_enforce(monkeypatch) 
     (off_written,) = off["structured"]
     assert off_written["semantic"] == _answer()["semantic"]
 
-    shadow = await _run_pass(monkeypatch, "shadow", [RELAY, ASSISTANT])
-    assert shadow["prompts"] == off["prompts"], "no mode changes the prompt"
-    assert shadow["structured"] == off["structured"], "shadow writes what off writes"
-    assert shadow["preferences"] == off["preferences"]
-    assert [g.gated_keys for g in shadow["logged"]] == [
-        ("pref.reply_length", "user.role", "pref.old_style")
-    ]
-
     enforce = await _run_pass(monkeypatch, "enforce", [RELAY, ASSISTANT])
-    assert enforce["prompts"] == off["prompts"]
+    assert enforce["prompts"] == off["prompts"], "no mode changes the prompt"
+    assert [g.by_kind for g in enforce["logged"]] == [
+        (("pref", 2, 2), ("preferences_file", 1, 1), ("user", 1, 1))
+    ]
     (written,) = enforce["structured"]
     assert written["semantic"] == [PROJECT]
     assert written["episodic"] == off_written["episodic"]

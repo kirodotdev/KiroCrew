@@ -1,0 +1,2 @@
++15
+redaction_allow keeps an allowed-hosts file that is there but does not load: _load answers None for it (a missing file still answers empty), the snapshot holds that None, _read_for_write reads such a file again, and allow_host raises ListUnreadable instead of writing one host over every earlier one. The read side is unchanged: such a file still allows no host, with the same single WARNING and SEL event per path and reason.

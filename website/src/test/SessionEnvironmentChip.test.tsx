@@ -7,7 +7,7 @@ import { configureStore } from '@reduxjs/toolkit'
 import React from 'react'
 
 import SessionEnvironmentChip from '../components/SessionEnvironmentChip'
-import { START_POLL_MS, slotEnvironmentQueryKey, useEnvironmentStartLabel, useSlotRunsHere } from '../components/sessionEnvironmentHooks'
+import { START_POLL_MS, slotEnvironmentQueryKey, useChatRunsHere, useEnvironmentStartLabel, useSlotRunsHere } from '../components/sessionEnvironmentHooks'
 import { api, type SessionEnvironmentStartStage, type SlotEnvironment } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { newQueryClient } from '../api/queryClient'
@@ -47,7 +47,7 @@ describe('SessionEnvironmentChip', () => {
   it('renders nothing when no profile is configured', async () => {
     const get = mockEnv(envResponse(null, []))
     chip()
-    await waitFor(() => expect(get).toHaveBeenCalledWith('chat-1'))
+    await waitFor(() => expect(get).toHaveBeenCalledWith('chat-1', expect.any(AbortSignal)))
     expect(screen.queryByTestId('composer-environment-chip')).toBeNull()
   })
 
@@ -287,18 +287,6 @@ describe('SessionEnvironmentChip', () => {
     expect(put).not.toHaveBeenCalled()
   })
 
-  it('names a Kiro Cloud profile by its repositories, or the sandbox when it has none', async () => {
-    const cloud = { id: 'cloud', name: 'Kiro Cloud', provider: 'kiro_cloud', workdir: '', repositories: ['acme/web', 'acme/api'] }
-    const empty = { ...cloud, id: 'blank', name: 'Empty sandbox', repositories: [] }
-    vi.spyOn(api, 'chatSlotEnvironment').mockResolvedValue(envResponse(null, [DEV, cloud, empty]))
-    const u = userEvent.setup()
-    wrap(<SessionEnvironmentChip slot="chat-1" />)
-    await u.click(await screen.findByRole('button', { name: 'Runs on This machine' }))
-    expect(await screen.findByRole('menuitemradio', { name: /Kiro Cloud/ })).toHaveTextContent('acme/web, acme/api')
-    // No repositories and no directory: the row says the workspace starts empty.
-    expect(screen.getByRole('menuitemradio', { name: /Empty sandbox/ })).toHaveTextContent('Empty workspace')
-  })
-
   it('keeps a fixed LOCAL chip a plain muted status with no card', async () => {
     mockEnv({ ...envResponse(null), locked: true })
     const health = vi.spyOn(api, 'chatSlotEnvironmentHealth')
@@ -308,23 +296,6 @@ describe('SessionEnvironmentChip', () => {
     expect(el.querySelector('.lucide-lock')).not.toBeNull()
     expect(el).toHaveClass('text-muted')
     expect(screen.queryByRole('button', { name: /This machine/ })).toBeNull()
-    expect(health).not.toHaveBeenCalled()
-  })
-
-  it('keeps a fixed Kiro Cloud chip a plain status with no metrics card', async () => {
-    // Only the sandbox's own agent reaches it, so there are no metrics to show.
-    const cloud = { id: 'cloud', name: 'Kiro Cloud', provider: 'kiro_cloud', workdir: '', repositories: ['acme/web'] }
-    mockEnv({ ...envResponse('cloud', [DEV, cloud]), provider: 'kiro_cloud', locked: true })
-    const health = vi.spyOn(api, 'chatSlotEnvironmentHealth')
-    const u = userEvent.setup()
-    chip()
-    const el = await screen.findByTestId('composer-environment-chip')
-    expect(el.tagName).toBe('SPAN')
-    expect(el).toHaveTextContent('Kiro Cloud')
-    expect(el.querySelector('.lucide-lock')).not.toBeNull()
-    await u.hover(el)
-    await u.click(el)
-    expect(screen.queryByTestId('environment-health-card')).toBeNull()
     expect(health).not.toHaveBeenCalled()
   })
 
@@ -345,7 +316,7 @@ describe('SessionEnvironmentChip', () => {
     wrap(<SessionEnvironmentChip slot="chat-1" />)
     await u.hover(await screen.findByTestId('composer-environment-chip'))
     const card = await screen.findByTestId('environment-health-card')
-    expect(health).toHaveBeenCalledWith('chat-1')
+    expect(health).toHaveBeenCalledWith('chat-1', expect.any(AbortSignal))
     // The environment read mounts the chip; hover opens the card, which starts
     // its own health query. Wait for that response before reading the metrics.
     await waitFor(() => expect(card).toHaveTextContent('Running'), { timeout: 5000 })
@@ -503,25 +474,6 @@ describe('SessionEnvironmentChip', () => {
     expect(alert).not.toHaveTextContent('choices_unreadable')
   })
 
-  it('says why an incognito or temporary chat cannot move to Kiro Cloud', async () => {
-    const cloud = { id: 'cloud', name: 'Kiro Cloud', provider: 'kiro_cloud', workdir: '', repositories: ['acme/web'] }
-    mockEnv(envResponse(null, [DEV, cloud]))
-    vi.spyOn(api, 'setChatSlotEnvironment').mockRejectedValue(new ApiError(
-      400,
-      "Kiro Cloud Sessions aren't available in incognito or temporary chats; choose another session environment",
-      '{"code":"choice_refused","reason":"private_chat"}',
-    ))
-    const u = userEvent.setup()
-    chip()
-    await u.click(await button('Runs on This machine'))
-    await u.click(await radio(/Kiro Cloud/))
-    const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent(/Couldn't switch to Kiro Cloud, so this chat still runs on This machine\./)
-    // The catalog's own sentence, not the gateway's English text.
-    expect(alert).toHaveTextContent("Kiro Cloud Sessions aren't available in incognito or temporary chats.")
-    expect(alert).not.toHaveTextContent('choose another session environment')
-  })
-
   it('keeps a switch refusal visible when the chat locks while it waits', async () => {
     const get = mockEnv(envResponse(null))
     let refuse!: (error: Error) => void
@@ -563,7 +515,7 @@ describe('SessionEnvironmentChip', () => {
     expect(alert).toHaveTextContent(/Couldn't switch to This machine, so this chat still runs on Coder MicroVM\./)
     await u.hover(chipEl())
     await screen.findByTestId('environment-health-card')
-    await waitFor(() => expect(health).toHaveBeenCalledWith('chat-1'))
+    await waitFor(() => expect(health).toHaveBeenCalledWith('chat-1', expect.any(AbortSignal)))
   })
 })
 
@@ -716,7 +668,7 @@ describe('useEnvironmentStartLabel turn-start reads', () => {
     await settled(page)
     await show(page, 'chat-3', true)
     await settled(page)
-    expect(get.mock.calls).toEqual([['chat-2'], ['chat-3']])
+    expect(get.mock.calls.map(([slot]) => slot)).toEqual(['chat-2', 'chat-3'])
   })
 
   it('lets a turn that starts while the last read is still in flight share it', async () => {
@@ -775,5 +727,31 @@ describe('useSlotRunsHere', () => {
     vi.spyOn(api, 'chatSlotEnvironment').mockRejectedValue(new ApiError(403, 'owner_only', '{"code":"owner_only"}'))
     const app = runsHere('chat-2')
     await waitFor(() => expect(app.result.current).toBe(true))
+  })
+})
+
+describe('useChatRunsHere', () => {
+  const chatRunsHere = (slot: { key: string; executor?: string } | null) => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return renderHook(() => useChatRunsHere(slot), {
+      wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>,
+    })
+  }
+
+  it('is true only once a chat on this machine is read as local', async () => {
+    mockEnv(envResponse(null))
+    const local = chatRunsHere({ key: 'chat-1' })
+    expect(local.result.current).toBe(false)
+    await waitFor(() => expect(local.result.current).toBe(true))
+  })
+
+  it('is false on a session environment profile, for a remote executor, and with no chat', async () => {
+    devEnv()
+    const remote = chatRunsHere({ key: 'chat-1' })
+    await waitFor(() => expect(api.chatSlotEnvironment).toHaveBeenCalled())
+    await waitFor(() => expect(remote.result.current).toBe(false))
+    cleanup()
+    expect(chatRunsHere({ key: 'chat-2', executor: 'remote' }).result.current).toBe(false)
+    expect(chatRunsHere(null).result.current).toBe(false)
   })
 })

@@ -21,6 +21,7 @@ import BuiltinAppRoute from '../apps/BuiltinAppRoute'
 import AppPage from './AppPage'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * The session an app in this window activated and no exit has carried yet.
@@ -38,13 +39,14 @@ let uncarriedSlotSwitch: string | null = null
 
 /** Test-only: forget a recorded switch between cases. */
 export function __resetForTests(): void { uncarriedSlotSwitch = null }
+registerModuleStateReset(__resetForTests)
 
 /**
  * Forwards one exit — an app-space `pathname` plus `search` — to the main
  * dashboard as a single intent: path and query, the chat slot it names, and
  * the four things an app's chat exit stages in THIS window before it
  * navigates, each of which a chat page here would have read and the main
- * window's cannot: the `pendingInput` a page puts in the store (Dev Fleet),
+ * window's cannot: the `pendingInput` a page puts in the store,
  * the session an app activated and then left for
  * (`uncarriedSlotSwitch`), the error prompts staged in this window's
  * sessionStorage, and the App SDK's `openChat` intent on

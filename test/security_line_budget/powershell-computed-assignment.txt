@@ -1,0 +1,10 @@
++38
+PowerShell's reading of each source for the credential-mint floor gains a second
+reading, judged beside the first and never in its place: a $name = value statement
+whose value is a ( ) or $( ) group that only prints literal words (echo or
+write-output of them with no bare -word, or one quoted literal) stores those words,
+and any other group or command value leaves the name unbound there. A bare use reads
+each word as its own argument, "$name" reads them as one joined by a space, and
+'$name' stays literal. The reading exists only when such a print bound a name, a
+statement is scanned only to its end or the next $name word, and the first reading
+and the bash reading of every line still stand beside it.

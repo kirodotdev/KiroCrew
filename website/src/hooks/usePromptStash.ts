@@ -183,6 +183,12 @@ export interface PromptStashState {
   stash: () => void
   /** Put the latest entry into an empty composer. */
   restoreLatest: () => void
+  /** `restoreOrList` would act: something stashed and the composer is live. */
+  canRestoreOrList: boolean
+  /** What the chord does in an empty composer, for the status line's count:
+   *  one draft comes back, several open the list. A draft in the composer is
+   *  never stashed or replaced; the line says to stash or send it first. */
+  restoreOrList: () => void
   /** Run the host's composer send. A restored draft's entry is removed only
    *  when the returned promise resolves `true` (confirmed delivery). */
   trackSend: (send: () => PromptStashSendResult) => void
@@ -782,6 +788,20 @@ export function usePromptStash({
   }, [attachmentCount, blocks, chordLabel, files, finishFileRestore, inert, putBack, refuseForAttachments, setAnnouncement, showNotice, slotKey, stillCurrent, syncStored, touch, value, visibleStored, menuGlyph])
   const restoreLatest = useCallback(() => restoreFrom(), [restoreFrom])
   const restoreEntry = useCallback((id: string) => restoreFrom(id), [restoreFrom])
+  const restoreOrList = useCallback(() => {
+    if (!slotKey || inert || probingRef.current) return
+    if (attachmentCount > 0) { refuseForAttachments(); return }
+    if (!isDraftEmpty(value, blocks, files)) {
+      const message = i18nT('components.promptStash.menu_restore_has_draft')
+      setAnnouncement(message)
+      showNotice(message)
+      return
+    }
+    // Several drafts: let the user choose. One comes back at once.
+    const visible = visibleStored(slotKey)
+    if (visible.length >= 2) { setPickerEntries([...visible].reverse()); return }
+    restoreLatest()
+  }, [attachmentCount, blocks, files, inert, refuseForAttachments, restoreLatest, setAnnouncement, showNotice, slotKey, value, visibleStored])
 
   const trackSend = useCallback((send: () => PromptStashSendResult) => {
     const pending = pendingConsumeRef.current
@@ -854,17 +874,11 @@ export function usePromptStash({
       suppressSaveDialogAfterOtherHandlers()
     }
     if (repeat) return
-    if (plan === 'restore') {
-      // Several drafts: let the user choose. One comes back at once.
-      const visible = visibleStored(slotKey)
-      if (visible.length >= 2) { setPickerEntries([...visible].reverse()); return }
-    }
-    if (plan === 'none' || plan === 'restore') {
-      restoreLatest()
-      return
-    }
+    // The chord takes only the one-or-list choice from restoreOrList; its guards above are a subset of that function's.
+    if (plan === 'restore') { restoreOrList(); return }
+    if (plan === 'none') { restoreLatest(); return }
     stashFrom()
-  }, [attachmentCount, blocks, files, inert, refuseForAttachments, restoreLatest, slotKey, stashFrom, value, visibleStored])
+  }, [attachmentCount, blocks, files, inert, refuseForAttachments, restoreLatest, restoreOrList, slotKey, stashFrom, value])
 
   const full = count >= PROMPT_STASH_MAX
   const draftEmpty = isDraftEmpty(value, blocks, files)
@@ -894,6 +908,8 @@ export function usePromptStash({
     noticeTone,
     stash,
     restoreLatest,
+    canRestoreOrList: !inert && count > 0,
+    restoreOrList,
     trackSend,
     reclaimCount: reclaimKeys.length,
     clearOtherSessions,

@@ -124,11 +124,9 @@ class TestAMalformedBinding:
             assert "work_report" not in said, f"{bad!r} was answered as an ownership refusal"
 
 
-# --------------------------------------------------------------------------- #
 # Two ways the gate could be skipped. Both are authorization bypasses, so each
 # gets a test that fails when the gate is skippable, not a comment saying it
 # is handled.
-# --------------------------------------------------------------------------- #
 
 
 class _Req:

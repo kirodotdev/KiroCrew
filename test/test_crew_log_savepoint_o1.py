@@ -159,9 +159,7 @@ def _reset(counts: dict[str, int]) -> None:
         counts[key] = 0
 
 
-# --------------------------------------------------------------------------- #
 # Session folds on a unit with a cut counter
-# --------------------------------------------------------------------------- #
 
 
 def test_a_session_restart_on_an_unchanged_log_reads_nothing_below_the_savepoint(work):
@@ -276,9 +274,7 @@ def test_a_session_savepoint_is_refused_when_its_segment_is_replaced():
     assert _rendered(crew_log.fold_session(SESSION, ("usage",))) == _cold()
 
 
-# --------------------------------------------------------------------------- #
 # A legacy unit: no cut counter
-# --------------------------------------------------------------------------- #
 
 
 def _legacy() -> CrewLog:
@@ -324,7 +320,8 @@ def _rewrite_first_credit(path) -> None:
     path.write_bytes(data[:index] + b'"credits":0.7' + data[index + len(b'"credits":0.5') :])
     # A distinct mtime, set explicitly: a same-size write inside one coarse timestamp tick
     # would otherwise leave the file's fingerprint unchanged.
-    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+    # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
 
 
 def test_a_legacy_unit_edited_deep_then_appended_is_detected(work):
@@ -405,9 +402,7 @@ def test_a_replaced_legacy_unit_is_detected(work):
     assert _rendered(resumed) == _cold()
 
 
-# --------------------------------------------------------------------------- #
 # The eager warm path: a savepoint write from the state already held
-# --------------------------------------------------------------------------- #
 
 
 def test_eager_advances_that_earn_writes_cost_only_the_new_entries(work, monkeypatch):
@@ -434,9 +429,7 @@ def test_eager_advances_that_earn_writes_cost_only_the_new_entries(work, monkeyp
     assert _rendered(crew_log.fold_session(SESSION, names), ("usage",)) == _cold()
 
 
-# --------------------------------------------------------------------------- #
 # Slot folds
-# --------------------------------------------------------------------------- #
 
 
 def _slot_read(units: tuple[str, ...]) -> dict[str, Any]:

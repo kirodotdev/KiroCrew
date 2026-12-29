@@ -9,6 +9,8 @@ import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 
 import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
 import { markSlotUnread, sseSlots } from '../../store/dashboardSlice'
+import { setActiveId } from '../../store/instancesSlice'
+import { setSheetCoversTranscript } from '../../lib/sheetCover'
 import { setSlotStatusDetail, sseChatMessage, sseToolActivity, sseToolResult, syncSlotRunningFromServer } from '../../store/chatSlice'
 import { PILL_ACTIVITY_MAX_CHARS } from './pillActivity'
 import { i18next } from '../../i18n/all'
@@ -492,6 +494,34 @@ describe('MembersPage unread drain', () => {
     )
   })
 
+  type PageStore = Awaited<ReturnType<typeof renderPage>>['store']
+  it.each([
+    ['an SSH Crew in front', (store: PageStore, on: boolean) => store.dispatch(setActiveId(on ? 'ssh-1' : null))],
+    ["the bell's detail card a banner tap opened from under it", (_store: PageStore, on: boolean) => setSheetCoversTranscript(on, on)],
+  ] as const)('%s covers the thread: its flag stays lit until the cover goes', async (_name, cover) => {
+    const { store } = await renderPage()
+    fireEvent.click(await rosterRow('oncall'))
+    await waitFor(() => expect(getViewedThreadSlot()).toBe('member-oncall'), PANE_READY)
+    act(() => { cover(store, true) })
+    expect(getViewedThreadSlot()).toBeNull()
+    act(() => { store.dispatch(markSlotUnread('member-oncall')) })
+    expect(store.getState().dashboard.unreadSlots).toContain('member-oncall')
+    act(() => { cover(store, false) })
+    await waitFor(() => expect(store.getState().dashboard.unreadSlots).not.toContain('member-oncall'))
+    expect(getViewedThreadSlot()).toBe('member-oncall')
+  })
+
+  it("with Local in front, the bell's detail card leaves the thread read, as on main", async () => {
+    const { store } = await renderPage()
+    fireEvent.click(await rosterRow('oncall'))
+    await waitFor(() => expect(getViewedThreadSlot()).toBe('member-oncall'), PANE_READY)
+    act(() => { setSheetCoversTranscript(true) })
+    expect(getViewedThreadSlot()).toBe('member-oncall')
+    act(() => { store.dispatch(markSlotUnread('member-oncall')) })
+    await waitFor(() => expect(store.getState().dashboard.unreadSlots).not.toContain('member-oncall'))
+    act(() => { setSheetCoversTranscript(false) })
+  })
+
   it('drains ONLY the mounted thread — other slots keep their unread flags', async () => {
     const { store } = await renderPage()
     act(() => {
@@ -664,6 +694,23 @@ describe('MembersPage identity pill and Profile entry', () => {
       store.dispatch(sseSlots([{ key: 'member-oncall', mode: 'member', running: false, messages: 2 }] as never))
     })
     expect(line).toHaveAttribute('data-activity', 'idle')
+  })
+
+  it('the pill prioritizes an approval on the second concurrent wake', async () => {
+    const { store } = await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
+    fireEvent.click(await rosterRow('oncall'))
+    await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+    const thread = { key: 'member-oncall', mode: 'member', agent: 'oncall', running: false, messages: 0 }
+    const working = { key: 'resp-g-wabc', agent: 'oncall', running: true, messages: 1 }
+    const approving = { key: 'resp-g-wdef', agent: 'oncall', running: true, messages: 1, pending_approval: true }
+    act(() => { store.dispatch(sseSlots([thread, working, approving])) })
+
+    const line = screen.getByTestId('member-pill-activity')
+    expect(line.textContent).toBe('Approval needed')
+    expect(screen.getByTestId('member-pill-activity-sr').textContent).toBe('Approval needed')
+
+    act(() => { store.dispatch(sseSlots([thread, working, { ...approving, pending_approval: false }])) })
+    expect(line.textContent).toBe('Working')
   })
 
   it.each(['streaming', 'tool'] as const)('preparing shows Working instead of a stale %s status', async (kind) => {

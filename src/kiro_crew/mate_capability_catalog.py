@@ -31,14 +31,19 @@ from typing import Any
 # The worker spec this catalog reads; one name here, so a test can stand in for it.
 from kiro_crew.mate_worker import member_worker_spec as worker_spec  # noqa: F401
 from kiro_crew.mate_worker import server_selectors
+from kiro_crew.mcp_provenance import ASK_TOOLS_KEY, MOUNT_ONLY_KEY
 from kiro_crew.validation import MAX_TRIGGER_SKILL_KEY_LEN
 
 logger = logging.getLogger(__name__)
 
 #: Server-entry keys a crewmate file's capability edit does not take on a
 #: transport (``mate_capabilities._apply_operations`` refuses ``autoApprove``;
-#: the rest are per-scope switches the gateway's own copy carries).
-_TRANSPORT_DROP = frozenset({"autoApprove", "disabled", "disabledTools"})
+#: the rest are per-scope switches the gateway's own copy carries, and the MCP
+#: page's records that a change card added the server, ``MOUNT_ONLY_KEY``, and which
+#: tools ask, ``ASK_TOOLS_KEY``).
+_TRANSPORT_DROP = frozenset(
+    {"autoApprove", "disabled", "disabledTools", MOUNT_ONLY_KEY, ASK_TOOLS_KEY}
+)
 
 #: Where an addition comes from.
 SOURCE_GATEWAY = "gateway"
@@ -48,10 +53,12 @@ SOURCE_REGISTRY = "registry"
 class AdditionError(ValueError):
     """An addition the conductor named that cannot become a card."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, fix: str = "") -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        #: Where the person fixes it, when the refusal names a place (``fix_link``).
+        self.fix = fix
 
 
 def _strings(value: Any) -> list[str]:
@@ -176,11 +183,226 @@ def session_unusable(report: dict[str, Any] | None) -> dict[str, str]:
     failures = report.get("failures")
     reasons = failures if isinstance(failures, dict) else {}
     unusable: dict[str, str] = {}
+    # The host's and the owner's own decisions first (``McpSessionReport.not_ready``),
+    # so a state wins over any bucket that also names the server.
+    states = report.get("states")
+    for state, how in _STATE_HOW:
+        for name in _strings(states.get(state) if isinstance(states, dict) else None):
+            unusable.setdefault(name, how)
     for bucket, how in _UNUSABLE:
         for name in _strings(report.get(bucket)):
             signed_out = bucket == "failed" and is_recoverable_auth_failure(reasons.get(name))
             unusable.setdefault(name, _SIGNED_OUT if signed_out else how)
+    withheld = report.get("withheld")
+    for name, code in (withheld.items() if isinstance(withheld, dict) else ()):
+        if isinstance(name, str) and code in _WITHHELD_HOW:
+            unusable.setdefault(name, _WITHHELD_HOW[code])
     return unusable
+
+
+#: How a server Kiro Crew withheld from the session is named, by the report's reason
+#: code (``McpSessionReport.withheld``), and where the person fixes it
+#: (:func:`fix_link`): ``"mcp"`` is the dashboard's MCP Servers page, ``"setting"``
+#: the Settings row that opens the server's ``spec_gate``.
+_REGISTRY_HOW = "kept out by your MCP registry"
+_FEATURE_OFF_HOW = "its feature is off"
+_NAME_REFUSED_HOW = "pi refuses its name (letters, digits, - and _ only)"
+_TRANSPORT_REFUSED_HOW = (
+    "pi rejects an sse url, and would expand a ${...} or a leading ! in its env or headers"
+)
+_WITHHELD_HOW = {
+    "registry": _REGISTRY_HOW,
+    "switched_off": "switched off in an MCP config",
+    "insecure_url": "its url is not https",
+    "stub_withdrawn": "removed by the worker's latest settings",
+    "feature_off": _FEATURE_OFF_HOW,
+    "policy": "your organization's policy does not allow it",
+    "no_transport": "it has no command or url",
+    "tool_limit": "one of its tools is switched off, and this harness cannot switch off one tool",
+    "name_refused": _NAME_REFUSED_HOW,
+    "transport_refused": _TRANSPORT_REFUSED_HOW,
+    "settings_ungoverned": (
+        "the worker's folder has a .claude/settings.local.json Kiro Crew does not govern; "
+        "a new session in another folder gets it"
+    ),
+}
+_SWITCHED_OFF_HOW = "switched off"
+#: The ``states`` of a report that the host or the owner decided, and how each is named.
+_STATE_HOW = (
+    ("registry_dropped", _REGISTRY_HOW),
+    ("disabled", _SWITCHED_OFF_HOW),
+)
+#: The enterprise MCP governance guide: where a registry's catalog is set up.
+GOVERNANCE_GUIDE_URL = (
+    "https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/enterprise-mcp-governance.md"
+)
+_FIX_AT = {
+    _REGISTRY_HOW: "guide",
+    "switched off in an MCP config": "mcp",
+    "its url is not https": "mcp",
+    "removed by the worker's latest settings": "mcp",
+    _SWITCHED_OFF_HOW: "mcp",
+    "it has no command or url": "mcp",
+    "one of its tools is switched off, and this harness cannot switch off one tool": "mcp",
+    _NAME_REFUSED_HOW: "mcp",
+    _TRANSPORT_REFUSED_HOW: "mcp",
+    _FEATURE_OFF_HOW: "setting",
+}
+
+
+def _gate_setting_route(server: str) -> str:
+    """The Settings route of the row that opens managed *server*'s ``spec_gate``, or ``""``.
+
+    The managed entry names the row by its settings-registry id (``spec_gate_setting``,
+    the id ``find_setting`` returns), and the route is that registry row's own.
+    """
+    from kiro_crew import agent
+    from kiro_crew.dashboard import change_cards
+
+    setting = (agent._MANAGED_MCP_SERVERS.get(server) or {}).get("spec_gate_setting")
+    for entry in change_cards.settings_registry():
+        if entry["id"] == setting and isinstance(entry.get("route"), str):
+            return entry["route"]
+    return ""
+
+
+def fix_link(how: str, server: str = "") -> str:
+    """Where a person fixes *server*, named *how* (:func:`session_unusable`), or ``""``.
+
+    The governance guide for a registry withhold; on the dashboard, the MCP Servers
+    page for a switch or a url, and for a closed feature gate the Settings row that
+    opens *server*'s gate (:func:`_gate_setting_route`). ``""`` when no dashboard
+    origin is configured or *server* names no such row. Blocking (the origin is read
+    from config).
+    """
+    at = _FIX_AT.get(how)
+    if at == "guide":
+        return GOVERNANCE_GUIDE_URL
+    if at not in ("mcp", "setting"):
+        return ""
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.dashboard.urls import dashboard_origin
+
+        path = "/mcp" if at == "mcp" else _gate_setting_route(server)
+        # The one normaliser every outbound dashboard link uses: a bare
+        # ``host:port`` gets its scheme, so the link opens.
+        origin = dashboard_origin(str(KiroCrewConfig.load().dashboard.url or ""))
+    except Exception:  # noqa: BLE001 - no origin is no link
+        logger.debug("no dashboard origin for the fix link", exc_info=True)
+        return ""
+    return f"{origin}{path}" if origin and path else ""
+
+
+#: The key :func:`worker_unusable` files a server under when the worker's spec decides
+#: it (:func:`spec_unusable`), beside the live workers' session keys.
+SPEC_KEY = "worker kit"
+
+
+def spec_unusable(spec: dict[str, Any], member: str) -> dict[str, str]:
+    """``{server: how}`` for each server a worker session of *member* on *spec* will not get.
+
+    Decided from the spec before any session starts, by the start's own rule for the
+    harness *member*'s workers run on (``mate_worker.crewmate_worker_backend``): KAS
+    (``kas_spec_projection.spec_withheld``, and each entry the spec itself switches
+    off, which KAS is never handed), or claude and codex, which are handed a
+    session array (``session_mcp_withheld.spec_withheld``). So the hand-off line,
+    ``find_capabilities`` and ``request_capabilities`` say it on a worker that has not
+    run yet, between its turns and after it closed. Empty on any other harness. A live
+    session's report adds what only a start learns (:func:`session_unusable`).
+    Blocking (reads the config and the MCP config scopes).
+    """
+    from kiro_crew.agent_sdk.array_withheld import array_spec_withheld
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.kas_withheld import spec_withheld
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT, crewmate_worker_backend
+    from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+
+    try:
+        backend = crewmate_worker_backend(KiroCrewConfig.load(), member)
+        if backend == ACP_BACKEND_KAS:
+            held = spec_withheld(MATE_WORKER_AGENT, spec)
+        else:
+            held = array_spec_withheld(MATE_WORKER_AGENT, spec, backend)
+    except Exception:  # noqa: BLE001 - an unreadable config leaves the live reports to say it
+        logger.warning("could not read what the worker spec withholds", exc_info=True)
+        return {}
+    unusable = {name: _WITHHELD_HOW[code] for name, code in held if code in _WITHHELD_HOW}
+    if backend == ACP_BACKEND_KAS:
+        # KAS is never handed an entry the spec itself switches off
+        # (``kas_agents_mcp_servers._project_mcp_servers``), and the projection's record
+        # leaves that switch to the live report's ``states.disabled``. Before a session
+        # reports, name it as that report will; claude and codex name it in ``held``.
+        # shortcut: an mcp.json server of the same name that KAS still starts itself
+        # (a Crew or mandatory name; a Bot's worker spec never opts in to the rest)
+        # runs anyway; read the start's settings files here if that case is seen.
+        for name, entry in _servers(spec.get("mcpServers")).items():
+            if mcp_entry_is_muted(entry):
+                unusable[name] = _SWITCHED_OFF_HOW
+    return unusable
+
+
+def worker_unusable(
+    spec: dict[str, Any], reports: dict[str, Any], member: str = ""
+) -> dict[str, dict[str, str]]:
+    """``{server: {key: how}}`` for *spec*'s servers a worker cannot use.
+
+    The spec's own answer for *member* first, under :data:`SPEC_KEY` (:func:`spec_unusable`;
+    none without a *member*), then
+    each live worker session's, under its key: *reports* maps each live worker's key
+    to its MCP report payload (``crewmate_dispatch_capabilities.live_worker_reports``),
+    read through :func:`session_unusable`. Only servers *spec* mounts
+    (:func:`_mounted`), so a server neither records is never named.
+    """
+    mounted = _mounted(spec)
+    out: dict[str, dict[str, str]] = {}
+    for name, how in (spec_unusable(spec, member) if member else {}).items():
+        if name in mounted:
+            out.setdefault(name, {})[SPEC_KEY] = how
+    for key in sorted(reports):
+        for name, how in session_unusable(reports[key]).items():
+            if name in mounted:
+                out.setdefault(name, {})[key] = how
+    return out
+
+
+def unusable_omitted(reports: dict[str, Any]) -> dict[str, int]:
+    """``{worker session key: N}`` for each report that names fewer unusable servers
+    than it knows of: its withhold record's cut (``withheld_omitted``) plus the
+    report's own (``states_omitted``). Workers with nothing cut are left out."""
+    out: dict[str, int] = {}
+    for key in sorted(reports):
+        report = reports[key] if isinstance(reports[key], dict) else {}
+        n = sum(
+            v
+            for v in (report.get("withheld_omitted"), report.get("states_omitted"))
+            if type(v) is int and v > 0
+        )
+        if n:
+            out[key] = n
+    return out
+
+
+def joined_how(sessions: dict[str, str]) -> str:
+    """Every distinct way *sessions* (worker key -> how) name one server, joined."""
+    return "; ".join(dict.fromkeys(sessions[key] for key in sorted(sessions)))
+
+
+def fix_links(sessions: dict[str, str], server: str = "") -> str:
+    """Every distinct place (:func:`fix_link`) that fixes the ways *sessions* name
+    *server*, one per line."""
+    links = (fix_link(sessions[key], server) for key in sorted(sessions))
+    return "\n".join(dict.fromkeys(link for link in links if link))
+
+
+def already_has_not_loaded(name: str, how: str) -> str:
+    """``request_capabilities``' refusal for a server the worker has that its session lacks."""
+    from kiro_crew import crewmate_prompts
+
+    return crewmate_prompts.fill(
+        "capabilities.already_has_not_loaded", server=_summary_names([name]), how=how
+    )
 
 
 def unusable_line(spec: dict[str, Any], unusable: dict[str, str]) -> str:
@@ -215,7 +437,7 @@ def sign_in_servers(spec: dict[str, Any], unusable: dict[str, str]) -> list[str]
 
     Only a name already in the summary's plain character set: the line asks the owner
     to send it verbatim, and a name the summary would cut or rewrite names no server
-    (``session_handle_mcp.text_names_mcp_server`` matches the whole name). The session
+    (``session_handle_mcp_ask.text_names_mcp_server`` matches the whole name). The session
     report bounds each name's length (``mcp_session_report.NAME_CAP``).
     """
     mounted = _mounted(spec)
@@ -244,7 +466,10 @@ def sign_in_line(names: list[str], where: str) -> str:
 
 
 def dispatch_summary(
-    spec: dict[str, Any], catalog: dict[str, str], report: dict[str, Any] | None = None
+    spec: dict[str, Any],
+    catalog: dict[str, str],
+    report: dict[str, Any] | None = None,
+    member: str = "",
 ) -> str:
     """Short lines for a conductor's hand-off result: what its worker can use and what it lacks.
 
@@ -253,11 +478,14 @@ def dispatch_summary(
     servers are, and which servers this gateway has loaded that the worker
     lacks and the user has not switched off. The registry stays on demand. Names are cut to a plain character set
     and a bounded count, so a server name cannot carry text into the result.
-    A server of the worker's that its session's MCP *report* says it cannot use
-    is named on its own line (:func:`unusable_line`) instead of among them.
+    A server of the worker's that its spec withholds from *member*'s workers
+    (:func:`spec_unusable`; none without a *member*) or its
+    session's MCP *report* says it cannot use is named on its own line (:func:`unusable_line`) instead of among them.
     Blocking (the gateway list reads the MCP config).
     """
-    unusable = session_unusable(report)
+    unusable = spec_unusable(spec, member) if member else {}
+    for name, how in session_unusable(report).items():
+        unusable.setdefault(name, how)
     has = [
         row["name"] for row in worker_has(spec, catalog)["servers"] if row["name"] not in unusable
     ]
@@ -457,7 +685,8 @@ def transport_for_file(spec: dict[str, Any] | None) -> dict[str, Any] | None:
     Drops the per-scope switches a file's edit does not take (``autoApprove``,
     ``disabled``, ``disabledTools``): approvals travel as ``allowedTools``
     operations, and the user's per-tool switches reach the worker on their own
-    (:func:`kiro_crew.mate_worker.globally_disabled_refs`).
+    (:func:`kiro_crew.mate_worker.globally_disabled_refs`). The mount-only stamp
+    goes too: it is the MCP page's bookkeeping, not part of the launch.
     """
     if not isinstance(spec, dict):
         return None
@@ -495,13 +724,14 @@ def skill_operation(skill: str) -> dict[str, Any]:
 #: The most additions one request may name.
 MAX_ADDITIONS = 8
 _ORIGIN_ID_MAX = 200
+ORIGIN_NAME_MAX = 60
 
 
 def clean_origins(value: Any) -> dict[str, dict[str, str]]:
     """A ``crewmate.capabilities`` card's ``origins``, validated.
 
     ``{server: {"source": "gateway"}}`` or ``{server: {"source": "registry",
-    "registry_id": id}}``. The gateway writes it (the handler resolving a
+    "registry_id": id, "registry_name"?: the MCP source it was found in}}``. The gateway writes it (the handler resolving a
     conductor's additions); a card shows it only where the gateway can still
     vouch for it (:func:`origin_rows`). Raises ``ValueError`` on any other shape.
     """
@@ -515,14 +745,18 @@ def clean_origins(value: Any) -> dict[str, dict[str, str]]:
         if source == SOURCE_GATEWAY and set(origin) == {"source"}:
             out[name] = {"source": SOURCE_GATEWAY}
             continue
-        rid = origin.get("registry_id")
+        rid, found_in = origin.get("registry_id"), origin.get("registry_name", "")
         if (
             source == SOURCE_REGISTRY
-            and set(origin) == {"source", "registry_id"}
+            and set(origin) <= {"source", "registry_id", "registry_name"}
             and isinstance(rid, str)
             and 0 < len(rid) <= _ORIGIN_ID_MAX
+            and isinstance(found_in, str)
+            and len(found_in) <= ORIGIN_NAME_MAX
         ):
             out[name] = {"source": SOURCE_REGISTRY, "registry_id": rid}
+            if found_in:
+                out[name]["registry_name"] = found_in
             continue
         raise ValueError("an origin is {source: gateway} or {source: registry, registry_id}")
     return out
@@ -588,7 +822,8 @@ def origin_rows(
             where = "this gateway's MCP servers (already loaded here)"
         elif origin.get("source") == SOURCE_REGISTRY:
             where = (
-                "the MCP registry ("
+                display(origin.get("registry_name") or "the MCP registry")
+                + " ("
                 + display(origin["registry_id"])
                 + "), installed into this Bot only"
             )
@@ -623,7 +858,7 @@ def addition_summary(
 
     Each row carries an ``addition`` the dashboard words in the reader's
     language: ``{"kind": "server", "name", "origin", "auto_approve"}`` (plus
-    ``registry_id`` for a registry install, and ``auto_approve_all`` when the
+    ``registry_id`` and ``registry_name`` for a registry install, and ``auto_approve_all`` when the
     draft grants the whole server) or ``{"kind": "skill", "name"}``.
     ``origin`` follows :func:`origin_rows`: ``gateway`` only for a server this
     gateway runs as the draft has it, ``registry`` for a registry install,
@@ -647,6 +882,7 @@ def addition_summary(
             elif origin.get("source") == SOURCE_REGISTRY:
                 addition["origin"] = SOURCE_REGISTRY
                 addition["registry_id"] = display(origin["registry_id"])
+                addition["registry_name"] = display(origin.get("registry_name", ""))
             else:
                 addition["origin"] = "card"
             addition["auto_approve"] = sorted(granted.get(name) or [])

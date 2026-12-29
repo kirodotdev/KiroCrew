@@ -11,6 +11,9 @@ import asyncio
 from typing import Any
 
 from kiro_crew.acp.session_provider import AcpSessionProvider
+from kiro_crew.acp.types import EVENT_TEXT_CHUNK, AcpEvent
+
+A, B = (AcpEvent(kind=EVENT_TEXT_CHUNK, text=text) for text in "ab")
 
 
 class _Handle:
@@ -79,24 +82,24 @@ def test_pending_is_the_handles_answer():
 
 
 def test_an_unsolicited_turn_streams_under_the_claim_and_ends_it():
-    handle = _Handle(events=["a", "b"])
+    handle = _Handle(events=[A, B])
     provider = _provider(handle)
 
     async def _go() -> list[Any]:
         return [event async for event in provider.stream_unsolicited(7)]
 
-    assert asyncio.run(_go()) == ["a", "b"]
+    assert asyncio.run(_go()) == [A, B]
     assert handle.timeouts == [7]
     assert provider.claims == ["claim"]
     assert provider.ended == ["claim"]
 
 
 def test_a_stream_closed_early_still_ends_the_claim():
-    provider = _provider(_Handle(events=["a", "b"]))
+    provider = _provider(_Handle(events=[A, B]))
 
     async def _go() -> None:
         stream = provider.stream_unsolicited()
-        assert await stream.__anext__() == "a"
+        assert await stream.__anext__() == A
         await stream.aclose()
 
     asyncio.run(_go())

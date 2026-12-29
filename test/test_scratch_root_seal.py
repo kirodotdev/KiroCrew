@@ -74,9 +74,7 @@ _MS_BIND = 4096
 _MS_REC = 16384
 
 
-# --------------------------------------------------------------------------- #
 # The planner, against a literal host.
-# --------------------------------------------------------------------------- #
 
 _HOME = "/srv/u"
 _ROOT = f"{_HOME}/.kiro/crew/scratch"
@@ -170,9 +168,7 @@ def test_seatbelt_needs_no_seal_and_already_denies_the_write() -> None:
     assert deny in profile.splitlines()
 
 
-# --------------------------------------------------------------------------- #
 # The planner, through the live host adapter.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -343,9 +339,7 @@ def test_the_seatbelt_host_lists_nothing_to_seal(live_home: Path) -> None:
     assert host.sealed_mask_dirs == ()
 
 
-# --------------------------------------------------------------------------- #
 # The launcher, driven through its stages.
-# --------------------------------------------------------------------------- #
 
 
 class _Scratch:
@@ -719,9 +713,7 @@ def test_every_stage_after_the_seal_leaves_the_sealed_stand_in_untouched(tmp_pat
     assert not (aws / "credentials").exists()
 
 
-# --------------------------------------------------------------------------- #
 # The launcher's own temp directory, when no stand-in root qualifies.
-# --------------------------------------------------------------------------- #
 
 
 class _SealingLibc(CoveringLibc):
@@ -888,6 +880,8 @@ def test_the_private_stage_is_made_outside_the_sealed_root_and_leaves_nothing_be
     # The stand-in libc mounts nothing, so the stage stays a plain directory; the
     # fresh-mount check is what a real tmpfs passes, and is pinned to that answer.
     monkeypatch.setattr(program, "_covers_device", lambda _fd, _dev: True)
+    # No system temp directory holds the stage either, so it is made in tempfile's.
+    monkeypatch.setattr(program, "_STAGE_PARENT_DIRS", ())
     libc = _StagingLibc()
     run = _no_root_launch(
         tmp_path,

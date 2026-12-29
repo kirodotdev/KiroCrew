@@ -1,0 +1,2 @@
++34
+The credential plan reads a text in two more ways (NFKC, and a line-broken or concatenated link token joined), so a full-width or wrapped spelling of the token is masked. The readings and stream holds live in redaction_structured/, which this budget does not count; the 34 lines are the reader list, its gate, the callable branch, the fail-closed reader error path, and the spans that replace only the stretches the joined reading did not read in redaction.py.

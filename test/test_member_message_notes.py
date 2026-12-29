@@ -257,6 +257,29 @@ class TestChannel:
         [note] = _member_notes(state)
         assert "silenced" not in note
 
+    @pytest.mark.parametrize(
+        ("content", "exempt"),
+        [("Which draft should I send?\n[OPTIONS: Short | Long]", True), ("Sent.", False)],
+        ids=["offers-choices", "plain"],
+    )
+    def test_only_a_reply_that_offers_choices_is_exempt_from_do_not_disturb(
+        self, monkeypatch, tmp_path, content, exempt
+    ):
+        # The sink reads the flag off the note and drops it, so assert the payload built.
+        state = _make_state(monkeypatch, tmp_path)
+        pushed: list = []
+        real_push = state.notification_bus.push
+        monkeypatch.setattr(
+            state.notification_bus, "push", lambda p: (pushed.append(p), real_push(p))[1]
+        )
+        _land(state, _bind(), _row("assistant", content))
+        [payload] = pushed
+        # Decided from the reply row as stored, marker and all.
+        assert payload.body == content
+        assert getattr(payload, "dnd_exempt", None) is exempt
+        [note] = _member_notes(state)
+        assert "dnd_exempt" not in note
+
     @pytest.mark.asyncio
     async def test_settings_lists_the_channel_as_mutable(self, monkeypatch, tmp_path):
         state = _make_state(monkeypatch, tmp_path)

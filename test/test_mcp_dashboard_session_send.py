@@ -102,6 +102,28 @@ class TestOutcomeReports:
         assert "pending-steer" in out
         assert "Queued" not in out and "Steered" not in out
 
+    def test_a_held_steer_reply_names_the_unconfirmed_ending(self) -> None:
+        """A held steer can also end ``unconfirmed``: neither delivered nor queued.
+        A reply that only says "do not re-send it" leaves the sender waiting on a
+        steer that will never run."""
+        out, _ = _send(
+            {"target": "chat-2", "message": "stop that", "steer": True},
+            {
+                "ok": True,
+                "target": "chat-2",
+                "started": False,
+                "steered": False,
+                "pending_steer": True,
+                "steer_id": "abc",
+                "steer_state": "pending-steer",
+            },
+        )
+        assert "Do not re-send it while it reads pending-steer, delivered or queued." in out
+        assert "unconfirmed@<time>" in out
+        assert "it may not have run and it is not queued" in out
+        assert "session_read_message" in out
+        assert "send it again if the target did not act on it" in out
+
     def test_a_re_sent_steer_still_on_its_way_is_reported_as_such(self) -> None:
         out, _ = _send(
             {"target": "chat-2", "message": "stop that", "steer": True},
@@ -125,6 +147,37 @@ class TestOutcomeReports:
         )
         assert "Queued" in out
         assert "steer" not in out.lower()
+
+    def test_a_send_whose_fence_lift_was_not_saved_says_the_save_is_unconfirmed(self) -> None:
+        out, _ = _send(
+            {"target": "chat-2", "message": "continue"},
+            {
+                "ok": True,
+                "target": "chat-2",
+                "started": True,
+                "steered": False,
+                "fence_lift_unconfirmed": True,
+            },
+        )
+        assert "started a turn" in out
+        assert "fence lift save was not confirmed" in out
+        assert "That alone is no reason to send again" in out
+
+    def test_a_pending_steer_whose_fence_lift_was_not_saved_claims_no_delivery(self) -> None:
+        out, _ = _send(
+            {"target": "chat-2", "message": "continue", "steer": True},
+            {
+                "ok": True,
+                "target": "chat-2",
+                "steered": False,
+                "pending_steer": True,
+                "steer_id": "s-1",
+                "fence_lift_unconfirmed": True,
+            },
+        )
+        assert "pending-steer" in out
+        assert "fence lift save was not confirmed" in out
+        assert "Note: delivered" not in out and "do not send it again" not in out
 
 
 class TestSchema:

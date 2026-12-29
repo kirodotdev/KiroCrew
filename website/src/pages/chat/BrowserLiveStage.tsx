@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { motion, useReducedMotion } from 'framer-motion'
 import { ChevronDown, ExternalLink, Globe, Hand, History, Lock, Maximize, Minimize, Play } from 'lucide-react'
 
 import { Btn } from '../../components/ui'
@@ -17,6 +16,7 @@ import { activeEvent, currentStep, frameAt, frameForAction, prevOffset, useRecor
 import { browserStageStore, type BrowserStage } from '../../hooks/useBrowserLive.stage'
 import BrowserLiveCardCanvas, { type BrowserLiveCanvasHandle } from './BrowserLiveCardCanvas'
 import { browserLabel, hostOf, openTarget } from './BrowserLiveCardViews'
+import { LiveBadge } from './liveCardShell'
 import { PictureBox, ReplayCanvas, ReplayOverlay } from './BrowserLiveReplayStage'
 import { BrowserLiveHandbackBar } from './BrowserLiveHandback'
 import { BrowserLiveLoopLine } from './BrowserLiveLoop'
@@ -86,10 +86,12 @@ export interface BrowserLiveStageProps {
   stage: BrowserStage
   /** The view is on screen (its tab is the selected one, its panel open). */
   active: boolean
+  /** The session's title, named in the header when the view shows a session
+   *  other than its host's own (a Bot's page showing one of its workers). */
+  sessionTitle?: string
 }
 
-export default function BrowserLiveStage({ sessionKey, stage, active }: BrowserLiveStageProps) {
-  const reduce = useReducedMotion()
+export default function BrowserLiveStage({ sessionKey, stage, active, sessionTitle }: BrowserLiveStageProps) {
   const instanceId = useId()
   const rootRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<BrowserLiveCanvasHandle>(null)
@@ -229,20 +231,17 @@ export default function BrowserLiveStage({ sessionKey, stage, active }: BrowserL
               <span className="sr-only sm:hidden">{i18nT('pages.chat.browserLiveCard.you_are_in_control')}</span>
             </span>
           ) : (
-            <span className="flex items-center gap-1.5 text-[12px] font-semibold text-ok whitespace-nowrap" role="status">
-              <motion.span
-                aria-hidden="true"
-                className="inline-block size-2 rounded-full bg-ok"
-                animate={reduce ? undefined : { opacity: [1, 0.35, 1] }}
-                transition={reduce ? undefined : { duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
-              />
-              {i18nT('pages.chat.browserLiveCard.live')}
-            </span>
+            <LiveBadge label={i18nT('pages.chat.browserLiveCard.live')} />
           )
         ) : (
           <span className="flex items-center gap-1.5 text-[12px] font-semibold text-text whitespace-nowrap" data-testid="browser-live-stage-replay-badge">
             <History size={14} aria-hidden="true" className="text-muted" />
             {i18nT('pages.chat.browserLiveStage.replay')}
+          </span>
+        )}
+        {sessionTitle && (
+          <span className="min-w-0 max-w-[40%] truncate text-[12px] font-semibold text-text-strong" title={sessionTitle} data-testid="browser-live-stage-session">
+            {sessionTitle}
           </span>
         )}
         <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-bg-elevated px-2.5 py-1 text-[13px]">

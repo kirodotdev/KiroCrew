@@ -108,8 +108,6 @@ _REBOUND: dict[str, dict[str, str]] = {
 _MOVE_DIGESTS: dict[str, str] = dict(row.split() for row in """
     kiro_crew.acp.client                                        e97dd3942cd81110
 
-    kiro_crew.apps.builtins.ops_mission_control.backend.routes  4676b23fcf6c0cce
-
     kiro_crew.autonudge                                         57a726a2ffc0bbaa
 
     kiro_crew.crew_log.projection                               e907682a2d87203a
@@ -122,7 +120,7 @@ _MOVE_DIGESTS: dict[str, str] = dict(row.split() for row in """
 
     kiro_crew.sandbox                                           c9e1858832fcd0e4
 
-    kiro_crew.slack.gateway                                     8beaf77ec5835169
+    kiro_crew.slack.gateway                                     b845ee06b9c469ee
     """.splitlines() if row.strip())
 
 #: Reads the rebound map from stdin, not argv: one argv string holding every facade's map

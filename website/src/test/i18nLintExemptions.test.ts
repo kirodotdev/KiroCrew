@@ -149,7 +149,6 @@ describe('paths, routes and URLs are exempt', () => {
   // untranslated user copy before the two prefix patterns were repaired.
   const machine = [
     "'/api/chat/*'", // permission-scope wildcard (PR #1276)
-    "'/api/apps/ops-mission-control/*'",
     "'/api/file_read'", // underscore
     "'/api/chat?slot=1'", // query string
     "'/api/v1/Sessions'", // capital
@@ -475,5 +474,12 @@ describe('config-path attributes', () => {
   it('exempts a configKey naming an underscored section, but not the label beside it', async () => {
     expect(await lint('export const A = () => <X configKey="session_environments.coder_url" />')).toEqual([])
     expect(await lint('export const B = () => <X configKey="session_environments.coder_url" label="Coder URL" />')).toHaveLength(1)
+  })
+})
+
+describe('tool-name leads in a call title are exempt', () => {
+  it('stays quiet on the exact leads but still reports a running label', async () => {
+    expect(await lint("const s = 'x'; export const PROBE = [`Running: @${s}/`, `mcp__${s}__`, 'mcp__kirocrew_computer__']")).toEqual([])
+    expect(await lint("export const PROBE = ['Running: 3 tools']")).toHaveLength(1)
   })
 })

@@ -6,8 +6,8 @@ created: 2026-11-13
 last-audited: 2026-11-20
 audited-at: fc89562d69
 doc-pr: 36360
-implementation-prs: [36302, 36618]
-tracking-issues: [36299]
+implementation-prs: [36302, 36618, 52138]
+tracking-issues: [36299, 52607]
 supersedes: []
 superseded-by: []
 ---
@@ -170,11 +170,13 @@ The drift read in section 2 can show that the item itself is wrong, not the
 worker. Four cases come up: the work is already on main, the item is
 mis-scoped, it needs a split, or its bar cannot be met. Section 2 only lets the
 conductor steer the worker back toward the item as written. And
-`goal-conductor/SKILL.md` (lines 576-577) says "Re-planning between rounds is
+`goal-conductor/SKILL.md` (lines 576-577) said "Re-planning between rounds is
 expected ... Re-planning mid-round is not: let the round finish." So the
-worker keeps going on a wrong item until the round ends. Today the skill
-re-plans a running item only when the person's own message invalidates it
-(section "Goal changes mid-flight"), never on the conductor's own finding.
+worker kept going on a wrong item until the round ended. At `1bfb59ea14` the
+skill re-planned a running item only when the person's own message
+invalidated it (section "Goal changes mid-flight"), never on the conductor's
+own finding. The 2026-12-14 amendment below records that main no longer has
+the round-finish rule.
 
 ### A.2 Decision
 
@@ -210,9 +212,12 @@ for promoting a `TBD` PR number. No code, tool or stored format changes.
   event, and every item closed this way as a `close` event carrying the
   reason. The conductor names each one in its next report to the owner: the
   item, the old bar or the replacement, and why.
-- **Item-level only.** This reverses SKILL:577 for one item at a time. A
-  round-level re-plan (changing the round's plan, cancelling the round, or
-  applying a changed goal) still waits for the round boundary.
+- **Any level, at once.** As first written, this reversed SKILL:577 for one
+  item at a time. Since the 2026-12-14 amendment below, a round-level re-plan
+  (changing the round's plan, cancelling the round, or applying a changed
+  goal) does not wait for the round boundary either: the conductor re-plans
+  what new evidence touches at once, mid-round as well as between rounds. The
+  two bullets above bind every such change.
 - The verdict stays `accept_eval`'s answer over the item's bar, as section 2.1
   says. The transcript still never passes or fails an item.
 
@@ -232,3 +237,48 @@ rebased on #36302 if that has landed: one paragraph after SKILL patrol step 5,
 one sentence in the shared `read_message_detail` rule, and SKILL:577 reworded
 to allow item-level re-plans. Exit criteria: the parity test passes, and the
 spec byte goldens move only for the two conductor specs.
+
+## Amendment 2026-12-14: round-level re-plans no longer wait for the round boundary
+
+This amendment follows
+[#52138](https://github.com/kirodotdev/KiroCrew/pull/52138) (merge commit
+`bfb0e0b5d059`), which shipped the rule below. It records that rule here; it
+changes no prompt or skill text. Every quote in this section was read at
+`fe90db31558`.
+
+### B.1 Problem
+
+§A.3 said a round-level re-plan "still waits for the round boundary". The
+rules on main now say the opposite, so the RFC and the shipped text disagree:
+
+- `goal-conductor/SKILL.md`, section "Close the round": "Re-planning is
+  expected at any point, mid-round as well as between rounds: on new evidence
+  (a worker's split `question` too), re-plan what it touches at once."
+- `goal-conductor/references/round-close.md` says the same in "Re-plan on new
+  evidence", and in "Goal changes mid-flight": "Apply a changed goal **as soon
+  as it changes the plan**".
+- `src/kiro_crew/agent_parts/spec_prompts.py`, rule `goal_changes`: "apply a
+  goal change as soon as it changes the plan"; rule `rounds_back_to_back`: "A
+  round is where you report, not a gate on dispatch".
+
+### B.2 Decision
+
+§A.3's third bullet now allows re-plans at any level, at any point. A round is
+where the conductor reports and decides what comes next; it is not a gate on
+re-planning.
+
+### B.3 What stays
+
+- §A.3's first two bullets bind every re-plan, item-level or round-level: a
+  corrected bar is never weaker than the goal asks, and every bar change and
+  close is in the ledger and named in the conductor's next report.
+- The verdict stays `accept_eval`'s answer over the item's bar.
+- This amendment changes when a re-plan may happen, nothing else. The plan
+  reviewer still grills a new round before it is dispatched
+  (`goal-conductor/SKILL.md`, "Close the round"), and the dispatch depth limit
+  is untouched.
+
+### B.4 Rollout
+
+None: the rule shipped in #52138. A before/after replay comparison of #52138
+has not been run yet.

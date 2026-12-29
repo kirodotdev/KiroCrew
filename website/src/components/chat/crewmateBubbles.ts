@@ -36,9 +36,10 @@
  */
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
-import { REASONING_ROLES } from '../../pages/chat/groupDisplayItems'
-import { isPendingTransientNotice } from '../../pages/chat/gatewayNotice'
+import { isRecoveryInjection, REASONING_ROLES } from '../../pages/chat/groupDisplayItems'
+import { isPendingTransientNotice, isProgramWakeFailed } from '../../pages/chat/gatewayNotice'
 import type { ChatMessage } from '../../types'
+import { isRetryNotice } from '../../lib/retryNotice'
 import { isStatusRow } from '../../app-sdk/protocol'
 import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
 
@@ -113,8 +114,9 @@ export function isCrewmateChatRow(m: ChatMessage): boolean {
   // A stop card records the person's own Stop press, so it stays drawn.
   if (m.role === 'system') return isStopCard(m)
   // Runtime notices belong to Sessions, not the conversation with a person
-  // (docs/decisions/2026-10-09-crewmate-chat-draws-messages-only.md).
-  if (m.role === 'notice') return false
+  // (docs/decisions/2026-10-09-crewmate-chat-draws-messages-only.md). A
+  // pinned-memory notice is one too, though it is written as a card.
+  if (m.role === 'notice' || isPinnedMemoryNotice(m)) return false
   // The transient-5xx ladder writes its progress under the `error` role
   // (`meta.notice = transient_retrying | transient_resuming`). A pending link
   // is a runtime notice in all but role — the gateway has already re-queued
@@ -134,10 +136,35 @@ export function isCrewmateChatRow(m: ChatMessage): boolean {
   return true
 }
 
+/** Drops each "retrying…" row (`isRetryNotice`) of a program wake that then failed: that
+ *  retry was taken off the queue, and the failure line below says so. Read upward from the
+ *  failure line over the unfiltered rows, to where the wake began: a reply, the person's
+ *  message, a stop card, another failure, or a wake of another kind. A retry above that is
+ *  another turn's and stays. Same array identity back when nothing was dropped. */
+export function withoutFailedWakeRetries(messages: ChatMessage[]): ChatMessage[] {
+  const ended = new Set<ChatMessage>()
+  messages.forEach((line, at) => {
+    if (!isProgramWakeFailed(line)) return
+    for (let i = at - 1; i >= 0; i -= 1) {
+      const m = messages[i]
+      if (isRetryNotice(m)) ended.add(m)
+      else if (bordersWake(m)) break
+    }
+  })
+  return ended.size ? messages.filter(m => !ended.has(m)) : messages
+}
+
+/** A row that is not part of the program wake that failed below it. */
+function bordersWake(m: ChatMessage): boolean {
+  if (m.role === 'assistant') return !isStatusRow(m)
+  if (m.role === 'inject') return !isRecoveryInjection(m)
+  return ['streaming', 'user', 'error', 'nudge', 'subagent', 'done'].includes(m.role) || isStopCard(m)
+}
+
 /** The rows a crewmate's chat draws, in transcript order. Same array identity
  *  back when nothing was dropped, so a memo on the result stays stable. */
 export function filterCrewmateChat(messages: ChatMessage[]): ChatMessage[] {
-  const kept = messages.filter(isCrewmateChatRow)
+  const kept = withoutFailedWakeRetries(messages).filter(isCrewmateChatRow)
   return kept.length === messages.length ? messages : kept
 }
 
@@ -201,7 +228,7 @@ export function awaitingCrewmateReply(all: ChatMessage[], sendId: string | undef
   if (i < 0 || all[i].meta?.deliveryUnconfirmed) return false
   for (let j = i + 1; j < all.length; j += 1) {
     const m = all[j]
-    if (isPendingTransientNotice(m)) continue
+    if (isPendingTransientNotice(m) || isPinnedMemoryNotice(m)) continue
     if (m.role === 'assistant' || m.role === 'error' || m.role === CARD_ROW_ROLE || isStopCard(m)) return false
     if (m.role === 'permission' && !m.meta?.resolved) return false
   }
@@ -250,9 +277,21 @@ function chained(
  *  the card store's imports). */
 const CARD_ROW_ROLE = 'card'
 
+/** The pinned-memory changes the crewmate made on purpose. Drawn here like a
+ *  saved lesson: the person asked for the pin and needs to see it landed. */
+const PINNED_BY_CREWMATE: ReadonlySet<unknown> = new Set(['pinned', 'unpinned'])
+
+/** A pinned-memory notice (`chat_cards.pinned_memory_card` with a status other
+ *  than a pin or an unpin: a memory deleted, replaced or expired). It is the
+ *  runtime talking, so this chat treats it as a notice. */
+function isPinnedMemoryNotice(m: ChatMessage): boolean {
+  const card = m.meta?.card as { surface?: unknown; status?: unknown } | undefined
+  return m.role === CARD_ROW_ROLE && card?.surface === 'pinned' && !PINNED_BY_CREWMATE.has(card.status)
+}
+
 /** A row that belongs to the crewmate's run: its speech, or its own proposal. */
 function isRunMember(m: ChatMessage): boolean {
-  return isCrewmateSpeech(m) || m.role === CARD_ROW_ROLE
+  return isCrewmateSpeech(m) || (m.role === CARD_ROW_ROLE && !isPinnedMemoryNotice(m))
 }
 
 /** A completion envelope is a turn boundary WHATEVER role carries it: a

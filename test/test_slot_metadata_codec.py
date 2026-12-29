@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import json
+from datetime import datetime
 
 import pytest
 from chat_test_helpers import _make_state
@@ -67,6 +68,8 @@ _POPULATED: dict = {
     "context_withheld": frozenset({"lessons", "memory"}),
     "crew_mode_agent": "kirocrew-conductor",
     "app_agent_owner": "pr-bulk-ops/agent-a",
+    "reply_language": "zh",
+    "session_title_notice": {"app": "ws-app", "item_id": "new-workspace", "project_dir": "/srv/p"},
     "project": "/srv/p",
     "_project_picked": True,
     "executor": "remote",
@@ -76,6 +79,7 @@ _POPULATED: dict = {
     "_turn_in_flight_prompt": PROMPT,
     "mode": "focus",
     "_created_by": "member-x",
+    "_nest_parent": "chat-parent",
     "folder_id": "folder-1",
     "_channel_folder_filed": True,
     "_origin": "cron",
@@ -95,6 +99,7 @@ _POPULATED: dict = {
     "_session_notice_marks": ["0123456789abcdef", "fedcba9876543210"],
     "forked_from": "parent-slot",
     "forked_from_created_at": "2026-01-01T00:00:00",
+    "fork_copy_end_mid": "mid-child-last-copy",
     "fork_point_mid": "mid-parent-3",
     "fork_point_ts": "2026-10-29T12:00:00Z",
     "fork_direction": "tail",
@@ -115,6 +120,9 @@ _APPLIED = {
     "turn_in_flight_generation": "turn_generation",
     "turn_in_flight_prompt": "turn_prompt",
 }
+#: Fields a save never puts on the line, whatever the slot holds: the running turn is
+#: kept in ``history_turn_state``. With the cleared value a merge writes.
+_BESIDE = {"turn_in_flight_generation": 0, "turn_in_flight_prompt": None}
 
 
 #: The key order each save form writes for the keys saved files already carry: the
@@ -157,6 +165,7 @@ _BASE_LINE_ORDER = (
     "app",
     "origin",
     "created_by",
+    "nest_parent",
     "attribution",
     "participants",
     "artifact",
@@ -218,6 +227,7 @@ _BASE_MERGE_ORDER = (
     "app",
     "origin",
     "created_by",
+    "nest_parent",
     "attribution",
     "participants",
     "linked_session_key",
@@ -319,6 +329,8 @@ def _value(slot, applied, row):
 
 
 def _expected(source, row):
+    if row.key in _BESIDE:
+        return _BESIDE[row.key]
     if row.key == "queued_prompts":
         return durable_queue_entries(source._queue)
     return _value(source, None, row) if row.key not in _APPLIED else getattr(source, row.attr)
@@ -332,6 +344,9 @@ def test_every_field_a_purpose_reads_round_trips_and_every_other_is_left_alone(
     state = _state(tmp_path, monkeypatch)
     source = _populated(state)
     meta = json.loads(json.dumps(codec.encode(source, merge=merge, folds=_slot_folds(source))))
+    # Read back as the conversation's only tab: with the source still live on it, the
+    # read-back slot would be a second tab, which never takes the title notice record.
+    state._slots.pop(source.key)
     # A recent restore shows the session list's title, which is the line's. Read
     # under the linked thread's own transcript, the file a linked slot saves to.
     own = transcript_stem(_POPULATED["linked_session_key"])
@@ -394,6 +409,7 @@ def test_the_table_declares_every_asymmetry_the_readers_had():
         "instance_id": ["recent", "restore"],
         "remote_slot": ["recent", "restore"],
         "created_by": ["recent", "restore"],
+        "nest_parent": ["recent", "restore"],
         "app": ["recent", "restore"],
         "theme_consent": ["resume"],
         "theme_consent_sha": ["resume"],
@@ -462,9 +478,16 @@ def test_both_save_forms_write_every_slot_owned_key(tmp_path, monkeypatch):
     slot = _populated(state)
     line = codec.encode(slot, folds=_full_folds(slot))
     merge = codec.encode(slot, merge=True, folds=_full_folds(slot))
-    assert sorted(SLOT_OWNED_META_KEYS - set(line)) == []
+    beside = {*_BESIDE, "turn_in_flight_anchor"}
+    assert not beside & set(line)
+    assert sorted(SLOT_OWNED_META_KEYS - beside - set(line)) == []
+    assert {key: merge[key] for key in _BESIDE} == _BESIDE
     assert (
-        sorted(SLOT_OWNED_META_KEYS - {"_type", "created_at", "last_consolidated"} - set(merge))
+        sorted(
+            SLOT_OWNED_META_KEYS
+            - {"_type", "created_at", "last_consolidated", "turn_in_flight_anchor"}
+            - set(merge)
+        )
         == []
     )
     # Each form writes in the codec's declared order...
@@ -521,7 +544,8 @@ def test_the_full_save_clears_by_absence_and_the_merge_by_a_falsy_value(tmp_path
     assert {key: merge[key] for key in cleared} == cleared
     assert not set(cleared) & set(line)
     # Identity and once-flags are never written as cleared values by either form.
-    for key in ("agent", "app", "origin", "created_by", "auto_tagged", "human_seen", "executor"):
+    identity = ("agent", "app", "origin", "created_by", "nest_parent", "auto_tagged", "human_seen")
+    for key in (*identity, "executor"):
         assert key not in merge and key not in line, key
     # The two forms differ on the default workspace.
     assert merge["workspace"] == "default" and "workspace" not in line
@@ -1087,3 +1111,60 @@ def test_the_facade_still_binds_every_name_that_moved_into_the_codec_or_its_valu
         "_validate_autocompact_pct",
     ):
         assert getattr(cp, name) is getattr(metadata_values, name), name
+
+
+#: The first row of a transcript saved before creation times were stored, naive as
+#: older builds wrote it.
+_LEGACY_FIRST_TS = "2025-01-02T03:04:05"
+
+
+@pytest.mark.asyncio
+async def test_a_line_with_no_created_at_lists_its_first_rows_time_until_a_save_stores_it(
+    tmp_path, monkeypatch
+):
+    from kiro_crew.dashboard.crew_api_chat_rows import transcript_created, unix_seconds
+
+    key = "dashboard:legacy"
+    state = _state(tmp_path, monkeypatch)
+    lines = [
+        {"_type": "metadata", "title": "Legacy"},
+        {"role": "user", "content": "hi", "ts": _LEGACY_FIRST_TS},
+        {"role": "assistant", "content": "hello", "ts": "2025-01-02T03:04:09"},
+    ]
+    state.conversation_log._path(key).write_text(
+        "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
+    )
+    meta = state.conversation_log.get_metadata(key)
+    first_row = int(datetime.fromisoformat(_LEGACY_FIRST_TS).astimezone().timestamp())
+    # What an async reader reads off the loop and hands to the read on its purpose.
+    prefetched = metadata_values.first_row_time(state.conversation_log, key, meta)
+
+    def listed(slot) -> int | None:
+        """The chat list's ``created_at`` for *slot*."""
+        return unix_seconds(transcript_created({"created": slot.created_at}, slot))
+
+    def reopened(gateway, purpose: str, **prefetched) -> int | None:
+        """``listed`` for a tab *gateway* reads, which then closes."""
+        slot, _, _ = _read_back(
+            gateway, meta, purpose, name="legacy", history_key=key, **prefetched
+        )
+        gateway._slots.pop(slot.key)
+        return listed(slot)
+
+    restarted = _state(tmp_path, monkeypatch)
+    for purpose in sorted(codec.PURPOSES):
+        # A read, the same chat opened again by an async reader, and a read after a restart.
+        times = [
+            reopened(state, purpose),
+            reopened(state, purpose, first_row_at=prefetched),
+            reopened(restarted, purpose),
+        ]
+        assert times == [first_row] * 3, purpose
+
+    slot = await cp.rehydrate_slot_from_history_async(restarted, "legacy")
+    assert slot is not None and listed(slot) == first_row
+    slot.append("user", "again", "msg msg-u")
+    slot.drain()
+    assert cp._save_slot_to_history(restarted, slot, force=True) is True
+    stored = restarted.conversation_log.get_metadata(key)["created_at"]
+    assert stored == slot.created_at and unix_seconds(stored) == first_row

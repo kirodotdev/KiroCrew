@@ -197,6 +197,11 @@ A span that failed shows its `error.type`. It prints names and timings only. Whe
 several traces match, it says how many others do; pass a trace id to pick one.
 A long trace stops after 500 rows and ends with the number of spans not shown.
 
+`kirocrew trace list` finds the key to pass: one row per trace in the same files,
+newest first, with its start, duration, span count, trace id and root span name,
+and `!` when a span of it failed. `--limit N` shows more or fewer than the default
+20, and `--json` prints the same rows as JSON.
+
 ## Joining a caller's trace
 
 A service that calls Kiro Crew over HTTP can pass its W3C `traceparent` header on

@@ -14,7 +14,9 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
+from stray_line_helpers import too_deep_to_decode
 
+from kiro_crew import platform_compat
 from kiro_crew.cron import (
     _TIMER_POLL_SECS,
     CronJob,
@@ -29,6 +31,7 @@ from kiro_crew.cron import (
     cron_expr_matches,
     validate_cron_expr,
 )
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 
 class TestCronExprMatching:
@@ -233,7 +236,8 @@ class TestCronService:
         assert status["enabled"] == 1
 
     def test_load_corrupted(self, tmp_path: Path) -> None:
-        (tmp_path / "crons.json").write_text("not json")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text("not json")
         svc = CronService(base_dir=tmp_path)
         svc._load()
         assert svc.list_jobs() == []
@@ -248,7 +252,8 @@ class TestCronService:
         ``json.JSONDecodeError`` — so a decode-error-only handler lets it
         escape into ``_sync`` and gateway startup.
         """
-        (tmp_path / "crons.json").write_bytes(b'{"jobs": [], "note": "\xff\xfe\xfd"}')
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_bytes(b'{"jobs": [], "note": "\xff\xfe\xfd"}')
         with caplog.at_level(logging.WARNING):
             svc = CronService(base_dir=tmp_path)
         assert svc.list_jobs() == []
@@ -263,7 +268,8 @@ class TestCronService:
         it escapes a decode-error tuple entirely.
         """
         depth = 100_000
-        (tmp_path / "crons.json").write_bytes(b"[" * depth + b"]" * depth)
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_bytes(b"[" * depth + b"]" * depth)
         with caplog.at_level(logging.WARNING):
             svc = CronService(base_dir=tmp_path)
         assert svc.list_jobs() == []
@@ -279,7 +285,8 @@ class TestCronService:
         guards its own read, but the constructor's ``_load()`` — and so gateway
         startup — does not.
         """
-        (tmp_path / "crons.json").mkdir()
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).mkdir()
         with caplog.at_level(logging.WARNING):
             svc = CronService(base_dir=tmp_path)
         assert svc.list_jobs() == []
@@ -298,7 +305,8 @@ class TestCronService:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """An empty-but-valid store is not a fault either."""
-        (tmp_path / "crons.json").write_text('{"jobs": []}')
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text('{"jobs": []}')
         with caplog.at_level(logging.WARNING):
             svc = CronService(base_dir=tmp_path)
         assert svc.list_jobs() == []
@@ -327,7 +335,8 @@ class TestCronService:
         ``_save()`` serialises ``self._jobs`` wholesale, so one mutation after a
         failed load persists the empty list over a store that still held jobs.
         """
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         body = {"version": 2, "jobs": [self._keeper_record()], "note": "XX"}
         path.write_bytes(json.dumps(body).encode("utf-8").replace(b"XX", b"\xff\xfe"))
         before = path.read_bytes()
@@ -345,10 +354,10 @@ class TestCronService:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Same guarantee for the ``RecursionError`` corruption class."""
-        path = tmp_path / "crons.json"
-        depth = 50_000
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         head = json.dumps({"version": 2, "jobs": [self._keeper_record()]})[:-1]
-        path.write_bytes((head + ',"deep":' + "[" * depth + "]" * depth + "}").encode("utf-8"))
+        path.write_bytes((head + ',"deep":' + too_deep_to_decode() + "}").encode("utf-8"))
         before = path.read_bytes()
 
         with caplog.at_level(logging.WARNING):
@@ -370,7 +379,8 @@ class TestCronService:
         `_merge_job_result` runs after a job has already executed, so it catches
         and degrades: the run result is lost, which beats clobbering the store.
         """
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         body = {"version": 2, "jobs": [self._keeper_record()], "note": "XX"}
         path.write_bytes(json.dumps(body).encode("utf-8").replace(b"XX", b"\xff\xfe"))
         before = path.read_bytes()
@@ -389,17 +399,18 @@ class TestCronService:
         Blocking this would be worse than the defect -- every fresh install
         would be unable to create its first cron job.
         """
-        assert not (tmp_path / "crons.json").exists()
+        assert not (tmp_path / _CRONS_FILE).exists()
         svc = CronService(base_dir=tmp_path)
         svc.add_job(name="first", message="m", every_secs=300)
 
-        assert (tmp_path / "crons.json").exists()
-        assert b'"first"' in (tmp_path / "crons.json").read_bytes()
+        assert (tmp_path / _CRONS_FILE).exists()
+        assert b'"first"' in (tmp_path / _CRONS_FILE).read_bytes()
         assert [j.name for j in CronService(base_dir=tmp_path).list_jobs()] == ["first"]
 
     def test_mutation_on_an_honestly_empty_store_still_saves(self, tmp_path: Path) -> None:
         """NC2, other half. ``{"jobs": []}`` loads fine, so it stays writable."""
-        (tmp_path / "crons.json").write_text('{"jobs": []}', encoding="utf-8")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text('{"jobs": []}', encoding="utf-8")
         svc = CronService(base_dir=tmp_path)
         svc.add_job(name="first", message="m", every_secs=300)
 
@@ -417,11 +428,15 @@ class TestCronService:
         calls: list[str] = []
 
         def recording_atomic_write(path: Path, content: str, **kwargs: object) -> None:
-            calls.append("atomic_write")
-            observed.update(kwargs)
+            if Path(path).name == "crons.json":  # not the grant vouch (auto_vouch)
+                calls.append("atomic_write")
+                observed.update(kwargs)
             real_atomic_write(path, content, **kwargs)
 
         def recording_fsync_dir(path: Path | str, *, best_effort: bool = False) -> None:
+            if Path(path).name != "cron-store":  # the grant vouch syncs its own directories
+                real_fsync_dir(path, best_effort=best_effort)
+                return
             calls.append("fsync_dir")
             observed["fsync_dir"] = Path(path)
             observed["best_effort"] = best_effort
@@ -434,7 +449,7 @@ class TestCronService:
         svc.add_job(name="durable", message="m", every_secs=300)
 
         assert observed["fsync"] is True
-        assert observed["fsync_dir"] == tmp_path
+        assert observed["fsync_dir"] == tmp_path / "cron-store"
         assert observed["best_effort"] is True
         assert calls == ["atomic_write", "fsync_dir"]
 
@@ -444,7 +459,8 @@ class TestCronService:
         A guard that survives the repair would leave the store permanently
         unwritable -- the same class of harm as blocking a fresh install.
         """
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'{"jobs": [], "note": "\xff\xfe"}')
         svc = CronService(base_dir=tmp_path)
         with pytest.raises(CronStoreUnreadable):
@@ -532,7 +548,8 @@ class TestCronService:
                 }
             ],
         }
-        (tmp_path / "crons.json").write_text(json.dumps(data))
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps(data))
         svc = CronService(base_dir=tmp_path)
         svc._load()
         assert svc.list_jobs()[0].approval_mode == ""
@@ -568,7 +585,8 @@ class TestCronService:
                 }
             ],
         }
-        (tmp_path / "crons.json").write_text(json.dumps(data))
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps(data))
         svc = CronService(base_dir=tmp_path)
         svc._load()
         assert svc.list_jobs()[0].model == ""
@@ -712,7 +730,8 @@ class TestLastResultTimestamp:
                 }
             ],
         }
-        (tmp_path / "crons.json").write_text(json.dumps(data))
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps(data))
         svc = CronService(base_dir=tmp_path)
         svc._load()
         loaded = svc.list_jobs()[0]
@@ -736,7 +755,8 @@ class TestTimerRestoreOnLoad:
     """Verify that _load() restores timers for active jobs when running."""
 
     def _write_jobs(self, tmp_path: Path, jobs: list[dict]) -> None:
-        (tmp_path / "crons.json").write_text(json.dumps({"version": 1, "jobs": jobs}))
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps({"version": 1, "jobs": jobs}))
 
     def _make_job(self, *, enabled: bool = True, job_id: str = "abc123") -> dict:
         return {
@@ -1067,7 +1087,7 @@ class TestCancelAgainstFinishedTask:
         stale_claim = svc._claims[job.id] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - 3600,
-            started_monotonic=time.monotonic() - 3600,
+            started_monotonic=platform_compat.awake_now() - 3600,
             jitter=0.0,
             task=stale,
         )
@@ -1365,14 +1385,40 @@ class TestComputeNextRunTs:
         )
         assert compute_next_run_ts(job, now=now) == future_ts
 
-    def test_at_schedule_past_returns_none(self) -> None:
+    def test_an_enabled_at_schedule_past_its_time_is_due_now(self) -> None:
+        # Still enabled, the one-shot is still queued: the timer attempts it now.
         job = CronJob(
             id="j1",
             name="test",
             message="msg",
             schedule=CronSchedule(kind="at", at_ts=1000.0),
         )
-        assert compute_next_run_ts(job, now=5000.0) is None
+        assert compute_next_run_ts(job, now=5000.0) == 5000.0
+
+    def test_a_one_shot_whose_fire_never_started_is_next_attempted_one_poll_later(
+        self,
+    ) -> None:
+        job = CronJob(
+            id="j1",
+            name="test",
+            message="msg",
+            schedule=CronSchedule(kind="at", at_ts=1000.0),
+            last_run_ts=4990.0,
+        )
+        assert compute_next_run_ts(job, now=5000.0) == 4990.0 + _TIMER_POLL_SECS
+
+    def test_a_one_shot_attempted_ahead_of_a_stepped_back_clock_is_due_now(self) -> None:
+        # The attempt was stamped before the host clock stepped back an hour: the
+        # timer still tries the one-shot on its next poll, so the list says now.
+        now = time.time()
+        job = CronJob(
+            id="j1",
+            name="test",
+            message="msg",
+            schedule=CronSchedule(kind="at", at_ts=now - 7200),
+            last_run_ts=now + 3600,
+        )
+        assert compute_next_run_ts(job, now=now) == now
 
     def test_cron_schedule(self, monkeypatch) -> None:
         monkeypatch.setattr(
@@ -1424,8 +1470,8 @@ class TestComputeNextRunTs:
         # 0.0 + 300 = 300.0, which is < now, so returns now
         assert compute_next_run_ts(job, now=now) == now
 
-    def test_at_schedule_exact_now_returns_none(self) -> None:
-        """at_ts exactly equal to now is treated as expired."""
+    def test_at_schedule_exact_now_is_due_now(self) -> None:
+        """at_ts exactly equal to now is due at once."""
         now = 5000.0
         job = CronJob(
             id="j1",
@@ -1433,7 +1479,7 @@ class TestComputeNextRunTs:
             message="msg",
             schedule=CronSchedule(kind="at", at_ts=now),
         )
-        assert compute_next_run_ts(job, now=now) is None
+        assert compute_next_run_ts(job, now=now) == now
 
 
 def _due_runs(job: CronJob, start: float, minutes: int, run_secs: float = 5.0) -> list[float]:

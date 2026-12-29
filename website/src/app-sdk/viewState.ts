@@ -50,6 +50,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTrustedAppId } from './identity'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * What an app declares as its view state.
@@ -185,7 +186,7 @@ function viewStateKey(appId: string, name: string, scope?: string): string {
   return scope ? `${base}:${encodeURIComponent(scope)}` : base
 }
 
-/** A declared string field. The common case, and the only one AWS Control needs. */
+/** A declared string field. The common case. */
 export function isViewString(value: unknown): value is string {
   return typeof value === 'string'
 }
@@ -350,6 +351,12 @@ function resolveViewStateWrite<T extends object>(
 
 /** Keys already reported as unreadable, so one corrupt record warns once. */
 const unreadableLogged = new Set<string>()
+
+/** Test seam: no unreadable record logged yet, as at load. */
+function __resetUnreadableLogForTests(): void {
+  unreadableLogged.clear()
+}
+registerModuleStateReset(__resetUnreadableLogForTests)
 
 /**
  * Report why a mount did not restore, at a level matched to what the reader can do.

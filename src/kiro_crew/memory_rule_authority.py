@@ -18,9 +18,9 @@ Every lesson row gets an authority level from data it already carries:
 
 ``shadow`` is not one of these modes, so a stored one reads as the default.
 
-L1 is only as clean as ``source``: with ``memory.lesson_origin_gate`` below
-``enforce``, an agent-triggered ``learn_add`` still stores ``user_explicit`` and
-so ranks as L1. Run the origin gate at ``enforce`` before this one.
+L1 is only as clean as ``source``: with ``memory.lesson_origin_gate`` at
+``off``, an agent-triggered ``learn_add`` still stores ``user_explicit`` and so
+ranks as L1. The origin gate's default, ``enforce``, keeps it out.
 
 Ordering only: no row is written, folded or dropped by a rule of its own.
 """
@@ -51,9 +51,14 @@ _Entry = TypeVar("_Entry", bound=tuple)
 def configured_mode() -> str:
     """``memory.rule_authority_order`` from the live config; the default when unreadable."""
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        raw = getattr(KiroCrewConfig.load().memory, "rule_authority_order", None)
+        raw = load_memo.memoized(
+            "memory.rule_authority_order",
+            KiroCrewConfig.load,
+            lambda c: getattr(c.memory, "rule_authority_order", None),
+        )
     except Exception:
         logger.debug("Could not read memory.rule_authority_order; using the default", exc_info=True)
         raw = None

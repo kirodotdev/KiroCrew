@@ -172,7 +172,10 @@ class TestCliSetupElectronBuildExcerpts:
 
 
 class TestMiseActivationLog:
-    def test_mise_failure_log_is_redacted_and_tail_anchored(self, monkeypatch, caplog):
+    def test_mise_failure_log_is_redacted_and_tail_anchored(self, monkeypatch, caplog, tmp_path):
+        # A home with no mise shims, so activate_mise pins no dirs on a host with mise.
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
         monkeypatch.setattr(env_mod, "_mise_bin", lambda: "/usr/bin/mise")
         stream = _two_markers(200) + "\n" + _straddling(200)
         monkeypatch.setattr(
@@ -329,16 +332,7 @@ class TestHookLastErrorAnchor:
 # ── structural pins ─────────────────────────────────────────────────────────
 
 
-#: Ops Mission Control's GitHub Issues adapter is named by path, not imported: core tests
-#: do not import a built-in app, and its behavioural straddle and tail cases run in that
-#: app's own ``tests/``. The row leaves with the file.
-_OMC_GITHUB_ISSUES = (
-    Path(__file__).resolve().parents[1]
-    / "src/kiro_crew/apps/builtins/ops_mission_control/backend/providers/github_issues.py"
-)
-
 _CONVERTED_MODULES = (
-    _OMC_GITHUB_ISSUES,
     Path(gateway_service.__file__),
     Path(cli_setup.__file__),
     Path(env_mod.__file__),

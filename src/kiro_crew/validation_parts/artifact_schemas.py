@@ -24,9 +24,11 @@ from pathlib import PureWindowsPath
 # the tag fields leave the length cap to ``normalize_tag`` on the NFC form, so
 # the name is not referenced below but stays exported.
 from kiro_crew.artifact_store.rules import ALLOWED_KINDS as _ARTIFACT_KINDS
+from kiro_crew.artifact_store.rules import MAX_DESCRIPTION_LEN as ARTIFACT_DESCRIPTION_MAX
+from kiro_crew.artifact_store.rules import MAX_NAME_LEN as ARTIFACT_NAME_MAX
 from kiro_crew.artifact_store.rules import MAX_TAG_LEN as ARTIFACT_TAG_MAX  # noqa: F401
 from kiro_crew.artifact_store.rules import normalize_tag as _normalize_artifact_tag
-from kiro_crew.constants import ARTIFACT_MAX_CONTENT_BYTES, AWS_PROFILE_NAME_RE, MAX_SHORT_STRING
+from kiro_crew.constants import ARTIFACT_MAX_CONTENT_BYTES, AWS_PROFILE_NAME_RE
 from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, ValidationError
 
 #: Raw code-point bound on a tag argument, enforced by the field pass before
@@ -122,7 +124,7 @@ def _validate_artifact_save(cleaned: dict) -> None:
 
 
 # Shared slug pattern (matches _ARTIFACT_SLUG_RE + deploy slug validation).
-_WM_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+_WM_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}\Z")
 # constants.AWS_PROFILE_NAME_RE — the single source of truth: '+'
 # admitted for IAM Identity Center derived profiles
 # ("<account>+<permission-set>"); first char excludes '-' so a stored
@@ -130,7 +132,7 @@ _WM_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 # argv. \Z is load-bearing here: this path matches the raw value WITHOUT a
 # strip, so a $ anchor would let a trailing-newline value through.
 _WM_PROFILE_RE = AWS_PROFILE_NAME_RE
-_WM_URL_RE = re.compile(r"^https?://.{1,2048}$")
+_WM_URL_RE = re.compile(r"^https?://.{1,2048}\Z")
 _WM_LIFECYCLE_STATUSES = {"draft", "deploying", "live", "error", "expired"}
 _WM_LIST_CAP = 50
 
@@ -168,7 +170,7 @@ def _validate_webapp_metadata_shape(am: dict) -> None:
                     "must be a valid http(s) URL (max 2048 chars)",
                 )
             # Empty string is allowed (documented draft state — URL not yet assigned).
-            if pub_url != "" and not _WM_URL_RE.match(pub_url):
+            if pub_url != "" and not _WM_URL_RE.fullmatch(pub_url):
                 raise ValidationError(
                     "webapp_metadata.deploy_target.public_url",
                     "must be a valid http(s) URL (max 2048 chars)",
@@ -197,7 +199,7 @@ def _validate_webapp_metadata_shape(am: dict) -> None:
             ("profile", _WM_PROFILE_RE, "profile"),
             # Mirrors deploy/profiles.py _REGION_RE so a region the deploy path
             # accepted (incl. GovCloud us-gov-west-1) is never rejected here.
-            ("region", re.compile(r"^[a-z]{2}(-[a-z]+)+-\d+$"), "region"),
+            ("region", re.compile(r"^[a-z]{2}(-[a-z]+)+-\d+\Z"), "region"),
             ("slug", _WM_SLUG_RE, "slug"),
         ):
             val = dt.get(key)
@@ -206,7 +208,7 @@ def _validate_webapp_metadata_shape(am: dict) -> None:
                     raise ValidationError(
                         f"webapp_metadata.deploy_target.{key}", "must be a string (max 128 chars)"
                     )
-                if val and not pattern.match(val):
+                if val and not pattern.fullmatch(val):
                     raise ValidationError(
                         f"webapp_metadata.deploy_target.{key}", f"invalid {label} format"
                     )
@@ -276,12 +278,12 @@ ARTIFACT_SAVE_SCHEMA = ToolSchema(
     custom_validator=_validate_artifact_save,
     tool_name="artifact_save",
     fields=[
-        FieldSpec("name", str, required=True, max_len=MAX_SHORT_STRING),
+        FieldSpec("name", str, required=True, max_len=ARTIFACT_NAME_MAX),
         FieldSpec("content", str, required=True, max_len=ARTIFACT_CONTENT_MAX),
         FieldSpec("slug", str, max_len=80, pattern=_ARTIFACT_SLUG_RE),
         FieldSpec("kind", str, max_len=20, pattern=_ARTIFACT_KIND_RE),
         FieldSpec("source", str, max_len=20, pattern=_ARTIFACT_SOURCE_RE),
-        FieldSpec("description", str, max_len=2_000),
+        FieldSpec("description", str, max_len=ARTIFACT_DESCRIPTION_MAX),
         FieldSpec(
             "tags",
             list,
@@ -316,8 +318,8 @@ ARTIFACT_UPDATE_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("slug", str, required=True, max_len=80, pattern=_ARTIFACT_SLUG_RE),
         FieldSpec("content", str, max_len=ARTIFACT_CONTENT_MAX),
-        FieldSpec("name", str, max_len=200),
-        FieldSpec("description", str, max_len=2_000),
+        FieldSpec("name", str, max_len=ARTIFACT_NAME_MAX),
+        FieldSpec("description", str, max_len=ARTIFACT_DESCRIPTION_MAX),
         FieldSpec(
             "tags",
             list,
@@ -664,7 +666,10 @@ DEPLOY_ARTIFACT_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("site_id", str, required=True, max_len=64),
         FieldSpec("artifact_slug", str, max_len=80, pattern=_ARTIFACT_SLUG_RE),
-        FieldSpec("local_dir", str, max_len=4096),
+        # A path must reach the deploy handler byte-for-byte (item_no_sanitize):
+        # normalising it would rewrite a decomposed (NFD) non-ASCII folder name
+        # and stop it matching the real directory. _do_deploy applies the charset.
+        FieldSpec("local_dir", str, max_len=4096, item_no_sanitize=True),
         FieldSpec("profile", str, max_len=64),
         FieldSpec("ttl_hours", int, min_val=0, max_val=8760),
     ],
