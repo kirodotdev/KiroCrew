@@ -3,13 +3,12 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
-const { CHANNEL, createUnsavedEdits, createUnsavedQuit, unsavedDetail } = require("../unsaved-edits");
+const { CHANNEL, createUnsavedEdits, createUnsavedQuit } = require("../unsaved-edits");
 const { LOCAL_ONLY_ITEM_IDS } = require("../windows-menu-model");
 
 /** A webContents with a main frame, and the registry `webContents.fromId` reads. */
 function rig() {
   const ipc = new EventEmitter();
-  const app = new EventEmitter();
   const all = new Map();
   let nextId = 1;
   function contents() {
@@ -18,18 +17,13 @@ function rig() {
     wc.destroyed = false;
     wc.isDestroyed = () => wc.destroyed;
     wc.mainFrame = { processId: 10 + wc.id, routingId: 1 };
-    wc.url = `http://localhost:5476/popout/${wc.id}`;
-    wc.getTitle = () => { throw new Error("the list never reads getTitle()"); };
-    wc.getURL = () => wc.url;
-    wc.pageTitle = (title, explicitSet = true) => wc.emit("page-title-updated", {}, title, explicitSet);
     wc.destroy = () => { wc.destroyed = true; wc.emit("destroyed"); all.delete(wc.id); };
     all.set(wc.id, wc);
-    app.emit("web-contents-created", {}, wc);
     return wc;
   }
-  const edits = createUnsavedEdits({ ipcMain: ipc, webContents: { fromId: (id) => all.get(id) || null }, app });
+  const edits = createUnsavedEdits({ ipcMain: ipc, webContents: { fromId: (id) => all.get(id) || null } });
   const send = (wc, value, frame = wc.mainFrame) => ipc.emit(CHANNEL, { sender: wc, senderFrame: frame }, value);
-  return { edits, contents, send, ipc, app, all };
+  return { edits, contents, send, ipc };
 }
 
 test("one yes/no per window, set only by that window's main frame", () => {
@@ -93,114 +87,6 @@ test("clears when another document commits, a gone renderer and destroyed; keeps
   send(a, true);
   a.destroy();
   assert.equal(edits.count(), 0);
-});
-
-test("titles lists the title each flagged live page set itself", () => {
-  const { edits, contents, send } = rig();
-  const a = contents();
-  const b = contents();
-  contents().pageTitle("not flagged");
-  a.pageTitle("notes.md");
-  b.pageTitle("todo.md");
-  send(a, true);
-  send(b, true);
-  b.destroyed = true;
-  assert.deepEqual(edits.titles(), ["notes.md"]);
-});
-
-test("only a title the page set itself is listed; a new document drops it", () => {
-  const { edits, contents, send } = rig();
-  const a = contents();
-  send(a, true);
-  assert.deepEqual(edits.titles(), [""], "no page-set title: nothing to list");
-  a.pageTitle("notitle.html", false);
-  assert.deepEqual(edits.titles(), [""], "a title the browser made (explicitSet false) is not listed");
-  a.pageTitle("notes.md");
-  assert.deepEqual(edits.titles(), ["notes.md"]);
-  a.pageTitle("");
-  assert.deepEqual(edits.titles(), [""], "a title set then cleared");
-  a.pageTitle("notes.md");
-  a.emit("did-navigate-in-page", {}, "http://localhost:5476/popout/1?x", true);
-  assert.deepEqual(edits.titles(), ["notes.md"], "pushState keeps the document and its title");
-  a.emit("did-navigate", {}, "http://localhost:5476/u/other", 200, "OK");
-  send(a, true);
-  assert.deepEqual(edits.titles(), [""], "the next document set no title");
-});
-
-test("a page-set title holding the window's own host or a token= is not listed", () => {
-  const { edits, contents, send } = rig();
-  const a = contents();
-  send(a, true);
-  for (const t of ["http://localhost:5476/u/p", "localhost:5476", "LOCALHOST:5476 notes", "localhost notes", "notes token=made-up", "x?TOKEN=1"]) {
-    a.pageTitle(t);
-    assert.deepEqual(edits.titles(), [""], `title ${JSON.stringify(t)}`);
-  }
-  for (const url of ["about:blank", "data:text/html,<p>made-up</p>", "file:///tmp/made-up/notes.html"]) {
-    a.url = url;
-    a.pageTitle(url.toUpperCase());
-    assert.deepEqual(edits.titles(), [""], `its own address ${url}`);
-  }
-  a.url = "about:blank";
-  a.pageTitle("localhost:5476 notes");
-  assert.deepEqual(edits.titles(), ["localhost:5476 notes"], "no host to compare on a non-http page");
-  a.url = "http://localhost:5476/";
-  a.pageTitle("Bots — Kiro Crew");
-  assert.deepEqual(edits.titles(), ["Bots — Kiro Crew"]);
-});
-
-test("no app handed in: nothing is named, the flag still counts", () => {
-  for (const deps of [{ app: null }, {}]) {
-    const ipc = new EventEmitter();
-    const wc = new EventEmitter();
-    Object.assign(wc, { id: 1, isDestroyed: () => false, mainFrame: { processId: 1, routingId: 1 }, getURL: () => "http://localhost:5476/" });
-    const edits = createUnsavedEdits({ ipcMain: ipc, webContents: { fromId: () => wc }, ...deps });
-    ipc.emit(CHANNEL, { sender: wc, senderFrame: wc.mainFrame }, true);
-    wc.emit("page-title-updated", {}, "notes.md", true);
-    assert.equal(edits.count(), 1);
-    assert.deepEqual(edits.titles(), [""]);
-    assert.equal(unsavedDetail(1, edits.titles), "A window has an edit that is not saved yet.");
-  }
-});
-
-test("one web-contents-created listener; a closed window's title is dropped", () => {
-  const { edits, contents, send, app, all } = rig();
-  assert.equal(app.listenerCount("web-contents-created"), 1);
-  const a = contents();
-  a.pageTitle("notes.md");
-  send(a, true);
-  assert.deepEqual(edits.titles(), ["notes.md"]);
-  a.destroy();
-  const again = new EventEmitter();
-  Object.assign(again, { id: a.id, isDestroyed: () => false, getURL: () => a.url, mainFrame: a.mainFrame });
-  all.set(a.id, again);
-  send(again, true);
-  assert.deepEqual(edits.titles(), [""], "no title left behind for that id");
-  assert.equal(app.listenerCount("web-contents-created"), 1);
-});
-
-test("the detail names up to three windows, then how many more; anything odd gives the plain sentence", () => {
-  assert.equal(unsavedDetail(1, () => ["notes.md"]), '"notes.md" has an edit that is not saved yet.');
-  assert.equal(unsavedDetail(3, () => ["a", " b ", "c"]), '"a", "b" and "c" have edits that are not saved yet.');
-  assert.equal(unsavedDetail(4, () => ["a", "b", "c", "d"]), '"a", "b", "c" and 1 more have edits that are not saved yet.');
-  assert.equal(unsavedDetail(1, () => [""]), "A window has an edit that is not saved yet.");
-  assert.equal(unsavedDetail(2, () => ["", "  "]), "2 windows have edits that are not saved yet.");
-  assert.equal(unsavedDetail(2, () => ["a", ""]), '"a" and 1 more have edits that are not saved yet.');
-  assert.equal(unsavedDetail(5, () => ["", "a", "b", "", "c"]), '"a", "b", "c" and 2 more have edits that are not saved yet.');
-  assert.equal(unsavedDetail(2, () => ["a"]), "2 windows have edits that are not saved yet.");
-  assert.equal(unsavedDetail(1, () => { throw new Error("gone"); }), "A window has an edit that is not saved yet.");
-  assert.equal(unsavedDetail(1, () => null), "A window has an edit that is not saved yet.");
-});
-
-test("a throwing title read still opens the dialog with the plain sentence", async () => {
-  let detail;
-  const quitAsking = createUnsavedQuit({
-    dialog: { showMessageBox: (o) => { detail = o.detail; return Promise.resolve({ response: 1 }); } },
-    countUnsaved: () => 1,
-    unsavedTitles: () => { throw new Error("gone"); },
-    isQuitting: () => false,
-  });
-  quitAsking(() => assert.fail("Stay must not quit"));
-  assert.equal(detail, "A window has an edit that is not saved yet.");
 });
 
 test("a window destroyed without its event is not counted", () => {

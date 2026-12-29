@@ -473,11 +473,10 @@ const requestQuit = () => {
 // A Quit a person starts asks first when a window holds an unsaved edit
 // (#59548, unsaved-edits.js). It takes the quit it would run otherwise, so
 // with nothing unsaved each road quits exactly as before.
-const unsavedEdits = createUnsavedEdits({ ipcMain, webContents: electron.webContents, app: electron.app });
+const unsavedEdits = createUnsavedEdits({ ipcMain, webContents: electron.webContents });
 const quitAsking = createUnsavedQuit({
   dialog,
   countUnsaved: () => unsavedEdits.count(),
-  unsavedTitles: () => unsavedEdits.titles(),
   isQuitting: () => isQuitting,
   log: (msg) => glog(msg),
 });

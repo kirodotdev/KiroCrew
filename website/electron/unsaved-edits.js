@@ -30,21 +30,11 @@ const CHANNEL = "unsaved-edit:set";
  * @param {object} deps
  * @param {{on: (channel: string, fn: Function) => void}} deps.ipcMain
  * @param {{fromId: (id: number) => any}} deps.webContents
- * @param {{on: Function} | null} [deps.app] for the titles pages set themselves; none, no names
- * @returns {{count: () => number, titles: () => string[]}}
+ * @returns {{count: () => number}}
  */
-function createUnsavedEdits({ ipcMain, webContents, app = null }) {
+function createUnsavedEdits({ ipcMain, webContents }) {
   const unsaved = new Set();
   const watched = new Set();
-  // The title each page set itself (`<title>` or `document.title`), never one
-  // the browser made from the address; a new document drops it.
-  const pageTitles = new Map();
-  if (app && app.on) app.on("web-contents-created", (_e, contents) => {
-    const id = contents.id;
-    contents.on("page-title-updated", (_ev, title, explicitSet) => { if (explicitSet === true) pageTitles.set(id, title); });
-    contents.on("did-navigate", () => pageTitles.delete(id));
-    contents.once("destroyed", () => pageTitles.delete(id));
-  });
 
   function watch(contents) {
     const id = contents.id;
@@ -91,34 +81,16 @@ function createUnsavedEdits({ ipcMain, webContents, app = null }) {
     else unsaved.delete(contents.id);
   });
 
-  const live = () => [...unsaved].map((id) => webContents.fromId(id)).filter((c) => c && !c.isDestroyed());
-  // A page-set title holding the window's own address, its host (with or
-  // without the port) or a token= is not listed; case does not matter.
-  const listed = (c) => {
-    const t = pageTitles.get(c.id) || "";
-    const lower = t.toLowerCase();
-    const url = String(c.getURL()).toLowerCase();
-    const host = /^https?:/.test(url) ? new URL(url).hostname : "";
-    return t && !lower.includes("token=") && !(url && lower.includes(url)) && !(host && lower.includes(host)) ? t : "";
-  };
-  return { count: () => live().length, titles: () => live().map(listed) };
-}
-
-// Name up to three flagged windows by title, then "and N more" (untitled ones
-// are counted there, not named). No named window, a count that moved, or any
-// throw gives the plain sentence instead.
-function unsavedDetail(n, titles) {
-  const plain = n === 1 ? "A window has an edit that is not saved yet." : `${n} windows have edits that are not saved yet.`;
-  try {
-    const t = titles();
-    const names = t.length === n ? t.filter((s) => typeof s === "string" && s.trim()).slice(0, 3).map((s) => `"${s.trim()}"`) : [];
-    if (!names.length) return plain;
-    if (n > names.length) names.push(`${n - names.length} more`);
-    const last = names.pop();
-    return `${names.length ? `${names.join(", ")} and ` : ""}${last} ${n === 1 ? "has an edit that is" : "have edits that are"} not saved yet.`;
-  } catch {
-    return plain;
+  function count() {
+    let n = 0;
+    for (const id of unsaved) {
+      const contents = webContents.fromId(id);
+      if (contents && !contents.isDestroyed()) n += 1;
+    }
+    return n;
   }
+
+  return { count };
 }
 
 /**
@@ -131,12 +103,11 @@ function unsavedDetail(n, titles) {
  * @param {object} deps
  * @param {{showMessageBox: (options: object) => Promise<{response: number}>}} deps.dialog
  * @param {() => number} deps.countUnsaved
- * @param {() => string[]} [deps.unsavedTitles] the flagged windows' titles, for the detail line
  * @param {() => boolean} deps.isQuitting
  * @param {(msg: string) => void} [deps.log]
  * @returns {(quit: () => void) => void}
  */
-function createUnsavedQuit({ dialog, countUnsaved, unsavedTitles = () => [], isQuitting, log = () => {} }) {
+function createUnsavedQuit({ dialog, countUnsaved, isQuitting, log = () => {} }) {
   let asking = false;
   return function quitAsking(quit) {
     let n = 0;
@@ -163,7 +134,9 @@ function createUnsavedQuit({ dialog, countUnsaved, unsavedTitles = () => [], isQ
         type: "warning",
         title: "Unsaved changes",
         message: "Quit and lose your unsaved changes?",
-        detail: unsavedDetail(n, unsavedTitles),
+        detail: n === 1
+          ? "A window has an edit that is not saved yet."
+          : `${n} windows have edits that are not saved yet.`,
         buttons: ["Quit", "Stay"],
         // Return and Escape both keep the edit.
         defaultId: 1,
@@ -186,4 +159,4 @@ function createUnsavedQuit({ dialog, countUnsaved, unsavedTitles = () => [], isQ
   };
 }
 
-module.exports = { CHANNEL, createUnsavedEdits, createUnsavedQuit, unsavedDetail };
+module.exports = { CHANNEL, createUnsavedEdits, createUnsavedQuit };
