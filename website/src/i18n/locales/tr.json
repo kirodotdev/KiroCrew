@@ -14350,6 +14350,9 @@
       "failed_to_load": "{{section}} yüklenemedi",
       "failed_to_load_hooks": "Kancalar yüklenemedi: {{error}}",
       "failed_to_load_unsent": "Hangi kancaların kiro-cli'ye gönderilmediği denetlenemedi",
+      "hooks_folder_not_used": "Kanca klasörü kullanılmıyor: {{path}}",
+      "hooks_folder_parent_segment": "kirocrew config edit ile agent.kiro_hooks_dir içinden \"..\" kısmını kaldırın. Kancalar {{folder}} klasöründen okunuyor.",
+      "hooks_folder_other_reason": "Kancalar {{folder}} klasöründen okunuyor. Neden: {{reason}}",
       "filter_hooks": "Kancaları filtrele…",
       "hook_name": "Kanca adı",
       "hooks": "Kancalar",
@@ -16431,6 +16434,7 @@
         "would_add_skills": "Ekleyeceği beceriler"
       },
       "mcpTab": {
+        "agent_config_blocked": "Yeni sohbetler burada değiştirdiğiniz MCP sunucularını almıyor çünkü {{reason}}",
         "agent_dropped_not_found": "“{{command}}” programı bu bilgisayarda bulunamadı, bu nedenle ajanınız bu sunucunun araçlarını kullanamıyor.",
         "all_off": "Tümü kapalı",
         "all_off_help": "Listelenen her sunucunun {{productName}} anahtarını kapatın, ardından Uygula'ya basın. {{productName}} ile yerleşik gelen sunucular açık kalır.",

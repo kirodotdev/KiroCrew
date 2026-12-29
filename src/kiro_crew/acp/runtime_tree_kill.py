@@ -26,7 +26,7 @@ import logging
 from typing import TYPE_CHECKING, Awaitable, Callable
 
 from kiro_crew import agent_scratch, diagnostics_kiro_home_logs, platform_compat
-from kiro_crew.acp import runtime_process_tree
+from kiro_crew.acp import runtime_process_tree, tool_commands
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _capture_child_records, _get_child_pids
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import subprocess_executor
@@ -929,6 +929,9 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         # SIGTERM goes through it to its whole group, and only that group is
         # waited out below.
         root_held = self._root_identity() == "holds"
+        # An exit status already in hand is the proof the engine died before
+        # this kill; an unreadable identity alone is not.
+        exited_first = not root_held and self._process.returncode is not None
 
         async def escalate_spawn_group() -> None:
             if instance:
@@ -1004,6 +1007,18 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
                 raise
             if not group_empty:
                 await escalate_spawn_group()
+        # An engine that died before this kill, or that did not end cleanly on its
+        # SIGTERM (an OOM kill or abort inside the grace), ran no cleanup of its
+        # own, so its shell commands are ended here; the death path may have done
+        # it already, or been cancelled mid-way. One that went down on its SIGTERM
+        # ended its own, so the record is only dropped.
+        commands_left: list[int] = []
+        # Only an exit our SIGTERM asked for (or a clean one) means the engine shut
+        # itself down; SIGKILL, an abort or any other fatal status ran no cleanup.
+        clean_exit = self._process.returncode in (0, -platform_compat.SIGTERM)
+        if exited_first or escalated or not clean_exit:
+            commands_left = await tool_commands.end_tool_commands(self, pid, instance)
+        await tool_commands.drop_tool_commands(self)
         # Before the handle is dropped, whatever the ladder reached: see
         # _release_stdin for the tree this is the whole teardown of.
         _release_stdin(self._process)
@@ -1061,6 +1076,8 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
                     len(survivors),
                     survivors,
                 )
+        # A shell command still running is a survivor too: it has no line of its own.
+        survivors += [p for p in commands_left if p not in survivors]
         self._process_tree_confirmed_dead = root_confirmed_dead and not survivors
         # What a later evict re-checks: the PIDs this kill could not show gone.
         self._unreaped_pids = tuple(survivors) + ((pid,) if not root_confirmed_dead else ())

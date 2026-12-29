@@ -13588,6 +13588,9 @@
       "unsent_reason_confirm": "kiro-cli-তে পাঠানো হয়নি: \"confirm\": true এমন নিশ্চিতকরণ চায় যা kiro-cli দেখাতে পারে না। হুকটি চালাতে এটি সরাও। ~/.kiro/hooks-এ থাকা এর স্ক্রিপ্টও বাদ যায়।",
       "unsent_reason_unknown": "kiro-cli-তে পাঠানো হয়নি।",
       "failed_to_load_unsent": "কোন হুকগুলো kiro-cli-তে পাঠানো হয়নি তা যাচাই করা যায়নি",
+      "hooks_folder_not_used": "হুক ফোল্ডার ব্যবহৃত হচ্ছে না: {{path}}",
+      "hooks_folder_parent_segment": "kirocrew config edit দিয়ে agent.kiro_hooks_dir থেকে \"..\" সরান। হুক {{folder}} থেকে পড়া হয়।",
+      "hooks_folder_other_reason": "হুক {{folder}} থেকে পড়া হয়। কারণ: {{reason}}",
       "rescan": "হুক ফোল্ডার আবার স্ক্যান করো",
       "rescan_done": "আবার স্ক্যান হয়েছে। নতুন চ্যাটগুলো এখানে দেখানো হুক ব্যবহার করবে। হুক ফোল্ডারের যে স্ক্রিপ্ট এখানে নেই, সেটি বাতিল হয়েছে; কারণ 'লগ' পেজে আছে।",
       "rescan_not_applied": "এজেন্ট কনফিগারেশন আবার লেখা যায়নি, তাই নতুন চ্যাটগুলো আগের হুক রাখবে। কারণ জানতে 'লগ' পেজ খোলো।",
@@ -14627,6 +14630,7 @@
         "default_crewmate_unknown_reason": "{{name}} আর Bot তালিকায় নেই"
       },
       "mcpTab": {
+        "agent_config_blocked": "তুমি এখানে যে MCP সার্ভারগুলো পরিবর্তন করো তা নতুন চ্যাটে পৌঁছায় না, কারণ {{reason}}",
         "always_allow": "সবসময় অনুমতি দাও",
         "always_allow_failed": "সবসময় অনুমতি দাও বদলানো যায়নি। আবার চেষ্টা করো।",
         "always_allow_other": "সবসময় অনুমতি পাওয়া অন্যান্য টুল",
