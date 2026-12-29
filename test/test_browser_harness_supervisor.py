@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import types
@@ -42,6 +43,11 @@ def _held_outside_the_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every port a fake ``DevToolsActivePort`` names is held outside the agent's sandbox."""
     if user_browser_proof is not None:
         monkeypatch.setattr(user_browser_proof, "listener_refusal", lambda url, timeout: "")
+
+
+#: The cases that start a real interpreter share one worker under ``-n auto --dist
+#: loadgroup``, so they never cold-start interpreters side by side.
+_REAL_INTERPRETER = pytest.mark.xdist_group(name="browser_harness_supervisor_interpreter")
 
 
 @pytest.fixture
@@ -294,11 +300,130 @@ async def test_the_daemon_is_started_in_isolated_mode(
     monkeypatch.setattr(sup, "_ipc_ping", _no_ping)
     with pytest.raises(supervisor.BrowserUnavailable):
         await sup._start_daemon(Path(sys.executable), "http://127.0.0.1:1/s")
-    if supervisor.platform_compat.IS_LINUX:
+    if supervisor.platform_compat.IS_LINUX or supervisor.platform_compat.IS_MACOS:
         launcher = Path(supervisor.__file__).with_name("daemon_launch.py")
         assert seen[0][1:] == ["-I", str(launcher)]
     else:
         assert seen[0][1:] == ["-I", "-m", "browser_harness.daemon"]
+
+
+async def _daemon_spawn_as(
+    sup: HarnessSupervisor, monkeypatch: pytest.MonkeyPatch, *, linux: bool, macos: bool
+) -> dict[str, Any]:
+    """Start the daemon with the platform flags stubbed; record its argv, its env and
+    what its stdin descriptor held at spawn time (read before the parent closes it)."""
+    seen: dict[str, Any] = {}
+
+    class _Gone:
+        returncode = 1
+
+    async def _spawn(argv: list[str], *, env: dict[str, str], stdin: int, **kw: Any) -> Any:
+        seen["argv"] = list(argv)
+        seen["env"] = dict(env)
+        seen["stdin"] = os.read(stdin, 4096) if stdin >= 0 else stdin
+        return _Gone()
+
+    async def _no_ping() -> bool:
+        return False
+
+    monkeypatch.setattr(supervisor.platform_compat, "IS_LINUX", linux)
+    monkeypatch.setattr(supervisor.platform_compat, "IS_MACOS", macos)
+    monkeypatch.setattr(sup, "_spawn", _spawn)
+    monkeypatch.setattr(sup, "_ipc_ping", _no_ping)
+    with pytest.raises(supervisor.BrowserUnavailable):
+        await sup._start_daemon(Path(sys.executable), "http://127.0.0.1:1/secret")
+    return seen
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stdin socket pair is POSIX-only")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("linux", "macos"), [(False, True), (True, False)], ids=["darwin", "linux"]
+)
+async def test_the_relay_url_goes_on_the_launchers_stdin_never_in_its_env(
+    short_home: Path, monkeypatch: pytest.MonkeyPatch, linux: bool, macos: bool
+) -> None:
+    """On macOS too the relay URL (the relay's only credential) reaches the
+    daemon on stdin, since a same-user process can read an exec environment there
+    (``ps eww``). The Linux case pins the route Linux already had."""
+    sup = HarnessSupervisor(short_home, base_env={"PATH": "/usr/bin"})
+    seen = await _daemon_spawn_as(sup, monkeypatch, linux=linux, macos=macos)
+    launcher = Path(supervisor.__file__).with_name("daemon_launch.py")
+    assert seen["argv"] == [sys.executable, "-I", str(launcher)]
+    assert supervisor.CDP_URL_ENV not in seen["env"]
+    assert "http://127.0.0.1:1/secret" not in "".join(seen["env"].values())
+    assert seen["stdin"] == b"http://127.0.0.1:1/secret\n"
+
+
+# A stand-in for ``browser_harness.daemon``: what a same-user process can read of the
+# launcher's exec environment (``/proc/self/environ`` on Linux, root-owned once the
+# launcher is non-dumpable; ``ps eww`` on macOS), and whether the URL reached the
+# module's own ``os.environ``.
+_FAKE_DAEMON = (
+    "import os, subprocess, sys\n"
+    "url = os.environ.get('BU_CDP_URL', '')\n"
+    "if sys.platform == 'linux':\n"
+    "    try:\n"
+    "        with open('/proc/self/environ', 'rb') as f:\n"
+    "            seen = f.read().decode('utf-8', 'replace')\n"
+    "    except PermissionError:\n"
+    "        seen = 'unreadable'\n"
+    "else:\n"
+    "    seen = subprocess.run(['ps', 'eww', '-o', 'command=', '-p', str(os.getpid())],\n"
+    "                          capture_output=True, text=True, encoding='utf-8',\n"
+    "                          check=True).stdout\n"
+    "print(repr((url, 'SECRETPART' in seen, bool(seen.strip()))))\n"
+)
+
+
+@_REAL_INTERPRETER
+@pytest.mark.skipif(
+    sys.platform not in ("linux", "darwin"), reason="the stdin launcher runs on Linux and macOS"
+)
+def test_the_real_launcher_hands_the_url_to_the_daemon_and_no_exec_environment_shows_it(
+    tmp_path: Path,
+) -> None:
+    """A real child on the host it runs on: on macOS the launcher must not
+    stop at the Linux-only ``PR_SET_DUMPABLE`` prctl, and on both the URL reaches the
+    daemon module while the process's exec environment never carries it."""
+    from kiro_crew.browser_harness.env import relay_url_stdin
+    from kiro_crew.testing.wait import default_timeout
+
+    pkg = tmp_path / "browser_harness"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "daemon.py").write_text(_FAKE_DAEMON, encoding="utf-8")
+    launcher = Path(supervisor.__file__).with_name("daemon_launch.py")
+    url = "http://127.0.0.1:1/SECRETPART"
+    fd = relay_url_stdin(url)
+    try:
+        # No ``-I`` here, unlike the supervisor's spawn: the stand-in package is found
+        # through PYTHONPATH instead of a venv.
+        done = subprocess.run(
+            [sys.executable, str(launcher)],
+            stdin=fd,
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONPATH": str(tmp_path)},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
+    finally:
+        os.close(fd)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == repr((url, False, True))
+
+
+@pytest.mark.asyncio
+async def test_off_linux_and_macos_the_daemon_still_reads_the_url_from_its_env(
+    short_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows keeps its route until it has had a real run (the ``shortcut`` note)."""
+    sup = HarnessSupervisor(short_home, base_env={"PATH": "/usr/bin"})
+    seen = await _daemon_spawn_as(sup, monkeypatch, linux=False, macos=False)
+    assert seen["argv"] == [sys.executable, "-I", "-m", "browser_harness.daemon"]
+    assert seen["env"][supervisor.CDP_URL_ENV] == "http://127.0.0.1:1/secret"
+    assert seen["stdin"] == subprocess.DEVNULL
 
 
 def test_get_supervisor_is_one_per_home(tmp_path: Path) -> None:
@@ -564,6 +689,7 @@ class _WorkerOnlySupervisor(HarnessSupervisor):
         )
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_a_timed_out_helper_never_answers_the_next_call(tmp_path: Path) -> None:
     """The held ``wait_for_load`` reply must not become ``page_info``'s result."""
@@ -579,6 +705,7 @@ async def test_a_timed_out_helper_never_answers_the_next_call(tmp_path: Path) ->
         await supervisor._stop_process(sup.handle.worker)
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_a_call_pinned_to_a_replaced_relay_is_refused_before_the_worker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -609,6 +736,7 @@ async def test_a_call_pinned_to_a_replaced_relay_is_refused_before_the_worker(
     assert requests == ["page_info", "page_info"]
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_a_cancelled_helper_discards_the_worker(tmp_path: Path) -> None:
     sup = _WorkerOnlySupervisor(tmp_path)
@@ -631,6 +759,7 @@ async def test_a_cancelled_helper_discards_the_worker(tmp_path: Path) -> None:
         await supervisor._stop_process(sup.handle.worker)
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_worker_request_matches_replies_by_id() -> None:
     proc = await asyncio.create_subprocess_exec(
@@ -651,6 +780,7 @@ async def test_worker_request_matches_replies_by_id() -> None:
         await supervisor._stop_process(proc)
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_the_worker_script_reports_a_missing_harness_instead_of_hanging() -> None:
     """Run the real script under the gateway's interpreter, which has no ``browser_harness``."""
@@ -683,6 +813,7 @@ _EXITS_BEFORE_READING_STDIN = (
 )
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_a_worker_that_exits_before_reading_stdin_still_surfaces_its_reply() -> None:
     """A worker that writes "import failed" and exits without reading stdin makes the
@@ -708,6 +839,7 @@ async def test_a_worker_that_exits_before_reading_stdin_still_surfaces_its_reply
     assert "helper worker is gone" not in reply.get("error", "")
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_a_worker_gone_with_no_reply_still_reports_it_is_gone() -> None:
     """When the write fails and stdout has nothing, the fallback message is unchanged."""
@@ -737,6 +869,7 @@ _BIG_REPLY_WORKER = (
 )
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_a_reply_longer_than_asyncios_default_line_is_read_whole() -> None:
     """A 100 KB snapshot reply (600 links with long names) is an ordinary page, not an error.
@@ -761,6 +894,7 @@ async def test_a_reply_longer_than_asyncios_default_line_is_read_whole() -> None
     assert reply["ok"] is True and len(reply["result"]) == 100_000
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_a_reply_past_the_line_limit_is_fatal_not_reusable() -> None:
     """Over the limit ``readline`` raises mid-line; the worker is marked fatal so the

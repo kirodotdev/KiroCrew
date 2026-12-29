@@ -115,8 +115,23 @@ def test_the_launcher_reads_no_relay_url_while_it_is_still_dumpable(
     assert seen == [("prctl", 4, 0, 0, 0, 0)]
 
 
+def test_off_linux_the_launcher_skips_prctl_and_still_reads_stdin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # macOS has no PR_SET_DUMPABLE (and no /proc): the launcher must not exit on it.
+    seen = _launch(monkeypatch, "http://127.0.0.1:4242/secret\n", linux=False)
+    assert seen == [
+        ("read",),
+        ("browser_harness.daemon", "__main__", "http://127.0.0.1:4242/secret"),
+    ]
+
+
 def _launch(
-    monkeypatch: pytest.MonkeyPatch, stdin: str, code: int = 0, prctl_rc: int = 0
+    monkeypatch: pytest.MonkeyPatch,
+    stdin: str,
+    code: int = 0,
+    prctl_rc: int = 0,
+    linux: bool = True,
 ) -> list[Any]:
     """Run the launcher's ``main`` with *stdin*, recording prctl, the read and the daemon."""
     seen: list[Any] = []
@@ -134,6 +149,7 @@ def _launch(
     def _run(name: str, *, run_name: str, alter_sys: bool) -> None:
         seen.append((name, run_name, os.environ[env.CDP_URL_ENV]))
 
+    monkeypatch.setattr(daemon_launch, "_IS_LINUX", linux)
     monkeypatch.setattr(daemon_launch, "ctypes", types.SimpleNamespace(CDLL=lambda _n: _Libc()))
     monkeypatch.setattr(daemon_launch.sys, "stdin", _Stdin(stdin))
     monkeypatch.setattr(daemon_launch.runpy, "run_module", _run)

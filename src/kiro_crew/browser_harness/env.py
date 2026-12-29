@@ -36,7 +36,7 @@ DEAD_POSTHOG_HOST = "http://127.0.0.1:9"
 
 #: The relay URL variable. Harness resolves it with an HTTP ``/json/version`` call
 #: and connects to the ``webSocketDebuggerUrl`` it answers; the relay serves both.
-#: Removed here like the others: on Linux ``daemon_launch`` gets the URL on stdin and
+#: Removed here like the others: on Linux and macOS ``daemon_launch`` gets the URL on stdin and
 #: sets it in the daemon's own process; elsewhere only the daemon's spawn adds it.
 CDP_URL_ENV = "BU_CDP_URL"
 

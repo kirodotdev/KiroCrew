@@ -53,7 +53,7 @@ every route it serves carries a per-start capability (:attr:`CdpRelay.url` is
 ``http://127.0.0.1:<port>/<secret>``). The sandbox does not fence loopback, so a
 process the agent runs can find the port by probing; without the secret it gets a
 404 from ``/json/version`` and from the websocket path alike, and the secret is
-given to the daemon alone: on Linux on its stdin (``daemon_launch``), never in an
+given to the daemon alone: on Linux and macOS on its stdin (``daemon_launch``), never in an
 exec environment, which a process of the same user can read. Harness resolves
 ``BU_CDP_URL`` with ``GET <base>/json/version``, so the prefix rides along unchanged.
 

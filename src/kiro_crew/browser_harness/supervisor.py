@@ -1357,11 +1357,11 @@ class HarnessSupervisor:
         # ``PYTHONPATH`` off ``sys.path``, so the launcher's ``browser_harness.daemon``
         # resolves to the package in the venv (installed from the lock or copied from
         # the runtime), never to a ``browser_harness/`` directory in the gateway's
-        # working directory. On Linux the relay URL goes on its stdin, never in its
-        # environment.
+        # working directory. On Linux and macOS the relay URL goes on its stdin, never
+        # in its environment.
         proc: asyncio.subprocess.Process | None = None
         try:
-            if platform_compat.IS_LINUX:
+            if platform_compat.IS_LINUX or platform_compat.IS_MACOS:
                 launcher = Path(__file__).with_name("daemon_launch.py")
                 # Both socket hops run off the loop, to the end: a cancel cannot lose the fd.
                 made = asyncio.ensure_future(asyncio.to_thread(relay_url_stdin, relay_url))
@@ -1374,8 +1374,8 @@ class HarnessSupervisor:
                     if not made.cancelled() and made.exception() is None:
                         await _to_the_end(asyncio.to_thread(os.close, made.result()))
             else:
-                # shortcut: macOS and Windows still read the URL from the daemon's own
-                # environment; move them to the launcher once each has had a real run.
+                # shortcut: Windows still reads the URL from the daemon's own
+                # environment; move it to the launcher once it has had a real run.
                 env[CDP_URL_ENV] = relay_url
                 proc = await self._spawn_venv_python(
                     [str(python), "-I", "-m", "browser_harness.daemon"], env=env, pipes=False
