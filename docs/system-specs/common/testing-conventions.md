@@ -1765,12 +1765,13 @@ def looked(*args: Any, **kwargs: Any) -> list[str]:
   markers included, or is built with `mock.create_autospec(real)`, which refuses a call
   the real signature refuses. A bare `MagicMock` or a `lambda *a, **k:` accepts every
   call, so it cannot show that the product calls the function wrongly.
-- **A stand-in takes every value the real parameter takes**, not only the ones the test
-  passes first. `LimitClock._wait_for_a_read` replaced `restore_files._wait(answer,
-  seconds)` but did `now + seconds`, while the real one takes `None` for "no limit". A
-  merge that reached the `None` path on a slow Windows runner raised `TypeError` in its
-  task, wrote nothing, and its chat came back without the copy's turn (#61179). Read the
-  real function's type hints and branches, and give the stand-in the same ones.
+- **A stand-in handles every value the real parameter takes**, not only the ones the test
+  passes first. `LimitClock._wait_for_a_read` stands in for `restore_files._wait(answer,
+  seconds)`, whose `seconds` is `float | None`, `None` meaning "no limit". Typed
+  `seconds: float`, the stand-in did `now + seconds`; a merge that reached the `None` path
+  on a slow Windows runner raised `TypeError` in its task, wrote nothing, and its chat came
+  back without the copy's turn (#61179). Give the stand-in the real type hints, and handle
+  each value they allow.
 - **When a change adds a parameter, grep `test/` for the function's name** and update
   the stand-ins in the same change.
 
