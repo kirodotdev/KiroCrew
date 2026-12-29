@@ -216,6 +216,7 @@ src/kiro_crew/dashboard/session_control_parts/session_handoff.py	L8b
 src/kiro_crew/dashboard/session_control_parts/session_revive.py	L8b
 src/kiro_crew/dashboard/session_control_parts/session_tree.py	L8b
 src/kiro_crew/dashboard/session_control_parts/spawn_edge.py	L8b
+src/kiro_crew/dashboard/session_control_replay.py	L8b
 src/kiro_crew/dashboard/session_memory.py	L7b
 src/kiro_crew/dashboard/session_transfer_install.py	L9
 src/kiro_crew/dashboard/setup_failure_report.py	L8b

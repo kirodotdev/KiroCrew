@@ -35,7 +35,6 @@ from kiro_crew.dashboard.handlers._shared import (
     member_scope_denied_refusal,
 )
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.http_metrics import mark_session_control_path
 from kiro_crew.metrics.session_control_calls import (
     CALLER_OTHER,
@@ -506,10 +505,7 @@ async def _create(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Re
                 "backend is taken only for a session on this gateway, not with crew",
                 code="backend_with_crew",
             )
-        if runtime_fabric_on():  # off, ``mcp_servers`` is ignored, as on main
-            from kiro_crew.dashboard import dispatch_handover_fabric as handover
-
-            outside = handover.before_create(state, _read_session_key(request), body)
+        outside = session_control_replay.before_create(state, _read_session_key(request), body)
         # A `crew` create, or (Wave 5) a work item with no crew, placed on one by
         # the hub; decided once with the replay record (`routed_to_crew`).
         if await session_control_replay.routed_to_crew("create", body):
@@ -586,8 +582,7 @@ async def _create(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Re
             "trigger_skills": body.get("skills"),
             "context_withheld": context_withheld,
         }
-        if runtime_fabric_on():  # off, the create is main's, and so is the ready worker
-            asked.update(handover.create_asks(body))
+        asked.update(session_control_replay.create_asks(body))
         # A conductor that recorded its goal may hold a ready worker: a create that
         # asks for exactly that session takes it, and any other create closes it.
         result = (
@@ -611,8 +606,7 @@ async def _create(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Re
     except sc.SessionControlError as exc:
         return _refusal(exc)
     finally:
-        if runtime_fabric_on() and "handover" in locals() and not locals().get("result"):
-            handover.give_back(request, state)  # no session came of it
+        session_control_replay.create_ended(request, state, locals().get("result"))
     if not dry_run and isinstance(result, dict):
         # Here, not inside the create: a ready worker is handed over without one.
         yolo_lineage.note_created(
@@ -640,8 +634,7 @@ async def _create(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Re
         result = await conductor_patrol.patrol_after_dispatch(
             request, state, _read_session_key(request), result, source="session-create"
         )
-        if runtime_fabric_on():
-            result = await handover.noted(request, state, body, result, outside, backend)
+        result = await session_control_replay.noted(request, state, body, result, outside, backend)
         await _add_worker_capabilities(request, state, result)
         _write_crew_dispatch_notice(state, _read_session_key(request), result)
     return web.json_response(result)
@@ -1203,12 +1196,7 @@ async def _send(request: web.Request) -> web.Response:
             if reopened
             else {}
         )
-        deliver: Any = sc.send_to_target
-        if runtime_fabric_on() and body.get("ledger_item_id"):
-            from kiro_crew.dashboard.dispatch_handover_fabric import own_seed
-
-            deliver = own_seed(str(body["ledger_item_id"]))
-        result = await deliver(
+        result = await session_control_replay.delivery(body)(
             state,
             caller_session_key=_read_session_key(request),
             target=target,
@@ -1217,8 +1205,7 @@ async def _send(request: web.Request) -> web.Response:
             caller_fenced=_carried_fence(request),
             sender_clean=_carried_clean(request),
         )
-        if runtime_fabric_on() and result.get("already_sent"):
-            handback = None  # nothing was delivered, so nothing is answered
+        handback = session_control_replay.answered(result, handback)
     except sc.SessionControlError as exc:
         return _refusal(exc)
     if (
