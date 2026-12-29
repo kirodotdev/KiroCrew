@@ -59,5 +59,7 @@
     "aws lambda delete-function": ["function", "--function-name"],
     "aws iam delete-role": ["role", "--role-name"],
     "aws logs delete-log-group": ["log_group", "--log-group-name"]
-  }
+  },
+  "cloud_services": ["iam", "ec2", "s3", "s3api", "lambda", "dynamodb", "rds", "cloudformation", "logs", "cloudwatch", "sts", "sqs", "sns", "secretsmanager", "ssm", "ecr", "ecs", "eks", "kms", "route53"],
+  "cloud_operations": ["iam detach-role-policy", "iam attach-role-policy", "iam delete-role-policy", "iam put-role-policy", "iam create-role", "iam delete-role", "iam delete-policy", "sts get-caller-identity", "s3 ls", "s3 cp", "s3 sync", "s3 mv", "s3 rm", "s3 mb", "s3 rb", "ec2 terminate-instances", "ec2 stop-instances", "ec2 start-instances", "lambda invoke"]
 }

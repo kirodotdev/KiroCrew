@@ -103,6 +103,12 @@ _VALUELESS = re.compile(
 )
 
 
+#: A word that is one variable and nothing else, quoted or not.
+_REFERENCE = re.compile(r'("?)\$(\{)?([A-Za-z_]\w*)(?(2)\})\1')
+#: Operation verbs that say on their own what is done to the rest of the name.
+_SURE_VERBS = ("list", "describe", "get", "create", "delete")
+
+
 class Script(NamedTuple):
     """A script file the caller read: its text, or why there is none."""
 
@@ -165,6 +171,8 @@ class _Reading:
     functions: set[str] = field(default_factory=set)
     aliases: set[str] = field(default_factory=set)
     path_changed: bool = False
+    #: Variables set to plain text by the command itself.
+    values: dict[str, str] = field(default_factory=dict)
     folder: str | None = ""
     #: ``cd`` has run, and a later command runs even if it failed.
     moved: bool = False
@@ -396,6 +404,40 @@ def _plain(commands: list[ShellCommand]) -> bool:
     return True
 
 
+def _plain_values(source: str, top: list[ShellCommand]) -> dict[str, str]:
+    """Variables the command surely set to plain text before anything could branch.
+
+    Used only to tell which words name a cloud service and its operation, never
+    to decide what is deleted, dry or allowed.
+    """
+    found: dict[str, str] = {}
+    for command in top:
+        if command.separator not in ("", ";", "\n", "&&"):
+            break
+        words = list(command.argv)
+        if words and words[0].raw in _KEYWORDS:
+            break
+        match = _ASSIGNMENT.fullmatch(words[0].raw) if len(words) == 1 else None
+        if not match:
+            continue
+        name, value = match.group(1), _value(words[0])
+        once = len(re.findall(rf"(?<![\w$]){name}\+?=", source)) == 1
+        changed = re.search(rf"\b(?:read|unset|for|getopts|printf)\b[^;\n|&]*\b{name}\b", source)
+        if value is not None and once and not changed:
+            found[name] = value.partition("=")[2]
+    return found
+
+
+def _operation_tip(service: str, operation: str) -> tuple[str, dict[str, str]]:
+    """What *operation* does, or no tip when that is not certain."""
+    if f"{service} {operation}" in rules()["cloud_operations"]:
+        return f"aws.op_{service}_{operation}".replace("-", "_"), {}
+    verb, _, thing = operation.partition("-")
+    if verb in _SURE_VERBS and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", thing):
+        return f"aws.verb_{verb}", {"thing": thing.replace("-", " ")}
+    return "", {}
+
+
 def _flag_tip(program: str, raw: str) -> str:
     tip = rules()["flags"].get(program, {}).get(raw.split("=", 1)[0])
     return f"f.{tip}" if tip else ""
@@ -456,6 +498,8 @@ class _Shell:
             # Part of the text belongs to no command read here: show it all, claim nothing.
             raise _Too
         self.skip = shell_comments(self.source, top)
+        if self.depth == 0:
+            self.reading.values = _plain_values(self.source, top)
         # A script file defines its functions the way the command does.
         through = (
             pass_throughs(self.source, _heads(top), self.skip)
@@ -939,8 +983,6 @@ class _Shell:
             reading.folder = None if unknown or not first else (reading.join(target) or None)
             reading.moved = True
             reading.cd_end = command.words[-1].end
-            if 0 < len(word_of) and positional and positional[0][0] in word_of:
-                self.parts.append(_part(word_of[positional[0][0]], "", "w.folder"))
             step.say("s.folder", 15, path=target)
         elif base == "python" or base in _SHELLS:
             self._interpreter(command, base, values, word_of, step)
@@ -1132,9 +1174,13 @@ class _Shell:
         valued = soft_confirm._VALUE_FLAGS["aws"]
         plain: list[tuple[int, str]] = []
         skip = False
-        for i, value in enumerate(values):
+        for i, value in self._cloud_words(values, word_of):
             if skip:
                 skip = False
+            elif value is None:
+                # Not readable: never counted as the service or the operation.
+                if plain[1:]:
+                    plain.append((i, values[i]))
             elif value in valued:
                 skip = True
             elif value.startswith("-"):
@@ -1144,14 +1190,20 @@ class _Shell:
                 plain.append((i, value))
         command = " ".join(v for _, v in plain[:2])
         row = rules()["cloud"].get(f"aws {command}")
-        for n, (i, _) in enumerate(plain[:2]):
-            if i in word_of:
-                tip = (
-                    "p.cloud_delete"
-                    if row and n == 1
-                    else "w.cloud_service" if n == 0 else "w.cloud_action"
-                )
-                self.parts.append(_part(word_of[i], "del" if row and n == 1 else "kw", tip))
+        service = plain[0][1] if plain else ""
+        for n, (i, value) in enumerate(plain[:2]):
+            if i not in word_of:
+                continue
+            args: dict[str, str] = {}
+            if n == 0:
+                tip = f"aws.svc_{value}" if value in rules()["cloud_services"] else ""
+            else:
+                tip, args = _operation_tip(service, value)
+                if row and not tip:
+                    tip = "p.cloud_delete"
+            # Nothing sure to say: no tip, so the word takes no button look.
+            if tip:
+                self.parts.append(_part(word_of[i], "del" if row and n == 1 else "kw", tip, **args))
         if row and "--dryrun" not in values and "--dry-run" not in values:
             noun, flag = row
             targets: list[str] = []
@@ -1164,7 +1216,7 @@ class _Shell:
                             break
                         targets.append(values[j])
                         if j in word_of:
-                            self.parts.append(_part(word_of[j], "st", "w.target"))
+                            self.parts.append(_part(word_of[j], "st"))
             else:
                 targets = [v for _, v in plain[2:3]]
             known = [None if "$" in t else t for t in targets]
@@ -1175,6 +1227,29 @@ class _Shell:
             step.say("s.cloud_call", _CLOUD, name=command)
         else:
             step.say("p.aws", _CLOUD)
+
+    def _cloud_words(
+        self, values: list[str], word_of: dict[int, ShellWord]
+    ) -> list[tuple[int, str | None]]:
+        """Each argument, a variable the command set read by its value; None if unreadable."""
+        out: list[tuple[int, str | None]] = []
+        for i, value in enumerate(values):
+            word = word_of.get(i)
+            reference = _REFERENCE.fullmatch(word.raw) if word else None
+            if reference:
+                known = self.reading.values.get(reference.group(3))
+                if known is None:
+                    out.append((i, None))
+                elif reference.group(1):
+                    out.append((i, known))
+                else:
+                    # Unquoted, the shell splits it into words.
+                    out.extend((i, part) for part in known.split())
+            elif word is not None and _value(word) is None and not value.startswith("-"):
+                out.append((i, None))
+            else:
+                out.append((i, value))
+        return out
 
     def _remote(self, values: list[str], step: _Step) -> None:
         index = 0
@@ -1332,7 +1407,6 @@ class _Shell:
 
     def _script(self, word: ShellWord, path: str, language: str, step: _Step) -> None:
         reading = self.reading
-        self.parts.append(_part(word, "", "w.script"))
         self._mark(word)
         step.say("s.run_script", _SCRIPT, name=path)
         entry: dict[str, Any] = {"name": path}
