@@ -122,8 +122,12 @@ function PreviewUserRow({ content, meta }: { content: string; meta: Record<strin
   return (
     <OtherSenderBubble meta={meta}>
       {other => (
-        <div className={other ? 'self-start max-w-[85%]' : 'self-end max-w-[85%]'}>
-          {other && <MessageByline meta={meta} />}
+        // A carried quote's card takes no width of its own (`w-0 min-w-full`), so the
+        // row keeps a floor, as the chat's `UserMessage` does, capped by the dialog.
+        <div className={`${other ? 'self-start' : 'self-end'} max-w-[85%]${quote ? ' min-w-[min(16rem,100%)]' : ''}`}>
+          {/* Not gated on `other`: the byline names an app's row in a personal Crew
+              too, and draws nothing for the reader's own row. */}
+          <MessageByline meta={meta} />
           <div dir="auto" className="rounded-lg bg-bg-elevated border border-border px-3 py-2 break-words" style={PLAIN_TEXT_DIRECTION}>
             {quote && <QuoteCard quote={quote} variant="sent" />}
             {renderUserContent({ content: body, meta })}

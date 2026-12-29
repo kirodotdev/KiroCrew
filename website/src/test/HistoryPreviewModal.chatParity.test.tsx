@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   sharedCrewCapabilities: vi.fn(),
   sharedCrewMode: vi.fn(),
   sharedCrewPeople: vi.fn(),
+  listApps: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mocks }))
 
@@ -49,6 +50,7 @@ const open = () => mount(<HistoryPreviewModal target={{ key: 'k', title: 'T' }} 
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.listApps.mockResolvedValue([])
   mocks.sharedCrewViewer.mockResolvedValue(OWNER)
   mocks.sharedCrewCapabilities.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available', shared_crew_preview: true })
   mocks.sharedCrewPeople.mockResolvedValue({ schema_version: 1, directory: { state: 'unavailable' }, people: [{ principal: ANA, sources: ['observed'], is_viewer: false }] })
@@ -101,9 +103,31 @@ describe('HistoryPreviewModal draws rows as the chat does', () => {
       { role: 'user', content: 'from me', meta: { author: OWNER } },
     ]))
     open()
-    await waitFor(() => expect(screen.getByText('from ana').closest('.self-start')).not.toBeNull(), { timeout: 5000 })
-    expect(screen.getByTestId('message-byline').textContent).toContain('ana@example.com')
+    // Placement settles on the capabilities, mode and viewer reads; the name also
+    // waits for the People read. One wait covers both, whatever order they land in.
+    await waitFor(() => {
+      expect(screen.getByText('from ana').closest('.self-start')).not.toBeNull()
+      expect(screen.getByTestId('message-byline').textContent).toContain('ana@example.com')
+    }, { timeout: 5000 })
     expect(screen.getByText('from me').closest('.self-end')).not.toBeNull()
+  })
+
+  it('names an app\'s row in a personal Crew', async () => {
+    mocks.sharedCrewCapabilities.mockResolvedValue(ALL_UNAVAILABLE)
+    mocks.sessionPreview.mockResolvedValue(preview([
+      { role: 'user', content: 'from the app', meta: { turnActor: 'app', appLabel: 'notes' } },
+    ]))
+    open()
+    expect(await screen.findByText('from the app')).toBeTruthy()
+    expect(await screen.findByTestId('message-app-sender')).toBeTruthy()
+  })
+
+  it('gives a quoted short reply a width floor', async () => {
+    const quote = { role: 'assistant' as const, text: 'a long quoted passage '.repeat(10).trim() }
+    mocks.sessionPreview.mockResolvedValue(preview([{ role: 'user', content: prependQuote('OK', quote), meta: { quote } }]))
+    open()
+    const card = await screen.findByTestId('quote-card-sent')
+    expect(card.closest('.self-end')?.className).toContain('min-w-[min(16rem,100%)]')
   })
 
   it('keeps single line breaks in an assistant reply', async () => {
