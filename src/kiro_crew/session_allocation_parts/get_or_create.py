@@ -65,6 +65,7 @@ from kiro_crew.metrics.sessions import (
     record_session_ended,
     record_session_started,
 )
+from kiro_crew.remote_turn import is_one_turn
 from kiro_crew.required_harness import recheck_replayed_pick, session_start_mark
 from kiro_crew.runtime_ownership import (
     acquire_session_lease,
@@ -1003,6 +1004,9 @@ async def _get_or_create_impl(
         # A pooled child listed its tools with no session key, so it holds none of the
         # desktop agent's session tools, and a client reads that list once.
         pool_decision = "bypass_desktop_agent"
+    elif is_one_turn(key):
+        # Same list: a pooled child has no ``submit_result`` for this turn's ``json_schema``.
+        pool_decision = "bypass_one_turn"
     elif app_launch_agent:
         # A pooled child was spawned as the pool's agent, never as this copy.
         pool_decision = "bypass_app_launch"
