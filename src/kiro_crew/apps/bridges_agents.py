@@ -944,7 +944,7 @@ def _merge_agent_permissions(
         return fresh
     template_had = set(fresh_entries)
     recorded = record is not None and _PERMISSIONS_KEY in record
-    if recorded:
+    if record is not None and recorded:
         template_had.update(_rule_entries(record[_PERMISSIONS_KEY]) or [])
     # shortcut: a record without the block (written before records kept it, or a
     # template that shipped none) cannot say which older rules were the template's.
