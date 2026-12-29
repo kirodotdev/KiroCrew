@@ -1718,10 +1718,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
         await _audit("denied", existing.slot_key, "session_busy")
         return web.json_response(
             {
-                "error": (
-                    "The nudge was not sent because the agent is still working. Try again when"
-                    " it finishes."
-                ),
+                "error": "The agent is still working. Try again when it finishes.",
                 "code": "session_busy",
             },
             status=409,
@@ -1731,10 +1728,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
         # timer was re-armed, so the loop is exactly as the operator left it.
         return web.json_response(
             {
-                "error": (
-                    "The nudge was not sent because the audit log is unavailable. Fix the audit"
-                    " store, then try again."
-                ),
+                "error": ("The audit log is unavailable. Fix the audit store, then try again."),
                 "code": "audit_unavailable",
             },
             status=503,
@@ -1764,8 +1758,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "The nudge was not sent because the paused loop could not be resumed. Press"
-                    " the nudge button again."
+                    "The loop is paused for approval and could not be resumed. Try again."
                 ),
                 "code": "approval_hold_release_failed",
             },

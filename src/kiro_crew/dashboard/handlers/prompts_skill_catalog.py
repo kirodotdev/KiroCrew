@@ -588,10 +588,7 @@ async def api_skills_trust_grant(request: web.Request) -> web.Response:
     except _ReviewedProjectChanged:
         return web.json_response(
             {
-                "error": (
-                    "Trust was not recorded because this chat's project changed after you"
-                    " reviewed it. Review it again."
-                ),
+                "error": ("This chat's project changed after you reviewed it. Review it again."),
                 "code": "skill_trust_project_changed",
                 "reviewed": str(expected),
                 "current": str(project_dir),

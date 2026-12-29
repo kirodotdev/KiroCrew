@@ -380,9 +380,9 @@ def _cron_ownership_unknown_refusal(crons: Any, owner_keys: Collection[str]) -> 
             "ok": False,
             "error": (
                 (
-                    "The session was not deleted because unreadable transcript metadata hides "
-                    "its scheduled jobs. Find them with `kirocrew cron list`, release them with "
-                    f"`kirocrew cron adopt <id> --release`{ids}, repair the metadata, then "
+                    "The scheduled jobs of this session are unknown because its transcript "
+                    "metadata is unreadable. Find them with `kirocrew cron list`, release them "
+                    f"with `kirocrew cron adopt <id> --release`{ids}, repair the metadata, then "
                     "delete the session again."
                 )
             ),

@@ -391,10 +391,9 @@ async def _run_uninstall(
                 {
                     "error": (
                         (
-                            f"Nothing was changed and {name} was not uninstalled: its third-party "
-                            f"execution grant could not be removed ({grant_blocked}), and a later "
-                            "app of that name could use it to run code without asking. Clear the "
-                            "cause, then try again."
+                            f"{name} was not uninstalled because its third-party execution grant "
+                            f"could not be removed ({grant_blocked}). Clear the cause, then try "
+                            "again."
                         )
                     ),
                     "code": "trust_grant_not_removed",

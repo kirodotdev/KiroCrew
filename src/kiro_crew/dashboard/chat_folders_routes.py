@@ -1444,10 +1444,7 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
             logger.warning("if_empty folder delete: session store not listed in full")
             return web.json_response(
                 {
-                    "error": (
-                        "The folder was not deleted because archived sessions could not be"
-                        " read. Try again."
-                    ),
+                    "error": "Archived sessions could not be read. Try again.",
                     "code": "history_unreadable",
                 },
                 status=503,
