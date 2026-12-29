@@ -21544,7 +21544,7 @@
       "fresh_start": "Repartir à zéro",
       "fresh_start_failed": "Impossible de repartir à zéro. La conversation est conservée.",
       "fresh_start_confirm_title": "Faire repartir ce Bot à zéro ?",
-      "fresh_start_confirm_body": "Ce qu'il fait s'arrête et il oublie cette conversation. Les messages restent ici, repliés.",
+      "fresh_start_confirm_body": "Sa réponse en cours et ses tâches en arrière-plan s'arrêtent, et il oublie cette conversation. Les workers qu'il a lancés continuent. Les messages restent ici, repliés.",
       "fresh_start_confirm_action": "Repartir à zéro",
       "fresh_start_failed_queued": "Des messages sont encore en file. Attends qu'ils finissent, puis réessaie Repartir à zéro.",
       "fresh_start_failed_busy": "Le Bot travaille encore et ne s'est pas arrêté. Arrête-le d'abord, puis réessaie.",

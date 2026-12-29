@@ -688,3 +688,32 @@ def http_error_reason(err: urllib.error.HTTPError) -> str:
     if len(reason) > _ERROR_REASON_MAX_CHARS:
         reason = reason[: _ERROR_REASON_MAX_CHARS - 3].rstrip() + "..."
     return reason
+
+
+def loopback_dial_host(port: int) -> str:
+    """The loopback literal a caller on this host dials to reach the gateway on *port*.
+
+    ``::1`` when the gateway that spawned this process exported
+    ``KIROCREW_BOUND_HOST=::1`` (an IPv6 loopback or wildcard bind, which
+    ``127.0.0.1`` may not reach) AND *port* is the ``KIROCREW_BOUND_PORT`` it
+    exported with it; else ``127.0.0.1``. The host is evidence about that one
+    listener, so a call aimed at a sibling gateway on another port keeps the IPv4
+    default. Always a literal, never ``localhost``, so a credential-bearing request
+    reaches the listener its peer proof and listener secret were checked against.
+    Any other exported value is a specific-interface bind, which loopback does not
+    reach at either literal, so it keeps the IPv4 default too.
+    """
+    bound_port = os.environ.get("KIROCREW_BOUND_PORT", "").strip()
+    if (
+        os.environ.get("KIROCREW_BOUND_HOST", "").strip() == "::1"
+        and bound_port.isdigit()
+        and int(bound_port) == int(port)
+    ):
+        return "::1"
+    return "127.0.0.1"
+
+
+def loopback_url_host(port: int) -> str:
+    """:func:`loopback_dial_host` spelled for a URL: an IPv6 literal is bracketed (RFC 3986)."""
+    host = loopback_dial_host(port)
+    return f"[{host}]" if ":" in host else host

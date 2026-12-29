@@ -23,6 +23,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "boxd_session/cli.py::_run",
         # asyncio.run drives the terminal bridge in-process, not a child spawn.
         "sprites_session/terminal.py::main",
+        # asyncio.run drives the app backend exit sweep in-process on the force
+        # exit's thread; the stops it waits for are stop_app_backend signals.
+        "apps/hooks_integration.py::stop_spawned_backends_blocking",
         # Coder lifecycle: resolved operator CLI, fixed verbs, saved template/preset
         # and validated generated names; cwd the data home, stdin DEVNULL, no shell.
         "coder/client.py::_run",

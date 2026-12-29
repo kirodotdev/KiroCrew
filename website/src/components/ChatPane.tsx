@@ -434,8 +434,9 @@ export default function ChatPane({
   // row, so the working indicator holds still while steps come and go.
   const crewmateLive = running || !!paneSlot?.running
   // The typing bubble shows from the person's Send, not only once the turn
-  // that answers is live (useCrewmateAwaitingReply).
-  const { awaitingReply, markSent: markCrewmateSent } = useCrewmateAwaitingReply(!!crewmate, slotKey, allMessages, crewmateLive, paneSlot)
+  // that answers is live (useCrewmateAwaitingReply). A paused Bot answers nothing
+  // until Resume, so a send there waits with no bubble and no Stop.
+  const { awaitingReply, markSent: markCrewmateSent } = useCrewmateAwaitingReply(!!crewmate && !crewmate.paused, slotKey, allMessages, crewmateLive, paneSlot)
   // The gateway is preparing a message for this slot outside any turn (a
   // background reply such as the warm task brief). It shows a pending reply
   // bubble holding the caption, but is not a turn: the composer stays idle.

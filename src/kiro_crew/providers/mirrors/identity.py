@@ -37,6 +37,7 @@ projection was resolving when a config-plane read failed.
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any, Mapping
 
 from kiro_crew.acp.session_mcp import CONTROL_PLANE_SERVERS
@@ -108,8 +109,8 @@ def control_plane_instance_env(*, label: str) -> dict[str, str]:
     """The env that names WHICH gateway a Kiro Crew server belongs to, and what it runs by.
 
     The managed data home (only under an override, exactly as
-    :func:`control_plane_identity_env` emits it), ``KIROCREW_BOUND_PORT``, and with
-    the Runtime Fabric on that gateway's frozen switch (``KIROCREW_RUNTIME_FABRIC=1``,
+    :func:`control_plane_identity_env` emits it), the serving port, its bound host, and
+    with the Runtime Fabric on that gateway's frozen switch (``KIROCREW_RUNTIME_FABRIC=1``,
     ``edition_locks.freeze_runtime_fabric``), so a server whose launcher clears the
     environment reads the value its gateway runs by; off, nothing is written and the
     server reads off, as it would anyway. No session key and no token: this is the
@@ -141,7 +142,11 @@ def control_plane_instance_env(*, label: str) -> dict[str, str]:
     except Exception:  # pragma: no cover - defensive; the helper is fail-soft
         logger.warning("%s session MCP: could not resolve the managed home", label, exc_info=True)
     try:
-        env["KIROCREW_BOUND_PORT"] = str(resolve_serving_port())
+        port = str(resolve_serving_port())
+        env["KIROCREW_BOUND_PORT"] = port
+        bound_host = os.environ.get("KIROCREW_BOUND_HOST", "").strip()
+        if bound_host and os.environ.get("KIROCREW_BOUND_PORT", "").strip() == port:
+            env["KIROCREW_BOUND_HOST"] = bound_host
     except Exception:  # pragma: no cover - defensive
         logger.warning("%s session MCP: could not resolve the serving port", label, exc_info=True)
     if runtime_fabric_on():

@@ -641,7 +641,13 @@ names a NEW alias, one kiro-cli has not loaded, so `set_mode` never activates a
 copy still carrying the old credential, and two launch contexts with different
 credentials never share an alias. The env keys and the source spec's path are in
 the digest too, so two agent files differing only in env values never share an
-alias. A launcher nonce under a
+alias. A source path that is not valid UTF-8 (a file name the OS hands back with
+surrogates) is spelled with `\xNN` escapes in the digest and the alias's record,
+so that one file never makes the projection raise for every agent (#57911). A
+spec with no `name` in such a file is named by that undecodable stem, which
+kiro-cli cannot be sent: that one agent gets no view and a refusal naming the
+cause, and every other agent keeps its own.
+A launcher nonce under a
 key the set does not know shows up as one view per launch; `kirocrew doctor`
 names each `<server>.<KEY>` whose value differs across one agent's views
 (`census_churning_env_keys`), so the operator can declare it volatile.
