@@ -1122,9 +1122,9 @@ async def judge_step_session(
 #: The checkout-agent lines being worked out (:func:`_tell_checkout_loss`), held so a
 #: pending one is not collected before it is said.
 _telling: set["asyncio.Task[None]"] = set()
-#: The (agent, backend) each pending line is for: a start of a pair already pending
-#: adds no line task, so racing or repeated starts add no read and no probe.
-_telling_for: dict[tuple[str, str], "asyncio.Task[None]"] = {}
+#: The (agent, backend, folder) each pending line is for: a start of one already
+#: pending adds no line task, so racing or repeated starts add no read and no probe.
+_telling_for: dict[tuple[str, str, str], "asyncio.Task[None]"] = {}
 #: How many line tasks may be pending at once, over every (agent, backend); a start
 #: past it adds none, so its line is dropped.
 LINE_TASKS_MAX = 16
@@ -1141,7 +1141,7 @@ _line_threads = threading.BoundedSemaphore(LINE_THREADS_MAX)
 #: said, or nothing lost), on the monotonic clock: a start within
 #: :data:`LINE_REPEAT_S` of it adds no line task. At most :data:`LINE_PAIRS_MAX`
 #: pairs are kept, the oldest dropped first.
-_told_at: dict[tuple[str, str], float] = {}
+_told_at: dict[tuple[str, str, str], float] = {}
 LINE_REPEAT_S = 60.0
 LINE_PAIRS_MAX = 256
 
@@ -1216,13 +1216,14 @@ def _tell_checkout_loss(
 
     Beside the start, never in its way: the read and the line run as their own task,
     so the start neither waits for them nor fails with them. One task per (agent,
-    backend) is pending at a time and at most :data:`LINE_TASKS_MAX` in all; a start
-    past either adds none. The checkout read, the said check and the harness probe
+    backend, folder) is pending at a time and at most :data:`LINE_TASKS_MAX` in all; a
+    start past either adds none. The checkout read, the said check and the harness probe
     run on the line threads (:func:`_line_read`) before :func:`say_once`'s lock,
     which then covers only the said check and the write. When every line thread is
-    busy, or a read outlasts :data:`LINE_READ_TIMEOUT_S`, the line is dropped.
+    busy, or the checkout read or said check outlasts :data:`LINE_READ_TIMEOUT_S`, the
+    line is dropped; a probe that outlasts it leaves the line naming no harness.
     """
-    pair = (agent, backend)
+    pair = (agent, backend, folder)
     if pair in _telling_for or len(_telling_for) >= LINE_TASKS_MAX:
         return
     told_at = _told_at.get(pair)
@@ -1249,7 +1250,10 @@ def _tell_checkout_loss(
             if await _line_read(already_said, agent, backend, told, place[0]):
                 _worked_out()
                 return
-            way = await _line_read(_way_forward, told, backend, origin_key)
+            try:
+                way = await _line_read(_way_forward, told, backend, origin_key)
+            except asyncio.TimeoutError:  # the loss is known; only the harness to name is not
+                way = (None, PLACE_SETTINGS)
             # shortcut: a run that already ended has reported; one ending during
             # say_once's own reads keeps the line off its report and unsaid until a
             # restart. Upgrade by settling the line before the run's report if that shows.

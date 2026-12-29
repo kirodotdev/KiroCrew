@@ -252,6 +252,67 @@ def test_a_filter_that_throws_says_the_line_as_before(tmp_path, monkeypatch):
     assert guards.checkout_lost_limits(_AGENT, str(only), ACP_BACKEND_KAS) == ("tool settings",)
 
 
+async def _step_lines(folder: Path, key: str, lines: list[str]) -> None:
+    await asyncio.wait_for(
+        guards.judge_step_session(
+            SimpleNamespace(get_agent=lambda _key: _AGENT),
+            key,
+            None,
+            agent=_AGENT,
+            cwd=str(folder),
+            origin_key="",
+            opened=True,
+            backend_kwargs={"backend_override": "claude"},
+            on_notice=lines.append,
+        ),
+        30,
+    )
+    await _told()
+
+
+@pytest.mark.asyncio
+async def test_a_clean_checkout_does_not_hide_another_checkouts_line(tmp_path):
+    clean = _checkout(tmp_path / "clean", {"prompt": "p"})
+    limited = _checkout(tmp_path / "limited", {"prompt": "p", "toolsSettings": _LIMITS})
+    lines: list[str] = []
+    await _step_lines(clean, "wf:r:0", lines)
+    await _step_lines(limited, "wf:r:1", lines)
+    assert len(lines) == 1
+    assert not any(value in lines[0] for value in _VALUES)
+
+
+@pytest.mark.asyncio
+async def test_a_probe_past_its_timeout_still_says_the_known_loss(project, monkeypatch):
+    import threading
+
+    release = threading.Event()
+
+    def parked(*_args):  # type: ignore[no-untyped-def]
+        assert release.wait(30)
+        return None, guards.PLACE_SETTINGS
+
+    monkeypatch.setattr(guards, "_way_forward", parked)
+    monkeypatch.setattr(
+        guards,
+        "LINE_READ_TIMEOUT_S",
+        0.2,  # flake-ok: the probe stays parked until release, so this always expires first
+    )
+    lines: list[str] = []
+    try:
+        await _step_lines(project, "wf:r:0", lines)
+    finally:
+        release.set()
+        await async_wait_until(
+            lambda: not any(
+                t.name == "checkout-line" and t.is_alive() for t in threading.enumerate()
+            ),
+            describe=lambda: [t.name for t in threading.enumerate()],
+        )
+    # Said without the harness to switch to, which the probe never answered.
+    assert len(lines) == 1 and "Switch in" not in lines[0]
+    assert not any(value in lines[0] for value in _VALUES)
+
+
 @pytest.mark.asyncio
 async def test_two_racing_starts_say_the_line_once(project):
     lines: list[str] = []
