@@ -247,6 +247,37 @@ async def test_a_yes_after_the_turn_starts_one_that_can_use_it(prompts: list) ->
 
 
 @pytest.mark.asyncio
+async def test_work_waits_on_the_card_until_the_agent_is_told_the_answer(
+    prompts: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The desktop run ends with its work: no moment between the card and the turn its answer
+    starts may look like the end of it, and a yes the agent has not used is no work."""
+    seen: list[tuple[str, bool]] = []
+    slots: list[Any] = []
+
+    def look(name: str) -> Do:
+        def note(ctx: TurnContext) -> None:
+            slots[:] = [ctx.slot]
+            seen.append((name, deferred_approvals.work_waits_on_card(ctx.slot)))
+
+        return Do(note)
+
+    enqueue = _ChatSlot.enqueue_or_run_prompt
+
+    def told(self: Any, *args: Any, **kwargs: Any) -> None:
+        seen.append(("told", deferred_approvals.work_waits_on_card(self)))
+        enqueue(self, *args, **kwargs)
+
+    monkeypatch.setattr(_ChatSlot, "enqueue_or_run_prompt", told)
+    await run_turn(
+        _own_turn(events=[look("asked"), _ask(), look("open"), _click(), look("answered"), _DONE])
+    )
+    assert seen == [("asked", False), ("open", True), ("answered", True), ("told", True)]
+    assert len(prompts) == 1
+    assert slots[0]._late_answers and not deferred_approvals.work_waits_on_card(slots[0])
+
+
+@pytest.mark.asyncio
 async def test_a_plain_no_after_the_turn_is_told_in_the_next_prompt(prompts: list) -> None:
     """The agent was told that the card is open: it hears that it is not."""
     held: list[TurnContext] = []

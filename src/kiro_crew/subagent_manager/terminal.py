@@ -1323,6 +1323,12 @@ class TerminalCoordinator(ManagerComponent):
                     agent_id,
                     kill_failed,
                 )
+                if info.user_stopped:
+                    # A stop's record says the same as its report; the flag alone is new,
+                    # and the next start ends the process by it.
+                    self._manager._write_tombstone(
+                        info, info._reap_reason or "user_stop", leaked_process=True
+                    )
             # Guard 2 of 3 — SLOT accounting, on its own one-shot token and therefore
             # independent of both `done` (above) and `reaped`. A reap/cancel frees a
             # slot but — unlike normal completion — does NOT otherwise pump the queue,

@@ -3,11 +3,12 @@
 The hold (``computer_use.desktop_agent.hold``) keeps the run; what still works for it is
 read here, from the sub-agent manager's one read of the chat's spawn tree
 (``subagent_manager.spawn_tree``). :func:`turn_over` runs at each end of the desktop chat's
-turn. While a sub-agent the chat started, or the report of one, still has work, the run goes
-on and :func:`_watch` ends it once nothing is left, also where no further turn would. Work
-nobody can read ends the run. :class:`RunStop` is the person's Stop: the turn, every
-sub-agent, and each card one of them waits on. It owns what it took at the press, goes on
-until nothing of that is left, and no ask is taken before.
+turn. While a sub-agent the chat started, or the report of one, still has work, or an
+approval card the turn did not wait out is open, the run goes on and :func:`_watch` ends it
+once nothing is left, also where no further turn would. Work nobody can read ends the run.
+:class:`RunStop` is the person's Stop: the turn, every sub-agent, and each card one of them
+waits on. It owns what it took at the press, goes on until nothing of that is
+left, and no ask is taken before.
 """
 
 from __future__ import annotations
@@ -35,9 +36,10 @@ STOP_KEEP_SECS = 30.0
 
 
 async def _work_left(state: Any, slot: Any, session_key: str) -> "bool | None":
-    """Whether a sub-agent of *slot*'s chat, at any depth, still has work, or a report of
-    one is on its way into the chat. ``None`` when nobody can tell."""
-    from kiro_crew.dashboard import stop_report_hold
+    """Whether a sub-agent of *slot*'s chat, at any depth, still has work, a report of one is
+    on its way into the chat, or work waits on an approval card the turn went on without
+    (``deferred_approvals``). ``None`` when nobody can tell."""
+    from kiro_crew.dashboard import deferred_approvals, stop_report_hold
     from kiro_crew.subagent_manager import spawn_tree
 
     # A person's Stop on the chat page leaves the sub-agents, and ends their run.
@@ -50,7 +52,12 @@ async def _work_left(state: Any, slot: Any, session_key: str) -> "bool | None":
         logger.warning("the desktop agent's sub-agents could not be read", exc_info=True)
         return None
     summary = slot._synthesis_inflight or slot._synthesis_recheck is not None
-    return bool(at_work or summary or slot._subagent_deliveries_inflight)
+    return bool(
+        at_work
+        or summary
+        or slot._subagent_deliveries_inflight
+        or deferred_approvals.work_waits_on_card(slot)
+    )
 
 
 async def turn_over(state: Any, slot: Any) -> None:
@@ -82,14 +89,17 @@ async def turn_over(state: Any, slot: Any) -> None:
 
 
 def _report_owed(slot: Any) -> bool:
-    """Whether this turn's end may start a turn on what sub-agents reported. The watch does
-    not count it: on an idle chat it waits for the person."""
+    """Whether this turn's end may start a turn on what sub-agents reported, or on the answer
+    to a card. The watch does not count it: on an idle chat it waits for the person."""
     from kiro_crew.dashboard import stop_report_hold
-    from kiro_crew.dashboard.chat_utils_injected_rows import SUBAGENT_COMPLETION_KIND
+    from kiro_crew.dashboard.chat_utils_injected_rows import (
+        APPROVAL_ANSWERED_PROMPT_KIND,
+        SUBAGENT_COMPLETION_KIND,
+    )
 
+    kinds = (SUBAGENT_COMPLETION_KIND, APPROVAL_ANSWERED_PROMPT_KIND)
     return not stop_report_hold.holds(slot) and (
-        slot._pending_synthesis
-        or any(item.get("kind") == SUBAGENT_COMPLETION_KIND for item in slot._queue)
+        slot._pending_synthesis or any(item.get("kind") in kinds for item in slot._queue)
     )
 
 

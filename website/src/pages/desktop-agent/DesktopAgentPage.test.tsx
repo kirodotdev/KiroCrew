@@ -1172,11 +1172,27 @@ describe('desktop agent panel: approvals', () => {
     expect(screen.queryByTestId('desktop-agent-deny')).toBeNull()
   })
 
-  it('a run that ended settles its card stale', async () => {
+  it('a run that ended keeps its card, with its answers, until the gateway closes it', async () => {
+    // A card outlives the turn that asked, and only the gateway knows when it is over.
     const view = await withCard()
     runTo(view, { state: 'idle', reason: 'done', target_app: '' })
+    await waitFor(() => expect(panel()).toHaveAttribute('data-live', 'false'))
+    expect(panel()).toHaveAttribute('data-view', 'island')
+    expect(screen.getByTestId('desktop-agent-allow')).toBeEnabled()
+    expect(screen.getByTestId('desktop-agent-deny')).toBeEnabled()
+    expect(cardRow(view.store)?.meta?.resolved).toBeUndefined()
+    act(() => { view.store.dispatch(resolveNativeApprovalRows({ id: 'ap-1', slot: SLOT, decision: 'stale' })) })
     await waitFor(() => expect(screen.queryByTestId('desktop-agent-approval')).toBeNull())
-    expect(cardRow(view.store)?.meta?.resolved).toBe('stale')
+  })
+
+  it('a turn that ended with its reply in does not read as done while its card is open', async () => {
+    const view = await withCard()
+    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'assistant', content: 'It waits for your approval.', cls: 'msg msg-a', meta: { mid: 'a-9' } } })) })
+    expect(panel()).toHaveAttribute('data-live', 'true')
+    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    expect(screen.getByTestId('desktop-agent-allow')).toBeEnabled()
+    act(() => { view.store.dispatch(resolveNativeApprovalRows({ id: 'ap-1', slot: SLOT, decision: 'rejected' })) })
+    await waitFor(() => expect(panel()).toHaveAttribute('data-live', 'false'))
   })
 
   it('a run that is idle while its chat\'s turn still runs keeps the card', async () => {

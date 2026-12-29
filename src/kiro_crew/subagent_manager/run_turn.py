@@ -1966,18 +1966,17 @@ async def _run_inner_impl(
         return
     was_done = info.done
     info.done = True
-    # Success is a terminal done transition like any other: between this
-    # flip and the report task's first run, the caller's teardown can
-    # yield -- arm with the flip so the window is closed on EVERY terminal
-    # path, not just failures. Only on the transition: when another path
-    # (``was_done``, a reap) recorded the ending first, it armed at its own
-    # flip and its report releases that hold, possibly already. ``_run``'s
-    # finally then spawns no report (the claim is gone), so a re-arm here
-    # would pin the wave-close fallback until ``finalize_batch``.
+    # Armed with the flip on EVERY terminal path: the caller's teardown can yield
+    # before the report task runs. Only on the transition: when another path
+    # (``was_done``, a reap) recorded the ending first, it armed at its own flip,
+    # and a re-arm here would pin the wave-close fallback until ``finalize_batch``.
     if not was_done:
         self._manager.arm_report_in_flight(info)
     if info.user_stopped:
-        # The user-stop path owns the tombstone/stat for this record.
+        # Neutral: no stat. The stop's reap leaves a run that is done to its own record,
+        # and one with no tombstone is announced at the next start as lost to the restart.
+        if not was_done:
+            await self._manager._write_tombstone_off_loop(info, info._reap_reason or "user_stop")
         logger.info("Subagent %s stream ended by user stop (%s)", info.id, _stop.stop_reason)
     elif _stop.is_success and not info.error:
         if was_done:

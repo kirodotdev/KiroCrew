@@ -136,6 +136,7 @@ class _ChatSlot:
         "_rejection_reasons",
         "_deferred_approvals",
         "_late_answers",
+        "_card_answers_out",
         "_trust_held",
         "_trust_card_scoped",
         "_trust_owner_set",
@@ -724,6 +725,7 @@ class _ChatSlot:
     _rejection_reasons: dict[str, tuple[asyncio.Future[str], str]]
     _deferred_approvals: dict[str, DeferredApproval]
     _late_answers: dict[str, LateAnswer]
+    _card_answers_out: int
     _trust_held: bool
     _trust_card_scoped: bool
     _trust_owner_set: bool

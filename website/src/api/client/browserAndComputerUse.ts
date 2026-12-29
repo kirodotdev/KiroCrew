@@ -134,7 +134,8 @@ export interface DesktopAgentRun {
   state: 'idle' | 'running' | 'paused' | 'stopped'
   reason: '' | 'person' | 'takeover' | 'computer_use_off' | 'done' | 'activity_unreadable'
   target_app: string
-  /** The chat's turn is over and sub-agents of the run, or their report, still work. */
+  /** The chat's turn is over and sub-agents of the run, or their report, still work, or an
+   *  approval card of it is still open. */
   helpers?: boolean
   /** How many Stops the gateway has taken since it started. */
   stops?: number

@@ -22,8 +22,8 @@ request that has ended. Reads always answer.
   verb is refused with :data:`REFUSAL_STOPPED` until the next ask.
 
 A run lasts as long as its work. When its chat turn ends while sub-agents it started,
-or the turn that reports their results, still have work (:meth:`Hold.turn_left_helpers`)
-it keeps its state, and an ask on the same chat joins it. When nothing is left
+or the turn that reports their results, still have work, or while an approval card the turn
+went on without is open (:meth:`Hold.turn_left_helpers`), it keeps its state, and an ask on the same chat joins it. When nothing is left
 (:meth:`Hold.turn_ended`) a running run goes back to ``idle`` with reason ``done``; a
 paused or stopped one keeps its state. When nobody could tell, a running or paused one goes
 to ``idle`` with reason ``activity_unreadable``. A Stop is over once all it had to end has
@@ -245,8 +245,9 @@ class RunState:
     #: Whether the run's work is still open: set by an ask, cleared when its turn ended and
     #: nothing it started still works.
     turn_open: bool = False
-    #: Sub-agents of the run, or their report, still work past a turn of its chat. On a run
-    #: the person stopped: that Stop is still ending them, so no ask is taken.
+    #: Sub-agents of the run, or their report, still work past a turn of its chat, or an
+    #: approval card of it is still open. On a run the person stopped: that Stop is still
+    #: ending them, so no ask is taken.
     helpers: bool = False
     #: The run ends with its chat's turn, whatever still works.
     ends_with_turn: bool = False
