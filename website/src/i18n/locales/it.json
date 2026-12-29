@@ -4398,7 +4398,13 @@
         "cron_deny_refused_body": "La regola {{rule}} ha rifiutato: {{command}}. Questa regola non può essere consentita per un job.",
         "cron_deny_refused_body_about": "La regola {{rule}} ha rifiutato: {{command}}. Su questa regola: {{about}}. Questa regola non può essere consentita per un job.",
         "cron_deny_allow_once_action": "Consenti una volta e riesegui ora",
-        "cron_deny_review_action": "Rivedi nel job"
+        "cron_deny_review_action": "Rivedi nel job",
+        "wake_waits_title": "Un risveglio attende in una chat chiusa",
+        "wake_waits_named_title": "Un risveglio attende in “{{chat}}”",
+        "wake_waits_body": "“{{text}}” era previsto per {{due}}. Arriva quando apri la chat.",
+        "wake_waits_event_body": "Era previsto per {{due}}. Arriva quando apri la chat.",
+        "wake_chat_deleted_title": "Risveglio di una chat eliminata",
+        "wake_chat_deleted_body": "“{{text}}” era previsto per {{due}}. La chat è stata eliminata, quindi non può arrivare."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignora notifica",
@@ -10202,7 +10208,8 @@
         "tool_call_blocked": "Chiamata allo strumento bloccata",
         "tool_stopped_responding": "Lo strumento ha smesso di rispondere",
         "turn_interrupted": "Turno interrotto",
-        "turn_stalled": "Turno in stallo"
+        "turn_stalled": "Turno in stallo",
+        "wake_up": "Risveglio programmato"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "Cambia la tua palette di colori nelle impostazioni di visualizzazione",

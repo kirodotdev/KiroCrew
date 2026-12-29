@@ -4398,7 +4398,13 @@
         "cron_deny_refused_body": "La règle {{rule}} a refusé : {{command}}. Cette règle ne peut pas être autorisée pour une tâche.",
         "cron_deny_refused_body_about": "La règle {{rule}} a refusé : {{command}}. À propos de cette règle : {{about}}. Cette règle ne peut pas être autorisée pour une tâche.",
         "cron_deny_allow_once_action": "Autoriser une fois et relancer",
-        "cron_deny_review_action": "Examiner dans la tâche"
+        "cron_deny_review_action": "Examiner dans la tâche",
+        "wake_waits_title": "Un réveil attend dans une conversation fermée",
+        "wake_waits_named_title": "Un réveil attend dans «\u00a0{{chat}}\u00a0»",
+        "wake_waits_body": "«\u00a0{{text}}\u00a0» était prévu le {{due}}. Il arrivera quand tu ouvriras la conversation.",
+        "wake_waits_event_body": "Il était prévu le {{due}}. Il arrivera quand tu ouvriras la conversation.",
+        "wake_chat_deleted_title": "Réveil d’une conversation supprimée",
+        "wake_chat_deleted_body": "«\u00a0{{text}}\u00a0» était prévu le {{due}}. Sa conversation est supprimée, il ne peut donc pas arriver."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",
@@ -10202,7 +10208,8 @@
         "tool_call_blocked": "Appel d'outil bloqué",
         "tool_stopped_responding": "L'outil ne répond plus",
         "turn_interrupted": "Tour interrompu",
-        "turn_stalled": "Tour bloqué"
+        "turn_stalled": "Tour bloqué",
+        "wake_up": "Réveil programmé"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "Modifiez votre palette de couleurs dans les paramètres d'affichage",

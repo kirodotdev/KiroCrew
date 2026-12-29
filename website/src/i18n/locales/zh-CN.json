@@ -4242,7 +4242,13 @@
         "cron_deny_refused_body": "规则 {{rule}} 拒绝了：{{command}}。此规则不能为任务单独允许。",
         "cron_deny_refused_body_about": "规则 {{rule}} 拒绝了：{{command}}。关于此规则：{{about}}。此规则不能为任务单独允许。",
         "cron_deny_allow_once_action": "允许一次并立即重跑",
-        "cron_deny_review_action": "在任务中查看"
+        "cron_deny_review_action": "在任务中查看",
+        "wake_waits_title": "一个已关闭的会话有唤醒在等待",
+        "wake_waits_named_title": "“{{chat}}”有唤醒在等待",
+        "wake_waits_body": "“{{text}}”本应在 {{due}} 触发。打开该会话后就会触发。",
+        "wake_waits_event_body": "它本应在 {{due}} 触发。打开该会话后就会触发。",
+        "wake_chat_deleted_title": "已删除会话的唤醒",
+        "wake_chat_deleted_body": "“{{text}}”本应在 {{due}} 触发。所属会话已删除，因此无法触发。"
       },
       "notificationBanner": {
         "dismiss_notification": "关闭通知",
@@ -9812,7 +9818,8 @@
         "tool_call_blocked": "工具调用被阻止",
         "tool_stopped_responding": "工具停止响应",
         "turn_interrupted": "轮次被中断",
-        "turn_stalled": "轮次停滞"
+        "turn_stalled": "轮次停滞",
+        "wake_up": "定时唤醒"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "在“显示”设置中更改你的配色方案",

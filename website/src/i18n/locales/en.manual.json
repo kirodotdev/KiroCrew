@@ -2549,7 +2549,13 @@
         "cron_deny_refused_body": "Rule {{rule}} refused: {{command}}. This rule cannot be allowed for a job.",
         "cron_deny_refused_body_about": "Rule {{rule}} refused: {{command}}. About this rule: {{about}}. This rule cannot be allowed for a job.",
         "cron_deny_allow_once_action": "Allow once and rerun now",
-        "cron_deny_review_action": "Review in job"
+        "cron_deny_review_action": "Review in job",
+        "wake_waits_title": "Wake-up waiting in a closed chat",
+        "wake_waits_named_title": "Wake-up waiting in “{{chat}}”",
+        "wake_waits_body": "“{{text}}” was due {{due}}. It comes when you open the chat.",
+        "wake_waits_event_body": "It was due {{due}}. It comes when you open the chat.",
+        "wake_chat_deleted_title": "Wake-up of a deleted chat",
+        "wake_chat_deleted_body": "“{{text}}” was due {{due}}. Its chat is deleted, so it cannot come."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",
@@ -7025,6 +7031,9 @@
         "move_all_waiting": "A task that waits for your approval can't move to the background yet.",
         "move_all_failed": "Couldn't move the running tasks to the background.",
         "panel_keys_tip": "X stops the outlined task. Shift+X stops every running background task in this chat, also one not listed yet, and the agent's turn for a background task."
+      },
+      "recoveryCard": {
+        "wake_up": "Wake-up"
       }
     },
     "chatPage": {

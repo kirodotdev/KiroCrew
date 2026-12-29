@@ -53,6 +53,7 @@ async def wakes(state: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Ch
         return NotNow(inbox_worker.NOT_OPEN)
 
     monkeypatch.setattr(inbox_worker, "_receive", closed)
+    state.sessions.channel_key_for_stem = lambda _stem: ""
     made = build(SimpleNamespace(dashboard_state=state), {"path": "wakes.db", "account": "a"})
     await made.start()
     yield made

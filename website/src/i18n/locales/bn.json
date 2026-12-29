@@ -4320,7 +4320,13 @@
         "cron_deny_refused_body": "নিয়ম {{rule}} আটকেছে: {{command}}। এই নিয়ম কোনো জবের জন্য অনুমতি দেওয়া যায় না।",
         "cron_deny_refused_body_about": "নিয়ম {{rule}} আটকেছে: {{command}}। এই নিয়ম সম্পর্কে: {{about}}। এই নিয়ম কোনো জবের জন্য অনুমতি দেওয়া যায় না।",
         "cron_deny_allow_once_action": "একবার অনুমতি দাও ও এখনই আবার চালাও",
-        "cron_deny_review_action": "জবে দেখো"
+        "cron_deny_review_action": "জবে দেখো",
+        "wake_waits_title": "একটি বন্ধ চ্যাটে জাগানো অপেক্ষা করছে",
+        "wake_waits_named_title": "“{{chat}}”-এ জাগানো অপেক্ষা করছে",
+        "wake_waits_body": "“{{text}}”-এর সময় ছিল {{due}}। চ্যাট খুললে এটি আসবে।",
+        "wake_waits_event_body": "এর সময় ছিল {{due}}। চ্যাট খুললে এটি আসবে।",
+        "wake_chat_deleted_title": "মুছে ফেলা চ্যাটের জাগানো",
+        "wake_chat_deleted_body": "“{{text}}”-এর সময় ছিল {{due}}। এর চ্যাট মুছে ফেলা হয়েছে, তাই এটি আসতে পারবে না।"
       },
       "notificationBanner": {
         "dismiss_notification": "বিজ্ঞপ্তি সরাও",
@@ -10007,7 +10013,8 @@
         "tool_call_blocked": "টুল কল ব্লক করা হয়েছে",
         "tool_stopped_responding": "টুল সাড়া দেওয়া বন্ধ করেছে",
         "turn_interrupted": "টার্ন বাধাগ্রস্ত হয়েছে",
-        "turn_stalled": "টার্ন থেমে গেছে"
+        "turn_stalled": "টার্ন থেমে গেছে",
+        "wake_up": "নির্ধারিত জাগানো"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "ডিসপ্লে সেটিংসে আপনার রঙের প্যালেট পরিবর্তন করুন",
