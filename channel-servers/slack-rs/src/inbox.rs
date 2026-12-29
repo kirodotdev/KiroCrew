@@ -613,14 +613,22 @@ mod tests {
         // A host cursor kept from an inbox that is gone names no event here.
         assert_eq!(inbox.open("momo", Some(50), None), (0, false));
         inbox.take(&ups(2, 1, "alice"));
-        assert_eq!(inbox.page("momo", 0, PAGE).0.len(), 2, "the queued row and the next");
+        assert_eq!(
+            inbox.page("momo", 0, PAGE).0.len(),
+            2,
+            "the queued row and the next"
+        );
     }
 
     #[test]
     fn a_saved_ack_past_the_saved_feed_is_dropped() {
         let d = dir("ahead");
         let file = d.join("inbox.json");
-        std::fs::write(&file, r#"{"fetched": 1, "acked": {"momo": 50}, "pending": []}"#).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"fetched": 1, "acked": {"momo": 50}, "pending": []}"#,
+        )
+        .unwrap();
         let (inbox, _) = Inbox::new(
             "slack",
             "a",
