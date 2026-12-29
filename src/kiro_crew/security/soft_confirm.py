@@ -146,6 +146,15 @@ _MAX_LEAD = 2
 _KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{", "("})
 #: A shell option cluster that takes the command string (``-c``, ``-lc``, ``-ec``).
 _SHELL_C_RE = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")
+#: Per shell: the short option letters that take a value, whether that value may be
+#: attached to the letter (zsh ``-oerrexit``), and the long options that take one.
+_SHELL_VALUE_OPTIONS: dict[str, tuple[str, bool, tuple[str, ...]]] = {
+    "bash": ("oO", False, ("--rcfile", "--init-file")),
+    "sh": ("oO", False, ("--rcfile", "--init-file")),
+    "dash": ("o", False, ()),
+    "zsh": ("o", True, ("--emulate",)),
+    "ksh": ("o", True, ()),
+}
 _ASSIGNMENT_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*=")
 _MAX_NESTING = 2
 
@@ -456,13 +465,55 @@ def _row_for(cat: _Catalog, cli: str, args: list[str]) -> Hit | None:
 
 
 def _shell_payload(args: list[str]) -> str | None:
-    """The ``-c`` payload of a shell's arguments (``-c``, ``-lc``, ``-ec`` ...), or None."""
+    """The word after the first ``-c`` cluster (``-c``, ``-lc``, ``-ec`` ...) while every
+    word before it is an option, or None."""
     for at, arg in enumerate(args):
         if _SHELL_C_RE.fullmatch(arg):
             return args[at + 1] if at + 1 < len(args) else None
         if not arg.startswith("-"):
             return None
     return None
+
+
+def _shell_option_walk_payload(cli: str, args: list[str]) -> str | None:
+    """The command string *cli* runs: options and the values they take are read first,
+    then, with ``c`` among the options, the first operand is the payload (or None).
+
+    ``bash -o pipefail -c X``, ``bash -oc pipefail X`` and ``bash -c -o pipefail X`` all
+    run ``X``. zsh and ksh take a value attached to its letter (``-oerrexit``).
+    """
+    short, attached, long_values = _SHELL_VALUE_OPTIONS[cli]
+    runs_c, at = False, 0
+    while at < len(args):
+        arg = args[at]
+        at += 1
+        if arg in ("--", "-"):
+            break
+        if arg in long_values:
+            at += 1
+        elif arg.startswith("--"):
+            continue
+        elif arg[:1] not in ("-", "+"):
+            at -= 1
+            break
+        else:
+            letters = arg[1:]
+            for i, letter in enumerate(letters):
+                if letter in short:
+                    if attached and i + 1 < len(letters):
+                        break
+                    at += 1
+                elif letter == "c" and arg[0] == "-":
+                    runs_c = True
+    return args[at] if runs_c and at < len(args) else None
+
+
+def _shell_payloads(cli: str, args: list[str]) -> tuple[str, ...]:
+    """Each command string a shell call may run: the first word after a ``-c`` cluster,
+    and the payload the shell's own option rules give (:func:`_shell_option_walk_payload`).
+    The first one comes first, so it is read on the line's budget before the other."""
+    found = (_shell_payload(args), _shell_option_walk_payload(cli, args))
+    return tuple(dict.fromkeys(p for p in found if p is not None))
 
 
 #: A word an exact allow may pin: plain characters the shell passes through as
@@ -545,9 +596,10 @@ def _hits_of(cat: _Catalog, words: list[str], names: LineNames, depth: int) -> l
         return []
     nested = depth < _MAX_NESTING
     if cli in _SHELLS:
-        payload = _shell_payload(args)
-        inner = names.payload()
-        return _match(payload, depth + 1, inner) if payload is not None and nested else []
+        if not nested:
+            return []
+        payloads = _shell_payloads(cli, args)
+        return [hit for text in payloads for hit in _match(text, depth + 1, names.payload())]
     if cli == "eval":
         return _match(" ".join(args), depth + 1, names) if nested else []
     row = _row_for(cat, cli, args)
