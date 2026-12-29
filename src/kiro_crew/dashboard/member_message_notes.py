@@ -16,7 +16,8 @@ member DM slot publishes one note on the bus, for the turn's last reply row:
 - title is the name the crewmate is shown by everywhere else
   (:func:`kiro_crew.agent_files.member_label`: its display name, else its
   default), read from the crew config when the note is published; body is the
-  message text (the delivery path redacts it, and the legacy adapter caps it);
+  message text without its ``[OPTIONS: ...]`` line and ``[STEERING ...]`` acks (the
+  delivery path redacts it, and the legacy adapter caps it);
 - ``url`` opens that crewmate's thread on the Members page, ``slot`` names the
   thread so the banner can tell it is already on screen, and ``group_key`` is the
   slot key so a run of messages from one crewmate stacks;
@@ -41,11 +42,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any, Iterable
 from urllib.parse import quote, urlencode
 
 from kiro_crew.agent_files import member_label
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.constants import strip_control_comments
 from kiro_crew.dashboard.slot_row_memo import is_option_note_row
 from kiro_crew.dashboard.system_notices import is_speech_row
 from kiro_crew.members import member_identity_for_session
@@ -54,6 +57,8 @@ from kiro_crew.notifications.bus import NotificationValidationError, payload_fro
 logger = logging.getLogger(__name__)
 
 MEMBER_CHANNEL = "system.member"
+
+_ANY_OPTIONS_HEAD_RE = re.compile(r"\[OPTIONS?:", re.IGNORECASE)
 
 # Strong references to in-flight publishes: the event loop keeps only weak ones,
 # so an unreferenced task can be collected before it runs.
@@ -105,6 +110,8 @@ def _publish(
 ) -> None:
     from kiro_crew.dashboard.member_waiting import chip_bar_options
     from kiro_crew.dashboard.slot_row_memo import _strip_inline_thinking
+    from kiro_crew.dashboard.state import _OPTIONS_RE
+    from kiro_crew.messaging.steer_ack import strip_steering_acks
     from kiro_crew.notifications import inbox
 
     smart = inbox.enabled()
@@ -121,11 +128,22 @@ def _publish(
         _settle_earlier_replies(state, slot_key, reply_ts)
     except Exception:  # noqa: BLE001 -- settling must never cost the new note
         logger.debug("could not settle earlier Bot reply notes", exc_info=True)
+    # What the thread shows as text: it draws the choices as buttons, and hides thinking and
+    # steering acks. A reply that is only its choices keeps them, so the note says something.
+    spoken = strip_steering_acks(_strip_inline_thinking(strip_control_comments(text))).strip()
+    if not spoken:
+        return
+    # The thread draws a last line ``[Option: ...]`` as buttons too; the parser reads one spelling.
+    before, newline, last = spoken.rpartition("\n")
+    marked = _ANY_OPTIONS_HEAD_RE.sub("[OPTIONS:", last)
+    if _OPTIONS_RE.search(marked):
+        last = marked
+    body = _OPTIONS_RE.sub("", before + newline + last).strip() or spoken
     try:
         payload = payload_from_legacy(
             "agent",
             title,
-            text,
+            body,
             {"slot": slot_key},
             url=thread_url(member["name"]),
             channel=MEMBER_CHANNEL,

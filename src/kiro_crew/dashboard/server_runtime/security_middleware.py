@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         _VIA_PROXY_SUFFIX,
         AUDIT_CLAIMED_KEY,
         PROBE_PATHS,
+        TRUSTED_FRONT_AUDIT_LABEL,
         bearer_without_session_cookie,
         bears_session_cookie_for_host,
         bind_request_forwarded,
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
         is_csrf_exempt,
         is_pane_relay_bypass,
         is_proxied_request,
+        is_trusted_front_request,
         logger,
         mark_audit_claimed,
         published_relay_caller,
@@ -92,7 +94,8 @@ def audit_actor(request: web.Request, caller: str) -> str:
     A request the Kiro relay delivered is filed under the relayed person,
     ``relay:<Kiro user ID>``, in place of ``caller``, and still carries the proxy
     suffix: the relay names who, and the suffix says it arrived through a
-    forwarder.
+    forwarder. A request that arrived on the trusted-front port is filed under
+    ``trusted-front``, with the same suffix.
     """
     request_app = request.get("app", "")
     actor = caller
@@ -101,6 +104,9 @@ def audit_actor(request: web.Request, caller: str) -> str:
         # A relay-delivered request names its person: the relay verified them, so
         # the record says who rather than the label the chain was built with.
         actor = relay_caller.audit_label
+    elif is_trusted_front_request(request):
+        # A request on the trusted-front port names the gate that admitted it.
+        actor = TRUSTED_FRONT_AUDIT_LABEL
     if isinstance(request_app, str) and request_app:
         actor = f"{caller}:{request_app}" if request.get("internal_auth") is True else request_app
     return f"{actor}{_VIA_PROXY_SUFFIX}" if is_proxied_request(request) else actor
@@ -351,7 +357,8 @@ def _make_csrf_middleware(
     flow reads that bearer: a request on the direct tailnet listener
     (*tailnet_direct*, the holder token auth gets) or the SSM listener
     (*ssm_gate*), or one a relay delivered, is admitted by that path's own
-    identity, so it keeps the check.
+    identity, so it keeps the check. So does a request that arrived on the
+    trusted-front port, where no bearer is read.
 
     ``caller`` labels the SEL audit line (``dashboard_user`` for the full
     dashboard, ``mcp_tool`` for the headless API server).
@@ -366,7 +373,7 @@ def _make_csrf_middleware(
             gate = getattr(holder, "gate", holder)
             if gate is not None and gate.owns(request):
                 return False
-        return published_relay_caller(request) is None
+        return published_relay_caller(request) is None and not is_trusted_front_request(request)
 
     @web.middleware  # type: ignore[misc]
     async def csrf_middleware(
@@ -592,7 +599,9 @@ def build_host_canonical_redirect(
     sub-resource fetches are untouched. Pass ``canonical_host=""`` (e.g. when not
     local_only) to make the middleware a no-op so reverse-proxy / remote-host
     deployments are never redirected. Relay-delivered requests are never redirected
-    because their Host is the gateway's loopback address, not the browser's origin.
+    because their Host is the gateway's loopback address, not the browser's origin,
+    and neither are requests on the trusted-front port, whose browser is on the
+    front's origin.
 
     *holds_every_family* answers, at REDIRECT time, whether this gateway holds
     every loopback family the destination name can resolve to. It gates the same
@@ -640,7 +649,7 @@ def build_host_canonical_redirect(
         request: web.Request,
         handler: object,
     ) -> web.StreamResponse:
-        if published_relay_caller(request) is not None:
+        if published_relay_caller(request) is not None or is_trusted_front_request(request):
             return await handler(request)  # type: ignore[operator]
         # Keep the frame, its files, approval read and confirm window on the
         # dialled origin. The sign-in window follows the owner's session host:

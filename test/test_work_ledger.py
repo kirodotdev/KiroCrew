@@ -1686,7 +1686,8 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # messaging driver) already authenticated for that turn, and the store
         # writes only the derived undelivered-call record for an open item that
         # key is bound to, never an item and never another session's. Reads nothing
-        # but the worker's own binding and item.
+        # but the worker's own binding and item. It reads the same two for a worker
+        # that a person stopped or closed, to find whose conductor to tell.
         "undelivered_call_watch.py",
         # The trace's crew attributes (tracing RFC §5.5). A traced dashboard turn on a
         # crew worker slot carries the work item that worker is bound to, so one

@@ -249,6 +249,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         work_bar_path,
         work_ledger,
         work_preview,
+        worker_ended,
     )
     from kiro_crew.constants import (  # noqa: F401
         env_file_display,

@@ -28,6 +28,7 @@ from denied_builtins_on import manager_with_builtins_on
 from named_cases_helpers import named_cases
 
 import kiro_crew.llm_helpers as llm_helpers
+import kiro_crew.redaction_seams as redaction_seams
 import kiro_crew.sel as sel_mod
 from kiro_crew.llm_helpers import (
     _MAX_SCANNABLE_TOOL_INPUT_CHARS,
@@ -1404,3 +1405,40 @@ class TestTheOwnerRoutes:
             "dashboard/handlers/mcp_body_fields.py",
             "security/mcp_body_fields.py",
         }, writers
+
+
+class TestTheRefusalIgnoresTheRedactionSetting:
+    """The check is a refusal, so it runs in full inside the chat seam with redaction off."""
+
+    @pytest.fixture(autouse=True)
+    def _redaction_off_in_the_chat_seam(self):
+        redaction_seams.publish(True)
+        try:
+            with redaction_seams.output_seam(redaction_seams.CHAT):
+                yield
+        finally:
+            redaction_seams.publish(False)
+
+    @staticmethod
+    def _refusal(body: str) -> str | None:
+        return mbf.body_field_match_refusal(
+            {"body": body}, _SERVER, _TOOL, _MAX_SCANNABLE_TOOL_INPUT_CHARS
+        )
+
+    def test_a_hard_token_over_the_limit_is_refused_with_redaction_off_in_the_chat_seam(
+        self,
+    ) -> None:
+        body = _html(_MAX_SCANNABLE_TOOL_INPUT_CHARS + 1024) + f"<p>token: {_GITHUB_TOKEN}</p>"
+        refusal = self._refusal(body)
+        assert refusal is not None
+        assert _GITHUB_TOKEN not in refusal
+
+    def test_a_token_within_the_limit_is_still_allowed(self) -> None:
+        assert self._refusal(f"<p>token: {_GITHUB_TOKEN}</p>") is None
+
+    def test_the_aws_docs_example_over_the_limit_is_still_allowed(self) -> None:
+        body = (
+            _html(_MAX_SCANNABLE_TOOL_INPUT_CHARS + 1024)
+            + _ORDINARY_CONTENT["aws-docs-example-secret"]
+        )
+        assert self._refusal(body) is None
