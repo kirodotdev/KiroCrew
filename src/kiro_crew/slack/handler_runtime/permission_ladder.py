@@ -168,10 +168,6 @@ async def _screen_tool_call(turn: _SlackTurn, event: LLMEvent) -> None:
             # the model's description) — never post it to Slack raw.
             _flagged_title, _ = redact_exfiltration_urls(event.title)
             _flagged_title, _ = redact_credentials(_flagged_title)
-            await answer.on_notice(
-                f"\n⚠️ _Tool `{_flagged_title}` flagged by security "
-                f"hooks (already executing; cannot be stopped here)._"
-            )
             sel().log_tool_invocation(
                 session_key=session_key,
                 source="slack",
@@ -180,6 +176,10 @@ async def _screen_tool_call(turn: _SlackTurn, event: LLMEvent) -> None:
                 outcome="flagged_unenforceable",
                 error="hook_deny",
                 metadata={"rule_id": tool_result.tier} if tool_result.tier else None,
+            )
+            await answer.on_notice(
+                f"\n⚠️ _Tool `{_flagged_title}` flagged by security "
+                f"hooks (already executing; cannot be stopped here)._"
             )
             return
 
@@ -397,7 +397,8 @@ async def _answer_permission_request(
         and not is_shared_listed(turn.user_id)
         and (_yolo_now or is_session_trusted(session_key)),
     )
-    if approval_mode == APPROVAL_AUTO and not _trust_held:
+    # A job-end turn takes the thread's own Trust or YOLO below, never the install default.
+    if approval_mode == APPROVAL_AUTO and not _trust_held and not _wake_ask:
         # The dispatcher folds a live YOLO into ``auto``, so ask which one answers.
         person_ask.answered_by_mode(event, "yolo" if _yolo_now else "trust")
         approval_sent = await client.approve_tool(event.request_id)

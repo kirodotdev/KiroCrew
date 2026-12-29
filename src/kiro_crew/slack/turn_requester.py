@@ -626,7 +626,10 @@ def note_slack_turn(session_key: str, user_id: str, *, typed: bool = True) -> No
     from kiro_crew.slack import handler
 
     # Whose jobs this turn's are: their end's turn follows the owner's settings or none.
-    STORE.note_opener(session_key, owner=bool(user_id) and handler.is_owner(user_id))
+    # The owner's press on an agent-posted button leaves it as it is, as it does the mark.
+    _owner = bool(user_id) and handler.is_owner(user_id)
+    if typed or not _owner:
+        STORE.note_opener(session_key, owner=_owner)
     if handler.is_shared_listed(user_id):
         mark_shared_session(session_key, user_id)
     elif (

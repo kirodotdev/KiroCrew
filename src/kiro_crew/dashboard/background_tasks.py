@@ -1084,6 +1084,18 @@ def jobs_held(provider: Any) -> bool:
     return bt.provider_jobs_held(provider)
 
 
+def note_jobs_outside(slot: Any) -> None:
+    """Keep *slot*'s mark (:func:`wake_withholds_grants`) with its session's jobs too.
+
+    They outlive a closed tab whose session a native Slack thread keeps, and that thread
+    reads the wake then (``slack.wake_turns.follows_thread_settings``).
+    """
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    if wake_withholds_grants(slot):
+        bt.STORE.note_opener(effective_session_key(slot), owner=False)
+
+
 def end_outside_mark(state: Any, slot: Any, message: str) -> None:
     """Drop *slot*'s ``_wake_card_wrote`` once no job of its session is left. Never raises.
 

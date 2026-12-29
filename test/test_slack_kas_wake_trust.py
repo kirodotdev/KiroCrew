@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import test_slack_midturn_steer as steer
@@ -28,8 +28,11 @@ from test_slack_kas_wake_turns import (  # noqa: F401 - fixtures
 
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard import background_tasks as dash_bt
+from kiro_crew.messaging import person_holds
+from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE, TurnDriver
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.slack import channel_yolo, handler, turn_requester, wake_turns
+from kiro_crew.slack.handler_runtime import permission_ladder
 
 _OWNER, _SHARED, _BOT = "UOWNER", "USHARED", "UBOTFRIEND"
 
@@ -178,3 +181,123 @@ async def test_a_message_someone_else_steers_in_leaves_the_turns_jobs_nobodys(mo
     monkeypatch.setattr(handler, "is_owner", lambda user: owner)
     await steer._route(steer._busy_orch(steer._provider()), "also check the tests")
     assert noted == ([] if owner else [False])
+
+
+@pytest.mark.parametrize("trusted", [True, False])
+@pytest.mark.asyncio
+async def test_the_installs_auto_mode_is_not_the_threads_grant(thread, trusted):
+    provider = _start(thread, _ask(), approval_mode=APPROVAL_AUTO)
+    turn_requester.note_slack_turn(_KEY, _OWNER)
+    thread.modes["trust"] = trusted
+    await thread.fire()
+    assert bool(provider.approved) is trusted and bool(provider.rejected) is not trusted
+
+
+@pytest.mark.parametrize("held", [[], ["a limit of this Bot"]])
+@pytest.mark.parametrize("mode", [APPROVAL_INTERACTIVE, APPROVAL_AUTO])
+@pytest.mark.asyncio
+async def test_a_wakes_ask_a_typed_prompt_reads_never_reaches_a_card(monkeypatch, mode, held):
+    """What no rung approved is declined with a host reason, held for a person or not."""
+
+    async def _holds(driver, event):
+        return held
+
+    monkeypatch.setattr(person_holds, "holds_on", _holds)
+    asked: list[Any] = []
+
+    async def _decider(event):
+        asked.append(event)
+        return True
+
+    async def _run(**rungs: Any) -> tuple[_Provider, list[Any]]:
+        provider = _Provider([_ask()])
+        provider.stream = lambda *_a, **_k: provider.stream_unsolicited()
+        renderer = AsyncMock()
+        driver = TurnDriver(
+            provider,
+            renderer,
+            approval_mode=mode,
+            decider=_decider if mode == APPROVAL_INTERACTIVE else None,
+            nobody_to_ask=lambda event: True,
+            **rungs,
+        )
+        await driver.run("hello")
+        return provider, [call.args[0] for call in renderer.dispatch.await_args_list]
+
+    provider, shown = await _run()
+    assert provider.rejected == ["req-1"] and provider.approved == []
+    # The spawn hook and a grant still answer an ordinary call, never a held one.
+    for rung in ({"auto_approve_tool": lambda event: True}, {"auto_approve_session": lambda: True}):
+        provider, more = await _run(**rung)
+        assert bool(provider.approved) is not bool(held)
+        shown += more
+    assert asked == [] and [e for e in shown if e.kind == "prompt_choice"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_owners_press_on_a_button_changes_nothing(thread):
+    provider = _start(thread)
+    turn_requester.note_slack_turn(_KEY, _BOT)
+    turn_requester.note_slack_turn(_KEY, _OWNER, typed=False)
+    assert not wake_turns.follows_thread_settings(provider, _KEY)
+    turn_requester.note_slack_turn(_KEY, _OWNER)
+    turn_requester.note_slack_turn(_KEY, _OWNER, typed=False)
+    assert wake_turns.follows_thread_settings(provider, _KEY)
+
+
+@pytest.mark.asyncio
+async def test_a_notice_no_turn_told_of_keeps_the_mark(thread, monkeypatch):
+    """A job's end the engine still holds for a turn counts, however long ago it ended."""
+    provider = _start(thread)
+    turn_requester.note_slack_turn(_KEY, _BOT)
+    monkeypatch.setattr(bt, "WAKE_GRACE_SECS", 0.0)
+    pending = bt.STORE._records[_SID].pending
+    pending.add("n1", bt.PendingNotice("job-1"))
+    turn_requester.note_slack_turn(_KEY, _OWNER)
+    assert not wake_turns.follows_thread_settings(provider, _KEY)
+    pending.note_turn_start(prompt=False)
+    turn_requester.note_slack_turn(_KEY, _OWNER)
+    assert wake_turns.follows_thread_settings(provider, _KEY)
+
+
+@pytest.mark.parametrize("preview", [True, False])
+@pytest.mark.parametrize("card", [True, False])
+@pytest.mark.asyncio
+async def test_a_linked_tabs_mark_outlives_the_tab(thread, monkeypatch, card, preview):
+    """A closed tab leaves its jobs in the thread's session, and what they may not take."""
+    from kiro_crew.dashboard import deny_override
+    from kiro_crew.shared_crew import preview as shared_preview
+
+    monkeypatch.setattr(shared_preview, "preview_enabled", lambda: preview)
+    provider = _start(thread)
+    turn_requester.note_slack_turn(_KEY, _OWNER)
+    tab = SimpleNamespace(key="chat-1", linked_session_key=_KEY, _wake_card_wrote=card)
+    deny_override.mark_wake_foreign(tab)
+    # No tab is open: the session alone answers. A teammate's words count under the preview.
+    assert wake_turns.follows_thread_settings(provider, _KEY) is not (card or preview)
+
+
+@pytest.mark.asyncio
+async def test_a_flagged_running_call_is_audited_before_the_thread_is_told(monkeypatch):
+    order: list[str] = []
+    monkeypatch.setattr(
+        handler,
+        "sel",
+        lambda: SimpleNamespace(log_tool_invocation=lambda **kw: order.append(kw["outcome"])),
+    )
+    from kiro_crew.hooks import ToolHookResult
+
+    async def _told(text):
+        order.append("told")
+
+    hooks = MagicMock()
+    hooks.on_tool_call.return_value = ToolHookResult(action=handler.TOOL_DENY, reason="a rule")
+    turn = SimpleNamespace(
+        context_builder=SimpleNamespace(hooks=hooks),
+        session_key=_KEY,
+        _agent="kirocrew",
+        answer=SimpleNamespace(tool_gap=False, on_notice=_told),
+    )
+    call = LLMEvent(kind="tool_call", title="cat notes.txt", tool_call_id="c1")
+    await permission_ladder._screen_tool_call(turn, call)
+    assert order == ["flagged_unenforceable", "told"]

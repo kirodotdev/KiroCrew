@@ -739,7 +739,7 @@ class BackgroundTaskStore:
                 continue
             if not owner:
                 sess.owner_opened = False
-            elif not (sess.running() or _holds_wake(sess)):
+            elif not (sess.running() or _holds_wake(sess) or sess.pending.waiting):
                 sess.owner_opened = True
 
     def owner_opened(self, session_id: str) -> bool:

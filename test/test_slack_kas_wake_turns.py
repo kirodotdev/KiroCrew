@@ -594,7 +594,7 @@ def test_the_slack_transport_gate_refuses_a_taken_over_wakes_asks(monkeypatch):
         completion_observed = True
 
         def __init__(self, _client: Any, _renderer: Any, **kwargs: Any) -> None:
-            gates.append(kwargs["tool_gate"])
+            gates.extend([kwargs["tool_gate"], kwargs["nobody_to_ask"]])
 
         async def run(self, _message: str) -> str:
             return "ok"
@@ -626,9 +626,9 @@ def test_the_slack_transport_gate_refuses_a_taken_over_wakes_asks(monkeypatch):
     handle = SimpleNamespace(wake_request_ids=())
     provider._client = SimpleNamespace(_handle=handle)
     builder.hooks.on_tool_call.return_value = SimpleNamespace(action="", tier="")
-    assert gates[0](event) == ""  # the prompt's own ask: the normal gate
+    assert gates[0](event) == "" and not gates[1](event)  # the prompt's own ask: as normal
     handle.wake_request_ids = ("req-x",)
-    assert gates[0](event) == "deny"  # a taken-over job-end turn's ask: refused first
+    assert gates[0](event) == "deny" and gates[1](event)  # a taken-over job-end turn's ask
 
 
 @pytest.mark.parametrize("path", ["capped", "stopped"])
