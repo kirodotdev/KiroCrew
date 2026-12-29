@@ -29,6 +29,7 @@ import base64
 import hashlib
 import hmac
 import html
+import json
 import logging
 import re
 import secrets
@@ -87,6 +88,12 @@ _EXCHANGE_FAILED_PAGE = (
     "Sign-in could not finish: the sign-in service did not complete it. Go back to "
     "the Kiro Crew dashboard and finish signing in with the code shown there."
 )
+#: Where Kiro sends a person whose account it refused.
+SUPPORT_URL = "https://support.aws.amazon.com/#/contacts/kiro"
+_REFUSED_PAGE = (
+    "Kiro couldn't sign in with this account. You can try the code in the Kiro Crew "
+    f"dashboard. Contact Support for help: {SUPPORT_URL}"
+)
 # A hit after the first outcome, and a tab of a sign-in a newer one replaced.
 _FINISHED_PAGE = (
     "This sign-in has already finished. Go back to the Kiro Crew dashboard to see the result."
@@ -122,6 +129,13 @@ _PORTAL_ERROR_REASONS = {
 
 class PortalAuthError(Exception):
     """Loopback portal login failed."""
+
+
+class AccountRefusedError(PortalAuthError):
+    """The service refused the account itself and sent the person to Support.
+
+    Distinct so the dashboard can name Support beside the code it offers.
+    """
 
 
 class PortalTimeoutError(PortalAuthError):
@@ -308,6 +322,19 @@ def rebuild_redirect_uri(port: int, callback_path: str, login_option: str) -> st
     )
 
 
+def _names_support(body: str) -> bool:
+    """Whether a refused exchange's message sends the person to Support.
+
+    Other 401s (a used code, paused sign-ups) carry no such link.
+    """
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return False
+    message = data.get("message") if isinstance(data, dict) else None
+    return isinstance(message, str) and SUPPORT_URL in message
+
+
 async def exchange_code(
     provider: SocialProvider,
     code: str,
@@ -322,6 +349,8 @@ async def exchange_code(
     async with session.post(url, json=payload, headers=_HEADERS, proxy=resolve_proxy(url)) as resp:
         if resp.status != 200:
             body = await resp.text()
+            if resp.status == 401 and _names_support(body):
+                raise AccountRefusedError(f"account refused: HTTP {resp.status} {body}")
             raise PortalAuthError(f"token exchange failed: HTTP {resp.status} {body}")
         try:
             data = await resp.json(content_type=None)
@@ -442,6 +471,8 @@ async def wait_for_callback(
             if not exchange.cancelled():
                 raise
             text = _EXCHANGE_FAILED_PAGE
+        except AccountRefusedError:
+            text = _REFUSED_PAGE
         except Exception:  # noqa: BLE001 - the caller reports the error itself
             text = _EXCHANGE_FAILED_PAGE
         else:

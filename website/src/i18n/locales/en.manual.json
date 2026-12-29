@@ -2035,6 +2035,7 @@
       "or_divider": "<line/><or>or</or><line/>",
       "sign_in_failed": "Sign-in failed",
       "sign_in_failed_body": "Something went wrong while waiting for approval",
+      "account_refused_body": "Kiro couldn't sign in with this account. Try the code below, or contact Support.",
       "no_kiro_profile_body": "Ask your administrator to give this sign-in a Kiro profile. Without one, it can't run chats.",
       "profile_lookup_failed_body": "We couldn't look up your Kiro profile. Start over to try again.",
       "profile_lookup_throttled_title": "Kiro answered: too many requests",

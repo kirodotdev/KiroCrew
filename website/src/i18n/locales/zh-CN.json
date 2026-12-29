@@ -3552,6 +3552,7 @@
       "or_divider": "<line/><or>或</or><line/>",
       "sign_in_failed": "登录失败",
       "sign_in_failed_body": "等待批准时出了问题",
+      "account_refused_body": "Kiro 无法使用此账号登录。请尝试下方的验证码，或联系支持团队。",
       "no_kiro_profile_body": "请让管理员为此登录分配一个 Kiro 配置文件。没有配置文件就无法运行聊天。",
       "profile_lookup_failed_body": "无法查询你的 Kiro 配置文件。请重新开始以再试一次。",
       "profile_lookup_throttled_title": "Kiro 回复：请求过多",

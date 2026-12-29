@@ -3696,6 +3696,7 @@
       "or_divider": "<line/><or>o</or><line/>",
       "sign_in_failed": "Error al iniciar sesión",
       "sign_in_failed_body": "Algo salió mal mientras se esperaba la aprobación",
+      "account_refused_body": "Kiro no pudo iniciar sesión con esta cuenta. Prueba con el código de abajo o contacta con el servicio de soporte.",
       "no_kiro_profile_body": "Pide a tu administrador que asigne un perfil de Kiro a este inicio de sesión. Sin uno, no puede ejecutar chats.",
       "profile_lookup_failed_body": "No pudimos consultar tu perfil de Kiro. Empieza de nuevo para volver a intentarlo.",
       "profile_lookup_throttled_title": "Kiro respondió: demasiadas solicitudes",

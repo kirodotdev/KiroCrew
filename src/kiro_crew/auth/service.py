@@ -1011,11 +1011,32 @@ class KasLoginService:
                 logger.warning("authorized device poll rejected: %s", err)
                 await self._forget(login_id)
                 return {"status": "error"}
-            return await self._persist_and_finish(login_id, token)
+            result = await self._persist_and_finish(login_id, token)
+            if result["status"] == "authorized" and not data.get("expiresIn"):
+                await self._learn_lifetime(token, session)
+            return result
         # invalid_token and anything unrecognized: unrecoverable for this login_id.
         logger.warning("device poll returned status %r", status)
         await self._forget(login_id)
         return {"status": "error"}
+
+    async def _learn_lifetime(self, token: KasToken, session: aiohttp.ClientSession) -> None:
+        """Renew a saved code sign-in once, because its answer named no lifetime.
+
+        Until then its expiry is a guess (``DEFAULT_TOKEN_TTL_SECS``); a renewal's
+        answer names the real one. The sign-in is already saved and good, so any
+        failure keeps it as it is and leaves no "refused" mark.
+        """
+        try:
+            await ensure_fresh(
+                self._store,
+                token,
+                session=session,
+                rejected_access_token=token.access_token,
+                record_refusal=False,
+            )
+        except Exception as err:  # noqa: BLE001 - the saved sign-in stands whatever failed
+            logger.warning("could not learn the sign-in's lifetime: %s", type(err).__name__)
 
     async def _absorb_transport_failure(self, login_id: str, err: BaseException) -> bool:
         """Count one poll that never reached the issuer; True to answer ``pending``.
@@ -1763,6 +1784,8 @@ class KasLoginService:
                 token = await portal.exchange_code(
                     chosen, callback["code"], verifier, redirect_uri, session=session
                 )
+            except portal.AccountRefusedError:
+                raise
             except (portal.PortalAuthError, aiohttp.ClientError, asyncio.TimeoutError) as err:
                 # The browser came back; the auth service, reached or not, did not finish.
                 raise _LoopbackExchangeError(str(err)) from err
@@ -1826,6 +1849,9 @@ class KasLoginService:
         if isinstance(err, portal.PortalTimeoutError):
             return {"status": "expired", "code": "loopback_timeout"}
         logger.warning("loopback login failed: %s", err)
+        if isinstance(err, portal.AccountRefusedError):
+            # The dashboard offers a code as usual, with the way to Support beside it.
+            return {"status": "error", "code": "account_refused"}
         if isinstance(err, portal.PortalAddressError):
             code = "loopback_wrong_address"
         elif isinstance(err, _LoopbackExchangeError):

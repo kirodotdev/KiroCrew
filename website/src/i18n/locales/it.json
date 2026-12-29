@@ -3696,6 +3696,7 @@
       "or_divider": "<line/><or>oppure</or><line/>",
       "sign_in_failed": "Accesso non riuscito",
       "sign_in_failed_body": "Qualcosa è andato storto durante l'attesa dell'approvazione",
+      "account_refused_body": "Kiro non è riuscito ad accedere con questo account. Prova il codice qui sotto o contatta l'assistenza.",
       "no_kiro_profile_body": "Chiedi al tuo amministratore di assegnare un profilo Kiro a questo accesso. Senza un profilo non può eseguire chat.",
       "profile_lookup_failed_body": "Non siamo riusciti a recuperare il tuo profilo Kiro. Ricomincia per riprovare.",
       "profile_lookup_throttled_title": "Kiro ha risposto: troppe richieste",

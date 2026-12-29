@@ -53,6 +53,7 @@ export type KasLoginFellBack =
   | 'loopback_wrong_address'
   | 'loopback_exchange_failed'
   | 'loopback_failed'
+  | 'account_refused'
 
 // `extra` keeps Company SSO's start URL and region, so Start over can begin the
 // same sign-in again without the form.
@@ -378,7 +379,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     setFellBack(
       pollStatus === 'expired'
         ? 'unreached'
-        : pollCode === 'loopback_wrong_address' || pollCode === 'loopback_exchange_failed'
+        : pollCode === 'loopback_wrong_address' || pollCode === 'loopback_exchange_failed' || pollCode === 'account_refused'
           ? pollCode
           : 'loopback_failed',
     )

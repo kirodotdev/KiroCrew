@@ -3696,6 +3696,7 @@
       "or_divider": "<line/><or>ou</or><line/>",
       "sign_in_failed": "Échec de la connexion",
       "sign_in_failed_body": "Un problème est survenu pendant l'attente de l'approbation",
+      "account_refused_body": "Kiro n'a pas pu se connecter avec ce compte. Essaie le code ci-dessous ou contacte le support.",
       "no_kiro_profile_body": "Demande à ton administrateur d'attribuer un profil Kiro à cette connexion. Sans profil, elle ne peut pas exécuter de chats.",
       "profile_lookup_failed_body": "Nous n'avons pas pu consulter ton profil Kiro. Recommence pour réessayer.",
       "profile_lookup_throttled_title": "Kiro a répondu : trop de requêtes",
