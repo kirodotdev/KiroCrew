@@ -585,8 +585,9 @@ work ledger:
 - A Bot's thread and a channel session never get it.
 - While the session is bound, its session-start context carries a `[WORK ITEM]`
   note: call `work_brief` first, report at milestones and before stopping.
-- On KAS the two tools are granted through `allowedTools`, under the
-  governance ceiling. On the other hosts that take the mount (Claude Code, Codex,
+- On KAS the two tools are granted under the governance ceiling: an authored
+  `allowedTools` list is widened, and a spec without one gets an `allow` rule
+  in its `permissions` block. On the other hosts that take the mount (Claude Code, Codex,
   OpenCode, MiMo Code, Goose, DeepSeek, Pi) a call is asked as any mounted tool
   is, under the session's approval mode.
 - strands, Copilot and Antigravity take no session-level mount; a worker there

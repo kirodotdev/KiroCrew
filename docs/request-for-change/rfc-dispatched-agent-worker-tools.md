@@ -27,8 +27,9 @@ mount in `acp/worker_tools_mount.py`, the `include` narrowing, the second-line
 refusal (`worker_tools_only` from every conductor route) and the `[WORK ITEM]`
 note. Two parts of §5 landed narrower than written:
 
-- **§5.4, the grant.** On KAS the two tools are granted through `allowedTools`,
-  as decision 5 says. On the array hosts the element is mounted with no grant of
+- **§5.4, the grant.** On KAS the two tools are granted under the governance
+  ceiling, as decision 5 says: an authored `allowedTools` list is widened, and
+  a spec without one gets an `allow` rule in its `permissions` block. On the array hosts the element is mounted with no grant of
   its own, as the Bot goal mount is: a call is asked as any mounted tool is,
   under the session's approval mode (a conductor's child inherits its creator's
   posture at create). No spec-level MCP grant reaches those hosts' gate today.
