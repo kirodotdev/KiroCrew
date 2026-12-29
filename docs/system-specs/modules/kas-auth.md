@@ -885,7 +885,8 @@ no second request. An answer that names no scope stores the scope that was sent.
 
 A profile lookup that Kiro refuses after the approval ends the poll as the company
 sign-in's does: `profile_lookup_failed` or `profile_lookup_throttled`, with `refusal`.
-A lookup that gets no answer stays `loopback_failed`.
+A lookup that gets no answer, from a relay viewer host included, stays `loopback_failed`
+with the text that names it.
 
 The browser has `EXTERNAL_IDP_TIMEOUT_SECS` (10 minutes) to come back. Google and GitHub
 keep `LOOPBACK_TIMEOUT_SECS` (5 minutes), after which they show a code instead.

@@ -1683,7 +1683,8 @@ class KasLoginService:
         if isinstance(err, portal.PortalTimeoutError):
             return {"status": "expired", "code": "loopback_timeout"}
         logger.warning("loopback login failed: %s", err)
-        if isinstance(err, control_plane.ControlPlaneError):
+        # Without a status nothing answered, and the text below names what did not.
+        if isinstance(err, control_plane.ControlPlaneError) and err.status is not None:
             return _lookup_failure_answer(err)
         if isinstance(err, portal.PortalAddressError):
             code = "loopback_wrong_address"
