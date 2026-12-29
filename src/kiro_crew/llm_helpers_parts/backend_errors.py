@@ -337,6 +337,14 @@ _FRAME_DATA_TAIL_RE = re.compile(
 )
 
 
+def _signed_in_refusal(exc: BaseException | str) -> bool:
+    """Whether *exc* is a refusal under a valid sign-in: its tag, or its text when a
+    surface kept only that."""
+    if isinstance(exc, str):
+        return exc.startswith(KIRO_REFUSED_TEXT)
+    return getattr(exc, "signed_in_refused", False) is True
+
+
 def credential_give_up_text(exc: BaseException | str) -> str:
     """The dead end of a credential failure that the fresh process drew too.
 
@@ -353,7 +361,7 @@ def credential_give_up_text(exc: BaseException | str) -> str:
 
     A refusal under a valid sign-in (``AcpError.signed_in_refused``) is its own text.
     """
-    if str(exc).startswith(KIRO_REFUSED_TEXT):
+    if _signed_in_refusal(exc):
         return str(exc)
     return (
         "The agent still could not load its cloud credentials after a restart. "
@@ -401,7 +409,7 @@ SIGN_IN_RENEWED_RETRY_NOTICE = (
 
 def credential_retry_notice(exc: BaseException | str) -> str:
     """The retry line for *exc*, or for its text."""
-    if str(exc).startswith(KIRO_REFUSED_TEXT):
+    if _signed_in_refusal(exc):
         return SIGN_IN_RENEWED_RETRY_NOTICE
     return CREDENTIAL_RELOAD_RETRY_NOTICE
 

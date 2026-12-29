@@ -26,6 +26,7 @@ from kiro_crew.acp.types import ACP_BACKEND_KAS, JsonRpcMessage
 from kiro_crew.auth.refresh import RefreshRejected
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _REQUEST_ID = "69c7830a-1b2c-4d5e-8f90-0123456789ab"
 _REFUSED = {
@@ -51,12 +52,6 @@ def vault(tmp_path, monkeypatch):
     home = tmp_path / "data-home"
     home.mkdir()
     monkeypatch.setattr("kiro_crew.auth.bridge.data_home", lambda: home)
-    try:
-        from kiro_crew.acp import kas_refused_sign_in
-    except ImportError:
-        pass  # A tree without the fix fails the assertions, not the setup.
-    else:
-        monkeypatch.setattr(kas_refused_sign_in, "_renewed_at", {})
     store = TokenStore(home)
     store.save(_token("at-1"))
     return store
@@ -87,7 +82,7 @@ class _Kiro:
                 yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="answered")
             answer = {"result": {"stopReason": "end_turn"}} if taken else {"error": _REFUSED}
             handle._queue.put_nowait(JsonRpcMessage(id=7, **answer))
-            async for event in handle._dispatch_events(7, timeout=5.0):
+            async for event in handle._dispatch_events(7, timeout=FALLBACK_TIMEOUT_SECS):
                 yield event
 
         async def rewind():
@@ -119,11 +114,8 @@ async def _send(tmp_path, monkeypatch, kiro: _Kiro, *refreshes):
     slot = state.get_or_create_slot("s1")
     slot._titled = True
     refresh = AsyncMock(side_effect=list(refreshes))
-    with (
-        patch("kiro_crew.auth.refresh._refresh", refresh),
-        patch("asyncio.sleep", new_callable=AsyncMock),
-    ):
-        await _run_chat(state, slot, "hello")
+    with patch("kiro_crew.auth.refresh._refresh", refresh):
+        await _run_chat(state, slot, "hello", _directive_user_origin=True)
         await _drain(state)
     return slot, refresh
 
@@ -222,3 +214,15 @@ def test_every_surface_words_it_without_a_sign_in(retry):
     assert runtime_verdict(err) == "auth"
     assert llm_helpers.credential_give_up_text(str(err)) == KIRO_REFUSED_TEXT
     assert "cloud credentials" not in llm_helpers.credential_retry_notice(str(err))
+
+
+@pytest.mark.asyncio
+async def test_resume_on_the_final_row_sends_the_refused_message_again(
+    vault, tmp_path, monkeypatch
+):
+    from kiro_crew.dashboard.chat_handlers import unsent_resend
+
+    slot, _ = await _send(tmp_path, monkeypatch, _Kiro(accepts=set()), _token("at-2"))
+    assert _notices(slot)[-1] == _SIGNED_IN
+    resend = unsent_resend(slot.messages, slot._unsent_resends)
+    assert resend is not None and resend[0] == "hello"

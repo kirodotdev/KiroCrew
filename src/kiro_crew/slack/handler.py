@@ -142,6 +142,7 @@ from kiro_crew.llm_helpers import (
     acp_error_needs_fresh_credentials,
     annotate_model_fallback,
     credential_give_up_text,
+    credential_retry_notice,
     record_interaction_event,
     retry_refused_model,
     save_conversation_turn_off_loop,

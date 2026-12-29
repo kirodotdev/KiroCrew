@@ -87,6 +87,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         PromptBusyExhaustedError,
         _is_transient_acp_error,
         _kas_gateway_worded,
+        _signed_in_refusal,
         acp_error_after_tool_activity,
         acp_error_is_capacity_or_throttle,
         acp_error_is_connection_failure,
@@ -324,6 +325,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.credential_cut import cut_head  # noqa: F401
     from kiro_crew.credential_errors import (  # noqa: F401
+        KIRO_REFUSED_TEXT,
         is_credential_propagation_delay,
     )
     from kiro_crew.credit_math import add_credits  # noqa: F401

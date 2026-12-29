@@ -42,3 +42,23 @@ def _forget_refused_refresh_tokens():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _forget_renewed_sign_ins():
+    """No test inherits a sign-in another test on this worker renewed after a refusal.
+
+    ``acp.kas_refused_sign_in._renewed_at`` lasts two minutes, so a later test served
+    the same token would skip the renewal it checks.
+    """
+
+    def clear() -> None:
+        renewed = getattr(sys.modules.get("kiro_crew.acp.kas_refused_sign_in"), "_renewed_at", None)
+        if renewed is not None:
+            renewed.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

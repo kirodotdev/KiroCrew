@@ -918,7 +918,10 @@ machine-mode, workload-identity or API-key engine keeps its error.
 
 The token a refusal led to is not renewed again for `RENEWED_TOKEN_SECS` (120 s): refused
 too, it ends the turn with `KIRO_REFUSED_TEXT`. The error then carries
-`AcpError.signed_in_refused` and none of the sign-in tags. Readers that act on a refused
+`AcpError.signed_in_refused` and none of the sign-in tags. On the dashboard, Resume on
+that row sends the refused message again, attachments included
+(`turn_failures._unsent_resend`), because nothing shows whether the engine kept it; a
+turn that had already streamed an answer keeps the usual Resume body. Readers that act on a refused
 account rather than offer a sign-in (the `auth` trigger of `agent.acp_failover`, the cron
 failure count, the task queue) treat it as they treat a sign-in error.
 

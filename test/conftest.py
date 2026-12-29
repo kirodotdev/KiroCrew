@@ -541,6 +541,7 @@ from conftest_resets_injection_receipts import (  # noqa: E402,F401 -- bound for
 )
 from conftest_resets_kas_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_refused_refresh_tokens,
+    _forget_renewed_sign_ins,
 )
 from conftest_resets_kas_workflows import _fresh_kas_workflow_state  # noqa: E402,F401
 from conftest_resets_kiro_cli import (  # noqa: E402,F401 -- bound for pytest and importers
