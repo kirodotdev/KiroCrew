@@ -275,8 +275,8 @@ def _cache_vault_failure(
 
     Keeps a prior reading (dimmed ``stale``) only when it was published for this
     same vault identity; anything else reports unavailable, with ``reason`` when
-    the failure is auth-class or the plan has no limit (published under
-    ``vault_fp``: it describes that account, see :func:`_names_account`).
+    the failure is auth-class or the plan has no limit (one that describes the
+    account is published under ``vault_fp``, see :func:`_names_account`).
 
     ``stamp`` is the vault's write stamp taken before the attempt. A
     ``signin_required`` or ``api_key`` marker records it, so the poll can tell that
@@ -339,8 +339,12 @@ async def _vault_fingerprint() -> str:
 
 
 def _names_account(payload: dict[str, object]) -> bool:
-    """True for a payload about one account: a reading, or the no-limit marker."""
-    return names_reading(payload) or payload.get("reason") == _REASON_PLAN_WITHOUT_LIMIT
+    """True for a payload about one account: a reading, the no-limit marker, or the
+    marker of a key whose credits Kiro refused, which says nothing about another key."""
+    return names_reading(payload) or payload.get("reason") in (
+        _REASON_PLAN_WITHOUT_LIMIT,
+        _REASON_API_KEY_NO_CREDITS,
+    )
 
 
 async def _cached_reading_is_foreign(payload: dict[str, object], payload_fp: str) -> bool:

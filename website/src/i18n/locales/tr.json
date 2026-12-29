@@ -4706,7 +4706,7 @@
       "checking_account": "Hesap kontrol ediliyor…",
       "checking_credit_usage": "Kredi kullanımı kontrol ediliyor",
       "credit_usage_api_key": "{{productName}} bir KIRO_API_KEY ile çalışıyor; bu nedenle krediler o anahtarın hesabından harcanır. Burada bakiye gösterilmez.",
-      "credit_usage_api_key_no_credits": "Bu anahtarın kredileri görüntülenemiyor.",
+      "credit_usage_api_key_no_credits": "{{productName}} bir KIRO_API_KEY ile çalışıyor; bu nedenle krediler o anahtarın hesabından harcanır. Bu anahtarın kredileri görüntülenemiyor.",
       "credit_usage_config_unreadable": "Ayarlar yüklenemediği için bakiyeniz gösterilemiyor.",
       "credit_usage_no_limit": "Kiro'nun kullanım hizmeti, oturum açılan hesap için kullanılan kredileri bildiriyor ancak kredi sınırı bildirmiyor; bu nedenle gösterilecek bir bakiye yok.",
       "credits_used_label": "kredi kullanıldı",
