@@ -19340,7 +19340,7 @@
         "where_to_find_the_app_token": "Où trouver le jeton d’application",
         "where_to_find_the_bot_token": "Où trouver le jeton de bot",
         "manifest_unavailable": "Impossible de charger le manifeste de l'app Slack. Créez l'app à la main à partir du guide de configuration.",
-        "private_channel_mentions": "Avec ce manifeste, le bot ne lit dans un canal privé que les messages qui le mentionnent. Pour qu’il les lise tous, copiez le manifeste, retirez le # devant groups:history et message.groups, puis créez ou mettez à jour l’application avec votre copie.",
+        "private_channel_mentions": "Avec ce manifeste, le bot ne lit dans un canal privé que les messages qui le mentionnent. Pour qu’il les lise tous, copie le manifeste, retire le # devant {{scope}} et {{event}}, puis crée ou mets à jour l’application avec ta copie.",
         "copy_manifest_failed": "Impossible de copier le manifeste dans le presse-papiers.",
         "verified_and_saved": "Vérifié auprès de Slack et enregistré.",
         "connect_error_invalid_auth": "Slack a rejeté les jetons stockés (invalid_auth). Remplace-les ci-dessous, puis clique sur Reconnecter.",

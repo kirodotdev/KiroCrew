@@ -841,7 +841,7 @@ export function SlackPanel() {
               create link leaves it out. Code channels ask for both. */}
           {currentManifest && !data.code_channels && (
             <p className="text-[12px] text-muted m-0 mt-2" data-testid="slack-private-channel-note">
-              {i18nT('pages.settings.slackPanel.private_channel_mentions')}
+              {i18nT('pages.settings.slackPanel.private_channel_mentions', { scope: 'groups:history', event: 'message.groups' })}
             </p>
           )}
           {/* No hand-off for either: the token fields and the unsaved `draft`

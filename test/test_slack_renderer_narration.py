@@ -320,7 +320,7 @@ class TestNarrationFoldsIntoSteps:
         sent = [
             kw["text"]
             for m, kw in rec.calls
-            if m in ("append_stream", "update_message", "post_message")
+            if m in ("append_stream", "update_message", "post_blocks")
         ]
         shown = "".join(sent)
         assert shown.count("Two of three checks pass so far.") == length, rec.calls
