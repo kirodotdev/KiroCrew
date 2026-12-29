@@ -195,8 +195,7 @@ def is_signed_in(store: TokenStore, token: KasToken) -> bool:
     """Whether the stored *token* still counts as signed in (see :func:`resolve_signed_in`).
 
     RAISES when its refresh-rejected marker exists but cannot be read, so a caller
-    that would act on a False (the login service dropping a dead slot) can keep the
-    slot instead of guessing.
+    never acts on a guess.
     """
     if not token.is_usable():
         return False

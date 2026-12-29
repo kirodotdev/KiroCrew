@@ -2,6 +2,7 @@
 
 const { gatewayWaitTimeoutMs } = require("../../gateway-wait");
 const { readBakedEdition } = require("../../edition");
+const { argumentsInFront } = require("../../opened-behind");
 const {
   classifyGatewayReadiness,
   HEALTH_IDENTITY_PATH,
@@ -177,7 +178,7 @@ function createSuccessorHandoff({
   ) {
     const readyUrl = `http://localhost:${expectPort}${READY_PATH}`;
     const target = processObj.execPath;
-    const args = Array.isArray(processObj.argv) ? processObj.argv.slice(1) : [];
+    const args = Array.isArray(processObj.argv) ? argumentsInFront(processObj.argv) : [];
     // Before anything is torn down, since abandoning the handoff has to leave
     // this instance exactly as it stands.
     if (await portHasAnyResponder(readyUrl)) {

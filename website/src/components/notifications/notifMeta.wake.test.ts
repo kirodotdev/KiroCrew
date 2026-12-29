@@ -25,4 +25,10 @@ describe('a note about a wake-up nobody could take', () => {
     expect(title).toBe('Wake-up of a deleted chat')
     expect(body).toContain('cannot come')
   })
+
+  it('says that the Bot is deleted, not its chat', () => {
+    const { title, body } = noteText(note('wake_bot_deleted', { due: DUE, text: 'Pay the rent' }))
+    expect(title).toBe('Wake-up of a deleted Bot')
+    expect(body).toBe(`“Pay the rent” was due ${fmtDateTime(DUE * 1000)}. Its Bot is deleted, so it cannot come.`)
+  })
 })

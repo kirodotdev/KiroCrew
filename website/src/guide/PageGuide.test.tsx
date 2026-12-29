@@ -321,7 +321,7 @@ describe('the page starts its own steps, drawn by the dashboard', () => {
     })
 
     it.each([
-      ['a dialog', <div key="d" role="dialog">A dialog</div>],
+      ['a popover dialog', <div key="d" data-radix-popper-content-wrapper=""><div role="dialog" data-state="open">A dialog</div></div>],
       ['a `[data-escape-owner]` surface', <div key="o" data-escape-owner="">A search</div>],
     ])('%s: parked with another app it is skipped, in sight it goes first', async (_name, owner) => {
       render(<><Host /><div data-testid="around" hidden>{owner}</div></>)
@@ -343,6 +343,26 @@ describe('the page starts its own steps, drawn by the dashboard', () => {
       expect(screen.getByText('An app card')).toBeTruthy()
       fireEvent.keyDown(document.body, { key: 'Escape' })
       expect(onStep).toHaveBeenLastCalledWith(null, false)
+    })
+
+    it('an inline, non-modal dialog panel on the page does not keep Escape from the guide', async () => {
+      render(<><Host /><div role="dialog" aria-label="Details">An inline panel</div></>)
+      await start()
+      expect(screen.getByText('An inline panel')).toBeTruthy()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onStep).toHaveBeenLastCalledWith(null, false)
+      expect(card()).toBeNull()
+    })
+
+    it.each([
+      ['a modal dialog', <div key="m" role="dialog" aria-modal="true">A modal</div>],
+      ['an open Radix dialog', <div key="r" role="dialog" data-state="open">A Radix dialog</div>],
+      ['an open Radix popover', <div key="p" data-radix-popper-content-wrapper=""><div role="dialog" data-state="open">A popover</div></div>],
+    ])('%s in sight still takes Escape first', async (_name, owner) => {
+      render(<><Host />{owner}</>)
+      await start()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onStep).not.toHaveBeenCalled()
     })
   })
 
