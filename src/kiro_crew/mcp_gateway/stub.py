@@ -353,6 +353,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_json_non_object,
         _NonObjectFrame,
         _read_frame,
+        client_init_line,
     )
     from kiro_crew.mcp_gateway.stub_fallback import (  # noqa: F401
         _EXIT_UNRESOLVED_SECRET,
