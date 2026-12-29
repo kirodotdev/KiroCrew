@@ -162,6 +162,7 @@ describe('Remove asks what to do with the crew’s memory in the Kiro account', 
     ['unreachable', 'No reply from this crew'],
     ['sign_in', 'This crew is not signed in to Kiro'],
     ['sync_forbidden', 'This crew’s security policy does not allow memory in the Kiro account'],
+    ['shared_crew', 'This crew is a Shared Crew and cannot delete memory from the Kiro account'],
     ['throttled', 'Could not confirm that deletion finished'],
   ])('keeps the crew and reports no confirmed deletions when the erase stops (%s)', async (reason, title) => {
     vi.mocked(api.eraseInstanceMemory).mockResolvedValue(answer('stopped', 0, 0, reason))

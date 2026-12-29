@@ -55,6 +55,7 @@ _STATES = frozenset(("done", "more", "stopped"))
 _PEER_REASONS = frozenset(
     (
         "sync_forbidden",
+        "shared_crew",
         "sign_in",
         "account_unverified",
         "disabled",

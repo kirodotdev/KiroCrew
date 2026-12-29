@@ -265,6 +265,8 @@ async def test_a_crew_that_answers_no_erase_deleted_nothing(hub, status, reason)
         (_answer("done", 20, 0), _answer("done", 20, 0)),
         (_answer("stopped", 4, 0, "sign_in"), _answer("stopped", 4, 0, "sign_in")),
         (_answer("stopped", 0, 0, "sync_forbidden"), _answer("stopped", 0, 0, "sync_forbidden")),
+        # A Crew that became a Shared Crew says so, and the hub records that reason.
+        (_answer("stopped", 0, 0, "shared_crew"), _answer("stopped", 0, 0, "shared_crew")),
         # A reason this gateway does not know is not passed on as text.
         (_answer("stopped", 0, 0, "<b>call 555</b>"), _answer("stopped", reason="unavailable")),
         (_answer("stopped", 0, 0, ""), _answer("stopped", reason="unavailable")),
@@ -281,6 +283,16 @@ async def test_a_crew_that_answers_no_erase_deleted_nothing(hub, status, reason)
 )
 def test_only_what_reads_as_an_erase_answer_is_passed_on(reply, passed_on):
     assert instance_memory_erase.shape_answer(json.dumps(reply).encode()) == passed_on
+
+
+@pytest.mark.parametrize(
+    "reason", [erase.REASON_SHARED, erase.REASON_LOCAL, erase.control.OFF_POLICY]
+)
+def test_the_reasons_the_erase_names_itself_reach_the_owner_by_name(reason):
+    """What `erase.py` answers of its own is recorded and shown as that, not as `unavailable`."""
+    reply = json.dumps(_answer(erase.STOPPED, 3, 0, reason)).encode()
+
+    assert instance_memory_erase.shape_answer(reply) == _answer("stopped", 3, 0, reason)
 
 
 @pytest.mark.asyncio

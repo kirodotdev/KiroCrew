@@ -19316,6 +19316,7 @@
         "remove_memory_reason_unreachable": "未收到此 Crew 的回复",
         "remove_memory_reason_sign_in": "此 Crew 未登录 Kiro",
         "remove_memory_reason_policy": "此 Crew 的安全策略不允许在 Kiro 账户中保存记忆",
+        "remove_memory_reason_shared_crew": "此 Crew 是共享 Crew，无法从 Kiro 账户中删除记忆",
         "remove_memory_reason_other": "无法确认删除是否已完成",
         "remove_warning": "移除只会将其从此列表中删除。如果这是一个云 Crew，其 EC2 实例会继续运行并计费 — 请在 AWS 控制台中删除它。",
         "runs_on_gateway": "它在网关上运行，而不是在这个标签页里 — 离开页面或切换 Crew 它也会继续。请让 {{productName}} 保持运行直到完成。",

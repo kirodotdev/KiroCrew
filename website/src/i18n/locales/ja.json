@@ -19316,6 +19316,7 @@
         "remove_memory_reason_unreachable": "このクルーからの応答がありません",
         "remove_memory_reason_sign_in": "このクルーは Kiro にサインインしていません",
         "remove_memory_reason_policy": "このクルーのセキュリティポリシーでは、Kiro アカウントでのメモリの使用が許可されていません",
+        "remove_memory_reason_shared_crew": "このクルーは共有 Crew のため、Kiro アカウントからメモリを削除できません",
         "remove_memory_reason_other": "削除の完了を確認できませんでした",
         "remove_warning": "削除してもこの一覧から外れるだけです。クラウドクルーの場合、EC2 インスタンスは動作し続け、課金も続きます — AWS コンソールから削除してください。",
         "runs_on_gateway": "これはこのタブではなくゲートウェイ上で実行されます — ページを離れたりクルーを切り替えたりしても動き続けます。完了するまで {{productName}} を起動したままにしてください。",

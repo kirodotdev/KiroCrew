@@ -20240,6 +20240,7 @@
         "remove_memory_reason_unreachable": "Aucune réponse de cette crew",
         "remove_memory_reason_sign_in": "Cette crew n’est pas connectée à Kiro",
         "remove_memory_reason_policy": "La politique de sécurité de cette crew n’autorise pas la mémoire dans le compte Kiro",
+        "remove_memory_reason_shared_crew": "Cette crew est une Crew partagée et ne peut pas supprimer de mémoire du compte Kiro",
         "remove_memory_reason_other": "Impossible de confirmer la fin de la suppression",
         "remove_warning": "Retirer ne fait que l’enlever de cette liste. S’il s’agit d’une crew cloud, son instance EC2 continue de tourner et d’être facturée — supprime-la depuis la console AWS.",
         "runs_on_gateway": "Cela s’exécute sur la passerelle, pas dans cet onglet — quitte la page ou change de crew, cela continue. Laisse {{productName}} tourner jusqu’à la fin.",

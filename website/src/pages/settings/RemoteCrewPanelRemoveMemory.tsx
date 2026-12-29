@@ -69,6 +69,7 @@ export function eraseReasonText(reason: string): string {
   if (reason === 'unreachable') return i18nT('pages.settings.remoteCrewPanel.remove_memory_reason_unreachable')
   if (reason === 'sign_in') return i18nT('pages.settings.remoteCrewPanel.remove_memory_reason_sign_in')
   if (reason === 'sync_forbidden') return i18nT('pages.settings.remoteCrewPanel.remove_memory_reason_policy')
+  if (reason === 'shared_crew') return i18nT('pages.settings.remoteCrewPanel.remove_memory_reason_shared_crew')
   return i18nT('pages.settings.remoteCrewPanel.remove_memory_reason_other')
 }
 

@@ -19316,6 +19316,7 @@
         "remove_memory_reason_unreachable": "이 크루의 응답을 받지 못했습니다",
         "remove_memory_reason_sign_in": "이 크루는 Kiro에 로그인되어 있지 않습니다",
         "remove_memory_reason_policy": "이 크루의 보안 정책은 Kiro 계정의 메모리를 허용하지 않습니다",
+        "remove_memory_reason_shared_crew": "이 크루는 공유 Crew이므로 Kiro 계정에서 메모리를 삭제할 수 없습니다",
         "remove_memory_reason_other": "삭제가 완료되었는지 확인할 수 없습니다",
         "remove_warning": "제거는 이 목록에서만 빼는 것입니다. 클라우드 크루라면 해당 EC2 인스턴스는 계속 실행되고 과금됩니다 — AWS 콘솔에서 삭제하세요.",
         "runs_on_gateway": "이 작업은 이 탭이 아니라 게이트웨이에서 실행됩니다 — 페이지를 떠나거나 크루를 전환해도 계속 진행됩니다. 완료될 때까지 {{productName}}을(를) 실행 상태로 유지하세요.",
