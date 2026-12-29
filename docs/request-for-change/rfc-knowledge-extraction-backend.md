@@ -80,7 +80,7 @@ elsewhere.
   catalogue (`useAvailableModels()` with no backend, in
   `website/src/pages/knowledge/SettingsTab.tsx`), and the PATCH schema checks
   `knowledge.extraction_model` for grammar only for that reason
-  (`_EDITABLE_CONFIG` in `dashboard/handlers/core_config_schema.py`).
+  (`_EDITABLE_CONFIG` in `dashboard/core_config_schema.py`).
 
 ### Problems
 

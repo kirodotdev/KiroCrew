@@ -195,6 +195,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "hold_claims": ("function", False, "cf14dd8d49f4", "run_registry"),
     "claims_held": ("function", False, "a6632a57e602", "run_registry"),
     "_claims_held": ("data", False, "", ""),
+    "_stopped": ("data", False, "", ""),
     "list_jobs": ("function", False, "767f787d6393", "store_sync"),
     "list_jobs_async": ("function", True, "08c660480f54", "store_sync"),
     "owner_keys_async": ("function", True, "67a56d539800", "job_ownership"),

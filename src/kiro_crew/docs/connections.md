@@ -131,6 +131,10 @@ servers, every entry is validated before any of them is written, so a single bad
 entry fails the whole paste rather than half-applying it. A name already configured
 anywhere is refused rather than overwritten.
 
+Adding, removing or switching a server can restart your open chats, as sharing one
+does. A busy chat restarts when its reply ends, but its running calls to shared servers
+can fail before that. The page says so above the list.
+
 **MCP Servers** is the place to add or turn on a server. The default agent's spec,
 `~/.kiro/agents/kirocrew.json`, is rebuilt on every gateway start from this list,
 `~/.kiro/settings/mcp.json` and installed apps, so it is not edited to add one. A

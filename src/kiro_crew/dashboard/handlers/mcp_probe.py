@@ -416,7 +416,7 @@ def _read_global_mcps() -> Any:
 
     try:
         raw = read_bytes_with_retry(_global_mcp_json()).decode("utf-8")
-        data = loads_mcp_config(raw, jsonc=True)
+        data = loads_mcp_config(raw, jsonc=True, blank_ok=True)
         return data.get("mcpServers", {})
     except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
         return {}

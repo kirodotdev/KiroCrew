@@ -7,7 +7,8 @@
  *  capability sends no hello, so the tab sends nothing and keeps receiving
  *  every board's frames, as before. */
 import type { QueryClient } from '@tanstack/react-query'
-import { SESSION_DASHBOARD_QUERY_PREFIX } from './serverState'
+import { memberSlugOfSlot } from '../unreadOnAttention'
+import { MEMBER_DASHBOARD_QUERY_PREFIX, SESSION_DASHBOARD_QUERY_PREFIX } from './serverState'
 
 /** The frame a capable gateway sends right after connect. */
 export const FOLD_HELLO_FRAME = 'fold_hello'
@@ -16,16 +17,21 @@ export const FOLD_HELLO_FRAME = 'fold_hello'
  *  every mounted root session page (`[SESSION_DASHBOARD_QUERY_PREFIX, slot, ...]`):
  *  the boards this tab shows. A session page is composed from its slot's folds, so
  *  an open Overview with no work board beside it still needs that slot's frames
- *  to know when to re-read. Sorted, so two equal sets compare equal. */
-export function watchedBoards(queryClient: QueryClient): string[] {
+ *  to know when to re-read. A mounted Bot page (`[MEMBER_DASHBOARD_QUERY_PREFIX,
+ *  slug, ...]`) reads its Bot's thread the same way: its roots are the *slotKeys*
+ *  of that Bot's thread (`member-<slug>`, or `member-<slug>.memory-<store>`).
+ *  Sorted, so two equal sets compare equal. */
+export function watchedBoards(queryClient: QueryClient, slotKeys: readonly string[] = []): string[] {
   const roots = new Set<string>()
   for (const query of queryClient.getQueryCache().getAll()) {
     const key = query.queryKey
     const board = key.length === 3 && key[0] === 'command-center' && key[2] === 'work'
-    if (!board && key[0] !== SESSION_DASHBOARD_QUERY_PREFIX) continue
+    const bot = key[0] === MEMBER_DASHBOARD_QUERY_PREFIX
+    if (!board && !bot && key[0] !== SESSION_DASHBOARD_QUERY_PREFIX) continue
     if (typeof key[1] !== 'string' || !key[1]) continue
     if (query.getObserversCount() === 0) continue
-    roots.add(key[1])
+    if (!bot) roots.add(key[1])
+    else for (const slot of slotKeys) if (memberSlugOfSlot(slot) === key[1]) roots.add(slot)
   }
   return [...roots].sort()
 }
@@ -35,19 +41,26 @@ export interface FoldWatch {
   reset(): void
   /** The gateway said hello: send the current set. */
   onHello(): void
+  /** The slot list changed: send the set again if a Bot page's roots moved. */
+  sync(): void
   /** Stop following the query cache. */
   dispose(): void
 }
 
 /** Follow *queryClient*'s mounted work boards and send `fold_watch` through
- *  *send* once the gateway said hello, and on each change after that. */
-export function createFoldWatch(queryClient: QueryClient, send: (payload: object) => void): FoldWatch {
+ *  *send* once the gateway said hello, and on each change after that. *slotKeys*
+ *  reads the tab's current slot keys, for the Bot pages' roots. */
+export function createFoldWatch(
+  queryClient: QueryClient,
+  send: (payload: object) => void,
+  slotKeys: () => readonly string[] = () => [],
+): FoldWatch {
   let helloed = false
   let lastSent: string | null = null
 
   const sync = () => {
     if (!helloed) return
-    const slots = watchedBoards(queryClient)
+    const slots = watchedBoards(queryClient, slotKeys())
     const signature = JSON.stringify(slots)
     if (signature === lastSent) return
     lastSent = signature
@@ -56,9 +69,9 @@ export function createFoldWatch(queryClient: QueryClient, send: (payload: object
 
   const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
     if (!helloed) return
-    // Only these two key roots can change `watchedBoards`.
+    // Only these key roots can change `watchedBoards`.
     const root = event.query.queryKey[0]
-    if (root !== 'command-center' && root !== SESSION_DASHBOARD_QUERY_PREFIX) return
+    if (root !== 'command-center' && root !== SESSION_DASHBOARD_QUERY_PREFIX && root !== MEMBER_DASHBOARD_QUERY_PREFIX) return
     if (event.type === 'observerAdded' || event.type === 'observerRemoved' || event.type === 'removed') sync()
   })
 
@@ -72,6 +85,7 @@ export function createFoldWatch(queryClient: QueryClient, send: (payload: object
       lastSent = null
       sync()
     },
+    sync,
     dispose() {
       unsubscribe()
     },

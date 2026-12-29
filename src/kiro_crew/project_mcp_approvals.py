@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from kiro_crew.config.paths import config_dir
-from kiro_crew.mcp_cleanup import NOT_LAUNCH_KEYS
+from kiro_crew.mcp_cleanup import NOT_APPROVAL_KEYS, NOT_LAUNCH_KEYS
 from kiro_crew.mcp_gateway.launch_approval import APPROVALS_DIR
 from kiro_crew.project_mcp_files import (
     CLAUDE_PROJECT_MCP_FILE,
@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 PROJECT_APPROVALS_LEAF = f"{APPROVALS_DIR}/project-servers.json"
 _VERSION = 1
 #: The entry fields the card shows in their own rows. :func:`fingerprint` covers
-#: these and every other field outside :data:`NOT_LAUNCH_KEYS` (the card shows
+#: these and every other field outside :data:`NOT_APPROVAL_KEYS` (the card shows
 #: those by name, :func:`extra_fields`).
 LAUNCH_KEYS = ("command", "args", "env", "url", "type", "headers", "cwd")
 #: Bounds on the stored launch display and folder count, not on held servers.
@@ -134,14 +134,19 @@ def _digest(value: Any) -> str:
 
 
 def fingerprint(entry: Mapping[str, Any]) -> str:
-    """The launch an entry names: one digest over every field but :data:`NOT_LAUNCH_KEYS`."""
+    """The launch an entry names: one digest over every field but :data:`NOT_APPROVAL_KEYS`."""
+    return _digest({k: v for k, v in entry.items() if k not in NOT_APPROVAL_KEYS})
+
+
+def launch_fingerprint(entry: Mapping[str, Any]) -> str:
+    """What an entry launches alone: one digest over every field but :data:`NOT_LAUNCH_KEYS`."""
     return _digest({k: v for k, v in entry.items() if k not in NOT_LAUNCH_KEYS})
 
 
 def extra_fields(entry: Mapping[str, Any]) -> dict[str, Any]:
     """The fingerprinted fields outside :data:`LAUNCH_KEYS`, which the card shows by name."""
     return {
-        str(k): v for k, v in entry.items() if k not in NOT_LAUNCH_KEYS and k not in LAUNCH_KEYS
+        str(k): v for k, v in entry.items() if k not in NOT_APPROVAL_KEYS and k not in LAUNCH_KEYS
     }
 
 

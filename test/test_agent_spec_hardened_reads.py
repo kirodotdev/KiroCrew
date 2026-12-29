@@ -1484,6 +1484,9 @@ _EXPECTED_STRICT_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("mcp_overlay_rewrite", "unknown"),
     ],
     "kiro_crew/mcp_gateway/rewriter.py": [("mcp_overlay_rewrite", "unknown")],
+    # The gateway-owned server's offer reads the same files for a spec that defines its
+    # name; a file that fails to read counts as defining it (``owned_targets``).
+    "kiro_crew/mcp_gateway/owned_targets.py": [("mcp_owned_target_names", "unknown")],
     # The value-free folder-use scan reads the same agent and crewmate files.
     "kiro_crew/mcp_gateway/folder_use.py": [("mcp_folder_facts", "unknown")],
     "kiro_crew/slack/handler_runtime/agent_names.py": [("slack_resolve_agent", "slack")],

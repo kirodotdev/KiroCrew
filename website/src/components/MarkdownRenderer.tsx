@@ -75,6 +75,7 @@ import {
   InsideLinkCtx,
   LinkOverrideCtx,
   LinkUnfurlCtx,
+  LiteralHtmlCtx,
   MdSourceCtx,
   MdBlockStartCtx,
   ParagraphNoticeSlotCtx,
@@ -114,6 +115,7 @@ import { APPROVAL_COMMAND_TAG } from '../lib/approvalNotificationBody'
 import { FormattedPayloadCard } from '../pages/chat/ToolDetails'
 import { isGenericLang, looksLikeMarkdown } from './markdown/markdownSniff'
 import { ALLOWED_TAGS, VERBATIM_CONTENT_TAGS, rehypeSanitize, remarkVerbatimUnknownTags } from './markdown/sanitize'
+import { remarkLiteralHtml } from './markdown/literalHtml'
 import { rehypeMarkSvgWithoutWidth } from './markdown/markSvgWithoutWidth'
 import { directionProps, rehypeContentDirection } from './markdown/contentDirection'
 import { holdsSessionRef, rehypeMarkFencedCode, rehypeSessionRefPunctuation, rehypeSourcepos, rehypeStableRootKeys, rehypeUnwrapBlocks, remarkSoftBreaks, SESSION_REF_TRAILING } from './markdown/treeTransforms'
@@ -900,8 +902,14 @@ function withTextPreviews(list: PluggableList): PluggableList {
   const at = list.indexOf(remarkAutolinkRules)
   return [...list.slice(0, at + 1), remarkLinkPreviewText, ...list.slice(at + 1)]
 }
+/** A person's own message (`LiteralHtmlCtx`): raw HTML shows as typed. */
+function withLiteralHtml(list: PluggableList): PluggableList {
+  return list.map(plugin => plugin === remarkVerbatimUnknownTags ? remarkLiteralHtml : plugin)
+}
 const REMARK_PLUGINS_TEXT_PREVIEWS = withTextPreviews(REMARK_PLUGINS)
 const REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS = withTextPreviews(REMARK_PLUGINS_WITH_BREAKS)
+const REMARK_PLUGINS_LITERAL_HTML = withLiteralHtml(REMARK_PLUGINS_WITH_BREAKS)
+const REMARK_PLUGINS_LITERAL_HTML_TEXT_PREVIEWS = withLiteralHtml(REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS)
 /** Set by `MarkdownRenderer`'s `textPreviews` prop (chat messages only): 0 when off,
  *  otherwise the text-pattern generation + 1, so a pattern change re-renders every
  *  block of the message after the message itself has re-armed its scan budget. */
@@ -1070,6 +1078,7 @@ const ParsedMarkdown = memo(function ParsedMarkdown({ text, sourcePos, glow, smo
   // A change to an app's text patterns moves this context, which re-parses.
   const previewsGen = useContext(TextPreviewsCtx)
   const textPreviews = previewsGen > 0 && !sourcePos
+  const literalHtml = useContext(LiteralHtmlCtx) && !!softBreaks
   const baseRehype = sourcePos ? REHYPE_PLUGINS_WITH_SOURCEPOS : REHYPE_PLUGINS
   // Streaming tail block only (see MarkdownRenderer's `glow` prop):
   //   - in immediate mode: append the glow plugin for trailing-word shimmer;
@@ -1101,12 +1110,12 @@ const ParsedMarkdown = memo(function ParsedMarkdown({ text, sourcePos, glow, smo
   // where every keystroke of an edit is a new text and nothing remounts).
   const cacheKey = glow || markers || sourcePos
     ? null
-    : `${languageGen}:${math ? katexGen : 0}:${textPreviews ? previewsGen : 0}:${autolinkRulesGeneration()}:${softBreaks ? 1 : 0}:${text}`
+    : `${languageGen}:${math ? katexGen : 0}:${textPreviews ? previewsGen : 0}:${autolinkRulesGeneration()}:${softBreaks ? 1 : 0}${literalHtml ? 'h' : ''}:${text}`
   // Not kept: a parse that ran out of the operator link rules' scan budget
   // (some text left unlinked), and math parsed before KaTeX loaded (that parse
   // is what starts a KaTeX retry, so the next mount must run it again).
   return parseMarkdown(cacheKey, () => !configScanBudgetExhausted() && !(math && katexGen === 0), {
-    remarkPlugins: textPreviews ? (softBreaks ? REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS : REMARK_PLUGINS_TEXT_PREVIEWS) : (softBreaks ? REMARK_PLUGINS_WITH_BREAKS : REMARK_PLUGINS),
+    remarkPlugins: literalHtml ? (textPreviews ? REMARK_PLUGINS_LITERAL_HTML_TEXT_PREVIEWS : REMARK_PLUGINS_LITERAL_HTML) : textPreviews ? (softBreaks ? REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS : REMARK_PLUGINS_TEXT_PREVIEWS) : (softBreaks ? REMARK_PLUGINS_WITH_BREAKS : REMARK_PLUGINS),
     rehypePlugins,
     urlTransform,
     components: MD_COMPONENTS,
@@ -1132,8 +1141,10 @@ const MarkdownBlock = memo(function MarkdownBlock({ content, sourcePos, startLin
   const gatewayPlatform = useGatewayPlatform()
   // Strip any <mcwidget> or <tool_use> tags that leak through during
   // streaming transitions or when the agent emits protocol markup as text.
-  // Both passes preserve mentions inside inline-code spans.
-  let clean = stripStrayToolUseTags(stripStrayWidgetTags(content))
+  // Both passes preserve mentions inside inline-code spans. In a person's own
+  // message they are text the person typed, and stay.
+  const typed = useContext(LiteralHtmlCtx)
+  let clean = typed ? content : stripStrayToolUseTags(stripStrayWidgetTags(content))
   // Cap whitespace runs before parsing. Tree depth is bounded on the parsed
   // tree (see markdownDepthBound), but the parser's own per-line container
   // scan is O(depth), so a list indented to hundreds of levels costs seconds
