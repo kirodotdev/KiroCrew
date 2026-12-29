@@ -5284,8 +5284,9 @@ with background jobs on read such a turn. Design record:
   person's Stop, one job or all, answers that row `confirmed: false` with
   `left_running: [{pid, cmd}]` plus `left_running_total`
   (`dashboard/background_job_leftovers.mark_cancel_rows`). The list names at most ten
-  processes; `cmd` is the redacted, single-line program basename, not its arguments:
-  an argument may hold a credential;
+  processes; `cmd` is the redacted, single-line program name, from the
+  executable, never the command line. An unreadable executable name leaves only the
+  pid if the process is still alive with the same start time;
   a run's Stop and a run's deadline do the same (`background_settle.stop_running`,
   result `left_running`). Every stopped end but a close and the gateway's shutdown,
   the agent's own stop and the run-time limit included, posts a `background_job_stop`
@@ -5296,8 +5297,9 @@ with background jobs on read such a turn. Design record:
   its sessions are torn down (`JobsAtClose.left_reply`). The close notice names those
   processes and appends `, +N` for omitted entries, independently of any unchecked
   session. Slack stops and run-deadline notes distinguish survivors from an engine
-  that did not confirm a stop. A run stop bounds its scan by the stop timeout (at
-  least 1 s); a timeout is unchecked. A check that cannot run
+  that did not confirm a stop. The run panel keeps what a Stop left beneath the job
+  even after the job ends. A run stop uses one deadline for cancellation and inspection;
+  no time left or a scan timeout is unchecked. A check that cannot run
   (no start known, `/proc` unreadable) answers `left_unchecked` /
   `background_jobs_left_unchecked` and never `confirmed: true`. Off Linux every answer
   is the engine's. A process another command of the same chat detached while the job

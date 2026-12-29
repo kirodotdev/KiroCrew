@@ -37,7 +37,7 @@ export function createRunBackgroundJobsEndpoints({ get, jfetch, jAccepted, jRunB
       // A refusal whose body the deadline cut stays that refusal, journaled once.
       return withJournaledDeadline(RUN_JOBS_READ_DEADLINE_MS, signal, url, s => get(url, undefined, s).then(jRunBackgroundJobs), { keepRefusal: true })
     },
-    runBackgroundJobStop: (source: RunJobsSource, id: string, taskId: string): Promise<{ task_id?: string; confirmed?: boolean }> => {
+    runBackgroundJobStop: (source: RunJobsSource, id: string, taskId: string): Promise<{ task_id?: string; confirmed?: boolean; left_running?: { pid: number; cmd: string }[]; left_running_total?: number; left_unchecked?: boolean }> => {
       const url = base(source, id) + '/' + encodeURIComponent(taskId) + '/stop'
       // `post` takes no signal, so the Stop is sent raw with the deadline's: expiry
       // aborts the request and its body read. Sent once, never again. A 202 whose

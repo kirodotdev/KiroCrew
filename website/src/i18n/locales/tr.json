@@ -8111,6 +8111,8 @@
       "dismiss_failed": "Bu bildirimi kapattığınız kaydedilemedi, bu yüzden yeniden görünebilir."
     },
     "runBackgroundJobs": {
+      "stop_left_running": "Durduruldu, ancak bu süreçler hâlâ çalışıyor olabilir: {{processes}}. Çalışmaya devam etmemesi gereken bir süreci kill <pid> ile sonlandırın.",
+      "stop_left_unchecked": "Durduruldu. {{productName}}, çalışan bir süreç kalıp kalmadığını kontrol edemedi.",
       "list_failed": "Bu çalıştırmanın arka plan görevleri okunamadı",
       "scope_note": "Stop yalnızca o görevi bitirir. Çalıştırma sürer.",
       "stop_failed_named": "{{name}} durdurulamadı",

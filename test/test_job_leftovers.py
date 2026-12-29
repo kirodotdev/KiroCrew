@@ -165,7 +165,7 @@ def test_a_setsid_child_outlives_the_group_stop_and_is_listed(commands, session_
     found = jl.find_left(session_id, t0, os.getpid())
     assert found is not None and found.checked
     (left,) = [p for p in found.left if p.pid == detached]
-    assert left.cmd == "sleep"
+    assert left.pid == detached and "300" not in left.cmd
 
 
 @linux_only
@@ -300,8 +300,9 @@ def test_the_chat_notice_names_each_process():
 
 
 @pytest.mark.parametrize("checked", [True, False])
+@pytest.mark.parametrize("count", [1, jl.MAX_NAMED + 3])
 def test_a_stop_the_agent_or_a_limit_made_tells_the_chat_and_the_model(
-    monkeypatch, session_id, checked
+    monkeypatch, session_id, checked, count
 ):
     from kiro_crew.dashboard import background_stop_notices as stop_notices
     from kiro_crew.dashboard import background_tasks as dash_bt
@@ -316,7 +317,8 @@ def test_a_stop_the_agent_or_a_limit_made_tells_the_chat_and_the_model(
     async def tell_model_left(provider, sid, job, notice):
         notes.append(notice)
 
-    check = _left() if checked else jl.LeftCheck(False)
+    processes = tuple(jl.Leftover(4242 + i, "sleep", 100) for i in range(count))
+    check = jl.LeftCheck(True, processes) if checked else jl.LeftCheck(False)
     monkeypatch.setattr(jl, "check_jobs", lambda p, sid, jobs, **kw: {"j1": check})
     monkeypatch.setattr(dash_bt, "_provider_for", lambda state, sid: object())
 
@@ -333,8 +335,9 @@ def test_a_stop_the_agent_or_a_limit_made_tells_the_chat_and_the_model(
         assert metas[0]["notice"] == "background_job_left_running"
         assert metas[0]["notice_args"] == {
             "description": "j1",
-            "processes": "pid 4242 (sleep)",
-            "count": 1,
+            "processes": jl.named(processes[: jl.MAX_NAMED])
+            + (", +3" if count > jl.MAX_NAMED else ""),
+            "count": count,
         }
     else:
         assert "could not check" in rows[0]
@@ -397,33 +400,79 @@ def test_the_close_answer_lists_what_its_jobs_left(monkeypatch, session_id):
     assert asyncio.run(jobs.left_reply(["chat-1"])) == {}
 
 
-def test_program_names_drop_arguments_and_redact_before_capping(tmp_path):
+def test_program_names_come_from_executables_and_redact_before_capping(monkeypatch, tmp_path):
     from kiro_crew.testing.synthetic_credentials import github_classic
 
-    proc = tmp_path / "42"
-    proc.mkdir()
     secret = github_classic()
-    (proc / "cmdline").write_bytes(f"/usr/bin/python3\0--token={secret}\0".encode())
-    assert jl._cmdline(tmp_path, 42) == "python3"
     name = f"tool\n{secret}\t" + "x" * 100
-    (proc / "cmdline").write_bytes(f"/bin/{name}\0ignore this\0".encode())
-    actual = jl._cmdline(tmp_path, 42)
+    seen = []
+
+    def readlink(path):
+        seen.append(path)
+        return f"/bin/{name} (deleted)"
+
+    monkeypatch.setattr(jl.os, "readlink", readlink)
+    actual = jl._program(tmp_path, 42, 100)
+    assert seen == [tmp_path / "42" / "exe"]
     assert actual == bt.one_line(name, 64)
     assert secret not in actual and "\n" not in actual and len(actual) <= 64
-    assert jl._cmdline(tmp_path, 43) is None
 
 
 @linux_only
-def test_a_process_gone_before_cmdline_is_not_listed(monkeypatch, tmp_path):
+def test_command_line_text_never_appears_in_a_leftover(monkeypatch, tmp_path):
     proc = tmp_path / "42"
     proc.mkdir()
-    (proc / "environ").write_bytes(b"KIRO_SESSION_ID=test-gone\0")
+    secret = "fake-argument-token-not-for-output"
+    (proc / "environ").write_bytes(b"KIRO_SESSION_ID=test-args\0")
+    # argv[0] can be overwritten along with the arguments.
+    (proc / "cmdline").write_bytes(f"{secret}\0--token={secret}\0".encode())
+    monkeypatch.setattr(jl.os, "readlink", lambda path: "/usr/bin/python3 (deleted)")
     monkeypatch.setattr(
         platform_compat,
         "read_proc_stat",
         lambda *a, **kw: SimpleNamespace(ppid=1, state="S", start_ticks=100),
     )
+    monkeypatch.setattr(  # flake-ok: process age is fixture metadata, not a wait.
+        platform_compat, "process_age_secs", lambda ticks: 0
+    )
+    (left,) = jl._scan("test-args", None, tmp_path).left
+    assert left.pid == 42 and left.cmd == "python3" and secret not in left.cmd
+
+
+@linux_only
+@pytest.mark.parametrize(
+    "state,ticks", [(None, 100), ("Z", 100), ("X", 100), ("x", 100), ("S", 101)]
+)
+def test_a_process_gone_or_reused_before_exe_is_not_listed(monkeypatch, tmp_path, state, ticks):
+    proc = tmp_path / "42"
+    proc.mkdir()
+    (proc / "environ").write_bytes(b"KIRO_SESSION_ID=test-gone\0")
+    stats = iter(
+        [
+            SimpleNamespace(ppid=1, state="S", start_ticks=100),
+            None if state is None else SimpleNamespace(ppid=1, state=state, start_ticks=ticks),
+        ]
+    )
+    monkeypatch.setattr(platform_compat, "read_proc_stat", lambda *a, **kw: next(stats))
     assert jl._scan("test-gone", None, tmp_path) == jl.LeftCheck(True)
+
+
+@linux_only
+def test_an_unreadable_executable_keeps_a_live_pid_without_a_name(monkeypatch, tmp_path):
+    proc = tmp_path / "42"
+    proc.mkdir()
+    (proc / "environ").write_bytes(b"KIRO_SESSION_ID=test-live\0")
+    monkeypatch.setattr(
+        platform_compat,
+        "read_proc_stat",
+        lambda *a, **kw: SimpleNamespace(ppid=1, state="S", start_ticks=100),
+    )
+    monkeypatch.setattr(  # flake-ok: process age is fixture metadata, not a wait.
+        platform_compat, "process_age_secs", lambda ticks: 0
+    )
+    found = jl._scan("test-live", None, tmp_path)
+    assert found.checked and [(p.pid, p.cmd) for p in found.left] == [(42, "")]
+    assert jl.named(found.left) == "pid 42"
 
 
 def test_an_observed_short_call_does_not_include_the_fallback_window(monkeypatch):
@@ -516,7 +565,69 @@ def test_a_scan_timeout_demotes_every_stopped_job(monkeypatch, session_id):
             default_timeout(),
         )
     ) == {"j1", "j2"}
-    assert not confirmed and limits == [max(1.0, default_timeout())]
+    assert not confirmed and limits == [default_timeout()]
     assert left == {"j1": {"left_unchecked": True}, "j2": {"left_unchecked": True}}
     note = background_settle.stopped_note((["job1", "job2"], []), why="deadline", left=left)
     assert "could not check" in note and "engine did not confirm" not in note
+
+
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_cancel_and_scan_share_one_deadline(monkeypatch, session_id, manual_clock, exhausted):
+    _running_job(session_id, "j1", 100)
+    manual_clock.install(monkeypatch, background_settle)
+    budget = default_timeout()
+    monkeypatch.setattr(bt, "provider_session", lambda p: (session_id, bt.BACKEND_KAS))
+    monkeypatch.setattr(jl, "checks_here", lambda: True)
+    limits = []
+    scans = []
+
+    async def cancel(provider, method, params, timeout):
+        manual_clock.advance(budget if exhausted else budget / 2)
+        return {"jobs": [{"jobId": "j1", "wasRunning": True, "confirmed": True}]}
+
+    monkeypatch.setattr(bt, "provider_job_call", cancel)
+
+    async def run():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def scan(*args):
+            scans.append(args)
+            entered.set()
+            await release.wait()
+
+        async def wait_for(awaitable, *, timeout):
+            limits.append(timeout)
+            if len(limits) == 1:
+                return await asyncio.wait_for(awaitable, timeout=timeout)
+            pending = asyncio.create_task(awaitable)
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=default_timeout())
+                # Force expiry while the scan is parked, independently of host speed.
+                return await asyncio.wait_for(pending, timeout=0)
+            finally:
+                release.set()
+                await asyncio.gather(pending, return_exceptions=True)
+
+        monkeypatch.setattr(
+            background_settle,
+            "asyncio",
+            SimpleNamespace(
+                wait_for=wait_for,
+                gather=asyncio.gather,
+                to_thread=scan,
+                TimeoutError=asyncio.TimeoutError,
+            ),
+        )
+        results = {}
+        left = {}
+        done, unconfirmed = await background_settle.stop_running(
+            object(), "", reason=None, timeout=default_timeout(), results=results, left=left
+        )
+        assert done and not unconfirmed
+        assert results == {"j1": "left_running"}
+        assert left == {"j1": {"left_unchecked": True}}
+
+    asyncio.run(run())
+    assert limits == ([budget] if exhausted else [budget, budget / 2])
+    assert len(scans) == (0 if exhausted else 1)

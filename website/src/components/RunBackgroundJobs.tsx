@@ -58,6 +58,7 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
   // Per job: an overlapping Stop of another job neither frees nor holds this one.
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set())
   const [unconfirmed, setUnconfirmed] = useState<ReadonlySet<string>>(() => new Set())
+  const [stopLeft, setStopLeft] = useState<ReadonlyMap<string, Awaited<ReturnType<typeof api.runBackgroundJobStop>>>>(() => new Map())
   // A confirmed Stop holds that job's button off until a read started after the
   // answer shows the job's end, so a second press never asks again: job id -> read number.
   const [confirmedAt, setConfirmedAt] = useState<ReadonlyMap<string, number>>(() => new Map())
@@ -139,7 +140,9 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
       const answer = await api.runBackgroundJobStop(source, id, taskId)
       // The engine may take longer than the route waits: the next read shows the end.
       const confirmed = answer?.confirmed === true
-      setUnconfirmed(prev => toggled(prev, taskId, !confirmed))
+      const hasLeft = Boolean(answer?.left_running?.length || answer?.left_unchecked)
+      if (hasLeft) setStopLeft(prev => new Map(prev).set(taskId, answer))
+      setUnconfirmed(prev => toggled(prev, taskId, !confirmed && !hasLeft))
       if (confirmed) setConfirmedAt(prev => new Map(prev).set(taskId, readSeq.current))
     } catch (e: unknown) {
       const unknown = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AcceptedBodyUnreadable')
@@ -165,6 +168,10 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
         <ul className="flex flex-col gap-0.5 m-0 p-0 list-none">
           {jobs.map(job => {
             const cause = taskStopCause(job)
+            const left = stopLeft.get(job.id)
+            const shown = left?.left_running ?? []
+            const more = (left?.left_running_total ?? shown.length) - shown.length
+            const processes = shown.map(p => `${p.pid}${p.cmd ? ` (${p.cmd})` : ''}`).join(', ') + (more > 0 ? `, +${more}` : '')
             return (
               // The row lights up as one unit on hover, so its Stop reads as this job's.
               // Wraps on a narrow panel: the stop cause drops below and the label keeps its width.
@@ -175,8 +182,16 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
                 {cause && <span className="min-w-0 text-[11px] text-muted break-words" data-testid="run-background-job-cause">{cause}</span>}
                 {/* Only while the latest read still shows it running: a late answer to a
                     Stop of a job that has ended since says nothing. */}
-                {unconfirmed.has(job.id) && job.status === 'running' && (
+                {unconfirmed.has(job.id) && !left && job.status === 'running' && (
                   <span className="text-[11px] text-muted" role="status" data-testid="run-background-jobs-stop-unconfirmed">{i18nT('components.runBackgroundJobs.stop_unconfirmed')}</span>
+                )}
+                {left && (
+                  <span className="w-full text-[11px] text-muted break-words" role="status" data-testid="run-background-jobs-stop-left">
+                    {[
+                      shown.length > 0 ? i18nT('components.runBackgroundJobs.stop_left_running', { processes }) : '',
+                      left.left_unchecked ? i18nT('components.runBackgroundJobs.stop_left_unchecked') : '',
+                    ].filter(Boolean).join(' ')}
+                  </span>
                 )}
                 {canStop && !confirmedAt.has(job.id) && <StopTaskBtn task={job} onStop={taskId => { void stop(taskId, taskLabel(job)) }} pending={stopping.has(job.id)} />}
               </li>

@@ -409,6 +409,7 @@ async def stop_running(
         elif _confirmed(answer, task.id):
             confirmed.add(task.id)
 
+    deadline = time.monotonic() + timeout
     unanswered = {t.id for t in running} if timeout <= 0 else set()
     if timeout > 0:
         try:
@@ -416,7 +417,9 @@ async def stop_running(
         except asyncio.TimeoutError:
             logger.warning("background jobs: KAS did not answer the run's stops in time")
             unanswered |= {t.id for t in running if t.id not in confirmed}
-    demoted = await _demote_left(provider, session_id, running, confirmed, left, timeout)
+    demoted = await _demote_left(
+        provider, session_id, running, confirmed, left, deadline - time.monotonic()
+    )
     if reason is not None:
         # A stop KAS never answered did not happen; one it answered stands, as the
         # chat's own stops read it (``dashboard.background_tasks.crew_stop``).
@@ -451,13 +454,15 @@ async def _demote_left(
     stopped = [t for t in running if t.id in confirmed]
     if not stopped or not jl.checks_here():
         return set()
-    try:
-        checks = await asyncio.wait_for(
-            asyncio.to_thread(jl.check_jobs, provider, session_id, stopped),
-            timeout=max(1.0, timeout),
-        )
-    except asyncio.TimeoutError:
-        checks = None
+    checks = None
+    if timeout > 0:
+        try:
+            checks = await asyncio.wait_for(
+                asyncio.to_thread(jl.check_jobs, provider, session_id, stopped),
+                timeout=timeout,
+            )
+        except asyncio.TimeoutError:
+            pass
     demoted: set[str] = set()
     for task in stopped:
         check = (checks or {}).get(task.id, jl.LeftCheck(False))

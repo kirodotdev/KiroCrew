@@ -133,11 +133,14 @@ async def _tell(state: Any, session_id: str, task: bt.BackgroundTask) -> None:
             return
         tell, _placed = chat_teller(state, session_id)
         description = bt.one_line(task.description or task.id, bt.DESCRIPTION_MAX)
+        processes = jl.named(check.left[: jl.MAX_NAMED])
+        if len(check.left) > jl.MAX_NAMED:
+            processes += f", +{len(check.left) - jl.MAX_NAMED}"
         meta = (
             gn.gateway_notice_meta(
                 gn.GATEWAY_NOTICE_BACKGROUND_JOB_LEFT_RUNNING,
                 description=description,
-                processes=jl.named(check.left),
+                processes=processes,
                 count=len(check.left),
             )
             if check.checked

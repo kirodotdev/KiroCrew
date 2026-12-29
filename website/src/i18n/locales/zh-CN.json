@@ -7977,6 +7977,8 @@
       "dismiss_failed": "无法保存你关闭此通知这一操作，它可能会再次显示。"
     },
     "runBackgroundJobs": {
+      "stop_left_running": "已停止，但这些进程可能仍在运行：{{processes}}。如果某个进程不应继续运行，请使用 kill <pid> 结束它。",
+      "stop_left_unchecked": "已停止。{{productName}} 无法检查是否留下了仍在运行的进程。",
       "list_failed": "无法读取此次运行的后台任务",
       "scope_note": "Stop 只结束这一个任务，运行会继续。",
       "stop_failed_named": "无法停止 {{name}}",

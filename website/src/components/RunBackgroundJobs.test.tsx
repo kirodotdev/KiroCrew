@@ -93,6 +93,27 @@ describe('RunBackgroundJobs', () => {
     expect(screen.queryByTestId('run-background-jobs-stop-error')).toBeNull()
   })
 
+  it.each([false, true])('keeps what a stop left after the job ends (unchecked: %s)', async (unchecked) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    list.mockResolvedValue({ enabled: true, jobs: [job({})] })
+    stop.mockResolvedValue({
+      task_id: 'j1', confirmed: false,
+      ...(unchecked ? { left_unchecked: true } : {
+        left_running: [{ pid: 42, cmd: 'sleep' }, { pid: 43, cmd: '' }], left_running_total: 5,
+      }),
+    })
+    render(<RunBackgroundJobs source="spawn" id="ab12" askAgent={false} />)
+    fireEvent.click(await screen.findByTestId('background-task-stop'))
+    const expected = unchecked ? L('stop_left_unchecked') : L('stop_left_running', { processes: '42 (sleep), 43, +3' })
+    expect((await screen.findByTestId('run-background-jobs-stop-left')).textContent).toBe(expected)
+    expect(screen.queryByTestId('run-background-jobs-stop-unconfirmed')).toBeNull()
+    list.mockResolvedValue({ enabled: true, jobs: [job({ status: 'cancelled', stop_reason: 'user', can_cancel: false })] })
+    await vi.advanceTimersByTimeAsync(4100)
+    await waitFor(() => expect(screen.queryByTestId('background-task-stop')).toBeNull())
+    expect(screen.getByTestId('run-background-jobs-stop-left').textContent).toBe(expected)
+    expect(screen.queryByTestId('run-background-jobs-stop-unconfirmed')).toBeNull()
+  })
+
   it('keeps each pending Stop busy until its own answer lands', async () => {
     list.mockResolvedValue({ enabled: true, jobs: [job({}), job({ id: 'j2', description: 'build' })] })
     const answers: Record<string, (v: { confirmed: boolean }) => void> = {}

@@ -7977,6 +7977,8 @@
       "dismiss_failed": "이 알림을 닫은 것을 저장하지 못해 다시 표시될 수 있습니다."
     },
     "runBackgroundJobs": {
+      "stop_left_running": "중지했지만 다음 프로세스가 아직 실행 중일 수 있습니다: {{processes}}. 계속 실행할 필요가 없는 프로세스는 kill <pid>로 종료하세요.",
+      "stop_left_unchecked": "중지했습니다. {{productName}}에서 실행 중인 프로세스가 남아 있는지 확인하지 못했습니다.",
       "list_failed": "이 실행의 백그라운드 작업을 읽을 수 없습니다",
       "scope_note": "Stop은 그 작업만 끝냅니다. 실행은 계속됩니다.",
       "stop_failed_named": "{{name}}을(를) 중지할 수 없습니다",

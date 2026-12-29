@@ -213,7 +213,7 @@ def _scan(session_id: str, engine: int | None, proc_root: Path) -> LeftCheck:
     for pid, ticks in sorted(found):
         if pid in in_tree:
             continue
-        name = _cmdline(proc_root, pid)
+        name = _program(proc_root, pid, ticks)
         if name is None:  # the process exited before its program could be read
             continue
         age = platform_compat.process_age_secs(ticks)
@@ -239,15 +239,18 @@ def _tree(root: int | None, parents: dict[int, int]) -> set[int]:
     return tree
 
 
-def _cmdline(proc_root: Path, pid: int) -> str | None:
-    """The program, not its arguments: an argument may hold a credential."""
+def _program(proc_root: Path, pid: int, start_ticks: int) -> str | None:
+    """The executable basename, never the command line, which may hold credentials."""
     from kiro_crew.agent_sdk import background_tasks as bt
 
     try:
-        raw = (proc_root / str(pid) / "cmdline").read_bytes()
+        target = os.readlink(proc_root / str(pid) / "exe")
     except OSError:
-        return None
-    name = os.path.basename(raw.split(b"\0", 1)[0].decode("utf-8", "replace"))
+        stat = platform_compat.read_proc_stat(pid, proc_root=proc_root)
+        if stat is None or stat.state in ("Z", "X", "x") or stat.start_ticks != start_ticks:
+            return None
+        return ""
+    name = os.path.basename(target.removesuffix(" (deleted)"))
     return bt.one_line(name, _CMD_MAX)
 
 
@@ -263,7 +266,7 @@ def wire_fields(left: tuple[Leftover, ...]) -> dict[str, Any]:
 
 def named(left: tuple[Leftover, ...]) -> str:
     """*left* in a sentence: ``pid 12 (sleep), pid 14 (python3)``."""
-    shown = ", ".join(f"pid {p.pid} ({p.cmd or '?'})" for p in left[:MAX_NAMED])
+    shown = ", ".join(f"pid {p.pid}" + (f" ({p.cmd})" if p.cmd else "") for p in left[:MAX_NAMED])
     more = len(left) - MAX_NAMED
     return f"{shown} and {more} more" if more > 0 else shown
 
