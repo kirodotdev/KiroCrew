@@ -622,6 +622,7 @@ class TestBuildSnapshot:
         walk = windows_ffi.WalkResult(
             elements=list(elements),
             parents=[None] * len(elements),
+            places=[(at,) for at in range(len(elements))],
             truncated=truncated,
             depth_truncated=depth_truncated,
         )

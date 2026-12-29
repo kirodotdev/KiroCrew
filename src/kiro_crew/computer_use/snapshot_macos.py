@@ -1654,7 +1654,7 @@ def _no_window(app: AppRef, err: int) -> ComputerUseError:
         return ComputerUseError(ERR_WINDOW_UNCONFIRMED.format(app=app.name))
     if err == AX_WINDOW_NOT_LISTED:
         # Any other window would be filed under this one's cache key.
-        if app.other_space:
+        if app.other_space and other_space_macos.is_elsewhere(app.window_id):
             return ComputerUseError(ERR_OTHER_SPACE_UNREADABLE.format(app=app.name))
         return ComputerUseError(
             f"the window computer use resolved for '{app.name}' (pid "

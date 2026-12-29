@@ -1630,8 +1630,9 @@ it keeps; the time lives in cron instead of the inbox store.
   characters each; a time once is 15 seconds to 365 days ahead. `SCHEDULE_SCHEMA` checks the
   arguments of `schedule` in the tool, and the route checks them again. Credentials and links
   that carry data out are redacted from the text before it is signed and stored.
-  While the `schedule` tool is listed, `cron_add`'s description sends "wake yourself" and
-  "remind me here" in a dashboard chat to it (`mcp_cron_tool_list._wake_this_chat_hint`),
+  While the `schedule` tool is listed, `cron_add`'s description sends "wake yourself",
+  "remind me here" and "check this again here", once or repeating and in any language, in a
+  dashboard chat to it (`mcp_cron_tool_list._wake_this_chat_hint`),
   because `schedule` starts the session's next turn in that chat, while an agent job's
   results go to the bell or its own tab. The gateway's own
   name check of the cron tools (`_list_tool_names`) skips the config read this needs.
@@ -2189,7 +2190,10 @@ taken away. It is mounted from the running host's start-time grants
 (`boot.host_grants`, built by `grant_facades` from the servers the host runs),
 matched by the Bot's exact name: a grant saved since or denied by the policy has
 no server to answer it, and one removed since still delivers until the restart,
-so a Bot's tools and its inbound messages change together. It is mounted whatever
+so a Bot's tools and its inbound messages change together. A chat mounts it once, when
+its agent starts, so a Bot's thread is not started ahead of its first message before
+every server granted to the Bot listens (`boot.granted_servers_listen`; crew-mode.md,
+"Its session is back before the first message"). It is mounted whatever
 agent the Bot's chat runs on: on the shared conductor after its app servers
 (`bot_chat_spec`), on any other agent but the worker's with no app servers, which
 stay the conductor's (`granted_chat_spec`, from the KAS projection and

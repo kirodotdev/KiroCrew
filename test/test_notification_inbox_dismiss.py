@@ -48,6 +48,29 @@ async def _dismiss(client, body, app_name: str = ""):
 
 
 @pytest.mark.asyncio
+async def test_each_open_approval_of_a_chat_is_its_own_wait(state, smart):  # noqa: F811
+    """Two at once in one chat: dismissing the first leaves the second listed."""
+    futures = [_native(state, "chat-two", f"req-{n}", f"echo {n}") for n in (1, 2)]
+    try:
+        async with _serve(state) as client:
+            items = (await _inbox(client))["items"]
+            assert [i["request_id"] for i in items] == ["req-1", "req-2"]
+            assert [i["payload"]["approval"]["tool_input"] for i in items] == ["echo 1", "echo 2"]
+            assert all("more" not in i["payload"]["approval"] for i in items)
+            for item in items:
+                bodies = [action["body"] for action in item["answer"]]
+                assert [b["request_mid"] for b in bodies] == [item["request_mid"]] * 2
+            resp = await _dismiss(client, {"ids": [items[0]["id"]]})
+            assert resp.status == 200, await resp.text()
+            left = await _inbox(client)
+        assert ([i["id"] for i in left["items"]], left["count"]) == ([items[1]["id"]], 1)
+        assert not any(future.done() for future in futures)
+    finally:
+        for future in futures:
+            future.cancel()
+
+
+@pytest.mark.asyncio
 async def test_a_dismissed_wait_leaves_the_list_and_stays_unanswered(state, smart):  # noqa: F811
     future = _native(state, "chat-native", "req-1")
     _choice(state, "chat-choice")

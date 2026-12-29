@@ -786,6 +786,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_wake_foreign_wrote": ("value", "False"),
     "_wake_mark_restored": ("value", "False"),
     "_wake_card_wrote": ("value", "False"),
+    "_yolo_creator": ("value", "None"),
     "_turn_job_wake": ("value", "False"),
     "_wake_foreign_writes": ("value", "0"),
     "_turn_channel_origin": ("value", "False"),

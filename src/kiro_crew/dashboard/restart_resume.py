@@ -239,6 +239,7 @@ def cut_by_removed_install(slot: Any, *, since: float | None = None) -> bool:
     from kiro_crew.dashboard import gateway_notice as gn
     from kiro_crew.dashboard.slot_projection import summary_rows
     from kiro_crew.dashboard.state import is_turn_interrupted
+    from kiro_crew.dashboard.system_notices import is_gateway_subagent_card
     from kiro_crew.history_schema import transcript_sort_key
 
     try:
@@ -262,6 +263,8 @@ def cut_by_removed_install(slot: Any, *, since: float | None = None) -> bool:
                 return True
             bucket, at = transcript_sort_key(str(row.get("ts") or ""))
             return bucket == 0 and at >= since
+        if is_gateway_subagent_card(row):
+            continue
         if row.get("role") in ("user", "assistant"):
             return False
     return False

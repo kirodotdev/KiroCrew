@@ -321,7 +321,7 @@ def test_an_ordinary_setting_is_not_an_admission_key(key: str) -> None:
 
 def test_every_allow_list_in_the_config_schema_is_an_admission_key() -> None:
     """A channel or allow-list added to the schema is covered by name, with no table to update."""
-    from kiro_crew.dashboard.handlers import config_all_settings
+    from kiro_crew.dashboard import config_all_settings
 
     entries = config_all_settings._entries()
     paths = [
