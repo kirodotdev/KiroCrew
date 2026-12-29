@@ -615,13 +615,16 @@ class TestGrantNeverHolds:
             "cmd /c dir",
             "Invoke-Expression x",
             "tools/run.exe",
+            # A backslash path has no base grant, so only the whole text shows it.
+            ".\\build.cmd --now",
+            "ping localhost; .\\build.cmd",
             # An approval pins `ping`, but none makes the later cmdlet hold.
             "ping localhost; Remove-Item a.txt",
         ],
     )
     def test_a_command_refused_by_its_own_text(self, win, command):
         assert name_grant.name_grant_refusal(command) is not None
-        assert name_grant.grant_never_holds(extract_base_command(command)) is True
+        assert name_grant.grants_never_hold(command, extract_base_command(command))[0] is True
 
     def test_a_program_an_approval_can_cover_is_still_offered(self, win):
         system_dir, user_dir, _ = win
@@ -629,13 +632,32 @@ class TestGrantNeverHolds:
         _file(user_dir, "gh.exe")
         assert name_grant.name_grant_refusal("gh pr list").code == name_grant.UNWITNESSED
         for command in ("ping localhost", "gh pr list | ping x", "Get-Content a.txt", ""):
-            assert name_grant.grant_never_holds(extract_base_command(command)) is False, command
+            answer = name_grant.grants_never_hold(command, extract_base_command(command))
+            assert answer == (False, False), command
 
     def test_every_stage_is_judged_on_its_own(self, monkeypatch):
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
-        assert extract_base_command("grep x f | /usr/bin/sort") == "grep,/usr/bin/sort"
-        assert name_grant.grant_never_holds("grep,/usr/bin/sort") is False
-        assert name_grant.grant_never_holds("grep,xargs") is True
+        command = "grep x f | /usr/bin/sort"
+        base = extract_base_command(command)
+        assert base == "grep,/usr/bin/sort"
+        assert name_grant.grants_never_hold(command, base) == (False, False)
+
+    @pytest.mark.parametrize(
+        ("command", "answer"),
+        [
+            ("git status && ./build.sh", (True, False)),
+            ("grep x f | xargs rm", (True, False)),
+            ("./build.sh", (True, True)),
+            ("./a.sh; xargs rm", (True, True)),
+            # Text the check cannot read programs from; `git` still takes its own grant.
+            ('git commit -m "one\ntwo"', (True, False)),
+            ("echo $(date)", (True, False)),
+        ],
+    )
+    def test_one_refused_program_ends_only_the_exact_grant(self, monkeypatch, command, answer):
+        """The grant for any arguments is stored for each program, so ``git`` keeps its own."""
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        assert name_grant.grants_never_hold(command, extract_base_command(command)) == answer
 
     def test_no_program_file_is_touched(self, win, monkeypatch):
         """The agent writes this text, and nobody has answered the card yet."""
@@ -646,8 +668,9 @@ class TestGrantNeverHolds:
         for name in ("_windows_which", "_identity", "_content_digest", "_agent_search_path"):
             monkeypatch.setattr(name_grant, name, _touched)
         monkeypatch.setattr(os.path, "realpath", _touched)
-        for base in ("gh", "//server/share/tool.exe", "C:/tools/gh.exe,ping"):
-            assert name_grant.grant_never_holds(base) is False
+        for command in ("gh", "//server/share/tool.exe x", "C:/tools/gh.exe; ping x"):
+            base = extract_base_command(command)
+            assert name_grant.grants_never_hold(command, base) == (False, False)
 
 
 class TestResolutionOrder:

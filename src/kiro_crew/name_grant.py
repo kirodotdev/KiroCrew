@@ -1243,6 +1243,29 @@ def pin_human_approval(command: str, *, shell_loads_no_profile: bool = False) ->
         logger.debug("could not record approved program identities", exc_info=True)
 
 
+def _names_or_refusal(command: str) -> list[str] | Refusal:
+    """The programs *command* names, or why its text does not let them be known."""
+
+    for construct in _UNENUMERABLE:
+        if construct in command:
+            # A substitution runs a program in a position the tokenizer cannot
+            # reach (POSIX quote handling swallows `"$(head x)"` whole), so the
+            # command's program set is not knowable here. Refuse rather than
+            # vouch for the part that happens to be visible.
+            return Refusal(
+                UNENUMERABLE,
+                f"the command line contains {construct!r}, whose programs cannot be enumerated",
+            )
+    try:
+        names = _walk_program_names(command)
+    except _Unmodelled as exc:
+        return Refusal(
+            UNTOKENIZABLE,
+            f"the command line could not be reduced to a known set of program names ({exc})",
+        )
+    return names
+
+
 def name_grant_refusal(command: str, *, shell_loads_no_profile: bool = False) -> Refusal | None:
     """Why *command* may not be auto-approved by NAME, or ``None`` when it may.
 
@@ -1270,23 +1293,9 @@ def name_grant_refusal(command: str, *, shell_loads_no_profile: bool = False) ->
     environment = environment_refusal(shell_loads_no_profile=shell_loads_no_profile)
     if environment is not None:
         return environment
-    for construct in _UNENUMERABLE:
-        if construct in command:
-            # A substitution runs a program in a position the tokenizer cannot
-            # reach (POSIX quote handling swallows `"$(head x)"` whole), so the
-            # command's program set is not knowable here. Refuse rather than
-            # vouch for the part that happens to be visible.
-            return Refusal(
-                UNENUMERABLE,
-                f"the command line contains {construct!r}, whose programs cannot be enumerated",
-            )
-    try:
-        names = _walk_program_names(command)
-    except _Unmodelled as exc:
-        return Refusal(
-            UNTOKENIZABLE,
-            f"the command line could not be reduced to a known set of program names ({exc})",
-        )
+    names = _names_or_refusal(command)
+    if isinstance(names, Refusal):
+        return names
     for name in names:
         refusal = _program_refusal(name)
         if refusal is not None:
@@ -1294,16 +1303,20 @@ def name_grant_refusal(command: str, *, shell_loads_no_profile: bool = False) ->
     return None
 
 
-def grant_never_holds(base_command: str) -> bool:
-    """Whether a grant for these programs is refused every time, so no card should offer it.
+def grants_never_hold(command: str, base_command: str) -> tuple[bool, bool]:
+    """Which grants for *command* are refused every time: ``(exact, any arguments)``.
 
-    *base_command* is what :func:`kiro_crew.trust_patterns.extract_base_command` returns:
-    every program of the command, joined by commas, or ``""`` when it names none. True when
-    the text of one of them is refused, for example a cmdlet or ``cmd``: whatever the owner
-    approves, the same command asks again. No program file is touched.
+    The text decides, for example a cmdlet, ``cmd``, a relative path or a ``$(...)``. One
+    such part is enough for the exact command, which then asks again whatever the owner
+    approves. The grant for any arguments is stored for each program of *base_command*
+    (:func:`kiro_crew.trust_patterns.extract_base_command`), so it is of no use only when
+    every one is refused. No program file is touched.
     """
 
-    return any(_text_refusal(base) is not None for base in base_command.split(",") if base)
+    names = _names_or_refusal(command)
+    exact = isinstance(names, Refusal) or any(_text_refusal(name) is not None for name in names)
+    bases = [base for base in base_command.split(",") if base]
+    return exact, bool(bases) and all(_text_refusal(base) is not None for base in bases)
 
 
 def shell_command_for_event(event: object) -> str | None:

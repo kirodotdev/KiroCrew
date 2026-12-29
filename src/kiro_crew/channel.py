@@ -1713,9 +1713,11 @@ async def _stream_task(
                             name_grant.environment_refusal, shell_loads_no_profile=_no_profile
                         )
                         is not None
-                        or await asyncio.to_thread(
-                            name_grant.grant_never_holds, extract_base_command(_cmd)
-                        )
+                        or (
+                            await asyncio.to_thread(
+                                name_grant.grants_never_hold, _cmd, extract_base_command(_cmd)
+                            )
+                        )[0]
                     )
                 except Exception:
                     logger.exception("name-grant environment check failed")

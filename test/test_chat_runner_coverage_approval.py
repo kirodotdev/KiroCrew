@@ -571,8 +571,12 @@ class TestRunChatAutoApproveRungs:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("never", "offered"),
-        [(False, (True, True)), (True, (False, False))],
-        ids=["can_hold", "never_holds"],
+        [
+            ((False, False), {"full_command", "trust_command_grantable", "trust_base_grantable"}),
+            ((True, False), {"shown_command", "trust_base_grantable"}),
+            ((True, True), {"shown_command"}),
+        ],
+        ids=["can_hold", "one_program_never_holds", "no_program_holds"],
     )
     async def test_a_shell_grant_that_can_never_hold_is_not_offered(
         self, tmp_path, monkeypatch, never, offered
@@ -580,7 +584,7 @@ class TestRunChatAutoApproveRungs:
         """A grant the name check refuses every time would be saved and then ask again."""
         from kiro_crew import name_grant
 
-        monkeypatch.setattr(name_grant, "grant_never_holds", lambda base: never and base == "tool")
+        monkeypatch.setattr(name_grant, "grants_never_hold", lambda _command, _base: never)
         state, client = _runner_state(tmp_path)
         slot = _slot()
         payload = json.dumps({"command": "tool --now"})
@@ -591,8 +595,15 @@ class TestRunChatAutoApproveRungs:
 
         (card,) = [m for m in slot.messages if m.get("role") == "permission"]
         meta = json.loads(card["cls"])
-        assert ("trust_command_grantable" in meta, "trust_base_grantable" in meta) == offered
-        assert meta["full_command"] == "tool --now"
+        fields = (
+            "full_command",
+            "shown_command",
+            "trust_command_grantable",
+            "trust_base_grantable",
+        )
+        assert {field for field in fields if field in meta} == offered
+        # The card shows the command either way, and `full_command` only where it is offered.
+        assert (meta.get("full_command") or meta["shown_command"]) == "tool --now"
 
     @pytest.mark.asyncio
     async def test_trusted_pattern_auto_approves_a_matching_command(self, tmp_path):
