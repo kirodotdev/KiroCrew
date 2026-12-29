@@ -5254,6 +5254,29 @@ long it waits. Shield the cleanup, and close any handle on the file in that same
 the delete, since Windows refuses to delete an open file. Reproduce by holding the job in a
 default executor that queues it unstarted (`test_session_export._HeldExecutor`).
 
+**A first `findBy` on a `React.lazy` chunk times an import (Vitest).** `findBy*` and
+`waitFor` give up after 1 s, and the first test in a file to open a lazy page waits for
+the dynamic import inside that second. On a busy CI shard the import can take longer, and
+the test fails with `Unable to find an element`. Load the chunk with the test file. Load
+every lazy module under the same `Suspense` boundary, mocked or not, because the boundary
+draws nothing until all of them have loaded.
+
+```tsx
+// WRONG: the 1 s default covers the lazy import of the page and its sibling
+vi.mock('../pages/connections/ConnectionsPage', () => ({ default: () => <div data-testid="connections-page" /> }))
+import SettingsPage from '../pages/SettingsPage'
+
+// RIGHT: both chunks are loaded before any test runs; the mock still applies
+import '../pages/connections/ConnectionsPage'
+import '../pages/settings/McpSignInsSection'
+import SettingsPage from '../pages/SettingsPage'
+```
+
+To prove the fix, make the mock factory `async` and hold it 1.5 s. In
+`SettingsPage.connectionsMcp.test.tsx` the WRONG form then fails 1 of 13 after 1084 ms, and
+the RIGHT form passes 13 of 13 with that test at 139 ms. Where the test is about the lazy
+load itself, do not preload: give that one wait a named, longer `timeout`.
+
 ### 3. Leaked async objects
 
 An `AsyncMock` standing in for a **synchronous** method (`StreamWriter.write`,
