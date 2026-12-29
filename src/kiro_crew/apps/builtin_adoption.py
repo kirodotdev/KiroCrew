@@ -298,9 +298,13 @@ async def apply_builtin_adoptions() -> dict[str, str]:
 def _recorded_backends() -> frozenset[str] | None:
     """The apps the backend pidfile names, or None when it cannot be read. Blocking."""
     try:
-        from kiro_crew.apps.backend_runtime.pidfile import _read_pidfile_for_update
+        from kiro_crew.apps.backend_runtime.pidfile import _pidfile_lock, _read_pidfile_for_update
 
-        rows = _read_pidfile_for_update()
+        with _pidfile_lock:
+            rows = _read_pidfile_for_update()
+            if rows is None:
+                # A damaged file is set aside, so that the next start reads a clean one.
+                _read_pidfile_for_update(set_aside_corrupt=True)
     except Exception:  # noqa: BLE001 - a start must not fail; unread means nothing is healed
         logger.warning("Could not read the app backend pidfile", exc_info=True)
         return None

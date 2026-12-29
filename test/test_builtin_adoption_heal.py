@@ -541,15 +541,25 @@ async def test_an_app_that_was_allowed_once_this_boot_is_not_healed(world, asked
 
 
 @pytest.mark.parametrize("unreadable", [False, True])
-async def test_a_backend_on_record_before_the_boot_waits_for_a_restart(world, caplog, unreadable):
+async def test_a_backend_on_record_before_the_boot_waits_for_a_restart(
+    world, monkeypatch, caplog, unreadable
+):
     """The row is read before anything can reap it, so the reap's outcome is not trusted."""
     await _adopt()
     (manager.app_dir(NAME) / "my-note.txt").write_text("local edit", encoding="utf-8")
     _drop(world.home, *_TRUST_KEYS)
     path = pidfile._pidfile_path()
     path.write_text("{" if unreadable else json.dumps({NAME: {"pid": 0}}), encoding="utf-8")
-    await _boot()
-    path.write_text("{}", encoding="utf-8")  # the reap drops the row
+    real = builtin_adoption_apply.apply_all
+
+    async def _drops_the_row(**kwargs):
+        path.write_text("{}", encoding="utf-8")  # as ending a backend does, in the apply pass
+        return await real(**kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(builtin_adoption_apply, "apply_all", _drops_the_row)
+        await _boot()
+    path.write_text("{}", encoding="utf-8")  # and as the reap does
 
     with caplog.at_level("WARNING", logger=builtin_adoption_heal.__name__):
         assert await _stage() == {NAME: "skipped"}

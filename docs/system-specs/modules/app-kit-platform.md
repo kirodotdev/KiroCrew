@@ -11930,7 +11930,9 @@ that cannot run when it ends, and only those are healed; every "allowed" answer 
 gate latches the app as possibly run, as do app MCP entries the boot could not remove or could
 not read back; an app the backend pidfile names before the apply pass ends or reaps anything,
 or every app when the pidfile cannot be read, waits for a restart, logged once per start with the
-reason. A clean stop leaves no row. A row an earlier start or stop already dropped is not seen. While the heal swaps an app the gate
+reason. A clean stop leaves no row. A row an earlier start or stop already dropped is not seen; a damaged pidfile is
+set aside, so the next start reads a clean one. A row the reap can never resolve keeps the app
+waiting. While the heal swaps an app the gate
 refuses it, and the app is started right after. An app left this way can still be allowed by the
 owner from its own page (turn it off and on, then accept). A later boot looks again, also for an app
 whose record a killed heal had removed: recovery brings it back after the list was taken. Neither
