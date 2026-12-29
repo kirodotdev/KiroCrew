@@ -212,13 +212,6 @@ async def _load_after_the_close(
     raise AssertionError("unreachable: the last attempt raises or returns")
 
 
-def _front_grant_lost(old: Any) -> bool:
-    """Whether *old*'s session runs servers on the HTTP front under a grant it lost."""
-    from kiro_crew.mcp_gateway.http_session import grant_lost  # noqa: PLC0415
-
-    return grant_lost(getattr(old, "stub_session_token", ""))
-
-
 async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     """Re-send this session's projection if a config change is pending.
 
@@ -342,12 +335,14 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
                 # closed session, whatever the retry composed.
                 if closed:
                     return True
-                if runtime_fabric_on() and _front_grant_lost(old):
-                    # The session reloads to get a grant. None of its servers on the front
-                    # answers till then, so it waits for no job, whatever else the load
-                    # changes: a digest without parts never reads as servers added.
-                    fingerprint = str(fingerprint)
-                elif fingerprint == recorded:
+                if runtime_fabric_on():
+                    from kiro_crew.acp.mcp_projection_fabric import (  # noqa: PLC0415
+                        unless_grant_lost,
+                    )
+
+                    stub_token = getattr(old, "stub_session_token", "")
+                    fingerprint = unless_grant_lost(fingerprint, stub_token)
+                if fingerprint == recorded:
                     return False
                 if background_tasks.provider_jobs_held(self) and only_adds_servers(
                     recorded, fingerprint

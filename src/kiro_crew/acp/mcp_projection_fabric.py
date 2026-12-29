@@ -19,7 +19,7 @@ from kiro_crew.acp.mcp_projection_fingerprint import (
     _parts,
     _without_servers,
 )
-from kiro_crew.mcp_gateway.http_session import granted_frame
+from kiro_crew.mcp_gateway.http_session import grant_lost, granted_frame
 
 #: The launcher's ``--gen`` value, after its ``--key`` (``kas_mcp_lazy_launch.wrapped``).
 #: The lists are recorded after the start that declared none.
@@ -59,4 +59,14 @@ def _compared(carried: dict[str, Any], served: dict[str, Any]) -> Any:
     return _without_servers(_parts({**carried, "httpFront": {"mcpServers": served}}), off)
 
 
-__all__ = ["digest"]
+def unless_grant_lost(composed: str, stub_token: str) -> str:
+    """*composed*, or when the resident session's front grant was lost, equal to no digest.
+
+    Such a session reloads to get a grant. None of its servers on the front answers till
+    then, so it waits for no background job, whatever else the load changes: a digest
+    without parts never reads as servers added.
+    """
+    return "http front grant lost" if grant_lost(stub_token) else composed
+
+
+__all__ = ["digest", "unless_grant_lost"]
