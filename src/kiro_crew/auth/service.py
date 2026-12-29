@@ -190,6 +190,10 @@ class InvalidRegionError(Exception):
     """
 
 
+class RegionNotServedError(InvalidRegionError):
+    """A caller-supplied region is in an AWS partition Kiro does not run in."""
+
+
 class InvalidStartUrlError(Exception):
     """A caller-supplied Identity Center start URL is not one SSO-OIDC can take.
 
@@ -316,6 +320,20 @@ _PORTAL_HOST_RE = re.compile(
     r"(?:([a-z0-9-]+)\.portal\.amazonaws\.com|portal\.([a-z0-9-]+)\.app\.aws)"
     r"|start\.(?:(us-gov-[a-z0-9-]+)\.)?us-gov-home\.awsapps\.com)(?:/.*)?"
 )
+
+
+# The China partition's access portal hosts, which name no Region.
+_CHINA_PORTAL_HOST_RE = re.compile(r"https://[^/]+\.(?:awsapps|amazonaws\.com)\.cn(?:/.*)?")
+
+
+def _clean_region(raw: str) -> str:
+    """A typed Region, or ``""``; refuses one Kiro does not serve or not a Region name."""
+    region = (raw or "").strip()
+    if not kiro_cps_hosts.is_served(region):
+        raise RegionNotServedError(f"Kiro isn't available in the AWS Region {region[:64]!r}.")
+    if region and not _REGION_RE.fullmatch(region):
+        raise InvalidRegionError(f"not an AWS region name: {region[:64]!r}")
+    return region
 
 
 def _portal_region(start_url: str) -> str:
@@ -715,10 +733,7 @@ class KasLoginService:
         replaces = _validate_replaces(replaces)
         normalized = (provider_str or "").strip().lower()
         if normalized in ("builder_id", "idc"):
-            cleaned_region = (region or "").strip()
-            if cleaned_region and not _REGION_RE.fullmatch(cleaned_region):
-                raise InvalidRegionError(f"not an AWS region name: {cleaned_region[:64]!r}")
-            region = cleaned_region
+            region = _clean_region(region)
         if normalized == "builder_id":
             return await self._begin_oidc(
                 start_url=BUILDER_ID_START_URL,
@@ -734,9 +749,17 @@ class KasLoginService:
             cleaned = _canonical_start_url(start_url)
             if not cleaned:
                 raise MissingStartUrlError("idc login requires the company start URL")
+            portal_region = _portal_region(cleaned)
+            if _CHINA_PORTAL_HOST_RE.fullmatch(cleaned) or not kiro_cps_hosts.is_served(
+                portal_region
+            ):
+                raise InvalidStartUrlError(
+                    "Kiro isn't available in this start URL's AWS Region.",
+                    reason="region_not_served",
+                )
             return await self._begin_oidc(
                 start_url=cleaned,
-                region=region or _portal_region(cleaned) or BUILDER_ID_REGION,
+                region=region or portal_region or BUILDER_ID_REGION,
                 identity="identity_center",
                 provider="Enterprise",
                 resolve_profile=True,
@@ -1402,12 +1425,9 @@ class KasLoginService:
                     # attempt a refresh (``refresh_blocker``), which those readers
                     # still count as usable. Any slot kept here outranks the new
                     # sign-in, so the poll says the previous one may still win.
-                    # SSO-OIDC refuses a refresh past the client registration's
-                    # own expiry with a bare invalid_client, so that counts too.
-                    lapse = held.client_secret_expires_at
-                    unrenewable = bool(held.refresh_blocker()) or (
-                        isinstance(lapse, int) and lapse <= datetime.now(timezone.utc).timestamp()
-                    )
+                    # A lapsed client registration is already signed out
+                    # (``KasToken.is_usable``).
+                    unrenewable = bool(held.refresh_blocker())
                     if not is_signed_in(self._store, held) or (held.is_expired() and unrenewable):
                         return True
                     shadowing = True
@@ -1551,7 +1571,13 @@ class KasLoginService:
             raise LoopbackUnavailableError(str(err)) from err
         verifier = portal.generate_code_verifier()
         state = portal.generate_state()
-        auth_url = portal.build_auth_url(port, state, portal.generate_code_challenge(verifier))
+        auth_url = portal.build_auth_url(
+            port,
+            state,
+            portal.generate_code_challenge(verifier),
+            # This sign-in is built for Google and GitHub; offer the one clicked.
+            signin_methods=provider.value.lower(),
+        )
         task = asyncio.create_task(
             self._run_loopback(sock, port, provider, state, verifier),
             name=f"kas-loopback-{port}",
@@ -1590,9 +1616,7 @@ class KasLoginService:
         signout_gen: str,
     ) -> dict[str, Any]:
         """The organization branch of :meth:`begin_loopback` (arguments already clean)."""
-        cleaned_region = (region or "").strip()
-        if cleaned_region and not _REGION_RE.fullmatch(cleaned_region):
-            raise InvalidRegionError(f"not an AWS region name: {cleaned_region[:64]!r}")
+        cleaned_region = _clean_region(region)
         if await asyncio.to_thread(select_transport) is not Transport.LOOPBACK:
             raise LoopbackUnavailableError("loopback transport not available on this install")
         await portal.close_finished_listeners()
@@ -1775,9 +1799,9 @@ class KasLoginService:
             redirect_uri = portal.rebuild_redirect_uri(
                 port, callback["path"], callback["login_option"]
             )
-            # The portal page is where the user actually picks Google vs GitHub;
-            # the button they clicked here only chose the transport. Trust the
-            # callback's login_option so the stored provider matches the account.
+            # The page is asked to offer only the clicked provider, but the sign-in
+            # happens there. Trust the callback's login_option so the stored provider
+            # matches the account.
             chosen = _social_from_login_option(callback["login_option"]) or provider
             session = await self._http()
             try:
