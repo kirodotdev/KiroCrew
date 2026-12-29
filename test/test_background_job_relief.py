@@ -572,7 +572,11 @@ def test_a_linux_job_is_its_process_group_and_the_engines_helpers_are_none(monke
     mib = (1024 * 1024) // session_pid._PAGE_SIZE
     rss = {101: 100 * mib, 102: 50 * mib, 103: 70 * mib, 105: 900 * mib}
     monkeypatch.setattr(session_pid, "_read_rss_pages", lambda pid: rss.get(pid, 0))
-    age = lambda _ticks: 30.0  # noqa: E731 -- each group leader's age, not a wait
+    # The boot clock goes on while the process table is read; the ages must not.
+    boot, tree_of = [500.0], session_pid._build_child_map
+    monkeypatch.setattr(platform_compat, "boottime_now", lambda: boot[0])
+    monkeypatch.setattr(session_pid, "_build_child_map", lambda: boot.insert(0, 503.0) or tree_of())
+    age = lambda _ticks, now=None: (now or boot[0]) - 470.0  # noqa: E731
     monkeypatch.setattr(platform_compat, "process_age_secs", age)  # flake-ok: a fixed age
     # The subject's own clock binding, never the shared stdlib module.
     monkeypatch.setattr(relief, "time", SimpleNamespace(time=lambda: 1000.0))

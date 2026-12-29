@@ -165,13 +165,14 @@ def job_groups(engine_pid: int) -> list[tuple[float, int]]:
         return []
     from kiro_crew.session_pid import _PAGE_SIZE, _read_rss_pages
 
-    now = time.time()
+    # Both clocks once, before the walk: what the walk takes must not date a start earlier.
+    now, boot_now = time.time(), platform_compat.boottime_now()
     found: list[tuple[float, int]] = []
     for leader, groups in _linux_job_trees(engine_pid).items():
         info = platform_compat.read_proc_stat(leader)
         if info is None or info.start_ticks is None:
             continue
-        age = platform_compat.process_age_secs(info.start_ticks)
+        age = platform_compat.process_age_secs(info.start_ticks, now=boot_now)
         if age is not None:
             pages = sum(_read_rss_pages(pid) for pids in groups.values() for pid in pids)
             found.append((now - age, (pages * _PAGE_SIZE) // (1024 * 1024)))
