@@ -27,7 +27,9 @@ from typing import TYPE_CHECKING, Awaitable, Callable
 
 from kiro_crew import agent_scratch, diagnostics_kiro_home_logs, platform_compat
 from kiro_crew.acp import runtime_process_tree, tool_commands
+from kiro_crew.acp.client_timeouts import _EOF_EXIT_GRACE_SECS
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _capture_child_records, _get_child_pids
+from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.runtime_ownership import authorize_runtime_kill
 from kiro_crew.sandbox import release_bound_agent_workspace
@@ -168,6 +170,45 @@ def _release_stdin(process: asyncio.subprocess.Process) -> None:
         transport.abort()
     except Exception:  # noqa: BLE001 - a teardown never fails on a pipe close
         logger.debug("AcpRuntime kill: could not release the root's stdin", exc_info=True)
+
+
+async def _engine_exits_on_eof(
+    runtime: AcpRuntime, process: asyncio.subprocess.Process, *, expected: bool
+) -> bool:
+    """Windows: let a KAS engine end itself before its tree is terminated.
+
+    The engine keeps a lease file per session it has open and deletes them as it
+    exits. Its next start reads a lease whose pid is alive as a session another
+    program owns and refuses the chat, and Windows soon gives a dead engine's pid
+    to another process. POSIX asks with SIGTERM; Windows has only a forced
+    termination, which leaves every lease behind, so stdin's EOF asks here.
+
+    Bounded by ``_EOF_EXIT_GRACE_SECS``; whatever still runs is terminated by the
+    caller. A failure path (not *expected*) does not wait. Neither does a tree
+    without a Job object: only the job still reaches a process whose parent exited.
+
+    Returns whether the wait was cancelled. The caller terminates the tree first
+    and re-raises after, so a cancelled teardown leaves no process.
+    """
+    if (
+        not expected
+        or runtime.acp_backend != ACP_BACKEND_KAS
+        or process.returncode is not None
+        or not platform_compat.windows_tree_keeps_job(process.pid)
+    ):
+        return False
+    _release_stdin(process)
+    try:
+        await asyncio.wait_for(process.wait(), timeout=_EOF_EXIT_GRACE_SECS)
+    except asyncio.TimeoutError:
+        logger.info(
+            "AcpRuntime: engine PID %d still ran %.1fs after its stdin closed; ending it",
+            process.pid,
+            _EOF_EXIT_GRACE_SECS,
+        )
+    except asyncio.CancelledError:
+        return True
+    return False
 
 
 def _prune_dead_descendants(saved: dict[int, ChildRecord]) -> list[int]:
@@ -865,6 +906,7 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         # which is why this must not be softened into a best-effort call.
         process = self._process
         pid = process.pid
+        cancelled = await _engine_exits_on_eof(self, process, expected=expected)
         try:
             await platform_compat.terminate_windows_asyncio_tree(process)
         except platform_compat.WindowsTreeDrainPending as exc:
@@ -902,6 +944,8 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         self._process_instance = ""
         self._scope_unit = ""
         # Tracking was retired by the shared drain under the original pin.
+        if cancelled:
+            raise asyncio.CancelledError
         return
 
     if self._process:
