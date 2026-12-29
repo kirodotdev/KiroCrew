@@ -23,11 +23,38 @@ from kiro_crew.stt.models import DEFAULT_MODEL as _STT_DEFAULT_MODEL
 from kiro_crew.stt.models import resolve as _resolve_stt_model
 from kiro_crew.stt.models import valid_custom_path as _valid_stt_custom_path
 from kiro_crew.stt.models import valid_custom_sha256 as _valid_stt_custom_sha256
-from kiro_crew.stt.openai_compat import OPENAI_MODEL_UNSET as _OPENAI_MODEL_UNSET
-from kiro_crew.stt.openai_compat import PROVIDER as _STT_PROVIDER_OPENAI_COMPATIBLE
-from kiro_crew.stt.openai_compat import openai_model_name as _openai_model_name
 
 logger = logging.getLogger("kiro_crew.config.loader")
+
+#: The ``openai_compatible`` provider's name and model-id rule. They live here, on the
+#: config loader's path, and :mod:`kiro_crew.stt.openai_compat` re-exports them: that
+#: module is the provider itself and loads only when voice is used, so every chat
+#: helper server that reads config does not hold it.
+STT_PROVIDER_OPENAI_COMPATIBLE = "openai_compatible"
+#: ``stt.openai_model`` has no default. Which models a server serves is the
+#: server's business (a self-hosted one rarely serves OpenAI's ids), and the
+#: repository rule is that no concrete model id is a default
+#: (docs/system-specs/common/model-selection.md). Unset is "not configured".
+OPENAI_MODEL_UNSET = ""
+_OPENAI_MODEL_MAX = 128
+#: Hosted ids (``gpt-4o-transcribe``) and self-hosted ones (``Systran/faster-whisper-small``).
+_OPENAI_MODEL_RE = _re.compile(r"[0-9A-Za-z][0-9A-Za-z._:/@+-]*")
+
+
+def openai_model_name(value: object) -> str | None:
+    """The model id *value* names, or None when unusable. Surrounding space is dropped.
+
+    The one rule both writers apply: ``PUT /api/config/stt`` stores only a value
+    this accepts and the loader keeps only what this accepts. The id travels in a
+    JSON body and a form field, never in a path or a shell, so the shape check is
+    about keeping junk out of config rather than about injection.
+    """
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    if not name or len(name) > _OPENAI_MODEL_MAX or not _OPENAI_MODEL_RE.fullmatch(name):
+        return None
+    return name
 
 
 #: The default provider, and the one a RETIRED ``stt.provider`` degrades to. It is
@@ -69,7 +96,7 @@ _VALID_STT_PROVIDERS = (
     "apple",
     "transcribe",
     "codex",
-    _STT_PROVIDER_OPENAI_COMPATIBLE,
+    STT_PROVIDER_OPENAI_COMPATIBLE,
     STT_PROVIDER_OFF,
 )
 
@@ -80,7 +107,7 @@ def stt_provider_detects_language(provider: object) -> bool:
     ``local`` (multilingual Whisper) and ``openai_compatible`` (the request simply
     omits the language). Apple and Transcribe need an explicit locale.
     """
-    return provider in (STT_PROVIDER_LOCAL, _STT_PROVIDER_OPENAI_COMPATIBLE)
+    return provider in (STT_PROVIDER_LOCAL, STT_PROVIDER_OPENAI_COMPATIBLE)
 
 
 def voice_input_on(stt: Any) -> bool:
@@ -304,8 +331,8 @@ def _validated_stt_openai_model(value: object) -> str:
     global _LAST_WARNED_OPENAI_MODEL
 
     if value is None or (isinstance(value, str) and not value.strip()):
-        return _OPENAI_MODEL_UNSET
-    name = _openai_model_name(value)
+        return OPENAI_MODEL_UNSET
+    name = openai_model_name(value)
     if name is not None:
         return name
     shape = f"str of length {len(value)}" if isinstance(value, str) else type(value).__name__
@@ -317,7 +344,7 @@ def _validated_stt_openai_model(value: object) -> str:
             "digits and . _ : / @ + -.",
             shape,
         )
-    return _OPENAI_MODEL_UNSET
+    return OPENAI_MODEL_UNSET
 
 
 def _validated_stt_threads(value: object) -> int:
@@ -728,7 +755,7 @@ class SttConfig:
         ),
     )
     openai_model: str = field(
-        default=_OPENAI_MODEL_UNSET,
+        default=OPENAI_MODEL_UNSET,
         metadata=_meta(
             "OpenAI-compatible Model",
             "The speech model the `openai_compatible` provider asks for, both for live "

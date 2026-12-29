@@ -2037,8 +2037,11 @@ The Settings picker (`SttSettings`, through `lib/speechProviders.ts`) renders it
 
 `stt.provider = "openai_compatible"` reaches OpenAI, or a self-hosted server that
 implements the same speech wire (vLLM, LocalAI, Speaches and similar). All of it lives
-in `stt/openai_compat.py`, which imports no numpy and no network library at import time
-so the config loader can read the model-id rule on the boot path. It exists so the
+in `stt/openai_compat.py`, which imports no numpy and no network library at import time.
+The provider name and the model-id rule (`openai_model_name`) live in
+`config/sections_stt.py` and are re-exported there, so the config loader, and every chat
+helper server that reads config, never loads the provider module
+(`test_mcp_helper_after_first_calls_budget.py`). It exists so the
 Meetings app and dictation can transcribe live against such a server: Meetings opens
 `/api/ws/stt` and cannot tell this provider from the others.
 

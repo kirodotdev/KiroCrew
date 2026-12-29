@@ -27,8 +27,9 @@ is ordinary config. A cleartext ``http`` endpoint is accepted for a literal
 private-network address (loopback, RFC 1918, link-local) alone; everything else
 must be ``https``.
 
-This module imports numpy and the network library only inside functions, so the config
-loader can read :func:`openai_model_name` on the boot path.
+This module imports numpy and the network library only inside functions. The provider
+name and :func:`openai_model_name` live in :mod:`kiro_crew.config.sections_stt`, so the
+config loader reads them without loading this module.
 """
 
 from __future__ import annotations
@@ -41,7 +42,6 @@ import io
 import ipaddress
 import json
 import logging
-import re
 import sys
 import wave
 from collections import deque
@@ -49,12 +49,20 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterator, NamedTuple, TypeGuard
 from urllib.parse import urlsplit
 
+# The provider name and model-id rule are owned by the config section, which the
+# loader reads without loading this module.
+from kiro_crew.config.sections_stt import (  # noqa: F401 - re-exported
+    OPENAI_MODEL_UNSET,
+    STT_PROVIDER_OPENAI_COMPATIBLE,
+    openai_model_name,
+)
+
 if TYPE_CHECKING:
     from kiro_crew.stt.engine import Availability
 
 logger = logging.getLogger(__name__)
 
-PROVIDER = "openai_compatible"
+PROVIDER = STT_PROVIDER_OPENAI_COMPATIBLE
 
 #: The dashboard-vault entries this provider reads (Settings > Secrets). Fixed
 #: names, never a name taken from config: a reference the agent could rewrite
@@ -63,14 +71,6 @@ VAULT_BASE_URL = "OPENAI_STT_BASE_URL"
 VAULT_API_KEY = "OPENAI_STT_API_KEY"
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
-#: ``stt.openai_model`` has no default. Which models a server serves is the
-#: server's business (a self-hosted one rarely serves OpenAI's ids), and the
-#: repository rule is that no concrete model id is a default
-#: (docs/system-specs/common/model-selection.md). Unset is "not configured".
-OPENAI_MODEL_UNSET = ""
-_MODEL_MAX = 128
-#: Hosted ids (``gpt-4o-transcribe``) and self-hosted ones (``Systran/faster-whisper-small``).
-_MODEL_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._:/@+-]*")
 
 CODE_NOT_CONFIGURED = "stt_openai_not_configured"
 CODE_AUTH = "stt_openai_auth_failed"
@@ -126,22 +126,6 @@ _DRAIN_TIMEOUT_MESSAGE = "The speech server did not finish transcribing in time.
 _OVERFLOW_MESSAGE = "The speech server sent more than a turn can hold."
 #: ``/audio/transcriptions`` accepts at most this much (OpenAI's documented limit).
 MAX_FILE_BYTES = 25 * 1024 * 1024
-
-
-def openai_model_name(value: object) -> str | None:
-    """The model id *value* names, or None when unusable. Surrounding space is dropped.
-
-    The one rule both writers apply: ``PUT /api/config/stt`` stores only a value
-    this accepts and the loader keeps only what this accepts. The id travels in a
-    JSON body and a form field, never in a path or a shell, so the shape check is
-    about keeping junk out of config rather than about injection.
-    """
-    if not isinstance(value, str):
-        return None
-    name = value.strip()
-    if not name or len(name) > _MODEL_MAX or not _MODEL_RE.fullmatch(name):
-        return None
-    return name
 
 
 # ── endpoint ──

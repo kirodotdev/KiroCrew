@@ -613,6 +613,8 @@ from kiro_crew.config.sections_slack import (  # noqa: F401
 )
 from kiro_crew.config.sections_stt import (  # noqa: F401
     _DEFERRED_STT_PROVIDERS,
+    _OPENAI_MODEL_MAX,
+    _OPENAI_MODEL_RE,
     _RETIRED_STT_PROVIDERS,
     _TRANSCRIBE_LANGUAGE_RE,
     _TRANSCRIBE_VOCABULARY_NAME_RE,
@@ -620,10 +622,12 @@ from kiro_crew.config.sections_stt import (  # noqa: F401
     _VALID_STT_MODELS,
     _VALID_STT_PROVIDERS,
     _WARNED_STT_PROVIDERS,
+    OPENAI_MODEL_UNSET,
     STT_LANGUAGE_AUTO,
     STT_LANGUAGE_FALLBACK,
     STT_PROVIDER_LOCAL,
     STT_PROVIDER_OFF,
+    STT_PROVIDER_OPENAI_COMPATIBLE,
     TRANSCRIBE_LANGUAGES_MAX,
     TRANSCRIBE_LANGUAGES_MIN,
     TRANSCRIBE_VOCABULARY_NAME_MAX,
@@ -637,6 +641,7 @@ from kiro_crew.config.sections_stt import (  # noqa: F401
     _validated_transcribe_languages,
     _validated_transcribe_vocabulary,
     default_stt_provider,
+    openai_model_name,
     stt_provider_detects_language,
     stt_provider_is_coerced,
     stt_provider_resolution,
@@ -704,9 +709,6 @@ from kiro_crew.stt.models import DEFAULT_MODEL as _STT_DEFAULT_MODEL
 from kiro_crew.stt.models import resolve as _resolve_stt_model
 from kiro_crew.stt.models import valid_custom_path as _valid_stt_custom_path
 from kiro_crew.stt.models import valid_custom_sha256 as _valid_stt_custom_sha256
-from kiro_crew.stt.openai_compat import OPENAI_MODEL_UNSET as _OPENAI_MODEL_UNSET
-from kiro_crew.stt.openai_compat import PROVIDER as _STT_PROVIDER_OPENAI_COMPATIBLE
-from kiro_crew.stt.openai_compat import openai_model_name as _openai_model_name
 
 # Stdlib-only leaf: the one table of code points that render as nothing, shared
 # with the terminal and scanner paths so the bot-name filter does not keep a copy.
