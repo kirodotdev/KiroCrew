@@ -1283,6 +1283,13 @@
       "owned_by": "Alcuni file di {{productName}} in {{home}} appartengono a {{owner}}, quindi {{productName}} non riesce a leggerli.",
       "unusable": "Alcuni file di {{productName}} in {{home}} non sono utilizzabili da questo account, quindi {{productName}} non riesce a leggerli."
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Disco pieno: i nuovi messaggi non vengono salvati",
+      "title_quota": "Quota del disco raggiunta: i nuovi messaggi non vengono salvati",
+      "title_read_only": "La cartella dei dati è di sola lettura: i nuovi messaggi non vengono salvati",
+      "message_free_space": "Libera spazio sul disco che contiene la cartella dei dati di {{productName}}. Lascia {{productName}} in esecuzione finché questo avviso non scompare: i messaggi non salvati vanno persi se si arresta.",
+      "message_read_only": "Rendi di nuovo scrivibile il disco che contiene la cartella dei dati di {{productName}}. Lascia {{productName}} in esecuzione finché questo avviso non scompare: i messaggi non salvati vanno persi se si arresta."
+    },
     "mateWorkers": {
       "approvals_label": "Approvazioni degli strumenti dalle sessioni di questo Bot: {{n}}",
       "trust": "Fidati di questa sessione",

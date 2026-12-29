@@ -3548,6 +3548,13 @@
       "owned_by": "{{home}} içindeki bazı {{productName}} dosyaları {{owner}} kullanıcısına ait olduğundan {{productName}} bunları okuyamıyor.",
       "unusable": "{{home}} içindeki bazı {{productName}} dosyaları bu hesap tarafından kullanılamadığından {{productName}} bunları okuyamıyor."
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Disk dolu: yeni mesajlar kaydedilmiyor",
+      "title_quota": "Disk kotası doldu: yeni mesajlar kaydedilmiyor",
+      "title_read_only": "Veri klasörü salt okunur: yeni mesajlar kaydedilmiyor",
+      "message_free_space": "{{productName}} veri klasörünün bulunduğu diskte yer açın. Bu uyarı kaybolana kadar {{productName}} çalışmaya devam etsin: durursa kaydedilmemiş mesajlar kaybolur.",
+      "message_read_only": "{{productName}} veri klasörünün bulunduğu diski yeniden yazılabilir yapın. Bu uyarı kaybolana kadar {{productName}} çalışmaya devam etsin: durursa kaydedilmemiş mesajlar kaybolur."
+    },
     "denyOverride": {
       "allow_once": "Bir kez izin ver — bu komutu bir defa çalıştır",
       "scope": {
