@@ -395,14 +395,20 @@ def _crewmate_put_body(fields: dict[str, Any], expected: dict[str, Any]) -> dict
 
 
 def build_preview(
-    kind: str, params: dict[str, Any], snapshot: dict[str, Any], context: dict[str, Any]
+    kind: str,
+    params: dict[str, Any],
+    snapshot: dict[str, Any],
+    context: dict[str, Any],
+    legacy: bool = False,
 ) -> dict[str, Any]:
     """Title, changes, risk, scope and the apply plan for one proposal.
 
     *snapshot* is the gateway's read of the state the change replaces; *context*
     carries read-only facts used only for display (references, install details,
     a next run time). Raises :class:`CardCatalogError` for a proposal that would
-    change nothing or cannot apply to the current state.
+    change nothing or cannot apply to the current state. *legacy* builds a project
+    server card the way a build whose launch rows did not name a ``headersHelper``
+    showed it (``change_card_project_mcp.legacy_changes``).
     """
     p = params
     # ``widen`` carries "this grants something the member runs without asking"
@@ -961,7 +967,7 @@ def build_preview(
     elif kind == KIND_PROJECT_MCP_SERVER:
         from kiro_crew.change_card_project_mcp import build_preview as _project_mcp_preview
 
-        _project_mcp_preview(p, snapshot, out)
+        _project_mcp_preview(p, snapshot, out, legacy)
     elif kind in (KIND_OWNER_ACTION, KIND_OWNER_ACTION_GRANT, KIND_OWNER_ACTION_REVOKE):
         from kiro_crew import change_card_owner_kinds
 

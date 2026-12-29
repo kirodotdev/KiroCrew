@@ -372,6 +372,7 @@ async def run_yolo_command(
     caller: str,
     caller_is_owner: bool,
     phrasing: YoloPhrasing,
+    settings_refusal: Callable[[str, str], str],
 ) -> str:
     """Report or change the process-wide auto-approve grant; return the reply.
 
@@ -393,6 +394,11 @@ async def run_yolo_command(
     Only the owner changes the grant: *caller_is_owner* is the channel's answer
     (see :func:`is_channel_owner`), and anyone else is refused and audited. Any
     allow-listed caller may still read the status.
+
+    *settings_refusal* (the dashboard's ``chat_yolo.chat_app_refusal``, passed in because
+    this package imports nothing from there) refuses the owner's ``on`` while YOLO is off in
+    Settings > Security: called off-loop with *caller* and *source*, it records the refusal
+    and returns the reply, or "" when nothing refuses.
 
     The SEL row is written HERE so its shape cannot drift per channel. A caller
     that wants the outcome should read the reply rather than re-audit.
@@ -419,6 +425,8 @@ async def run_yolo_command(
     if action == YOLO_ON:
         if so.is_active():
             reply = f"🟢 YOLO is already ON ({describe_grant_lifetime()})."
+        elif refusal := await asyncio.to_thread(settings_refusal, caller, source):
+            return refusal
         elif (await asyncio.to_thread(so.activate, source)).active:
             reply = (
                 f"🟢 YOLO ON ({describe_grant_lifetime()}) — every tool auto-approves. "

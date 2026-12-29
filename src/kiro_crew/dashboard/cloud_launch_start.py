@@ -34,8 +34,8 @@ if TYPE_CHECKING:
 
 #: The words of the refusal when a launch job file cannot be read.
 UNREADABLE_RECORD = (
-    "a crew setup record cannot be read, so a setup may still be running; remove the "
-    "launch job file {name}.json before starting another"
+    "A crew setup record could not be read, and a setup may still be running. Remove the "
+    "launch job file {name}.json before you start another."
 )
 #: The words of the refusal when another launch is still running.
 ALREADY_RUNNING = "a crew setup is already running; cancel it before starting another"
@@ -307,9 +307,14 @@ def _rebuilt_since(stack_id: str, now: Optional[dict]) -> bool:
 
 
 def _keep_source_left(state: "DashboardState", jobs: Sequence[lj.LaunchJob]):
-    """A callback that writes an undeleted archive's sentence on *jobs* (``source_left``)."""
+    """A callback that writes an undeleted archive's sentence on *jobs* (``source_left``).
+
+    A crew launched from a terminal has no job, so its sentence goes to the bell."""
 
     def keep(sentence: str) -> None:
+        if not jobs:
+            state.notify("update", "Source archive left in S3", sentence, channel="system.agent")
+            return
         store = getattr(state, "cloud_launch_store", None)
         if store is None:
             return

@@ -66,6 +66,12 @@ def _fake_targets(_floor_monkeypatch):
     )
     # The write-protected asks have their own tests (test_claude_write_protected_ask_rules).
     _floor_monkeypatch.setattr(client_claude_file_asks, "_claude_write_ask_rules", lambda: ())
+    # The session's one read builds both sets: the rules above, no row cut first.
+    _floor_monkeypatch.setattr(
+        client_claude_file_asks,
+        "_claude_write_ask_rule_sets",
+        lambda: (client_claude_file_asks._claude_write_ask_rules(), frozenset()),
+    )
     _floor_monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
     _floor_monkeypatch.setattr(
         client_claude_seed, "other_sources_define_available_models", lambda *a, **k: False

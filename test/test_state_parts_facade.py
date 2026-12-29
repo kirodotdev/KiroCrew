@@ -239,7 +239,7 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "'DashboardState', *, extra_meta: 'dict[str, Any] | None' = None, "
         "relay_meta: 'dict[str, Any] | None' = None, author: 'dict[str, Any] | None' = None, "
         "gateway_prompt_kind: 'str' = '', at_head: 'bool' = False, "
-        "behind_waiting: 'bool' = False) -> 'bool'",
+        "behind_waiting: 'bool' = False, person: 'bool' = False) -> 'bool'",
     ),
     "flush_deferred_notes": (
         "function",
@@ -592,6 +592,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_nest_minted": ("value", "False"),
     "_nest_parent": ("value", "''"),
     "_linked_session_busy": ("value", "None"),
+    "_linked_session_provider": ("value", "None"),
     "_live_thinking": ("type", "kiro_crew.dashboard.live_thinking.LiveThinking"),
     "_full_chat_waits": ("value", "None"),
     "_reports_to_creator": ("value", "False"),
@@ -671,6 +672,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_rejection_reasons": ("value", "{}"),
     "_deferred_approvals": ("value", "{}"),
     "_late_answers": ("value", "{}"),
+    "_card_answers_out": ("value", "0"),
     "_responsive": ("value", "None"),
     "_resumed_count": ("value", "0"),
     "_revived_by": ("value", "''"),
@@ -821,12 +823,16 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_turn_reply_mids": ("value", "[]"),
     "_turn_retries": ("value", "{}"),
     "_turn_user_sent": ("value", "False"),
+    "_turn_person_asked": ("value", "False"),
     "_turn_wrote_text": ("value", "False"),
     "_turn_row": ("value", "None"),
     "_turns_started": ("value", "0"),
     "_unknown_row_fields_bytes": ("value", "0"),
     "_unsent_resends": ("value", "None"),
     "_unstarted_generation": ("value", "-1"),
+    "_stopped_generation": ("value", "-1"),
+    "_stopped_turn_ended": ("value", "True"),
+    "_stopped_on": ("value", "None"),
     "_wait_contested": ("value", "False"),
     "_wait_last_ping": ("value", "0.0"),
     "_wait_queue_seen": ("value", "frozenset()"),

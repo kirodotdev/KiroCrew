@@ -240,8 +240,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // refuses every turn-starting action on them (`relay_archive_refusal`), so the
   // client must not OFFER regenerate, edit-resend, rewind or continue either —
   // same predicate and same `executor` keying `selectContinuable` uses for Resume.
-  const activeSlotRemoteBound = slotIsRemoteBound(slots.find(s => s.key === activeSlot))
-  const selectionCapabilitiesQ = useSlotSelectionCapabilitiesQuery(activeSlot)
+  const activeSlotRow = slots.find(s => s.key === activeSlot)
+  const activeSlotRemoteBound = slotIsRemoteBound(activeSlotRow)
+  const selectionCapabilitiesQ = useSlotSelectionCapabilitiesQuery(activeSlot, activeSlotRow?.served_model, activeSlotRow?.incarnation)
   // The agent and model rosters the pickers offer.
   const {
     installedAgents, sidebarAgents, sidebarChoices, defaultAgent, effectiveAgents,
@@ -515,7 +516,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     [sessionTitleSig, languageGeneration],
   )
   const {
-    handleFork, forkDirectionChoice,
+    handleFork, forkDirectionChoice, forkWorktreeSupported,
   } = useForkSession({
     activeSlot, dispatch, showActionError,
   })
@@ -1167,7 +1168,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     ...replyUnread,
     embedded, mode, popout, filteredSlots, connected, activeSlot, voiceRecoverySlot, appToolCallIds, mcpAppPanel, messages, messagesRef, slotRunning, toolDisclosure, setToolDisclosureFor,
     activityOpen, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, chatConfig, activeSlotRemoteBound, automationId, setAutomationOpen, handleArtifactOpen, handleFileOpen,
-    handleFolderOpen, handleOpenDiff, handleSubagentPanelOpen, sessionTitles, handleFork, forkDirectionChoice, highlightTs, landedTs, jumpMid, selectSessionTab, linkPreviewsOn, socialShareOn, connectionsUiOn, planTaskId, showRefusedPress, handleOpenCrewTab,
+    handleFolderOpen, handleOpenDiff, handleSubagentPanelOpen, sessionTitles, handleFork, forkDirectionChoice, forkWorktreeSupported, highlightTs, landedTs, jumpMid, selectSessionTab, linkPreviewsOn, socialShareOn, connectionsUiOn, planTaskId, showRefusedPress, handleOpenCrewTab,
     decideRow, revealAppInPanel, lastTextIdx, regenerateIdx, regenerating, handleRegenerate, replacingMids, continuable, continuing, freshSession, handleContinue, handleFreshSession, repairImages, handleRepairImages, interrupted,
     openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openModelPickerFromError, openTurnLimitSetting, quoteWholeMessage, handleAsk, handleQuote, handleEditResend, editLast, farmPassRef,
     setProject, openProjectPickerFromError, projectLocked,

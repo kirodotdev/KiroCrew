@@ -251,7 +251,9 @@ So treat it accordingly. Only the owner can arm or change it; see
 [Access control](#access-control).
 
 `/yolo` reports the state and how long is left, `/yolo on` and `/yolo renew` arm or
-extend it, and `/yolo off` turns it off everywhere.
+extend it, and `/yolo off` turns it off everywhere. While YOLO is off in the
+dashboard, as it is by default, `/yolo on` is refused and **Approve + auto-approve**
+approves only that one call. Turn YOLO on in Settings > Security first.
 
 None of this disables the security gate: the sensitive-path keystone, the
 enterprise governance ceiling, and the destructive-command deny-list all run ahead

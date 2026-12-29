@@ -893,6 +893,19 @@ fraction kept; "" while open or when the provider gives none, as Bitbucket does)
 running monitor's comparison changes. Only `kirocrew-watch` reads them, for an
 event's `timestamp` ([mcp](../../architecture/mcp.md)).
 
+#### One read, many previous readings
+
+`build_pull_request_probe_result` works out the parts a previous reading decides (the
+head change, the `checks_settled` and `person_comment` edges, the `checks_settled_head`
+latch and the fingerprint over it) in one step, `_observe`. `with_previous_reading`
+runs that same step on a result built with no previous reading, so `kirocrew-watch`
+can share one read among subscriptions that each compare it with their own last
+reading and get what a read handed that reading would give.
+`previous_reading_view` keeps only the facts those comparisons read, and
+`previous_reading` turns them back into a previous reading. `observation_wire.py`
+writes the observation as JSON without its text and reads it back; the monitor
+loop does not use either.
+
 ### 3. Observation
 
 An observation is a named entry, and the kernel type is now the one this layer

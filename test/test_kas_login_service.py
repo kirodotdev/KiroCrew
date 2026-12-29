@@ -8,12 +8,15 @@ scripted fake aiohttp session, so no test touches the real auth service.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import aiohttp
 import pytest
 
+from kiro_crew.auth import service as service_mod
 from kiro_crew.auth.login import device
 from kiro_crew.auth.login.device import DeviceAuthorization
 from kiro_crew.auth.service import (
@@ -31,6 +34,7 @@ class _FakeResp:
     def __init__(self, status: int, payload):
         self.status = status
         self._payload = payload
+        self.headers: dict[str, str] = {}
 
     async def __aenter__(self):
         return self
@@ -42,7 +46,8 @@ class _FakeResp:
         return self._payload
 
     async def text(self):
-        return str(self._payload)
+        # The wire form: a dict payload is a JSON body, as the issuer sends it.
+        return json.dumps(self._payload) if isinstance(self._payload, dict) else str(self._payload)
 
 
 class _FakeSession:
@@ -888,6 +893,17 @@ async def test_begin_idc_with_no_region_uses_the_one_the_portal_host_names(
     result = await _begin_oidc(service, monkeypatch, "idc", start_url=typed, region=region)
     assert result["_seen"]["region"] == used
     assert service._pending[result["login_id"]].region == used
+
+
+def test_the_region_field_shows_the_region_the_gateway_uses():
+    """The company sign-in form shows this Region while the URL is typed; the same rows
+    run against the form in ``website/src/components/KasSsoRegionField.test.tsx``."""
+    rows = json.loads(
+        (Path(__file__).parent / "fixtures" / "sso_portal_regions.json").read_text("utf-8")
+    )
+    for row in rows:
+        used = service_mod._portal_region(service_mod._canonical_start_url(row["url"]))
+        assert used == row["region"], row["url"]
 
 
 @pytest.mark.parametrize(

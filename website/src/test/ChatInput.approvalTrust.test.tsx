@@ -227,8 +227,8 @@ describe('ChatInput approval Trust menu and receipts', () => {
   })
 
   it.each([
-    ['This exact command', 'ApprovedTrusted ls /tmp until this chat ends'],
-    ['Any ls command', 'ApprovedTrusted any ls command until this chat ends'],
+    ['This exact command', 'ApprovedTrusted ls /tmp until this chat ends, or until Kiro Crew restarts'],
+    ['Any ls command', 'ApprovedTrusted any ls command until this chat ends, or until Kiro Crew restarts'],
     ['Read-only commands', 'ApprovedTrusted read-only commands until this chat ends'],
   ])('after %s, one line says what was granted and that it ends with the session', async (row, line) => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })

@@ -422,6 +422,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _binary_version,
         _crew_home,
         _hash_permission_profile,
+        _launch_fields,
         _parse_auto_approve,
         _parse_env_csv,
         _parse_env_file,

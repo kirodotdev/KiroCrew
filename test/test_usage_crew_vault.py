@@ -167,11 +167,17 @@ class TestRefreshFromVault:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "refusal",
-        [api.AUTH_NO_CREDENTIAL, api.AUTH_REJECTED, api.AUTH_OTHER],
+        ("refusal", "reason", "kept_under"),
+        [
+            (api.AUTH_NO_CREDENTIAL, "api_key", ""),
+            (api.AUTH_REJECTED, "api_key_no_credits", _KEY_ID),
+            (api.AUTH_OTHER, "api_key", ""),
+        ],
         ids=["no-key-read", "key-refused-400-or-401", "key-refused-403-or-unreachable"],
     )
-    async def test_the_key_as_the_sign_in_names_the_key_not_a_sign_in(self, monkeypatch, refusal):
+    async def test_the_key_as_the_sign_in_names_the_key_not_a_sign_in(
+        self, monkeypatch, refusal, reason, kept_under
+    ):
         """With agent.kas_api_key_sign_in the engine signs in with the key and the
         vault is empty. When Kiro gives no reading for the key, the pill and /usage
         say Kiro Crew runs on a key and show no balance: never "sign in"."""
@@ -183,9 +189,9 @@ class TestRefreshFromVault:
         )
         with _stamps("s1"):
             resolve = await _run(_vault(fps=("",)))
-        assert sessions_mod._usage_cache == {"available": False, "reason": "api_key"}
+        assert sessions_mod._usage_cache == {"available": False, "reason": reason}
         assert sessions_mod._vault_signin_marker == (sessions_mod._usage_cache, "s1")
-        assert sessions_mod._usage_cache_vault_fp == ""
+        assert sessions_mod._usage_cache_vault_fp == kept_under
         resolve.assert_not_called()
 
     @pytest.mark.asyncio
@@ -233,11 +239,17 @@ class TestRefreshFromVault:
         ],
         ids=["key-swapped", "sign-in-added", "key-removed-or-setting-off"],
     )
-    async def test_a_keys_reading_is_never_served_to_another_account(self, monkeypatch, now):
-        """The cached reading is the first key's. Whatever signs the engine in next,
-        the GET serves it as loading and refreshes now."""
-        self._key_reads(monkeypatch, dict(_USAGE))
-        await _run(_vault(fps=("",)))
+    @pytest.mark.parametrize("refused", [False, True], ids=["reading", "refusal"])
+    async def test_a_keys_reading_is_never_served_to_another_account(
+        self, monkeypatch, now, refused
+    ):
+        """The cached reading, or refusal, is the first key's. Whatever signs the engine
+        in next, the GET serves it as loading and refreshes now."""
+        reads = self._key_reads(monkeypatch, dict(_USAGE))
+        if refused:
+            reads.result = api.UsageResult(None, api.AUTH_REJECTED)
+        with _stamps("s1"):
+            await _run(_vault(fps=("",)))
         sessions_mod._usage_cache_ts = 10**12  # fresh: the timer would not refresh
         monkeypatch.setattr(sessions_mod.engine_sign_in, "engine_sign_in", lambda *a, **k: now)
         fetch = AsyncMock(return_value=None)

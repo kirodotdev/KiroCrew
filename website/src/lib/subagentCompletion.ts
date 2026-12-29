@@ -563,3 +563,12 @@ export function isSubagentCompletionMessage(message: ChatMessage): boolean {
 export function isGatewaySubagentCard(message: ChatMessage): boolean {
   return message.role === 'assistant' && isSubagentCompletionMessage(message)
 }
+
+/**
+ * True for an assistant row that reads as a sub-agent card but lacks the tag the
+ * gateway puts on its own (`META_KEY`). The usage-limit wait takes such a row for the
+ * agent's answer: `usage_limit_row` in `dashboard/limit_continue.py`.
+ */
+export function isUntaggedSubagentCard(message: ChatMessage): boolean {
+  return isGatewaySubagentCard(message) && !(message.meta && META_KEY in message.meta)
+}

@@ -401,10 +401,16 @@ describe('ChatInput approval flow', () => {
     expect(screen.getByTestId('approval-input')).toHaveTextContent('#team')
   })
 
-  it('opens with a status pill where the lock was', () => {
+  it('opens with a status pill where the lock was', async () => {
     const { container } = renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
-    expect(screen.getByText('Waiting for approval')).toBeInTheDocument()
+    const pill = screen.getByText('Waiting for approval')
     expect(container.querySelector('svg.lucide-lock')).toBeNull()
+    // Its dot holds still. A motion element carries an inline style, but only from
+    // its first frame on.
+    const dot = pill.querySelector('.bg-current')!
+    await act(async () => { for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame) })
+    expect(dot.getAttribute('style')).toBeNull()
+    expect(dot.className).not.toContain('animate-')
   })
 
   it('Allow once is the primary control and the chord\'s landing spot, and grants nothing standing', async () => {
@@ -1062,7 +1068,7 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     // The optimistic terminate fills the same verbatim error slot the WS retire
     // path does, so it must carry the catalog sentence, not the raw token.
     const rejectedCopy = i18nT('hooks.useWebSocket.approval_rejected')
-    expect(rejectedCopy).toBe('The approval was rejected, so the request was denied.')
+    expect(rejectedCopy).toBe('The approval was rejected. The request was denied.')
     expect(store.getState().chat.subagents.a1.error).toBe(rejectedCopy)
     expect(store.getState().chat.subagents.a1.error).not.toBe('rejected')
     // No longer pending -> the banner unmounts.

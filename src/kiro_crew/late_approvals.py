@@ -137,6 +137,8 @@ class _Card:
     #: with its own deadline, and end with it on any other answer.
     earlier: dict[_Key, _Yes]
     holds: list[YesHolds]
+    #: The files the call creates that were made before the answer.
+    made: list[str]
 
 
 @dataclass(eq=False)
@@ -146,6 +148,8 @@ class _Yes:
     answer: Any
     expires_at: float
     holds: YesHolds | None = None
+    #: The agent is still to hear that a file was made where the call makes one.
+    unheard: bool = False
 
 
 #: See :attr:`LateApprovals.heading`.
@@ -239,7 +243,11 @@ class LateApprovals:
         # A second question under the key of one this call already had cannot be told from it.
         if not call or window == float("inf") or any(key == said for said, _ in had):
             return await start()
-        kept = self._yeses.pop(key, None)
+        kept = self._yeses.get(key)
+        if kept is not None and kept.unheard:
+            # As while its card was open: the agent hears first what changed since.
+            raise ApprovalDeferred
+        self._yeses.pop(key, None)
         if (
             kept is not None
             and platform_compat.deadline_now() < kept.expires_at
@@ -257,15 +265,17 @@ class LateApprovals:
                 raise ApprovalDeferred
         if self._full(deferred_approvals.LATE_ANSWERS_MAX):
             return await start()
+        creates = deferred_approvals.look_for_new_files(event, client)
         by_mode: list[bool] = []
         token = _answered_by_mode.set(by_mode)
         holds: list[YesHolds] = []
+        made: list[str] = []
         held = _yes_holds.set(holds)
         secs = _card_secs.set(None if self._window is None else self._window())
         yields = _card_yields.set(self._yields)
         try:
             # The task copies this context, so the approver reads what its caller set.
-            task = asyncio.ensure_future(_answered(start))
+            task = asyncio.ensure_future(_answered(start, creates, made))
         finally:
             _card_yields.reset(yields)
             _card_secs.reset(secs)
@@ -286,7 +296,16 @@ class LateApprovals:
         counted_at = self._asked.get(call_id, call)
         earlier = dict(self._had.pop(call_id, []))
         card = _Card(
-            key, task, _named(event), client, persons_yes, by_mode, counted_at, earlier, holds
+            key,
+            task,
+            _named(event),
+            client,
+            persons_yes,
+            by_mode,
+            counted_at,
+            earlier,
+            holds,
+            made,
         )
         self._cards.append(card)
         task.add_done_callback(lambda _task: self._on_answer(card))
@@ -329,13 +348,18 @@ class LateApprovals:
         yes = None
         if by_person:
             yes = self._yeses[card.key] = _yes(answer, card.holds)
+            yes.unheard = bool(card.made)
         from kiro_crew.dashboard.deferred_approvals import answer_text
 
         expired = error is not None or getattr(answer, "expired", False) is True
-        told = answer_text(card.named, approved, expired=expired, by_person=by_person)
+        told = answer_text(
+            card.named, approved, expired=expired, by_person=by_person, made=card.made
+        )
         news = _News(told, card.key, yes)
         self._news.append(news)
-        if self.prompt_runs:
+        # A prompt can take a steer and end without reading it: what the agent must hear
+        # before it uses the yes is told by the next prompt alone.
+        if self.prompt_runs and not card.made:
             steer = asyncio.ensure_future(self._tell(card.client, news))
             self._steers.add(steer)
             steer.add_done_callback(self._steers.discard)
@@ -397,6 +421,9 @@ class LateApprovals:
         finally:
             self.waited += time.monotonic() - began
         texts = self._to_tell()
+        for news in self._news:
+            if news.yes is not None:
+                news.yes.unheard = False
         self._news.clear()
         return "\n\n".join(texts) or None
 
@@ -460,8 +487,15 @@ class LateApprovals:
             card.task.cancel()
 
 
-async def _answered(start: Callable[[], Awaitable[T]]) -> T:
-    return await start()
+async def _answered(start: Callable[[], Awaitable[T]], creates: list[str], made: list[str]) -> T:
+    """*start*'s answer. A yes to a call that *creates* files leaves in *made* those that were
+    made while its card was open."""
+    answer = await start()
+    if answer and creates:
+        from kiro_crew.dashboard import deferred_approvals
+
+        made += await asyncio.to_thread(deferred_approvals.files_made_since, creates)
+    return answer
 
 
 def _yes(answer: Any, holds: list[YesHolds]) -> _Yes:
