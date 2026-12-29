@@ -45,10 +45,11 @@ function createUnsavedEdits({ ipcMain, webContents }) {
     // error page, not when a navigation starts: a started navigation can
     // still be refused (`will-navigate`, `will-redirect`), stopped, or end as
     // a 204 or a download, and then the edit is still open. An in-page move
-    // commits neither event.
+    // commits neither event. ERR_ABORTED (-3) is a navigation that ended with
+    // the old document still loaded, so it keeps the flag.
     contents.on("did-navigate", clear);
-    contents.on("did-fail-provisional-load", (_event, _code, _text, _url, isMainFrame) => {
-      if (isMainFrame) clear();
+    contents.on("did-fail-provisional-load", (_event, code, _text, _url, isMainFrame) => {
+      if (isMainFrame && code !== -3) clear();
     });
     contents.on("render-process-gone", clear);
     contents.once("destroyed", () => {
@@ -80,16 +81,23 @@ function createUnsavedEdits({ ipcMain, webContents }) {
     else unsaved.delete(contents.id);
   });
 
-  function count() {
-    let n = 0;
-    for (const id of unsaved) {
-      const contents = webContents.fromId(id);
-      if (contents && !contents.isDestroyed()) n += 1;
-    }
-    return n;
-  }
+  const live = () => [...unsaved].map((id) => webContents.fromId(id)).filter((c) => c && !c.isDestroyed());
+  return { count: () => live().length, titles: () => live().map((c) => c.getTitle()) };
+}
 
-  return { count };
+// Name up to three flagged windows by title, then "and N more". An empty
+// title, a count that moved, or any throw gives the plain sentence instead.
+function unsavedDetail(n, titles) {
+  const plain = n === 1 ? "A window has an edit that is not saved yet." : `${n} windows have edits that are not saved yet.`;
+  try {
+    const t = titles();
+    if (t.length !== n || !t.every((s) => typeof s === "string" && s.trim())) return plain;
+    const names = t.slice(0, 3).map((s) => `"${s.trim()}"`).concat(n > 3 ? [`${n - 3} more`] : []);
+    const last = names.pop();
+    return `${names.length ? `${names.join(", ")} and ` : ""}${last} ${n === 1 ? "has an edit that is" : "have edits that are"} not saved yet.`;
+  } catch {
+    return plain;
+  }
 }
 
 /**
@@ -102,11 +110,12 @@ function createUnsavedEdits({ ipcMain, webContents }) {
  * @param {object} deps
  * @param {{showMessageBox: (options: object) => Promise<{response: number}>}} deps.dialog
  * @param {() => number} deps.countUnsaved
+ * @param {() => string[]} [deps.unsavedTitles] the flagged windows' titles, for the detail line
  * @param {() => boolean} deps.isQuitting
  * @param {(msg: string) => void} [deps.log]
  * @returns {(quit: () => void) => void}
  */
-function createUnsavedQuit({ dialog, countUnsaved, isQuitting, log = () => {} }) {
+function createUnsavedQuit({ dialog, countUnsaved, unsavedTitles = () => [], isQuitting, log = () => {} }) {
   let asking = false;
   return function quitAsking(quit) {
     let n = 0;
@@ -133,9 +142,7 @@ function createUnsavedQuit({ dialog, countUnsaved, isQuitting, log = () => {} })
         type: "warning",
         title: "Unsaved changes",
         message: "Quit and lose your unsaved changes?",
-        detail: n === 1
-          ? "A window has an edit that is not saved yet."
-          : `${n} windows have edits that are not saved yet.`,
+        detail: unsavedDetail(n, unsavedTitles),
         buttons: ["Quit", "Stay"],
         // Return and Escape both keep the edit.
         defaultId: 1,
@@ -158,4 +165,4 @@ function createUnsavedQuit({ dialog, countUnsaved, isQuitting, log = () => {} })
   };
 }
 
-module.exports = { CHANNEL, createUnsavedEdits, createUnsavedQuit };
+module.exports = { CHANNEL, createUnsavedEdits, createUnsavedQuit, unsavedDetail };

@@ -477,6 +477,7 @@ const unsavedEdits = createUnsavedEdits({ ipcMain, webContents: electron.webCont
 const quitAsking = createUnsavedQuit({
   dialog,
   countUnsaved: () => unsavedEdits.count(),
+  unsavedTitles: () => unsavedEdits.titles(),
   isQuitting: () => isQuitting,
   log: (msg) => glog(msg),
 });

@@ -3,7 +3,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
-const { CHANNEL, createUnsavedEdits, createUnsavedQuit } = require("../unsaved-edits");
+const { CHANNEL, createUnsavedEdits, createUnsavedQuit, unsavedDetail } = require("../unsaved-edits");
 const { LOCAL_ONLY_ITEM_IDS } = require("../windows-menu-model");
 
 /** A webContents with a main frame, and the registry `webContents.fromId` reads. */
@@ -17,6 +17,7 @@ function rig() {
     wc.destroyed = false;
     wc.isDestroyed = () => wc.destroyed;
     wc.mainFrame = { processId: 10 + wc.id, routingId: 1 };
+    wc.getTitle = () => `page ${wc.id}`;
     wc.destroy = () => { wc.destroyed = true; wc.emit("destroyed"); all.delete(wc.id); };
     all.set(wc.id, wc);
     return wc;
@@ -75,6 +76,8 @@ test("clears when another document commits, a gone renderer and destroyed; keeps
   assert.equal(edits.count(), 0, "a committed reload or new page clears it");
 
   send(a, true);
+  a.emit("did-fail-provisional-load", {}, -3, "ERR_ABORTED", "http://localhost/stopped", true);
+  assert.equal(edits.count(), 1, "an aborted main-frame navigation leaves the old document, so it keeps it");
   a.emit("did-fail-provisional-load", {}, -324, "ERR_EMPTY_RESPONSE", "http://localhost/fail", true);
   assert.equal(edits.count(), 0, "a committed main-frame error page clears it");
 
@@ -85,6 +88,40 @@ test("clears when another document commits, a gone renderer and destroyed; keeps
   send(a, true);
   a.destroy();
   assert.equal(edits.count(), 0);
+});
+
+test("titles lists the flagged live windows' titles", () => {
+  const { edits, contents, send } = rig();
+  const a = contents();
+  const b = contents();
+  contents();
+  send(a, true);
+  send(b, true);
+  b.destroyed = true;
+  assert.deepEqual(edits.titles(), ["page 1"]);
+});
+
+test("the detail names up to three windows, then how many more; anything odd gives the plain sentence", () => {
+  assert.equal(unsavedDetail(1, () => ["notes.md"]), '"notes.md" has an edit that is not saved yet.');
+  assert.equal(unsavedDetail(3, () => ["a", " b ", "c"]), '"a", "b" and "c" have edits that are not saved yet.');
+  assert.equal(unsavedDetail(4, () => ["a", "b", "c", "d"]), '"a", "b", "c" and 1 more have edits that are not saved yet.');
+  assert.equal(unsavedDetail(1, () => [""]), "A window has an edit that is not saved yet.");
+  assert.equal(unsavedDetail(2, () => ["a", "  "]), "2 windows have edits that are not saved yet.");
+  assert.equal(unsavedDetail(2, () => ["a"]), "2 windows have edits that are not saved yet.");
+  assert.equal(unsavedDetail(1, () => { throw new Error("gone"); }), "A window has an edit that is not saved yet.");
+  assert.equal(unsavedDetail(1, () => null), "A window has an edit that is not saved yet.");
+});
+
+test("a throwing title read still opens the dialog with the plain sentence", async () => {
+  let detail;
+  const quitAsking = createUnsavedQuit({
+    dialog: { showMessageBox: (o) => { detail = o.detail; return Promise.resolve({ response: 1 }); } },
+    countUnsaved: () => 1,
+    unsavedTitles: () => { throw new Error("gone"); },
+    isQuitting: () => false,
+  });
+  quitAsking(() => assert.fail("Stay must not quit"));
+  assert.equal(detail, "A window has an edit that is not saved yet.");
 });
 
 test("a window destroyed without its event is not counted", () => {
