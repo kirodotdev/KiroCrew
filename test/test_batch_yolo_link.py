@@ -119,6 +119,30 @@ def test_a_retry_links_the_workers_it_opens(lead, monkeypatch):
     assert _covered(lead) == [True, True]
 
 
+@pytest.mark.parametrize("outside", [False, True])
+@pytest.mark.parametrize("clean", [True, False])
+def test_a_retry_says_whether_the_chat_that_asked_is_clean(lead, monkeypatch, clean, outside):
+    """A clean chat vouches for its own text, which leaves the worker's wakes its own."""
+    with monkeypatch.context() as patched:
+        patched.setattr(batch, "spawn", lambda coro, *_a, **_k: coro.close())
+        patched.setattr(fabric, "sender_is_outside", lambda *_a: outside)
+        _turn(lead)
+        _dispatch(lead, 1)
+    batch.STARTS._queued.clear()
+    said: list[bool] = []
+
+    def spawn(coro, sender_clean=False, lender=None):
+        coro.close()
+        said.append(sender_clean)
+
+    monkeypatch.setattr(batch, "spawn", spawn)
+    monkeypatch.setattr(fabric, "wake_mark_is_clean", lambda *_a: clean)
+    _turn(lead)
+    _call(lead, {"retry_unbound": True})
+
+    assert said == [clean and not outside]
+
+
 def test_a_retry_of_text_the_crew_did_not_write_links_nothing(lead, monkeypatch):
     with monkeypatch.context() as patched:
         patched.setattr(batch, "spawn", lambda coro, *_a, **_k: coro.close())

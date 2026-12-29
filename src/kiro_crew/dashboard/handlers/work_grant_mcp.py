@@ -320,8 +320,10 @@ async def _tell_when_free(state: Any, slot: Any, session_key: str, owed: list[st
     try:
         while _owed_notices(state).get(key) is owed and state._slots.get(key) is slot:
             provider = state.sessions.get_provider(session_key)
+            # A turn since may have loaded them, and left a command of its own behind it.
             if provider is None or not (
-                provider.has_active_turn() or grant_reinject_fabric.held(provider)
+                provider.has_active_turn()
+                or (grant_reinject_fabric.behind(provider) and grant_reinject_fabric.held(provider))
             ):
                 for text in owed:
                     _tell(state, slot, text + (LOADED_TEXT if text in told_to_wait else ""))

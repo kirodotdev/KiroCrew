@@ -114,6 +114,17 @@ async def test_a_command_the_running_turn_leaves_behind_is_waited_for_too():
     w.runtime.evict_session.assert_not_awaited()
 
 
+async def test_servers_a_turn_has_loaded_are_not_said_to_wait_for_its_command():
+    w = _world(busy=True)
+    await _grant(w)
+    await w.provider.apply_pending_mcp_reinjection()  # the next turn begins and loads them
+    w.runtime.load_session.assert_awaited_once()
+    _job()  # it leaves a command behind it
+    w.provider._handle.is_turn_active = False
+    await asyncio.gather(*w.state._background_tasks)
+    assert w.slot.told == [TEXT]
+
+
 async def test_the_turn_that_reports_the_command_is_not_cut():
     w = _world()
     _job()

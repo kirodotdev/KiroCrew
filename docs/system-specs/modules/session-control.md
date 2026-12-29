@@ -1398,7 +1398,8 @@ on KAS a grant, or its withdrawal, to a busy worker is owed instead
 background command running, no turn that reports one still to come and no turn the agent
 started that nobody read yet. A settings change in between is applied as main does it (one
 that only adds servers waits as well) and pays the grant too. The worker's notice waits
-with it (`_tell_when_free`), so no turn is told of servers it does not have; a worker
+with it (`_tell_when_free`), so no turn is told of servers it does not have, and ends once a
+turn has loaded them, whatever command that turn left running; a worker
 left with only a background command is told once that the servers wait for it, since that
 command may be one it runs for as long as it works. `spawn_continue(mcp_servers=)` waits
 the same way, and its `mcp_note` says this run continues without the servers. A

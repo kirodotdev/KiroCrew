@@ -39,6 +39,15 @@ def owe(provider: Any) -> None:
         setattr(inner, _OWED, True)
 
 
+def behind(provider: Any) -> bool:
+    """Whether *provider*'s session still runs without a change made for it."""
+    inner = getattr(provider, "_client", None) or provider
+    return (
+        getattr(inner, _OWED, False) is True
+        or getattr(inner, "_mcp_reinject_pending", False) is True
+    )
+
+
 def runs_command(provider: Any) -> bool:
     """Whether *provider*'s session runs a command in the background now."""
     return background_tasks.provider_running_jobs(provider) > 0
@@ -72,4 +81,4 @@ def settle(self: AcpSessionProvider) -> None:
     self._mcp_reinject_pending = True
 
 
-__all__ = ["held", "owe", "runs_command", "settle"]
+__all__ = ["behind", "held", "owe", "runs_command", "settle"]

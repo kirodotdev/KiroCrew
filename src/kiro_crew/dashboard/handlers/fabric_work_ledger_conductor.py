@@ -326,6 +326,7 @@ async def retry_unbound_as(
     outside_text: bool = False,
     unreadable: list[str] | None = None,
     lender: "weakref.ref[Any] | None" = None,
+    sender_clean: bool = False,
 ) -> tuple[int, int]:
     """Queue a start for every unstarted item of *key*'s stored batches, audited as *label*.
 
@@ -337,7 +338,8 @@ async def retry_unbound_as(
     Each seed goes with its own dispatching turn's ``outside_text``, and with
     *outside_text* (the turn asking for this retry) as outside text whatever that was.
     The workers follow *lender*'s YOLO (``work_dispatch_batch.yolo_lender``), except those
-    whose seed is outside text. *unreadable* gets the id of each stored batch whose file
+    whose seed is outside text; so with *sender_clean*, whether the asking chat was clean
+    (``work_dispatch_batch.SENDER_CLEAN``). *unreadable* gets the id of each stored batch whose file
     cannot be read.
     """
     from kiro_crew.dashboard import work_dispatch_batch as batch
@@ -405,12 +407,13 @@ async def retry_unbound_as(
         by_session.setdefault(tag, []).append((item_id, stored_spec))
     batch.STARTS.add(key, retry)
     for tag, queue in by_session.items():
-        lends = None if sessions[tag].get(batch.OUTSIDE_FIELD) else lender
+        ours = not sessions[tag].get(batch.OUTSIDE_FIELD)
         batch.spawn(
             batch.start_items(
                 state, key, sessions[tag], queue, fence=fence, write=write, bind=bind
             ),
-            lender=lends,
+            sender_clean=sender_clean and ours,
+            lender=lender if ours else None,
         )
     routes._audit(key, "work_dispatch_batch", "ok", resources=f"{label} {len(retry)}")
     return len(retry), len(queued)
@@ -575,6 +578,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
             outside_text=outside,
             unreadable=unreadable,
             lender=batch.yolo_lender(state, asked, caller),
+            sender_clean=clean,
         )
         if unreadable:
             kept["unreadable_batches"] = unreadable

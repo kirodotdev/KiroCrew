@@ -560,6 +560,31 @@ def test_a_slim_server_a_gateway_launched_reads_that_gateways_off(
     assert os.environ["KIROCREW_RUNTIME_FABRIC"] == "0"
 
 
+def test_a_server_the_cli_starts_for_a_gateway_reads_that_gateways_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from kiro_crew import cli
+
+    home = tmp_path / "home"
+    home.mkdir()
+    previews = {"feature_previews": {"runtime_fabric": True}}
+    (home / "config.json").write_text(json.dumps({"dashboard": previews}), encoding="utf-8")
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    monkeypatch.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
+    monkeypatch.setenv("KIROCREW_SANDBOX_LEVEL", "strict")
+    monkeypatch.setenv("KIROCREW_SESSION_KEY", "x")
+    for name in ("KIROCREW_RUNTIME_FABRIC", "KIROCREW_PROJECT_DIR", "KIROCREW_PORT"):
+        monkeypatch.setenv(name, "")  # restored after the test
+        monkeypatch.delenv(name)
+    for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "KIROCREW_SEL_CLIENT_PID"):
+        monkeypatch.setenv(name, "1")
+    steps = _spy_steps(monkeypatch, tmp_path)
+    monkeypatch.setattr(sys, "argv", ["kirocrew", "mcp-guide"])
+    cli.main()
+    assert steps[-1] == "server"
+    assert os.environ["KIROCREW_RUNTIME_FABRIC"] == "0"
+
+
 def test_a_slim_server_keeps_the_switch_its_gateway_handed_it(
     startup: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:

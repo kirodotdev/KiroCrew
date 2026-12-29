@@ -316,7 +316,7 @@ _GATEWAY_LAUNCH_MARKS = (
 def adopt_stored_runtime_fabric() -> None:
     """Read the stored switch once in an MCP server no gateway started
     (:func:`read_stored_runtime_fabric`), so the process and its children give one answer.
-    ``cli.main`` takes that step for every other command.
+    ``cli.main`` takes that step for a command that is no MCP server.
 
     A server a gateway launched through a launcher that clears the environment carries
     one of :data:`_GATEWAY_LAUNCH_MARKS`, and the switch only when that gateway runs with

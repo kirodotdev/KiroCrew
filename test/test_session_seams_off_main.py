@@ -44,6 +44,19 @@ def test_on_a_bound_workers_dead_turn_is_the_recoverys(monkeypatch):
     assert rung == []
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize("resumes", [True, False])
+def test_a_dead_turn_goes_on_only_while_automatic_resume_is_on(monkeypatch, resumes):
+    """Off, a person has to carry on, so the notice that says so is written."""
+    from kiro_crew.dashboard import worker_recovery
+
+    monkeypatch.setattr(worker_recovery, "takes_dead_turn", lambda turn, note: True)
+    monkeypatch.setattr(worker_recovery, "auto_resume_on", lambda: resumes)
+    turn = SimpleNamespace(session_key="dashboard:w")
+    chat_runner._notify_turn_died(turn, "chat_error")
+    assert turn.goes_on_later is resumes
+
+
 def test_off_a_signed_out_start_files_no_setup_report(monkeypatch):
     """Off, the sign-in arm reports nothing on a worker's item, as on main."""
     import asyncio

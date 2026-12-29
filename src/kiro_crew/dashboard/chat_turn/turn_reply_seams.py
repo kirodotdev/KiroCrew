@@ -987,7 +987,8 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
         from kiro_crew.dashboard import worker_recovery
 
         if worker_recovery.takes_dead_turn(turn, note):
-            turn.goes_on_later = True  # no "Kiro Crew does not try again" notice for it
+            # No "Kiro Crew does not try again" notice for a turn that is tried again.
+            turn.goes_on_later = worker_recovery.auto_resume_on()
             return
     _ring_turn_died(turn, note)
 
