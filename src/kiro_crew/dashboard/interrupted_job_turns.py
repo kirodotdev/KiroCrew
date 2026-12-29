@@ -21,6 +21,9 @@ A turn promised here and not started yet when the gateway stops (:func:`_owed`) 
 the next start the same way: the engine often gets the same stop signal and ends first.
 So does one the stop cuts (:func:`saved_cut_wakes`): only its text names the jobs.
 
+A native Slack thread gets no turn: the crash or the stop posts it the line a dashboard
+chat gets, which says to run its jobs again (``background_tasks._tell_jobs_lost``).
+
 A stop and start of the same build and a killed gateway start no turn, as for a chat cut
 mid-turn (``restart_resume.record_resumes``). The chat's next message then reads KAS's own
 notice, which KAS sends as it loads the session. A turn an earlier stop left to a start that
@@ -92,6 +95,11 @@ Job = tuple[str, str]
 
 #: How long a turn KAS started gets to fail after its engine died, before the chat's turn.
 _UNWIND_SECS = 60.0
+
+
+#: Most time a stop waits for the lines native Slack threads get, out of the whole
+#: shutdown's budget (``gateway_shutdown_budget``).
+_POSTS_SECS = 2.0
 
 
 class Owed(NamedTuple):
@@ -451,6 +459,8 @@ async def record_stop(state: Any, *, restart: bool) -> None:
     except Exception:  # noqa: BLE001 -- on a stop path: never raise
         reg["cut_wakes_saved"] = None
         logger.warning("interrupted jobs: the stop was not fully recorded", exc_info=True)
+    finally:
+        await dash_bt.threads_told(state, _POSTS_SECS)
 
 
 def _record_body(waiting: dict[str, Owed], restart: bool) -> dict[str, Any] | None:

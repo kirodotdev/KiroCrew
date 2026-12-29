@@ -5274,7 +5274,10 @@ with background jobs on read such a turn. Design record:
   counted.
 - **A job the engine's exit cut.** When a KAS process exits, its running jobs end
   `outcome_unknown` and each chat gets one notice row
-  (`dashboard/background_tasks._on_runtime_death`). KAS tells the model itself: the
+  (`dashboard/background_tasks._on_runtime_death`). A native Slack thread gets the same line
+  as a reply there, from the crash and from every stop path (`_tell_jobs_lost`; a stop waits
+  up to 2 seconds for these posts, `threads_told`), unless the dashboard disconnected the
+  thread or its channel holds a wake reply. A killed gateway posts nothing. KAS tells the model itself: the
   chat's next `session/load` sends a `bufferOnly` `[JOB NOTIFICATION]` that the next turn
   reads. But nothing starts that turn, so an idle chat that waits for the job would wait
   forever. `dashboard/interrupted_job_turns.py` starts one hidden gateway turn there
@@ -5308,7 +5311,7 @@ with background jobs on read such a turn. Design record:
   idle, and this turn starts once that one has failed.
   Otherwise the chat must be idle at the crash or the stop and still idle when the turn starts,
   with no turn taken in between, and be one a planned restart resumes
-  (`restart_can_resume`). A native Slack thread gets no turn, nor a chat whose jobs
+  (`restart_can_resume`). A native Slack thread gets the line above and no turn, nor a chat whose jobs
   someone other than its owner may have started (`wake_withholds_grants`, read at the
   stop since the mark is in memory), nor, after a restart, a chat whose transcript shows
   another cut turn: the resume owns that one. The turn is a job's wake as one KAS starts
