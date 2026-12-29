@@ -3076,7 +3076,7 @@ handed; the saved list alone is intent that applies at the next start, and
 until then a session launches the spec's own entry. One helper
 (`secret_uri.routed_for_secret_reference`) answers "routed" for the rebuild
 and the rewriter alike. The dashboard's enable switches (one server, **Enable
-all**) take the same decision before they lift a mute, and once the process
+all**) run that rebuild, so they take the same decision, and once the process
 is ready the gateway runs one more rebuild when its fresh overlay now serves a
 withheld server. A mute from a source scope drops the withheld record, so the
 user's switch-off is never lifted by routing. The overlay rewriter gives a routed server

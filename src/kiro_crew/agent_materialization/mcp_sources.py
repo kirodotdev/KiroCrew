@@ -1223,30 +1223,6 @@ def _unrouted_secret_reference(
     return True
 
 
-def entry_as_enabled(name: str, entry: dict) -> dict:
-    """*entry* as the dashboard's enable switch may write it into the agent spec.
-
-    The switch lifts ``disabled``. For a server this rebuild withholds -- a
-    stdio command whose env holds a ``secret://`` reference, not started by the
-    running gateway -- lifting it hands kiro-cli a live entry with the literal
-    reference, and the switch runs no rebuild that would put the mute back. So
-    the rebuild's own decision is taken here too, on the same predicate: such an
-    entry comes back muted with :data:`WITHHELD_KEY`, which the first pass after
-    the server is routed lifts as usual. Any other entry comes back without
-    ``disabled`` and without a stale record.
-    """
-    if is_missing_mute(entry):  # its program is still missing: the next pass lifts it
-        return entry
-    live = {k: v for k, v in entry.items() if k not in ("disabled", WITHHELD_KEY)}
-    if mute_refused(own := {name: live}, audit_as="mcp_enable"):
-        return own[name]
-    if "command" in live and _unrouted_secret_reference(
-        name, live, _gateway_routed_names, _app_owned_mcp_keys
-    ):
-        return mute_withheld(live)
-    return live
-
-
 def withheld_servers_now_routed() -> bool:
     """True when the agent spec withholds a server the running gateway now starts.
 

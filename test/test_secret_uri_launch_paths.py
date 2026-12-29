@@ -1019,27 +1019,6 @@ def test_the_single_enable_keeps_the_rebuilds_withheld_mute(dashboard_spec: Path
     assert entry[mcp_sources.WITHHELD_KEY] is True
 
 
-def test_an_enable_copy_of_an_unrouted_reference_is_withheld(dashboard_spec: Path) -> None:
-    """The copy branch brings the server in from mcp.json; it is muted at once."""
-    from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_batch_unlocked
-
-    _sync_mcp_to_agent_batch_unlocked(["fresh"], True)
-    entry = _spec_entry(dashboard_spec, "fresh")
-    assert entry["disabled"] is True
-    assert entry[mcp_sources.WITHHELD_KEY] is True
-
-
-def test_an_enable_lifts_the_mute_once_the_gateway_serves_the_server(
-    dashboard_spec: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_batch_unlocked
-
-    monkeypatch.setattr(mcp_sources, "_gateway_routed_names", lambda: frozenset({"atl"}))
-    _sync_mcp_to_agent_batch_unlocked(["atl"], True)
-    entry = _spec_entry(dashboard_spec, "atl")
-    assert "disabled" not in entry and mcp_sources.WITHHELD_KEY not in entry
-
-
 def test_a_dashboard_disable_makes_the_mute_the_users(dashboard_spec: Path) -> None:
     """Otherwise the rebuild would lift the user's switch-off once it is routed."""
     from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_unlocked
@@ -1048,22 +1027,6 @@ def test_a_dashboard_disable_makes_the_mute_the_users(dashboard_spec: Path) -> N
     entry = _spec_entry(dashboard_spec, "atl")
     assert entry["disabled"] is True
     assert mcp_sources.WITHHELD_KEY not in entry
-
-
-def test_an_enable_without_a_reference_still_lifts_the_mute(
-    dashboard_spec: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_unlocked
-
-    def _boom() -> frozenset[str]:
-        raise AssertionError("routing read for a server with no secret reference")
-
-    monkeypatch.setattr(mcp_sources, "_gateway_routed_names", _boom)
-    cfg = json.loads(dashboard_spec.read_text(encoding="utf-8"))
-    cfg["mcpServers"]["plain"] = {"command": "plain-mcp", "disabled": True}
-    dashboard_spec.write_text(json.dumps(cfg), encoding="utf-8")
-    _sync_mcp_to_agent_unlocked("plain", True)
-    assert "disabled" not in _spec_entry(dashboard_spec, "plain")
 
 
 # --- the gateway lifts a withhold its fresh overlay now serves ---------------

@@ -21,7 +21,6 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from kiro_crew import edition, mcp_store_sources
-from kiro_crew.agent import SharedAgentHomeRefused
 from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.handlers._shared import rebuild_agent_spec
 from kiro_crew.dashboard.handlers.mcp import (
@@ -892,14 +891,10 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
     # circular import: agents/mcp import sibling handler modules at call time.
     from kiro_crew.apps.dependencies import install_for_person
     from kiro_crew.dashboard.handlers._shared import _capability_manager
-    from kiro_crew.dashboard.handlers.agents import _get_config_lock
     from kiro_crew.dashboard.handlers.mcp import (
         _agent_home_not_owned,
-        _agent_home_not_owned_response,
         _mark_live_sessions,
-        _mcp_config_busy,
-        _mcp_write_failed,
-        _sync_mcp_to_agent,
+        _rebuild_after_switch_on,
     )
 
     # Ownership BEFORE the first mutation: the package manager runs ahead of
@@ -921,21 +916,7 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
         message = _redact_external(res.message or "install failed")[:500]
         return web.json_response({"error": message}, status=500)
 
-    async with _get_config_lock():
-        # Off the loop: _sync_mcp_to_agent takes bridges' synchronous _mcp_lock
-        # for a full kirocrew.json RMW; a direct call would freeze the gateway if
-        # app registration holds that lock. Same offload as api_capability_mcp_install.
-        try:
-            await asyncio.to_thread(_sync_mcp_to_agent, server_id, True)
-        except SharedAgentHomeRefused:
-            # Ownership flipped DURING the install above: the preflight ran
-            # before it. Answered as the refusal it is, like every other write
-            # failure on this path.
-            return _agent_home_not_owned_response(server_id)
-        except PermissionError:
-            return _mcp_config_busy("mcp discover install")
-        except OSError:
-            return _mcp_write_failed("mcp discover install", "kirocrew.json")
+    await _rebuild_after_switch_on([server_id])
     _mark_live_sessions(request)
     state = request.app["state"]
     await agent_folders.announce_written(state)

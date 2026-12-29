@@ -98,24 +98,3 @@ async def test_toggle_reports_a_failed_agent_spec_write(
     assert spec.read_bytes() == before
     assert resp.status == status
     assert json.loads(resp.body).get("code") == code
-
-
-@pytest.mark.asyncio
-async def test_server_register_reports_a_failed_agent_spec_write(
-    sandbox: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The PUT route had no arm at all: a failed write now answers a coded 500."""
-    no_space = OSError(errno.ENOSPC, "No space left on device")
-    _agent_spec(tmp_path, monkeypatch, no_space, mounted=False)
-    monkeypatch.setattr(mcp_mod, "_sync_mcp_to_agent", _REAL_SYNC)
-    monkeypatch.setattr(mcp_mod, "_agent_home_not_owned", lambda _name: None)
-
-    try:
-        resp = await mcp_mod.api_mcp_server_detail(
-            _owner_request({"command": "node"}, match_info={"name": "srv"}, method="PUT")
-        )
-    except OSError as exc:  # main swallowed the write; a bare raise would be a 500 too
-        pytest.fail(f"register raised instead of answering: {exc}")
-
-    assert resp.status == 500
-    assert json.loads(resp.body).get("code") == "config_write_failed"

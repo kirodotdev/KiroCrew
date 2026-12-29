@@ -101,7 +101,7 @@ class TestToggleServer:
         resp = await mcp_mod.api_mcp_toggle(_request({"name": "srv", "enabled": True}))
         assert resp.status == 200
         assert "disabled" not in _read_global(sandbox)["srv"]
-        assert sandbox.synced == [("srv", True, False)]
+        assert sandbox.synced == []  # a switch on writes no spec: the rebuild does
 
     @pytest.mark.asyncio
     async def test_toggle_mutes_the_raw_slash_named_entry_the_row_stands_for(
@@ -184,7 +184,7 @@ class TestToggleServer:
         stored = json.loads(store.read_text(encoding="utf-8"))["mcpServers"]["custom"]
         assert stored == {"command": "run-me"}
         assert sandbox.global_json.exists() is global_exists
-        assert sandbox.synced == [("custom", False, False), ("custom", True, False)]
+        assert sandbox.synced == [("custom", False, False)]  # the switch on runs the rebuild
 
     @pytest.mark.asyncio
     async def test_store_only_toggle_lands_on_the_raw_alias_key(
@@ -320,7 +320,7 @@ class TestToggleServer:
         assert resp.status == 200
         assert "disabled" not in _read_global(sandbox)["srv"]
         assert store.read_bytes() == store_before
-        assert sandbox.synced == [("srv", True, False)]
+        assert sandbox.synced == []  # a switch on writes no spec: the rebuild does
 
     @pytest.mark.asyncio
     async def test_failed_global_write_leaves_the_store_mute_in_place(
@@ -611,7 +611,7 @@ class TestToggleAll:
         resp = await mcp_mod.api_mcp_toggle_all(_request({"enabled": True}))
         assert resp.status == 200
         assert "disabled" not in _read_global(sandbox)["a"]
-        assert sandbox.batched == [(["a"], True)]
+        assert sandbox.batched == []  # a switch on writes no spec: the rebuild does
 
     @pytest.mark.asyncio
     async def test_missing_global_file_reports_zero_servers(
@@ -1052,7 +1052,7 @@ class TestServerDetail:
             "args": ["s.js"],
             "env": {"K": "v"},
         }
-        assert sandbox.synced == [("srv", True, False)]
+        assert sandbox.synced == []  # a switch on writes no spec: the rebuild does
 
     @pytest.mark.asyncio
     async def test_put_logs_a_multi_line_command_as_one_line(

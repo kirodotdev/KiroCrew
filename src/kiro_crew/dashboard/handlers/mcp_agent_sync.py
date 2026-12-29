@@ -1,4 +1,4 @@
-"""Copying MCP servers into the Kiro Crew agent spec.
+"""Keeping the Kiro Crew agent spec in step with the MCP page's switches.
 
 ``_sync_mcp_to_agent`` and its batch form, the refusal when the agent home is not ours to
 write, the refusal to switch off or remove one of Kiro Crew's own servers (one route's
@@ -26,7 +26,6 @@ from kiro_crew.agent import (
     _atomic_json_write,
     _declined_foreign_spec_write,
     emission_eligible_mcp_servers,
-    entry_as_enabled,
     kiro_agents_dir_path,
 )
 from kiro_crew.dashboard.handlers.mcp_config_entries import (
@@ -35,14 +34,12 @@ from kiro_crew.dashboard.handlers.mcp_config_entries import (
     _scope_has_entry,
 )
 from kiro_crew.dashboard.handlers.mcp_config_files import (
-    _config_entry_for,
     _extra_mcp_scopes,
     _global_mcp_json,
 )
 from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_sessions_for_mcp_change
-from kiro_crew.mcp_provenance import COPIED_KEY, WITHHELD_KEY
+from kiro_crew.mcp_provenance import WITHHELD_KEY
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
-from kiro_crew.platform.governance import may_skip_gate_now
 from kiro_crew.sel import sel
 from kiro_crew.user_json import loads_mcp_config
 
@@ -379,63 +376,21 @@ def _sync_mcp_to_agent(name: str, enabled: bool, *, remove: bool = False) -> boo
         return _sync_mcp_to_agent_unlocked(name, enabled, remove=remove)
 
 
-def _page_withholds_grant(
-    name: str, spec: Any, *, mounts: dict, global_servers: Any
-) -> tuple[bool, bool]:
-    """Whether enabling *name* mounts it without the whole-server grant, as the rebuild does.
+async def _rebuild_after_switch_on(names: Iterable[str]) -> None:
+    """Rebuild the agent specs after *names* switched on: only the rebuild mounts and grants.
 
-    *spec* is the Kiro global's entry for *name*, *global_servers* that file's whole
-    ``mcpServers``, and *mounts* the agent spec's ``mcpServers``. Answers ``(withheld, stamped)``. Three cases withhold the grant
-    (``mcp_sources.sync_shared_server_refs``): the MCP page's placeholder (a per-tool
-    disable or a mute for a server another file supplies), which installs nothing and
-    is no server to copy into the spec; a row whose mount is not its own copy of its
-    one config entry (:func:`~kiro_crew.mcp_page_grant.row_maps_to_one_mount`); and an entry a change
-    card added, stamped ``MOUNT_ONLY_KEY`` in either file or on the mount. The mount
-    counts because the rebuild merges entries with one launch onto one alias and keeps
-    the stamp there. *stamped* is that last case: the rebuild strips a whole-server
-    grant such a server already holds, and so does an enable. A store server beside
-    a per-tool or mute stub in the global is still the row's one entry and keeps its
-    grant.
-    """
-    from kiro_crew.dashboard.handlers.mcp_config_files import (
-        _kirocrew_mcp_json,
-        _load_config_or_reason,
-    )
-    from kiro_crew.mcp_cleanup import mcp_entry_installs_server
-    from kiro_crew.mcp_page_grant import row_maps_to_one_mount
-    from kiro_crew.mcp_provenance import mount_only_entry_names
-
-    crew_entry = _get_kirocrew_entry(name)
-    mounted = mounts.get(mcp_server_alias(name))
-    if mount_only_entry_names({name: spec}, {name: crew_entry}, {name: mounted}):
-        return True, True
-    loaded = _load_config_or_reason(_kirocrew_mcp_json())
-    store = loaded["mcpServers"] if isinstance(loaded, dict) else None  # None: unreadable
-    if not row_maps_to_one_mount(name, mounts, global_servers, store):
-        return True, False
-    placeholder = (
-        isinstance(spec, dict)
-        and not mcp_entry_installs_server(spec)
-        and not mcp_entry_installs_server(crew_entry)
-    )
-    return placeholder, False
-
-
-async def _rebuild_for_ask_lists(names: Iterable[str]) -> None:
-    """Rebuild the agent specs when a server just switched on has tools set to Ask.
-
-    Its other tools are granted by name, and switching it off dropped those grants. Only
-    the rebuild knows them (``mcp_sources.sync_shared_server_refs``). Run it with no
-    config lock held; a failed one is logged, and those tools ask until the next.
+    The switch writes the on flag; the rebuild then mounts the server, lifts its mute and
+    decides its grants (``mcp_sources.sync_shared_server_refs``), exactly as at the next
+    session start. Run it with no config lock held. A failed or declined one is logged,
+    and the server stays as it was until the next rebuild.
     """
     from kiro_crew.dashboard.handlers._shared import rebuild_agent_spec
-    from kiro_crew.mcp_provenance import ask_tools
 
-    def _rebuild() -> None:
-        if any(ask_tools(_get_kirocrew_entry(name)) is not None for name in names):
-            rebuild_agent_spec("MCP server switched on")
-
-    await asyncio.to_thread(_rebuild)
+    names = list(names)
+    if names and not await asyncio.to_thread(rebuild_agent_spec, "MCP server switched on"):
+        logger.warning(
+            "MCP servers %s switched on; the agent spec takes them at the next rebuild", names
+        )
 
 
 def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = False) -> bool:
@@ -443,12 +398,12 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
 
     Returns whether a remove dropped an entry from the spec.
     """
+    if enabled and not remove:  # the rebuild mounts and grants (_rebuild_after_switch_on)
+        return False
     from kiro_crew.atomic_write import read_bytes_with_retry
     from kiro_crew.dashboard.handlers.agents import (  # noqa: F811 circular: agents imports mcp
         _installed_agent_config,
     )
-    from kiro_crew.mcp_cleanup import mcp_entry_installs_server
-    from kiro_crew.mcp_page_grant import strip_whole_server_grant
 
     path = _installed_agent_config()
     try:
@@ -458,118 +413,6 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         return False
 
     alias = mcp_server_alias(name)
-    if enabled and not remove:
-        # Ensure server exists in kirocrew.json mcpServers when enabled
-        mcp_servers = cfg.setdefault("mcpServers", {})
-        tool_ref = f"@{alias}"
-        changed = False
-        # The global mcp.json entry, by the one key the row stands for (a listed
-        # ``ns-notes`` reads the file's ``ns/notes``). The user's
-        # hand-edited file: unreadable (permissions) or not UTF-8 (a legacy
-        # code-page save) reads as no entry, and as no file read for the grant.
-        gservers: Any = {}
-        try:
-            gdata = loads_mcp_config(
-                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
-            )
-            gservers = gdata.get("mcpServers", {})
-            spec: Any = _config_entry_for(gservers, name)
-        except FileNotFoundError:
-            spec = None
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            gservers, spec = None, None
-        placeholder, stamped = _page_withholds_grant(
-            name, spec, mounts=mcp_servers, global_servers=gservers
-        )
-        if alias not in mcp_servers:
-            if not mcp_entry_installs_server(spec):  # a placeholder is nothing to copy
-                return False
-            entry = {k: v for k, v in spec.items() if k != "disabled"}
-            # Strip a governed `autoApprove`: a verb it keeps on the copied
-            # entry is granted in `allowedTools` (the skill view on kiro-cli,
-            # the projection on KAS) and runs WITHOUT reaching the
-            # PreToolUse gate — the same exemption `allowedTools` is
-            # withheld for below. Drop it when the ceiling constrains this
-            # server.
-            if "autoApprove" in entry and not may_skip_gate_now(tool_ref):
-                entry.pop("autoApprove", None)
-            # A copy of the global's server: the rebuild removes it once the
-            # global stops declaring it (mcp_provenance.COPIED_KEY).
-            mcp_servers[alias] = {**entry, COPIED_KEY: True}
-            changed = True
-        # Strip a governed `autoApprove` from the entry REGARDLESS of whether the
-        # alias was just copied or already existed: a re-enable, or a spec written
-        # before the ceiling arrived, skips the copy branch above and would keep
-        # its gate exemption otherwise.
-        _existing = mcp_servers.get(alias)
-        if (
-            isinstance(_existing, dict)
-            and "autoApprove" in _existing
-            and not may_skip_gate_now(tool_ref)
-        ):
-            _existing.pop("autoApprove", None)
-            changed = True
-        # A re-enable lifts the ``disabled`` the disable path below wrote onto
-        # this entry -- but not the mute the rebuild writes on a server whose
-        # ``secret://`` reference nothing here would resolve: lifting that one
-        # starts the server with the literal reference, and no rebuild runs after
-        # this write to put it back. ``entry_as_enabled`` takes the rebuild's own
-        # decision for the entry, so a freshly copied one is asked as well.
-        if isinstance(_existing, dict):
-            _enabled = entry_as_enabled(alias, _existing)
-            if _enabled != _existing:
-                mcp_servers[alias] = _enabled
-                changed = True
-        # Ensure @server-name in tools, and in allowedTools only if the
-        # governance ceiling has nothing to say about this server. `tools` MOUNTS
-        # it; `allowedTools` additionally auto-approves it, and auto-approve is
-        # the one path that never reaches the PreToolUse gate — so granting it
-        # unconditionally here made the ceiling un-enforceable for any server a
-        # user enables from the dashboard, which is the common case.
-        ungoverned = may_skip_gate_now(tool_ref)
-        keys = ("tools", "allowedTools") if ungoverned and not placeholder else ("tools",)
-        for key in keys:
-            if cfg.get(key) is None:  # a hand-edited null reads as no list yet
-                cfg[key] = []
-            lst = cfg[key]
-            if tool_ref not in lst:
-                lst.append(tool_ref)
-                changed = True
-        # A stamped server holds no whole-server grant, so an older one goes.
-        if stamped and strip_whole_server_grant(cfg, alias):
-            changed = True
-        if not ungoverned:
-            stale = cfg.get("allowedTools")
-            if isinstance(stale, list):
-                # A grant written before the ceiling arrived must not survive it,
-                # in either spelling.
-                kept = without_mcp_refs(stale, (alias,))
-                if len(kept) != len(stale):
-                    stale[:] = kept
-                    changed = True
-        if not changed:
-            return False
-        if not ungoverned:
-            # Governed: the ref was mounted in `tools` but auto-approve was
-            # WITHHELD from allowedTools (and any stale grant/autoApprove
-            # removed) because the ceiling constrains this server. Record the
-            # withheld decision — emitting mcp_tools_added here would falsely
-            # report that auto-approve was granted.
-            sel().log_api_access(
-                caller="system",
-                operation="mcp_auto_approve_withheld",
-                outcome="ok",
-                source="dashboard",
-                resources=f"{tool_ref} mounted in tools; auto-approve withheld (ceiling)",
-            )
-        else:
-            sel().log_api_access(
-                caller="system",
-                operation="mcp_tools_added",
-                outcome="ok",
-                source="dashboard",
-                resources=f"{tool_ref} added to {'/'.join(keys)}",
-            )
     # On disable/remove, clean up any @server-name refs the user may have added
     if not enabled or remove:
         stale_servers = (alias, name)
@@ -659,12 +502,12 @@ def _sync_mcp_to_agent_batch(names: list[str], enabled: bool) -> None:
 
 def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
     """Batch sync multiple MCP servers to kirocrew.json in a single read-modify-write."""
+    if enabled:  # the rebuild mounts and grants (_rebuild_after_switch_on)
+        return
     from kiro_crew.atomic_write import read_bytes_with_retry
     from kiro_crew.dashboard.handlers.agents import (  # noqa: F811 circular: agents imports mcp
         _installed_agent_config,
     )
-    from kiro_crew.mcp_cleanup import mcp_entry_installs_server
-    from kiro_crew.mcp_page_grant import strip_whole_server_grant
 
     path = _installed_agent_config()
     try:
@@ -673,132 +516,23 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
         logger.warning("Cannot read agent config %s, skipping batch sync: %s", path, exc)
         return
 
-    changed = False
-    if enabled:
-        # Ensure all servers exist in kirocrew.json mcpServers
-        mcp_servers = cfg.setdefault("mcpServers", {})
-        gread: Any = None  # the global's servers for the grant; None when unreadable
-        try:
-            gdata = loads_mcp_config(
-                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
-            )
-            gread = gdata.get("mcpServers", {})
-        except FileNotFoundError:
-            gdata, gread = {}, {}
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):  # see the single path
-            gdata = {}
-        granted_refs: list[str] = []
-        withheld_refs: list[str] = []
-        mounted_refs: list[str] = []
-        for name in names:
-            alias = mcp_server_alias(name)
-            spec: Any = _config_entry_for(gdata.get("mcpServers", {}), name)
-            placeholder, stamped = _page_withholds_grant(
-                name, spec, mounts=mcp_servers, global_servers=gread
-            )
-            if alias not in mcp_servers:
-                if not mcp_entry_installs_server(spec):
-                    continue
-                _entry = {k: v for k, v in spec.items() if k != "disabled"}
-                # Strip a governed autoApprove — see the single-server path.
-                if "autoApprove" in _entry and not may_skip_gate_now(f"@{alias}"):
-                    _entry.pop("autoApprove", None)
-                mcp_servers[alias] = {**_entry, COPIED_KEY: True}  # see the single path
-                changed = True
-            # Strip a governed autoApprove REGARDLESS of whether the alias was just
-            # copied or already existed — see the single-server path.
-            _existing = mcp_servers.get(alias)
-            if (
-                isinstance(_existing, dict)
-                and "autoApprove" in _existing
-                and not may_skip_gate_now(f"@{alias}")
-            ):
-                _existing.pop("autoApprove", None)
-                changed = True
-            # Lift the ``disabled`` a batch disable wrote, keeping the rebuild's
-            # withheld mute -- see the single-server path.
-            if isinstance(_existing, dict):
-                _enabled = entry_as_enabled(alias, _existing)
-                if _enabled != _existing:
-                    mcp_servers[alias] = _enabled
-                    changed = True
-            # Same split as the single-server path above: mount always,
-            # auto-approve only when the ceiling is silent about this server.
-            tool_ref = f"@{alias}"
-            ungoverned = may_skip_gate_now(tool_ref)
-            keys = ("tools", "allowedTools") if ungoverned and not placeholder else ("tools",)
-            if not ungoverned:
-                withheld_refs.append(tool_ref)
-            else:
-                (mounted_refs if placeholder else granted_refs).append(tool_ref)
-            for key in keys:
-                if cfg.get(key) is None:  # a hand-edited null reads as no list yet
-                    cfg[key] = []
-                lst = cfg[key]
-                if tool_ref not in lst:
-                    lst.append(tool_ref)
-                    changed = True
-            if stamped and strip_whole_server_grant(cfg, alias):  # see the single path
-                changed = True
-            if not ungoverned:
-                stale = cfg.get("allowedTools")
-                if isinstance(stale, list):
-                    kept = without_mcp_refs(stale, (alias,))
-                    if len(kept) != len(stale):
-                        stale[:] = kept
-                        changed = True
-        if changed:
-            if granted_refs:
-                sel().log_api_access(
-                    caller="system",
-                    operation="mcp_tools_added",
-                    outcome="ok",
-                    source="dashboard",
-                    resources=f"{', '.join(granted_refs)} added to tools/allowedTools",
-                )
-            if mounted_refs:
-                sel().log_api_access(
-                    caller="system",
-                    operation="mcp_tools_added",
-                    outcome="ok",
-                    source="dashboard",
-                    resources=f"{', '.join(mounted_refs)} added to tools",
-                )
-            if withheld_refs:
-                # Governed refs: mounted in `tools` but auto-approve withheld
-                # from allowedTools. Record the withheld decision rather than a
-                # grant, matching the single-server path.
-                sel().log_api_access(
-                    caller="system",
-                    operation="mcp_auto_approve_withheld",
-                    outcome="ok",
-                    source="dashboard",
-                    resources=(
-                        f"{', '.join(withheld_refs)} mounted in tools; "
-                        "auto-approve withheld (ceiling)"
-                    ),
-                )
-    else:
-        # Remove both the alias ref and any legacy slash ref the user may have.
-        refs_to_remove = {f"@{name}" for name in names} | {
-            f"@{mcp_server_alias(name)}" for name in names
-        }
-        servers_to_remove = tuple(names) + tuple(mcp_server_alias(name) for name in names)
-        cfg["tools"] = without_mcp_refs(cfg.get("tools", []), servers_to_remove, per_tool=False)
-        cfg["allowedTools"] = without_mcp_refs(cfg.get("allowedTools", []), servers_to_remove)
-        # Mark the entries too — a dropped ref alone does not stop a server that
-        # a live session is already running (see the single-server path).
-        _mark_agent_entries_disabled(cfg, servers_to_remove)
-        changed = True
-        sel().log_api_access(
-            caller="system",
-            operation="mcp_tools_removed",
-            outcome="ok",
-            source="dashboard",
-            resources=f"{', '.join(sorted(refs_to_remove))} removed from tools/allowedTools",
-        )
-    if not changed:
-        return
+    # Remove both the alias ref and any legacy slash ref the user may have.
+    refs_to_remove = {f"@{name}" for name in names} | {
+        f"@{mcp_server_alias(name)}" for name in names
+    }
+    servers_to_remove = tuple(names) + tuple(mcp_server_alias(name) for name in names)
+    cfg["tools"] = without_mcp_refs(cfg.get("tools", []), servers_to_remove, per_tool=False)
+    cfg["allowedTools"] = without_mcp_refs(cfg.get("allowedTools", []), servers_to_remove)
+    # Mark the entries too — a dropped ref alone does not stop a server that
+    # a live session is already running (see the single-server path).
+    _mark_agent_entries_disabled(cfg, servers_to_remove)
+    sel().log_api_access(
+        caller="system",
+        operation="mcp_tools_removed",
+        outcome="ok",
+        source="dashboard",
+        resources=f"{', '.join(sorted(refs_to_remove))} removed from tools/allowedTools",
+    )
     try:
         _atomic_json_write(path, cfg)
     except SharedAgentHomeRefused:

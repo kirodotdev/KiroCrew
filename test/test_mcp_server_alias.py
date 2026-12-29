@@ -443,27 +443,6 @@ class TestNormalizeMcpServerKeys:
 
 
 class TestSyncMcpToAgentSlashName:
-    def test_enabling_slash_server_writes_alias_key_and_ref(self, tmp_path, monkeypatch):
-        import kiro_crew.dashboard.handlers.agents as agents_mod
-        from kiro_crew.dashboard.handlers import mcp as mcp_mod
-
-        agent_path = tmp_path / "kirocrew.json"
-        agent_path.write_text(json.dumps({"mcpServers": {}, "tools": [], "allowedTools": []}))
-        global_path = tmp_path / "global_mcp.json"
-        global_path.write_text(
-            json.dumps({"mcpServers": {"npm:@playwright/mcp": {"command": "npx", "args": ["x"]}}})
-        )
-        monkeypatch.setattr(agents_mod, "_installed_agent_config", lambda: agent_path)
-        monkeypatch.setattr(mcp_mod, "_GLOBAL_MCP_JSON", global_path)
-
-        mcp_mod._sync_mcp_to_agent("npm:@playwright/mcp", enabled=True)
-
-        cfg = json.loads(agent_path.read_text(encoding="utf-8"))
-        assert "playwright-mcp" in cfg["mcpServers"]
-        assert "npm:@playwright/mcp" not in cfg["mcpServers"]
-        assert "@playwright-mcp" in cfg["tools"]
-        assert "@playwright-mcp" in cfg["allowedTools"]
-        assert "@npm:@playwright/mcp" not in cfg["tools"]
 
     def test_removing_slash_server_strips_alias_and_legacy_refs(self, tmp_path, monkeypatch):
         import kiro_crew.dashboard.handlers.agents as agents_mod

@@ -113,25 +113,10 @@ async def api_capability_mcp_install(request: web.Request) -> web.Response:
             return web.json_response({"error": (res.message or "install failed")[:500]}, status=500)
         from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402 circular: mcp imports agents
             _mark_live_sessions,
-            _sync_mcp_to_agent,
+            _rebuild_after_switch_on,
         )
 
-        async with _get_config_lock():
-            # Off the loop: _sync_mcp_to_agent acquires bridges' synchronous
-            # _mcp_lock and does a full RMW of kirocrew.json. If a concurrent app
-            # registration holds that lock, a direct call would block the gateway
-            # loop until it releases. Every other caller offloads — match it.
-            try:
-                await asyncio.to_thread(_sync_mcp_to_agent, server_id, True)
-            except SharedAgentHomeRefused:
-                # Reached only when ownership flipped DURING the package call
-                # above: the preflight ran before it. Answered as the refusal it
-                # is, like every other write failure on this path.
-                from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402 circular
-                    _agent_home_not_owned_response,
-                )
-
-                return _agent_home_not_owned_response(server_id)
+        await _rebuild_after_switch_on([server_id])
         _mark_live_sessions(request)
         state: DashboardState = request.app["state"]
         from kiro_crew.dashboard import agent_folders

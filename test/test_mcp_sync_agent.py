@@ -622,42 +622,6 @@ class TestSidecarStdioWritesAreGatedToo:
 
 
 class TestSyncMcpToAgent:
-    def test_enable_adds_server_and_tool_refs(self, mcp_env):
-        agent_cfg, _ = mcp_env
-        from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
-
-        _sync_mcp_to_agent("slack-mcp", enabled=True)
-        cfg = _load(agent_cfg)
-        assert "slack-mcp" in cfg["mcpServers"]
-        assert "@slack-mcp" in cfg["tools"]
-        assert "@slack-mcp" in cfg["allowedTools"]
-
-    def test_enable_preserves_existing_server(self, mcp_env):
-        agent_cfg, _ = mcp_env
-        from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
-
-        _sync_mcp_to_agent("builder-mcp", enabled=True)
-        cfg = _load(agent_cfg)
-        assert cfg["mcpServers"]["builder-mcp"] == {"command": "builder-mcp"}
-
-    def test_enable_strips_disabled_key(self, mcp_env):
-        agent_cfg, mcp_json = mcp_env
-        d = json.loads(mcp_json.read_text(encoding="utf-8"))
-        d["mcpServers"]["slack-mcp"]["disabled"] = True
-        mcp_json.write_text(json.dumps(d))
-        from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
-
-        _sync_mcp_to_agent("slack-mcp", enabled=True)
-        cfg = _load(agent_cfg)
-        assert "disabled" not in cfg["mcpServers"]["slack-mcp"]
-
-    def test_enable_noop_when_already_present(self, mcp_env):
-        agent_cfg, _ = mcp_env
-        from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
-
-        _sync_mcp_to_agent("builder-mcp", enabled=True)
-        cfg = _load(agent_cfg)
-        assert cfg["tools"].count("@builder-mcp") == 1
 
     def test_disable_removes_tool_refs(self, mcp_env):
         agent_cfg, _ = mcp_env
@@ -703,16 +667,6 @@ class TestSyncMcpToAgent:
         _sync_mcp_to_agent("builder-mcp", enabled=False)
         assert _load(agent_cfg)["mcpServers"]["builder-mcp"] == "builder-mcp"
 
-    def test_reenable_lifts_the_disabled_marker(self, mcp_env):
-        agent_cfg, _ = mcp_env
-        from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
-
-        _sync_mcp_to_agent("builder-mcp", enabled=False)
-        _sync_mcp_to_agent("builder-mcp", enabled=True)
-        cfg = _load(agent_cfg)
-        assert "disabled" not in cfg["mcpServers"]["builder-mcp"]
-        assert "@builder-mcp" in cfg["tools"]
-
     def test_remove_does_not_leave_a_disabled_ghost(self, mcp_env):
         agent_cfg, _ = mcp_env
         from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
@@ -728,27 +682,8 @@ class TestSyncMcpToAgent:
         cfg = _load(agent_cfg)
         assert "builder-mcp" not in cfg["mcpServers"]
 
-    def test_enable_returns_early_on_missing_mcp_json(self, mcp_env):
-        agent_cfg, mcp_json = mcp_env
-        mcp_json.unlink()
-        from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
-
-        _sync_mcp_to_agent("slack-mcp", enabled=True)
-        cfg = _load(agent_cfg)
-        assert "slack-mcp" not in cfg.get("mcpServers", {})
-
 
 class TestSyncMcpToAgentBatch:
-    def test_enable_adds_multiple_servers(self, mcp_env):
-        agent_cfg, _ = mcp_env
-        from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_batch
-
-        _sync_mcp_to_agent_batch(["slack-mcp", "outlook-mcp"], enabled=True)
-        cfg = _load(agent_cfg)
-        assert "slack-mcp" in cfg["mcpServers"]
-        assert "outlook-mcp" in cfg["mcpServers"]
-        assert "@slack-mcp" in cfg["tools"]
-        assert "@outlook-mcp" in cfg["allowedTools"]
 
     def test_disable_removes_multiple_tool_refs(self, mcp_env):
         agent_cfg, _ = mcp_env
@@ -758,52 +693,22 @@ class TestSyncMcpToAgentBatch:
         cfg = _load(agent_cfg)
         assert "@builder-mcp" not in cfg["tools"]
 
-    def test_batch_disable_marks_entries_and_reenable_lifts(self, mcp_env):
+    @pytest.mark.parametrize("name", ["builder-mcp", "slack-mcp", "missing"])
+    @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+    def test_enable_never_writes_the_spec(self, mcp_env, batch, name):
+        """Only the rebuild mounts and grants a switched-on server."""
         agent_cfg, _ = mcp_env
-        from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_batch
+        from kiro_crew.dashboard.handlers.mcp import (
+            _sync_mcp_to_agent,
+            _sync_mcp_to_agent_batch,
+        )
 
-        _sync_mcp_to_agent_batch(["slack-mcp"], enabled=True)
-        _sync_mcp_to_agent_batch(["builder-mcp", "slack-mcp"], enabled=False)
-        cfg = _load(agent_cfg)
-        assert cfg["mcpServers"]["builder-mcp"]["disabled"] is True
-        assert cfg["mcpServers"]["slack-mcp"]["disabled"] is True
-
-        _sync_mcp_to_agent_batch(["builder-mcp", "slack-mcp"], enabled=True)
-        cfg = _load(agent_cfg)
-        assert "disabled" not in cfg["mcpServers"]["builder-mcp"]
-        assert "disabled" not in cfg["mcpServers"]["slack-mcp"]
-        assert "@builder-mcp" in cfg["tools"]
-        assert "@slack-mcp" in cfg["tools"]
-
-    def test_enable_with_missing_mcp_json_still_adds_tool_refs(self, mcp_env):
-        """Post #15 fix: existing servers get tool refs even when mcp.json missing."""
-        agent_cfg, mcp_json = mcp_env
-        mcp_json.unlink()
-        from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_batch
-
-        _sync_mcp_to_agent_batch(["builder-mcp"], enabled=True)
-        cfg = _load(agent_cfg)
-        # builder-mcp already in mcpServers, should still get tool ref
-        assert "@builder-mcp" in cfg["tools"]
-
-    def test_enable_skips_invalid_spec(self, mcp_env):
-        agent_cfg, mcp_json = mcp_env
-        d = json.loads(mcp_json.read_text(encoding="utf-8"))
-        d["mcpServers"]["bad-server"] = "not-a-dict"
-        mcp_json.write_text(json.dumps(d))
-        from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_batch
-
-        _sync_mcp_to_agent_batch(["bad-server"], enabled=True)
-        cfg = _load(agent_cfg)
-        assert "bad-server" not in cfg["mcpServers"]
-
-    def test_noop_returns_without_write(self, mcp_env):
-        agent_cfg, _ = mcp_env
-        from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_batch
-
-        _sync_mcp_to_agent_batch(["builder-mcp"], enabled=True)
-        cfg = _load(agent_cfg)
-        assert "@builder-mcp" in cfg["tools"]
+        before = agent_cfg.read_bytes()
+        if batch:
+            _sync_mcp_to_agent_batch([name], enabled=True)
+        else:
+            _sync_mcp_to_agent(name, enabled=True)
+        assert agent_cfg.read_bytes() == before
 
 
 class TestAimMcpInstallSync:
@@ -823,7 +728,7 @@ class TestAimMcpInstallSync:
         return m
 
     @pytest.mark.asyncio
-    async def test_install_calls_sync(self):
+    async def test_install_runs_the_rebuild(self):
         req = MagicMock()
         req.json = AsyncMock(return_value={"server_id": "meetings-mcp"})
         req.app = {"state": MagicMock()}
@@ -832,12 +737,14 @@ class TestAimMcpInstallSync:
                 "kiro_crew.dashboard.handlers.agents._capability_manager",
                 return_value=self._mgr(ok=True),
             ),
-            patch("kiro_crew.dashboard.handlers.mcp._sync_mcp_to_agent") as mock_sync,
+            patch(
+                "kiro_crew.dashboard.handlers.mcp._rebuild_after_switch_on", new_callable=AsyncMock
+            ) as mock_rebuild,
         ):
             resp = await api_capability_mcp_install(req)
 
         assert resp.status == 200
-        mock_sync.assert_called_once_with("meetings-mcp", True)
+        mock_rebuild.assert_awaited_once_with(["meetings-mcp"])
 
     @pytest.mark.asyncio
     async def test_install_no_sync_on_aim_failure(self):
@@ -894,8 +801,8 @@ class TestAimMcpInstallSync:
 class TestApiMcpSyncToolsUpdate:
 
     @pytest.mark.asyncio
-    async def test_sync_adds_tools_for_discovered_servers(self, mcp_env):
-        """api_mcp_sync should call _sync_mcp_to_agent_batch for new servers."""
+    async def test_sync_rebuilds_for_discovered_servers(self, mcp_env):
+        """api_mcp_sync runs the rebuild for new servers; it writes no spec itself."""
         from kiro_crew.dashboard.handlers.mcp import api_mcp_sync
 
         agent_cfg, _ = mcp_env
@@ -923,8 +830,8 @@ class TestApiMcpSyncToolsUpdate:
             patch("kiro_crew.dashboard.handlers.mcp._get_mcp_lock") as mock_lock,
             patch("kiro_crew.dashboard.handlers.mcp._write_mcp_json"),
             patch(
-                "kiro_crew.dashboard.handlers.mcp._sync_mcp_to_agent_batch",
-            ) as mock_batch,
+                "kiro_crew.dashboard.handlers.mcp._rebuild_after_switch_on", new_callable=AsyncMock
+            ) as mock_rebuild,
             patch(
                 "kiro_crew.dashboard.handlers.sessions._reset_all_sessions",
                 new_callable=AsyncMock,
@@ -935,7 +842,8 @@ class TestApiMcpSyncToolsUpdate:
             resp = await api_mcp_sync(req)
 
         assert resp.status == 200
-        mock_batch.assert_called_once_with(["aws-outlook-mcp"], enabled=True)
+        mock_rebuild.assert_awaited_once()
+        assert list(mock_rebuild.await_args.args[0]) == ["aws-outlook-mcp"]
 
     @pytest.mark.asyncio
     async def test_sync_survives_a_malformed_discovered_header_map(self, mcp_env):
@@ -1426,124 +1334,6 @@ class TestSyncSharesTheFileLockWithBridges:
             assert "_mcp_lock(target=_installed_agent_config())" in src, fn.__name__
 
 
-class TestSyncStripsGovernedAutoApprove:
-    """Copying a global MCP server into kirocrew.json must not carry a governed
-    `autoApprove`: kiro-cli honours it on the copy and auto-approves the server
-    without ever reaching the PreToolUse gate."""
-
-    def test_single_sync_strips_autoapprove_when_governed(self) -> None:
-        import inspect
-
-        from kiro_crew.dashboard.handlers import mcp
-
-        src = inspect.getsource(mcp._sync_mcp_to_agent_unlocked)
-        assert 'entry.pop("autoApprove", None)' in src
-        assert "not may_skip_gate_now(tool_ref)" in src
-
-    def test_batch_sync_strips_autoapprove_when_governed(self) -> None:
-        import inspect
-
-        from kiro_crew.dashboard.handlers import mcp
-
-        src = inspect.getsource(mcp._sync_mcp_to_agent_batch_unlocked)
-        assert '_entry.pop("autoApprove", None)' in src
-
-
-class TestSyncStripsPreExistingGovernedAutoApprove:
-    """A governed autoApprove must be stripped even when the alias ALREADY exists
-    in kirocrew.json (re-enable, or a spec written before the ceiling): the copy
-    branch only runs for a brand-new alias."""
-
-    def test_existing_entry_autoapprove_is_stripped(self, mcp_env, monkeypatch):
-        agent_cfg, _ = mcp_env
-        import kiro_crew.dashboard.handlers.mcp as mcp
-        from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent, mcp_server_alias
-
-        alias = mcp_server_alias("slack-mcp")
-        cfg = _load(agent_cfg)
-        cfg.setdefault("mcpServers", {})[alias] = {"command": "x", "autoApprove": ["danger"]}
-        agent_cfg.write_text(json.dumps(cfg))
-        monkeypatch.setattr(mcp, "may_skip_gate_now", lambda ref: False)  # governed
-
-        _sync_mcp_to_agent("slack-mcp", enabled=True)
-        out = _load(agent_cfg)
-        assert "autoApprove" not in out["mcpServers"][alias], "governed grant must be stripped"
-
-
-class TestGovernedSyncAuditsWithheld:
-    """A governed enable withholds auto-approve (mounts in `tools`, keeps the
-    ref OUT of allowedTools). The SEL audit must record that WITHHELD decision,
-    not a grant — logging mcp_tools_added there falsely reports the opposite.
-    """
-
-    class _SelRec:
-        def __init__(self) -> None:
-            self.events: list[dict] = []
-
-        def log_api_access(self, **kw) -> None:
-            self.events.append(kw)
-
-        def ops(self) -> set[str]:
-            return {e.get("operation") for e in self.events}
-
-    def test_single_governed_emits_withheld_not_added(self, mcp_env, monkeypatch):
-        agent_cfg, _ = mcp_env
-        import kiro_crew.dashboard.handlers.mcp as mcp
-        from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent, mcp_server_alias
-
-        rec = self._SelRec()
-        monkeypatch.setattr(mcp, "sel", lambda: rec)
-        monkeypatch.setattr(mcp, "may_skip_gate_now", lambda ref: False)  # governed
-
-        _sync_mcp_to_agent("slack-mcp", enabled=True)
-
-        ref = f"@{mcp_server_alias('slack-mcp')}"
-        out = _load(agent_cfg)
-        assert ref in out.get("tools", [])  # mounted
-        assert ref not in out.get("allowedTools", [])  # auto-approve withheld
-        assert "mcp_auto_approve_withheld" in rec.ops()
-        assert "mcp_tools_added" not in rec.ops()
-
-    def test_single_ungoverned_still_emits_added(self, mcp_env, monkeypatch):
-        agent_cfg, _ = mcp_env
-        import kiro_crew.dashboard.handlers.mcp as mcp
-        from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent, mcp_server_alias
-
-        rec = self._SelRec()
-        monkeypatch.setattr(mcp, "sel", lambda: rec)
-        monkeypatch.setattr(mcp, "may_skip_gate_now", lambda ref: True)  # ungoverned
-
-        _sync_mcp_to_agent("slack-mcp", enabled=True)
-
-        ref = f"@{mcp_server_alias('slack-mcp')}"
-        out = _load(agent_cfg)
-        assert ref in out.get("allowedTools", [])
-        assert "mcp_tools_added" in rec.ops()
-        assert "mcp_auto_approve_withheld" not in rec.ops()
-
-    def test_batch_governed_emits_withheld_not_added(self, mcp_env, monkeypatch):
-        agent_cfg, _ = mcp_env
-        import kiro_crew.dashboard.handlers.mcp as mcp
-        from kiro_crew.dashboard.handlers.mcp import (
-            _sync_mcp_to_agent_batch,
-            mcp_server_alias,
-        )
-
-        rec = self._SelRec()
-        monkeypatch.setattr(mcp, "sel", lambda: rec)
-        monkeypatch.setattr(mcp, "may_skip_gate_now", lambda ref: False)  # governed
-
-        _sync_mcp_to_agent_batch(["slack-mcp", "outlook-mcp"], enabled=True)
-
-        out = _load(agent_cfg)
-        for name in ("slack-mcp", "outlook-mcp"):
-            ref = f"@{mcp_server_alias(name)}"
-            assert ref in out.get("tools", [])
-            assert ref not in out.get("allowedTools", [])
-        assert "mcp_auto_approve_withheld" in rec.ops()
-        assert "mcp_tools_added" not in rec.ops()
-
-
 class TestCapabilityInstallOffloadsTheLockedSync:
     """_sync_mcp_to_agent takes bridges' synchronous _mcp_lock for a full
     kirocrew.json RMW. Called directly on the event loop it freezes the gateway
@@ -1727,27 +1517,5 @@ class TestRemovalDropsPerToolGrants:
         from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_batch
 
         _sync_mcp_to_agent_batch(["builder-mcp"], enabled=False)
-        cfg = _load(agent_cfg)
-        assert cfg["allowedTools"] == ["@builder-mcp-extra", "@builder-mcp-extra/run", "fs_read"]
-
-    def test_withheld_auto_approve_drops_per_tool_grants(self, mcp_env, monkeypatch):
-        agent_cfg, _ = mcp_env
-        _seed_per_tool_grants(agent_cfg)
-        monkeypatch.setattr(
-            "kiro_crew.dashboard.handlers.mcp.may_skip_gate_now",
-            lambda ref: not ref.startswith("@builder-mcp") or ref.startswith("@builder-mcp-"),
-        )
-        from kiro_crew.dashboard.handlers.mcp import (
-            _sync_mcp_to_agent,
-            _sync_mcp_to_agent_batch,
-        )
-
-        _sync_mcp_to_agent("builder-mcp", enabled=True)
-        cfg = _load(agent_cfg)
-        assert cfg["allowedTools"] == ["@builder-mcp-extra", "@builder-mcp-extra/run", "fs_read"]
-        assert "@builder-mcp" in cfg["tools"]
-
-        _seed_per_tool_grants(agent_cfg)
-        _sync_mcp_to_agent_batch(["builder-mcp"], enabled=True)
         cfg = _load(agent_cfg)
         assert cfg["allowedTools"] == ["@builder-mcp-extra", "@builder-mcp-extra/run", "fs_read"]

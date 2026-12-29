@@ -957,12 +957,12 @@ def _rewrite_single_spec(
     # so a server already wrapped above is never duplicated here.
     #
     # Match the per-agent copy under EITHER its raw key or the slash-free alias
-    # kiro requires: _sync_mcp_to_agent stores synced servers under
+    # kiro requires: the agent-spec rebuild stores servers under
     # mcp_server_alias(name) (e.g. "npm:@playwright/mcp" -> "playwright-mcp")
     # while settings keeps the raw key. Normalising both sides prevents
     # injecting a redundant second wrapped entry for slash-named servers, and
     # injecting under the alias keeps the entry @-referenceable in tools/
-    # allowedTools, mirroring how _sync_mcp_to_agent writes it.
+    # allowedTools, mirroring how the rebuild writes it.
     for name, entry in inject.items():
         alias = mcp_server_alias(name)
         if name in UNPOOLABLE_SERVERS or alias in UNPOOLABLE_SERVERS:

@@ -6142,7 +6142,6 @@
 0.618 test/test_mate_write_lost_reply.py
 6.094 test/test_materialization_restamp_probe.py
 0.156 test/test_mcp_agent_spec_write_failure.py
-0.075 test/test_mcp_agent_sync_null_tools.py
 0.139 test/test_mcp_agent_sync_unreadable_global.py
 0.248 test/test_mcp_all_on_record.py
 1.322 test/test_mcp_api_base_resolution.py
@@ -6566,7 +6565,6 @@
 0.170 test/test_mcp_stub_migration.py
 0.467 test/test_mcp_stub_overrides.py
 3.246 test/test_mcp_sync_agent.py
-0.196 test/test_mcp_sync_agent_placeholder.py
 10.724 test/test_mcp_sync_declared_path_moves_command.py
 1.547 test/test_mcp_sync_disabled_false_converges.py
 3.819 test/test_mcp_sync_unreadable_spec_reports.py

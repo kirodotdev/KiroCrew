@@ -633,42 +633,6 @@ def test_a_pattern_the_gate_applies_always_withholds_the_static_grant(pattern: s
 # ── dashboard enable: the same chokepoint withholds the grant ────────────────
 
 
-def test_dashboard_enable_withholds_the_grant_for_a_named_server(tmp_path, monkeypatch) -> None:
-    from unittest.mock import patch
-
-    from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
-
-    agent_cfg = tmp_path / "kirocrew.json"
-    agent_cfg.write_text(
-        json.dumps({"name": "kirocrew", "mcpServers": {}, "tools": [], "allowedTools": []})
-    )
-    mcp_json = tmp_path / "mcp.json"
-    mcp_json.write_text(
-        json.dumps(
-            {
-                "mcpServers": {
-                    "atlassian": {"command": "atl", "autoApprove": ["createJiraIssue"]},
-                    "github": {"command": "gh"},
-                }
-            }
-        )
-    )
-    _patterns(monkeypatch, ("@atlassian",))
-    with (
-        patch("kiro_crew.dashboard.handlers.mcp._GLOBAL_MCP_JSON", mcp_json),
-        patch(
-            "kiro_crew.dashboard.handlers.agents._installed_agent_config", return_value=agent_cfg
-        ),
-    ):
-        _sync_mcp_to_agent("atlassian", enabled=True)
-        _sync_mcp_to_agent("github", enabled=True)
-    cfg = json.loads(agent_cfg.read_text(encoding="utf-8"))
-    assert "@atlassian" in cfg["tools"]
-    assert "@atlassian" not in cfg["allowedTools"]
-    assert "autoApprove" not in cfg["mcpServers"]["atlassian"]
-    assert "@github" in cfg["allowedTools"]
-
-
 # ── gate: a confirm match outranks an operator grant ─────────────────────────
 
 

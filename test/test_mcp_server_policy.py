@@ -490,14 +490,6 @@ def test_a_refused_server_with_no_program_comes_back_once_neither_stops_it(
     assert state(found=True) == (None, None, None)
 
 
-def test_switching_a_refused_server_on_writes_it_off() -> None:
-    _policy(DENY)
-    live = mcp_sources.entry_as_enabled("docs", {**BAD, "disabled": True})
-    assert live["disabled"] is True
-    assert live[mcp_provenance.WITHHELD_KEY] == mcp_provenance.WITHHELD_BY_POLICY
-    assert mcp_sources.entry_as_enabled("files", {**GOOD, "disabled": True}) == GOOD
-
-
 # ── the other starts ──
 
 

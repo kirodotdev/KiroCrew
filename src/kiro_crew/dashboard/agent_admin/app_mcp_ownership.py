@@ -99,9 +99,9 @@ def _drop_unbacked_app_entries(
     THE REGION IS RESERVED FROM THIS ENDPOINT, not owned by a single writer, and
     the distinction is worth stating because the weaker claim is false. Two paths
     legitimately write a ``:``-containing key into this spec: ``_register_mcp_servers``
-    builds every app bridge as ``f"{app_name}:{server_name}"``, and the MCP page's
-    ``handlers/mcp_agent_sync.py::_sync_mcp_to_agent_unlocked`` copies a global mcp.json server
-    in under ``mcp_server_alias``, which returns a slash-free name UNCHANGED and so
+    builds every app bridge as ``f"{app_name}:{server_name}"``, and the agent-spec
+    rebuild merges a global mcp.json server in under ``mcp_server_alias``, which
+    returns a slash-free name UNCHANGED and so
     preserves a colon (``npm:foo`` stays ``npm:foo``). What this rule withholds is
     the ability to introduce such a name through the RAW EDITOR, where the client's
     copy is indistinguishable from a resurrection; a name either of those writers

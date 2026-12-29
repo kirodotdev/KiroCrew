@@ -224,8 +224,7 @@ overwritten by a stale global entry.
 **A server renamed or removed in the Kiro global leaves the spec.** The base keeps
 every entry the previous rebuild wrote, so a copy would otherwise outlive the name
 it was copied from. An entry Kiro Crew creates in the spec from
-`~/.kiro/settings/mcp.json` -- step 2 adding an absent name, or the dashboard's
-switch-on copying a server the spec lacks (`mcp_agent_sync`) -- or from the
+`~/.kiro/settings/mcp.json` -- step 2 adding an absent name -- or from the
 `~/.kiro/crew/mcp.json` store (step 4 adding a name the spec lacks) is stamped
 `x-kirocrew-copied` (`mcp_provenance.COPIED_KEY`), so a store server renamed or
 removed by hand leaves too. Step 4 updating an entry the spec already holds keeps
@@ -2219,7 +2218,7 @@ honoured from the next turn — so the sync's write order (entry, then ref) is
 fine. But a ref REMOVED while the server keeps running leaves its tools mounted,
 so dropping the ref is not a disable. The dashboard's disable path
 (`_sync_mcp_to_agent`, single and batch) therefore writes `disabled: true` onto
-the agent-file entry as well as removing the ref from `tools` and the ref and every per-tool `@server/tool` grant from `allowedTools` (`mcp_utils.without_mcp_refs`; the `/` boundary keeps a prefix-sharing `@serverx`), and the enable path lifts it.
+the agent-file entry as well as removing the ref from `tools` and the ref and every per-tool `@server/tool` grant from `allowedTools` (`mcp_utils.without_mcp_refs`; the `/` boundary keeps a prefix-sharing `@serverx`), and switching it on runs the rebuild, which lifts it.
 The `disabled` in the kiro-global file cannot stand in: `includeMcpJson` is
 pinned false, so kiro-cli never reads that file. The marker also helps a cold
 session — a disabled server is no longer spawned only to sit unmounted.
@@ -5364,50 +5363,26 @@ change card, and the server is written to the template's additions record
   the user wrote stays. The stamp rides along wherever the entry goes: an edit
   on the MCP page carries it (`_update_carried`), and the card's `kiro-cli`
   target copies it into kiro-cli's file, so an unstamped copy there does not
-  hand the grant back. Switching the server off and on again on the MCP page
-  mounts it the same way (`mcp_agent_sync._page_withholds_grant`). A server
+  hand the grant back. A server
   added on the MCP page itself carries no stamp and is granted by the rule below. The stamp
   is bookkeeping, never launch identity: alias dedup
   (`mcp_aliases._norm_mcp_spec`), the KAS pooled-launch comparison and a
   crewmate file's transport (`mate_capability_catalog.transport_for_file`)
   leave it out. When a stamped and an unstamped entry with one launch collapse
   onto one alias, the alias stays stamped and mount-only: withholding wins.
-  Switching either row off and on reads the stamp on that mount too, so it
-  stays mount-only, and drops a whole-server grant an earlier enable wrote.
-  The switch writes a whole-server grant only onto the row's own copy of its
-  server: every config file was read, exactly one key maps to the alias (a
-  per-tool or mute stub, as the page's switches write, counts: the rebuild
-  reconciles its values onto the same mount) and installs a server, every file
-  installing it declares the same server, no other key holding a `/` maps into
-  its `<base>-<n>` family (key normalization renames only such a key, so which
-  mount is whose is lost; slash-free `notes` beside `notes-2` are two rows, each
-  granted its own copy), no name Kiro Crew, the edition or a provider global
-  supplies maps there (`mcp_page_grant._names_supplied_elsewhere`: the rebuild
-  gives such a name its supplier's launch), and the mount is either absent (the
-  switch copies the entry in) or the row's own copy of that entry: no app or
-  provenance stamp, and the same server. A copy a build from before the
-  `COPIED_KEY` stamp wrote counts too. "The same server" is default-deny
-  (`mcp_page_grant._one_launch`): every key must match as written. Against a
-  mount in the spelling the rebuild writes, the entry's OAuth hints are compared
-  after that spelling change, and two config files are both put in it (the
-  store keeps the page's `scopes`, an Apply copies `oauthScopes` into the
-  global); an entry holding both spellings of one hint
-  matches nothing. The operator's OAuth client that the rebuild writes into a
-  Connections server's mount (`_apply_operator_oauth_client`) is left out when
-  the store owns the row and the entry names no client; any other client must
-  match. Only
-  `command`, `args` and `env` may match as the rebuild
-  renders them, by the rebuild's own test for keeping a rendering
-  (`mcp_sources._same_launch`). Kiro Crew's stamps and the settings that do not
-  change which server starts (`mcp_cleanup.NOT_LAUNCH_KEYS` but the app stamp:
-  a timeout, the mute, `disabledTools`, `autoApprove`) may differ. A new or
-  unknown key that differs gets no grant. So switching your own server off and
-  on grants it again, after a tool was switched off too. Any other mount (an
-  app's, the edition's, a hand-written or `null` entry, a copy whose launch
-  changed) is
-  turned on without a new grant, so its tools ask until the next rebuild decides
-  (`mcp_page_grant.row_maps_to_one_mount`). A whole-server grant the spec
-  already holds stays as it is; only a mount-only stamp removes it.
+- **Switching a server on is the rebuild's decision.** A switch on (one row with
+  `POST /api/mcp/toggle`, every row with `/api/mcp/toggle-all`, a register with
+  `PUT /api/mcp/servers/{name}`, a sync, and a capability install) writes the on
+  flag, then runs the agent-spec rebuild
+  (`mcp_agent_sync._rebuild_after_switch_on`) with no config lock held, before it
+  answers. The page copies no entry into the spec and writes no grant: only the
+  rebuild mounts the server and decides its grants
+  (`mcp_sources.sync_shared_server_refs`), so the spec after a switch is the spec
+  the next session start would write. Your own server switched off and on gets its
+  whole-server grant back; a stamped, an app's, the edition's or a muted mount does
+  not. A rebuild that fails or declines leaves no grant: it is logged, the switch
+  answers as before, and the server's tools ask until the next rebuild. Switching
+  a server off is unchanged: it drops the server's grants from the spec at once.
   Removing the server removes the stamp with it; to approve the whole server, remove it
   and add it again on the MCP page.
 - **The tool lists show the grant a page add writes, and Ask takes it away.**
@@ -5451,9 +5426,8 @@ change card, and the server is written to the template's additions record
   The route then answers 409 `allowed_elsewhere`, and `askRefusal` says so when that is
   every tool of `agentAllows`. An entry of the grant list
   still goes, also when the spec cannot be read, and the page says why the tool still runs. The route answers 500 for such a spec and
-  when the tool would still run after the rebuild. Switching the server off drops its grants, and only
-  the rebuild knows the ones to give back, so switching on a server with that list runs it
-  (`mcp_agent_sync._rebuild_for_ask_lists`).
+  when the tool would still run after the rebuild. Switching the server off drops its grants, and
+  switching it on runs the rebuild, which gives back the ones by name.
 - **The default agent and the worker get a mount-only card.** Both normally
   take their servers from the MCP page
   (`template_mcp_additions.DEFAULT_TEMPLATES`), whose add also approves every

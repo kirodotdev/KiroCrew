@@ -94,19 +94,6 @@ def test_single_sync_skips_the_copy(env):
     assert _load(env) == before
 
 
-def test_batch_sync_still_syncs_the_servers_it_has(env):
-    from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_batch
-
-    _sync_must_not_raise(_sync_mcp_to_agent_batch, ["builder-mcp", "slack-mcp"], enabled=True)
-    cfg = _load(env)
-    # builder-mcp is already in the spec, so the enable lands without the global file.
-    assert "disabled" not in cfg["mcpServers"]["builder-mcp"]
-    assert "@builder-mcp" in cfg["tools"]
-    # slack-mcp's spec lives only in the unreadable file: not copied, not mounted.
-    assert "slack-mcp" not in cfg["mcpServers"]
-    assert "@slack-mcp" not in cfg["tools"]
-
-
 @pytest.mark.asyncio
 async def test_capability_install_answers_ok(env):
     """The handler that reaches the copy: the package is installed before the sync,

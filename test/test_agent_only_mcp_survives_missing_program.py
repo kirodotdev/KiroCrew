@@ -191,12 +191,9 @@ def test_only_the_spec_s_own_declaration_is_kept(entry, scope_owned, managed, ke
 _MISSING = {"command": "gone", "args": ["-v"], "disabled": True, MISSING_KEY: True}
 
 
-def test_the_dashboard_switches_read_the_missing_mute_as_not_the_user_s():
-    from kiro_crew.agent_materialization.mcp_sources import entry_as_enabled
+def test_the_dashboard_switch_reads_the_missing_mute_as_not_the_user_s():
     from kiro_crew.dashboard.handlers.mcp_agent_sync import _mark_agent_entries_disabled
 
-    # Switched on while the program is still missing: the mute stays for the rebuild.
-    assert entry_as_enabled("srv", dict(_MISSING)) == _MISSING
     cfg = {"mcpServers": {"srv": dict(_MISSING)}}
     # Switched off by the user: the mute is theirs, so the record goes.
     assert _mark_agent_entries_disabled(cfg, ("srv",)) is True

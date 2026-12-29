@@ -26,7 +26,6 @@ from kiro_crew.agent import (
     _atomic_json_write,
     _declares_server,
     _declined_foreign_spec_write,
-    entry_as_enabled,
     gateway_routed_names,
     kiro_agents_dir_path,
     rebuild_agent_config_reporting,
@@ -63,7 +62,7 @@ from kiro_crew.dashboard.handlers.mcp_agent_sync import (
     _builtin_stays_on,
     _mark_live_sessions,
     _mcp_hot_reload_active,
-    _rebuild_for_ask_lists,
+    _rebuild_after_switch_on,
     _shared_token_refusal,
     _sync_mcp_to_agent,
     _sync_mcp_to_agent_batch,
@@ -526,32 +525,7 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
                     gservers[s.name] = stamp(entry) if s.name in _managed else entry
             await _offload_named_write(_write_mcp_json, gdata)
 
-            # The registry write, the spec sync and the rollback all under the
-            # SAME mcp lock. The rollback rewrites the WHOLE registry file, so
-            # releasing the lock first would let another request commit into
-            # the window and have this stale snapshot erase that commit
-            # silently. Order matches the toggle paths: mcp lock outside,
-            # config lock in.
-            #
-            # Ensure newly-synced servers are added to tools/allowedTools so
-            # the AI can actually use them (not just see them in mcpServers).
-            from kiro_crew.dashboard.handlers.agents import (
-                _get_config_lock,  # circular import: agents imports mcp
-            )
-
-            async with _get_config_lock():
-                try:
-                    await asyncio.to_thread(
-                        _sync_mcp_to_agent_batch, [s.name for s in to_sync], enabled=True
-                    )
-                except SharedAgentHomeRefused:
-                    return _agent_home_not_owned_response(
-                        ", ".join(s.name for s in to_sync) or "servers"
-                    )
-                except PermissionError:
-                    return _mcp_config_busy("mcp servers sync")
-                except OSError:
-                    return _mcp_write_failed("mcp servers sync", "kirocrew.json")
+        await _rebuild_after_switch_on(s.name for s in to_sync)
 
     # The reset exists only to make kiro-cli re-read a file it may already
     # watch. Runs even with no new servers: an enable/disable toggle also wrote
@@ -735,9 +709,11 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
         # 2. Sync to kirocrew.json tools/allowedTools (lock prevents lost updates vs agents.py)
         from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
 
+        # A switch on writes no spec: the rebuild below mounts and grants.
         async with _get_config_lock():
             try:
-                await asyncio.to_thread(_sync_mcp_to_agent, name, enabled)
+                if not enabled:
+                    await asyncio.to_thread(_sync_mcp_to_agent, name, False)
             except SharedAgentHomeRefused:
                 # Ownership flipped after the preflight, so the flag above
                 # landed in a registry whose spec will not follow it.
@@ -748,7 +724,7 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
                 return _mcp_write_failed("mcp toggle", "kirocrew.json")
 
     if enabled:
-        await _rebuild_for_ask_lists([name])
+        await _rebuild_after_switch_on([name])
     _mark_live_sessions(request)
     return web.json_response({"ok": True, "name": name, "enabled": enabled, "applied": True})
 
@@ -920,7 +896,8 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
 
         async with _get_config_lock():
             try:
-                await asyncio.to_thread(_sync_mcp_to_agent_batch, list(was_enabled), enabled)
+                if not enabled:  # a switch on writes no spec: the rebuild below does
+                    await asyncio.to_thread(_sync_mcp_to_agent_batch, list(was_enabled), False)
             except SharedAgentHomeRefused:
                 # Ownership flipped after the preflight, so the registry
                 # change above landed with no spec change to match it.
@@ -931,7 +908,7 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
                 return _mcp_write_failed("mcp toggle-all", "kirocrew.json")
 
     if enabled:
-        await _rebuild_for_ask_lists(was_enabled)
+        await _rebuild_after_switch_on(was_enabled)
     _mark_live_sessions(request)
     return web.json_response({"ok": True, "enabled": enabled, "count": len(servers)})
 
@@ -1255,8 +1232,6 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
         return blocked
 
     # Write to global mcp.json
-    from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
-
     async with _get_mcp_lock():
         data = _load_config_or_refusal(_global_mcp_json())
         if isinstance(data, web.Response):
@@ -1264,20 +1239,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
         data.setdefault("mcpServers", {})[name] = entry
         await _offload_named_write(_write_mcp_json, data)
 
-        # Order matches the toggle paths: mcp lock outside, config lock in.
-        # Config lock across the offloaded write -- see the DELETE branch
-        # above for why the thread hop needs it.
-        async with _get_config_lock():
-            try:
-                await asyncio.to_thread(_sync_mcp_to_agent, name, True)
-            except SharedAgentHomeRefused:
-                return _agent_home_not_owned_response(name)
-            except PermissionError:
-                return _mcp_config_busy("mcp server register")
-            except OSError:
-                return _mcp_write_failed("mcp server register", "kirocrew.json")
-
-    await _rebuild_for_ask_lists([name])
+    await _rebuild_after_switch_on([name])
     _mark_live_sessions(request)
     logger.info("MCP register via REST: %s command=%r", name, command)
     if warnings:
@@ -1304,7 +1266,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _builtin_mcp_server_names,
         _is_builtin_mcp_server,
         _mark_agent_entries_disabled,
-        _page_withholds_grant,
         _shared_agent_home_declined,
         _sync_mcp_to_agent_batch_unlocked,
         _sync_mcp_to_agent_unlocked,

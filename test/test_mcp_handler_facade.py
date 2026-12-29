@@ -117,7 +117,7 @@ _BASE_MODULE_NAMES = frozenset("""
     api_mcp_remove api_mcp_resolve_refresh api_mcp_server_detail api_mcp_servers
     api_mcp_sync api_mcp_toggle api_mcp_toggle_all api_mcp_toggle_tool
     apply_kiro_oauth_hints approve assess atomic_write cached_probe_is_current data_home
-    display_launches emit_env entry_as_enabled has_json_comments hash_command hazards
+    display_launches emit_env has_json_comments hash_command hazards
     is_gateway_supported iter_agent_spec_files kiro_agents_dir kiro_agents_dir_path
     launch_resolve live_sessions_hot_reload load_approvals load_cache loads_mcp_config
     loads_user_json loads_user_jsonc logger managed_server_is_session_bound

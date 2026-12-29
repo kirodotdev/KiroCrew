@@ -5,8 +5,9 @@ add) call ``_mark_live_sessions`` once their write to the agent spec has landed,
 a live KAS chat (re-inject) or Strands chat (relaunch) takes the new server set at
 its next message. Those routes never reset a session, and neither do the edition
 capability-manager routes: ``POST /api/capability/mcp/install`` and
-``/uninstall`` write the same spec through the same ``_sync_mcp_to_agent``. This
-test drives the real routes and the real spec sync against a temporary agent spec
+``/uninstall`` write the same spec: an install through the agent-spec rebuild that
+mounts a switched-on server, an uninstall through ``_sync_mcp_to_agent``. This test
+drives the real routes against a temporary agent spec
 and global ``mcp.json``, with one re-injecting provider open, and counts the marks
 that provider received.
 """
@@ -51,6 +52,21 @@ class _ReinjectingProvider:
         self.seen.append(json.loads(self.spec_path.read_text(encoding="utf-8")))
 
 
+def _fake_rebuild(agent_cfg: Path, mcp_json: Path):
+    """Stand in for the agent-spec rebuild: mount every server ``mcp.json`` holds."""
+
+    def rebuild(_context: str) -> bool:
+        spec = json.loads(agent_cfg.read_text(encoding="utf-8"))
+        for name, entry in json.loads(mcp_json.read_text(encoding="utf-8"))["mcpServers"].items():
+            spec["mcpServers"][name] = entry
+            if f"@{name}" not in spec["tools"]:
+                spec["tools"].append(f"@{name}")
+        agent_cfg.write_text(json.dumps(spec), encoding="utf-8")
+        return True
+
+    return rebuild
+
+
 @pytest.fixture()
 def env(tmp_path: Path):
     agent_cfg = tmp_path / "kirocrew.json"
@@ -83,6 +99,10 @@ def env(tmp_path: Path):
             "kiro_crew.dashboard.handlers.agents._installed_agent_config", return_value=agent_cfg
         ),
         patch("kiro_crew.dashboard.handlers.mcp.may_skip_gate_now", lambda ref: True),
+        patch(
+            "kiro_crew.dashboard.handlers._shared.rebuild_agent_spec",
+            _fake_rebuild(agent_cfg, mcp_json),
+        ),
     ):
         yield agent_cfg
 

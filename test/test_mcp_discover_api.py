@@ -1161,7 +1161,7 @@ class TestDiscoverInstall:
                 "enabled": True,
             }
             assert install_calls == ["SomeBundleMCP"]
-            assert synced == [("SomeBundleMCP", True)]
+            assert synced == []  # the install writes no spec: the rebuild does
         finally:
             await client.close()
 
