@@ -937,6 +937,7 @@ def _build_recorder() -> _Build:
                 started_readers.append(reader)
                 attached.append(dest)
         otlp_names, exports = [d.name for d in attached], export_key(attached)
+        app_consent.note_attached(attached)
         otlp_active = bool(otlp_names)
         # Read from the SAME load as the telemetry section, so a rebuild after a
         # config change labels the new resource with the new harness. Also

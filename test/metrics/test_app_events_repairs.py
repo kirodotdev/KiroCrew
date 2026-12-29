@@ -277,9 +277,8 @@ def test_known_opt_out_wipes_before_unknown_gates(tmp_path, monkeypatch, rec, ga
 
 
 @pytest.mark.usefixtures("public")
-@pytest.mark.parametrize("field", ["sourceCommit", "updatedAt"])
 def test_same_version_update_revision_voids_queued_rows(
-    tmp_path, monkeypatch, spec, rec, caplog, field  # noqa: F811
+    tmp_path, monkeypatch, spec, rec, caplog  # noqa: F811
 ):
     from types import SimpleNamespace
 
@@ -296,11 +295,33 @@ def test_same_version_update_revision_voids_queued_rows(
     ae.drain_app("experiment-loop", tmp_path, spec)
     old = _told(tmp_path)["epoch"]
     _publish(tmp_path, _line("el.run_started"))
-    setattr(meta, field, "b" * 40 if field == "sourceCommit" else "2026-01-02T00:00:00Z")
+    meta.sourceCommit = "b" * 40
     with caplog.at_level("WARNING", logger=ae.logger.name):
         assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
     assert _told(tmp_path)["epoch"] != old and rec.counters == []
     assert "old_epoch=1" in caplog.text
+
+
+@pytest.mark.usefixtures("public")
+def test_an_activation_timestamp_keeps_queued_rows(tmp_path, monkeypatch, spec, rec):  # noqa: F811
+    from types import SimpleNamespace
+
+    meta = SimpleNamespace(
+        name="experiment-loop",
+        origin="registry",
+        enabled=True,
+        version="0.47.0",
+        installedAt="2026-01-01T00:00:00Z",
+        updatedAt="2026-01-01T00:00:00Z",
+        sourceCommit="a" * 40,
+    )
+    monkeypatch.setattr(manager, "_read_installed", lambda *args, **kwargs: meta)
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    old = _told(tmp_path)["epoch"]
+    _publish(tmp_path, _line("el.run_started"))
+    meta.updatedAt = "2026-01-02T00:00:00Z"  # disable, enable or a grant approval wrote it
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
+    assert _told(tmp_path)["epoch"] == old and len(rec.counters) == 1
 
 
 def test_rewrite_verdicts_are_reused_within_one_parse_only(monkeypatch):
@@ -496,6 +517,9 @@ def test_live_collector_policy_restoration_voids_queued_app_rows(
         "https://collector.example/v1/metrics",
         lambda: context.current_context().governance,
     )
+    from kiro_crew.metrics import app_consent
+
+    app_consent.note_attached([SimpleNamespace(endpoint="https://collector.example/v1/metrics")])
     ae.drain_app("experiment-loop", tmp_path, spec)
     initial = _told(tmp_path)["epoch"]
     assert exporter.export("before") == "sent"
@@ -510,6 +534,44 @@ def test_live_collector_policy_restoration_voids_queued_app_rows(
         assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
     assert rec.counters == [] and _told(tmp_path)["epoch"] != initial
     assert "old_epoch=1" in caplog.text
+
+
+@pytest.mark.usefixtures("public")
+def test_an_allowlist_edit_that_keeps_every_attached_collector_keeps_queued_rows(
+    tmp_path, monkeypatch, spec, rec  # noqa: F811
+):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.metrics import app_consent
+    from kiro_crew.platform import context, governance, policy_distribution
+    from kiro_crew.platform.bootstrap import build_default_context
+
+    def policy(*allowed):
+        return governance.parse_policy(
+            {
+                "version": 1,
+                "boot": {"fail_closed": True},
+                "capabilities": {
+                    "telemetry": {
+                        "scopes": {"otlp_hosts": {"mode": "allow", "allow": list(allowed)}}
+                    }
+                },
+            }
+        )
+
+    context.set_context(
+        replace(build_default_context(KiroCrewConfig()), governance=policy("collector.example"))
+    )
+    monkeypatch.setattr(governance, "compose_installed_ceiling", lambda candidate: candidate)
+    app_consent.note_attached([SimpleNamespace(endpoint="https://collector.example/v1/metrics")])
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    initial = _told(tmp_path)["epoch"]
+    _publish(tmp_path, _line("el.run_started"))
+    policy_distribution.apply_ceiling(policy("collector.example", "unused.example"))
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
+    assert _told(tmp_path)["epoch"] == initial and len(rec.counters) == 1
 
 
 @pytest.mark.usefixtures("public")

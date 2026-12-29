@@ -229,13 +229,14 @@ def _spec_key(spec: Any) -> str:
 #: What :func:`_install_of` returns for an app updated on disk whose new version no scan has
 #: published yet (compared by identity): it is told ``recording: false`` meanwhile, so the
 #: new install queues nothing under a token the next scan voids.
-_UPDATING: tuple[str, ...] = ("",) * 5
+_UPDATING: tuple[str, ...] = ("",) * 4
 
 
 def _install_of(app: str) -> tuple[str, ...] | None:
     """Which install a token is told to: *app*'s exported version (the label its rows are
     counted under), its installed version as recorded (a pre-release app's update moves it
-    too), its ``installedAt``, ``updatedAt`` and recorded ``sourceCommit``. Reads the record from disk, without the consent check.
+    too), its ``installedAt`` and recorded ``sourceCommit`` (not ``updatedAt``, which enable,
+    disable and a grant approval also write). Reads the record from disk, without the consent check.
     ``None`` while a record is there and does not read, is disabled, or is in dev mode under
     a published public version (private once a scan reads it): which install it is cannot be
     told, so the caller leaves the files and the last token alone. With no record at all the
@@ -263,11 +264,13 @@ def _install_of(app: str) -> tuple[str, ...] | None:
             # Updated on disk since the last scan published its version: the new install
             # would be told a token its rows count under the old label. It waits a scan.
             return _UPDATING
-        # shortcut: a same-commit update within one timestamp second is indistinguishable;
-        # use a persisted install generation if that must void queued rows too.
-        revision = (getattr(meta, "updatedAt", ""), getattr(meta, "sourceCommit", ""))
+        # shortcut: only the recorded commit marks an update (enable, disable and grant
+        # approvals rewrite ``updatedAt``), so a same-version update with no recorded
+        # commit (a non-git source) keeps queued rows; use a persisted install
+        # generation if that must void them too.
+        commit = getattr(meta, "sourceCommit", "")
         return (exported, version) + tuple(
-            value if isinstance(value, str) else "" for value in (installed_at, *revision)
+            value if isinstance(value, str) else "" for value in (installed_at, commit)
         )
     except Exception:
         logger.debug("app telemetry: install of %s not read", app, exc_info=True)

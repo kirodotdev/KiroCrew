@@ -27,7 +27,7 @@ import contextlib
 import logging
 import secrets
 import threading
-from typing import Callable, Iterable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +65,8 @@ _moves: dict[str, int] = {}  # process-cache-ok: reset per test (conftest)
 _named: dict[str, str] = {}  # process-cache-ok: reset per test (conftest)
 #: Last successfully written token per app, retained across epoch changes until forgotten.
 _issued: dict[str, str] = {}  # process-cache-ok: pruned with app names, reset per test
+#: Endpoints of the collectors the last recorder build attached.
+_attached: tuple[str, ...] = ()  # process-cache-ok: reset per test (conftest)
 #: Moves at every install and detach, so a pass can tell its recorder is still the live one.
 _generation = 0
 _UNSET = object()
@@ -175,19 +177,23 @@ def note_config_write(change: object = None) -> None:
 def policy_changing(before: object, after: object) -> Iterator[None]:
     """Fence counts and epoch refresh across a live telemetry-policy install.
 
-    Conservatively treat any telemetry control or policy collector change as a move,
-    including deny/permit cycles between drain passes with the same attached readers.
+    A move is a policy collector that changed, or an attached collector (``note_attached``)
+    whose permission changed, denial or restoration; an allowlist edit that leaves every
+    attached collector as it was keeps the epoch.
     """
-    from kiro_crew.metrics.otlp_governance import TELEMETRY_SCOPE
+    from kiro_crew.metrics.otlp_governance import _decide, hosts_of, policy_endpoint
 
     global _stale, _policy_updates
-    moved = getattr(before, "controls", {}).get(TELEMETRY_SCOPE) != getattr(
-        after, "controls", {}
-    ).get(TELEMETRY_SCOPE) or getattr(before, "telemetry_otlp_endpoint", "") != getattr(
-        after, "telemetry_otlp_endpoint", ""
-    )
-    with _lock:
+    with _lock:  # fence first, so no pass counts or refreshes while the move is judged
         _policy_updates += 1
+        attached = _attached
+    try:
+        moved = policy_endpoint(before) != policy_endpoint(after) or any(
+            _decide(before, hosts_of(e))[0] != _decide(after, hosts_of(e))[0] for e in attached
+        )
+    except Exception:
+        moved = True  # unreadable: a move, so no row crosses an unknown change
+    with _lock:
         if moved:
             _stale = True
     try:
@@ -195,6 +201,17 @@ def policy_changing(before: object, after: object) -> Iterator[None]:
     finally:
         with _lock:
             _policy_updates -= 1
+
+
+def note_attached(destinations: Iterable[Any]) -> None:
+    """Remember the endpoints of the collectors a recorder build attached, so a live
+    policy install can tell whether one of them changed permission. Kept as a union over
+    builds (a failed or superseded build included): an extra endpoint can only move the
+    epoch needlessly, a missing one could let a row cross a deny/permit cycle."""
+    global _attached
+    endpoints = {str(getattr(d, "endpoint", "") or "") for d in destinations}
+    with _lock:
+        _attached = tuple(sorted(set(_attached) | endpoints))
 
 
 def note_issued(app: str, epoch: str) -> None:
@@ -333,7 +350,7 @@ def held(epoch: str, generation: int) -> Iterator[bool]:
 
 def reset_for_testing() -> None:
     """Forget the epoch, as a fresh process would. Test isolation only."""
-    global _epoch, _snapshot, _live, _last, _stale, _generation, _policy_updates
+    global _epoch, _snapshot, _live, _last, _stale, _generation, _policy_updates, _attached
     with _lock:
         _epoch = _snapshot = _live = _last = None
         _stale = False
@@ -342,3 +359,4 @@ def reset_for_testing() -> None:
         _moves.clear()
         _named.clear()
         _issued.clear()
+        _attached = ()

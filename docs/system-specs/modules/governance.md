@@ -4073,9 +4073,11 @@ bare "Telemetry", because this scope governs the outbound heartbeat and OTLP exp
 App-event consent follows live policy changes too: `apply_ceiling` installs the
 context under `metrics.app_consent.policy_changing`, which fences counts and epoch
 refresh until installation finishes, without holding the epoch lock across callbacks.
-It conservatively makes the epoch stale when the telemetry control or policy collector
-changes. Denial and restoration both invalidate queued rows, even if no reader is
-rebuilt and no drain ran between the changes. Unrelated controls do not move it.
+It makes the epoch stale when the policy collector changes or when an attached
+collector's `otlp_hosts` answer changes. Denial and restoration both invalidate queued
+rows, even if no reader is rebuilt and no drain ran between the changes. An allowlist
+edit that leaves every attached collector's answer as it was, and unrelated controls,
+do not move it.
 
 ```json
 {"version": 1, "capabilities": {"telemetry": {"scopes": {"otlp_hosts": {"mode": "allow", "allow": ["otel.corp.example"]}}}}}

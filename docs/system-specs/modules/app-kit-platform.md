@@ -20940,8 +20940,9 @@ bind the token to its `app.json` version before draining it). Each app
 is told its own token (`app_events._app_epoch`): the consent epoch bound to its exported
 name, to how often that name moved, to its parsed `telemetry` block (`_spec_key`: a
 same-version update or an edit of `app.json` that changes it voids the old rows) and to its
-version, install time, update time and recorded source commit
-(`app_events._install_of`: `installedAt`, `updatedAt`, `sourceCommit`), so lines queued before an update or a reinstall are dropped as
+version, install time and recorded source commit
+(`app_events._install_of`: `installedAt`, `sourceCommit`; not `updatedAt`, which enable,
+disable and a grant approval also write, so those keep a queued row), so lines queued before an update or a reinstall are dropped as
 `old_epoch`, never counted under the new version; a row is counted only while the version
 its token names is the published one. `feature_usage.refresh_public_app_ids` publishes new
 names under the epoch lock (`app_consent.publishing`), which counts a move for each app
@@ -20980,9 +20981,11 @@ applies that can move the snapshot (`note_config_write`, before it detaches; a w
 only where and how often metrics are kept, the heartbeat endpoint, traces, spend alerts
 or the harness, cannot), a withdrawal or opt-in the consent worker
 applies (moved endpoints included), and an install whose snapshot differs (`note_built`)
-make it stale. A live policy install (`policy_distribution.apply_ceiling`) conservatively
-invalidates the epoch on any change to the telemetry control or policy collector,
-even when the same readers stay attached across a deny/permit cycle. Invalidation
+make it stale. A live policy install (`policy_distribution.apply_ceiling`) invalidates
+the epoch when the policy's collector changes or when an attached collector
+(`note_attached`, from the recorder build) is denied or permitted again, even when the
+same readers stay attached across a deny/permit cycle; an allowlist edit that leaves
+every attached collector as it was keeps it. Invalidation
 and an in-flight install fence are set under the epoch lock (`app_consent.policy_changing`),
 so a pass cannot count or issue an epoch until the context swap and its callbacks finish.
 The callbacks run without holding the epoch lock. Unrelated policy changes keep the epoch.
