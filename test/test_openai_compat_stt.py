@@ -1137,16 +1137,85 @@ def test_audio_after_an_endpoint_opens_the_next_turn():
     assert cut.carry == SPEECH
 
 
-def test_a_word_starting_at_the_idle_cut_is_carried_into_the_next_turn():
+def test_a_word_starting_at_the_idle_cut_is_not_split_from_its_onset():
     from kiro_crew.stt.vad import MIN_SPEECH_FRAMES
 
     frame = 640  # bytes in one 20 ms frame
     onset = SPEECH[: (MIN_SPEECH_FRAMES - 1) * frame]
     turn = oc._Turn(silence_ms=300)
-    _verdicts(turn, [QUIET] * (oc.IDLE_DISCARD_MS // 100 - 1))
+    assert set(_verdicts(turn, [QUIET] * (oc.IDLE_DISCARD_MS // 100 - 1))) == {""}
+    # The cut falls on the word's first frames: the turn is held, not cut.
+    assert turn.feed(QUIET[: 2 * frame] + onset).verdict == ""
+    # The word goes on, latches the endpointer, and the turn ends at its pause.
+    seen = _verdicts(turn, [SPEECH] * 2 + [QUIET] * 3)
+    assert seen[-1] == "commit" and "discard" not in seen
+
+
+def test_a_second_word_at_the_idle_cut_stays_with_its_onset():
+    """The first word set the floor at speech level; the second starts at the cut."""
+    from kiro_crew.stt.vad import MIN_SPEECH_FRAMES
+
+    frame = 640
+    onset = SPEECH[: (MIN_SPEECH_FRAMES - 1) * frame]
+    turn = oc._Turn(silence_ms=300)
+    seen = _verdicts(turn, [SPEECH] * 2 + [QUIET] * (oc.IDLE_DISCARD_MS // 100 - 3))
+    seen += _verdicts(turn, [QUIET[: 2 * frame] + onset] + [SPEECH] * 2 + [QUIET] * 3)
+    assert seen.count("commit") == 1 and seen[-1] == "commit"
+    assert "discard" not in seen
+
+
+def test_a_lone_click_at_the_idle_cut_is_still_discarded():
+    click = SPEECH[: 2 * 640]
+    turn = oc._Turn(silence_ms=300)
+    seen = _verdicts(turn, [QUIET] * (oc.IDLE_DISCARD_MS // 100 - 1) + [QUIET[:640] + click])
+    seen += _verdicts(turn, [QUIET] * 3)
+    assert "commit" not in seen and "discard" in seen
+
+
+def test_an_unlatched_onset_after_the_grace_opens_the_next_turn():
+    from kiro_crew.stt.vad import MIN_SPEECH_FRAMES
+
+    frame = 640
+    turn = oc._Turn(silence_ms=300)
+    quiet_ms = oc.IDLE_DISCARD_MS + oc._ONSET_GRACE_MS
+    _verdicts(turn, [QUIET] * (quiet_ms // 100 - 1))
+    onset = SPEECH[: (MIN_SPEECH_FRAMES - 1) * frame]
     cut = turn.feed(QUIET[: 2 * frame] + onset)
     assert cut.verdict == "discard"
     assert cut.carry == onset
+
+
+@pytest.mark.asyncio
+async def test_a_compressed_reply_is_never_expanded(monkeypatch, tmp_path):
+    """A gzip reply is read as the bytes sent, so inflating it can pass no bound."""
+    import gzip
+
+    bomb = gzip.compress(b'{"text": "' + b"x" * (1 << 20) + b'"}')
+
+    async def reply(request: web.Request) -> web.Response:
+        await request.read()
+        return web.Response(body=bomb, headers={"Content-Encoding": "gzip"})
+
+    app = web.Application()
+    app.router.add_post("/v1/audio/transcriptions", reply)
+    server = TestServer(app, host="127.0.0.1")
+    await server.start_server()
+    try:
+        endpoint = oc.Endpoint(f"http://127.0.0.1:{server.port}/v1", "sk-test", False)
+        monkeypatch.setattr(oc, "resolve_endpoint", lambda: endpoint)
+        clip = tmp_path / "clip.wav"
+        clip.write_bytes(b"RIFF" + bytes(64))
+        # Decompressed it would parse as a transcript; read as sent it parses as nothing.
+        assert await oc.transcribe_file(str(clip), _stt()) is None
+    finally:
+        await server.close()
+
+
+def test_a_structured_error_code_is_still_reported_as_a_server_error():
+    session = oc.StreamingSession(_stt())
+    session._on_event({"type": "error", "error": {"code": {"nested": ["x"]}}})
+    assert session.failure_code == oc.CODE_FAILED
+    assert _drained(session)[-1]["message"] == "The speech server reported an error."
 
 
 @pytest.mark.asyncio

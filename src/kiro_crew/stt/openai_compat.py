@@ -87,6 +87,9 @@ MIN_COMMIT_MS = 100
 MAX_TURN_MS = 15000
 #: Audio that never contained speech is discarded after this long, not transcribed.
 IDLE_DISCARD_MS = 5000
+#: How long past the idle cut a turn ending on loud frames is held, for a word that
+#: is just starting to latch the endpointer (a latch takes six 20 ms frames).
+_ONSET_GRACE_MS = 1000
 DEFAULT_SILENCE_MS = 700
 
 _CONNECT_SECS = 15
@@ -268,7 +271,7 @@ class _RedirectRefused(Exception):
 
 
 def _client_session(timeout: Any) -> Any:
-    """An ``aiohttp`` session that refuses every redirect before following it.
+    """An ``aiohttp`` session that follows no redirect and decompresses nothing.
 
     The owner chose where the audio goes by storing the address; a redirect would let
     the server at that address hand the socket, the uploads and the key to a host the
@@ -283,7 +286,15 @@ def _client_session(timeout: Any) -> Any:
 
     trace = aiohttp.TraceConfig()
     trace.on_request_redirect.append(refuse)
-    return aiohttp.ClientSession(timeout=timeout, trace_configs=[trace])
+    # No transparent decompression either: a small compressed reply could expand past
+    # every byte bound before the reader sees it. Identity is asked for, and an encoded
+    # reply stays encoded, so it fails to parse instead of growing.
+    return aiohttp.ClientSession(
+        timeout=timeout,
+        trace_configs=[trace],
+        auto_decompress=False,
+        headers={"Accept-Encoding": "identity"},
+    )
 
 
 def _headers(endpoint: Endpoint) -> dict[str, str]:
@@ -386,8 +397,10 @@ class _Turn:
         the next turn. A turn holding :data:`IDLE_DISCARD_MS` of audio the endpointer
         never latched on keeps the whole batch. Either is committed when :meth:`heard`
         says it carries speech and discarded otherwise, because transcribing room tone
-        makes models invent words; a discarded turn hands the loud frames it ends on to
-        the next turn, so a word starting at the idle cut is not lost with the room tone.
+        makes models invent words. A turn that reaches the idle cut on loud frames is
+        held up to :data:`_ONSET_GRACE_MS` longer, so a word starting there is not split
+        from its onset; one still unlatched after that hands the loud frames it ends on
+        to the next turn when it is discarded.
         """
         import numpy as np
 
@@ -400,6 +413,10 @@ class _Turn:
         if update.ended:
             return _Cut("commit" if self.heard() else "discard", keep, pcm[keep:])
         if not self.endpointer.speech_frames_seen and self.ms >= IDLE_DISCARD_MS:
+            if self._onset() and self.ms < IDLE_DISCARD_MS + _ONSET_GRACE_MS:
+                # A word may be starting at the cut: let it latch the endpointer (the
+                # turn then ends at its pause) or fall quiet, rather than cut it.
+                return _Cut("", keep)
             if self.heard():
                 return _Cut("commit", keep)
             return _Cut("discard", keep, self._onset())
@@ -418,10 +435,13 @@ class _Turn:
         self._partial = buf[usable:]
         if not usable:
             return
-        frames = np.frombuffer(buf[:usable], dtype="<i2").astype(np.float32) / 32768.0
-        frames = frames.reshape(-1, FRAME_SAMPLES)
-        rms = np.sqrt(np.mean(np.square(frames, dtype=np.float64), axis=1) + 1e-20)
-        self._levels.extend((20.0 * np.log10(rms + 1e-20)).tolist())
+        frames = np.frombuffer(buf[:usable], dtype="<i2").astype(np.float32)
+        frames /= 32768.0
+        rms = np.sqrt(
+            np.mean(np.square(frames.reshape(-1, FRAME_SAMPLES), dtype=np.float64), axis=1) + 1e-20
+        )
+        levels: list[float] = (20.0 * np.log10(rms + 1e-20)).tolist()
+        self._levels.extend(levels)
 
     def _loud(self) -> list[bool]:
         from kiro_crew.stt.vad import ABSOLUTE_SILENCE_DB, SPEECH_MARGIN_DB
@@ -723,7 +743,8 @@ class StreamingSession:
                 return
             # The server's text is not relayed: it is third-party text bound for the DOM.
             # Nor is its code logged as sent: only a code this module knows is named.
-            label = code if code in _KNOWN_ERROR_CODES else "unrecognised code"
+            known = isinstance(code, str) and code in _KNOWN_ERROR_CODES
+            label = code if known else "unrecognised code"
             logger.warning("openai_compatible STT: the server reported an error (%s)", label)
             if code == "invalid_api_key":
                 # OpenAI opens the socket for a wrong key and refuses it in an event.

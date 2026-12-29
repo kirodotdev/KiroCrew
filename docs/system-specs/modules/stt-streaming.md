@@ -2063,7 +2063,7 @@ pins that no `SttConfig` field names a URL or a key. Rules for the stored values
 - A key containing a line break is refused, so it cannot inject a header.
 - A base URL without a key is allowed, for a self-hosted server with no auth.
 - Refusals never echo the stored text: it comes from the vault and may be a credential pasted into the wrong field.
-- No redirect is followed, on the socket, the probe or an upload (`openai_compat._client_session`): the owner named the host, and a redirect would hand the audio and the key to one they did not name, or downgrade `https`. A redirected request fails as "Could not connect".
+- No redirect is followed, on the socket, the probe or an upload (`openai_compat._client_session`): the owner named the host, and a redirect would hand the audio and the key to one they did not name, or downgrade `https`. A redirected request fails as "Could not connect". Nor is a reply decompressed (`auto_decompress=False`, `Accept-Encoding: identity`), so a small compressed body cannot inflate past the byte bounds below before they are applied.
 
 **A server with no Realtime socket.** Many self-hosted servers expose only `/audio/transcriptions`.
 When the Realtime handshake is answered with an HTTP status (400, 401, 403, 404, 405, 426, 501, or a 200 page that does not upgrade),
@@ -2102,8 +2102,9 @@ before it discards a turn the endpointer never latched on (or commits one at
 least `MIN_SPEECH_FRAMES` consecutive frames sits `SPEECH_MARGIN_DB` above it, the turn is committed
 (uploaded, turn by turn). Room tone stays under that margin, and a key click, or several spread over
 the turn, never makes such a run; a word followed by any pause clears it (`test_a_word_that_opens_the_capture_*`).
-When the idle cut discards a turn that ends on a shorter loud run, that run opens the next turn, so a
-word starting at the cut keeps its onset.
+A turn that reaches the idle cut on loud frames is held up to `_ONSET_GRACE_MS` (1 s) longer, so a
+word starting there latches the endpointer and stays whole; when the grace runs out with the run
+still unlatched and the turn is discarded, that run opens the next turn.
 This is the same "a dropped word is worse than a hallucination" choice the local provider
 makes with `_is_audible` at decode. The server's deltas become `partial` frames (the text of the turn
 so far); each `completed` becomes a `final`. Finals leave in commit order even when the
@@ -2144,7 +2145,7 @@ through `PUT /api/config/stt` clears the model.
 **Errors.** Codes: `stt_openai_not_configured`, `stt_openai_auth_failed` (HTTP 401/403 from
 `/models` or an upload, or an `invalid_api_key` error event on the opened socket, which is how OpenAI refuses a wrong key), `stt_openai_failed` (everything else). The server's own error text is never
 relayed to the client: it is third-party text bound for the DOM. It is logged as a code only, and only
-a code in `_KNOWN_ERROR_CODES`; any other is logged as "unrecognised code", since the server could put a
+a string code in `_KNOWN_ERROR_CODES`; any other value is logged as "unrecognised code", since the server could put a
 line break in it.
 Exception text is never logged either, since a connect error can carry the URL.
 
