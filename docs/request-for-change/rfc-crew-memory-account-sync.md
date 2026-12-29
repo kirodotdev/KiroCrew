@@ -16,13 +16,16 @@ superseded-by: []
 
 **Status:** draft. Nothing of it is on main; it changes no code. The implementation is open
 as #56249 and is not merged. Acceptance is requested from a maintainer and has not been
-given. A maintainer decided the five questions of [§12](#12-open-questions): the upload
+given. A maintainer decided the questions of [§12](#12-open-questions): the upload
 is off by default (Q1, 2026-12-23), and on 2026-12-27 that in this first stage a delete
 in the cloud does not touch local memory (Q5, replacing the ruling of 2026-12-23), that an
 LTS build does not upload until the organization's policy allows it (Q2), that
 registrations are not cleaned up in the first version (Q3) and that Kiro Files shows the
-records read-only (Q4). The main baseline is `8e56740fae`. The design below is the design
-as ruled; #56249 is changed to match it, and its description names the head that does.
+records read-only (Q4), and on 2026-12-28 that a record deleted in Kiro Files is not
+uploaded again even after a later edit (Q6) and that a large local delete is held before
+it uploads (Q7). The main baseline is `8e56740fae`. The design below is the design as
+ruled. #56249 has been changed to match it, from its head `a785bfa226` on, and is still
+open.
 
 ## 1. Summary
 
@@ -58,8 +61,9 @@ This RFC proposes five things:
 In this first stage nothing in the account changes local memory: a cloud fault or a
 migration cannot remove it. A maintainer decided that (Q5), that the upload is off by
 default (Q1), the LTS baseline (Q2), that empty registrations stay (Q3) and that Kiro Files
-shows the records read-only (Q4). One question is open in [§12](#12-open-questions): what
-an edit to a local item means after its record was deleted in Kiro Files (Q6).
+shows the records read-only (Q4), that an item whose record was deleted in Kiro Files is
+not sent again even after an edit (Q6) and that a large local delete is held before it
+uploads (Q7). No question of [§12](#12-open-questions) is open.
 
 ## 2. Motivation
 
@@ -114,6 +118,7 @@ item without opening the Crew that holds it.
 | Reading the cloud during a chat | Recall must not depend on the network or the service. |
 | A change made in Kiro Files changing local memory | In this first stage local memory is changed only on its own machine, so a cloud fault or a migration cannot remove it. A delete in Kiro Files removes the account copy only (§5.3). An edit there has no defined meaning for a local row with its own provenance and validity. Deleting local memory from the cloud can be considered again when the feature leaves this stage. |
 | Loading into a Crew that already holds memory | A load into an empty home needs no merge. A merge needs its own decision. |
+| Undoing "not uploaded again" for a record deleted in Kiro Files | The item that record was paired with is not sent again, edited or not, and no Crew action lifts that (§5.3). How a person could undo it is follow-up work, which the maintainer asked to have recorded ([decision](https://github.com/kirodotdev/KiroCrew/pull/56454#issuecomment-8167956544)). |
 | Merging instances, or a delete that reaches every instance | Each instance is a separate copy (§5.7). A delete across instances is future work. |
 | A Shared Crew | Its stores hold several people's memory and the sign-in is one person's. |
 | A store a memory provider replaces | The provider owns that memory. |
@@ -195,8 +200,9 @@ rewrites nothing in the local stores.
 The Crew does not upload that record again. The note stays with the local item the record
 was paired with, and a pass sends no item that carries one. In this first stage that also
 holds for an item the owner or Crew edits afterwards and for one saved again under the
-same id: no pass sends it, and no Crew action lifts the note. Whether such an edit should
-be sent as a new record is open ([§12](#12-open-questions) Q6).
+same id: no pass sends it, and no Crew action lifts the note. A maintainer decided this
+([§12](#12-open-questions) Q6). A way for a person to undo it, so that such an item is
+sent again, is follow-up work (§4).
 
 A record that is merely missing from a listing is not taken as deleted: the pass asks for
 it by id, and only a record the service answers as deleted is noted. A record sent before
@@ -212,8 +218,9 @@ store holds the row's tombstone. A missing file or an emptied document is not tr
 proof of a deletion. A pass that would delete 20 or more records in the account, and more
 than half of what it has sent, holds those deletions and logs a warning: a store that was
 replaced or restored looks like that. The account keeps the records, and a later pass
-sends the deletions once they are under those bounds. There is no owner action for these
-yet; that is a limit of #56249.
+sends the deletions once they are under those bounds. A maintainer decided that this
+hold stays ([§12](#12-open-questions) Q7). There is no owner action for these yet; that
+is a limit of #56249.
 
 **No hold on removals taken down.** An earlier revision of this RFC deleted the local item
 paired with a removed record and held 20 or more such removals for the owner's action in
@@ -464,9 +471,16 @@ account is deleted: it is not built, and the service team tracks it.
    ([earlier ruling](https://github.com/kirodotdev/KiroCrew/pull/56454#issuecomment-7987769917)),
    under which the removed Crew deleted its local memory on its next pass. The ruling
    decides this question and leaves the document `draft`.
-6. **Is an item edited after its record was deleted in Kiro Files sent again?** Open. The
-   ruling says the Crew "does not upload that record again". This RFC reads it the
-   conservative way: the local item that record was paired with is not sent again, edited
-   or not, and no Crew action lifts that (§5.3). The other reading sends an item edited
-   after the delete as a new record. A maintainer's answer is requested; until then the
-   conservative reading stands.
+6. **Is an item edited after its record was deleted in Kiro Files sent again?** Decided:
+   no. Maintainer bolichen97 decided on 2026-12-28
+   ([decision](https://github.com/kirodotdev/KiroCrew/pull/56454#issuecomment-8167956544))
+   that a record deleted in Kiro Files is not uploaded again, even after a later edit: the
+   local item that record was paired with is not sent again, edited or not, and no Crew
+   action lifts that (§5.3). The decision asks that how a person could undo this be
+   recorded as follow-up work; it is listed in §4 and is not designed here.
+7. **Is a large local delete held before it uploads?** Decided: yes. Maintainer
+   bolichen97 decided on 2026-12-28
+   ([decision](https://github.com/kirodotdev/KiroCrew/pull/56454#issuecomment-8167956544))
+   that a pass which would delete 20 or more records in the account, and more than half of
+   what it has sent, holds those deletions (§5.3). The hold on removals taken down is a
+   different rule and is not part of this stage (§5.3).
