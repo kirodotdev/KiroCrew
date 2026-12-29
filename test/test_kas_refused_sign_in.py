@@ -168,7 +168,7 @@ async def test_no_subscription_ends_signed_in_after_one_renewal_and_one_retry(
     slot, refresh = await _send(tmp_path, monkeypatch, kiro, _token("at-2"), _token("at-3"))
     assert _notices(slot) == [_RETRYING, _SIGNED_IN]
     last = [m["content"] for m in slot.messages if m.get("role") == "error"][-1]
-    assert "You're signed in" in last and _REQUEST_ID in last
+    assert "couldn't confirm your access" in last and _REQUEST_ID in last
     assert "Not signed in" not in last
     assert (len(kiro.engines), len(kiro.prompts), refresh.await_count) == (2, 2, 1)
 
@@ -267,7 +267,7 @@ async def test_an_engine_that_renews_by_itself_answers_with_no_retry_row(
 async def _refused_again(kiro: _Kiro) -> str:
     """Another engine (a chat title's) is refused; returns the token it is then served."""
     client = (await kiro.start())[0]
-    with pytest.raises(Exception, match="signed in"):
+    with pytest.raises(Exception, match="confirm your access"):
         async for _event in client.stream("title"):
             pass
     return kiro.sent[-1]
@@ -295,7 +295,7 @@ async def test_a_new_sign_in_inside_the_window_is_served_at_once(vault, monkeypa
     refresh = AsyncMock(side_effect=[_token("at-2")])
     monkeypatch.setattr("kiro_crew.auth.refresh._refresh", refresh)
     client = (await kiro.start())[0]
-    with pytest.raises(Exception, match="signed in"):
+    with pytest.raises(Exception, match="confirm your access"):
         async for _event in client.stream("first"):
             pass
     vault.save(_token("at-new"))

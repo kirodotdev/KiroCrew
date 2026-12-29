@@ -51,7 +51,7 @@ describe('KasSsoRegionField', () => {
     typeUrl(GOVCLOUD)
     expect(field()).toHaveTextContent('us-gov-west-1')
     expect(field()).toHaveAccessibleDescription(
-      'GovCloud URL, so we chose us-gov-west-1. Change it if your company uses us-gov-east-1.',
+      "Your URL doesn't include a Region, so we use us-gov-west-1 by default. If sign-in fails, try us-gov-east-1 or ask your admin.",
     )
   })
 
