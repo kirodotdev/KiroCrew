@@ -531,7 +531,7 @@ from kiro_crew.deny_guidance import (  # noqa: F401
     DENY_CLASS_AWS_CREDENTIAL,
     DENY_CLASS_SSO_CREDENTIAL,
 )
-from kiro_crew.edition_locks import runtime_fabric_on
+from kiro_crew.edition_locks import runtime_fabric_on  # noqa: F401
 from kiro_crew.execution_context import (  # noqa: F401
     read_session_execution,
     tighten_live_session_execution,
@@ -1892,17 +1892,14 @@ async def _run_chat(
         # The step-limit arm runs before the Stop hook, so its note rings unless the
         # person took the chat back after it (_step_limit_still_owed). A Stop or a close
         # while a give-up arm or the cleanup above awaits settles the error note too.
-        _bound_error = bool(turn.died_notice) and await _item_hears_error(turn)
         if turn.died_notice and (
-            turn.died_notice not in ("chat_stopped_step_limit", "chat_stopped_error")
+            await _item_hears_error(turn)
+            or turn.died_notice not in ("chat_stopped_step_limit", "chat_stopped_error")
             or _step_limit_still_owed(turn)
-            or _bound_error
         ):
             _notify_turn_died(turn, turn.died_notice)
         await _turn_release_handles(turn)
         _held_flush_cancel = await _turn_flush_file_changes(turn)
-        if runtime_fabric_on():
-            _held_flush_cancel = _held_flush_cancel or getattr(turn, "bound_read_cancel", None)
         await _turn_settle_debts(turn)
         await _turn_release_session(turn)
         # Retire the in-flight marker once every transcript mutation is complete

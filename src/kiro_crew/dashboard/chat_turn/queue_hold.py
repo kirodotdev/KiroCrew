@@ -17,6 +17,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     RESTORED_SEND_CHOSEN_KEY,
     run_now_chosen_id,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import DashboardState, _ChatSlot, effective_session_key
@@ -97,6 +98,18 @@ def _user_hold(
         explicit_request,
         hold_users,
     )
+
+
+def _throttle_hold(state: DashboardState, slot: _ChatSlot) -> bool:
+    """Whether a dispatched worker's throttle retry still waits out its backoff off the turn.
+
+    The worker recovery starts the drain when the hold ends (runtime fabric on only).
+    """
+    if not runtime_fabric_on():
+        return False
+    from kiro_crew.dashboard import worker_recovery  # noqa: PLC0415 -- on only
+
+    return worker_recovery.holding(state, slot)
 
 
 def turn_end_starts(state: DashboardState, slot: _ChatSlot) -> frozenset[str]:

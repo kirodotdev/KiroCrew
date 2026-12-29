@@ -29,6 +29,7 @@ from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT, row_mid
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.history_schema import first_run_provenance_marks
 from kiro_crew.llm_helpers import _NO_PRIOR_STATS
 from kiro_crew.metrics.usage_attrs import set_current_trigger, trigger_for_dashboard_turn
@@ -1475,6 +1476,9 @@ async def _turn_flush_file_changes(turn: _ChatTurn) -> asyncio.CancelledError | 
         _held_flush_cancel = exc
     except Exception:
         logger.debug("_flush_file_changes failed", exc_info=True)
+    if runtime_fabric_on():
+        # The binding read held its own cancellation the same way (``worker_recovery``).
+        _held_flush_cancel = _held_flush_cancel or getattr(turn, "bound_read_cancel", None)
     return _held_flush_cancel
 
 

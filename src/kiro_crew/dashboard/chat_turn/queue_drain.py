@@ -98,7 +98,7 @@ if TYPE_CHECKING:
         signout_hold_active,
         spawn_guarded_turn,
     )
-    from kiro_crew.dashboard.chat_turn.queue_hold import _user_hold
+    from kiro_crew.dashboard.chat_turn.queue_hold import _throttle_hold, _user_hold
     from kiro_crew.dashboard.chat_turn.recipient import (
         MIRROR_ECHO_OWED_META_KEY,
         _batch_recovery_echo_owed,
@@ -737,17 +737,8 @@ async def _start_next_queued_turn(
     # Imported here: this module's functions run on the composing module's globals.
     from kiro_crew import crew_pause
 
-    if slot._queue and crew_pause.holds_slot(slot):
+    if slot._queue and (crew_pause.holds_slot(slot) or _throttle_hold(state, slot)):
         return False
-    # A dispatched worker's throttle retry waits out its backoff off the turn; the
-    # worker recovery starts the drain when the hold ends.
-    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
-
-    if runtime_fabric_on():
-        from kiro_crew.dashboard import worker_recovery  # noqa: PLC0415 -- on only
-
-        if slot._queue and worker_recovery.holding(state, slot):
-            return False
 
     # A drain that follows a turn's end marks that end before it writes anything:
     # the drop notices, the held-note flush and the cancellation notices below
