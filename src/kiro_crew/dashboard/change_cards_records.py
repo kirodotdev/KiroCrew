@@ -204,6 +204,27 @@ def _same(a: Any, b: Any) -> bool:
     return canonical(a) == canonical(b)
 
 
+def _legacy_preview(
+    kind: str,
+    rec: dict[str, Any],
+    params: dict[str, Any],
+    before: dict[str, Any],
+    context: dict[str, Any],
+) -> dict[str, Any] | None:
+    """The preview of a finished project-server card on the rows it was shown with.
+
+    ``None`` for any other card, one still awaiting its approval (it is shown the
+    current rows), or one whose stored rows are not those legacy rows.
+    """
+    if kind != catalog.KIND_PROJECT_MCP_SERVER or rec.get("status") not in FINISHED_STATUSES:
+        return None
+    try:
+        preview = catalog.build_preview(kind, params, before, context, legacy=True)
+    except Exception:
+        return None
+    return preview if _same(preview.get("changes"), rec.get("changes")) else None
+
+
 def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
     """*rec* with every displayed and executed field rebuilt, or ``None`` to drop it.
 
@@ -221,12 +242,30 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
         return None
     try:
         params = catalog.validate_params(kind, rec.get("params"))
-        preview = catalog.build_preview(kind, params, before, context)
     except Exception:
         return None
+    try:
+        preview = catalog.build_preview(kind, params, before, context)
+    except Exception:
+        # A finished project-server card that showed a redacted helper as an extra
+        # field makes the current preview refuse; it is kept on its exact legacy rows.
+        legacy = _legacy_preview(kind, rec, params, before, context)
+        if legacy is None:
+            return None
+        preview = legacy
     if not _same(params, rec.get("params")):
         return None
     fields = derived_fields(kind, preview, context)
+    if kind == catalog.KIND_PROJECT_MCP_SERVER and rec["status"] in FINISHED_STATUSES:
+        # A finished project-server card stored before its launch rows named a
+        # headersHelper shows it as an extra field: kept as it was shown. One still
+        # awaiting its approval is shown the current rows, so it is dropped.
+        from kiro_crew.change_card_project_mcp import legacy_changes
+
+        if not _same(fields["changes"], rec.get("changes")) and _same(
+            legacy_changes(params, before), rec.get("changes")
+        ):
+            fields["changes"] = rec["changes"]
     # ``risk`` is re-derived rather than compared: a build that reclassifies a
     # setting would otherwise drop every authentic card on it, with its history
     # and Undo, and the record then carries the risk this build derives.

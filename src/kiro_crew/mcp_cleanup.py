@@ -90,6 +90,8 @@ _LAUNCH_KEYS = (
     "env",
     "url",
     "headers",
+    # A command whose output is headers: it belongs to the url it signs in to.
+    "headersHelper",
     "type",
     "oauth",
     "oauthScopes",
