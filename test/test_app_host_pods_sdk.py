@@ -1208,8 +1208,7 @@ def test_a_bundle_write_may_take_the_rest_of_the_send_budget(monkeypatch) -> Non
     monkeypatch.setattr(tr, "close_forward", lambda *_a: None)
     monkeypatch.setattr(tr.socket, "create_connection", lambda *_a, **_k: _Sock())
     # Pin the clock where now + SEND_SECS is exact: on a coarse real clock the
-    # two reads can be equal and the sum can round one step over SEND_SECS
-    # (#62138, the same rounding as #61837).
+    # two reads can be equal and the sum can round one step over SEND_SECS.
     monkeypatch.setattr(tr, "time", SimpleNamespace(monotonic=lambda: 100.0))
     tr.send_bundle(None, 1, b"x" * 10)
     write = seen.index(("sendall", 10))
