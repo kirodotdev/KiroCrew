@@ -5903,8 +5903,9 @@ the surviving dashboard chat's. Releasing the link of a channel chat's entry the
 marks the entry `own_mirror_only`: from then on the key neither reads nor clears a link
 through the older spelling, also after a new link was set and removed. The mark keeps the
 entry through `prune`, as the link did. The delete of an open chat drops its whole entry;
-if the older spelling holds a link at that moment, a bare entry with the mark stays
-(`row_left_by_removal`).
+if that held a link or the mark, a bare entry with the mark stays (`row_left_by_removal`).
+It stays also when the older spelling holds no link at that moment, because a dashboard
+chat of that name can be linked later.
 
 Removing a deleted chat's link, alone or with its session row, queues the removal with
 the first snapshot ticket that can contain it. A destroyed row that holds no link is not

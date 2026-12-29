@@ -837,6 +837,36 @@ async def test_a_deleted_chat_never_takes_over_a_dashboard_chats_link(env, state
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("deletes", [["open"], ["closed"], ["closed", "open"]])
+async def test_a_dashboard_chat_linked_after_the_delete_keeps_its_link(env, deletes) -> None:
+    """The older spelling can get its link only once the channel chat is deleted."""
+    survivor, theirs = legacy_dashboard_mirror_key(CHANNEL_KEY), ChannelLink("telegram", "456")
+    async with TestClient(TestServer(env.app)) as client:
+        for state in deletes:
+            slot = await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
+            if len(deletes) > 1 and state == "open":
+                # Back in use without a link: the delete has none to release.
+                assert env.sessions.clear_mirror_link(CHANNEL_KEY)
+            if state == "closed":
+                await _ok(await client.delete(f"/api/chat/slots/{slot}"))
+            await _ok(await client.delete(f"/api/sessions/{transcript_stem(CHANNEL_KEY)}"))
+    env.sessions.set_mirror_link(survivor, theirs, accepts_inbound=True)
+
+    await env.sessions.aflush()
+    reloaded = await asyncio.to_thread(
+        lambda: SessionManager(KiroCrewConfig(), provider_factory=lambda **_: _provider())
+    )
+    reloaded._session_map.prune()
+    for links in (env.sessions, reloaded):
+        assert links.get_mirror_link(CHANNEL_KEY) is None
+        token = binding_token(theirs, links.mirror_link_nonce(survivor))
+        assert not links.clear_mirror_link_if(CHANNEL_KEY, "telegram", token)
+        assert bind_origin_mirror(links, key=CHANNEL_KEY, location=LINK)
+        assert links.get_mirror_link(CHANNEL_KEY) == LINK
+        assert links.get_mirror_link(survivor) == theirs
+
+
+@pytest.mark.asyncio
 async def test_naming_an_owed_removals_transcript_never_waits_for_a_map_writer(
     env, monkeypatch
 ) -> None:

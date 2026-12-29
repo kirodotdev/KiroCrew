@@ -723,20 +723,17 @@ def _reads_older_spelling(canon: str, entry: dict | None) -> bool:
     return is_channel_session_key(canon) and not (entry and entry.get(OWN_MIRROR_ONLY_FIELD))
 
 
-def row_left_by_removal(sessions: SessionMap, key: str, entry: dict, reason: str) -> dict | None:
+def row_left_by_removal(key: str, entry: dict, reason: str) -> dict | None:
     """The row that must take the place of *key*'s removed row *entry*, usually None.
 
     A permanent delete takes the chat's own binding along, and with the row gone the chat
     would resolve to the ``dashboard:`` row of its name, which can be a surviving chat's
-    link to another conversation. While that row holds a binding, a bare row carrying
-    :data:`OWN_MIRROR_ONLY_FIELD` stays. A row that already carries it keeps it, whatever
-    removes the rest.
+    link to another conversation. So a bare row carrying :data:`OWN_MIRROR_ONLY_FIELD`
+    stays, also when that other row holds no binding: it can get one later. A row that
+    already carries the field keeps it, whatever removes the rest.
     """
     released = reason == UNBIND_REASON_SESSION_DESTROYED and entry.get("mirror") is not None
     if not is_channel_session_key(key) or not (released or entry.get(OWN_MIRROR_ONLY_FIELD)):
-        return None
-    older = sessions._data.get(legacy_dashboard_mirror_key(key))
-    if not older or older.get("mirror") is None:
         return None
     return {
         "sid": "",

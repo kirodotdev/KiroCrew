@@ -983,7 +983,7 @@ class SessionMap:
         bare row has to stay in its place.
         """
         entry = self._data.get(key)
-        left = _links.row_left_by_removal(self, key, entry, reason) if entry else None
+        left = _links.row_left_by_removal(key, entry, reason) if entry else None
         if left:
             # In one step, so no lock-free read finds the key without a row.
             self._data[key] = left
