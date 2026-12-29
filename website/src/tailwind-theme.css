@@ -251,7 +251,6 @@
   --animate-chip-hop: chip-hop .42s cubic-bezier(.34,1.56,.64,1) backwards;
   --animate-shimmer: shimmer 1.5s ease-in-out infinite;
   --animate-blink: blink .6s step-end infinite;
-  --animate-dot-breathe: dot-breathe 2s ease-in-out infinite;
   --animate-brand-glow: brand-glow 5s ease-in-out infinite alternate;
   --animate-msg-highlight: msg-highlight 2s ease-out forwards;
   /* The same accent ring, shorter: a requeued steer's text landing as its own
@@ -291,7 +290,6 @@
      to read as working, not stalled. */
   @keyframes sage-sweep { 0% { transform: translateX(-100%) } 100% { transform: translateX(400%) } }
   @keyframes blink { 0%, 100% { opacity: 1 } 50% { opacity: 0 } }
-  @keyframes dot-breathe { 0%, 100% { opacity: .6; transform: scale(.9) } 50% { opacity: 1; transform: scale(1.1) } }
   @keyframes brand-glow { 0% { opacity: .6; transform: scale(1) } 100% { opacity: 1; transform: scale(1.05) } }
   @keyframes msg-highlight { 0% { box-shadow: inset 0 0 0 2px var(--accent) } 100% { box-shadow: inset 0 0 0 0px transparent } }
   @keyframes msg-landed {
