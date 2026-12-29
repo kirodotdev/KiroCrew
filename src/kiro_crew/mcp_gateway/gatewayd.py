@@ -114,7 +114,7 @@ from kiro_crew.mcp_gateway.backend import INTERNAL_STUB_PREFIXES  # noqa: F401
 from kiro_crew.mcp_gateway.backend import BackendGone  # noqa: F401 - not a seam
 from kiro_crew.mcp_gateway.backend import Backend, BackendSandboxRefused, spawn_backend
 from kiro_crew.mcp_gateway.backend_tmp import sweep_all_backend_tmp  # noqa: F401
-from kiro_crew.mcp_gateway.backend_wire import _compose_call_meta_provider
+from kiro_crew.mcp_gateway.backend_wire import _compose_call_meta_provider, _edition_shares_now
 from kiro_crew.mcp_gateway.breaker import CircuitBreaker
 
 # Every name an owner defines is bound here to the object the owner holds.
@@ -1381,6 +1381,9 @@ async def _acquire_backend(
     target = await _resolve_target_off_loop(resolver, pool_key, approval_snapshot)
     if target is None:
         raise _TargetUnknown(_target_unknown_reason(pool_key))
+    if not await _edition_shares_now(pool_key.server_name):
+        # A fall-back: this chat runs its own copy, in its own sandbox.
+        raise _TargetUnknown(f"{TARGET_UNKNOWN_REASON} {pool_key.server_name!r}: runs per chat now")
     command, args, env, work_dir = target
 
     was_spawned = False

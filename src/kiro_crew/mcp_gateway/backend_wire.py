@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -261,6 +262,55 @@ def _compose_call_meta_provider() -> None:
 
 
 _NO_LOOKUP = object()
+
+#: The edition's last ``mcp_share_now`` answer per server: (shares, when, monotonic).
+_SHARE_ANSWERS: dict[str, tuple[bool, float]] = {}
+#: The ask running for a server, which every attach that comes meanwhile waits on.
+_SHARE_ASKS: dict[str, "asyncio.Future[bool]"] = {}
+#: How long an answer is kept: a "share" 10 minutes, a "per_chat" 60 seconds.
+_SHARE_KEEP_SECS = 600.0
+_PER_CHAT_KEEP_SECS = 60.0
+
+
+def _ask_share_now(server: str) -> bool:
+    """The edition's ``mcp_share_now(server)``, ``True`` for ``"share"``. Blocking.
+
+    A provider that was never composed, or one without the hook, shares, as before. A
+    hook that raises or answers anything else runs the server per chat, where the
+    chat's own sandbox and sign-in apply.
+    """
+    hook = getattr(_CALL_META_PROVIDER, "mcp_share_now", None)
+    if not callable(hook):
+        return True
+    try:
+        answer = hook(server)
+    except Exception as exc:  # noqa: BLE001 -- runs the server per chat instead
+        answer = f"raised {type(exc).__name__}"
+    if answer not in ("share", "per_chat"):
+        logger.warning("mcp-gateway: mcp_share_now(%r): %r; running it per chat", server, answer)
+        return False
+    return answer == "share"
+
+
+async def _edition_shares_now(server: str) -> bool:
+    """Whether the edition lets *server* run in the gateway for a chat attaching now.
+
+    Asked off the loop, then kept (:data:`_SHARE_KEEP_SECS`, :data:`_PER_CHAT_KEEP_SECS`)
+    so a probe behind the hook runs once for a burst of chats, not once per chat.
+    """
+    kept = _SHARE_ANSWERS.get(server)
+    if kept is not None:
+        keep = _SHARE_KEEP_SECS if kept[0] else _PER_CHAT_KEEP_SECS
+        if time.monotonic() - kept[1] < keep:
+            return kept[0]
+    ask = _SHARE_ASKS.get(server)
+    if ask is None:
+        ask = asyncio.ensure_future(asyncio.to_thread(_ask_share_now, server))
+        _SHARE_ASKS[server] = ask
+        ask.add_done_callback(lambda _done: _SHARE_ASKS.pop(server, None))
+    shares = await asyncio.shield(ask)
+    _SHARE_ANSWERS[server] = (shares, time.monotonic())
+    return shares
 
 
 def _edition_call_meta(server: str, session_key: str, command_args_hash: str, env_hash: str) -> Any:
