@@ -263,6 +263,14 @@ def _whoami(args: argparse.Namespace) -> int:
         print(f"  start URL: {doc['startUrl']}")
     if token.profile_arn:
         print(f"  profile:   {token.profile_arn}")
+    from kiro_crew.agent_sdk.engine_sign_in import API_KEY, engine_sign_in
+
+    # agent.kas_api_key_first puts the key ahead of this sign-in: say what new chats use.
+    if engine_sign_in().kind == API_KEY:
+        print(
+            "  New Kiro Agent chats on this host sign in with KIRO_API_KEY "
+            "(agent.kas_api_key_first); the stored sign-in is kept."
+        )
     return 0
 
 

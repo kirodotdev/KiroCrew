@@ -356,6 +356,7 @@ from kiro_crew.dashboard.chat_api.slot_detail import (  # noqa: F401
     SLOT_DETAIL_PAGE_BYTE_BUDGET,
     _append_unflushed_tail,
     _append_unflushed_tail_from_offset,
+    _bounded_page_suffix,
     _bounded_slot_page,
     _context_reading,
     _context_snapshot_fields,

@@ -558,9 +558,10 @@ ACP_BACKEND_COPILOT = "copilot"
 # Strands interrupt, so Crew loads the project through its own gate module, which
 # raises one for every tool call -- see :data:`Routing.VERIFIED_GATE_EXTENSION`.
 #
-# VERIFIED RANGE: @strands-agents/cli 0.7.0 over strands-harness 0.7.0 /
-# strands-agents 1.69.0, the release the captures (``test/fixtures/acp_frames/strands/``)
-# were taken on.
+# VERIFIED RANGE: @strands-agents/cli 0.7.1 over strands-harness 0.8.0 /
+# strands-agents 1.70.0, the release the harness probe passes on. The captures
+# (``test/fixtures/acp_frames/strands/``) were taken on 0.7.0, whose ACP files 0.7.1
+# ships byte for byte.
 ACP_BACKEND_STRANDS = "strands"
 # MiMo Code: Xiaomi's fork of OpenCode, a single binary that serves ACP itself
 # (``mimo acp``). It keeps OpenCode's permission rule algebra and its

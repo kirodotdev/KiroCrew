@@ -292,7 +292,7 @@ async def _note_cycle_failure(
 def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     """Row-level kind for a terminal ACP error, or None for a plain error row.
 
-    Thirteen structural tags, read here without looking at the prose. Five are set
+    Fourteen structural tags, read here without looking at the prose. Five are set
     by ``_raise_acp_error`` from the raw frame: a model-entitlement rejection
     (``rejected_model`` / ``advertised``), a sign-in failure (``auth_required``),
     a spent plan allowance (``usage_limit``), a context overflow
@@ -325,7 +325,9 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     notice token and whether a restart from this gateway can run. The twelfth,
     ``mcp_readiness_timeout``, is set where Crew's managed MCP servers missed the
     KAS readiness deadline; its row carries a notice token so the card reads
-    plainly. The thirteenth, ``model_unavailable``,
+    plainly. The thirteenth, ``signed_in_refused``, is set where Kiro refused a prompt
+    under a valid sign-in (``acp.kas_refused_sign_in``); its row carries a notice token
+    and offers no sign-in. The fourteenth, ``model_unavailable``,
     ranks last: it is a capacity or rollout refusal of a served model, so every
     more specific verdict wins over it.
 
@@ -392,6 +394,11 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
                 **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CREDENTIALS_REFUSED, detail=refused),
             }
         return {"kind": SIGN_IN_REQUIRED_KIND}
+    if getattr(exc, "signed_in_refused", False) is True:
+        # No kind: a sign-in fixes nothing here, so no card offers one.
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SIGNED_IN_REFUSED)
     if getattr(exc, "usage_limit", False):
         # The turn ends on its limit row; background passes wait for the reset too
         # (the usage_limit_pause rule, a no-op while the reset is unknown).
