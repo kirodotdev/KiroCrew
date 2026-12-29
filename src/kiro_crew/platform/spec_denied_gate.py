@@ -142,6 +142,10 @@ def _path_denied(
             twin = allowed_paths.anchor(allowed_paths.join(real, rest) if rest else real, "", "")
             if twin is not None:
                 every.append(twin)
+            # ``anchor`` folds a share's leading ``//`` (``//srv/share`` -> ``/srv/share``),
+            # which no resolved Windows path starts with, so the share spelling is kept too.
+            if twin and platform_compat.IS_WINDOWS and real.startswith("//") and twin[1:2] != "/":
+                every.append("/" + twin)
     return covered()
 
 
