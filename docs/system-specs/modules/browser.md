@@ -1858,6 +1858,13 @@ does not parse, or a host that will not encode, matches nothing. Per-URL match
 modes and linked sites (`apple.com` with `icloud.com`) need a vault schema change
 and are not offered.
 
+Of the matching logins for one account (the same non-empty full username under the
+same stored URLs, a site root counting as its origin, with a password the card can
+fill), only the newest
+store entry is offered, so a new password typed and saved for an account the
+vault already holds is the one its button fills; an edit does not reorder, and
+the older items stay in Secrets.
+
 The card shows one button per match, labelled by the login's username (the
 person is already on the site, so the entry name adds nothing); a login with no
 username shows its entry name, and two offered logins sharing a username also show

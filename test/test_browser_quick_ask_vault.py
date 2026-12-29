@@ -117,7 +117,7 @@ async def test_a_picked_login_fills_the_bound_fields_and_leaks_nowhere(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     await _store("GitHub", [f"{ORIGIN}/login"])
-    await _store("Gist", ["https://gist.github.com"], password="other")
+    await _store("Gist", ["https://gist.github.com"], username="gist-user", password="other")
     await _store("GitLab", ["https://gitlab.com"], password="other")
     await _store("Pages", ["https://octo.github.io"], password="other")
     page = FakePage()
@@ -125,7 +125,7 @@ async def test_a_picked_login_fills_the_bound_fields_and_leaks_nowhere(
     hub, rec, ask = await _asked(page, dict(CREDS))
     offered = lh.live_event(hub.get(KEY))["ask"]["vault"]  # type: ignore[arg-type]
     assert offered == {
-        "items": [{"name": "Gist", "username": USER}, {"name": "GitHub", "username": USER}]
+        "items": [{"name": "Gist", "username": "gist-user"}, {"name": "GitHub", "username": USER}]
     }
 
     status, out, wire = await _answer({"ask_id": ask.id, "action": "fill", "vault_item": "GitHub"})
@@ -171,7 +171,7 @@ async def test_matches_past_the_cap_are_counted_on_the_card(
 ) -> None:
     monkeypatch.setattr(vault_fill, "MAX_OFFERED", 2)
     for i in range(4):
-        await _store(f"GitHub {i:02d}", [ORIGIN])
+        await _store(f"GitHub {i:02d}", [ORIGIN], username=f"user-{i}")
     page = FakePage()
     _login(page)
     hub, _rec, _ask = await _asked(page, dict(CREDS))
@@ -276,3 +276,76 @@ async def test_an_untick_saves_nothing_and_another_account_saves_beside_a_match(
     logins = _logins()
     assert logins["GitHub"]["password"] == CANARY  # the match is untouched
     assert logins["github.com"]["username"] == "second-user"
+
+
+@pytest.mark.asyncio
+async def test_a_new_password_typed_for_a_saved_account_is_the_one_offered_next() -> None:
+    """The site turned the first password down, and the person typed a new one.
+
+    The save never overwrites, so the vault holds both; the next card must offer
+    the newest login for that username, not the one that filled the old password.
+    """
+    for password in ("pw-old-CANARY", "pw-new-CANARY"):
+        lh.reset_live_hub()
+        page = FakePage()
+        _login(page)
+        _hub, _rec, ask = await _asked(page, dict(CREDS))
+        typed = {"username": USER, "password": password}
+        status, out, _ = await _answer(
+            {"ask_id": ask.id, "action": "fill", "values": typed, "save": True}
+        )
+        assert (status, out) == (200, {"ok": True, "outcome": "filled", "saved": True})
+
+    lh.reset_live_hub()
+    page = FakePage()
+    _login(page)
+    hub, _rec, ask = await _asked(page, dict(CREDS))
+    items = lh.live_event(hub.get(KEY))["ask"]["vault"]["items"]  # type: ignore[arg-type]
+    assert items == [{"name": "github.com (2)", "username": USER}]
+    status, out, _ = await _answer(
+        {"ask_id": ask.id, "action": "fill", "vault_item": "github.com (2)"}
+    )
+    assert (status, out) == (200, {"ok": True, "outcome": "filled"})
+    assert page.inserts[-1] == (page.refs["e4"], "pw-new-CANARY")
+    # The older login is not deleted: it stays readable in Secrets.
+    assert _logins()["github.com"]["password"] == "pw-old-CANARY"
+
+
+@pytest.mark.asyncio
+async def test_editing_an_older_login_does_not_bring_its_password_back() -> None:
+    await _store("a-old", [ORIGIN], password="pw-old")
+    await _store("b-new", [ORIGIN], password="pw-new")
+    # A notes-only edit in Secrets refreshes the older item's updated_at.
+    await SecretVault(config_dir()).set_item_with_revision(
+        "a-old", "login", {"username": USER, "password": "pw-old", "urls": [ORIGIN], "notes": "x"}
+    )
+    assert vault_fill.offer(ORIGIN) == ([("b-new", USER)], 0)
+
+
+@pytest.mark.asyncio
+async def test_only_logins_for_the_same_account_fold() -> None:
+    # One username on two subdomains of one base domain: two accounts, two rows.
+    await _store("billing", ["https://billing.github.com"], password="pw-billing")
+    await _store("support", ["https://support.github.com"], password="pw-support")
+    # No username: nothing says two items are one account, so both stay.
+    await _store("pin-a", [ORIGIN], username="", password="pin-a")
+    await _store("pin-b", [ORIGIN], username="", password="pin-b")
+    offers, _more = vault_fill.offer(ORIGIN)  # type: ignore[misc]
+    assert offers == [("billing", USER), ("pin-a", ""), ("pin-b", ""), ("support", USER)]
+
+
+@pytest.mark.asyncio
+async def test_a_site_root_with_a_slash_is_the_same_account_as_its_origin() -> None:
+    await _store("github.com", [f"{ORIGIN}/"], password="pw-old")
+    await _store("github.com (2)", [ORIGIN], password="pw-new")
+    await _store("gist", [f"{ORIGIN}/gist"], password="pw-gist")
+    offers, _more = vault_fill.offer(ORIGIN)  # type: ignore[misc]
+    assert offers == [("gist", USER), ("github.com (2)", USER)]
+
+
+@pytest.mark.asyncio
+async def test_a_password_the_card_cannot_fill_never_hides_one_it_can() -> None:
+    await _store("good", [ORIGIN], password="pw-good")
+    await _store("pasted", [ORIGIN], password="pw-pasted\n")
+    offers, _more = vault_fill.offer(ORIGIN)  # type: ignore[misc]
+    assert offers == [("good", USER), ("pasted", USER)]
