@@ -87,10 +87,14 @@ def _fast_no_report_ceiling(monkeypatch):
     backend that emits no MCP registration frames; at the production ceiling
     each capture stalls for seconds and buys nothing -- the ceiling is not what
     this module measures.
+
+    A zero ceiling, the value production passes for an MCP-free runtime: any
+    positive one still holds the drain for its full ``duration``, because the
+    drain waits until ``max(duration, ceiling)`` for a first report.
     """
     import kiro_crew.acp.session_handle as sh
 
-    monkeypatch.setattr(sh, "_MCP_DRAIN_NO_REPORT_CEILING", 0.05, raising=False)
+    monkeypatch.setattr(sh, "_MCP_DRAIN_NO_REPORT_CEILING", 0.0, raising=False)
 
 
 def _runtime(backend: str) -> AcpRuntime:
@@ -199,7 +203,13 @@ async def _capture(backend: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, A
     monkeypatch.setattr(runtime_mod, "publish_session_token", lambda token, key: None)
 
     async def _fake_kas_agents(
-        agent, *, member_dispatch=False, crew_panel=False, session_key="", session_cwd=None
+        agent,
+        *,
+        member_dispatch=False,
+        crew_panel=False,
+        session_key="",
+        session_cwd=None,
+        worker_stub_names=None,
     ):
         # The real projection reads ~/.kiro/agents; the GATE it is behind is what
         # this capture is about, so the payload is pinned and the gate is not.
@@ -228,7 +238,7 @@ async def _capture(backend: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, A
     # the ownerless -32601 path every non-KAS backend gets.
     if backend == ACP_BACKEND_KAS:
 
-        async def _fail_auth():
+        async def _fail_auth(*, bundle=False):
             raise HostAuthCallbackError(_AUTH_FAILURE)
 
         monkeypatch.setattr(kas_harness_mod, "answer_get_access_token", _fail_auth)
@@ -393,7 +403,15 @@ def test_handshake_params_come_from_the_shared_constants() -> None:
     assert isinstance(PROTOCOL_VERSION_KAS, int)
     assert KAS_CLIENT_CAPABILITIES == {
         **ACP_CLIENT_CAPABILITIES,
-        "_meta": {"kiro": {"settings": {}, "openExternalUrl": True, "userInput": True}},
+        "_meta": {
+            "kiro": {
+                "settings": {"codeIntelligence": {"enabled": True}},
+                "openExternalUrl": True,
+                "userInput": True,
+                "approveForMeOption": True,
+                "sessionScopedMcpStatus": True,
+            }
+        },
     }
 
 

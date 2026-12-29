@@ -12,10 +12,17 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
  *
  * The engine is faked so the test plays the recogniser: the delivery callback
  * (first argument) carries streaming finals and batch results alike, and
- * `onPartial` carries the live streaming hypothesis. */
+ * `onPartial` carries the live streaming hypothesis. The `transcriptStarted`
+ * latch the drain strip reads is pinned here too, since it is set from
+ * `onPartial`, which this fixture captures. */
 
 type Delivery = (text: string, sessionId: string | null, origin: 'stream' | 'batch') => void
 type Partial = (text: string, sessionId: string | null) => void
+type SegmentedPartial = (
+  text: string,
+  sessionId: string | null,
+  parts: { parts: readonly string[]; finals: number },
+) => void
 
 const fx = vi.hoisted(() => {
   const captured: { onText: unknown; onPartial: unknown } = { onText: null, onPartial: null }
@@ -42,7 +49,7 @@ vi.mock('../../api/client', () => ({
   api: { sttConfig: vi.fn().mockResolvedValue({ enabled: true, available: true, provider: 'local' }) },
 }))
 
-import { useComposerVoice, _resetMicOwner } from './useComposerVoice'
+import { useComposerVoice, composerVoiceInputProps, _resetMicOwner } from './useComposerVoice'
 import { _resetDictationProvenance, isDictated, markDictated } from './dictationProvenance'
 
 const STT = { enabled: true, available: true, streaming: false, dictation_panel: true, provider: 'local', dictation_note: true }
@@ -68,7 +75,13 @@ function mount(opts: { onScreen?: boolean; deliverOffScreen?: (target: string, a
   return {
     view, inputRef, switchSlot,
     deliver: () => fx.captured.onText as Delivery,
-    partial: () => fx.captured.onPartial as Partial,
+    partial: (): Partial => (text, sessionId) => {
+      (fx.captured.onPartial as SegmentedPartial)(
+        text,
+        sessionId,
+        { parts: [text], finals: 0 },
+      )
+    },
   }
 }
 
@@ -78,6 +91,7 @@ beforeEach(() => {
   fx.engine.transport = null
   fx.engine.partial = ''
   fx.engine.recording = false
+  fx.engine.sessionOwner = null
 })
 
 describe('dictation provenance: recording what holds spoken words', () => {
@@ -144,6 +158,47 @@ describe('dictation provenance: recording what holds spoken words', () => {
 
     expect(isDictated('slot-a')).toBe(true)
     expect(isDictated('slot-b')).toBe(false)
+  })
+})
+
+describe('transcriptStarted: what the drain strip names as the stage', () => {
+  it('is set by the first hypothesis with words, kept for the dictation, and reset by the next capture', async () => {
+    const { view, inputRef, partial } = mount({ streaming: true })
+    await act(async () => { await view.result.current.startVoice() })
+    // Typing in the composer and an empty hypothesis are not transcription.
+    inputRef.current = 'typed by hand'
+    view.rerender()
+    await act(async () => { partial()('', 'slot-a') })
+    expect(view.result.current.transcriptStarted).toBe(false)
+
+    // Words arriving during capture count, so a drain with no further text
+    // after Stop still reads as transcribing.
+    await act(async () => { partial()('hello', 'slot-a') })
+    expect(view.result.current.transcriptStarted).toBe(true)
+    await act(async () => { partial()('', 'slot-a') })
+    expect(view.result.current.transcriptStarted).toBe(true)
+
+    await act(async () => { await view.result.current.startVoice() })
+    expect(view.result.current.transcriptStarted).toBe(false)
+  })
+
+  it('ignores a hypothesis for another session', async () => {
+    const { view, partial } = mount({ streaming: true })
+    await act(async () => { await view.result.current.startVoice() })
+    await act(async () => { partial()('stray', 'slot-b') })
+    expect(view.result.current.transcriptStarted).toBe(false)
+  })
+
+  it('reaches the strip only of the composer whose session holds the dictation', async () => {
+    const { view, partial } = mount({ streaming: true })
+    await act(async () => { await view.result.current.startVoice() })
+    await act(async () => { partial()('hello', 'slot-a') })
+    fx.engine.sessionOwner = 'slot-a'
+    view.rerender()
+    expect(composerVoiceInputProps(view.result.current).voiceTranscriptStarted).toBe(true)
+    fx.engine.sessionOwner = 'slot-b'
+    view.rerender()
+    expect(composerVoiceInputProps(view.result.current).voiceTranscriptStarted).toBe(false)
   })
 })
 

@@ -11,8 +11,6 @@ The binding resolver, slug and preview rules are in
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import string
 from pathlib import Path
@@ -45,7 +43,7 @@ from kiro_crew.artifact_store import dashboard_package as dp
 from kiro_crew.dashboard.handlers import artifacts as artifacts_handler
 from kiro_crew.dashboard.handlers import member_dashboard as md
 from kiro_crew.dashboard.handlers import member_dashboard_fields as mdf
-from kiro_crew.platform.context import redact_via_context
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 @pytest.mark.asyncio
@@ -68,17 +66,17 @@ async def test_the_route_serves_a_script_as_written_and_still_masks_visible_text
 ) -> None:
     """The scrub that runs before the page is framed must not rewrite the page's code.
 
-    A long palette string in a script looks like a credential; masking it breaks the page
-    silently. A key-shaped run in the VISIBLE text is still masked in the same response.
+    A long palette string in a script is no credential; masking it would break the page
+    silently. A token in the VISIBLE text is still masked in the same response.
     """
     palette = string.ascii_lowercase + string.ascii_uppercase + string.digits + "#$%&*+-=?@^_~:;<>!"
-    key = base64.b64encode(hashlib.sha256(b"kc-bare-0").digest()).decode()[:40]
+    # A token by its published format: a bare 40-character run is no credential.
+    key = github_classic(seed=144)
     page = (
         '<p data-dashboard-field="goal"></p>'
         f"<script>var ART_CHARS = '{palette}'; window.kirocrew.subscribe('goal', (v) => v);</script>"
         f"<p>{key}</p>"
     )
-    assert redact_via_context(page) != page, "the premise: the whole-page pass rewrites it"
     wired.store.content = dp.dump_package(_package(html=page))
     status, body = await _call(md.api_member_dashboard, _request(wired.app, "GET", PATH))
     assert status == 200
@@ -425,11 +423,9 @@ class TestTheWorkerIsRefusedAtTheRealWritePath:
         ), "the controller is imported at module scope, which puts it on the boot path"
 
 
-# --------------------------------------------------------------------------- #
 # The tree fold, through the production route. This is what makes
 # `read_tree_projection` reachable at all: it has no bus scope, so nothing can push
 # it, and the controller reads it on arm and on refetch.
-# --------------------------------------------------------------------------- #
 
 GALLERY = (
     Path(mdf.__file__).resolve().parents[2]
@@ -619,7 +615,19 @@ async def test_a_work_ledger_push_still_rides_beside_the_tree(tree_wired: Any) -
     assert len(tree_wired.frames[-1][1]["read"]["fields"]["work_items"]) == 2
 
 
+@pytest.fixture
+def _borrowed_node_child() -> Any:
+    """Reap the ``node`` that ``test_dashboard_frame_subscribe._run`` starts here."""
+    import test_dashboard_frame_subscribe as frame_subscribe
+
+    try:
+        yield
+    finally:
+        frame_subscribe._CHILD.close()
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("_borrowed_node_child")
 async def test_the_gallery_pages_own_subscriber_receives_the_tree(tree_wired: Any) -> None:
     """The gallery page's ``window.kirocrew.subscribe('boards', draw)`` gets the tree.
 
@@ -662,11 +670,9 @@ async def test_the_gallery_pages_own_subscriber_receives_the_tree(tree_wired: An
     assert "chat-1-1790" in calls
 
 
-# --------------------------------------------------------------------------- #
 # What leaves the gateway for a page. The wildcard `postMessage` target is
 # unavoidable for an opaque-origin frame, so the two properties that make it
 # safe are pinned here rather than argued in a comment.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -737,11 +743,9 @@ def test_the_tab_ignores_a_message_from_any_other_window() -> None:
     )
 
 
-# --------------------------------------------------------------------------- #
 # The two fenced findings on 6ec89205e5. Each asserts the ATTACK FAILS, not
 # merely that a guard exists, because a guard that is present and reachable
 # around is the shape both of these had.
-# --------------------------------------------------------------------------- #
 
 
 class _Linked:

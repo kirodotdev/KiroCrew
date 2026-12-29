@@ -75,6 +75,35 @@ jobs:
             pad_bytes: "0"
             min_zip_bytes: "0"
             drive_timeout: "300"
+            blockmap: none
+          # Block (differential) download: the installed version's zip is in
+          # the updater cache, as after any earlier update, and both blockmaps
+          # are served. Only the changed blocks may cross the feed.
+          - payload: blockmap
+            pad_bytes: "0"
+            min_zip_bytes: "0"
+            drive_timeout: "300"
+            blockmap: good
+          # A blockmap that does not describe the installed zip: the rebuilt
+          # zip fails its sha512, and the client must fall back to a full
+          # download and still install. This is the failure a bad publish would
+          # cause in the field.
+          - payload: wrong-blockmap
+            pad_bytes: "0"
+            min_zip_bytes: "0"
+            drive_timeout: "300"
+            blockmap: wrong
+          # A universal install updating onto the arm64 build (#38151): every
+          # universal install on Apple Silicon takes this path. The installed
+          # app is the fat build with no stamp, the update the arm64 build
+          # stamped desktopDistArch=arm64.
+          - payload: universal-to-arm64
+            pad_bytes: "0"
+            min_zip_bytes: "0"
+            drive_timeout: "300"
+            blockmap: none
+            installed_mac_arch: universal
+            update_mac_arch: arm64
           - payload: over-1gib
             # 1.1 GiB of random bytes; the app itself adds the rest.
             pad_bytes: "1181116007"
@@ -84,6 +113,7 @@ jobs:
             # Over a gigabyte goes through the loopback feed, the sha512
             # check and Squirrel's own transfer before "downloaded".
             drive_timeout: "900"
+            blockmap: none
     env:
       PORT: "8799"
       OUT: "/tmp/kirocrew-ota"
@@ -92,6 +122,8 @@ jobs:
       CDP_PORT: "9222"
       OTA_PAD_BYTES: ${{ matrix.pad_bytes }}
       MIN_ZIP_BYTES: ${{ matrix.min_zip_bytes }}
+      OTA_INSTALLED_MAC_ARCH: ${{ matrix.installed_mac_arch }}
+      OTA_UPDATE_MAC_ARCH: ${{ matrix.update_mac_arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,17 +189,53 @@ jobs:
           [ "$zip_bytes" -ge "$MIN_ZIP_BYTES" ] \
             || { echo "update zip is too small to test the size this leg exists for"; exit 1; }
 
-      - name: Start the local update feed
+      - name: Assert the installed app is universal on an Apple Silicon runner
+        if: matrix.installed_mac_arch == 'universal'
+        run: |
+          set -euo pipefail
+          [ "$(uname -m)" = arm64 ] || { echo "this leg needs an Apple Silicon runner, got $(uname -m)"; exit 1; }
+          archs=$(lipo -archs "$INSTALLED_BIN")
+          echo "installed binary: $archs"
+          case " $archs " in *" x86_64 "*) ;; *) echo "not universal"; exit 1 ;; esac
+          case " $archs " in *" arm64 "*) ;; *) echo "not universal"; exit 1 ;; esac
+
+      # The state a block download starts from: the zip the installed version
+      # came in, cached where MacUpdater keeps the last download, and a
+      # blockmap for each version built by the script the release uses.
+      - name: Seed the updater cache and build the blockmaps
+        if: matrix.blockmap != 'none'
         working-directory: website/electron
         run: |
           set -euo pipefail
+          ditto -c -k --sequesterRsrc --keepParent "$INSTALLED_APP" "$OUT/installed.zip"
+          cache="$HOME/Library/Caches/$(node -p "require('./package.json').name.toLowerCase() + '-updater'")"
+          mkdir -p "$cache"
+          cp "$OUT/installed.zip" "$cache/update.zip"
+          node scripts/build-zip-blockmap.js "$OUT/installed.zip" "$OUT/old.blockmap" "$OUT/old.json"
+          node scripts/build-zip-blockmap.js "$UPDATE_ZIP" "$OUT/new.blockmap" "$OUT/new.json"
+
+      - name: Start the local update feed
+        working-directory: website/electron
+        env:
+          BLOCKMAP: ${{ matrix.blockmap }}
+        run: |
+          set -euo pipefail
+          # macOS bash 3.2 calls an empty array unbound under `set -u`, hence the
+          # ${feed_args[@]+...} spelling below.
+          feed_args=()
+          case "$BLOCKMAP" in
+            good)  feed_args=(--blockmap "$OUT/new.blockmap" --old-version "$INSTALLED_VER" --old-blockmap "$OUT/old.blockmap") ;;
+            wrong) feed_args=(--blockmap "$OUT/new.blockmap" --old-version "$INSTALLED_VER" --old-blockmap "$OUT/new.blockmap") ;;
+          esac
           nohup node scripts/local-feed-server.js \
-            --port "$PORT" --zip "$UPDATE_ZIP" --version "$UPDATE_VER" \
+            --port "$PORT" --zip "$UPDATE_ZIP" --version "$UPDATE_VER" ${feed_args[@]+"${feed_args[@]}"} \
             > /tmp/ota-feed.log 2>&1 &
           # The feed hashes the whole ZIP before it listens; allow for a
           # padded one.
           for i in $(seq 1 60); do
-            if curl -fsS "http://127.0.0.1:${PORT}/feed/stable/latest-mac.yml" >/dev/null; then
+            # /stats, not a channel file: the universal-to-arm64 leg asserts
+            # from this log that the app never asked the channel root.
+            if curl -fsS "http://127.0.0.1:${PORT}/stats" >/dev/null; then
               echo "feed up"; exit 0
             fi
             sleep 1
@@ -217,6 +285,43 @@ jobs:
           echo "--- app log ---"; cat /tmp/ota-app.log || true
           echo "--- feed log ---"; cat /tmp/ota-feed.log || true
           exit 1
+
+      # How many zip bytes crossed the feed, read after the swap so a block
+      # download that failed and fell back is counted in full.
+      - name: Assert how the update was downloaded
+        if: matrix.blockmap != 'none'
+        env:
+          BLOCKMAP: ${{ matrix.blockmap }}
+        run: |
+          set -euo pipefail
+          stats=$(curl -fsS "http://127.0.0.1:${PORT}/stats")
+          echo "feed stats: $stats"
+          size=$(echo "$stats" | python3 -c 'import json,sys; print(json.load(sys.stdin)["zip_size"])')
+          served=$(echo "$stats" | python3 -c 'import json,sys; print(json.load(sys.stdin)["zip_bytes_served"])')
+          if [ "$BLOCKMAP" = good ]; then
+            [ "$served" -gt 0 ] && [ "$served" -lt "$size" ] \
+              || { echo "expected a block download (0 < served < $size), got $served"; cat /tmp/ota-feed.log; exit 1; }
+            echo "BLOCK DOWNLOAD CONFIRMED: $served of $size bytes"
+          else
+            [ "$served" -ge "$size" ] \
+              || { echo "expected a full download after the bad blockmap, got $served of $size"; cat /tmp/ota-feed.log; exit 1; }
+            echo "FALLBACK CONFIRMED: full download ($served bytes served for a $size-byte zip)"
+          fi
+
+      # The local feed answers any *.yml path, so only its log shows which
+      # feed the universal app asked, and only lipo shows which build landed.
+      - name: Assert the universal app followed the arm64 feed and became arm64
+        if: matrix.update_mac_arch == 'arm64'
+        run: |
+          set -euo pipefail
+          grep -E '\[feed\] /feed/[a-z]+/arm64/latest-mac\.yml -> 200' /tmp/ota-feed.log \
+            || { echo "the app never asked feed/<channel>/arm64/"; cat /tmp/ota-feed.log; exit 1; }
+          if grep -E '\[feed\] /feed/[a-z]+/latest-mac\.yml -> ' /tmp/ota-feed.log; then
+            echo "the app also asked the universal feed"; exit 1
+          fi
+          archs=$(lipo -archs "$INSTALLED_BIN")
+          [ "$archs" = arm64 ] || { echo "swapped binary is '$archs', expected arm64"; exit 1; }
+          echo "ARM64 MIGRATION CONFIRMED"
 
       - name: Confirm the swapped app is signed and launchable
         run: |

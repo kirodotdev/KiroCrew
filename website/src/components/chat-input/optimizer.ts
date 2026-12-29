@@ -1,3 +1,4 @@
+import { sliceCodePoints } from '../../utils/codePoints'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import type { useAppStore } from '../../store'
@@ -5,10 +6,12 @@ import { selectSlotMessages } from '../../store/chatSlice'
 import { pruneBlocks, type PasteBlock } from '../../utils/pasteTokens'
 import { parseDirTokens } from '../../utils/fileTokens'
 import { i18nT } from '../../i18n/t'
-import type { ComposerControl } from '../composerControl'
+import type { ComposerControl, PlaceCaret } from '../composerControl'
 import { terminalCommand } from '../../hooks/useTerminalCommand'
 import type { ChatInputProps } from './props'
 import { useComposerOptimizeBeforeSend, useComposerShowOptimizePrompt } from '../../hooks/useComposerOptimizeBeforeSend'
+import { apiTransport } from '../../api/apiTransport'
+import { noteStaleOwnerResponse } from '../../api/staleOwnerSignal'
 
 /* "Optimize prompt": the request, its slot binding, and the undoable
    write-back. The result is never sent; it lands in the draft of the slot
@@ -32,7 +35,7 @@ const busyNotice = () => i18nT('components.chatInput.optimizing_another_chat_ple
  *  Prompt. A host that opts out stays off whatever the preference says. */
 export const usePromptOptimizerEnabled = (host: boolean) => useComposerShowOptimizePrompt() && host
 
-export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, onChange, onOptimizeResult, lexicalComposer, lexicalLoadFailed, composerControl, inputRef, valueFromUserRef, optimizingRef, appendUndoBoundary, terminalCommands, optimizerMentionGuard, composerDisabled }: {
+export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, onChange, onOptimizeResult, lexicalComposer, lexicalLoadFailed, composerControl, placeCaret, inputRef, valueFromUserRef, optimizingRef, appendUndoBoundary, terminalCommands, optimizerMentionGuard, composerDisabled }: {
   slotId: string | null
   chatStore: ReturnType<typeof useAppStore>
   valueRef: React.MutableRefObject<string>
@@ -42,6 +45,7 @@ export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, o
   lexicalComposer: boolean
   lexicalLoadFailed: boolean
   composerControl: () => ComposerControl | null
+  placeCaret: PlaceCaret
   inputRef: React.RefObject<HTMLTextAreaElement>
   valueFromUserRef: React.MutableRefObject<boolean>
   /** Written here during render; the undo recorder and the keydown handler read it. */
@@ -76,7 +80,7 @@ export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, o
     if (lexicalComposer && !lexicalLoadFailed) {
       valueFromUserRef.current = true
       onChange(text)
-      requestAnimationFrame(() => composerControl()?.setSelection(text.length, text.length, { focus: true }))
+      placeCaret(text.length, text.length, { focus: true })
       return
     }
     const el = inputRef.current
@@ -111,7 +115,7 @@ export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, o
     requestAnimationFrame(() => {
       if (el && document.activeElement === el) el.setSelectionRange(text.length, text.length)
     })
-  }, [onChange, lexicalComposer, lexicalLoadFailed, composerControl, valueFromUserRef, inputRef, composerDisabled])
+  }, [onChange, lexicalComposer, lexicalLoadFailed, placeCaret, valueFromUserRef, inputRef, composerDisabled])
 
   const optimizeMutation = useMutation({
     onMutate: () => { setOptimizeError('') },
@@ -127,14 +131,25 @@ export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, o
         signal?: AbortSignal
       },
     ) => {
-      const resp = await fetch('/api/optimizer/optimize', {
+      const resp = await apiTransport.request('/api/optimizer/optimize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-session-key': 'dashboard:ui' },
         credentials: 'same-origin',
         body: JSON.stringify({ prompt, context, pastes }),
         signal,
       })
-      if (!resp.ok) throw new Error('optimizer failed')
+      if (!resp.ok) {
+        // An owner-gated direct request: a session made before the owner was
+        // set is refused `401 stale_session_reauth`, which `j` would turn into
+        // the sign-in-again prompt. Raise it here too. The body is read on the
+        // side, so the failure below is thrown as soon as it was before.
+        if (resp.status === 401) {
+          try {
+            void resp.text().then(body => noteStaleOwnerResponse(resp.status, body)).catch(() => {})
+          } catch { /* a Response-like with no body reader: nothing to note */ }
+        }
+        throw new Error('optimizer failed')
+      }
       return resp.json()
     },
     onSuccess: (data, variables) => {
@@ -268,7 +283,7 @@ export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, o
     const context = slotMessages
       .filter(m => m.role === 'user' || m.role === 'assistant')
       .slice(-10)
-      .map(m => (m.content || '').slice(0, 200))
+      .map(m => sliceCodePoints(m.content || '', 0, 200))
       .join('\n')
     // Forward the full content behind each paste placeholder still present in
     // the draft, so the optimizer understands the paste without us expanding
@@ -307,10 +322,14 @@ export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, o
     const end = valueRef.current.length
     if (lexicalComposer && !lexicalLoadFailed) {
       const control = composerControl()
-      const root = control?.getRootElement()
+      if (!control) {
+        placeCaret(end, end, { focus: true })
+        return
+      }
+      const root = control.getRootElement()
       if (root && !composerDisabled) root.contentEditable = 'true'
-      control?.setSelection(end, end)
-      control?.focus()
+      control.setSelection(end, end)
+      control.focus()
       return
     }
     const el = inputRef.current
@@ -320,7 +339,7 @@ export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, o
     el.readOnly = !!composerDisabled
     el.focus()
     el.setSelectionRange(end, end)
-  }, [valueRef, lexicalComposer, lexicalLoadFailed, composerControl, inputRef, composerDisabled])
+  }, [valueRef, lexicalComposer, lexicalLoadFailed, composerControl, placeCaret, inputRef, composerDisabled])
 
   return { optimizeError, setOptimizeError, optimizePending, optimizing, optimizePrompt, cancelOptimize, optimizeBusy, sayBusy }
 }

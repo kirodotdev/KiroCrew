@@ -6,7 +6,7 @@
  * them: the session filter rows and sort menu in `chat-sidebar/SearchDock.tsx`, and the
  * reasoning-effort levels in `lib/effort.ts` (the `强度 High` in the bug report).
  *
- * The Overview status tiles (`UPTIME` / `SESSIONS` / … above the big numbers) had a
+ * The Overview status tiles (`UPTIME` / `CRON JOBS` above the big numbers) had a
  * different cause with the same symptom: their labels sat in an inline array, so they
  * WERE counted — 6 `object-prop` findings against `pages/OverviewPage.tsx` — and were
  * simply deferred. Converting them here drives that file's ceiling to zero.
@@ -65,13 +65,11 @@ describe('user-visible label tables hold catalog keys', () => {
       // anything else identical to English means an untranslated catalog entry.
       const SYMBOLIC = new Set(['pages.chatSidebar.sort_name_asc', 'pages.chatSidebar.sort_name_desc'])
       // "Issues" is a borrowed product noun, not copy: it names GitHub's Issues
-      // surface. The shipped zh-CN catalog already leaves it verbatim at
-      // `apps.issueRadar.components.issueList.issues`,
-      // `apps.issueRadar.components.leftRail.issues` and
-      // `components.issuePanel.issues`, all of which predate this table. Demanding
-      // a translation here would make the side panel disagree with the three
-      // surfaces it navigates to, so the exemption follows the existing catalog
-      // rather than inventing a fourth spelling.
+      // surface. The shipped zh-CN catalog already leaves the English noun
+      // untranslated at `components.issuePanel.issues`, which predates this
+      // table. Demanding a translation here would make the side panel disagree
+      // with the surface it navigates to, so the exemption follows the existing
+      // catalog rather than inventing a second spelling.
       const BORROWED = new Set(['pages.chat.sidePanel.menu_issues',
         // "Git" is the version-control tool's proper name, not copy - every
         // locale ships it verbatim (matching components.gitPanel.title, which

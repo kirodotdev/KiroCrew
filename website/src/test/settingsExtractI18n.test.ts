@@ -83,6 +83,49 @@ describe('settingsExtract — i18n-aware label resolution', () => {
     expect(skipped).toBe(1)
   })
 
+  it('reads a conditional pair of translation calls as its plain (else) key', () => {
+    // A row whose label is reworded under a condition (Scheduled's time fields
+    // while the sun decides) stays indexed under its own label and hint.
+    const { entries } = extractFromSource(
+      `<SettingsInput type="time"
+         label={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_light_from_fallback') : i18nT('pages.settings.displayPanel.theme_schedule_light_from')}
+         hint={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_fixed_fallback_hint') : i18nT('pages.settings.displayPanel.theme_schedule_light_from_hint')}
+         value={x} onChange={f} configKey="dashboard.theme_schedule_light" />`,
+      FILE,
+    )
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({
+      label: 'Light from',
+      labelKey: 'pages.settings.displayPanel.theme_schedule_light_from',
+      hint: "Scheduled mode switches to light at this time, in this device's time zone.",
+      configKey: 'dashboard.theme_schedule_light',
+    })
+  })
+
+  it('reads a hint hidden under a condition as its plain (else) key', () => {
+    // Content Width drops its info tip in the phone layout; off the phone the
+    // row keeps it, so palette search and the agent registry keep it too.
+    const { entries } = extractFromSource(
+      `<SettingsButtonGroup
+         label={i18nT('settings.display.language.label')}
+         hint={phoneLayout ? undefined : i18nT('pages.settings.chatPanel.compact_is_the_original_view_comfortable_and_ful')}
+         value={x} onChange={f} />`,
+      FILE,
+    )
+    expect(entries).toHaveLength(1)
+    expect(entries[0].hint).toBe('Compact is the original view. Comfortable and Full use more screen space.')
+  })
+
+  it('still skips a label hidden under a condition', () => {
+    // Only a hint may be absent in one branch: a row always has a label.
+    const { entries, skipped } = extractFromSource(
+      `<SettingsSelect label={flag ? undefined : i18nT('settings.display.language.label')} value={x} onChange={f} />`,
+      FILE,
+    )
+    expect(entries).toHaveLength(0)
+    expect(skipped).toBe(1)
+  })
+
   it('still skips a genuinely dynamic label', () => {
     const { entries, skipped } = extractFromSource(
       `<SettingsSelect label={someVariable} value={x} onChange={f} />`,
@@ -133,5 +176,16 @@ describe('settingsExtract — quote-aware JSX prop parsing', () => {
     expect(entries).toHaveLength(1)
     expect(entries[0].label).toBe('Limit')
     expect(entries[0].description).toBe('values > 100 are capped')
+  })
+
+  it('reads past a JSX comment in a prop whose prose holds an apostrophe or a brace', () => {
+    const { entries, skipped } = extractFromSource(
+      `<SettingsInput label="Model" configKey="agent.model" after={<div>{/* keeps a user's focus } */}<b /></div>} value={x} onChange={f} />`,
+      FILE,
+    )
+    expect(skipped).toBe(0)
+    expect(entries).toHaveLength(1)
+    expect(entries[0].label).toBe('Model')
+    expect(entries[0].configKey).toBe('agent.model')
   })
 })

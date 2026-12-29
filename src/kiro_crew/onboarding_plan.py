@@ -41,16 +41,19 @@ from kiro_crew.onboarding_scan import (
     _MAX_TEXT_CHARS,
     CATEGORY_IDS,
     _count_secret_fields,
+    _frontmatter,
     _is_file_safe,
     _Item,
     _read_json,
     _read_text,
+    _refuses_text,
     _sanitize_text,
     _Scan,
     _skill_package,
     _walk_files,
 )
 from kiro_crew.security import contains_injection, is_sensitive_path
+from kiro_crew.user_json import strip_utf8_bom
 
 _CATEGORY_LABELS = {
     "instructions": "Instructions",
@@ -376,7 +379,12 @@ def _sanitize_mcp_spec(
         scan.diagnostic("mcp_servers", "credential_bearing_server")
         return None
 
-    fields = set(spec)
+    # An empty `env`/`headers` (`claude mcp add` writes `"env": {}`) carries nothing to copy.
+    fields = {
+        key
+        for key, value in spec.items()
+        if not (key in ("env", "headers") and isinstance(value, (dict, list)) and not value)
+    }
     has_command = "command" in fields
     has_url = "url" in fields
     if has_command == has_url:
@@ -398,7 +406,7 @@ def _sanitize_mcp_spec(
             scan.diagnostic("mcp_servers", "unsupported_mcp_schema", unsupported=True)
             return None
         cleaned = _sanitize_text(command.strip(), scan)
-        if cleaned != command.strip() or len(cleaned) > 2048:
+        if cleaned != command.strip() or len(cleaned) > 2048 or _refuses_text(command.strip()):
             scan.diagnostic("mcp_servers", "credential_bearing_server")
             return None
         result["command"] = cleaned
@@ -426,7 +434,7 @@ def _sanitize_mcp_spec(
                 scan.diagnostic("mcp_servers", "credential_bearing_server")
                 return None
             cleaned_arg = _sanitize_text(arg, scan)
-            if cleaned_arg != arg:
+            if cleaned_arg != arg or _refuses_text(arg):
                 scan.diagnostic("mcp_servers", "credential_bearing_server")
                 return None
             safe_args.append(arg)
@@ -598,14 +606,14 @@ def _add_memory_files(scan: _Scan, paths: list[tuple[Path, Path]]) -> None:
         if marker in seen or not _is_file_safe(path):
             continue
         seen.add(marker)
-        content = _read_text(path, anchor, scan, "memories")
+        content = _read_text(path, anchor, scan, "memories", wide=True)
         if content is None:
             continue
         cleaned = _sanitize_text(content, scan)
         # _sanitize_text truncates to _MAX_TEXT_CHARS before redacting, so compare
         # against the same truncated baseline: only an actual redaction (credential
         # removed) should drop the file, not the size-cap truncation of a clean one.
-        if cleaned != content[:_MAX_TEXT_CHARS].strip():
+        if cleaned != content[:_MAX_TEXT_CHARS].strip() or _refuses_text(content):
             scan.diagnostic("memories", "credential_bearing_memory")
             continue
         if contains_injection(cleaned):
@@ -713,14 +721,21 @@ def _add_instruction_files(
         if marker in seen or not _is_file_safe(path):
             continue
         seen.add(marker)
-        content = _read_text(path, anchor, scan, "instructions")
+        content = _read_text(path, anchor, scan, "instructions", wide=True)
         if content is None:
             continue
         try:
             relative = str(path.relative_to(anchor))
         except ValueError:
             relative = path.name
-        if not _add_instruction_text(scan, content, relative):
+        # Front matter is metadata, not a directive. Claude Code applies a rule
+        # with ``paths:`` only to matching files, while a lesson is injected into
+        # every session, so such a rule is listed as not imported.
+        fields, body = _frontmatter(strip_utf8_bom(content))
+        if "paths" in fields:
+            scan.diagnostic("instructions", "path_scoped_rule_unsupported", unsupported=True)
+            continue
+        if not _add_instruction_text(scan, body, relative):
             return
 
 
@@ -740,7 +755,7 @@ def _add_instruction_text(scan: _Scan, content: str, origin: str) -> bool:
     cleaned = _sanitize_text(content, scan)
     # Mirror the memory gate: only an actual redaction drops the document, not
     # the size-cap truncation of an otherwise clean one.
-    if cleaned != content[:_MAX_TEXT_CHARS].strip():
+    if cleaned != content[:_MAX_TEXT_CHARS].strip() or _refuses_text(content):
         scan.diagnostic("instructions", "credential_bearing_instruction")
         return True
     if contains_injection(cleaned):
@@ -794,7 +809,7 @@ def _add_db_directive(scan: _Scan, key: str, value: Any) -> None:
     # credential, so drop it (mirroring _add_instruction_files); a mere size
     # truncation is not a reason to drop.
     cleaned = _sanitize_text(rule, scan)
-    if cleaned != rule[:_MAX_TEXT_CHARS].strip():
+    if cleaned != rule[:_MAX_TEXT_CHARS].strip() or _refuses_text(rule):
         scan.diagnostic("instructions", "credential_bearing_instruction")
         return
     if contains_injection(cleaned):
@@ -877,7 +892,7 @@ def _schedule_from_record(record: Any, scan: _Scan) -> dict[str, Any] | None:
     secrets_before = scan.secret_count
     name_clean = _sanitize_text(name, scan)[:200]
     message_clean = _sanitize_text(message, scan)
-    if scan.secret_count > secrets_before:
+    if scan.secret_count > secrets_before or _refuses_text(name) or _refuses_text(message):
         scan.diagnostic("schedules", "credential_bearing_schedule")
         return None
     if not name_clean or not message_clean:

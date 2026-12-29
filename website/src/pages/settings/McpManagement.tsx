@@ -1,7 +1,7 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Check, ExternalLink, ListChecks, RefreshCw, Server as ServerIcon, Share2 } from 'lucide-react'
+import { AlertTriangle, Check, ExternalLink, ListChecks, RefreshCw, Server as ServerIcon } from 'lucide-react'
 import {
   api,
   ApiError,
@@ -10,6 +10,7 @@ import {
   type McpManagedServer,
   type McpMeasureProgress,
 } from '../../api/client'
+import { frontUntilRead } from '../../api/readGate'
 import {
   Tabs,
   TabsContent,
@@ -19,8 +20,6 @@ import {
   type TabItem,
 } from '../../components/ui/tabs'
 import { TABS_RAIL_ROW_CLASS } from '../../components/ui/tabsPill'
-import { uiLocation } from '../../uiLocations/uiLocation'
-import { guideAnchor } from '../../uiLocations/targetRegistry'
 import { Btn } from '../../components/ui'
 import {
   Dialog,
@@ -32,7 +31,7 @@ import {
   DialogTitle,
 } from '../../components/ui/dialog'
 import ErrorNotice from '../../components/ErrorNotice'
-import { fmtList } from '../../i18n/format'
+import { fmtList, fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import {
   type CurrentLaunch,
@@ -40,7 +39,9 @@ import {
   type GatewayStatus,
   launchIsApprovable,
   launchPreviewErrorKey,
+  notApprovableKey,
   readLaunchPreviews,
+  shareMany,
   stubErrorKey,
   type McpView,
   rowState,
@@ -50,6 +51,8 @@ import {
   waitForMeasurePass,
   autoShareCandidates,
   needsCwdAnswer,
+  asksForLaunch,
+  offersRootsAnswer,
   reloadChats,
   settleSkipped,
   staleDisplayLaunch,
@@ -63,6 +66,7 @@ import {
   ServerDetailsBody,
   serverNameId,
   SHARE_BUTTON_CLASS,
+  ServerName,
   ShareAction,
 } from './McpManagementLaunchReview'
 import { AssessmentView } from './McpManagementAssessment'
@@ -86,8 +90,8 @@ export const REVIEW_PARAM = 'review'
 /**
  * MCP Management, top to bottom: the hero (title, Learn more, the page-wide
  * sharing switch, the measured numbers, the open-chats banner), the approval
- * card, then (on the MCP Servers page) the Servers and Sharing views. Sharing
- * holds the per-server table, npm pre-install and the Sharing assessment.
+ * card, then the per-server table, npm pre-install and the Sharing assessment.
+ * It is the Sharing view of the MCP Servers page.
  *
  * Turning sharing ON asks first, naming every server it shares: the ones
  * enabled by hand and the shareable ones nobody chose for, which it enables,
@@ -119,20 +123,10 @@ export const REVIEW_PARAM = 'review'
 /** The pre-install row's one-line explanation, which also describes its button. */
 const RESOLVE_DESC_ID = 'mcp-resolve-desc'
 
-/** The MCP Servers page's two views under the sharing hero. */
-export type McpPageView = 'servers' | 'sharing'
+/** The line on what a Share press does to open chats, which also describes the controls. */
+const RESTARTS_ID = 'mcp-share-restarts-chats'
 
-export function McpManagement({
-  serversList,
-  pageView = 'servers',
-  onPageViewChange,
-}: {
-  /** The server list, shown as the page's Servers view. Without it the
-   *  sharing body renders on its own, with no view strip. */
-  serversList?: ReactNode
-  pageView?: McpPageView
-  onPageViewChange?: (view: McpPageView) => void
-} = {}) {
+export function McpManagement() {
   const qc = useQueryClient()
   // While the sibling MCP Servers list holds unapplied edits, an ErrorNotice
   // "Ask the agent" hand-off here would navigate to /chat and drop them, so
@@ -181,12 +175,12 @@ export function McpManagement({
   const reviewAsked = searchParams.get(REVIEW_PARAM) === '1'
   const statusQ = useQuery<GatewayStatus>({
     queryKey: ['mcpGatewayStatus'],
-    queryFn: () => api.mcpGatewayStatus(),
+    queryFn: ctx => frontUntilRead(ctx, () => api.mcpGatewayStatus()),
     ...(reviewAsked ? { refetchOnMount: 'always' as const } : {}),
   })
   const serversQ = useQuery<{ servers: McpManagedServer[] }>({
     queryKey: ['mcpGatewayServers'],
-    queryFn: () => api.mcpGatewayServers(),
+    queryFn: ctx => frontUntilRead(ctx, () => api.mcpGatewayServers()),
     ...(reviewAsked ? { refetchOnMount: 'always' as const } : {}),
   })
 
@@ -231,13 +225,12 @@ export function McpManagement({
 
   const [confirmSharing, setConfirmSharing] = useState(false)
 
-  const setSharing = useMutation({
-    mutationFn: (enabled: boolean) => api.mcpGatewayEnable(enabled),
-    // Enabling can persist and still leave sharing unreachable; `ping_ok` says so.
-    onSuccess: (res, enabled) => {
+  // Turning sharing ON always goes through the confirm and `turnOn`.
+  const turnOff = useMutation({
+    mutationFn: () => api.mcpGatewayEnable(false),
+    onSuccess: () => {
       invalidate()
       void qc.invalidateQueries({ queryKey: ['mcpGatewayFootprint'] })
-      if (enabled && !res.ping_ok) setError(i18nT('pages.mcpManagement.sharing_not_live'))
     },
     onError: () => {
       invalidate()
@@ -267,8 +260,10 @@ export function McpManagement({
 
   const setStub = useMutation({
     // `refused` is the stored refusal's own `expected_launch` behind the press.
-    mutationFn: ({ name, stub, expectedLaunch, cwdUse }: { name: string; stub: boolean; expectedLaunch?: string; refused?: string; cwdUse?: McpCwdUse }) =>
-      cwdUse ? api.mcpGatewaySetStub(name, stub, expectedLaunch, false, cwdUse) : api.mcpGatewaySetStub(name, stub, expectedLaunch),
+    mutationFn: ({ name, stub, expectedLaunch, cwdUse, trustChanges }: { name: string; stub: boolean; expectedLaunch?: string; refused?: string; cwdUse?: McpCwdUse; trustChanges?: boolean }) =>
+      trustChanges
+        ? api.mcpGatewaySetStub(name, stub, expectedLaunch, false, cwdUse, true)
+        : cwdUse ? api.mcpGatewaySetStub(name, stub, expectedLaunch, false, cwdUse) : api.mcpGatewaySetStub(name, stub, expectedLaunch),
     onSuccess: async (res, vars) => {
       invalidate()
       dropCurrentLaunch(vars.name)
@@ -292,16 +287,17 @@ export function McpManagement({
   // be approved, writes the share straight away carrying its identity. An
   // unapprovable launch turns nothing on and says so; a read failure (a separate
   // table from the write's) likewise reports that nothing was turned on.
+  // `cwdUse` rides along when the folder answer itself waits for this approval.
   const previewLaunch = useMutation({
-    mutationFn: (name: string) => api.mcpGatewayLaunchPreview(name),
-    onSuccess: (preview, name) => {
+    mutationFn: ({ name }: { name: string; cwdUse?: McpCwdUse }) => api.mcpGatewayLaunchPreview(name),
+    onSuccess: (preview, { name, cwdUse }) => {
       if (launchIsApprovable(preview)) {
-        setStub.mutate({ name, stub: true, expectedLaunch: preview.expected_launch as string })
+        setStub.mutate({ name, stub: true, expectedLaunch: preview.expected_launch as string, cwdUse })
       } else {
         setError(i18nT('pages.mcpManagement.approval_not_approvable_here'))
       }
     },
-    onError: (err, name) => {
+    onError: (err, { name }) => {
       setError(i18nT(launchPreviewErrorKey(err), { name }))
     },
   })
@@ -315,10 +311,18 @@ export function McpManagement({
   const [cwdAsk, setCwdAsk] = useState<{
     name: string
     routed: boolean
-    approve?: { expectedLaunch: string; refused?: string }
+    approve?: { expectedLaunch: string; refused?: string; trustChanges?: boolean }
   } | null>(null)
+  // `recordOnly` (the roots row's answer) never goes on to share by itself. The
+  // gateway decides whether the answer routes the server: `routing_changed`
+  // says it did, and `expected_launch_required` says its launch must be shown
+  // and approved first, which the preview does with the answer in one request.
   const answerCwd = useMutation({
-    mutationFn: ({ name, answer, routed }: { name: string; answer: McpCwdUse; routed: boolean }) =>
+    mutationFn: ({ name, answer, routed }: { name: string; answer: McpCwdUse; routed: boolean; recordOnly?: boolean }): Promise<{
+      applied?: boolean
+      restart_required?: boolean
+      routing_changed?: boolean
+    }> =>
       answer === 'uses_cwd' && routed
         ? api.mcpGatewaySetStub(name, false, undefined, false, answer)
         : api.mcpGatewaySetCwdUse(name, answer),
@@ -326,7 +330,12 @@ export function McpManagement({
       setCwdAsk(null)
       invalidate()
       if (vars.answer === 'not_used') {
-        if (!vars.routed) previewLaunch.mutate(vars.name)
+        if (res?.routing_changed) {
+          if (res.restart_required) setRestartNotice(i18nT('pages.mcpManagement.stub_restart_required'))
+          else if (res.applied === false) setError(i18nT('pages.mcpManagement.stub_not_live'))
+        } else if (!vars.routed && !vars.recordOnly) {
+          previewLaunch.mutate({ name: vars.name })
+        }
       } else {
         setNotice(i18nT('pages.mcpManagement.cwd_kept_per_chat', { name: vars.name }))
         if (vars.routed && res?.restart_required) setRestartNotice(i18nT('pages.mcpManagement.stub_restart_required'))
@@ -335,7 +344,8 @@ export function McpManagement({
     onError: (err, vars) => {
       setCwdAsk(null)
       invalidate()
-      setError(i18nT(stubErrorKey(err), { name: vars.name }))
+      if (vars.answer === 'not_used' && asksForLaunch(err)) previewLaunch.mutate({ name: vars.name, cwdUse: 'not_used' })
+      else setError(i18nT(stubErrorKey(err), { name: vars.name }))
     },
   })
 
@@ -457,28 +467,21 @@ export function McpManagement({
   const turnOn = useMutation({
     mutationFn: async (auto: Array<{ name: string; expected: string }>) => {
       const res = await api.mcpGatewayEnable(true)
-      const skippedNames: string[] = []
-      const failed: string[] = []
-      let shared = 0
-      let restart = false
-      let inEffect: string[] | undefined
-      for (const { name, expected } of auto) {
-        try {
-          const w = await api.mcpGatewaySetStub(name, true, expected, true)
-          if (w.stubbed?.includes(name)) shared++
-          else skippedNames.push(name)
-          if (w.restart_required) restart = true
-          if (Array.isArray(w.stub_servers)) inEffect = w.stub_servers
-        } catch {
-          failed.push(name)
-        }
+      const out = await shareMany(auto)
+      return {
+        pingOk: res.ping_ok,
+        shared: out.shared,
+        skippedNames: settleSkipped(out.skipped, out.inEffect).skipped,
+        failed: out.failed,
+        restart: res.restart_required === true || out.restart,
       }
-      return { pingOk: res.ping_ok, shared, skippedNames: settleSkipped(skippedNames, inEffect).skipped, failed, restart }
     },
     onSuccess: r => {
       invalidate()
       void qc.invalidateQueries({ queryKey: ['mcpGatewayFootprint'] })
-      if (!r.pingOk) setError(i18nT('pages.mcpManagement.sharing_not_live'))
+      // A server marked since the last start is shared from the next one, so
+      // sharing that waits for that restart gets the restart notice, not an error.
+      if (!r.pingOk && !r.restart) setError(i18nT('pages.mcpManagement.sharing_not_live'))
       if (r.skippedNames.length > 0) {
         setNotice(i18nT('pages.mcpManagement.enable_all_review_skipped_names', { names: fmtList(r.skippedNames, { style: 'narrow' }) }))
       }
@@ -494,7 +497,7 @@ export function McpManagement({
   })
 
   const busy =
-    setStub.isPending || setSharing.isPending || previewLaunch.isPending || turnOn.isPending || answerCwd.isPending
+    setStub.isPending || turnOff.isPending || previewLaunch.isPending || turnOn.isPending || answerCwd.isPending
 
   // "Reload <m> chats": the dashboard's own per-chat reload, one chat at a
   // time, after a confirm. A busy chat is refused by the gateway and skipped.
@@ -603,29 +606,12 @@ export function McpManagement({
   })
   const enableAll = useMutation({
     mutationFn: async (plan: Array<{ name: string; expected: string }>) => {
-      let shared = 0
-      const failed: string[] = []
-      let restart = false
+      const out = await shareMany(plan)
       // What the writes themselves report, not the status read before them:
       // another tab may have turned sharing on in between.
-      let sharingOn = !!status?.enabled
-      const skippedNames: string[] = []
-      let inEffect: string[] | undefined
-      for (const { name, expected } of plan) {
-        try {
-          const res = await api.mcpGatewaySetStub(name, true, expected, true)
-          if (res.stubbed?.includes(name)) shared++
-          else skippedNames.push(name)
-          if (res.restart_required) restart = true
-          if (typeof res.sharing_on === 'boolean') sharingOn = res.sharing_on
-          if (Array.isArray(res.stub_servers)) inEffect = res.stub_servers
-        } catch {
-          failed.push(name)
-        }
-      }
-      const settled = settleSkipped(skippedNames, inEffect)
-      shared += settled.stubbed.length
-      return { shared, skippedNames: settled.skipped, failed, restart, sharingOn }
+      const sharingOn = out.sharingOn ?? !!status?.enabled
+      const settled = settleSkipped(out.skipped, out.inEffect)
+      return { shared: out.shared + settled.stubbed.length, skippedNames: settled.skipped, failed: out.failed, restart: out.restart, sharingOn }
     },
     onSuccess: r => {
       invalidate()
@@ -704,19 +690,24 @@ export function McpManagement({
   // and the refusal comes back as the error line the dialog shows in that
   // block; a moved-past refusal instead brings the launch the block then
   // shows, with an error above it asking for its approval.
-  const approveFromReview = async (name: string, expectedLaunch: string, refused?: string): Promise<ReviewAnswer> => {
+  const approveFromReview = async (name: string, expectedLaunch: string, refused?: string, trustChanges = false): Promise<ReviewAnswer> => {
     const server = servers.find(s => s.name === name)
     if (server && needsCwdAnswer(server)) {
       // The approval needs the working-folder answer first: ask it, and send
       // the approval with a "No".
       closeReview()
-      setCwdAsk({ name, routed: true, approve: { expectedLaunch, refused } })
+      setCwdAsk({ name, routed: true, approve: { expectedLaunch, refused, trustChanges } })
       return null
     }
     try {
-      const res = await api.mcpGatewaySetStub(name, true, expectedLaunch)
+      const res = trustChanges
+        ? await api.mcpGatewaySetStub(name, true, expectedLaunch, false, undefined, true)
+        : await api.mcpGatewaySetStub(name, true, expectedLaunch)
       dropCurrentLaunch(name)
       if (res && res.restart_required) setRestartNotice(i18nT('pages.mcpManagement.stub_restart_required'))
+      // An approval only clears the refusal; with sharing off nothing is shared
+      // yet, so ask to turn it on, as the table's share action does.
+      if (supported && res?.sharing_on !== true && !status?.enabled) void askToTurnOnSharing()
       return null
     } catch (err) {
       if (keepCurrentLaunch(name, refused, err)) {
@@ -794,6 +785,7 @@ export function McpManagement({
           >
             {i18nT('pages.mcpManagement.enable_all')}
           </Btn>
+          <p id={RESTARTS_ID} className="basis-full text-[12.5px] text-[var(--text)]">{i18nT('pages.mcpManagement.share_restarts_chats')}</p>
           {(prepareAll.isPending || enableAll.isPending || notice) && (
             <span role="status" className="basis-full text-[12.5px] text-[var(--muted)]">
               {prepareAll.isPending && (measureProgress?.running || unmeasuredCount > 0)
@@ -831,6 +823,7 @@ export function McpManagement({
                 primary
                 className={SHARE_BUTTON_CLASS}
                 disabled={enableAll.isPending || busy}
+                aria-describedby={RESTARTS_ID}
                 onClick={() => enableAll.mutate(allPlan)}
               >
                 <Check size={14} aria-hidden="true" />
@@ -884,7 +877,7 @@ export function McpManagement({
               // other "why" lives in the row's Details.
               const hint =
                 refusal && !launchIsApprovable(refusal)
-                  ? i18nT('pages.mcpManagement.approval_not_approvable_here')
+                  ? i18nT(notApprovableKey(refusal), { cap: fmtNumber(refusal.launch_cap ?? NaN) })
                   : null
               // A paused, approvable row draws two buttons. Below md they get a
               // full-width line under the name: in the `auto` track their width
@@ -895,17 +888,12 @@ export function McpManagement({
               // Shared before the working-folder question existed: asked once here.
               const cwdUnanswered = s.stub && needsCwdAnswer(s)
               const detailsOpen = openDetails.has(s.name)
-              const describedBy = hint ? hintId : detailsOpen ? detailsWhyId(s.name) : undefined
+              const describedBy = `${hint ? hintId : detailsOpen ? detailsWhyId(s.name) : ''} ${RESTARTS_ID}`.trim()
               return (
                 <Fragment key={s.name}>
                   <tr className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-2 border-t border-[var(--border)] px-3 py-3 md:table-row md:px-0 md:py-0">
                     <td className="col-start-1 row-start-1 min-w-0 p-0 align-top md:table-cell md:px-4 md:py-3">
-                      <span
-                        id={serverNameId(s.name)}
-                        className="block break-words font-mono text-[13px] text-[var(--text)] [overflow-wrap:anywhere]"
-                      >
-                        {s.name}
-                      </span>
+                      <ServerName id={serverNameId(s.name)} name={s.name} />
                       <DetailsToggle
                         server={s}
                         open={detailsOpen}
@@ -958,7 +946,7 @@ export function McpManagement({
                         server={s}
                         refusal={refusal}
                         busy={busy}
-                        reading={previewLaunch.isPending && previewLaunch.variables === s.name}
+                        reading={previewLaunch.isPending && previewLaunch.variables?.name === s.name}
                         supported={supported}
                         describedBy={describedBy}
                         onShare={() => {
@@ -966,7 +954,7 @@ export function McpManagement({
                           setRestartNotice(null)
                           setLaunchMovedFor(null)
                           if (needsCwdAnswer(s)) setCwdAsk({ name: s.name, routed: false })
-                          else previewLaunch.mutate(s.name)
+                          else previewLaunch.mutate({ name: s.name })
                         }}
                         onConfirm={expectedLaunch => {
                           setError(null)
@@ -1009,6 +997,7 @@ export function McpManagement({
                           type="button"
                           disabled={busy}
                           aria-labelledby={`mcp-cwd-answer-${s.name} ${serverNameId(s.name)}`}
+                          aria-describedby={RESTARTS_ID}
                           onClick={() => {
                             setError(null)
                             setRestartNotice(null)
@@ -1018,6 +1007,40 @@ export function McpManagement({
                         >
                           <span id={`mcp-cwd-answer-${s.name}`}>{i18nT('pages.mcpManagement.cwd_unanswered_answer')}</span>
                         </button>
+                      </td>
+                    </tr>
+                  )}
+                  {offersRootsAnswer(s) && (
+                    <tr className="block md:table-row">
+                      <td
+                        colSpan={4}
+                        className="block px-3 pb-3 pt-0 text-[12.5px] text-[var(--muted)] md:table-cell md:px-4"
+                      >
+                        <span>{i18nT('pages.mcpManagement.why_roots')}</span>{' '}
+                        <Btn
+                          type="button"
+                          busy={busy}
+                          aria-labelledby={`mcp-roots-answer-${s.name} ${serverNameId(s.name)}`}
+                          // On any other row this answer is only saved.
+                          aria-describedby={s.in_allowlist || s.cwd_use === 'uses_cwd' ? RESTARTS_ID : undefined}
+                          onClick={() => {
+                            setError(null)
+                            setRestartNotice(null)
+                            answerCwd.mutate({ name: s.name, routed: false, answer: 'not_used', recordOnly: true })
+                          }}
+                          className="rounded-lg px-3 py-1.5"
+                        >
+                          <span id={`mcp-roots-answer-${s.name}`}>{i18nT('pages.mcpManagement.cwd_roots_not_used')}</span>
+                        </Btn>
+                      </td>
+                    </tr>
+                  )}
+                  {answerCwd.isSuccess && answerCwd.variables.recordOnly && answerCwd.variables.name === s.name && !answerCwd.data?.routing_changed && (
+                    <tr className="block md:table-row" aria-labelledby={`mcp-roots-ready-${s.name}`}>
+                      <td colSpan={4} className="block px-3 pb-3 pt-0 md:table-cell md:px-4">
+                        <p id={`mcp-roots-ready-${s.name}`} role="status" className="text-[12.5px] text-[var(--text)]">
+                          {i18nT('pages.mcpManagement.cwd_roots_share_ready', { name: s.name })}
+                        </p>
                       </td>
                     </tr>
                   )}
@@ -1123,6 +1146,7 @@ export function McpManagement({
 
       <SharingHero
         on={!!status?.enabled}
+        stateKnown={!statusQ.isLoading}
         switchDisabled={
           busy || prepareSharing.isPending || turnOn.isPending || statusQ.isLoading
           || (!status?.enabled && !canEnableSharing)
@@ -1135,7 +1159,7 @@ export function McpManagement({
           // asks first, naming every server it shares. Turning it OFF only ever
           // narrows, and keeps every per-server choice for the next ON.
           if (!status?.enabled) prepareSharing.mutate()
-          else setSharing.mutate(false)
+          else turnOff.mutate()
         }}
         footprint={footprintQ.data}
         footprintFailed={footprintQ.isError}
@@ -1149,42 +1173,7 @@ export function McpManagement({
 
       <ApprovalCard waiting={waiting} onReview={openReview} />
 
-      {serversList === undefined ? sharingBody : (
-        // Servers | Sharing sit under the hero and the approval card, so the
-        // page-wide switch stays in view however many servers are installed.
-        <Tabs
-          value={pageView}
-          onValueChange={v => onPageViewChange?.(v as McpPageView)}
-          layoutId="mcp-page-view"
-          className="min-w-0"
-        >
-          <div className={`${TABS_RAIL_ROW_CLASS} mb-4`}>
-            <TabsList aria-label={i18nT('pages.mcpPage.title')}>
-              <TabsTrigger value="servers">
-                <ServerIcon size={14} />
-                {/* On the label: the index and the guide need an element that
-                    takes the markers as-is. One spread: the anchor's
-                    registering ref rides in as the location's own. */}
-                <span {...uiLocation('mcp.servers-view', guideAnchor('mcp.servers-tab').ref)} data-guide-anchor="mcp.servers-tab">
-                  {i18nT('pages.mcpPage.view_servers')}
-                </span>
-              </TabsTrigger>
-              <TabsTrigger value="sharing">
-                <Share2 size={14} />
-                <span>{i18nT('pages.mcpPage.view_sharing')}</span>
-              </TabsTrigger>
-            </TabsList>
-          </div>
-          {/* Mounted on the Sharing view too (hidden): the server list holds staged,
-              unapplied scope and tool edits in its own state. */}
-          <TabsContent value="servers" guideScope="open:mcp.servers-view" className="min-w-0" forceMount hidden={pageView !== 'servers'}>
-            {serversList}
-          </TabsContent>
-          <TabsContent value="sharing" className="min-w-0">
-            {sharingBody}
-          </TabsContent>
-        </Tabs>
-      )}
+      {sharingBody}
 
       <ConfirmSharing
         open={confirmSharing}
@@ -1192,7 +1181,7 @@ export function McpManagement({
         skipped={sharePlan?.skipped ?? []}
         failed={sharePlan?.failed ?? []}
         unsupported={contraryMarked}
-        busy={setSharing.isPending || setStub.isPending || turnOn.isPending}
+        busy={turnOff.isPending || setStub.isPending || turnOn.isPending}
         // A stale or failed list must not be what the press confirms.
         ready={!statusQ.isFetching && !serversQ.isFetching && !statusQ.isError && !serversQ.isError}
         onCancel={() => {
@@ -1287,8 +1276,7 @@ function ConfirmSharing({
         </DialogHeader>
         <DialogBody>
           <DialogDescription className="text-text">
-            {i18nT('pages.mcpManagement.confirm_will_share', { count: marked.length })}{' '}
-            {i18nT('pages.mcpManagement.share_risk')}
+            {i18nT('pages.mcpManagement.confirm_will_share', { count: marked.length })}
           </DialogDescription>
           {/* Named, so the count is not one more number to decode. Data, not
               prose, so no catalog entry. */}

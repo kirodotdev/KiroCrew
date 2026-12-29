@@ -32,8 +32,9 @@ from kiro_crew.session_lifecycle import (
     consume_stop_declined,
     decline_stop,
 )
-from kiro_crew.slack.handler import is_allowed_user, is_owner
+from kiro_crew.slack.handler import is_allowed_user, is_owner, is_shared_listed, is_shared_user
 from kiro_crew.slack.interactions_context import _orch, ack_button
+from kiro_crew.slack.reconnect import client_after_reconnect
 
 logger = logging.getLogger("kiro_crew.slack.interactions")
 
@@ -49,7 +50,7 @@ async def _handle_stop_confirm(payload: dict, channel: str, msg_ts: str, user_id
     if not _orch or not _orch.sessions:
         await ack_button(payload, channel, msg_ts)
         return
-    if not is_allowed_user(user_id):
+    if not (is_allowed_user(user_id) or is_shared_user(user_id)):
         logger.warning("stop_confirm denied for unauthorized user %s", user_id or "unknown")
         sel().log_api_access(
             caller=user_id or "unknown",
@@ -64,6 +65,9 @@ async def _handle_stop_confirm(payload: dict, channel: str, msg_ts: str, user_id
 
     # Find the active session in this channel/thread
     thread_ts = payload.get("message", {}).get("thread_ts") or msg_ts
+    if await _shared_stop_refused(user_id, thread_ts, payload, channel):
+        await ack_button(payload, channel, msg_ts)
+        return
     has_session = _orch.sessions.has_session(thread_ts)
     # READ, not popped: removed below only once the cancel went through.
     active_task = _orch._session_tasks.get(thread_ts)
@@ -123,21 +127,36 @@ async def _handle_stop_confirm(payload: dict, channel: str, msg_ts: str, user_id
         # ``stop_turn`` parks them for the successor instead.
         _kw = {"force": True, "preserve_queue": True} if _force else {}
         # Imported here: ``slack.events`` imports this module.
-        from kiro_crew.slack.events import _entry_owner, slack_stop_in_flight
+        from kiro_crew.slack.events import (
+            _entry_owner,
+            _queued_by,
+            _unmark_dropped,
+            slack_stop_in_flight,
+        )
 
         # The PRESSER's queued messages, not the thread's: every member of a
         # thread queues under its one session key, the way ``!stop`` scopes it.
         # The hold keeps the others' kept entries from starting until the stop,
         # and the cancel of the task it ended, have settled.
+        owned_by = entries_queued_by(_entry_owner(user_id, channel))
+        # What the stop's own clear drops, read just before it: a dropped message
+        # never reaches _dispatch_queued, so its ⏳ comes off below. A forced stop
+        # drops nothing.
+        dropping = [] if _force else _queued_by(_orch, thread_ts, owned_by)
         async with slack_stop_in_flight(_orch, thread_ts):
             outcome = await _orch.sessions.stop_turn(
                 thread_ts,
-                owned_by=entries_queued_by(_entry_owner(user_id, channel)),
+                owned_by=owned_by,
                 on_soft=_on_soft,
                 on_hard=_on_hard,
                 **_kw,
             )
+            # ``idle`` with the session still held is most often a turn still building
+            # its prompt, which the Stop ``stop_turn`` recorded ends unprompted. Read
+            # before the awaits below, which that turn's ending may outpace.
+            held = outcome == "idle" and _orch.sessions.is_busy(thread_ts)
             if outcome != "compacting":
+                _unmark_dropped(_orch, dropping)
                 # Pop only the task this Stop ended. A successor dispatched from
                 # a message admitted mid-await is the user's newer intent: left
                 # running and tracked.
@@ -170,9 +189,10 @@ async def _handle_stop_confirm(payload: dict, channel: str, msg_ts: str, user_id
 
             await decline_stop(thread_ts, user_id, _say_declined)
         # If stop_turn returned "idle" (no active turn), neither callback
-        # fired — dismiss the stale ephemeral with a "Nothing running" message.
+        # fired — dismiss the stale ephemeral: stopped while the session is
+        # still held, "Nothing running" once it is released.
         if outcome == "idle":
-            await _update_ephemeral([], "Nothing running.")
+            await _update_ephemeral([], "⏹ Execution stopped." if held else "Nothing running.")
         sel().log_tool_invocation(
             session_key=thread_ts,
             source="slack",
@@ -237,7 +257,7 @@ async def _handle_stop_kill_now(
     """
     if not _orch or not _orch.sessions:
         return
-    if not is_allowed_user(user_id):
+    if not (is_allowed_user(user_id) or is_shared_user(user_id)):
         logger.warning("stop_kill_now denied for unauthorized user %s", user_id or "unknown")
         sel().log_api_access(
             caller=user_id or "unknown",
@@ -250,6 +270,8 @@ async def _handle_stop_kill_now(
         return
     session_key = action.get("value", "")
     if not session_key:
+        return
+    if await _shared_stop_refused(user_id, session_key, payload, channel):
         return
 
     response_url = payload.get("response_url", "")
@@ -280,7 +302,17 @@ async def _handle_stop_kill_now(
                 channel, "⛔ Execution stopped — session reset.", thread_ts
             )
 
-    outcome = await _orch.sessions.stop_turn(session_key, force=True, on_hard=_on_hard)
+    from kiro_crew.slack.events import _queued_by, _unmark_dropped
+
+    # A shared user's Kill Now keeps the thread's queue (the owner's messages in it
+    # included) for the successor session, as the forced `!stop` does. Anyone else's
+    # drops all of it, read just before the stop so each ⏳ comes off after.
+    keep_queue = is_shared_listed(user_id)
+    dropping = [] if keep_queue else _queued_by(_orch, session_key, None)
+    outcome = await _orch.sessions.stop_turn(
+        session_key, force=True, preserve_queue=keep_queue, on_hard=_on_hard
+    )
+    _unmark_dropped(_orch, dropping)
     sel().log_tool_invocation(
         session_key=session_key,
         source="slack",
@@ -330,7 +362,8 @@ async def _handle_session_resume(
     # the user's DM channel so the choice buttons land somewhere visible.
     if not channel:
         try:
-            dm_id = await _orch.slack.open_dm(user_id)
+            slack = await client_after_reconnect(_orch)
+            dm_id = await slack.open_dm(user_id)
         except Exception:
             logger.exception("session_resume: open_dm failed for user %s", user_id)
             dm_id = ""
@@ -353,7 +386,8 @@ async def _handle_session_resume(
                 logger.exception("session_resume: response_url POST failed")
         elif channel:
             try:
-                await _orch.slack.post_message(channel, label)
+                slack = await client_after_reconnect(_orch)
+                await slack.post_message(channel, label)
             except Exception:
                 logger.exception("session_resume: post_message to %s failed", channel)
         return
@@ -406,7 +440,8 @@ async def _handle_session_resume(
             logger.exception("session_resume: response_url POST failed")
     elif channel:
         try:
-            await _orch.slack.post_blocks(
+            slack = await client_after_reconnect(_orch)
+            await slack.post_blocks(
                 channel, blocks, f"Resume {title} \u2014 choose Thread or DM"  # type: ignore[arg-type]
             )
         except Exception:
@@ -521,7 +556,7 @@ async def _handle_session_end(
                 )
         # Soft-remove: kill process but preserve session_map for future resume
         try:
-            await _orch.sessions.remove(key_to_remove)
+            await _orch.sessions.remove(key_to_remove, forget_unused_start=True)
         except Exception:
             logger.debug("session end remove failed for %s", key_to_remove, exc_info=True)
 
@@ -556,11 +591,45 @@ async def _handle_session_end(
             pass
 
 
+async def _outside_code_channel(channel: str, user_id: str = "") -> bool:
+    """Whether a shared user may act in *channel*: not a code channel of the owner's,
+    bound or revoked, unless *user_id* opened it (a DM never is one, so the store is
+    not read for it)."""
+    from kiro_crew.slack.code_channels.routing import (
+        shared_user_refused_in,
+        shared_user_refused_unbound,
+    )
+
+    if await asyncio.to_thread(shared_user_refused_in, channel, sender=user_id):
+        return False
+    return not await shared_user_refused_unbound(getattr(_orch, "slack", None), channel)
+
+
+async def _shared_stop_refused(user_id: str, session_key: str, payload: dict, channel: str) -> bool:
+    """A shared user's Stop button naming a code channel's session, from any channel:
+    refused and audited (code channels stay the owner's)."""
+    from kiro_crew.slack.handler import shared_user_refused_for_session
+
+    message = payload.get("message", {}) or {}
+    thread_ts = str(message.get("thread_ts") or message.get("ts") or "")
+    return await shared_user_refused_for_session(user_id, session_key, thread_ts, channel)
+
+
 async def _handle_inline_stop(
     payload: dict, action: dict, channel: str, msg_ts: str, user_id: str
 ) -> None:
-    """Stop the active turn for a session via the inline stop button."""
-    if not is_owner(user_id):
+    """Stop the active turn for a session via the inline stop button.
+
+    The owner, or an admitted shared user (``slack.shared_access``) outside a code
+    channel: code channels stay the owner's.
+    """
+    if not (
+        is_owner(user_id)
+        or (
+            (is_allowed_user(user_id) or is_shared_user(user_id))
+            and await _outside_code_channel(channel, user_id)
+        )
+    ):
         sel().log_api_access(
             caller=user_id,
             operation="slack.inline_stop",
@@ -578,6 +647,8 @@ async def _handle_inline_stop(
             source="slack",
             resources=session_key,
         )
+        return
+    if await _shared_stop_refused(user_id, session_key, payload, channel):
         return
 
     sel().log_api_access(
@@ -621,18 +692,58 @@ async def _handle_inline_stop(
     )
     # ``preserve_queue`` with the force, for the reason the confirm button gives.
     _kw = {"force": True, "preserve_queue": True} if _force else {}
-    from kiro_crew.slack.events import _entry_owner, slack_stop_in_flight
+    # Judged again with nothing awaited before the stop: the checks above do not
+    # carry across the cosmetic edit's await.
+    from kiro_crew.slack.code_channels.shared_refusal import shared_stop_still_admitted
+    from kiro_crew.slack.events import (
+        _entry_owner,
+        _queued_by,
+        _unmark_dropped,
+        slack_stop_in_flight,
+    )
 
-    # The presser's queued messages only, held until the stop settles, for the
-    # reasons the confirm button gives.
+    _thread = str((payload.get("message") or {}).get("thread_ts") or msg_ts or "")
+    if not is_owner(user_id) and not shared_stop_still_admitted(
+        user_id, session_key, _thread, channel
+    ):
+        sel().log_api_access(
+            caller=user_id,
+            operation="slack.inline_stop",
+            outcome="denied",
+            source="slack",
+            resources=session_key,
+            error="shared access ended before the stop",
+        )
+        # The "Stopping" edit above already showed: take it back and say why.
+        if _orch.slack and channel:
+            from kiro_crew.slack.shared_access import SHARED_OWNER_ONLY_TEXT
+
+            if msg_ts:
+                try:
+                    await _orch.slack.update_message(channel, msg_ts, text="⏹ Stop not applied.")
+                except Exception:
+                    logger.debug("inline stop: status revert failed", exc_info=True)
+            try:
+                await _orch.slack.post_ephemeral(channel, user_id, SHARED_OWNER_ONLY_TEXT)
+            except Exception:
+                logger.debug("inline stop: refusal notice failed", exc_info=True)
+        return
+    # The presser's queued messages only, held until the stop settles, and their ⏳
+    # taken off once it went through, for the reasons the confirm button gives.
+    owned_by = entries_queued_by(_entry_owner(user_id, channel))
+    dropping = [] if _force else _queued_by(_orch, session_key, owned_by)
     async with slack_stop_in_flight(_orch, session_key):
         outcome = await _orch.sessions.stop_turn(
             session_key,
-            owned_by=entries_queued_by(_entry_owner(user_id, channel)),
+            owned_by=owned_by,
             on_soft=_on_soft,
             on_hard=_on_hard,
             **_kw,
         )
+        # Read before the release's awaits, as the confirm button does.
+        held = outcome == "idle" and _orch.sessions.is_busy(session_key)
+        if outcome != "compacting":
+            _unmark_dropped(_orch, dropping)
     if outcome == "compacting":
         # The reply promises that a repeat forces, so arm the marker -- and only
         # once the reply landed. This update is conditional on a client and a
@@ -652,8 +763,9 @@ async def _handle_inline_stop(
 
         await decline_stop(session_key, user_id, _say_declined)
     elif outcome == "idle" and _orch.slack and channel and msg_ts:
+        notice = "⏹ Execution stopped." if held else "⏹ Nothing running."
         try:
-            await _orch.slack.update_message(channel, msg_ts, text="⏹ Nothing running.")
+            await _orch.slack.update_message(channel, msg_ts, text=notice)
         except Exception:
             # The status text is cosmetic.
             pass

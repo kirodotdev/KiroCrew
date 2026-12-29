@@ -10,6 +10,7 @@ the controls it does not use.
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import stat
 import subprocess
@@ -47,6 +48,12 @@ def test_the_package_reports_this_build_level_and_is_published_at_seven() -> Non
     assert sdk.SDK_LEVEL == APP_SDK_LEVEL
     assert sdk.BACKEND_SDK_LEVEL == 7
     assert sdk.SDK_LEVEL >= sdk.BACKEND_SDK_LEVEL
+
+
+def test_every_later_name_is_exported_above_the_package_level() -> None:
+    for name, level in sdk._EXPORT_LEVELS.items():
+        assert name in sdk._LAZY_EXPORTS and name in sdk.__all__, name
+        assert sdk.BACKEND_SDK_LEVEL < level <= sdk.SDK_LEVEL, name
 
 
 def test_a_spawned_child_imports_it_without_loading_unused_controls(tmp_path) -> None:
@@ -219,6 +226,30 @@ def test_audit_log_takes_an_explicit_name(monkeypatch, sink) -> None:
     assert sink.calls[0]["caller"] == "app:other"
 
 
+def test_audit_log_writes_a_fail_closed_row_under_the_spawned_name(monkeypatch, sink) -> None:
+    monkeypatch.setenv("KIROCREW_APP_NAME", "doc-store")
+    sdk.audit_log().record_or_raise("launch", "auto_approved")
+    sdk.audit_log("doc-store").record_or_raise("launch", "auto_approved")
+    assert [c["caller"] for c in sink.calls] == ["app:doc-store", "app:doc-store"]
+    assert all(c["critical"] is True and c["source"] == "app" for c in sink.calls)
+
+
+@pytest.mark.parametrize("spawned_as", [None, "doc-store"])
+def test_audit_log_refuses_a_fail_closed_row_under_a_chosen_name(
+    monkeypatch, sink, spawned_as
+) -> None:
+    if spawned_as is None:
+        monkeypatch.delenv("KIROCREW_APP_NAME", raising=False)
+    else:
+        monkeypatch.setenv("KIROCREW_APP_NAME", spawned_as)
+    writer = sdk.audit_log("other-app")
+    with pytest.raises(LookupError):
+        writer.record_or_raise("launch", "auto_approved")
+    assert sink.calls == []
+    writer.record("pull", "denied")
+    assert sink.calls[0]["caller"] == "app:other-app"
+
+
 @pytest.mark.parametrize("value", [None, "", "   "])
 def test_audit_log_refuses_a_writer_with_no_app_name(monkeypatch, value) -> None:
     if value is None:
@@ -251,6 +282,18 @@ def test_sandboxed_argv_forwards_only_tier_env_and_python_strip(monkeypatch) -> 
     assert kwargs == {"env": None, "strip_python_env": True}
 
 
+def test_sandboxed_argv_names_the_session_services_only_when_asked(monkeypatch) -> None:
+    """Level 93: a pod unit call keeps the user manager; the flag is a bool, said by name."""
+    rec = _SpawnRecorder()
+    monkeypatch.setattr("kiro_crew.sandbox.sandboxed_spawn_argv", rec)
+    sdk.sandboxed_argv(["kirocrew", "pod", "ls", "--json"], keep_session_services=True)
+    ((_args, kwargs),) = rec.calls
+    assert kwargs == {"env": None, "strip_python_env": False, "keep_session_services": True}
+    with pytest.raises(TypeError):
+        sdk.sandboxed_argv(["true"], keep_session_services=1)  # type: ignore[arg-type]
+    assert len(rec.calls) == 1
+
+
 @pytest.mark.parametrize("mode", ["off", "auto", "cc", "workflow", ""])
 def test_sandboxed_argv_refuses_any_other_tier_before_preparing(monkeypatch, mode) -> None:
     rec = _SpawnRecorder()
@@ -263,7 +306,6 @@ def test_sandboxed_argv_refuses_any_other_tier_before_preparing(monkeypatch, mod
 @pytest.mark.parametrize(
     "knob",
     [
-        "extra_hidden_dirs",
         "extra_visible_dirs",
         "extra_private_dirs",
         "extra_writable_dirs",
@@ -272,6 +314,7 @@ def test_sandboxed_argv_refuses_any_other_tier_before_preparing(monkeypatch, mod
     ],
 )
 def test_sandboxed_argv_offers_no_widening_knob(knob) -> None:
+    # ``extra_hidden_dirs`` (level 18) only adds masks: test_app_backend_sdk_hidden_dirs.
     import inspect
 
     for fn in (sdk.sandboxed_argv, sdk.sandboxed_argv_async):
@@ -432,24 +475,56 @@ def test_run_sandboxed_async_cleanup_kills_a_descendant_that_outlived_the_child(
 ):
     leader_file = tmp_path / "leader.pid"
     background_file = tmp_path / "background.pid"
+    gate = tmp_path / "gate"
+    os.mkfifo(gate)
+    groups: list[int | None] = []
+    read_group = platform_compat._isolated_group_of_live_child
 
     async def fake_prepare(argv, mode, *, env, strip_python_env):
         return (list(argv), {"PATH": os.environ.get("PATH", "")}, None)
 
+    def recording_group_read(pid: int, *, reaped: bool) -> int | None:
+        groups.append(read_group(pid, reaped=reaped))
+        return groups[-1]
+
     monkeypatch.setattr("kiro_crew.sandbox.sandboxed_spawn_argv_async", fake_prepare)
+    monkeypatch.setattr(platform_compat, "_isolated_group_of_live_child", recording_group_read)
 
     def pid_in(path: Path) -> int | None:
         text = path.read_text(encoding="utf-8").strip() if path.exists() else ""
         return int(text) if text.isdigit() else None
 
+    def open_the_gate() -> bool:
+        # Opening the FIFO for writing and closing it ends the shell's read with EOF.
+        # Without a reader yet, a non-blocking open fails with ENXIO: try again.
+        try:
+            os.close(os.open(gate, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError as exc:
+            if exc.errno != errno.ENXIO:
+                raise
+            return False
+        return True
+
     # The shell records itself and a background sleep that keeps the captured pipes,
     # then exits: the case where the child is already reaped when the cleanup runs.
-    # The sleep outlasts every wait below, so only the cleanup can end it in time.
-    script = f'echo $$ > "{leader_file}"; sleep 600 & echo $! > "{background_file}"'
+    # It waits on the gate first, and the gate opens only once run_sandboxed_async
+    # has read the shell's process group: a shell that exits before that read
+    # leaves no group to kill. The sleep outlasts every wait below, so
+    # only the cleanup can end it in time.
+    script = (
+        f'echo $$ > "{leader_file}"; sleep 600 & echo $! > "{background_file}"; '
+        f'read _ < "{gate}"'
+    )
 
     async def scenario() -> None:
         task = asyncio.ensure_future(
             sdk.run_sandboxed_async(["sh", "-c", script], timeout=FALLBACK_TIMEOUT_SECS)
+        )
+        await async_wait_until(
+            lambda: groups, describe=lambda: "run_sandboxed_async has not read the group"
+        )
+        await async_wait_until(
+            open_the_gate, off_loop=True, describe=lambda: "the shell never opened the gate"
         )
         await async_wait_until(
             lambda: pid_in(background_file) is not None
@@ -464,6 +539,7 @@ def test_run_sandboxed_async_cleanup_kills_a_descendant_that_outlived_the_child(
 
     try:
         asyncio.run(scenario())
+        assert groups == [pid_in(leader_file)], "the group was not read while the shell lived"
         background = pid_in(background_file)
         assert background is not None
         wait_until(
@@ -508,6 +584,36 @@ def test_run_sandboxed_async_kills_the_child_past_its_timeout(monkeypatch, tmp_p
         asyncio.run(asyncio.wait_for(expiring, timeout=FALLBACK_TIMEOUT_SECS))
     assert len(killed) == 1
     assert not cleanup.exists()
+
+
+def test_minimal_env_is_listed_at_seam_level_seventeen() -> None:
+    assert sdk._LAZY_EXPORTS["minimal_env"] == "spawn"
+    assert sdk._EXPORT_LEVELS["minimal_env"] == 17
+
+
+def test_minimal_env_keeps_location_hints_and_drops_secrets(monkeypatch) -> None:
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.setenv("KIROCREW_PROBE_TOKEN", _FAKE_KEY)
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "probe")
+    env = sdk.minimal_env(PORT="1234")
+    assert env["PATH"] == "/usr/bin"
+    assert env["PORT"] == "1234"
+    assert "KIROCREW_PROBE_TOKEN" not in env
+    assert "AWS_SECRET_ACCESS_KEY" not in env
+    assert set(env) <= set(os.environ) | {"PORT"}
+
+
+def test_minimal_env_delegates_at_call_time(monkeypatch) -> None:
+    seen: list[dict] = []
+
+    def recorder(**extra: str) -> dict[str, str]:
+        seen.append(extra)
+        return {"FROM": "owner"}
+
+    # A write through the registry facade reaches the owner the SDK reads.
+    monkeypatch.setattr("kiro_crew.apps.registry.minimal_env", recorder)
+    assert sdk.minimal_env(A="b") == {"FROM": "owner"}
+    assert seen == [{"A": "b"}]
 
 
 # ── process helpers ─────────────────────────────────────────────────────────

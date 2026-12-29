@@ -25,6 +25,8 @@ vi.mock('../../api/client', async () => ({
     tailnetStatus: vi.fn(),
     safetySwitches: vi.fn(),
     setSafetySwitch: vi.fn(),
+    viewerOwnerOk: vi.fn(),
+    viewerOwnerOnlyActions: vi.fn(),
   },
 }))
 
@@ -54,6 +56,8 @@ describe('SecurityPanel - safety switches', () => {
   beforeEach(() => {
     cleanup()
     vi.clearAllMocks()
+    mock(api.viewerOwnerOk).mockResolvedValue(true)
+    mock(api.viewerOwnerOnlyActions).mockResolvedValue(null)
     mock(api.deniedCommands).mockResolvedValue({ builtins: [], user_added: [], disable_all: false, effective_count: 0, governance_locked: false })
     mock(api.securityPosture).mockResolvedValue({ controls: [], counts: {} })
     mock(api.governancePolicy).mockResolvedValue({ version: null, has_policy: false, profile: null, unavailable: false, scopes: [] })
@@ -66,8 +70,14 @@ describe('SecurityPanel - safety switches', () => {
     render()
     await screen.findByTestId('safety-switches-rows')
     expect(screen.getByText('Stop the agent from editing its own permission rules')).toBeTruthy()
-    expect(screen.getByText('Ask me before running tools an MCP server pre-approves')).toBeTruthy()
-    expect(screen.getByText('Tools you set to Always allow still run without asking.')).toBeTruthy()
+    expect(screen.getByText("Ask me before running tools set to auto-approve in a tool server's settings")).toBeTruthy()
+    expect(screen.getByText('Tools you set to Always allow, on an approval card or in MCP Servers, still run without asking.')).toBeTruthy()
+    // The protect help leads with what On does; the caveat naming the commands outside
+    // the sandbox is its own line.
+    const protectRow = screen.getByTestId('safety-switch-protect')
+    expect(within(protectRow).getByText("On: the agent's file-editing tools can't change the rules that let tools run without asking you. Off: they can.")).toBeTruthy()
+    expect(within(protectRow).getByTestId('safety-switch-terminal-note').textContent)
+      .toBe("Commands that run outside Kiro Crew's sandbox (sandbox off, macOS sessions delegated to kiro-cli's own sandbox, Windows), or in a chat whose agent started before this was turned on, can still change these rules.")
     expect(protectSwitch()).toHaveAttribute('aria-checked', 'true')
     // The ask toggle is the INVERSE of mcp.honour_auto_approve, so on is safer for both.
     expect(honourSwitch()).toHaveAttribute('aria-checked', 'true')
@@ -112,6 +122,19 @@ describe('SecurityPanel - safety switches', () => {
     expect(within(screen.getByTestId('safety-switch-honour')).getByTestId('safety-switch-restart-note')).toBeTruthy()
   })
 
+  it('a teammate whose read succeeds still gets both toggles disabled, under one notice', async () => {
+    mock(api.viewerOwnerOk).mockResolvedValue(false)
+    mock(api.viewerOwnerOnlyActions).mockResolvedValue(['security_policy.write'])
+    mock(api.safetySwitches).mockResolvedValue(state(true, false))
+    render()
+    await screen.findByTestId('owner-only-notice')
+    expect(protectSwitch()).toHaveAttribute('aria-disabled', 'true')
+    expect(honourSwitch()).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByTestId('safety-switches-owner-only')).toBeNull()
+    fireEvent.click(protectSwitch())
+    expect(api.setSafetySwitch).not.toHaveBeenCalled()
+  })
+
   it('a non-owner sees both toggles disabled, from the config they can read, with the owner-only notice', async () => {
     mock(api.safetySwitches).mockRejectedValue(new ApiError(403, 'dashboard owner required', JSON.stringify({ code: 'dashboard_owner_required' })))
     mock(api.kirocrewConfig).mockResolvedValue({ mcp: { protect_kiro_permission_rules: false, honour_auto_approve: true } })
@@ -154,11 +177,13 @@ describe('SecurityPanel - safety switches', () => {
     render()
     await screen.findByTestId('safety-switches-degraded')
     expect(protectSwitch()).toHaveAttribute('aria-checked', 'true')
-    expect(within(screen.getByTestId('safety-switch-protect')).getByText('On right now. Clicking saves Off.')).toBeTruthy()
-    // The section notice names the fix and offers Retry, and does not repeat the row note.
+    expect(within(screen.getByTestId('safety-switch-protect')).getByText(
+      "On for now, because Kiro Crew could not read its settings in full. Clicking won't turn it off before then.",
+    )).toBeTruthy()
+    // The section notice names the manual fix and offers Retry, and does not repeat the row note.
     const notice = screen.getByTestId('safety-switches-degraded')
-    expect(notice.textContent).toMatch(/Ask the agent to fix it/)
-    expect(notice.textContent).not.toMatch(/config\.json/)
+    expect(notice.textContent).toMatch(/Fix the mistake in config\.json or config\.local\.json \(in ~\/\.kiro\/crew by default\), then restart Kiro Crew\./)
+    expect(notice.textContent).not.toMatch(/Ask the agent to fix it/)
     expect(within(notice).queryByText(/saved as/)).toBeNull()
     expect(screen.getByTestId('safety-switches-degraded-retry')).toBeTruthy()
   })
@@ -176,10 +201,24 @@ describe('SecurityPanel - safety switches', () => {
     render()
     await screen.findByTestId('safety-switches-degraded')
     expect(honourSwitch()).toHaveAttribute('aria-checked', 'true')
-    expect(within(screen.getByTestId('safety-switch-honour')).getByText('On right now. Clicking saves Off.')).toBeTruthy()
-    // A click switches the ask toggle off, which saves honour_auto_approve=true.
+    expect(within(screen.getByTestId('safety-switch-honour')).getByText(
+      "On for now, because Kiro Crew could not read its settings in full. Clicking won't turn it off before then.",
+    )).toBeTruthy()
+    // A click saves the ask toggle Off (honour_auto_approve=true).
     fireEvent.click(honourSwitch())
     await waitFor(() => expect(api.setSafetySwitch).toHaveBeenCalledWith('mcp.honour_auto_approve', true))
+  })
+
+  it('a switch off in force while On is saved says so, and what a click saves', async () => {
+    // protect saved on but not in force: only a config change between the two reads shows this.
+    mock(api.safetySwitches).mockResolvedValue(state(true, true, false, false))
+    mock(api.setSafetySwitch).mockResolvedValue(state(true, true))
+    render()
+    await screen.findByTestId('safety-switches-rows')
+    expect(protectSwitch()).toHaveAttribute('aria-checked', 'false')
+    expect(within(screen.getByTestId('safety-switch-protect')).getByText('Off right now, though On is saved. Clicking saves On.')).toBeTruthy()
+    fireEvent.click(protectSwitch())
+    await waitFor(() => expect(api.setSafetySwitch).toHaveBeenCalledWith('mcp.protect_kiro_permission_rules', true))
   })
 
   it('a save refused for a pending outside edit says to review it, under that row', async () => {

@@ -31,7 +31,7 @@ from turn_harness import Do, Raise, SlotSpec, Step, TurnContext, TurnRecord, Tur
 from kiro_crew import runtime_death
 from kiro_crew.acp.transport_errors import AcpAuthRequired, AcpError, AcpProcessDied
 from kiro_crew.acp.types import EVENT_TEXT_CHUNK, AcpEvent
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 from kiro_crew.config.sections import ResolvedBindings
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat_runner import (
@@ -44,6 +44,10 @@ from kiro_crew.dashboard.chat_utils import (
     TRANSIENT_NOTICE_RESUMING,
     TRANSIENT_NOTICE_RETRYING,
     TRANSIENT_RETRY_KIND,
+)
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    KIRO_CLI_SIGN_IN_KIND,
+    SIGN_IN_REQUIRED_KIND,
 )
 from kiro_crew.dashboard.recovery_replays import ReplayFamily
 from kiro_crew.llm_helpers import TRANSIENT_RETRIES, PromptBusyExhaustedError
@@ -136,7 +140,8 @@ _PLAIN = ("error", None)
 _ARMS: dict[str, _Arm] = {
     "auth-required": _Arm(
         events=lambda: [Raise(AcpAuthRequired("Not signed in"))],
-        rows=[_PLAIN],
+        # The Kiro CLI harness: the row asks for kiro-cli's own sign-in commands.
+        rows=[("error", KIRO_CLI_SIGN_IN_KIND)],
         card="Not signed in",
         reset=True,
         label=_UNNAMED,
@@ -145,6 +150,15 @@ _ARMS: dict[str, _Arm] = {
     "auth-required-host-sign-in": _Arm(
         events=lambda: [Raise(AcpAuthRequired("Not signed in", backend=ACP_BACKEND_KAS))],
         rows=[("error", AUTH_REQUIRED_KIND)],
+        card="Not signed in",
+        reset=True,
+        label=_UNNAMED,
+        after={"_last_turn_auth_required": True},
+    ),
+    # Codex signs in on its own, so its sign-out never latches Kiro signed-out.
+    "own-sign-in-required": _Arm(
+        events=lambda: [Raise(AcpAuthRequired("Not signed in", backend=ACP_BACKEND_CODEX))],
+        rows=[("error", SIGN_IN_REQUIRED_KIND)],
         card="Not signed in",
         reset=True,
         label=_UNNAMED,

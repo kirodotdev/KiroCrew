@@ -39,7 +39,7 @@
     {
       "feature": "Configuration Reference",
       "title": "Configuration Reference",
-      "summary": "Everything Kiro Crew remembers about how it should behave lives in one JSON file, `~/.kiro/crew/config.json`, created automatically on the first `kirocrew gateway` run.",
+      "summary": "Everything Kiro Crew remembers about how it should behave lives in one JSON file, `~/.kiro/crew/config.json`, created automatically on the first `kirocrew gateway` run. Most keys are also editable from the dashboard's Settings pages.",
       "doc": "configuration.md",
       "mtime": 1794246564.0
     },
@@ -140,13 +140,6 @@
       "summary": "A monitor loop keeps one conversation checking something on a schedule \u2014 a pull request, a CI run, a ticket, a deployment \u2014 without you re-asking.",
       "doc": "monitor-loops.md",
       "mtime": 1794080652.0
-    },
-    {
-      "feature": "Research Lab",
-      "title": "Research Lab",
-      "summary": "Research Lab (the `auto-research` builtin app) runs autonomous, multi-cycle campaigns: you define a research question, a **grill tree** interactively clarifies scope and sub-questions, then the system investigates cycle-by-cycle until it satisfies a success criterion or exhausts its cycle budget.",
-      "doc": "research-lab.md",
-      "mtime": 1792302545.0
     },
     {
       "feature": "Secrets vault",

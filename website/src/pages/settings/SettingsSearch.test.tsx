@@ -6,11 +6,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 
 import { api } from '../../api/client'
+import * as basePath from '../../lib/basePath'
 import { createTestStore } from '../../test/helpers'
 
 import { SidePanelDockContext } from '../../components/SidePanelLayout'
 import { __setFeaturePreviewLockKnownForTests } from '../../utils/editionLocks'
 import SettingsSearch from './SettingsSearch'
+import { pressMouse } from '../../test/mousePress'
 
 /**
  * The in-page settings search: typing filters SETTINGS_REGISTRY, activation
@@ -19,7 +21,7 @@ import SettingsSearch from './SettingsSearch'
  * tab can never block the target panel from mounting.
  *
  * Queries pin against long-stable registry entries (the Display tab's
- * zoom-level toggle) rather than enumerating the registry, so routine
+ * zoom-level control, on its Appearance page) rather than enumerating the registry, so routine
  * regeneration does not churn this file.
  */
 
@@ -65,6 +67,13 @@ describe('SettingsSearch', () => {
     vi.restoreAllMocks()
   })
 
+  it.each([false, true])('offers Favorite sessions only outside a relay (relayed=%s)', relayed => {
+    vi.spyOn(basePath, 'isRelayedPane').mockReturnValue(relayed)
+    setup()
+    fireEvent.change(input(), { target: { value: 'Favorite sessions' } })
+    expect(screen.queryAllByRole('option', { name: /Favorite sessions/ })).toHaveLength(relayed ? 0 : 1)
+  })
+
   it('offers Start New Chats in conductor mode in an open search once the edition lock is known', () => {
     __setFeaturePreviewLockKnownForTests(false)
     setup()
@@ -85,8 +94,8 @@ describe('SettingsSearch', () => {
   it('activation writes a fresh path URL: tab segment + highlight, dropping stale params', () => {
     setup('/settings?tab=chat&channel=slack')
     fireEvent.change(input(), { target: { value: 'zoom' } })
-    fireEvent.mouseDown(screen.getByText('Zoom Level'))
-    expect(screen.getByTestId('pathname').textContent).toBe('/settings/display/zoom')
+    pressMouse(screen.getByText('Zoom Level'))
+    expect(screen.getByTestId('pathname').textContent).toBe('/settings/display/appearance')
     const params = new URLSearchParams(screen.getByTestId('params').textContent ?? '')
     expect(params.get('highlight')).toBe('display.zoom-level')
     // The stale legacy params from the previous URL must not ride along.
@@ -100,7 +109,7 @@ describe('SettingsSearch', () => {
   it('carries an entry\u2019s own params into the deep link — as the second path segment', () => {
     setup()
     fireEvent.change(input(), { target: { value: 'auto-approve stays on' } })
-    fireEvent.mouseDown(screen.getByText('How long auto-approve stays on'))
+    pressMouse(screen.getByText('How long auto-approve stays on'))
     // The registry entry carries the legacy `section` key; settingsRoute
     // mints it as the second PATH segment, so the navigation shell's level
     // test sees the drill-in (one back bar, not two).
@@ -176,15 +185,15 @@ describe('SettingsSearch', () => {
     expect(input()).toHaveValue('zoom')
   })
 
-  it('withdraws Display > Explore from an open search once the Explore preview turns off', () => {
-    const displayExplore = () => screen.queryAllByRole('option').filter(o => /Display/.test(o.textContent ?? '') && /Explore/.test(o.textContent ?? ''))
+  it('withdraws General > Explore from an open search once the Explore preview turns off', () => {
+    const generalExplore = () => screen.queryAllByRole('option').filter(o => /General/.test(o.textContent ?? '') && /Explore/.test(o.textContent ?? ''))
     try {
       setPreviewFlag(PREVIEW_EXPLORE, true)
       setup()
       fireEvent.change(input(), { target: { value: 'Explore' } })
-      expect(displayExplore()).toHaveLength(1)
+      expect(generalExplore()).toHaveLength(1)
       act(() => { setPreviewFlag(PREVIEW_EXPLORE, false) })
-      expect(displayExplore()).toHaveLength(0)
+      expect(generalExplore()).toHaveLength(0)
     } finally {
       setPreviewFlag(PREVIEW_EXPLORE, false)
     }
@@ -253,7 +262,7 @@ describe('SettingsSearch', () => {
     fireEvent.change(input(), { target: { value: 'auto-update' } })
     await waitFor(() => {
       const options = screen.getAllByRole('option').map(o => o.textContent ?? '')
-      expect(options.some(o => /Update the gateway automatically/.test(o))).toBe(true)
+      expect(options.some(o => /Update overnight/.test(o))).toBe(true)
       expect(options.some(o => /Install app updates automatically/.test(o))).toBe(false)
     })
   })

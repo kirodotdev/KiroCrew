@@ -4,7 +4,7 @@ import { SendHorizontal } from 'lucide-react'
 import { Btn } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
-import { HANDBACK_NOTE_MAX } from '../../hooks/useBrowserLive'
+import { HANDBACK_NOTE_MAX, browserLiveStore } from '../../hooks/useBrowserLive'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import type { BrowserHandbackSaid } from '../../api/client/browserLive'
 
@@ -36,17 +36,30 @@ export function handbackChoices(offered: readonly string[]): string[] {
   return DEFAULT_HANDBACK_CHOICES.map(key => i18nT(key))
 }
 
-export function BrowserLiveHandbackBar({ offered, onHandBack, draft, className }: {
+export function BrowserLiveHandbackBar({ sessionKey, turnId, offered, onHandBack, className }: {
+  sessionKey: string
+  turnId: string
   /** The agent's own choices (`handback_options`); empty for the defaults. */
   offered: readonly string[]
   onHandBack: (said?: BrowserHandbackSaid) => void
-  /** What a hand-back that failed to send said, shown again rather than lost. */
-  draft?: BrowserHandbackSaid
   className?: string
 }) {
   const choices = handbackChoices(offered)
-  const [choice, setChoice] = useState<string | null>(draft?.choice ?? null)
-  const [note, setNote] = useState(draft?.note ?? '')
+  // The edits live in the store between mounts: Expand (card to stage) and Bring
+  // back (stage to card) each mount a fresh bar, and a hand-back that failed to
+  // send comes back the same way. A kept choice the agent no longer offers is
+  // dropped, so nothing the person cannot see is sent.
+  const kept = browserLiveStore.handBackDraft(sessionKey, turnId)
+  const [choice, setChoice] = useState<string | null>(kept?.choice && choices.includes(kept.choice) ? kept.choice : null)
+  const [note, setNote] = useState(kept?.note ?? '')
+  const keep = (nextChoice: string | null, nextNote: string) => {
+    setChoice(nextChoice)
+    setNote(nextNote)
+    const said: BrowserHandbackSaid = {}
+    if (nextChoice) said.choice = nextChoice
+    if (nextNote) said.note = nextNote
+    browserLiveStore.rememberHandBack(sessionKey, turnId, said.choice || said.note ? said : undefined)
+  }
   const noteId = useId()
   const ime = useImeGuard()
   const send = () => {
@@ -79,7 +92,7 @@ export function BrowserLiveHandbackBar({ offered, onHandBack, draft, className }
             key={c}
             type="button"
             aria-pressed={choice === c}
-            onClick={() => setChoice(prev => (prev === c ? null : c))}
+            onClick={() => keep(choice === c ? null : c, note)}
             className={`rounded-full border px-2.5 py-0.5 text-[12px] cursor-pointer transition-colors ${
               choice === c ? 'border-accent bg-accent-subtle text-accent font-semibold' : 'border-border bg-bg text-text hover:bg-bg-hover'
             }`}
@@ -96,7 +109,7 @@ export function BrowserLiveHandbackBar({ offered, onHandBack, draft, className }
           type="text"
           value={note}
           maxLength={HANDBACK_NOTE_MAX}
-          onChange={e => setNote(e.target.value)}
+          onChange={e => keep(choice, e.target.value)}
           {...ime.bindComposition<HTMLInputElement>({})}
           onKeyDown={onKeyDown}
           placeholder={i18nT('pages.chat.browserLiveHandback.note_placeholder')}

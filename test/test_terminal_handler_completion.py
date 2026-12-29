@@ -194,7 +194,16 @@ class TestListCompletions:
             def __exit__(self, *exc):
                 return False
 
-        with patch.object(terminal.os, "scandir", return_value=_Scandir()):
+        real_scandir = os.scandir
+
+        def _scandir(target=".", *args, **kwargs):
+            # terminal.os IS the stdlib os, so fake only the completion's own read (of
+            # the directory fd it pinned); the path gate's listings stay real.
+            if isinstance(target, int):
+                return _Scandir()
+            return real_scandir(target, *args, **kwargs)
+
+        with patch.object(terminal.os, "scandir", _scandir):
             entries, _ = terminal._list_completions(str(tmp_path), "", False, 100)
         assert [e["name"] for e in entries] == ["safe.txt"]
 
@@ -364,7 +373,15 @@ class TestOpenVettedDir:
         with patch.object(terminal.os, "scandir", spy):
             entries, _ = terminal._list_vetted_completions(str(tmp_path), "", False, 10)
         assert [e["name"] for e in entries] == ["visible"]
-        assert seen and all(isinstance(a, int) for a in seen)
+        # The sensitive-path gate each entry is judged by lists the data home's apps/ for
+        # their declared masks, through the same patched scandir; only the listing of
+        # *tmp_path* is the subject here.
+        listed = [
+            a
+            for a in seen
+            if isinstance(a, int) or os.path.realpath(a) == os.path.realpath(tmp_path)
+        ]
+        assert listed and all(isinstance(a, int) for a in listed)
 
     def test_listing_yields_nothing_when_the_directory_cannot_be_pinned(self, tmp_path):
         with patch.object(terminal, "_open_vetted_dir", return_value=None):

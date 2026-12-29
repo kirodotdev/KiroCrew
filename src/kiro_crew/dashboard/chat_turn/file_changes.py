@@ -4,18 +4,14 @@ the end-of-turn file-change flush."""
 from __future__ import annotations
 
 import asyncio
-import difflib
 import hashlib
 import os
 import stat as stat_module
-from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
-from urllib.parse import urlparse
-from urllib.request import url2pathname
 
 from kiro_crew.dashboard.state import row_mid
-from kiro_crew.hooks import safe_read_file_bytes_nolink
+from kiro_crew.hooks import MAX_FILE_BYTES, safe_read_file_bytes_nolink
 from kiro_crew.security import redact
 from kiro_crew.wakatime.heartbeats import line_changes_from_file_changes
 
@@ -24,10 +20,18 @@ if TYPE_CHECKING:
         _MAX_SLOT_MESSAGES,
         _MAX_TURN_FULL_CONTENT_CHARS,
         _ChatSlot,
+        _share_as_drive,
         logger,
         safe_read_file,
         validate_file_path,
     )
+    from kiro_crew.dashboard.chat_turn.file_change_blobs import (
+        _SNAPSHOT_BLOB_KEYS,
+        _entry_blobs,
+        _with_turn_blobs,
+    )
+    from kiro_crew.dashboard.chat_turn.file_change_excerpts import _excerpt_pair
+    from kiro_crew.dashboard.chat_turn.file_change_v3 import _snapshot_commandless_write
     from kiro_crew.dashboard.chat_turn.regenerate_swap import note_regenerate_reply
     from kiro_crew.dashboard.chat_turn.turn_stats import _last_reply_row
 
@@ -35,6 +39,14 @@ if TYPE_CHECKING:
 class _Snapshot(NamedTuple):
     content: str
     truncated: bool
+    #: ``_read_stamp`` of the file this read saw, None when it changed during the read.
+    #: Two reads that name one record's sides must carry the same stamp.
+    stamp: tuple[int, ...] | None = None
+    #: A whole read whose ``content`` holds a replacement character: its text decoded
+    #: with ``surrogateescape`` (newlines folded like ``content``), which keeps any
+    #: byte that is not UTF-8 for the snapshot store and confirms the read lost
+    #: nothing otherwise. None for a read with no replacement character in it.
+    exact: str | None = None
 
 
 def _truncate_snapshot(content: str) -> _Snapshot:
@@ -43,6 +55,15 @@ def _truncate_snapshot(content: str) -> _Snapshot:
         content = content[:_MAX_SNAPSHOT] + _SNAPSHOT_TRUNCATION_MARKER
         return _Snapshot(content, True)
     return _Snapshot(content, False)
+
+
+def _read_stamp(path: str) -> tuple[int, ...] | None:
+    """Which revision of *path* is on disk: device, inode, size and both change times."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def _safe_read_snapshot(path: str) -> _Snapshot | None:
@@ -68,28 +89,32 @@ def _safe_read_snapshot(path: str) -> _Snapshot | None:
     return _safe_read_file_text(path, whole=False)
 
 
-def _safe_read_file_text(path: str, *, whole: bool) -> _Snapshot | None:
+def _safe_read_file_text(path: str, *, whole: bool, limit: int = 0) -> _Snapshot | None:
     """The one gated read behind ``_safe_read_snapshot``; see it for the gate.
 
     ``whole=True`` returns the WHOLE file, uncut (``truncated`` False), or None
-    when it exceeds ``_MAX_RECONSTRUCT_BYTES`` -- the bound the strReplace
-    reconstruction already reads to. A cut read is not the whole file and must
+    when it exceeds *limit* (default ``_MAX_RECONSTRUCT_BYTES``, the bound the
+    strReplace reconstruction reads to). A cut read is not the whole file and must
     not be compared as one, so one byte past the bound is read to tell a larger
     file apart, and it is refused rather than cut.
     """
-    max_bytes = _MAX_RECONSTRUCT_BYTES if whole else _SNAPSHOT_READ_BYTES
+    max_bytes = (limit or _MAX_RECONSTRUCT_BYTES) if whole else _SNAPSHOT_READ_BYTES
     try:
-        validated = validate_file_path(path)
+        validated = validate_file_path(_share_as_drive(path))
         if validated is None:
             return None
+        target = _share_as_drive(validated)
+        stamp_before = _read_stamp(target)
         raw = safe_read_file_bytes_nolink(
-            validated,
+            target,
             within_root=os.path.dirname(validated),
             max_bytes=max_bytes + 1 if whole else max_bytes,
             allow_truncate=True,
         )
         if raw is None or (whole and len(raw) > max_bytes):
             return None
+        # A write that landed during the read leaves no single revision to name.
+        stamp = stamp_before if stamp_before == _read_stamp(target) else None
         # Git and agent-authored files are UTF-8 regardless of the host's
         # preferred code page; decoding the bytes explicitly matters on Windows,
         # where a text-mode read otherwise defaults to a legacy locale such as
@@ -99,133 +124,53 @@ def _safe_read_file_text(path: str, *, whole: bool) -> _Snapshot | None:
         # a text-mode read, so a CRLF "after" that kept its ``\r`` would show
         # every unchanged line as modified in the diff chip.
         text = raw.decode("utf-8", errors="replace")
+        exact = None
+        if whole and "\ufffd" in text:
+            # The replacement makes two different bytes read alike; the stored
+            # whole side keeps them (``file_change_blobs``).
+            exact = _lf_newlines(raw.decode("utf-8", errors="surrogateescape"))
         text = text.replace("\r\n", "\n").replace("\r", "\n")
-        return _Snapshot(text, False) if whole else _truncate_snapshot(text)
+        return (
+            _Snapshot(text, False, stamp, exact)
+            if whole
+            else _truncate_snapshot(text)._replace(stamp=stamp)
+        )
     except Exception:
         return None
 
 
-def _budgeted_opcodes(
-    a: list[str], b: list[str], budget: int
-) -> Sequence[tuple[str, int, int, int, int]] | None:
-    """``SequenceMatcher(None, a, b).get_opcodes()``, or None past ``budget``.
-
-    ``find_longest_match`` walks, for each line of its ``a`` range, every place
-    that line occurs in ``b``. On a file of repeated rows (a log, a CSV, fixture
-    data) no line is rare enough for autojunk and too common to be skipped, so
-    the walk grows with lines times repeats, and many changes repeat it per
-    block: a 1.3 MB file with one line in fifty changed took minutes. Each call
-    is charged that walk's upper bound before it runs; once the total passes
-    ``budget`` the diff stops and returns None. The charge is computed in one
-    pass over the range, never more than the walk itself costs.
-    """
-
-    class _OverBudget(Exception):
-        pass
-
-    class _Matcher(difflib.SequenceMatcher):
-        spent = 0
-
-        def find_longest_match(
-            self, alo: int = 0, ahi: int | None = None, blo: int = 0, bhi: int | None = None
-        ) -> difflib.Match:
-            # ``a`` and ``b2j`` are set by ``set_seqs``; the stubs do not declare them.
-            seqs: Any = self
-            ahi = len(seqs.a) if ahi is None else ahi
-            occurs = seqs.b2j
-            self.spent += (ahi - alo) + sum(len(occurs.get(line, ())) for line in seqs.a[alo:ahi])
-            if self.spent > budget:
-                raise _OverBudget
-            return super().find_longest_match(alo, ahi, blo, bhi)
-
-    try:
-        return _Matcher(None, a, b).get_opcodes()
-    except _OverBudget:
-        return None
-
-
-def _excerpt_pair(before: str, after: str) -> tuple[str, str] | None:
-    """Cut both whole sides to windows around each change, or None if they won't fit.
-
-    The per-file cap keeps a large file's FIRST ``_MAX_SNAPSHOT`` characters, so
-    an edit past that point leaves two identical prefixes: the diff is empty and
-    the entry reads as unchanged. Here each changed line run (``difflib``
-    opcodes) gets a window with ``_EXCERPT_CONTEXT_LINES`` of context, windows
-    that touch are merged, and every run of lines left out -- above, between,
-    below -- becomes one in-band ``... (N lines not shown)`` line. Left-out runs
-    are equal on both sides, so the windowed diff shows exactly the lines the
-    turn changed and counts them correctly.
-
-    Returns None when the sides are identical, a side would exceed
-    ``_MAX_SNAPSHOT``, or the line diff passes ``_EXCERPT_DIFF_BUDGET``; the
-    caller then keeps the top cut and the truncated flag. Runs off the event
-    loop (``_read_turn_afters``), over up to two megabytes per side. The lines
-    both sides share at the top and bottom are set aside before the diff, so a
-    turn's usual one or two nearby edits diff only the lines between them.
-    """
-    if before == after:
-        return None
-    # The longer side holds at least the length gap in changed text, so its
-    # window cannot fit; no diff needed to know.
-    if abs(len(before) - len(after)) > _MAX_SNAPSHOT:
-        return None
-    a, b = before.splitlines(keepends=True), after.splitlines(keepends=True)
-    shortest = min(len(a), len(b))
-    head = 0
-    while head < shortest and a[head] == b[head]:
-        head += 1
-    tail = 0
-    while tail < shortest - head and a[-1 - tail] == b[-1 - tail]:
-        tail += 1
-    opcodes = _budgeted_opcodes(
-        a[head : len(a) - tail], b[head : len(b) - tail], _EXCERPT_DIFF_BUDGET
-    )
-    if opcodes is None:
-        return None
-    ctx = _EXCERPT_CONTEXT_LINES
-    # Changed runs as [a_start, a_end, b_start, b_end]; a gap of at most two
-    # contexts joins the run to the one before it.
-    runs: list[list[int]] = []
-    for tag, i1, i2, j1, j2 in opcodes:
-        if tag == "equal":
-            continue
-        i1, i2, j1, j2 = i1 + head, i2 + head, j1 + head, j2 + head
-        if runs and i1 - runs[-1][1] <= 2 * ctx:
-            runs[-1][1], runs[-1][3] = i2, j2
-        else:
-            runs.append([i1, i2, j1, j2])
-    # Widen each run by its context. The lines it takes are equal on both
-    # sides, and every gap left between runs is longer than two contexts.
-    for run in runs:
-        lead = min(ctx, run[0], run[2])
-        trail = min(ctx, len(a) - run[1], len(b) - run[3])
-        run[0], run[2] = run[0] - lead, run[2] - lead
-        run[1], run[3] = run[1] + trail, run[3] + trail
-    sides = []
-    for lines, lo, hi in ((a, 0, 1), (b, 2, 3)):
-        out, shown_to = [], 0
-        for run in runs:
-            if run[lo] > shown_to:
-                out.append(f"... ({run[lo] - shown_to} lines not shown)\n")
-            out.extend(lines[run[lo] : run[hi]])
-            shown_to = run[hi]
-        if shown_to < len(lines):
-            # Only the file's last line can lack a newline, and it is hidden here.
-            out.append(f"... ({len(lines) - shown_to} lines not shown)\n")
-        sides.append("".join(out))
-    if max(len(sides[0]), len(sides[1])) > _MAX_SNAPSHOT or sides[0] == sides[1]:
-        return None
-    return sides[0], sides[1]
-
-
 def _classify_str_replace_before(path: str, raw_params: dict) -> tuple[str | None, str | None]:
+    """``_classify_str_replace_read`` without its pre-write flag."""
+    before, undecidable, _ = _classify_str_replace_read(path, raw_params)
+    return before, undecidable
+
+
+def _classify_str_replace_within(
+    path: str, raw_params: dict, limit: int
+) -> tuple[str | None, str | None]:
+    """``_classify_str_replace_before`` for a file of up to *limit* bytes.
+
+    The read behind it (``safe_read_file``) refuses a file past ``MAX_FILE_BYTES``,
+    so a larger *limit* only moves where the refusal comes from.
+    """
+    before, undecidable, _ = _classify_str_replace_read(
+        path, raw_params, min(limit, MAX_FILE_BYTES)
+    )
+    return before, undecidable
+
+
+def _classify_str_replace_read(
+    path: str, raw_params: dict, limit: int | None = None
+) -> tuple[str | None, str | None, bool]:
     """Classify the on-disk file of a strReplace edit as pre- or post-write.
 
-    Returns ``(before, undecidable_content)``: ``before`` is the proven
+    Returns ``(before, undecidable_content, pre_write)``: ``before`` is the proven
     full-file before-content, or ``None``; ``undecidable_content`` is the raw
     disk content when the file is valid as BOTH states, so the caller can settle
     the question later against the turn-end after-content (see
     ``_resolve_pending_str_replace``). At most one of the two is set.
+    ``pre_write`` is true when ``before`` is the disk read itself, proven
+    pre-write, never a reverse substitution.
 
     kiro-cli's ACP diff content block carries only the replaced FRAGMENT as
     ``oldText`` for strReplace — not the whole file. Using it verbatim as the
@@ -256,28 +201,33 @@ def _classify_str_replace_before(path: str, raw_params: dict) -> tuple[str | Non
     after-state is unrecoverable — ``replaceAll`` edits, where oldStr
     uniqueness is not enforced and reversal would over-revert pre-existing
     ``newStr`` occurrences, non-regular or oversized files
-    (``_MAX_RECONSTRUCT_BYTES``), unreadable files, or an implausible state);
-    the caller then falls through to the pre-existing source-priority chain.
+    (past *limit*, ``_MAX_RECONSTRUCT_BYTES`` when unset), unreadable files, or
+    an implausible state); the caller then falls through to the pre-existing
+    source-priority chain.
     """
+    if limit is None:
+        limit = _MAX_RECONSTRUCT_BYTES
     old_str = raw_params.get("oldStr")
     new_str = raw_params.get("newStr")
     if not isinstance(old_str, str) or not isinstance(new_str, str) or not old_str or not new_str:
-        return None, None
+        return None, None, False
     if raw_params.get("replaceAll"):
         # replaceAll is the one mode where strReplace does NOT enforce oldStr
         # uniqueness, so the pre-write proof below doesn't hold and reversing
         # every newStr occurrence over-reverts any that pre-existed the edit,
         # fabricating counts. Position/count is unrecoverable — decline and
         # fall through to the fragment chain.
-        return None, None
+        return None, None, False
     try:
         # Bound the read: only regular files —
         # /dev/zero and FIFOs stat as 0 bytes but read unboundedly — and
-        # only up to _MAX_RECONSTRUCT_BYTES (re-checked after the read,
-        # since stat() races with an external writer growing the file).
-        st = Path(path).expanduser().stat()
-        if not stat_module.S_ISREG(st.st_mode) or st.st_size > _MAX_RECONSTRUCT_BYTES:
-            return None, None
+        # only up to *limit* (re-checked after the read, since stat() races
+        # with an external writer growing the file).
+        expanded = Path(path).expanduser()
+        st = expanded.stat()
+        if not stat_module.S_ISREG(st.st_mode) or st.st_size > limit:
+            return None, None, False
+        stamp = _read_stamp(str(expanded))
         # Read through hooks.safe_read_file — the symlink-safe chokepoint
         # (re-checks the RESOLVED target + O_NOFOLLOW open, closing the
         # validate→read TOCTOU window). Raw content, no
@@ -286,18 +236,22 @@ def _classify_str_replace_before(path: str, raw_params: dict) -> tuple[str | Non
         # target / symlink race) and ordinary read errors both decline via
         # the except-fallback — file-chip capture must never block a turn.
         content = safe_read_file(path)
+        # A save that landed during the read leaves bytes of no one revision, and a
+        # reverse substitution over them would put that save in the before.
+        if stamp is None or _read_stamp(str(expanded)) != stamp:
+            return None, None, False
     except Exception:
-        return None, None
-    if len(content) > _MAX_RECONSTRUCT_BYTES:
+        return None, None, False
+    if len(content) > limit:
         # Re-check after the read: the stat() gate above races with an
         # external writer growing the file, and the substring scans below
         # are O(n) — keep them bounded.
-        return None, None
+        return None, None, False
     pre_write_plausible = content.count(old_str) == 1
     # Post-write content ALWAYS contains newStr (the edit just inserted it),
     # so newStr absent excludes post-write entirely.
     if new_str not in content:
-        return (content if pre_write_plausible else None), None
+        return (content if pre_write_plausible else None), None, pre_write_plausible
     # newStr present but NOT unique (overlap-safe: find()==rfind()):
     # post-write can neither be excluded (any occurrence could be the edit
     # site) nor reversed (ambiguous). strReplace "ab"→"a" on "aabb" → "aab"
@@ -305,22 +259,22 @@ def _classify_str_replace_before(path: str, raw_params: dict) -> tuple[str | Non
     # pre-write records the after as the before and erases the edit from the
     # chip. Decline.
     if content.count(new_str) != 1 or content.find(new_str) != content.rfind(new_str):
-        return None, None
+        return None, None, False
     # newStr unique: the single possible reversal candidate decides.
     candidate = content.replace(new_str, old_str, 1)
     post_write_consistent = candidate.count(old_str) == 1
     if post_write_consistent and pre_write_plausible:
         # Valid as both states. Not a guess either way: the turn-end
         # after-content tells them apart (see _resolve_pending_str_replace).
-        return None, content
+        return None, content, False
     if post_write_consistent:
-        return candidate, None
+        return candidate, None, False
     if pre_write_plausible:
         # Post-write EXCLUDED (its only possible edit site is
         # tool-inconsistent), so pre-write is proven even with newStr
         # coincidentally present in the file.
-        return content, None
-    return None, None
+        return content, None, True
+    return None, None, False
 
 
 def _pending_str_replace_payload(content: str, old_str: str, new_str: str) -> dict[str, _Snapshot]:
@@ -407,76 +361,9 @@ def _resolve_pending_str_replace(pending: dict[str, Any], after: str) -> _Snapsh
     return None
 
 
-def _content_block_path(diff_path: str) -> str:
-    """The local path a diff content block names, or ``""``.
-
-    kiro-cli's v3 engine names the file as a ``file://`` URI; older shapes use a
-    plain path. A URI for another host, or any other scheme, names no local file.
-    """
-    if not diff_path.startswith("file:"):
-        return diff_path
-    parsed = urlparse(diff_path)
-    if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
-        return ""
-    return url2pathname(parsed.path)
-
-
 def _lf_newlines(text: str) -> str:
     """Fold CRLF and bare CR to LF, as the disk reads of a snapshot do."""
     return text.replace("\r\n", "\n").replace("\r", "\n")
-
-
-def _same_spelling(path: str) -> str:
-    """One spelling of a local path for comparing a call's path with its block's."""
-    return os.path.normpath(os.path.expanduser(path))
-
-
-def _snapshot_commandless_write(
-    raw_params: dict, diff_old_text: str | None, diff_path: str
-) -> dict | None:
-    """Snapshot a kiro-cli v3 write, whose arguments carry no ``command``.
-
-    The v3 write tools send ``fs_write`` / ``fs_append`` as ``{path, text}``
-    and ``str_replace`` as ``{path, oldStr, newStr, replace_all}``. The
-    arguments alone cannot tell a whole-file write from an append, and the
-    first frame lands while the write may already be running, so a disk read
-    here could record the file after the write. The before is taken only from
-    the frame whose diff content block names this same file: its ``oldText``
-    is the whole file as the call found it, for all three tools. Every other
-    frame of the call (no block, or the empty placeholder block a replace
-    sends in between) returns None, and ``_record_turn_snapshot`` keeps the
-    first before per file, so a later write in the turn cannot replace it.
-
-    Any other argument shape (another harness's write tool) returns None, as
-    it did before this shape was read.
-    """
-    path = raw_params.get("path")
-    if not isinstance(path, str) or not path or len(path) > _MAX_SNAPSHOT_PATH_CHARS:
-        return None
-    if not set(raw_params) <= _COMMANDLESS_WRITE_KEYS:
-        return None
-    if not isinstance(diff_old_text, str) or not isinstance(diff_path, str):
-        return None
-    block_path = _content_block_path(diff_path)
-    if not block_path or _same_spelling(block_path) != _same_spelling(path):
-        return None
-    canonical = validate_file_path(path)
-    if canonical is None:
-        return None
-    # The turn-end after is read from disk with newlines folded to LF
-    # (``_safe_read_file_text``), so the before is folded the same way: a CRLF
-    # file would otherwise count every line as changed.
-    old_text = _lf_newlines(diff_old_text)
-    before = _truncate_snapshot(old_text)
-    snapshot: dict[str, Any] = {
-        "path": path,
-        "canonical_path": canonical,
-        "content": before.content,
-        "truncated": before.truncated,
-    }
-    if len(old_text) <= _MAX_RECONSTRUCT_BYTES:
-        snapshot["full_content"] = old_text
-    return snapshot
 
 
 def _snapshot_write_target(
@@ -548,7 +435,7 @@ def _snapshot_write_target(
     # The canonical form rides on every snapshot: this runs off the event loop,
     # and _flush_file_changes buckets spellings of one file by it without
     # resolving paths itself.
-    canonical = validate_file_path(path)
+    canonical = validate_file_path(_share_as_drive(path))
     if canonical is None:
         return None
 
@@ -608,6 +495,9 @@ def _snapshot_write_target(
             # Marks the before as that fragment for _turn_line_changes, which
             # would otherwise count every line outside it as added.
             snapshot["fragment_before"] = True
+            # Which revision of the file this fragment was taken beside: the
+            # whole file a stored side is rebuilt from must be that one.
+            snapshot["read_stamp"] = _read_stamp(canonical)
         if cmd == "create" and len(diff_old_text) <= _MAX_RECONSTRUCT_BYTES:
             snapshot["full_content"] = diff_old_text
             # The backend builds this block before it writes, so it is the file
@@ -619,25 +509,34 @@ def _snapshot_write_target(
             snapshot["pending_str_replace"] = pending
         return snapshot
 
-    # Fallback: read from disk (correct on the blocking permission-request path
-    # where the write has NOT yet executed). One read: the whole file when it is
-    # within _MAX_RECONSTRUCT_BYTES (capped here exactly as the ordinary read
-    # caps it), else the ordinary capped read and no whole text.
+    return _disk_before_snapshot(path, canonical, pending)
+
+
+def _disk_before_snapshot(path: str, canonical: str, pending: dict | None = None) -> dict[str, Any]:
+    """*path*'s before read from disk, for a write that has not run yet (a permission wait).
+
+    Whole file within _MAX_RECONSTRUCT_BYTES, else the capped read; missing or unreadable: "".
+    """
     whole = _safe_read_file_text(path, whole=True)
-    content = _truncate_snapshot(whole.content) if whole is not None else _safe_read_snapshot(path)
+    content = (
+        _truncate_snapshot(whole.content)._replace(stamp=whole.stamp)
+        if whole is not None
+        else _safe_read_snapshot(path)
+    )
     if content is None:
-        # File doesn't exist yet (`create` on a new file is the common case)
-        # OR was unreadable. Either way, record an empty before so the chip
-        # still surfaces.
         return {"path": path, "canonical_path": canonical, "content": "", "truncated": False}
-    snapshot = {
+    snapshot: dict[str, Any] = {
         "path": path,
         "canonical_path": canonical,
         "content": content.content,
         "truncated": content.truncated,
+        # Not persisted (an entry is built from named keys): which revision was read.
+        "read_stamp": content.stamp,
     }
     if whole is not None:
         snapshot["full_content"] = whole.content
+        if whole.exact is not None:
+            snapshot["full_content_exact"] = whole.exact
     if pending is not None:
         snapshot["pending_str_replace"] = pending
     return snapshot
@@ -789,11 +688,20 @@ def _record_turn_snapshot(
     """
     key = snapshot.get("canonical_path") or snapshot["path"]
     for index, held in enumerate(slot._file_changes):
-        if (held.get("canonical_path") or held.get("path")) == key and held.get("unverified_write"):
+        if (held.get("canonical_path") or held.get("path")) == key and (
+            held.get("unverified_write")
+            or (
+                held.get("args_before")
+                and writer_key
+                and held.get("writer_key") == writer_key
+                and not snapshot.get("args_before")
+            )
+        ):
             # A failed write left this path unprovable, and its before is not
             # the file as this write found it. This write's own snapshot is, so
             # it replaces the held entry: the card shows what this write
-            # changed, never a hunk built on the failed call's before.
+            # changed, never a hunk built on the failed call's before. A call's
+            # own content block likewise replaces its reconstructed before.
             slot._file_changes.pop(index)
             break
     for index, held in enumerate(slot._file_changes):
@@ -820,6 +728,7 @@ def _record_turn_snapshot(
     for held in reversed(slot._file_changes):
         holders: tuple[tuple[Any, str], ...] = (
             (held, "full_content"),
+            (held, "full_content_exact"),
             (held.get("pending_str_replace"), "whole_candidate"),
         )
         for holder, name in holders:
@@ -860,26 +769,27 @@ def _settle_failed_write(
 
     Content decides, never the backend's status word: neither ``failed`` nor
     ``refused`` proves the tool left the file alone. A whole pre-call snapshot
-    (``pre_call_digest``: create's content block, built by the backend before it
-    writes) is compared with a fresh whole read: equal means no change, so the
+    (``pre_call_digest``: create's or a v3 call's content block, built by the
+    backend before it writes, or a v3 str_replace read proven pre-write) is
+    compared with a fresh whole read: equal means no change, so the
     entry goes; different means real bytes changed, so it stays and shows that
     diff. Without one the outcome is unprovable: the before is a fragment, a
     reverse substitution or a disk read that may already hold part of the
     write, so neither "no change" nor the requested hunk can be claimed.
     Unprovable entries are returned in neither list and stay ``unverified_write``.
 
-    Reads up to ``_MAX_RECONSTRUCT_BYTES`` per path, so it runs off the loop.
-    A file that is gone, unreadable or past the bound is unprovable too.
+    Reads up to ``_MAX_RECONSTRUCT_BYTES`` per path: run it off the loop. A path empty before and
+    after (``before_missing``) is no change; one gone since, unreadable or too large is unprovable.
     """
     same: list[dict[str, Any]] = []
     changed: list[dict[str, Any]] = []
     for held in entries:
-        digest = held.get("pre_call_digest")
-        if not digest:
-            continue
-        now = _safe_read_file_text(held["path"], whole=True)
-        if now is not None:
-            (same if _disk_digest(now.content) == digest else changed).append(held)
+        if (probed := held.get("before_missing")) and not os.path.lexists(probed):
+            same.append(held)
+        elif digest := held.get("pre_call_digest"):
+            now = _safe_read_file_text(held["path"], whole=True)
+            if now is not None:
+                (same if _disk_digest(now.content) == digest else changed).append(held)
     return same, changed
 
 
@@ -890,6 +800,20 @@ def _forget_entries(slot: "_ChatSlot", entries: list[dict[str, Any]]) -> None:
         return
     drop = {id(held) for held in entries}
     changes[:] = [held for held in changes if id(held) not in drop]
+
+
+async def _settle_unwritten(slot: "_ChatSlot", entries: list[dict[str, Any]]) -> None:
+    """Drop a failed call's entries its content proves unchanged; keep the changed as diffs.
+
+    Entries with no whole pre-call snapshot stay ``unverified_write``.
+    """
+    backed = [held for held in entries if held.get("pre_call_digest") or held.get("before_missing")]
+    if not backed:
+        return
+    same, changed = await asyncio.to_thread(_settle_failed_write, backed)
+    _forget_entries(slot, same)
+    for held in changed:
+        held.pop("unverified_write", None)
 
 
 def _read_turn_afters(
@@ -938,7 +862,9 @@ def _read_turn_afters(
             disk, old, new = candidate
             if whole.content != disk and whole.content == disk.replace(old, new, 1):
                 before = disk
-        after = _truncate_snapshot(whole.content)
+        after = _truncate_snapshot(whole.content)._replace(stamp=whole.stamp)
+        if not after.truncated:
+            after = after._replace(exact=whole.exact)  # the stored side needs no second read
         cut = after.truncated or (before is not None and len(before) > _MAX_SNAPSHOT)
         reads[key] = (after, (before, whole.content) if cut and before else None)
     return reads
@@ -1046,7 +972,7 @@ def _note_reply_row(slot: "_ChatSlot", row: dict[str, Any]) -> None:
         if len(mids) >= _MAX_SLOT_MESSAGES:
             del mids[0]
         mids.append(mid)
-    # A Regenerate turn replaces the previous reply with its first reply row at
+    # A Regenerate turn replaces the previous reply with its last reply row at
     # the turn's end; this is how that step learns which row it is.
     note_regenerate_reply(slot, row)
 
@@ -1059,12 +985,6 @@ def _note_reply_row(slot: "_ChatSlot", row: dict[str, Any]) -> None:
 
 _WRITE_COMMANDS = frozenset({"create", "strReplace", "insert"})
 
-# The argument keys of kiro-cli v3's write tools, which name no ``command``:
-# ``fs_write`` / ``fs_append`` send ``{path, text}`` and ``str_replace`` sends
-# ``{path, oldStr, newStr, replace_all}`` (see _snapshot_commandless_write).
-_COMMANDLESS_WRITE_KEYS = frozenset({"path", "text", "oldStr", "newStr", "replace_all"})
-
-
 _MAX_SNAPSHOT = 200_000  # cap per-file snapshot to bound message meta size
 
 
@@ -1073,9 +993,8 @@ _MAX_SNAPSHOT = 200_000  # cap per-file snapshot to bound message meta size
 _SNAPSHOT_TRUNCATION_MARKER = f"\n... (truncated at {_MAX_SNAPSHOT} chars)"
 
 
-# Reconstruction reads the whole file synchronously on the event loop; past
-# this size the stored snapshot is truncated to _MAX_SNAPSHOT anyway, so
-# reconstruction declines instead of stalling the loop on a huge file.
+# Largest whole text a turn holds in memory for its windows; a larger side is
+# stored whole, off the loop, by ``file_change_blobs``.
 _MAX_RECONSTRUCT_BYTES = 2_000_000
 
 
@@ -1224,6 +1143,7 @@ def _prepare_file_changes(
                 "after": "",
                 "_before_truncated": before_truncated,
                 "_fragment": bool(fc.get("fragment_before")),
+                **_entry_blobs(fc),
             }
             if fc.get("pending_str_replace"):
                 pending_by_path[key] = fc["pending_str_replace"]
@@ -1244,6 +1164,9 @@ def _prepare_file_changes(
         read = after_reads.get(key) if after_reads is not None else None
         after, excerpt = read if read is not None else (_safe_read_snapshot(entry["path"]), None)
         entry["after"] = after.content if after is not None else ""
+        # Whether the turn-end read found the file: an empty ``after`` is otherwise the same
+        # for an emptied file and for a deleted or unreadable one (``snapshot_sides``).
+        entry["after_read"] = after is not None
         pending = pending_by_path.get(key)
         # Resolve a deferred strReplace against the turn-end content. The
         # resolver settles only the pre-write hypothesis, so a resolved before
@@ -1273,7 +1196,13 @@ def _prepare_file_changes(
             # does not protect an entry that reads as unchanged. The windows
             # _read_turn_afters cut from the WHOLE sides show every change, and
             # each side is within _MAX_SNAPSHOT, so every bound below holds.
+            # ``excerpt`` marks them as windows, not whole sides, so the paged
+            # diff never serves them as the file (session_files.pair_is_excerpt).
+            # Two whole sides proven equal arrive as an empty pair, which holds
+            # no window and takes no mark.
             entry["before"], entry["after"] = excerpt
+            if excerpt[0] or excerpt[1]:
+                entry["excerpt"] = True
         elif before_truncated or (after is not None and after.truncated):
             entry.update(truncated=True, snapshot_limit_chars=_MAX_SNAPSHOT)
         if entry.pop("_unverified_write", False):
@@ -1287,7 +1216,8 @@ def _prepare_file_changes(
                 content_omitted=True,
                 omitted_reason="unverified_write",
             )
-            entry.pop("snapshot_limit_chars", None)
+            for key in ("snapshot_limit_chars", *_SNAPSHOT_BLOB_KEYS):
+                entry.pop(key, None)
     # Scrub exfil URLs and credentials from path/before/after BEFORE attaching
     # to message meta. _save_slot_to_history runs _redact_meta on persist, but
     # the in-memory slot.messages reaches the dashboard UI via SSE/WS BEFORE
@@ -1499,6 +1429,7 @@ def _read_and_prepare_file_changes(
     handed over.
     """
     after_reads = _turn_after_reads(changes, turn_had_shell)
+    changes = _with_turn_blobs(changes, after_reads)
     return _prepare_file_changes(changes, turn_had_shell, after_reads)
 
 

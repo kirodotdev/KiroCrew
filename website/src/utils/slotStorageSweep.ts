@@ -1,10 +1,12 @@
 /** The localStorage orphan sweep a live `slots` frame runs.
  *
- *  The boot sweep in `shell/appShell.tsx` runs once per page load, so a tab
- *  left open keeps every session closed elsewhere (another tab, another device,
- *  an agent) until the next reload. This runs the same `gcOrphanedStorage`
- *  against each complete pushed list instead, under the same rules the
- *  in-memory reconcile (`reconcileSlotResidue`) uses: the active slot and both
+ *  It runs once on the first complete list of a page load, which collects what
+ *  earlier sessions left behind, and again when a later complete list lost a key,
+ *  so a tab left open drops a session closed elsewhere (another tab, another
+ *  device, an agent). Only a pushed list may drive it: a list read over HTTP
+ *  carries no label, so one answered while a restart still restores sessions
+ *  would read every session it has not restored yet as gone. The rules are the
+ *  in-memory reconcile's (`reconcileSlotResidue`): the active slot and both
  *  `safeKey()` spellings are live, and the gateway's drain hold protects every
  *  key it names. */
 import { gcOrphanedStorage } from './storageGc'
@@ -24,8 +26,9 @@ export interface SlotStorageSweepInput {
 }
 
 /** A sweep with its own memory of the last complete key set. It walks
- *  localStorage only when a complete frame has lost a key since the last one,
- *  so the frequent identical-keyed frames stay off the storage walk. */
+ *  localStorage on the first complete frame and then only when one has lost a
+ *  key since the last, so the frequent identical-keyed frames stay off the
+ *  storage walk. */
 export function createSlotStorageSweep(): (input: SlotStorageSweepInput) => number {
   let lastKeys: Set<string> | null = null
   return ({ rows, keptKeys, activeSlot, hold, snapshotSeenBefore }) => {
@@ -36,7 +39,7 @@ export function createSlotStorageSweep(): (input: SlotStorageSweepInput) => numb
     const keys = new Set(rows.map(row => row.key))
     const previous = lastKeys
     lastKeys = keys
-    if (!previous || ![...previous].some(key => !keys.has(key))) return 0
+    if (previous && ![...previous].some(key => !keys.has(key))) return 0
     const live = new Set([...keys, ...keptKeys])
     if (activeSlot) live.add(activeSlot)
     // The `safeKey()` spelling, written out because `safeKey` is private to

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { OverlayPortal, useLocalCrewHidden } from './overlayRoot'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { MessageSquarePlus } from 'lucide-react'
 import { i18nT } from '../i18n/t'
 import { fmtNumber, fmtPercent } from '../i18n/format'
@@ -142,11 +143,24 @@ export function ImageCommentLayer({ host, imgRef, src, path, alt, line, column }
   }, [imgRef])
 
   // Ends the drag in flight, if any. A Crew switch mid-drag ends it: the hidden
-  // pane stops painting, not listening, so its window Escape listener would
-  // otherwise claim a key pressed on the Crew in front.
+  // pane stops painting, not listening, so the drag would otherwise outlive
+  // the Crew the user moved away from.
   const endDragRef = useRef<() => void>(() => {})
   const crewHidden = useLocalCrewHidden()
   useEffect(() => { if (crewHidden) endDragRef.current() }, [crewHidden])
+
+  // Escape drops the box being drawn, as an overlay layer on the Escape stack
+  // (issue #25202): a drag in flight is the newest thing on the page, so it
+  // answers ahead of every document listener (the panel's own Escape would
+  // close the file) and ahead of a tip or viewer opened before it, which stay
+  // open. The stack stands the layer down while its Crew is hidden.
+  const [dragging, setDragging] = useState(false)
+  const dropDragRef = useRef<() => void>(() => {})
+  useEscapeLayer(dragging, e => {
+    if (e.isComposing) return 'yield'
+    dropDragRef.current()
+    return 'take'
+  }, ESCAPE_PRIORITY.overlay)
 
   // The drag. Bound natively on the wrapper that holds both the image and this
   // layer, so a press on the image or on one of its boxes starts it. Movement
@@ -221,7 +235,7 @@ export function ImageCommentLayer({ host, imgRef, src, path, alt, line, column }
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onCancel)
-      window.removeEventListener('keydown', onKey, true)
+      setDragging(false)
     }
     endDragRef.current = end
     const onMove = (e: PointerEvent) => {
@@ -246,12 +260,9 @@ export function ImageCommentLayer({ host, imgRef, src, path, alt, line, column }
     const onCancel = (e: PointerEvent) => {
       if (drag && e.pointerId === drag.pointerId) end()
     }
-    // Escape drops the box being drawn. Claimed in the capture phase, before the
-    // panel's own document-level Escape, which would otherwise close the file.
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing || !drag) return
-      e.preventDefault()
-      e.stopPropagation()
+    // Escape drops the box being drawn (the stack layer above calls this).
+    dropDragRef.current = () => {
+      if (!drag) return
       const { moved, pointerId } = drag
       end()
       if (moved) swallowClickOnRelease(pointerId)
@@ -274,7 +285,7 @@ export function ImageCommentLayer({ host, imgRef, src, path, alt, line, column }
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
       window.addEventListener('pointercancel', onCancel)
-      window.addEventListener('keydown', onKey, true)
+      setDragging(true)
     }
     // The press's defaults, a text selection and the browser dragging the image
     // out as a file, belong to the mousedown. Refused there rather than on the

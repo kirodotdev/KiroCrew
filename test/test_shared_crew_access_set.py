@@ -110,10 +110,12 @@ def _install(seed: tuple[str, ...] = ()) -> None:
 
 
 async def _whoami(request: web.Request) -> web.Response:
-    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+    # The machine owner, not the owner gate: a Shared Crew teammate passes that gate
+    # too (``shared_crew.teammate_access``), and these tests ask who is who.
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 
     return web.json_response(
-        {"user": request.get("user"), "owner": is_owner_dashboard_request(request)}
+        {"user": request.get("user"), "owner": is_host_owner_dashboard_request(request)}
     )
 
 
@@ -385,7 +387,9 @@ def test_keep_awake_starts_while_a_collaborator_is_here_and_stops_when_idle(
         lambda pgid, sig=platform_compat.SIGTERM: killed.append(pgid),
     )
     monkeypatch.setattr(
-        power, "_set_windows_execution_state", lambda keep_awake: windows.append(keep_awake) or True
+        power,
+        "_set_windows_execution_state",
+        lambda keep_awake, **_: windows.append(keep_awake) or True,
     )
 
     class _Sock(dict):

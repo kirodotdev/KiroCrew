@@ -689,7 +689,11 @@ def test_plain_workspace_glob_over_real_managed_store_adds_no_note(env, caplog):
         documents = documents_for_member("writer-template", str(project))
     assert not any(s.startswith(ESSENTIAL_MANAGED_SKIP_SOURCE) for s, _ in documents)
     assert "WORKSPACE_CHILD_GUIDE" in "\n".join(body for _, body in documents)
-    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+    assert not [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.member_essential_context" and r.levelname == "WARNING"
+    ]
     assert any("pruned" in r.getMessage() for r in caplog.records if r.levelname == "DEBUG")
 
 

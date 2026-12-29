@@ -27,6 +27,7 @@ from kiro_crew.dashboard.handlers.agent_templates import (
     api_agent_template_delete,
     api_agent_templates,
 )
+from kiro_crew.dashboard.side_readonly_spec import _home_relative
 
 
 @pytest.fixture(autouse=True)
@@ -103,8 +104,8 @@ def _store_harnesses(
     agent: dict[str, str] | None = None, pins: dict[str, str] | None = None
 ) -> None:
     """Store harness choices in ``config.json`` the way the operator writes
-    them: *agent* into the ``agent`` section (``"kiro"`` is the Kiro CLI
-    choice), *pins* as each crewmate's own ``acp_backend``."""
+    them: *agent* into the ``agent`` section (``"codex"`` loads JSON specs
+    alone), *pins* as each crewmate's own ``acp_backend``."""
     path = config_dir() / "config.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     data.setdefault("agent", {}).update(agent or {})
@@ -129,9 +130,8 @@ async def test_an_unreadable_spec_is_listed_named_by_the_refusal_and_deletable(a
     status, payload = await _create("broken")
     assert status == 409 and payload["code"] == "name_taken"
     assert payload["unlisted"] == roster["unlisted"][0]
-    assert "~/.kiro/agents/broken.json" in payload["error"]
+    assert f"{_home_relative(agents_dir)}/broken.json" in payload["error"]
     assert "cannot be read as an agent spec" in payload["error"]
-    assert str(agents_dir) not in payload["error"]
 
     resp = await api_agent_template_delete(_request("DELETE", "broken"))
     assert resp.status == 200, resp.text
@@ -168,7 +168,7 @@ async def test_a_spec_whose_row_cannot_be_built_is_listed_as_unreadable(agents_d
     status, payload = await _create("weird")
     assert status == 409 and payload["code"] == "name_taken"
     assert payload["unlisted"] == roster["unlisted"][0]
-    assert "~/.kiro/agents/weird.json" in payload["error"]
+    assert f"{_home_relative(agents_dir)}/weird.json" in payload["error"]
     assert (await _create("fresh"))[0] == 201
 
     resp = await api_agent_template_delete(_request("DELETE", "weird"))
@@ -205,7 +205,7 @@ async def test_the_name_a_spec_with_no_buildable_row_declares_is_named_by_its_re
         status, payload = await _create(name)
         assert status == 409 and payload["code"] == "name_taken", (name, payload)
         assert payload["unlisted"] == roster["unlisted"][0], name
-        assert "~/.kiro/agents/odd.json" in payload["error"], name
+        assert f"{_home_relative(agents_dir)}/odd.json" in payload["error"], name
         refusals[name] = payload["error"]
     assert "declares 'zeta' but cannot be read as an agent spec" in refusals["zeta"]
     assert "declares" not in refusals["odd"]
@@ -496,10 +496,10 @@ async def test_a_hidden_file_the_spec_pin_picks_keeps_the_guard_of_the_name_it_d
     assert resp.status == 409, resp.text
     payload = await _body(resp)
     assert payload["code"] == "template_referenced"
-    # The roster default's template is carried into ``agent.default_agent``.
+    # The roster default's template is not carried into ``agent.default_agent``
+    # on a document this build wrote, so it is no default reference.
     assert payload["references"] == [
         {"kind": "crew", "id": "reviewer", "label": "reviewer"},
-        {"kind": "default", "id": "default", "label": "default agent"},
     ]
     assert (agents_dir / f"{stem}.json").exists()
     claim = declared_spec_claim(agents_dir, declared, operation="t", source="test")
@@ -599,7 +599,7 @@ async def test_a_hidden_duplicate_is_offered_for_delete_only_when_the_listed_fil
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("harnesses", "offered"),
-    [({"agent": {"acp_backend": "kiro"}}, False), ({}, True)],
+    [({"agent": {"acp_backend": "codex"}}, False), ({}, True)],
     ids=["json_only_host", "every_host_reads_markdown"],
 )
 async def test_a_hidden_json_copy_is_offered_for_delete_only_where_the_listed_markdown_keeps_it(
@@ -674,14 +674,14 @@ async def test_a_pin_through_a_link_to_a_hidden_file_keeps_the_guard_of_its_name
 @pytest.mark.asyncio
 async def test_a_markdown_spec_does_not_keep_the_name_on_a_host_that_loads_json_only(agents_dir):
     """``atlas.md`` declares ``atlas`` beside ``atlas_v2.json``, the only JSON
-    spec of that name, and ``agent.acp_backend`` selects Kiro CLI, which loads
+    spec of that name, and ``agent.acp_backend`` selects Codex, which loads
     JSON specs alone. Once ``atlas_v2.json`` goes, no spec that host can load is
     named ``atlas``, so a crew bound to it still refuses the delete of
     ``atlas_v2``."""
     _write_markdown(agents_dir, "atlas.md", "atlas")
     _write(agents_dir, "atlas_v2.json", name="atlas", prompt="the only JSON copy")
     _seed_config({"reviewer": "atlas"})
-    _store_harnesses(agent={"acp_backend": "kiro"})
+    _store_harnesses(agent={"acp_backend": "codex"})
 
     resp = await api_agent_template_delete(_request("DELETE", "atlas_v2"))
     assert resp.status == 409, resp.text
@@ -696,7 +696,7 @@ async def test_a_markdown_spec_does_not_keep_the_name_on_a_host_that_loads_json_
     "harnesses",
     [
         {"agent": {"member_acp_backend": "codex"}},
-        {"pins": {"reviewer": "kiro"}},
+        {"pins": {"reviewer": "codex"}},
         {"pins": {"reviewer": "no-such-harness"}},
     ],
     ids=["member_backend", "crewmate_pin", "unstartable_pin"],
@@ -746,14 +746,14 @@ async def test_a_markdown_spec_keeps_the_name_when_every_configured_host_reads_m
 
 @pytest.mark.asyncio
 async def test_a_json_spec_beside_a_markdown_one_keeps_the_name_on_a_json_only_host(agents_dir):
-    """On a Kiro CLI host ``atlas-notes.md`` holds nothing, but the real
+    """On a Codex host ``atlas-notes.md`` holds nothing, but the real
     ``atlas.json`` declares ``atlas`` too and survives the delete of
     ``atlas_v2``, so a folder pinned to ``atlas`` does not refuse it."""
     _write_markdown(agents_dir, "atlas-notes.md", "atlas")
     _write(agents_dir, "atlas.json", prompt="the original")
     _write(agents_dir, "atlas_v2.json", name="atlas", prompt="my edited copy")
     _seed_config()
-    _store_harnesses(agent={"acp_backend": "kiro"})
+    _store_harnesses(agent={"acp_backend": "codex"})
 
     pinned_to_name = [{"id": "f-1", "name": "Atlas work", "default_agent": "atlas"}]
     resp = await api_agent_template_delete(_request("DELETE", "atlas_v2", folders=pinned_to_name))
@@ -811,7 +811,7 @@ async def test_a_symlink_loop_fails_neither_the_tab_nor_its_delete(agents_dir):
     status, payload = await _create("loop")
     assert status == 409 and payload["code"] == "name_taken"
     assert payload["unlisted"] == roster["unlisted"][0]
-    assert "~/.kiro/agents/loop.json" in payload["error"]
+    assert f"{_home_relative(agents_dir)}/loop.json" in payload["error"]
     assert (await _create("fresh"))[0] == 201
 
     resp = await api_agent_template_delete(_request("DELETE", "loop"))
@@ -894,7 +894,10 @@ async def test_a_copy_saved_as_name_custom_is_named_by_the_refusal_of_its_stem(a
     assert status == 409 and payload["code"] == "name_taken"
     assert payload["listed"] == {"filename": "src-custom.json", "name": "src"}
     assert "unlisted" not in payload
-    assert "~/.kiro/agents/src-custom.json, which the list shows as 'src'" in payload["error"]
+    assert (
+        f"{_home_relative(agents_dir)}/src-custom.json, which the list shows as 'src'"
+        in payload["error"]
+    )
 
 
 @pytest.mark.asyncio
@@ -1015,3 +1018,27 @@ async def test_unlisted_masks_like_the_rows(agents_dir):
     (agents_dir / f"{github_classic(seed=109)}.json").write_text("{", encoding="utf-8")
     _seed_config()
     assert (await _roster())["unlisted"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_name_taken_refusals_name_the_agents_folder_outside_the_home(tmp_path):
+    """``KIRO_HOME`` can put the agents folder outside the home, as a pod gateway
+    does: both ``name_taken`` sentences then name that folder, not ``~/.kiro/agents``."""
+    home = tmp_path / "home"
+    home.mkdir()
+    agents = tmp_path / "pod" / "kiro" / "agents"
+    agents.mkdir(parents=True)
+    _write(agents, "src.json")
+    _write(agents, "src-custom.json", name="src")
+    (agents / "broken.json").write_text('{"name": "broken",}\n', encoding="utf-8")
+    with (
+        patch("kiro_crew.agent.KIRO_AGENTS_DIR", agents),
+        patch("pathlib.Path.home", return_value=home),
+    ):
+        _seed_config()
+        unlisted = (await _create("broken"))[1]["error"]
+        listed = (await _create("src-custom"))[1]["error"]
+
+    assert unlisted.startswith(f"'broken' is taken by {agents}/broken.json: ")
+    assert listed.startswith(f"'src-custom' is taken by {agents}/src-custom.json, which the list ")
+    assert "~/.kiro/agents" not in unlisted + listed

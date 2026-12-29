@@ -1,7 +1,7 @@
 """Cross-process advisory file locks, one contract on POSIX and Windows.
 
 POSIX takes ``fcntl.flock``. Windows takes a byte-range ``msvcrt.locking`` lock on
-byte 0, acquired by spinning on the non-blocking code, because msvcrt's own blocking
+one byte (byte 0 unless the caller names another), acquired by spinning on the non-blocking code, because msvcrt's own blocking
 code gives up with ``EDEADLOCK``. Both acquires are bounded by a ceiling and fail
 closed past it, and both are single-shot on the asyncio event-loop thread.
 :func:`open_create_or_existing` creates or opens a lock sidecar race-safely, and
@@ -20,7 +20,7 @@ import errno
 import os
 import tempfile
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 # The helpers read the platform flag (``IS_POSIX``), the lock modules (``fcntl``,
 # ``msvcrt``) and the clock (``time``) from ``kiro_crew.platform_compat``, imported
@@ -171,10 +171,11 @@ def _posix_acquire_blocking(
         delay = min(delay * 2, _LOCK_POLL_MAX_SECS)
 
 
-def _win_acquire_blocking(fd: int, *, timeout: float = _LOCK_TIMEOUT_SECS) -> bool:
+def _win_acquire_blocking(fd: int, *, timeout: float = _LOCK_TIMEOUT_SECS, offset: int = 0) -> bool:
     """Windows blocking lock acquire: spin on LK_NBLCK until free or timeout.
 
-    Returns True if the lock was taken, False if it could not be.
+    Returns True if the lock was taken, False if it could not be. The locked byte
+    is the one at *offset* (byte 0 unless :func:`file_lock` passes ``win_offset``).
 
     NEVER spins on the asyncio event-loop thread: ``time.sleep`` there would
     freeze chat/heartbeat for the whole wait. A few callers still take the lock
@@ -184,18 +185,25 @@ def _win_acquire_blocking(fd: int, *, timeout: float = _LOCK_TIMEOUT_SECS) -> bo
     Off the loop (the common case) it polls up to ``timeout`` as a real
     blocking wait, so a legitimately long holder is waited out rather than
     raced.
+
+    Retries cover a held byte ONLY: ``EACCES``/``EDEADLOCK``, the same test
+    :func:`try_acquire_lock_or_raise` applies. Any other errno (``EBADF`` from a
+    closed fd, ``EINVAL`` from one the CRT cannot lock) is about this fd and
+    propagates at once, so it is not reported as a stuck holder at the ceiling.
     """
     from kiro_crew.platform_compat import time
 
     def _try_once() -> bool:
         try:
-            os.lseek(fd, 0, os.SEEK_SET)
+            os.lseek(fd, offset, os.SEEK_SET)
             from kiro_crew.platform_compat import msvcrt
 
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
             return True
-        except OSError:
-            return False
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, getattr(errno, "EDEADLOCK", errno.EDEADLK)):
+                return False
+            raise
 
     if _on_event_loop():
         # Single attempt only — a spin-sleep here blocks the event loop.
@@ -218,6 +226,7 @@ def file_lock(
     required: bool = False,
     wait: bool = True,
     timeout: float | None = None,
+    win_offset: int = 0,
 ) -> Iterator[None]:
     """Acquire an advisory lock on ``fd`` for the duration of the block.
 
@@ -271,9 +280,14 @@ def file_lock(
     to wait, never whether the critical section is serialized -- a contended
     ``wait=False`` acquire raises rather than proceeding.
 
-    Note: on Windows, ``msvcrt.locking`` requires seeking to byte 0, so the
-    ``fd`` must be a dedicated lock file; callers must not rely on the file
-    offset being preserved across the context manager boundary.
+    Note: on Windows, ``msvcrt.locking`` requires seeking to the locked byte, and
+    the lock is mandatory: no other handle can read or write that byte while it is
+    held. With the default ``win_offset`` of 0 that byte is the file's first, so the
+    ``fd`` must be a dedicated lock file. A caller that locks a DATA file instead
+    passes a ``win_offset`` past any byte the file will ever hold, so readers of the
+    data are never refused (``platform_log_append`` does). POSIX ignores
+    ``win_offset``: ``flock`` locks the whole file and is advisory. Callers must not
+    rely on the file offset being preserved across the context manager boundary.
     """
     from kiro_crew.platform_compat import IS_POSIX, time
 
@@ -318,16 +332,18 @@ def file_lock(
         # change the outcome — both paths refuse to proceed lock-less.
         # The waiting path with no explicit ceiling is called with no keyword, so
         # the default-argument call shape existing tests stub out is preserved.
+        # The same rule for the offset: it is passed only when it is not byte 0.
+        at = {"offset": win_offset} if win_offset else {}
         started = time.monotonic()
         if not wait:
             ceiling = 0.0
-            acquired = _win_acquire_blocking(fd, timeout=0.0)
+            acquired = _win_acquire_blocking(fd, timeout=0.0, **at)
         elif timeout is None:
             ceiling = _LOCK_TIMEOUT_SECS
-            acquired = _win_acquire_blocking(fd)
+            acquired = _win_acquire_blocking(fd, **at)
         else:
             ceiling = timeout
-            acquired = _win_acquire_blocking(fd, timeout=timeout)
+            acquired = _win_acquire_blocking(fd, timeout=timeout, **at)
         if not acquired:
             if not wait:
                 # Held right now. BlockingIOError so the caller can tell this
@@ -345,7 +361,7 @@ def file_lock(
             yield
         finally:
             try:
-                os.lseek(fd, 0, os.SEEK_SET)
+                os.lseek(fd, win_offset, os.SEEK_SET)
                 from kiro_crew.platform_compat import msvcrt
 
                 msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
@@ -381,7 +397,8 @@ def open_lock_file(path: "str | os.PathLike[str]", *, create: bool = True) -> It
     ``FileNotFoundError`` and nothing is created. It is the form for a caller
     that must not bring a store into being just by locking it, such as a
     deleter racing another deleter. The parent directory is never created;
-    a caller that needs it runs its own ``mkdir``.
+    a caller that needs it runs its own ``mkdir``. Both forms wait out a short
+    Windows sharing hold (:func:`open_past_sharing_hold`).
 
     Yields the raw integer fd, ready for :func:`file_lock` /
     :func:`flock_exclusive`. The lock file's CONTENT is never meaningful to
@@ -392,11 +409,32 @@ def open_lock_file(path: "str | os.PathLike[str]", *, create: bool = True) -> It
         # the data home every file is owner-only (kiro_crew.owner_only_files).
         fd = open_create_or_existing(path, os.O_RDWR, 0o600)
     else:
-        fd = os.open(os.fspath(path), os.O_RDWR)
+        fd = open_past_sharing_hold(lambda: os.open(os.fspath(path), os.O_RDWR), path)
     try:
         yield fd
     finally:
         os.close(fd)
+
+
+def open_past_sharing_hold(open_once: Callable[[], int], path: "str | os.PathLike[str]") -> int:
+    """Call *open_once* for the lock sidecar at *path*, waiting out a short Windows hold.
+
+    On Windows any process that has the sidecar open without write sharing (a
+    scanner, an indexer, a backup client) makes a read-write open raise
+    ``PermissionError``, although the lock itself is free. The open is tried again
+    inside the budget every state-file read and rename uses
+    (:func:`kiro_crew.atomic_write.retry_read_sharing_window`); a refusal that
+    outlasts it raises the same ``PermissionError``. On the event-loop thread and
+    on POSIX it is one attempt.
+    """
+    from kiro_crew.platform_compat import IS_WINDOWS
+
+    if not IS_WINDOWS:
+        return open_once()
+    # Imported here because atomic_write imports the platform_compat facade at top level.
+    from kiro_crew.atomic_write import retry_read_sharing_window
+
+    return retry_read_sharing_window(open_once, os.fspath(path))
 
 
 def open_create_or_existing(
@@ -416,6 +454,10 @@ def open_create_or_existing(
     calls is a genuine ``ENOENT``, left to the caller: recreating it here would
     hand two writers two different inodes under one lock name.
 
+    A Windows ``PermissionError`` from either open is retried as a pair
+    (:func:`open_past_sharing_hold`): a refused pair opened nothing, so trying
+    again cannot split the lock.
+
     *flags* carries everything but the create bits (``O_RDWR``, ``O_NOFOLLOW``,
     ``O_APPEND``, ...). *dir_fd* makes the open descriptor-relative, so a caller
     that pinned the directory keeps its pin anchoring the open. Returns the raw
@@ -423,10 +465,14 @@ def open_create_or_existing(
     package goes through it, since each one can meet the same race.
     """
     name = os.fspath(path)
-    try:
-        return os.open(name, flags | os.O_CREAT | os.O_EXCL, mode, dir_fd=dir_fd)
-    except FileExistsError:
-        return os.open(name, flags, mode, dir_fd=dir_fd)
+
+    def _open_once() -> int:
+        try:
+            return os.open(name, flags | os.O_CREAT | os.O_EXCL, mode, dir_fd=dir_fd)
+        except FileExistsError:
+            return os.open(name, flags, mode, dir_fd=dir_fd)
+
+    return open_past_sharing_hold(_open_once, name)
 
 
 def acquire_lock(fd: int, *, exclusive: bool = True) -> None:

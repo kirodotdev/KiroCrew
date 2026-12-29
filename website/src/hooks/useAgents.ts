@@ -6,6 +6,7 @@ import { withMarkdownBlocks } from '../lib/markdownAgents'
 import { jsonEqual } from '../utils/structuralEqual'
 import { setCrewModeCatalog, withoutConductors } from '../lib/crewMode'
 import { useCrewMode } from './usePreviewFlag'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Reads the execution-choice catalog (`GET /api/agents/catalog`): configured
@@ -53,6 +54,18 @@ import { useCrewMode } from './usePreviewFlag'
  *   across a scope switch like `displayAgents`. Display-only: the session list
  *   reads it to mark a session whose agent has a same-name crewmate/custom-agent
  *   pair with the memory it runs on.
+ * @returns `templateScopes` — every template row the catalog listed, name to the
+ *   scope it resolves from (`project` or `global`; a project template shadows a
+ *   global one of its name), read before any fold or filter: a member of the
+ *   same name does not hide one (as it does in `agents`), and neither does being
+ *   a conductor (as it does in `choices`). For callers that ask where a template
+ *   of a name comes from in this scope, not what a picker offers.
+ * @returns `sessionSource` — the chat's agent, agent kind and project as the
+ *   server held them when it listed these very rows (the owner's read of a chat
+ *   only; null otherwise or before a read). Set and cleared together with the
+ *   rows, so the two always come from one answer: a caller that pairs a
+ *   template's scope with an agent and a directory reads them here, not from a
+ *   slot row that may be older or newer than the catalog.
  * @returns `error` — the catalog fetch FAILED, as distinct from an install that
  *   genuinely has one agent. The two used to be the same observation: the fetch
  *   swallowed its rejection and left `agents` empty, so every caller rendered a
@@ -74,8 +87,55 @@ const NO_CHOICES: KiroCrewAgent[] = []
 /** The workspace a template pick runs on until the config names another. */
 const DEFAULT_WORKSPACE = 'default'
 
+/** The catalog reads started in this task, by session key. Every pane's picker and the
+ *  page's own roster read the catalog on one refresh, each from its own effect, and
+ *  effects of one commit run in one task: a second reader of the same chat in that
+ *  task takes the first one's answer instead of sending the same request again. A read
+ *  started in a later task is a new read, so no change is ever answered from before it. */
+const readsThisTask = new Map<string, ReturnType<typeof api.agentCatalog>>()
+
+/** Test seam: forget the reads of the task a test ran in. */
+export function __resetCatalogReadsForTests(): void {
+  readsThisTask.clear()
+}
+registerModuleStateReset(__resetCatalogReadsForTests)
+
+function readCatalog(sessionKey?: string): ReturnType<typeof api.agentCatalog> {
+  const key = sessionKey ?? ''
+  let read = readsThisTask.get(key)
+  if (!read) {
+    read = api.agentCatalog(sessionKey)
+    readsThisTask.set(key, read)
+    setTimeout(() => readsThisTask.delete(key), 0)
+  }
+  return read
+}
+
 /** `next` unless it is structurally equal to `prev`, in which case `prev`. */
 function keepIfEqual(prev: KiroCrewAgent[], next: KiroCrewAgent[]): KiroCrewAgent[] {
+  return jsonEqual(prev, next) ? prev : next
+}
+
+/** A chat's binding as the catalog listed it: its agent, agent kind and project. */
+export interface SessionSource {
+  agent: string
+  /** '' for a kind the client does not know, as a slot row with none has. */
+  agent_kind: '' | 'member' | 'template'
+  project: string
+}
+
+/** The catalog's `session_source`, each field a string ('' when absent); null when
+ *  the answer carries none (no chat named, or a reader it is not for). */
+function readSource(raw: unknown): SessionSource | null {
+  if (!raw || typeof raw !== 'object') return null
+  const text = (v: unknown) => (typeof v === 'string' ? v : '')
+  const r = raw as Record<string, unknown>
+  const kind = r.agent_kind === 'member' || r.agent_kind === 'template' ? r.agent_kind : ''
+  return { agent: text(r.agent), agent_kind: kind, project: text(r.project) }
+}
+
+/** `prev` when it holds the same binding as `next`, so a re-read changes no identity. */
+function sameSource(prev: SessionSource | null, next: SessionSource | null): SessionSource | null {
   return jsonEqual(prev, next) ? prev : next
 }
 
@@ -133,6 +193,12 @@ export function useAgents(refreshTrigger: number, sessionKey?: string, projectDi
   // a scope boundary.
   const lastKey = useRef<string | undefined>(undefined)
   const lastProject = useRef<string | undefined>(undefined)
+  // What the last effect run read on, so a run caused by the refresh counter alone can
+  // be told from a scope switch or a `reload`, and whether any read has landed yet.
+  const lastTrigger = useRef(refreshTrigger)
+  const lastReloadTick = useRef(reloadTick)
+  const loadedOnce = useRef(false)
+  const [sessionSource, setSessionSource] = useState<SessionSource | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -143,15 +209,24 @@ export function useAgents(refreshTrigger: number, sessionKey?: string, projectDi
     // to avoid flicker. The scope is (slot, project) because re-pointing one
     // slot at another project makes the old project's agents just as stale as a
     // slot switch does.
-    if (lastKey.current !== sessionKey || lastProject.current !== projectDir) {
+    const scopeChanged = lastKey.current !== sessionKey || lastProject.current !== projectDir
+    // A refresh frame re-reads the catalog; nobody sees the answer while the tab is
+    // hidden, so the read waits for the tab to be shown (below). A scope switch, a
+    // `reload` and the first read of this tab never wait.
+    const counterOnly = !scopeChanged && refreshTrigger !== lastTrigger.current && reloadTick === lastReloadTick.current
+    lastTrigger.current = refreshTrigger
+    lastReloadTick.current = reloadTick
+    if (scopeChanged) {
       lastKey.current = sessionKey
       lastProject.current = projectDir
       setChoices(NO_CHOICES)
+      setSessionSource(null)
       // The previous scope's verdict says nothing about this one.
       setError(false)
     }
-    api.agentCatalog(sessionKey).then(d => {
+    const load = () => readCatalog(sessionKey).then(d => {
       if (cancelled) return
+      loadedOnce.current = true
       // Stamped here, once, so every picker that renders these rows shows the
       // same "Kiro Agent only" pill: the catalog was asked for THIS chat, so its
       // `session_backend` is the harness this chat runs.
@@ -166,6 +241,8 @@ export function useAgents(refreshTrigger: number, sessionKey?: string, projectDi
       // held array then keeps every memo downstream of it, including the
       // sidebar's per-row shell, so an unchanged roster re-renders no row.
       setChoices(prev => keepIfEqual(prev, rows))
+      // In the same batch as the rows: the binding they were listed for.
+      setSessionSource(prev => sameSource(prev, readSource(d.session_source)))
       setDisplayChoices(prev => keepIfEqual(prev, rows))
       setDefaultAgent(d.default_agent || '')
       setError(false)
@@ -181,10 +258,24 @@ export function useAgents(refreshTrigger: number, sessionKey?: string, projectDi
       // resolves visibly instead of leaving the caller pinned in "trying".
       setReloading(false)
     })
+    if (counterOnly && loadedOnce.current && typeof document !== 'undefined' && document.hidden) {
+      const onShown = () => {
+        if (document.hidden) return
+        document.removeEventListener('visibilitychange', onShown)
+        void load()
+      }
+      document.addEventListener('visibilitychange', onShown)
+      return () => { cancelled = true; document.removeEventListener('visibilitychange', onShown) }
+    }
+    void load()
     return () => { cancelled = true }
   }, [refreshTrigger, sessionKey, projectDir, reloadTick])
 
   const agents = useMemo(() => foldByName(choices), [choices])
+  const templateScopes = useMemo<ReadonlyMap<string, string>>(
+    () => new Map(choices.filter(c => c.selection_kind === 'template').map(c => [c.name, c.scope ?? ''] as const)),
+    [choices],
+  )
   const displayAgents = useMemo(() => foldByName(displayChoices), [displayChoices])
   // Filtered AFTER the fold, so hiding a member from the pop-up never changes
   // which row a bare name resolves to for the name-only consumers.
@@ -202,7 +293,7 @@ export function useAgents(refreshTrigger: number, sessionKey?: string, projectDi
     [displayChoices, memberChoices, defaultWorkspace, crewCatalogKey, crewMode],
   )
 
-  return { agents, displayAgents, choices: pickerChoices, displayChoices: displayPickerChoices, defaultAgent, error, reload, reloading }
+  return { agents, displayAgents, choices: pickerChoices, displayChoices: displayPickerChoices, templateScopes, sessionSource, defaultAgent, error, reload, reloading }
 }
 
 /**

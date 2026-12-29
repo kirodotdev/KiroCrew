@@ -7,13 +7,17 @@ disable switch, fail-open) and the ``resource_status`` pull tool wired into
 
 from __future__ import annotations
 
+import importlib
+import re
 import shutil
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew import resource_status as rs
+from kiro_crew.testing.wait import await_until
 
 
 def _cfg(pressure: float, critical: float) -> SimpleNamespace:
@@ -41,6 +45,8 @@ def _unmeasurable_slice(monkeypatch: pytest.MonkeyPatch) -> None:
     # A pressured probe also asks whether the agent slice binds; a host whose
     # slice is near its ceiling would otherwise reword every pressured line.
     monkeypatch.setattr(rs, "_read_agent_ceiling", lambda: None, raising=False)
+    # A synthetic host reading in this file must not inherit the runner's cgroup view.
+    monkeypatch.setattr(rs, "_memory_limit_out_of_view", lambda: False, raising=False)
     # The pull tool also reads the spawn gate's own figure; pin it clear of any
     # floor so a tool case never turns on the CI host's free memory.
     monkeypatch.setattr(rs, "_read_spawn_floor_figure", lambda _min_gb: (32.0, ""))
@@ -52,6 +58,8 @@ def _unmeasurable_slice(monkeypatch: pytest.MonkeyPatch) -> None:
 _REAL_SLICE_PROBE = rs._read_agent_slice_tasks
 #: The genuine cost-log reader, bound the same way.
 _REAL_LEARNED_SETTLED = rs._read_learned_settled
+#: The genuine spawn-floor figure reader, bound the same way.
+_REAL_SPAWN_FLOOR_FIGURE = rs._read_spawn_floor_figure
 
 
 # ── _classify ────────────────────────────────────────────────────────────────
@@ -387,6 +395,63 @@ def test_temp_headroom_reads_statvfs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
     reading = rs.temp_headroom("/somewhere")
     assert reading == rs.TempHeadroom("/somewhere", 5.0, 10.0, 200)
+
+
+def test_temp_headroom_counts_macos_purgeable_space(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = SimpleNamespace(
+        f_blocks=1000, f_bavail=30, f_frsize=4096, f_files=200_000, f_favail=100_000
+    )
+    monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
+    monkeypatch.setattr(platform_compat, "macos_volume_available_bytes", lambda root: 270 * 4096)
+    reading = rs.temp_headroom("/tmp")
+    assert reading == rs.TempHeadroom("/tmp", 27.0, 50.0, 100_000)
+    assert not reading.low
+
+
+@pytest.mark.parametrize("volume_free", [None, 0, 10 * 4096])
+def test_temp_headroom_keeps_statvfs_without_a_larger_volume_reading(
+    monkeypatch: pytest.MonkeyPatch, volume_free: int | None
+) -> None:
+    fake = SimpleNamespace(f_blocks=1000, f_bavail=30, f_frsize=4096, f_files=2000, f_favail=200)
+    monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
+    monkeypatch.setattr(platform_compat, "macos_volume_available_bytes", lambda root: volume_free)
+    reading = rs.temp_headroom("/tmp")
+    assert reading == rs.TempHeadroom("/tmp", 3.0, 10.0, 200)
+
+
+def test_temp_headroom_caps_the_volume_reading_at_the_volume_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = SimpleNamespace(f_blocks=1000, f_bavail=30, f_frsize=4096, f_files=0, f_favail=0)
+    monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
+    monkeypatch.setattr(platform_compat, "macos_volume_available_bytes", lambda root: 5000 * 4096)
+    reading = rs.temp_headroom("/tmp")
+    assert reading is not None and reading.free_space_pct == 100.0
+
+
+def test_temp_headroom_reads_the_volume_of_its_own_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+    fake = SimpleNamespace(f_blocks=1000, f_bavail=30, f_frsize=4096, f_files=2000, f_favail=200)
+    monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
+    monkeypatch.setattr(
+        platform_compat, "macos_volume_available_bytes", lambda root: asked.append(root)
+    )
+    rs.temp_headroom("/Volumes/scratch/tmp")
+    assert asked == ["/Volumes/scratch/tmp"]
+
+
+@pytest.mark.parametrize(
+    "geometry,free_space_pct",
+    [({"f_blocks": 1000, "f_frsize": 0}, 3.0), ({"f_blocks": 0, "f_frsize": 4096}, 100.0)],
+)
+def test_temp_headroom_ignores_the_volume_reading_on_zero_geometry(
+    monkeypatch: pytest.MonkeyPatch, geometry: dict[str, int], free_space_pct: float
+) -> None:
+    fake = SimpleNamespace(f_bavail=30, f_files=2000, f_favail=200, **geometry)
+    monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
+    monkeypatch.setattr(platform_compat, "macos_volume_available_bytes", lambda root: 500 * 4096)
+    reading = rs.temp_headroom("/tmp")
+    assert reading is not None and reading.free_space_pct == free_space_pct
 
 
 def test_temp_headroom_without_inode_accounting_is_not_low(
@@ -1053,8 +1118,11 @@ class TestSliceOwnership:
 # ── macOS kernel memory pressure: reported beside the posture, never in it ────
 
 
-def _pressure(monkeypatch: pytest.MonkeyPatch, level: int | None) -> None:
+def _pressure(
+    monkeypatch: pytest.MonkeyPatch, level: int | None, *, swap_headroom: int | None = None
+) -> None:
     monkeypatch.setattr(platform_compat, "memory_pressure_level", lambda: level)
+    monkeypatch.setattr(platform_compat, "macos_swap_headroom_bytes", lambda: swap_headroom)
 
 
 def test_probe_carries_the_level_without_moving_the_posture(monkeypatch) -> None:
@@ -1066,21 +1134,93 @@ def test_probe_carries_the_level_without_moving_the_posture(monkeypatch) -> None
     assert status.posture == rs.POSTURE_AMPLE
 
 
-def test_ample_figure_under_pressure_still_injects_a_line(monkeypatch) -> None:
-    monkeypatch.setattr(rs, "_read_available_gb", lambda: 8.0)
+#: Ample, tight, critical and unreadable against the 4 GB / 2 GB lines.
+_FIGURES = [8.0, 3.0, 1.5, -1.0]
+
+
+@pytest.mark.parametrize("figure", _FIGURES)
+def test_at_normal_pressure_a_mac_gets_no_line_whatever_the_figure(monkeypatch, figure) -> None:
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: figure)
+    _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_NORMAL)
+    status = rs.probe(_cfg(4.0, 2.0))
+    assert status.context_line() == ""
+    assert status.context_line(remote=True) == ""
+
+
+@pytest.mark.parametrize("figure", _FIGURES)
+def test_at_warn_a_mac_is_told_of_the_queue_and_not_to_do_lighter_work(monkeypatch, figure) -> None:
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: figure)
     _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_WARN)
-    line = rs.probe(_cfg(4.0, 2.0)).context_line()
-    assert line.startswith("[RESOURCES] Host memory reads ~8.0 GB free")
-    assert "macOS reports memory pressure (WARN)" in line
-    assert rs.PRESSURE_QUEUE_NOTE in line
+    status = rs.probe(_cfg(4.0, 2.0))
+    sentence = f"macOS reports memory pressure (WARN): {rs.PRESSURE_QUEUE_NOTE}."
+    assert status.context_line() == f"[RESOURCES] {sentence}"
+    remote = status.context_line(remote=True)
+    assert remote.startswith(f"[RESOURCES] On the gateway machine, {sentence}")
+    assert "tight" not in remote and "waves small" not in remote and "GB" not in remote
 
 
-def test_pressure_rides_a_tight_line_as_a_clause(monkeypatch) -> None:
-    monkeypatch.setattr(rs, "_read_available_gb", lambda: 3.0)
+@pytest.mark.parametrize("figure", _FIGURES)
+def test_at_critical_pressure_a_mac_gets_the_lighter_path_and_no_figure(
+    monkeypatch, figure
+) -> None:
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: figure)
     _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_CRITICAL)
+    status = rs.probe(_cfg(4.0, 2.0))
+    line = status.context_line()
+    assert line.startswith("[RESOURCES] macOS reports memory pressure (CRITICAL): ")
+    assert "prefer the lighter path" in line and "GB" not in line
+    remote = status.context_line(remote=True)
+    assert "is tight on memory, so keep sub-agent waves small." in remote
+    assert "macOS reports memory pressure (CRITICAL)" in remote and "GB" not in remote
+
+
+@pytest.mark.parametrize("figure", _FIGURES)
+def test_at_critical_pressure_with_no_swap_room_heavy_work_is_forbidden(
+    monkeypatch, figure
+) -> None:
+    from kiro_crew import mcp_core
+
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: figure)
+    _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_CRITICAL, swap_headroom=0)
+    status = rs.probe(_cfg(4.0, 2.0))
+    line = status.context_line()
+    assert line.startswith("[RESOURCES] macOS reports memory pressure (CRITICAL): ")
+    assert "Do NOT start heavy work now" in line and "GB" not in line
+    assert "is CRITICALLY low on memory, so keep" in status.context_line(remote=True)
+    monkeypatch.setattr(rs, "probe", lambda cfg=None: status)
+    guidance = mcp_core._call_tool_inner("resource_status", {}).split("Guidance: ")[1]
+    assert guidance.startswith("memory is critically low")
+
+
+def test_a_snapshot_reads_swap_room_once_and_only_at_critical_pressure(monkeypatch) -> None:
+    # On a Mac the memory figure reads the swap room too, so a host reading would be counted.
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: 8.0)
+    reads: list[int] = []
+    _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_WARN)
+    monkeypatch.setattr(platform_compat, "macos_swap_headroom_bytes", lambda: reads.append(1) or 0)
+    assert rs.probe(_cfg(4.0, 2.0)).swap_headroom_bytes is None and reads == []
+    monkeypatch.setattr(
+        platform_compat, "memory_pressure_level", lambda: platform_compat.MEMORY_PRESSURE_CRITICAL
+    )
+    status = rs.probe(_cfg(4.0, 2.0))
+    assert "Do NOT start heavy work now" in status.context_line()
+    assert "is CRITICALLY low on memory" in status.context_line(remote=True)
+    assert status.swap_headroom_bytes == 0 and reads == [1]
+
+
+def test_no_swap_room_forbids_nothing_with_the_critical_tier_off(monkeypatch) -> None:
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: 8.0)
+    _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_CRITICAL, swap_headroom=0)
+    line = rs.probe(_cfg(4.0, 0.0)).context_line()
+    assert "prefer the lighter path" in line and "Do NOT" not in line
+
+
+@pytest.mark.parametrize("figure,word", [(3.0, "is tight ("), (1.5, "is CRITICALLY low (")])
+def test_with_an_unreadable_level_the_figure_decides(monkeypatch, figure, word) -> None:
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: figure)
+    _pressure(monkeypatch, None)
     line = rs.probe(_cfg(4.0, 2.0)).context_line()
-    assert line.startswith("[RESOURCES] Host memory is tight")
-    assert "macOS reports memory pressure (CRITICAL)" in line
+    assert line.startswith(f"[RESOURCES] Host memory {word}~{figure:.1f} GB free")
 
 
 @pytest.mark.parametrize("level", [None, 1])
@@ -1124,10 +1264,45 @@ def test_tool_guidance_never_says_heavy_work_is_fine_under_pressure(monkeypatch)
     out = mcp_core._call_tool_inner("resource_status", {})
     assert "Posture: AMPLE" in out
     assert "Kernel memory pressure: WARN" in out
-    assert "Guidance: macOS reports memory pressure — prefer the lighter path" in out
+    assert "Guidance: macOS reports memory pressure, short of critical" in out
     # The queue note is said once, on the level line, not again in the guidance.
     assert out.count(rs.PRESSURE_QUEUE_NOTE) == 1
     assert "nothing is reserved" not in out
+
+
+@pytest.mark.parametrize("posture,figure", [(rs.POSTURE_TIGHT, 3.0), (rs.POSTURE_CRITICAL, 1.5)])
+def test_tool_guidance_at_normal_pressure_asks_for_no_lighter_work(
+    monkeypatch, posture, figure
+) -> None:
+    from kiro_crew import mcp_core
+
+    fake = rs.ResourceStatus(
+        available_gb=figure,
+        cpu_count=8,
+        load_per_cpu=0.5,
+        posture=posture,
+        pressure_gb=4.0,
+        critical_gb=2.0,
+        memory_pressure_level=platform_compat.MEMORY_PRESSURE_NORMAL,
+    )
+    monkeypatch.setattr(rs, "probe", lambda cfg=None: fake)
+    monkeypatch.setattr(
+        rs,
+        "spawn_floor_reading",
+        lambda **_kw: rs.SpawnFloorReading(floor_gb=2.0, available_gb=16.0, min_start_gb=2.15),
+    )
+    out = mcp_core._call_tool_inner("resource_status", {})
+    assert f"Posture: {posture.upper()} (by available memory only)" in out
+    assert "Guidance: macOS reports normal memory pressure" in out
+    assert "lighter path" not in out and "do NOT start heavy work" not in out
+
+
+@pytest.mark.parametrize("level", [1, 2, 4])
+@pytest.mark.parametrize("figure", [3.0, 1.5])
+def test_admission_keeps_the_figure_at_every_level(monkeypatch, level: int, figure) -> None:
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: figure)
+    _pressure(monkeypatch, level)
+    assert rs.admission_check(_cfg(4.0, 2.0)).admitted is (figure > 2.0)
 
 
 @pytest.mark.parametrize("level", [2, 4])
@@ -1138,14 +1313,6 @@ def test_prewarm_bands_ignore_the_level(monkeypatch, level: int) -> None:
     monkeypatch.setattr(rs, "_read_available_gb", lambda: 32.0)
     _pressure(monkeypatch, level)
     assert rs.prewarm_allowance(cfg=_cfg(4.0, 2.0)) == rs.PREWARM_MAX_LIVE
-
-
-def test_an_unreadable_figure_under_pressure_still_injects_a_line(monkeypatch) -> None:
-    monkeypatch.setattr(rs, "_read_available_gb", lambda: -1.0)
-    _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_WARN)
-    line = rs.probe(_cfg(4.0, 2.0)).context_line()
-    assert line.startswith("[RESOURCES] Host memory reads an unreadable figure")
-    assert "macOS reports memory pressure (WARN)" in line
 
 
 def test_an_unreadable_level_on_macos_is_reported_once(monkeypatch, caplog) -> None:
@@ -1371,10 +1538,65 @@ def test_a_floor_above_the_gate_figure_is_blocked(monkeypatch) -> None:
     reading = rs.spawn_floor_reading(_spawn_cfg(4.0))
     assert reading.blocked
     assert "BLOCKED: new top-level subagents wait in the queue" in reading.summary_line()
-    assert "the gate reads 3.3 GB" in reading.blocked_sentence()
+    assert "the gate reads 3.30 GB" in reading.blocked_sentence()
     # Scoped to top-level starts: a running subagent's shared nested start
     # skips its own start charge, so it can clear a lower bar.
     assert "new top-level subagents cannot start now" in reading.blocked_sentence()
+
+
+@pytest.mark.parametrize("short_by", [0.01, 0.004, 0.0001])
+def test_a_blocked_line_shows_a_gate_figure_below_the_bar(monkeypatch, short_by: float) -> None:
+    """A figure just short of an uneven learned bar must print below that bar."""
+    from kiro_crew.subagent import _shared_start_price_gb
+
+    monkeypatch.setattr(rs, "_read_learned_settled", lambda: {"kirocrew": 0.82})
+    bar = 2.0 + _shared_start_price_gb(0.82)
+    _gate_figure(monkeypatch, bar - short_by)
+    reading = rs.spawn_floor_reading(_spawn_cfg(2.0))
+    assert reading.blocked
+    for text in (reading.summary_line(), reading.blocked_sentence()):
+        m = re.search(r"gate reads ([0-9.]+) GB.*?at least ([0-9.]+) GB", text)
+        assert m, text
+        assert float(m.group(1)) < float(m.group(2)), text
+
+
+def test_an_unblocked_line_never_shows_a_gate_figure_below_the_bar(monkeypatch) -> None:
+    from kiro_crew.subagent import _shared_start_price_gb
+
+    monkeypatch.setattr(rs, "_read_learned_settled", lambda: {"kirocrew": 0.82})
+    bar = 2.0 + _shared_start_price_gb(0.82)
+    for figure in (bar, bar + 0.004, bar + 0.03):
+        _gate_figure(monkeypatch, figure)
+        reading = rs.spawn_floor_reading(_spawn_cfg(2.0))
+        assert not reading.blocked
+        text = reading.summary_line()
+        m = re.search(r"gate reads ([0-9.]+) GB.*?at least ([0-9.]+) GB", text)
+        assert m, text
+        assert float(m.group(1)) >= float(m.group(2)), text
+
+
+@pytest.mark.parametrize("settled_gb, reading_gb", [(0.82, 2.46875), (0.823, 2.474)])
+def test_the_verdict_its_figure_and_the_floor_line_agree_near_the_bar(
+    monkeypatch, tmp_path, settled_gb: float, reading_gb: float
+) -> None:
+    """A host reading within 0.005 GB of the bar (2.47 GB, then 2.473 GB): the
+    verdict the gate's inline path takes, the comparison of the returned figure
+    its off-loop path makes and the floor line all give the same answer."""
+    import kiro_crew.subagent as sa
+
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemAvailable: {round(reading_gb * 1024 * 1024)} kB\n", encoding="utf-8")
+    real = sa.check_memory_available
+    monkeypatch.setattr(
+        sa, "check_memory_available", lambda min_gb: real(min_gb=min_gb, path=str(meminfo))
+    )
+    monkeypatch.setattr(rs, "_read_spawn_floor_figure", _REAL_SPAWN_FLOOR_FIGURE)
+    monkeypatch.setattr(rs, "_read_learned_settled", lambda: {"kirocrew": settled_gb})
+    reading = rs.spawn_floor_reading(_spawn_cfg(2.0))
+    ok, figure = real(min_gb=reading.min_start_gb, path=str(meminfo))
+    assert reading.available_gb == figure
+    assert ok == (figure >= reading.min_start_gb)  # what the off-loop gate path compares
+    assert reading.blocked == (not ok)
 
 
 def test_a_remote_caller_takes_no_reading_and_is_never_blocked(monkeypatch) -> None:
@@ -1433,3 +1655,70 @@ def test_tool_says_spawning_is_blocked_on_an_ample_posture(monkeypatch) -> None:
     assert "Subagent spawn floor: 4 GB must stay free after a start" in out
     assert "Guidance: new top-level subagents cannot start now" in out
     assert "ample headroom" not in out
+
+
+# ── container limit at or under the critical threshold: start-up notice ─────
+
+
+def _container_limit_notice_module() -> Any:
+    """The start-up notice module; a build without one fails the case, since that is the bug."""
+    try:
+        return importlib.import_module("kiro_crew.resource_status_container_limit")
+    except ImportError:
+        pytest.fail("no start-up notice names a container memory limit at the critical threshold")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("limit_gib", "pressure_gb", "critical_gb", "expect_warning"),
+    [
+        (2, None, None, True),  # defaults: critical 2.0 GB
+        (8, None, None, False),
+        (None, None, None, False),  # no finite limit
+        (2, 1.0, 2.0, True),  # raw critical, not the value clamped to pressure
+        (2, None, 0.0, False),  # critical tier disabled
+    ],
+)
+async def test_container_limit_at_critical_logs_one_startup_warning(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    limit_gib: int | None,
+    pressure_gb: float | None,
+    critical_gb: float | None,
+    expect_warning: bool,
+) -> None:
+    """A 2 GiB limit under the default (or raw) critical threshold logs one warning
+    naming the limit and the three settings; a larger, absent or disabled one logs none."""
+    import logging
+
+    from kiro_crew import subagent
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    notice = _container_limit_notice_module()
+    limit = None if limit_gib is None else limit_gib * 1024**3
+    monkeypatch.setattr(subagent, "_container_cgroup_reading", lambda **_: (limit, 1.5))
+    cfg = KiroCrewConfig()
+    if pressure_gb is not None:
+        cfg.agent.resource_pressure_gb = pressure_gb
+    if critical_gb is not None:
+        cfg.agent.resource_critical_gb = critical_gb
+
+    with caplog.at_level(logging.WARNING, logger=notice.__name__):
+        notice.start_container_limit_notice(cfg)  # sync: returns before the read
+        task = notice._NOTICE_TASK
+        assert task is not None
+        await await_until(task, what="the container-limit notice task")
+
+    warnings = [r.getMessage() for r in caplog.records if r.name == notice.__name__]
+    if not expect_warning:
+        assert warnings == []
+        return
+    assert len(warnings) == 1
+    message = warnings[0]
+    assert "limit (2.0 GB)" in message
+    for setting in (
+        "agent.resource_critical_gb",
+        "agent.resource_pressure_gb",
+        "agent.spawn_min_memory_gb",
+    ):
+        assert setting in message

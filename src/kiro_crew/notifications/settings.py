@@ -5,12 +5,14 @@ the notification bridge's route. Stored in ``~/.kiro/crew/notification_settings.
 
     {"channel_settings": {"system.heartbeat": {"muted": true},
                           "system.monitor": {},
+                          "system.update": {},
                           "oncall-radar.ticket-update": {"priority": "critical"},
                           "system.approval": {"deliver_to": ["slack"],
                                               "deliver_min_priority": "critical"}}}
 
-Every file this build writes contains a ``system.monitor`` entry, possibly an
-empty one, which records that the one-time seed from ``system.agent`` is done.
+Every file this build writes contains a ``system.monitor`` and a ``system.update``
+entry, possibly empty ones, each recording that its one-time seed from
+``system.agent`` is done.
 Empty entries stay out of :meth:`ChannelSettings.all_settings`.
 
 Semantics (applied at the delivery sink, keeping the bus pure):
@@ -41,13 +43,14 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.config.loader import config_dir
 from kiro_crew.notifications.bridge import BRIDGE_TRANSPORTS, DELIVER_MIN_PRIORITIES
-from kiro_crew.notifications.bus import MONITOR_CHANNEL, PRIORITIES
+from kiro_crew.notifications.bus import MONITOR_CHANNEL, PRIORITIES, UPDATE_CHANNEL
 from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
@@ -57,12 +60,27 @@ logger = logging.getLogger(__name__)
 PROTECTED_CHANNELS = frozenset({"system.approval"})
 
 _SETTINGS_FILENAME = "notification_settings.json"
-# One-time seed: when a stored settings mapping has no ``system.monitor`` key,
-# its ``system.agent`` entry is copied to ``system.monitor`` in memory. Every
-# subsequent write retains a ``system.monitor`` key, including an empty entry
-# for an unmuted channel, so its presence records that the seed is complete.
+# One-time seed: when a stored settings mapping has no key for one of these
+# channels, its ``system.agent`` entry is copied to that channel in memory: each
+# carries notices that would otherwise land on ``system.agent``. Every subsequent
+# write retains a key for each, including an empty entry for an unmuted channel,
+# so its presence records that that channel's seed is complete.
 _SEED_SOURCE_CHANNEL = "system.agent"
+_SEEDED_CHANNELS = (MONITOR_CHANNEL, UPDATE_CHANNEL)
 _lock = threading.Lock()
+
+
+def _priority_override(channel: str, entry: dict[str, Any]) -> str | None:
+    """*entry*'s priority override for *channel* as delivery honours it, else ``None``.
+
+    Protected channels keep their attention floor even for rows that never went
+    through ``update`` (a hand-edited settings file): a non-critical override on
+    ``system.approval`` is ignored.
+    """
+    override = entry.get("priority") if entry else None
+    if override not in PRIORITIES or (channel in PROTECTED_CHANNELS and override != "critical"):
+        return None
+    return str(override)
 
 
 def _settings_path():
@@ -128,13 +146,15 @@ def _with_route(
     return entry
 
 
-def _read_stored_strict() -> dict[str, dict[str, Any]]:
+def _read_stored_strict(path: Path | None = None) -> dict[str, dict[str, Any]]:
     """The stored mapping; ``{}`` only when the file is absent or holds none.
 
     Raises when the file exists but cannot be read or parsed, so a caller that
     already holds a good mapping can tell "read, and empty" from "not read".
+    *path* defaults to the settings file; a worker thread is handed the path its
+    caller resolved, since :func:`config_dir` can resolve per thread.
     """
-    path = _settings_path()
+    path = path or _settings_path()
     if not path.exists():
         return {}
     data = loads_user_json(path.read_text(encoding="utf-8"))
@@ -172,15 +192,22 @@ def _with_bool_mute(channel: str, entry: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
+#: Shortest gap between two re-reads of a file that could not be read at boot
+#: (see ChannelSettings._current).
+_RELOAD_INTERVAL_S = 1.0
+
+
 def _read_stored() -> dict[str, dict[str, Any]] | None:
     """The stored mapping, or ``None`` when the file exists but is unusable."""
     path = _settings_path()
     try:
         return _read_stored_strict()
     except Exception:
-        # Corrupt settings must not take down the gateway; the caller falls
-        # back to defaults (everything unmuted, producer priorities honored).
-        logger.warning("Failed to load %s; using defaults", path, exc_info=True)
+        # Corrupt or held settings must not take down the gateway; the caller
+        # falls back to defaults until the file reads (see ChannelSettings._current).
+        logger.warning(
+            "Failed to load %s; using defaults until it can be read", path, exc_info=True
+        )
     return None
 
 
@@ -212,13 +239,20 @@ def _move_unreadable_aside() -> None:
 
 
 def _seeded(settings: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """*settings* with the one-time ``system.agent`` -> ``system.monitor`` seed applied."""
-    if MONITOR_CHANNEL in settings:
-        return settings
+    """*settings* with the one-time ``system.agent`` seed of each seeded channel applied.
+
+    The seeded channels are ``system.monitor`` and ``system.update``. Each one
+    with no key receives a copy of the stored ``system.agent`` entry; a stored
+    key for one of them, including an empty entry, records that its seed is
+    complete. The copy is made in memory on every load, so a boot never writes
+    the file, and until an update persists the entry every load derives the
+    same seed from the same file.
+    """
     source = settings.get(_SEED_SOURCE_CHANNEL)
     if source is None:
         return settings
-    return {**settings, MONITOR_CHANNEL: dict(source)}
+    missing = [channel for channel in _SEEDED_CHANNELS if channel not in settings]
+    return {**settings, **{channel: dict(source) for channel in missing}}
 
 
 def parse_imported_settings(text: str) -> tuple[dict[str, dict[str, Any]], int]:
@@ -235,9 +269,10 @@ def parse_imported_settings(text: str) -> tuple[dict[str, dict[str, Any]], int]:
     known transports, and a ``deliver_min_priority`` that is not a floor or has no
     route beside it, are dropped the same way. A channel whose every field was
     refused is dropped whole rather than kept as ``{}``: an empty row would still
-    land on the install (replace writes it out, and a planted ``system.monitor``
-    key would mark the one-time seed complete). The archive is untrusted input, so
-    it gets :meth:`ChannelSettings.update`'s rules, never a looser set.
+    land on the install (replace writes it out, and a planted ``system.monitor`` or
+    ``system.update`` key would mark that one-time seed complete). The archive is
+    untrusted input, so it gets :meth:`ChannelSettings.update`'s rules, never a
+    looser set.
     """
     try:
         doc = json.loads(text)
@@ -313,10 +348,15 @@ class ChannelSettings:
         self._settings: dict[str, dict[str, Any]] = {}
         # Whether memory matches the file. False after a boot read that failed,
         # so update() reads the file again (and keeps it aside if it still
-        # cannot) before its first write, instead of writing defaults over it.
+        # cannot) before its first write, instead of writing defaults over it,
+        # and get() / all_settings() have it read again on a worker thread
+        # (see _current), so the stored mutes apply once the file can be read.
         self._loaded = False
+        self._next_reload = 0.0
+        # Held while a re-read thread is in flight, so at most one runs.
+        self._reload_guard = threading.Lock()
+        self._reload_thread: threading.Thread | None = None
         self._load()
-        self._seed_monitor_from_agent()
 
     def _load(self) -> None:
         """Bind memory to the file, or to defaults when it cannot be read."""
@@ -339,16 +379,6 @@ class ChannelSettings:
         except Exception:
             _move_unreadable_aside()
         self._loaded = True
-
-    def _seed_monitor_from_agent(self) -> None:
-        """Copy a stored ``system.agent`` entry to ``system.monitor`` once.
-
-        A stored ``system.monitor`` key, including an empty entry, records that
-        the seed is complete. Otherwise the copy happens only in memory, so a
-        boot never writes the file. Until an update persists the entry, every
-        load derives the same seed from the same file.
-        """
-        self._settings = _seeded(self._settings)
 
     @contextmanager
     def replacing_file(self, installed: dict[str, dict[str, Any]] | None = None) -> Iterator[None]:
@@ -407,12 +437,55 @@ class ChannelSettings:
         therefore never block on a worker-thread writer holding the lock
         across the file write.
         """
-        settings = self._settings
+        settings = self._current()
         return {ch: dict(entry) for ch, entry in settings.items() if entry}
 
     def get(self, channel: str) -> dict[str, Any]:
         """One channel's stored settings (lock-free; see all_settings)."""
-        return dict(self._settings.get(channel, {}))
+        return dict(self._current().get(channel, {}))
+
+    def _current(self) -> dict[str, dict[str, Any]]:
+        """The mapping readers use; starts a re-read of a file the boot read could not.
+
+        Without the re-read, a file held open at boot (on Windows, a sync client, a
+        virus scanner or a backup tool opened without read sharing)
+        leaves every stored mute off until the next :meth:`update`. Readers run on
+        the gateway's event loop, so they only ever return memory: the file is read
+        on a worker thread, at most one at a time and at most once per
+        :data:`_RELOAD_INTERVAL_S`, and the mapping it reads applies from the next
+        read on.
+        """
+        if not self._loaded and time.monotonic() >= self._next_reload:
+            if self._reload_guard.acquire(blocking=False):
+                self._next_reload = time.monotonic() + _RELOAD_INTERVAL_S
+                self._reload_thread = threading.Thread(
+                    target=self._reload_quietly,
+                    args=(_settings_path(),),
+                    name="notification-settings-reload",
+                    daemon=True,
+                )
+                self._reload_thread.start()
+        return self._settings
+
+    def _reload_quietly(self, path: Path) -> None:
+        """Bind memory to *path* if it reads now; keep the current mapping if not.
+
+        Runs on the re-read thread, under :data:`_lock`, so it never binds a
+        mapping older than one :meth:`update` just committed.
+        """
+        try:
+            with _lock:
+                if self._loaded:
+                    return
+                try:
+                    stored = _read_stored_strict(path)
+                except Exception:
+                    return  # The boot read already logged why; this retries silently.
+                self._settings = _seeded(stored)
+                self._loaded = True
+            logger.info("Loaded %s after it could not be read at boot", path)
+        finally:
+            self._reload_guard.release()
 
     def update(
         self,
@@ -470,9 +543,10 @@ class ChannelSettings:
                 candidate[channel] = entry
             else:
                 candidate.pop(channel, None)
-            # Every write keeps a system.monitor key ({} when unset) as the
-            # record that _seed_monitor_from_agent ran; see that docstring.
-            candidate.setdefault(MONITOR_CHANNEL, {})
+            # Every write keeps a key for each seeded channel ({} when unset) as
+            # the record that its seed ran; see _seeded.
+            for seeded in _SEEDED_CHANNELS:
+                candidate.setdefault(seeded, {})
             payload = self._payload(candidate)
             atomic_write(_settings_path(), payload)
             self._settings = candidate
@@ -495,13 +569,20 @@ class ChannelSettings:
             if os.path.lexists(path):
                 return False
             candidate = {channel: dict(entry) for channel, entry in incoming.items()}
-            # Every write keeps a system.monitor key ({} when unset), as update()
-            # does: the record that _seed_monitor_from_agent ran.
-            candidate.setdefault(MONITOR_CHANNEL, {})
+            # Every write keeps a key for each seeded channel ({} when unset), as
+            # update() does: the record that its seed ran (see _seeded).
+            for seeded in _SEEDED_CHANNELS:
+                candidate.setdefault(seeded, {})
             atomic_write(path, self._payload(candidate))
             self._settings = candidate
             self._loaded = True
             return True
+
+    def priority_override(self, channel: Any) -> str | None:
+        """The priority the person set for *channel* that :meth:`apply` honours, else ``None``."""
+        if not isinstance(channel, str) or not channel:
+            return None
+        return _priority_override(channel, self.get(channel))
 
     def apply(self, note: dict[str, Any]) -> dict[str, Any]:
         """Apply the note's channel settings in place and return it.
@@ -516,13 +597,8 @@ class ChannelSettings:
         entry = self.get(channel)
         if not entry:
             return note
-        override = entry.get("priority")
-        if override in PRIORITIES and not (
-            channel in PROTECTED_CHANNELS and override != "critical"
-        ):
-            # Protected channels keep their attention floor even for rows
-            # that never went through update() (hand-edited settings file):
-            # a non-critical override on system.approval is ignored.
+        override = _priority_override(channel, entry)
+        if override is not None:
             note["priority"] = override
         if entry.get("muted") and channel not in PROTECTED_CHANNELS:
             note["silenced"] = True

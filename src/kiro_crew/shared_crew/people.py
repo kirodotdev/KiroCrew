@@ -2,7 +2,7 @@
 
 Tailscale decides access, and this Crew has no authoritative membership
 directory, so the People view can only report what the gateway observed or the
-local Tailscale daemon lists. Three sources feed it, and each row says which:
+local Tailscale daemon lists. Four sources feed it, and each row says which:
 
 * ``observed``: principals whose authorized requests this process has seen
   since it started (in memory, bounded, reset on restart);
@@ -10,7 +10,11 @@ local Tailscale daemon lists. Three sources feed it, and each row says which:
   session, which survives a restart. A legacy session counts to the owner;
 * ``tailscale_share``: a user who owns a node the local Tailscale daemon lists
   and who is not the owner (:mod:`kiro_crew.shared_crew.tailscale_sharees`). They
-  appear before they connect, with no first or last sighting and no devices.
+  appear before they connect, with no first or last sighting and no devices;
+* ``session_participant``: a person a persisted session names as having
+  written in it besides its creator (:mod:`kiro_crew.shared_crew.participants`,
+  the catalog row's ``other_participants``), which survives a restart. Display
+  only, with no first or last sighting.
 
 Rows merge in that order: a person already observed or recorded keeps that row.
 Every row says whether it is the owner (``is_owner``), and the owner has a row
@@ -49,6 +53,7 @@ MAX_DEVICES = 16
 SOURCE_OBSERVED = "observed"
 SOURCE_SESSION_CREATOR = "session_creator"
 SOURCE_TAILSCALE_SHARE = "tailscale_share"
+SOURCE_SESSION_PARTICIPANT = "session_participant"
 
 
 @dataclass
@@ -110,6 +115,11 @@ UsageSource = Callable[[], Mapping[str, Mapping[str, int]]]
 _usage_source: UsageSource | None = None
 
 
+class UsageOff(LookupError):
+    """Raised by a usage source when per-person work is not counted at all (fair
+    admission off), as opposed to a reader that failed."""
+
+
 def observe(principal: Principal, device: str = "") -> None:
     _REGISTRY.observe(principal, device)
 
@@ -141,6 +151,17 @@ def _creators(session_rows: Iterable[Mapping[str, Any]]) -> dict[str, tuple[Prin
             continue
         prior = out.get(creator.id)
         out[creator.id] = (creator if prior is None else prior[0], 1 + (prior[1] if prior else 0))
+    return out
+
+
+def _participants(session_rows: Iterable[Mapping[str, Any]]) -> dict[str, Principal]:
+    out: dict[str, Principal] = {}
+    for row in session_rows:
+        listed = row.get("other_participants")
+        for raw in listed if isinstance(listed, list) else ():
+            person = principal_or_unknown(raw)
+            if person.kind is PrincipalKind.HUMAN:
+                out.setdefault(person.id, person)
     return out
 
 
@@ -186,17 +207,26 @@ def people_view(
     are the people the local Tailscale daemon lists besides the owner; one
     whose principal is already a row adds none.
     """
-    from kiro_crew.shared_crew.owner import local_owner_principal_ids, owner_principal_ids
+    from kiro_crew.shared_crew.owner import (
+        local_owner_principal_ids,
+        owner_name,
+        owner_principal_ids,
+    )
 
     reg = reg or _REGISTRY
+    session_rows = list(session_rows)
     creators = _creators(session_rows)
     owner_ids = owner_principal_ids(owner_id)
     local_ids = local_owner_principal_ids(owner_id)
     viewer_is_owner = not viewer.is_unknown and viewer.id in owner_ids
     usage: Mapping[str, Mapping[str, int]] | None = None
+    # No counter at all is a setting, not a fault, so the page says nothing about it.
+    usage_off = _usage_source is None
     if _usage_source is not None:
         try:
             usage = _usage_source()
+        except UsageOff:
+            usage, usage_off = None, True
         except Exception:
             usage = None
     rows: list[dict[str, Any]] = []
@@ -282,6 +312,20 @@ def people_view(
                 "profile_pic_url": sharee.user.profile_pic_url,
             }
         rows.append(row)
+    # Last, so every row above stays as it was: a writer no other source names.
+    for pid, person in _participants(session_rows).items():
+        if pid in seen or pid in owner_ids:
+            continue
+        rows.append(
+            _row(
+                person,
+                [SOURCE_SESSION_PARTICIPANT],
+                first_seen=None,
+                last_seen=None,
+                devices=0,
+                sessions_created=0,
+            )
+        )
     if viewer_is_owner and not any(r["is_owner"] for r in rows):
         now = reg.now()
         rows.insert(
@@ -295,6 +339,12 @@ def people_view(
                 sessions_created=0,
             ),
         )
+    # The owner's local rows carry whatever label was stamped when they were seen
+    # (a session creator keeps the machine name); every reader gets the one name.
+    label = owner_name()
+    for r in rows:
+        if label and r["is_owner"] and r["principal"].get("id") in local_ids:
+            r["principal"]["display"]["name"] = label
     _fold_local_owner(rows, local_ids)
     return {
         "schema_version": SCHEMA_VERSION,
@@ -302,5 +352,6 @@ def people_view(
         "directory": {"state": "unavailable"},
         "observed_since": reg.started_at,
         "usage_available": usage is not None,
+        "usage_off": usage_off,
         "people": rows,
     }

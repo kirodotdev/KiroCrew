@@ -30,6 +30,7 @@ from kiro_crew.hooks import safe_read_file_bytes_nolink, validate_file_path
 from kiro_crew.member_essential_context import _MAX_DOCUMENTS, _MAX_SOURCE_BYTES
 from kiro_crew.memory import WORKSPACE_DIR_NAME
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+from kiro_crew.messaging.split import cut_head_fence_safe
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +103,7 @@ def every_session_body(body: str, *, truncated: bool = False) -> str | None:
     """*body* with its front matter stripped, or ``None`` when it is not for every session.
 
     The one inclusion rule both steering loads apply: this module's folder
-    collection and the Claude Code and Codex ``[Steering resources]`` load
+    collection and the Claude Code, Codex, OpenCode and Pi ``[Steering resources]`` load
     (``context_assembly.agent_spec._load_steering_resources``). A leading
     byte-order mark is dropped, since it would hide the column-0 fence and turn
     a ``manual`` document into an always-loaded one, and line endings are
@@ -635,8 +636,8 @@ def collect_folder_steering(
     *skip_delivered_roots* says whether documents under the project's and the
     operator's ``.kiro/steering`` trees are ALREADY reaching the model by the
     provider's own steering path (kiro-cli loads them natively while the
-    workspace inherits kiro-cli's default resources, the Claude Code seam and
-    Codex load them explicitly, KAS reports ``native_steering``) and so must not
+    workspace inherits kiro-cli's default resources, the Claude Code seam,
+    Codex, OpenCode and Pi load them explicitly, KAS reports ``native_steering``) and so must not
     be re-sent here. A provider with no such path -- the harnesses that neither
     load ``.kiro/steering`` nor receive the explicit load -- passes ``False``
     and receives them through the folder like any other
@@ -717,6 +718,15 @@ def collect_folder_steering(
         # the same debug line) anything that is not a plain directory by then.
         past_ceiling = 0
         for candidate in _walk_markdown(root_resolved, omissions):
+            if str(candidate) in seen:
+                # Reached again through an overlapping root: the file is already
+                # in the section, so it is neither "not examined" past the
+                # ceiling nor worth another screen. The root is canonical and
+                # the walk follows no link, so a candidate that is not itself
+                # a link is spelled as its canonical path, the string the set
+                # holds. A link's spelling is not in the set: it takes the
+                # screens below.
+                continue
             if len(documents) >= _MAX_FOLDER_STEERING_DOCUMENTS:
                 # A running ceiling, not a post-collection trim: nothing past it
                 # is opened or read, so a very large operator-pointed tree is
@@ -1047,8 +1057,8 @@ def _render_bounded(documents: list[tuple[str, str]], notices: list[str], max_ch
             _assemble_section([*kept, head + _cut_marker(len(stripped)), *notices, notice])
         )
         if room > 0:
-            keep = stripped[:room]
-            block = head + keep + _cut_marker(len(stripped) - len(keep))
+            keep, carried = cut_head_fence_safe(stripped, room)
+            block = head + keep + _cut_marker(len(stripped) - carried)
             return _assemble_section([*kept, block, *notices, notice])
         # Not even a useful head fits: drop the straddler whole and say so.
         section = _assemble_section([*kept, *notices, _budget_notice(remaining, 0, max_chars)])

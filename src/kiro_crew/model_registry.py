@@ -6,8 +6,8 @@ translates canonical -> per-provider id and looks up context windows. The same
 data file (``model_registry.json``) is imported by the frontend so both sides
 agree without an API round-trip.
 
-Translation boundary: canonical->provider-id happens once at the
-``config.loader._claude_code`` factory; everything below uses provider ids.
+Translation boundary: canonical->provider-id happens once, in
+``KiroCrewConfig.acp_effective_model``; everything below uses provider ids.
 
 Lookups are O(1): the immutable registry is indexed into precomputed dicts once
 at import (canonical/alias/provider-id -> canonical key, canonical -> provider
@@ -23,19 +23,20 @@ Context windows: :func:`model_window` is the SINGLE authority every consumer
 backfill, the live meter) resolves through. Its fallback order is live
 ``usage_update.size`` > kiro ``--list-models`` cache (:func:`refresh_kiro_windows`,
 persisted) > static registry ``window`` literal > ``[1m]`` heuristic > ``None``.
-There is no silent 200k default: a genuinely-unknown window returns ``None`` and
-callers substitute :data:`REFERENCE_WINDOW_TOKENS` (1M), so an unknown model is
-never wrongly shrunk. Auto-compaction is percentage-driven and does NOT read
-this — it must stay that way.
+There is no silent 200k default: a genuinely-unknown window returns ``None``; the
+budget scaler substitutes :data:`REFERENCE_WINDOW_TOKENS` (1M), so an unknown model is
+never wrongly shrunk, and ``/api/models`` leaves that row's window out.
+Auto-compaction is percentage-driven and does NOT read this — it must stay that way.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeGuard
 
@@ -52,6 +53,14 @@ MODEL_ID_LITERAL_PATTERN = (
     r"(claude-(opus|sonnet|haiku|fable)|"
     r"opus-[0-9]|sonnet-[0-9]|haiku-[0-9]|fable-[0-9]|gpt-[0-9])"
 )
+
+# The model ``kirocrew eval run --suite tasks`` pins every arm to unless
+# ``--crew-model`` / ``--claude-model`` name another: one model, spelled as each
+# harness names it, so the arms compare. A benchmark measures one stated model on
+# purpose, so these are pins, not runtime defaults; an account without the model has
+# its runs refused at start, which the runner records as VOID.
+EVAL_CREW_MODEL = "claude-opus-5.5"
+EVAL_CLAUDE_MODEL = "claude-opus-5-5"
 
 # Last-resort defaults, used only when model_registry.json did not load, so a
 # corrupt registry cannot brick the claude_code provider. _FALLBACK_PROVIDER_IDS
@@ -87,6 +96,19 @@ _FALLBACK_PROVIDER_IDS: dict[str, str] = {
     "claude-sonnet-5.5": "global.anthropic.claude-sonnet-5-5[1m]",
     "claude-sonnet-5-5": "global.anthropic.claude-sonnet-5-5[1m]",
     "claude-sonnet-5-5[1m]": "global.anthropic.claude-sonnet-5-5[1m]",
+    "opus-5.6-1m": "global.anthropic.claude-opus-5-6[1m]",
+    "claude-opus-5.6": "global.anthropic.claude-opus-5-6[1m]",
+    "claude-opus-5-6": "global.anthropic.claude-opus-5-6[1m]",
+    "claude-opus-5-6[1m]": "global.anthropic.claude-opus-5-6[1m]",
+    "sonnet-5.6-1m": "global.anthropic.claude-sonnet-5-6[1m]",
+    "claude-sonnet-5.6": "global.anthropic.claude-sonnet-5-6[1m]",
+    "claude-sonnet-5-6": "global.anthropic.claude-sonnet-5-6[1m]",
+    "claude-sonnet-5-6[1m]": "global.anthropic.claude-sonnet-5-6[1m]",
+    "haiku-5.5-1m": "global.anthropic.claude-haiku-5-5[1m]",
+    "haiku": "global.anthropic.claude-haiku-5-5[1m]",
+    "claude-haiku-5.5": "global.anthropic.claude-haiku-5-5[1m]",
+    "claude-haiku-5-5": "global.anthropic.claude-haiku-5-5[1m]",
+    "claude-haiku-5-5[1m]": "global.anthropic.claude-haiku-5-5[1m]",
     "fable-5.1-1m": "global.anthropic.claude-fable-5-1[1m]",
     "claude-fable-5.1": "global.anthropic.claude-fable-5-1[1m]",
     "claude-fable-5-1": "global.anthropic.claude-fable-5-1[1m]",
@@ -113,7 +135,7 @@ _FALLBACK_PROVIDER_IDS: dict[str, str] = {
 # ``claude_code`` only: on the ``acp`` (kiro) path these spellings are distinct
 # models (see ``to_acp_id``), so an ``acp`` caller still folds. ``haiku`` is
 # included so Claude Code serves its real Haiku rather than the registry's
-# Sonnet fold for ``claude-haiku-4.5``.
+# versioned Haiku 5.5 id, or the Sonnet fold for ``claude-haiku-4.5``.
 CLAUDE_CODE_PASSTHROUGH_ALIASES: frozenset[str] = frozenset({"sonnet", "opus", "haiku", "fable"})
 
 _REGISTRY: dict[str, dict[str, Any]] = {}
@@ -672,6 +694,30 @@ def refresh_advertised_models(
     return changed
 
 
+#: Told, on the event loop, after a per-chat session's capture changed the cache, so a
+#: picker that already holds a list reads again (the dashboard registers its
+#: ``models_changed`` broadcast). A harness with no shared runtime has no cold probe,
+#: and a session whose start is refused sends no ``spawned`` frame either.
+_advertised_models_changed: Callable[[], None] | None = None
+
+
+def on_advertised_models_changed(listener: Callable[[], None] | None) -> None:
+    """Register the one consumer told when a session changed the cache; ``None`` unregisters."""
+    global _advertised_models_changed
+    _advertised_models_changed = listener
+
+
+def notify_advertised_models_changed() -> None:
+    """Tell the registered consumer the cache changed. Never raises."""
+    listener = _advertised_models_changed
+    if listener is None:
+        return
+    try:
+        listener()
+    except Exception:  # noqa: BLE001 - a consumer's failure does not undo the capture
+        logger.debug("advertised-models listener failed", exc_info=True)
+
+
 def persist_advertised_models() -> None:
     """Write the in-memory advertised-model cache to disk (best-effort, blocking).
 
@@ -886,7 +932,25 @@ def resolve_wire_model_id(model_id: str, provider: str) -> str:
         matches = _family_alias_matches(model_id, provider, adv)
     if not matches:
         return model_id
-    return preferred_advertised_spelling(matches)
+    return preferred_advertised_spelling(_with_1m_spellings(model_id, matches, adv))
+
+
+def _with_1m_spellings(model_id: str, matches: Sequence[str], adv: Sequence[str]) -> list[str]:
+    """*matches* plus each one's advertised ``[1m]`` spelling, for a 1M pin.
+
+    A bare family alias (``sonnet``) and its ``sonnet[1m]`` share no normalized
+    key with a dotted 1M pin, so only the bare one matches; offering the 1M one
+    lets :func:`preferred_advertised_spelling` pick it, the id the seed keeps.
+    A key-compare match already holds its ``[1m]`` sibling (the key folds the
+    window marker), so only the family-alias fallback gains an id here. A 1M
+    pin carries the window marker or has a 1M served window
+    (:func:`_registry_window`, so a 200K substitution alias stays 200K).
+    """
+    if not (_is_1m_id(model_id) or (_registry_window(model_id) or 0) >= 1_000_000):
+        return list(matches)
+    by_lower = {a.lower(): a for a in adv}
+    extra = [by_lower[f"{m.lower()}[1m]"] for m in matches if f"{m.lower()}[1m]" in by_lower]
+    return [*matches, *extra]
 
 
 def _family_alias_matches(model_id: str, provider: str, adv: Sequence[str]) -> list[str]:
@@ -933,12 +997,12 @@ def _build_indices() -> None:
     _DEFAULTS.clear()
     for key, entry in _REGISTRY.items():
         for provider, pid in entry.get("providers", {}).items():
-            idx = _CANONICAL_INDEX.setdefault(provider, {})
-            idx[key] = key  # canonical key resolves to itself
+            canonical_of = _CANONICAL_INDEX.setdefault(provider, {})
+            canonical_of[key] = key
             if pid:
-                idx[pid] = key  # provider id -> canonical
+                canonical_of[pid] = key
             for alias in entry.get("aliases", []):
-                idx.setdefault(alias, key)  # alias -> canonical (first wins)
+                canonical_of.setdefault(alias, key)
             if entry.get("default"):
                 _DEFAULTS.setdefault(provider, key)
     for provider, idx in _CANONICAL_INDEX.items():
@@ -1002,6 +1066,16 @@ def same_registered_model(a: str, b: str) -> bool:
     return ka is None or kb is None or ka == kb
 
 
+#: Digests of the ``(value, provider)`` pairs whose pass-through :func:`to_provider_id`
+#: has logged in this process. Every config load translates the same configured ids
+#: again, so the DEBUG line names each pair once. Request handlers pass ids too, so an
+#: entry is a 16-byte digest whatever the id's length, and the count is bounded: when
+#: full the memory is cleared, which costs at most one repeat of a line that is still
+#: true. A race between two threads costs at most one duplicate line.
+_PASSTHROUGH_LOGGED_MAX = 256
+_passthrough_logged: set[bytes] = set()
+
+
 def to_provider_id(canonical_or_id: str, provider: str) -> str:
     """Translate a canonical key (or alias / known provider id) to a provider id.
 
@@ -1037,10 +1111,21 @@ def to_provider_id(canonical_or_id: str, provider: str) -> str:
         if rescued is not None:
             return rescued
     # Unrecognized: pass through unchanged rather than clobbering an explicit
-    # choice. Log once so an unexpected value is still diagnosable.
-    logger.debug(
-        "Model %r not in registry for provider %s; passing through", canonical_or_id, provider
-    )
+    # choice. Log once per (value, provider) so an unexpected value is still
+    # diagnosable without repeating on every config load. Remember a pair only
+    # when the line is written, so turning DEBUG on later still shows it.
+    if logger.isEnabledFor(logging.DEBUG):
+        pair = f"{provider}\0{canonical_or_id}".encode("utf-8", "replace")
+        seen = hashlib.sha256(pair).digest()[:16]
+        if seen not in _passthrough_logged:
+            if len(_passthrough_logged) >= _PASSTHROUGH_LOGGED_MAX:
+                _passthrough_logged.clear()
+            _passthrough_logged.add(seen)
+            logger.debug(
+                "Model %r not in registry for provider %s; passing through",
+                canonical_or_id,
+                provider,
+            )
     return canonical_or_id
 
 
@@ -1165,7 +1250,7 @@ def model_window(canonical_or_id: str, *, live_tokens: int | None = None) -> int
     5. Supplementary map — Bedrock/legacy ids (:data:`_SUPPLEMENTARY_WINDOWS`),
        exact then longest-substring.
     6. ``[1m]``/``-1m`` heuristic -> 1M (forward-compat for an unlisted 1M id).
-    7. ``None`` — genuinely unknown. Callers treat None as
+    7. ``None`` — genuinely unknown. The budget scaler treats None as
        :data:`REFERENCE_WINDOW_TOKENS` (never a silent 200k), so an unknown
        model keeps the full budget rather than being wrongly shrunk.
 
@@ -1470,6 +1555,63 @@ def canonical_key(name: str) -> str | None:
     return None
 
 
+def _is_family_alias_of(model_id: str, key: str) -> bool:
+    """True when *model_id* is a version-less alias (``opus``) that row *key* lists.
+
+    Mirrors ``isFamilyAliasOf`` in ``website/src/providers/modelRegistry.ts``. A
+    versioned alias never qualifies: a row also lists substitution aliases that
+    name another model.
+    """
+    alias = (model_id or "").strip().lower()
+    if not alias or any(ch in "0123456789" for ch in alias):
+        return False
+    return any(a.lower() == alias for a in _REGISTRY.get(key, {}).get("aliases", []))
+
+
+_VERSION_TAIL_RE = re.compile(r"(?::\d+|-v\d+(?::\d+)?|-\d{6,})$", re.ASCII)
+_RAW_ROUTING_PREFIX_RE = re.compile(r"^(?:[a-z]{2}-)?(?:anthropic-|openai-|bedrock-|global-)+")
+
+
+def is_model_downgrade(requested: str, served: str) -> bool:
+    """True only when a pinned *requested* model and a known *served* one are different models.
+
+    The same answers as ``isModelDowngrade`` in
+    ``website/src/lib/subagentCompletion.ts``, which colours the dashboard card's
+    downgrade chip. No pin (``""``, ``auto``, ``default``) or no served id is
+    never a downgrade. When the registry knows both ids their canonical keys
+    decide, and a bare family alias listed on the other side's row is the same
+    model. Otherwise both raw folds are compared, and a difference that is only
+    a routing prefix or a version tail is inconclusive, because a missed
+    downgrade is safer than a false one.
+    """
+    req = (requested or "").strip()
+    res = (served or "").strip()
+    if not req or not res:
+        return False
+    req_fold = req.lower().replace(".", "-")
+    if req_fold in ("auto", "default"):
+        return False
+    req_canon = canonical_key(req.lower())
+    res_canon = canonical_key(res.lower())
+    res_fold = res.lower().replace(".", "-")
+    if (req_canon or req_fold) == (res_canon or res_fold):
+        return False
+    if req_canon is not None and res_canon is not None:
+        if _is_family_alias_of(res, req_canon) or _is_family_alias_of(req, res_canon):
+            return False
+        return req_canon != res_canon
+    p_req = _RAW_ROUTING_PREFIX_RE.sub("", req_fold)
+    p_res = _RAW_ROUTING_PREFIX_RE.sub("", res_fold)
+    req_tail = bool(_VERSION_TAIL_RE.search(p_req))
+    res_tail = bool(_VERSION_TAIL_RE.search(p_res))
+    bare_req = _VERSION_TAIL_RE.sub("", p_req) if req_tail and not res_tail else p_req
+    bare_res = _VERSION_TAIL_RE.sub("", p_res) if res_tail and not req_tail else p_res
+    if not bare_req or not bare_res or bare_req == bare_res:
+        return False
+    short, long = sorted((bare_req, bare_res), key=len)
+    return not long.endswith("-" + short)
+
+
 def canonicalize_for_provider(stored_model: str, provider: str) -> str:
     """Map a stored model string to its canonical registry key — but ONLY for
     ``claude_code``, where the wire/dropdown values are canonical keys.
@@ -1495,8 +1637,27 @@ def supports_effort(canonical_or_id: str) -> bool | None:
     """
     key = _resolve_canonical(canonical_or_id, "claude_code")
     if key is None:
+        # An acp-only row (Ergo) still declares its own capability; the
+        # claude_code index is where the other rows are, so keep it first.
+        key = _resolve_canonical(canonical_or_id, "acp")
+    if key is None:
         return None
     val = _REGISTRY[key].get("supports_effort")
+    return bool(val) if val is not None else None
+
+
+def supports_image(canonical_or_id: str) -> bool | None:
+    """Registry-declared image-input support for a model, or None if unknown.
+
+    This is a MODEL capability, separate from the harness's
+    ``promptCapabilities.image`` handshake flag: a harness may accept image
+    blocks while the selected model cannot read them. Amazon Ergo is the
+    current case; its model card lists text as the only input modality.
+    """
+    key = canonical_key(canonical_or_id)
+    if key is None:
+        return None
+    val = _REGISTRY[key].get("supports_image")
     return bool(val) if val is not None else None
 
 

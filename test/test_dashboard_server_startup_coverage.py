@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import functools
-import importlib
+import json
 import logging
 import os
 import socket
@@ -30,21 +30,8 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import BaseTestServer, TestClient, TestServer
 
-from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.dashboard import server as srv
-from kiro_crew.testing.wait import async_wait_until
-
-# ``start_dashboard`` imports every built-in app package on its first call, and some
-# of them bind ``config_dir`` by name at import time. The tests below patch
-# ``loader.config_dir`` with a lambda; a package first imported under that patch keeps
-# the lambda after teardown and points later tests in the worker at a dead tmp dir.
-# Import them here, before any patch, so they bind the real function.
-for _builtin_name in BUILTIN_NAMES:
-    try:
-        importlib.import_module(f"kiro_crew.apps.builtins.{_builtin_name}")
-    except ModuleNotFoundError as exc:
-        if exc.name != f"kiro_crew.apps.builtins.{_builtin_name}":
-            raise
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 requires_unix_socket = pytest.mark.skipif(
     not hasattr(socket, "AF_UNIX"),
@@ -223,6 +210,13 @@ class _FakeSockSite:
         return None
 
 
+def _enable_one_app(monkeypatch, spies: dict[str, Any]) -> None:
+    """One enabled app, whose backend spawn the ``start_enabled_app_backends`` spy meets."""
+    row = {"name": "notes", "enabled": True, "manifest": {}}
+    spies["vet_enabled_apps"].return_value = [row]
+    monkeypatch.setattr("kiro_crew.apps.manager.get_app", lambda _name: row)
+
+
 def _neutralise_outside_process_work(monkeypatch) -> dict[str, Any]:
     """Replace every startup step that reaches outside this process.
 
@@ -233,6 +227,8 @@ def _neutralise_outside_process_work(monkeypatch) -> dict[str, Any]:
     import kiro_crew.kiro_prerequisite as kiro_prereq
 
     spies: dict[str, Any] = {
+        # Reaps processes and rewrites every enabled app's agents and MCP servers.
+        "vet_enabled_apps": MagicMock(return_value=[]),
         # Spawns a real backend process per enabled app.
         "start_enabled_app_backends": MagicMock(return_value=[]),
         # Writes into the apps dir and re-materialises builtin manifests.
@@ -272,12 +268,23 @@ def _neutralise_outside_process_work(monkeypatch) -> dict[str, Any]:
     return spies
 
 
-async def _start_dashboard(tmp_path: Path, monkeypatch, **kwargs: Any) -> Any:
+async def _start_dashboard(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    real_listener: bool = False,
+    unix_site: Any = None,
+    **kwargs: Any,
+) -> Any:
     """Run the real ``start_dashboard`` without binding a listener.
 
     ``_start_site`` is the only bind on the path, so stubbing it is what keeps
     this from starting a service; everything else runs for real against the
     ``tmp_path`` data home. Returns ``(runner, state, spies)``.
+
+    *real_listener* keeps the real reservation and ``SockSite``, on a port the kernel
+    picks, for a test whose subject is the address the boot binds. *unix_site* stands in
+    for ``_start_unix_site``; without it that step answers None at once.
     """
     import kiro_crew.config.loader as _loader
     import kiro_crew.dashboard.state as _st
@@ -295,16 +302,25 @@ async def _start_dashboard(tmp_path: Path, monkeypatch, **kwargs: Any) -> Any:
 
     monkeypatch.setattr(_hooks, "_lifecycle_dispatcher", None)
     monkeypatch.setattr(_hooks, "_route_registry", None)
-    # POSIX-only extra transport; irrelevant to the wiring under test and it
-    # would bind a real socket in the data home.
-    monkeypatch.setattr(srv, "_start_unix_site", AsyncMock(return_value=None))
+    # The boot warm marks the gate's app-own-server sets warmed, after which every
+    # app refresh on this worker republishes them in the background; put the mark
+    # and the three sets back so a later gate test that sets them by hand keeps them.
+    from kiro_crew import hooks as _gate
+    from kiro_crew.apps import builtin_adoption_gate as _adoption_gate
+
+    monkeypatch.setattr(_adoption_gate, "_warmed", _adoption_gate._warmed)
+    for name in ("_BUILTIN_APP_NAMES", "_BUILTIN_APP_MCP_SERVERS", "_BUILTIN_APP_AGENTS"):
+        monkeypatch.setattr(_gate, name, getattr(_gate, name))
+    # POSIX-only extra transport; it would bind a real socket in the data home.
+    monkeypatch.setattr(srv, "_start_unix_site", unix_site or AsyncMock(return_value=None))
     # Inert TCP doubles (no-test-side-effects): a real reservation + SockSite
     # would open a host listener from a unit test. The fake socket answers the
     # boot path's getsockname reads; the SockSite double accepts start/stop.
-    monkeypatch.setattr(
-        srv, "_reserve_dashboard_port", AsyncMock(return_value=_fake_reserved_socket())
-    )
-    monkeypatch.setattr(srv.web, "SockSite", _FakeSockSite)
+    if not real_listener:
+        monkeypatch.setattr(
+            srv, "_reserve_dashboard_port", AsyncMock(return_value=_fake_reserved_socket())
+        )
+        monkeypatch.setattr(srv.web, "SockSite", _FakeSockSite)
     spies = _neutralise_outside_process_work(monkeypatch)
     # start_dashboard mutates os.environ directly (the bound-port evidence
     # below) -- real, deliberate production behavior, not a bug. monkeypatch has
@@ -340,7 +356,15 @@ async def _start_dashboard(tmp_path: Path, monkeypatch, **kwargs: Any) -> Any:
         port=0,
         **kwargs,
     )
+    await _app_start_finished()
     return runner, state, spies
+
+
+async def _app_start_finished() -> None:
+    """Bring up the enabled apps, each of which starts when somebody asks for it."""
+    start = srv.boot_start._current
+    for name in start.names if start is not None else ():
+        assert await srv.boot_start.bring_up(name, FALLBACK_TIMEOUT_SECS, backend=False)
 
 
 class _RunningAppServer(BaseTestServer):
@@ -715,7 +739,8 @@ class TestStartDashboardWiring:
         monkeypatch.setattr(srv.web, "SockSite", _FakeSockSite)
         monkeypatch.setattr(srv, "_start_unix_site", AsyncMock(return_value=None))
         spies = _neutralise_outside_process_work(monkeypatch)
-        spies["start_enabled_app_backends"].side_effect = lambda: (
+        _enable_one_app(monkeypatch, spies)
+        spies["start_enabled_app_backends"].side_effect = lambda *_a, **_kw: (
             seen.append(os.environ.get("KIROCREW_BOUND_PORT")),
             [],
         )[1]
@@ -746,6 +771,7 @@ class TestStartDashboardWiring:
             port=0,
         )
         try:
+            await _app_start_finished()
             assert seen == [str(real_port)], (
                 "the spawn pass must observe the reserved socket's own port "
                 f"({real_port}), not inherited or configured evidence; it saw "
@@ -834,7 +860,8 @@ class TestStartDashboardWiring:
         monkeypatch.setattr(srv.web, "SockSite", _FakeSockSite)
         monkeypatch.setattr(srv, "_start_unix_site", AsyncMock(return_value=None))
         spies = _neutralise_outside_process_work(monkeypatch)
-        spies["start_enabled_app_backends"].side_effect = lambda: (
+        _enable_one_app(monkeypatch, spies)
+        spies["start_enabled_app_backends"].side_effect = lambda *_a, **_kw: (
             seen.append(os.environ.get("KIROCREW_BOUND_HOST")),
             [],
         )[1]
@@ -862,6 +889,7 @@ class TestStartDashboardWiring:
             port=0,
         )
         try:
+            await _app_start_finished()
             assert seen == ["::1"], (
                 "an IPv6-loopback bind must export ::1 as host evidence; the "
                 f"spawn pass saw {seen!r}"
@@ -997,44 +1025,90 @@ class TestStartDashboardWiring:
             await _cancel_stray_tasks()
 
     @pytest.mark.asyncio
-    async def test_a_partial_spawn_failure_sweeps_recorded_backends(
-        self, tmp_path: Path, monkeypatch
+    @pytest.mark.parametrize("which", ["primary", "entry"])
+    async def test_a_listener_closed_before_its_guard_was_armed_stops_the_start(
+        self, tmp_path: Path, monkeypatch, which: str
     ) -> None:
-        """A spawn pass that raises after one child is recorded still sweeps it."""
-        import kiro_crew.apps.backend as backend_mod
+        """The start publishes nothing and releases what it holds.
+
+        The gateway's own listener exits with status 69; an entry listener stops the
+        start as an entry port that cannot be bound does.
+        """
+        from kiro_crew.dashboard import entry_gate
+        from kiro_crew.dashboard.listener_guard import LISTENER_LOST_EXIT_CODE
 
         reserved_socket = _fake_reserved_socket()
-        swept_names: list[list[str]] = []
-
-        async def _sweep() -> None:
-            swept_names.append(backend_mod.spawned_backend_names())
-
-        sweep = AsyncMock(side_effect=_sweep)
+        runner = SimpleNamespace(setup=AsyncMock(), cleanup=AsyncMock())
+        sweep = AsyncMock()
+        published = MagicMock()
+        states: list[Any] = []
+        monkeypatch.setattr(srv, "build_hardened_runner", MagicMock(return_value=runner))
         monkeypatch.setattr(srv, "_stop_spawned_backends", sweep)
+        monkeypatch.setattr(srv, "_write_instance_credentials", published)
+        monkeypatch.setattr(srv, "_kick_crewmate_prune", published)
+        order: list[str] = []
+        runner.cleanup.side_effect = lambda: order.append("cleanup")
 
-        def _partial_spawn() -> list[str]:
-            monkeypatch.setitem(
-                backend_mod._processes,
-                "partial-app",
-                backend_mod.AppProcess(
-                    app_name="partial-app",
-                    pid=123,
-                    proc=MagicMock(),
-                ),
-            )
-            assert "partial-app" in backend_mod.spawned_backend_names()
-            raise RuntimeError("spawn boom")
+        def _guard(name: str) -> SimpleNamespace:
+            return SimpleNamespace(stop=lambda: order.append(name))
+
+        def _closed(state: Any) -> str:
+            # The guards a Windows start would have armed by now, oldest first.
+            state._listener_guard = _guard("primary")
+            state._entry_listener_guards = [_guard("entry 127.0.0.1"), _guard("entry ::1")]
+            states.append(state)
+            return which
+
+        monkeypatch.setattr(srv, "_listener_closed_before_arming", _closed)
+        expected = SystemExit if which == "primary" else entry_gate.EntryPortError
 
         try:
-            with pytest.raises(RuntimeError, match="spawn boom"):
+            with pytest.raises(expected) as stopped:
                 await self._start_dashboard_for_failure(
                     tmp_path,
                     monkeypatch,
                     reserved_socket=reserved_socket,
-                    backend_start_side_effect=_partial_spawn,
                 )
+            if which == "primary":
+                assert stopped.value.code == LISTENER_LOST_EXIT_CODE == 69
+            assert len(states) == 1
+            # Every guard is stopped, newest first, before the cleanup's first await.
+            assert order == ["entry ::1", "entry 127.0.0.1", "primary", "cleanup"]
+            published.assert_not_called()
+            assert states[0]._listener_bound_port == 0
+            runner.cleanup.assert_awaited_once_with()
             sweep.assert_awaited_once_with()
-            assert swept_names and "partial-app" in swept_names[0]
+            reserved_socket.close.assert_called_once_with()
+        finally:
+            await _cancel_stray_tasks()
+
+    @pytest.mark.asyncio
+    async def test_a_wrong_entry_port_stops_the_start_before_any_backend_or_serve(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """A dashboard.entry_port that can never be served stops the boot first.
+
+        The gateway's own port is the wrong value here, a refusal on every platform.
+        """
+        from kiro_crew.dashboard import entry_gate
+
+        reserved_socket = _fake_reserved_socket()
+        (tmp_path / "config.json").write_text(
+            json.dumps({"dashboard": {"entry_port": reserved_socket.getsockname()[1]}})
+        )
+        build_runner = MagicMock()
+        monkeypatch.setattr(srv, "build_hardened_runner", build_runner)
+        spawn = MagicMock(return_value=[])
+        try:
+            with pytest.raises(entry_gate.EntryPortError):
+                await self._start_dashboard_for_failure(
+                    tmp_path,
+                    monkeypatch,
+                    reserved_socket=reserved_socket,
+                    backend_start_side_effect=spawn,
+                )
+            spawn.assert_not_called()
+            build_runner.assert_not_called()
             reserved_socket.close.assert_called_once_with()
         finally:
             await _cancel_stray_tasks()
@@ -1109,6 +1183,82 @@ class TestStartDashboardWiring:
             assert runner.app["port"] == 0
             assert state.resume_channel_agents is None
 
+    @staticmethod
+    def _seed_closed_note(tmp_path: Path) -> list[tuple[str, str | None]]:
+        """Store what an earlier run left: its closed-port note and two others.
+
+        Returns the two notes a start must keep, as ``(source, key)``.
+        """
+        from kiro_crew.dashboard import entry_gate
+
+        rows = [
+            ("system", entry_gate.CLOSED_KEY, "critical"),
+            ("system", "config-syntax", "critical"),
+            ("system", None, "default"),
+        ]
+        (tmp_path / "notifications.jsonl").write_text(
+            "".join(
+                json.dumps(
+                    {
+                        "id": f"note-{index}",
+                        "ts": "2026-11-25T00:00:00+00:00",
+                        "source": source,
+                        "channel": "system.agent",
+                        "priority": priority,
+                        "title": f"note {index}",
+                        "body": "",
+                        **({} if key is None else {"key": key}),
+                    }
+                )
+                + "\n"
+                for index, (source, key, priority) in enumerate(rows)
+            )
+        )
+        return [(source, key) for source, key, _priority in rows[1:]]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("entry_port", [0, 18443])
+    async def test_a_start_removes_the_closed_port_note_of_an_earlier_run(
+        self, entry_port, tmp_path, monkeypatch
+    ) -> None:
+        """The port is open again, or the owner set it to 0: the old note is gone.
+
+        The entry listeners are not bound here; the start is past the entry port
+        either way, and every other note is kept.
+        """
+        from kiro_crew.dashboard import entry_gate
+        from kiro_crew.dashboard.state import _load_notifications
+
+        kept = self._seed_closed_note(tmp_path)
+        (tmp_path / "config.json").write_text(json.dumps({"dashboard": {"entry_port": entry_port}}))
+        opened = AsyncMock(return_value=[])
+        monkeypatch.setattr(entry_gate, "start", opened)
+        async with _dashboard(tmp_path, monkeypatch) as (_runner, state, _spies):
+            assert opened.await_args.args[2] == entry_port
+            assert state.ready is True
+            assert [(n["source"], n.get("key")) for n in state._notification_log] == kept
+            assert [(n["source"], n.get("key")) for n in _load_notifications()] == kept
+
+    @pytest.mark.asyncio
+    async def test_a_closed_port_note_that_cannot_be_removed_does_not_stop_the_start(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from kiro_crew.dashboard import entry_gate
+        from kiro_crew.dashboard.state import DashboardState
+
+        kept = self._seed_closed_note(tmp_path)
+        monkeypatch.setattr(
+            DashboardState,
+            "dismiss_notification",
+            AsyncMock(side_effect=OSError("read-only data home")),
+        )
+        async with _dashboard(tmp_path, monkeypatch) as (_runner, state, _spies):
+            assert state.ready is True
+            assert [(n["source"], n.get("key")) for n in state._notification_log] == [
+                ("system", entry_gate.CLOSED_KEY),
+                *kept,
+            ]
+
     @pytest.mark.asyncio
     async def test_the_knowledge_store_is_built_off_the_loop(self, tmp_path, monkeypatch) -> None:
         """Its constructor prepares and opens SQLite files, which must not run on the loop.
@@ -1133,29 +1283,6 @@ class TestStartDashboardWiring:
         assert built_on[0] != loop_thread
 
     @pytest.mark.asyncio
-    async def test_every_app_backend_starts_in_one_wave_before_setup(
-        self, tmp_path, monkeypatch
-    ) -> None:
-        """One wave, before ``runner.setup()``, so startup hooks find their backend running.
-
-        Under the reservation it already sees ``KIROCREW_BOUND_PORT`` (pinned by
-        ``test_backends_spawn_with_the_reserved_ports_evidence_exported``), so a bound-port
-        backend such as Dev Fleet needs no second wave after the bind.
-        """
-        seen: dict[str, int] = {}
-        real_setup = web.AppRunner.setup
-
-        async def _setup(self_runner):
-            seen["waves_before_setup"] = srv.start_enabled_app_backends.call_count
-            return await real_setup(self_runner)
-
-        monkeypatch.setattr(web.AppRunner, "setup", _setup)
-        async with _dashboard(tmp_path, monkeypatch) as (_runner, _state, spies):
-            assert seen == {"waves_before_setup": 1}
-            assert spies["start_enabled_app_backends"].call_count == 1
-            assert not hasattr(srv, "start_deferred_app_backends")
-
-    @pytest.mark.asyncio
     async def test_gateway_launch_can_defer_restored_channel_agents(
         self, tmp_path, monkeypatch
     ) -> None:
@@ -1174,16 +1301,18 @@ class TestStartDashboardWiring:
             schedule_memory.assert_called_once_with(state)
 
     @pytest.mark.asyncio
-    async def test_memory_preparation_is_published_before_session_restore_runs(
+    async def test_the_restore_gets_the_start_passes_and_they_publish_the_memory_task(
         self, tmp_path, monkeypatch
     ) -> None:
-        """Memory preparation overlaps the restore instead of following it."""
+        """Memory preparation overlaps the restore of the other chats, behind the Bot pass."""
         prepared = asyncio.get_running_loop().create_future()
         prepared.set_result(None)
         seen: dict[str, Any] = {}
 
-        async def _restore(state, cfg) -> None:
-            seen["task_at_restore"] = state.memory_startup_task
+        async def _restore(state, cfg, *, passes, **_steps) -> None:
+            seen["task_before"] = state.memory_startup_task
+            await passes()
+            seen["task_after_passes"] = state.memory_startup_task
             seen["ready_at_restore"] = state.ready
 
         monkeypatch.setattr(srv, "_restore_dashboard_sessions", _restore)
@@ -1191,7 +1320,11 @@ class TestStartDashboardWiring:
         async with _dashboard(
             tmp_path, monkeypatch, schedule_memory_preparation=schedule_memory
         ) as (_runner, state, _spies):
-            assert seen == {"task_at_restore": prepared, "ready_at_restore": False}
+            assert seen == {
+                "task_before": None,
+                "task_after_passes": prepared,
+                "ready_at_restore": False,
+            }
             assert state.memory_startup_task is prepared
             schedule_memory.assert_called_once_with(state)
 

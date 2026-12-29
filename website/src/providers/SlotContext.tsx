@@ -1,5 +1,6 @@
-import { createContext, useContext, type ReactNode } from 'react'
+import { useContext, type ReactNode } from 'react'
 import { useAppSelector } from '../store'
+import { PaneSlotContext } from './paneSlot'
 
 /**
  * SlotContext carries the slot key for a single chat pane.
@@ -17,7 +18,7 @@ import { useAppSelector } from '../store'
  * the tree" (fall back to global) from "a SlotProvider that supplies a null slot"
  * (an intentionally empty pane). Do not default it to null.
  */
-const SlotContext = createContext<string | null | undefined>(undefined)
+const SlotContext = PaneSlotContext
 
 export function SlotProvider({ slotId, children }: { slotId: string | null; children: ReactNode }) {
   return <SlotContext.Provider value={slotId}>{children}</SlotContext.Provider>

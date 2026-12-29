@@ -22,6 +22,12 @@ Three shapes are refused, and nothing else:
   same-named program in the trusted system directories
   (:func:`platform_compat.trusted_system_bin`). ``head`` found at
   ``~/.local/bin/head`` while ``/usr/bin/head`` exists is the reported attack.
+  One shadow is judged as a name no approval has identified instead, on any
+  POSIX host: a resolution onto another VERSION of the same program in a
+  trusted directory (the name plus a version suffix) through a chain only root
+  can change (:func:`platform_compat._is_root_owned_path`), such as a root-owned
+  ``/usr/local/bin/python3 -> /usr/bin/python3.12``. A different program
+  (``grep -> rg``) stays a shadow.
 * **A resolution inside a tree the agent writes** -- the project checkout, the
   LLM workspace root (:func:`github_runner.agent_writable_roots`), or a
   project-local tool directory (``.venv/bin``, ``node_modules/.bin``). No
@@ -70,10 +76,10 @@ child (:func:`env.augmented_path`), not this process's own ``PATH``: the child's
 is a superset with the version-manager directories PREPENDED, so resolving
 against ours would answer for a search order the command will not use.
 
-On Windows the shell is PowerShell -- kiro-cli's shell tool spawns
-``powershell -Command <text>`` there and offers no other shell
-(kirodotdev/Kiro#9537) -- so that is the lookup this module models, measured on
-Windows PowerShell 5.1 rather than read off cmd.exe's documentation:
+On Windows the shell is PowerShell -- the agent's shell tool spawns Windows
+PowerShell 5.1, or pwsh 7 where the engine finds it (kirodotdev/Kiro#9537) -- so
+that is the lookup this module models, measured on the shells themselves rather
+than read off cmd.exe's documentation:
 
 * A bare name never searches the working directory. PowerShell requires an
   explicit ``.\\`` prefix for that, so cmd.exe's current-directory lookup does
@@ -125,6 +131,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import shlex
 import shutil
 import threading
@@ -202,6 +209,7 @@ from kiro_crew.name_grant_tables import (  # noqa: F401
     _WINDOWS_EXPANDING_CHARS,
     _WINDOWS_INERT_BUILTINS,
     _WINDOWS_RUNNABLE_EXTENSIONS,
+    _WSL_DISTRIBUTION_LAUNCHERS,
     MODELLED_WINDOWS_SHELL,
     _inherited_preload,
 )
@@ -280,7 +288,7 @@ _PIN_LIMIT = 512
 _PIN_LOCK = threading.Lock()
 
 
-def environment_refusal() -> Refusal | None:
+def environment_refusal(*, shell_loads_no_profile: bool = False) -> Refusal | None:
     """Why NO program name can be vouched for in this environment, or ``None``.
 
     The refusals that are a property of the ENVIRONMENT rather than of any one
@@ -310,8 +318,8 @@ def environment_refusal() -> Refusal | None:
         # names first: a per-user profile script runs ahead of the command and
         # can define a function over any program name. Until Windows can say
         # where that script would live, and while one exists, no name can be
-        # vouched for.
-        windows_refusal = windows_environment_refusal()
+        # vouched for -- unless that shell is known to start without one.
+        windows_refusal = windows_environment_refusal(shell_loads_no_profile=shell_loads_no_profile)
         if windows_refusal is not None:
             return windows_refusal
     if _path_is_ambiguous():
@@ -861,7 +869,7 @@ def _program_refusal(
             f"{name} runs a program named in its own arguments, which this check "
             "cannot identify from the command line",
         )
-    if not as_interpreter and windows and _program_key(name) in _WINDOWS_DISPATCHERS:
+    if not as_interpreter and windows and _is_windows_dispatcher(_program_key(name)):
         return Refusal(
             DISPATCHER,
             f"{name} runs a program named in its own arguments, which this check "
@@ -897,6 +905,13 @@ def _program_refusal(
         if _is_trusted_system_file(_model_basename(name), real):
             # Spelling the system program's own path out is still the system
             # program; it needs no witness.
+            if windows:
+                # Windows drops a trailing dot or space from the final name, so
+                # `...\cmd.exe.` runs the system cmd.exe while the name as written
+                # missed the dispatcher rule above. Ask it of the resolved file.
+                dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
+                if dispatched is not None:
+                    return dispatched
             return _interpreter_refusal(name, real, witness, depth)
         dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
         if dispatched is not None:
@@ -1003,10 +1018,30 @@ def _program_refusal(
         # walks. So a store copy is never silently vouched for and never offered for a
         # pin -- the refusal names the resolved store path so the person reading the
         # approval card sees exactly which file is shadowing the system program.
-        return Refusal(
-            SHADOWED,
-            f"{name} resolves to {real}, which shadows the system program at {system}",
-        )
+        #
+        # The one shadow that falls through to the pin below, on any POSIX host, is
+        # another VERSION of the same program in a trusted directory, reached through
+        # a chain only root can change: the gateway image's root-owned
+        # `/usr/local/bin/python3 -> /usr/bin/python3.12` ahead of the distro's
+        # `/usr/bin/python3`. Every directory the link and its hops sit in, and the
+        # target, are root's alone, so the mapping is the administrator's choice
+        # rather than a plant. The target has to be the name plus a version suffix,
+        # because the read-only and argument policies judge the program by the name
+        # as written: a root-owned `grep -> /usr/bin/rg` would have `grep`'s rules
+        # approve `rg --pre`, which runs a program. It is still never vouched for
+        # silently: a person's approval has to identify the file once.
+        target = os.path.basename(real)
+        if (
+            windows
+            or not target.startswith(name)
+            or not re.fullmatch(r"\.?\d+(\.\d+)*", target[len(name) :])
+            or not _is_trusted_system_file(target, real)
+            or not platform_compat._is_root_owned_path(found)
+        ):
+            return Refusal(
+                SHADOWED,
+                f"{name} resolves to {real}, which shadows the system program at {system}",
+            )
     dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
     if dispatched is not None:
         return dispatched
@@ -1037,13 +1072,85 @@ def _dispatcher_target_refusal(name: str, real: str, as_interpreter: bool) -> Re
         # a command line, which is the distinction the caller already draws.
         return None
     key = _program_key(real)
-    if key in _DISPATCHERS or (_model_is_windows() and key in _WINDOWS_DISPATCHERS):
+    if key in _DISPATCHERS or (_model_is_windows() and _is_windows_dispatcher(key)):
         return Refusal(
             DISPATCHER,
             f"{name} resolves to a program that runs whatever its arguments name, "
             "which this check cannot identify from the command line",
         )
     return None
+
+
+#: Where Windows records each registered WSL distribution, one subkey per
+#: distribution, under HKEY_CURRENT_USER.
+_LXSS_KEY = r"Software\Microsoft\Windows\CurrentVersion\Lxss"
+
+
+def _is_windows_dispatcher(key: str) -> bool:
+    """Whether the Windows program matched under *key* runs a program its arguments name."""
+
+    return key in _WINDOWS_DISPATCHERS or key in _wsl_launcher_keys()
+
+
+def _wsl_launcher_keys() -> frozenset[str]:
+    """The program keys of every WSL distribution launcher on this host.
+
+    The known launcher names, plus each app execution alias a registered
+    distribution's package installs: Windows keeps a package's aliases in
+    ``%LOCALAPPDATA%\\Microsoft\\WindowsApps\\<package family>``, and the
+    distribution's registry entry names that family. A distribution imported
+    with ``wsl --import`` has no package and no launcher of its own.
+    """
+
+    keys = set(_WSL_DISTRIBUTION_LAUNCHERS)
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        for family in _wsl_package_families():
+            folder = os.path.join(local, "Microsoft", "WindowsApps", family)
+            try:
+                entries = os.listdir(folder)
+            except OSError:
+                continue
+            keys.update(_program_key(entry) for entry in entries)
+    return frozenset(keys)
+
+
+def _wsl_package_families() -> tuple[str, ...]:
+    """The package family of each WSL distribution registered for this user."""
+
+    try:
+        import winreg
+    except ImportError:
+        return ()
+    # Typed ``Any``: mypy runs with ``--platform linux``, where ``winreg``'s
+    # attributes are absent (the shape ``browser_harness.discover`` uses).
+    reg: Any = winreg
+    families: list[str] = []
+    try:
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, _LXSS_KEY) as root:
+            index = 0
+            while True:
+                try:
+                    sub = reg.EnumKey(root, index)
+                except OSError:
+                    break
+                index += 1
+                try:
+                    with reg.OpenKey(root, sub) as handle:
+                        family, _kind = reg.QueryValueEx(handle, "PackageFamilyName")
+                except OSError:
+                    continue
+                # A family name is one folder name; anything else would make the
+                # join below reach outside WindowsApps.
+                if (
+                    isinstance(family, str)
+                    and family not in ("", ".", "..")
+                    and not _model_sep_in(family)
+                ):
+                    families.append(family)
+    except OSError:
+        return ()
+    return tuple(families)
 
 
 def _interpreter_refusal(name: str, real: str, witness: bool, depth: int) -> Refusal | None:
@@ -1080,7 +1187,7 @@ def _interpreter_refusal(name: str, real: str, witness: bool, depth: int) -> Ref
     return _program_refusal(interpreter, witness=witness, depth=depth + 1, as_interpreter=True)
 
 
-def pin_human_approval(command: str) -> None:
+def pin_human_approval(command: str, *, shell_loads_no_profile: bool = False) -> None:
     """Record the programs in a command a HUMAN just approved.
 
     This is what makes a later name-based grant honourable for a program the
@@ -1100,11 +1207,12 @@ def pin_human_approval(command: str) -> None:
     there outlives the state that made it wrong, so removing the profile would
     turn it into an auto-approve for an executable nobody approved. Costs one
     prompt per program once the environment clears, which is the same price the
-    first approval always paid.
+    first approval always paid. *shell_loads_no_profile* is the approved event's
+    own field, as :func:`name_grant_refusal` reads it.
     """
 
     try:
-        if environment_refusal() is not None:
+        if environment_refusal(shell_loads_no_profile=shell_loads_no_profile) is not None:
             return
         for name in program_names(command) or []:
             _program_refusal(name, witness=True)
@@ -1112,7 +1220,7 @@ def pin_human_approval(command: str) -> None:
         logger.debug("could not record approved program identities", exc_info=True)
 
 
-def name_grant_refusal(command: str) -> Refusal | None:
+def name_grant_refusal(command: str, *, shell_loads_no_profile: bool = False) -> Refusal | None:
     """Why *command* may not be auto-approved by NAME, or ``None`` when it may.
 
     The result is a diagnostic, not a denial: the caller falls through to
@@ -1128,11 +1236,15 @@ def name_grant_refusal(command: str) -> Refusal | None:
 
     An empty command returns ``None`` -- there is no name to vouch for, and the
     tiers that call this have already established they have a command.
+
+    *shell_loads_no_profile* says the shell the command will run in is known to
+    start without a profile (``AcpEvent.shell_loads_no_profile``), so a profile
+    file on disk is no reason to refuse. Default False: refused while one exists.
     """
 
     if not command.strip():
         return None
-    environment = environment_refusal()
+    environment = environment_refusal(shell_loads_no_profile=shell_loads_no_profile)
     if environment is not None:
         return environment
     for construct in _UNENUMERABLE:
@@ -1179,7 +1291,9 @@ def shell_command_for_event(event: object) -> str | None:
     return command
 
 
-async def refusal_for_command_off_loop(command: str) -> Refusal | None:
+async def refusal_for_command_off_loop(
+    command: str, *, shell_loads_no_profile: bool = False
+) -> Refusal | None:
     """The ONE place the auto-approve tiers reach the name-grant check.
 
     It resolves names against ``PATH`` and digests the file behind each one, so
@@ -1216,7 +1330,9 @@ async def refusal_for_command_off_loop(command: str) -> Refusal | None:
     try:
         if not command:
             return None
-        return await asyncio.to_thread(name_grant_refusal, command)
+        return await asyncio.to_thread(
+            name_grant_refusal, command, shell_loads_no_profile=shell_loads_no_profile
+        )
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -1247,7 +1363,9 @@ async def refusal_for_event(event: object) -> Refusal | None:
     command = shell_command_for_event(event)
     if command is None:
         return None
-    return await refusal_for_command_off_loop(command)
+    return await refusal_for_command_off_loop(
+        command, shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True
+    )
 
 
 def log_decline(

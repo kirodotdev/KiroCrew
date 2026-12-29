@@ -72,6 +72,41 @@ TAG_COLUMN_CREATE = "tag_column_create"
 #: bounds what one session's title can cost, whoever asks.
 GENERATE_TITLE = "generate_title"
 MAX_TITLE_GENERATIONS_PER_WINDOW = 1
+#: An app waking a Bot (``app_bot_wake``), keyed ``"<app>/<bot slug>"``: each wake
+#: spends one of the Bot's turns. A proposal, not a measured value: it covers a chat
+#: app's bursts, and a Bot woken more often spends its turns on wakes. Confirm before
+#: the App SDK's Bot hooks leave preview. The owner's own program has the same number
+#: under its own key, which no app name can spell (``crew_api_owner_bot_wake``).
+APP_BOT_WAKE = "app_bot_wake"
+MAX_APP_BOT_WAKES_PER_WINDOW = 20
+#: A pod asking the host for a lent access token or saying one was refused
+#: (``handlers/pod_host_sign_in.py``), keyed by the kernel-attested peer pid. A
+#: healthy pod engine asks about once per token lifetime (about an hour), so this
+#: only bounds a peer that loops. A proposal, not a measured value.
+POD_HOST_SIGN_IN_TOKEN = "pod_host_sign_in_token"
+POD_HOST_SIGN_IN_REFUSED = "pod_host_sign_in_refused"
+MAX_POD_HOST_SIGN_IN_PER_WINDOW = 30
+#: Failed exchanges at ``POST /v1/crew/token`` (``crew_api_entry_grants``): one budget
+#: keyed by the client id the request named, one by the connection's socket peer. Only a
+#: failure is counted, and the route asks only after the secret was wrong, so a correct
+#: secret is never refused on a count. Every app behind the proxy shares the peer; a
+#: key at its limit counts no more, so one client id adds at most its own limit there.
+#: Proposals, not measured: an app that retries a wrong secret is told to wait quickly,
+#: and an honest app that asks every five minutes never comes near.
+ENTRY_TOKEN_CLIENT_FAILURE = "entry_token_client_failure"
+ENTRY_TOKEN_PEER_FAILURE = "entry_token_peer_failure"
+MAX_ENTRY_TOKEN_CLIENT_FAILURES_PER_WINDOW = 10
+MAX_ENTRY_TOKEN_PEER_FAILURES_PER_WINDOW = 100
+#: A webhook connection sending a message (``webhook_delivery``), keyed by the token's
+#: id: each message can start a turn. A proposal, not a measured value: one every five
+#: seconds covers a burst of events, and a caller stuck in a loop stops there.
+WEBHOOK_SEND = "webhook_send"
+MAX_WEBHOOK_SENDS_PER_WINDOW = 60
+#: The log rows of a connection refused by that budget (or the new-chat one), keyed the
+#: same way: one says the caller sends too often, and a loop's next thousand would push
+#: every other call out of the short history.
+WEBHOOK_LIMITED_ROW = "webhook_limited_row"
+MAX_WEBHOOK_LIMITED_ROWS_PER_WINDOW = 1
 
 _BUDGETS = {
     SESSION_CREATE: MAX_SESSION_CREATES_PER_WINDOW,
@@ -79,6 +114,13 @@ _BUDGETS = {
     TAG_CREATE: MAX_TAG_CREATES_PER_WINDOW,
     TAG_COLUMN_CREATE: MAX_TAG_COLUMN_CREATES_PER_WINDOW,
     GENERATE_TITLE: MAX_TITLE_GENERATIONS_PER_WINDOW,
+    APP_BOT_WAKE: MAX_APP_BOT_WAKES_PER_WINDOW,
+    WEBHOOK_SEND: MAX_WEBHOOK_SENDS_PER_WINDOW,
+    WEBHOOK_LIMITED_ROW: MAX_WEBHOOK_LIMITED_ROWS_PER_WINDOW,
+    POD_HOST_SIGN_IN_TOKEN: MAX_POD_HOST_SIGN_IN_PER_WINDOW,
+    POD_HOST_SIGN_IN_REFUSED: MAX_POD_HOST_SIGN_IN_PER_WINDOW,
+    ENTRY_TOKEN_CLIENT_FAILURE: MAX_ENTRY_TOKEN_CLIENT_FAILURES_PER_WINDOW,
+    ENTRY_TOKEN_PEER_FAILURE: MAX_ENTRY_TOKEN_PEER_FAILURES_PER_WINDOW,
 }
 
 

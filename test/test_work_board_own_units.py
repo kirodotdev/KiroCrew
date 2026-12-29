@@ -130,9 +130,7 @@ class _Walked:
         return None
 
 
-# --------------------------------------------------------------------------- #
 # work: the board's own units, no migration
-# --------------------------------------------------------------------------- #
 
 
 def test_an_open_bound_item_with_no_board_side_report_waits_for_its_next_report():
@@ -193,9 +191,7 @@ def test_an_eager_advance_with_no_new_entry_reads_no_old_entry(_live_crew_log, n
     assert walked.count == 0, f"an idle {name} advance walked {walked.count} entries"
 
 
-# --------------------------------------------------------------------------- #
 # workstreams: charges and nested boards relayed into the board's own log
-# --------------------------------------------------------------------------- #
 
 
 def _turn(unit: str, turn: int, credits: float) -> None:
@@ -310,9 +306,7 @@ def test_a_nested_boards_records_and_charges_reach_the_parent_board(_live_crew_l
     assert "the sub-goal" in goals
 
 
-# --------------------------------------------------------------------------- #
 # the rebuild and the relay's edges
-# --------------------------------------------------------------------------- #
 
 
 def test_a_report_in_both_logs_is_applied_once_by_a_joined_fold():

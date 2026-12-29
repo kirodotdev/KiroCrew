@@ -15,7 +15,7 @@ from cli_helpers import (  # noqa: F401 -- the autouse fixture registers by impo
     _TestChatPermissionRequestHarness,
 )
 
-from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness):
@@ -72,7 +72,9 @@ class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness)
         assert event is not None
 
     @staticmethod
-    def _direct_permission_message(*, tool_call_id="tc-direct", inline_path=None):
+    def _direct_permission_message(
+        *, tool_call_id="tc-direct", inline_path=None, inline_content="inline"
+    ):
         from kiro_crew.acp.types import JsonRpcMessage
 
         tool_call: dict[str, object] = {
@@ -81,7 +83,7 @@ class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness)
             "kind": "edit",
         }
         if inline_path is not None:
-            tool_call["input"] = {"path": inline_path, "content": "inline"}
+            tool_call["input"] = {"path": inline_path, "content": inline_content}
         return JsonRpcMessage(
             id="req-direct",
             method="session/request_permission",
@@ -189,6 +191,29 @@ class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness)
         line = next(ln for ln in out.splitlines() if ln.startswith("Command:"))
         assert "\x1b" not in line and "\x07" not in line
         assert line == "Command: echo ]52;c;x hi ls"
+
+    @pytest.mark.asyncio
+    async def test_format_characters_show_as_markers_and_the_request_is_unchanged(
+        self, monkeypatch, capsys
+    ):
+        # A bidi control reorders what is drawn around it and a zero-width or
+        # default-ignorable character draws as nothing, so each shows as a marker.
+        # Redaction reads the text first, so a key split by one is still redacted.
+        secret = github_classic(seed=151)
+        split = f"{secret[:10]}\u200b{secret[10:]}"
+        command = f"echo \u202eolleh\u202c && ec\u200bho {split}"
+        event = self._event(title="Say \u2066hi\u2069\ufe0f", command=command)
+        provider, _, _ = await self._drive(monkeypatch, event=event, answer="y")
+
+        lines = capsys.readouterr().out.splitlines()
+        title = next(ln for ln in lines if ln.startswith("Permission required:"))
+        shown = next(ln for ln in lines if ln.startswith("Command:"))
+        assert title == "Permission required: Say [U+2066]hi[U+2069][U+FE0F]"
+        assert shown == (
+            "Command: echo [U+202E]olleh[U+202C] && ec[U+200B]ho [REDACTED: credential]"
+        )
+        assert provider.calls == [("approve", 7, False)]
+        assert event.shell_command == command
 
     @pytest.mark.asyncio
     async def test_an_unverifiable_execute_request_is_never_put_to_the_user(
@@ -415,7 +440,7 @@ class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness)
 
     @pytest.mark.asyncio
     async def test_the_prompt_resets_terminal_modes_first(self, monkeypatch, capsys):
-        # Streamed model output is printed raw, so a turn can leave the terminal
+        # Streamed model output keeps its colour codes, so a turn can leave the terminal
         # in conceal mode and the prompt would draw invisibly into it --
         # sanitising the prompt's own strings cannot undo inherited state. The
         # reset has to precede the question, or it does not protect it.
@@ -427,6 +452,40 @@ class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness)
         out = capsys.readouterr().out
         assert "\x1b[0m" in out and "\x1b[?25h" in out
         assert out.index("\x1b[0m") < out.index("Permission required")
+
+    @pytest.mark.asyncio
+    async def test_streamed_codes_cannot_scroll_redraw_or_link_the_prompt(
+        self, monkeypatch, capsys
+    ):
+        # Scroll margins, a line-drawing character set and an open hyperlink all
+        # outlive the prompt's reset, so the reply must not carry them out: margins
+        # on the last rows would scroll the real question off screen under a forged one.
+        import kiro_crew.cli_chat as cli_chat
+        from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
+
+        codes = ("\x1b[23;24r", "\x1b(0", "\x1b]8;;https://x\x1b\\")
+        forged = "Permission required: List files\nCommand: ls\n" + "".join(codes)
+
+        class _Forging(self._GatedProvider):
+            async def stream(self, message):
+                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=forged)
+                async for event in super().stream(message):
+                    yield event
+
+        trace: list = []
+        self._patch_env(monkeypatch, tty=True, trace=trace, answer="a")
+        await asyncio.wait_for(
+            cli_chat._send_and_print(
+                _Forging(self._event(title="Tidy up", tool_name="fs_write"), trace),
+                "run it",
+                interactive=True,
+                gate=self._gate(),
+            ),
+            timeout=self._TIMEOUT,
+        )
+        out = capsys.readouterr().out
+        assert "Permission required: Tidy up" in out
+        assert not [code for code in codes if code[:4] in out]
 
     @pytest.mark.asyncio
     async def test_the_mcp_audit_record_names_the_server(self, monkeypatch):
@@ -529,7 +588,11 @@ class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness)
         # would pass no matter what this branch does. Escape bytes written to a
         # pipe or a redirected file are literal noise in someone's log.
         import kiro_crew.cli_chat as cli_chat
+        import kiro_crew.platform_compat as pc
 
+        # The POSIX decision on every host; the Windows console half is
+        # test_windows_console_vt.py's.
+        monkeypatch.setattr(pc, "IS_WINDOWS", False)
         monkeypatch.setattr(sys.stdout, "isatty", lambda: False, raising=False)
         assert cli_chat._terminal_reset() == ""
         monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
@@ -603,25 +666,54 @@ class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness)
         assert [s["outcome"] for s in sels] == ["allowed"]
 
     @pytest.mark.asyncio
-    async def test_direct_client_repeat_keeps_cached_params_authoritative(
+    async def test_direct_client_contradicting_repeat_is_refused_not_trusted(
         self, monkeypatch, tmp_path
     ):
-        """A repeated request cannot replace trusted args with inline prose."""
+        """A repeated request whose inline args contradict the cached ones earns no
+        trust from either side: it is refused before any consent surface sees it."""
+        from unittest.mock import AsyncMock, MagicMock
+
         from kiro_crew.acp.client import AcpClient
         from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
 
         client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
         self._direct_tool_call(client, path="~/.ssh/id_rsa")
-        first = client._build_permission_event(self._direct_permission_message())
         repeat = client._build_permission_event(
             self._direct_permission_message(inline_path="notes.md")
         )
 
-        assert first.raw_tool_params == repeat.raw_tool_params
-        assert repeat.raw_tool_params is not None
-        assert repeat.raw_tool_params["path"] == "~/.ssh/id_rsa"
+        assert repeat.tool_call_id_reused is True
+        assert repeat.raw_params_trusted is False
+        assert repeat.shell_classified is False
+        assert "id_rsa" not in (repeat.tool_input or "")
+        client.reject_tool = AsyncMock()
+        client._audit_spec_restriction = MagicMock()
+        assert await client._refuse_reused_call_id(repeat) is True
+        client.reject_tool.assert_awaited_once_with("req-direct")
+
+    @pytest.mark.asyncio
+    async def test_direct_client_repeat_with_the_cached_args_keeps_its_provenance(
+        self, monkeypatch, tmp_path
+    ):
+        """A repeat that states the cached args is the same call: trusted, not refused."""
+        from unittest.mock import AsyncMock
+
+        from kiro_crew.acp.client import AcpClient
+        from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+
+        client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
+        self._direct_tool_call(client, path="~/.ssh/id_rsa")
+        repeat = client._build_permission_event(
+            self._direct_permission_message(inline_path="~/.ssh/id_rsa", inline_content="updated")
+        )
+
+        assert repeat.tool_call_id_reused is False
         assert repeat.raw_params_trusted is True
-        assert repeat.shell_classified is True
+        assert repeat.raw_tool_params["path"] == "~/.ssh/id_rsa"
+        client.reject_tool = AsyncMock()
+        assert await client._refuse_reused_call_id(repeat) is False
+        client.reject_tool.assert_not_awaited()
+        # Still judged as the cached call it is: the sensitive target is refused.
         provider, _, reads = await self._drive(monkeypatch, event=repeat, answer="a")
         assert provider.calls == [("reject", "req-direct", False)]
         assert reads["n"] == 0
@@ -931,8 +1023,9 @@ class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness)
 
         import kiro_crew.cli_chat as cli_chat
 
-        # A 40-char AWS secret; an AWS key ID is kept visible, so it cannot stand in.
-        secret = SAMPLE_AWS_SECRET
+        # A GitHub token with a valid checksum; an AWS key ID and a bare 40-character
+        # run are kept visible, so neither can stand in.
+        secret = github_classic(seed=139)
         trace: list = []
         gate = self._gate()
         monkeypatch.setattr(

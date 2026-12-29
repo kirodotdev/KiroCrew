@@ -44,3 +44,17 @@ export function scaleContentWidth(base: ColumnWidth, contentWidth: string, messa
     input: `${Math.round(parseFloat(base.input) * scale)}px`,
   }
 }
+
+const PHONE_COLUMN: ColumnWidth = { messages: '100%', input: '100%' }
+
+/**
+ * The column widths a chat host applies. In the phone layout (`useIsMobile`,
+ * the form `data-layout-form="phone"` names) the column fills its pane, so the
+ * row's and the composer's own `px-4` is the whole inset: the 16px page gutter
+ * every other page keeps on a phone (website/docs/page-layout.md). Content
+ * Width is a reading measure for wide windows; on a phone its percentage
+ * choices would only add margin on top of that gutter.
+ */
+export function chatColumnWidth(base: ColumnWidth, contentWidth: string, messageFontSize: number | undefined, phone: boolean): ColumnWidth {
+  return phone ? PHONE_COLUMN : scaleContentWidth(base, contentWidth, messageFontSize)
+}

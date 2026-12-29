@@ -20,6 +20,7 @@ vi.mock('../api/client', () => ({
 
 import {
   extractKnowledgeQuery,
+  splitKnowledgeQuery,
   expandKnowledgeBlock,
   useKnowledgeFetch,
   type KnowledgeResult,
@@ -57,6 +58,13 @@ describe('extractKnowledgeQuery', () => {
   it('returns null for a message with no prefix', () => {
     expect(extractKnowledgeQuery('zzq @kb not at the start')).toBeNull()
   })
+
+  it('reads the query from the first line and keeps the lines after it as the draft', () => {
+    expect(extractKnowledgeQuery('@kb zzq topic\n\nzzq draft')).toBe('zzq topic')
+    expect(splitKnowledgeQuery('@kb zzq topic\n\nzzq draft\nline two')).toEqual({ query: 'zzq topic', rest: 'zzq draft\nline two' })
+    expect(splitKnowledgeQuery('@kb zzq topic')).toEqual({ query: 'zzq topic', rest: '' })
+    expect(splitKnowledgeQuery('zzq draft')).toBeNull()
+  })
 })
 
 describe('expandKnowledgeBlock', () => {
@@ -85,7 +93,16 @@ describe('useKnowledgeFetch', () => {
     act(() => result.current.searchKnowledge('zzq'))
     expect(result.current.query).toBe('zzq')
     await waitFor(() => expect(result.current.results).toHaveLength(1))
-    expect(mocks.knowledgeSearch).toHaveBeenCalledWith('zzq')
+    // The chat the result goes into, so the gateway searches only what its agent may read.
+    expect(mocks.knowledgeSearch).toHaveBeenCalledWith('zzq', 'slot-a')
+  })
+
+  it('searches for a chat not opened yet as an empty chat, never as no chat', async () => {
+    mocks.knowledgeSearch.mockResolvedValue({ query: 'zzq', results: [], total_tokens: 0, max_tokens: 100 })
+    const { result } = renderHook(() => useKnowledgeFetch(null), { wrapper })
+
+    act(() => result.current.searchKnowledge('zzq'))
+    await waitFor(() => expect(mocks.knowledgeSearch).toHaveBeenCalledWith('zzq', null))
   })
 
   it('does not search until a query is set', () => {

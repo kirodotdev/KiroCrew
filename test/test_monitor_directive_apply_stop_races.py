@@ -6,7 +6,9 @@ removes the row (or writes the research tombstone), under the maintenance lock
 for the lock survives it, and a row deleted meanwhile counts as stopped. A stop, from a wake or
 a person, is refused when a concurrent arm replaced its row, leaving the replacement running,
 and is reported as not stopped when its write never took the lock. What a wake may do to its
-loop at all is tested in ``test_monitor_directive_apply_wake_authority.py``.
+loop at all is tested in ``test_monitor_directive_apply_wake_authority.py``. The research
+cases plant a stand-in for the tombstone provider the app's adopted tree registers
+(``stopped_loop_tombstone_helpers``), which is what sends their stop down the update branch.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from stopped_loop_tombstone_helpers import plant_tombstone_provider
 
 from kiro_crew.autonudge import AutoNudgeService
 from kiro_crew.dashboard.session_directive_apply import apply_session_directive
@@ -156,6 +159,7 @@ async def test_stale_wake_stop_preserves_pause_landing_before_research_update(
         return await real_acquire(loop_id, **kwargs)
 
     monkeypatch.setattr(service, "_acquire_mutation_lock", _pause_before_stop_acquires)
+    plant_tombstone_provider(monkeypatch)
     try:
         with (
             patch("kiro_crew.autonudge.get_instance", return_value=service),
@@ -250,6 +254,7 @@ async def test_stale_wake_stop_of_row_deleted_before_research_update_is_idempote
         return await real_acquire(loop_id, **kwargs)
 
     monkeypatch.setattr(service, "_acquire_mutation_lock", _delete_before_stop_acquires)
+    plant_tombstone_provider(monkeypatch)
     audit = MagicMock()
     try:
         with (
@@ -307,6 +312,7 @@ async def test_stale_wake_stop_of_row_replaced_before_write_is_refused(
         return await real_acquire(loop_id, **kwargs)
 
     monkeypatch.setattr(service, "_acquire_mutation_lock", _replace_before_stop_acquires)
+    plant_tombstone_provider(monkeypatch)
     audit = MagicMock()
     try:
         with (
@@ -393,6 +399,7 @@ async def test_user_stop_that_never_took_the_lock_is_not_reported_stopped(
         return None
 
     monkeypatch.setattr(service, "_acquire_mutation_lock", _quiesced)
+    plant_tombstone_provider(monkeypatch)
     audit = MagicMock()
     try:
         with (
@@ -448,6 +455,7 @@ async def test_user_stop_of_row_replaced_before_write_is_refused(
         return await real_acquire(loop_id, **kwargs)
 
     monkeypatch.setattr(service, "_acquire_mutation_lock", _replace_before_stop_acquires)
+    plant_tombstone_provider(monkeypatch)
     audit = MagicMock()
     try:
         with (

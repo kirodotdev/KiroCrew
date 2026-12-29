@@ -51,7 +51,7 @@ def _disk(state, slot) -> list:
 
 @pytest.mark.asyncio
 async def test_an_empty_turn_leaves_the_previous_reply(state) -> None:
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     saved = AsyncMock(return_value=True)
     with patch.object(chat_runner, "save_slot_off_loop", new=saved):
         await chat_runner.settle_regenerate(state, slot)
@@ -65,7 +65,7 @@ async def test_an_empty_turn_leaves_the_previous_reply(state) -> None:
 async def test_a_partial_reply_replaces_the_previous_one_and_keeps_it_as_a_variant(state) -> None:
     """A reply no flush wrote (a Stop mid-stream persists it through
     ``_note_reply_row``) still replaces the old one and adopts its variants."""
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     chat_runner._note_reply_row(slot, slot.append("assistant", "partial"))
     await chat_runner.settle_regenerate(state, slot)
     assert [m["content"] for m in slot.messages] == ["hi", "partial"]
@@ -76,9 +76,10 @@ async def test_a_partial_reply_replaces_the_previous_one_and_keeps_it_as_a_varia
 
 @pytest.mark.asyncio
 async def test_a_flushed_reply_gets_the_variants_only_from_the_committed_swap(state) -> None:
-    """The segment flush of a Regenerate turn attaches no variants: the first
-    reply gets them from the swap, and a later segment gets none."""
-    slot = _arm(state)
+    """The segment flush of a Regenerate turn attaches no variants: the turn's
+    last reply gets them from the swap (the row the next Regenerate, the
+    version switch and the footer read), and an earlier segment gets none."""
+    slot = await asyncio.to_thread(_arm, state)
     first = chat_runner._flush_segment(state, slot, "first", broadcast=False)
     # A second segment of the same turn.
     chat_runner._flush_segment(state, slot, "second", broadcast=False)
@@ -86,8 +87,8 @@ async def test_a_flushed_reply_gets_the_variants_only_from_the_committed_swap(st
     assert [v["content"] for v in slot._pending_variants] == ["old"]
     await chat_runner.settle_regenerate(state, slot)
     assert [m["content"] for m in slot.messages] == ["hi", "first", "second"]
-    assert [v["content"] for v in slot.messages[1]["variants"]] == ["old", "first"]
-    assert "variants" not in slot.messages[2]
+    assert [v["content"] for v in slot.messages[2]["variants"]] == ["old", "second"]
+    assert "variants" not in slot.messages[1]
 
 
 @pytest.mark.asyncio
@@ -95,7 +96,7 @@ async def test_the_pinned_write_refuses_a_recreated_slot(state) -> None:
     """A same-name recreate during the turn keeps the transcript key, so only the
     slot-identity pin stops the replace write. Refused, it changes nothing:
     both replies stay, and the replacement's transcript is not rewritten."""
-    slot = _arm(state, linked="orig:key")
+    slot = await asyncio.to_thread(_arm, state, linked="orig:key")
     chat_runner._note_reply_row(slot, slot.append("assistant", "new"))
     replacement = state.get_or_create_slot("s1b", linked_session_key="orig:key")
     state._slots["s1"] = replacement
@@ -108,7 +109,7 @@ async def test_the_pinned_write_refuses_a_recreated_slot(state) -> None:
 
 @pytest.mark.asyncio
 async def test_the_write_carries_the_authorized_pins(state) -> None:
-    slot = _arm(state, linked="orig:key")
+    slot = await asyncio.to_thread(_arm, state, linked="orig:key")
     chat_runner._note_reply_row(slot, slot.append("assistant", "new"))
     saved = AsyncMock(return_value=True)
     with patch.object(chat_runner, "save_slot_off_loop", new=saved):
@@ -126,7 +127,7 @@ async def test_the_write_carries_the_authorized_pins(state) -> None:
 
 @pytest.mark.asyncio
 async def test_a_front_trim_during_the_write_refuses_it(state) -> None:
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     chat_runner._note_reply_row(slot, slot.append("assistant", "new"))
     real = chat_runner.save_slot_off_loop
 
@@ -143,7 +144,7 @@ async def test_a_front_trim_during_the_write_refuses_it(state) -> None:
 async def test_a_row_persisted_during_the_write_survives_the_swap(state) -> None:
     """A workflow result appended to disk after the snapshot, before the write
     takes the transcript lock, stays on disk; only the previous reply goes."""
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     chat_runner._note_reply_row(slot, slot.append("assistant", "new"))
     _save_slot_to_history(state, slot)
     real = chat_runner.save_slot_off_loop
@@ -164,7 +165,7 @@ async def test_a_stale_window_save_after_the_swap_does_not_restore_the_old_reply
     """A full-window save whose snapshot still holds the old reply (a tag edit
     or the dirty flush, copied before the swap's memory removal) and that takes
     the transcript lock after the swap committed writes the window without it."""
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     chat_runner._note_reply_row(slot, slot.append("assistant", "new"))
     _save_slot_to_history(state, slot)
     real = chat_runner.save_slot_off_loop
@@ -267,7 +268,7 @@ def test_a_swap_that_finishes_during_the_retake_still_corrects_it(state) -> None
 async def test_a_previous_reply_partly_trimmed_into_the_prefix_is_kept(state) -> None:
     """A row of the previous reply that left the window for the frozen prefix
     cannot be retired by a rewrite, so the swap is refused and both stay."""
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     target = slot._regenerate_target
     chat_runner._note_reply_row(slot, slot.append("assistant", "new"))
     # The window cap trimmed the previous reply off the front.
@@ -287,7 +288,7 @@ async def test_appends_at_the_cap_during_the_swap_do_not_credit_retired_rows(sta
     card, a workflow result) would trim the retired reply into the frozen
     prefix after the write removed it from disk. The trim waits for the swap,
     so later saves write each row once."""
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     chat_runner._note_reply_row(slot, slot.append("assistant", "new"))
     _save_slot_to_history(state, slot)
     real = chat_runner.save_slot_off_loop
@@ -331,7 +332,7 @@ async def test_a_recovery_replay_of_the_regenerate_settles_the_previous_reply(st
     """A Regenerate turn that queues a replay of its own message (session not
     found, a refusal fallback) and ends empty hands its target to the replay:
     the replay's reply replaces the previous one, with the variants."""
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     target = slot._regenerate_target
     qid = slot.queue_insert(0, "hi")
     chat_runner.carry_regenerate_target(slot, qid)
@@ -357,7 +358,7 @@ async def test_a_recovery_replay_of_the_regenerate_settles_the_previous_reply(st
 async def test_a_turn_that_already_replied_settles_with_its_own_reply(state) -> None:
     """A recovery queued after the turn produced a reply does not take the target:
     the swap uses the reply this turn wrote."""
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     chat_runner._note_reply_row(slot, slot.append("assistant", "new"))
     chat_runner.carry_regenerate_target(slot, slot.queue_insert(0, "continue"))
     await chat_runner.settle_regenerate(state, slot)
@@ -367,7 +368,7 @@ async def test_a_turn_that_already_replied_settles_with_its_own_reply(state) -> 
 
 @pytest.mark.asyncio
 async def test_the_first_attempts_done_callback_leaves_a_handed_over_target(state) -> None:
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     target = slot._regenerate_target
     release = chat_runner.release_regenerate_on_done(slot, target)
     qid = slot.queue_insert(0, "hi")
@@ -383,7 +384,7 @@ async def test_the_first_attempts_done_callback_leaves_a_handed_over_target(stat
 @pytest.mark.asyncio
 async def test_a_replay_that_left_the_queue_drops_the_waiting_target(state) -> None:
     """The replay was cancelled before it ran: the previous reply simply stays."""
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     qid = slot.queue_insert(0, "hi")
     chat_runner.carry_regenerate_target(slot, qid)
     await chat_runner.settle_regenerate(state, slot)
@@ -400,7 +401,7 @@ async def test_the_swap_frame_names_the_rows_it_retired(state) -> None:
     """The committed swap's ``chat_variant_switch`` names the retired rows, so a
     client can drop a decided card of the replaced turn before its refetch
     re-seats it. A row is named by its mid; a decided row also by approval id."""
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     permission = slot.append("permission", "Run git log?", meta={"approval_id": "ap-1"})
     slot._regenerate_target.rows.append(permission)
     expected_mids = [chat_runner.row_mid(r) for r in slot._regenerate_target.rows]
@@ -420,7 +421,7 @@ async def test_the_swap_frame_names_the_rows_it_retired(state) -> None:
 @pytest.mark.asyncio
 async def test_an_empty_turn_sends_no_swap_frame(state) -> None:
     """Nothing was retired, so no frame names rows to drop: the client keeps them."""
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     state.broadcast_ws.reset_mock()
     await chat_runner.settle_regenerate(state, slot)
     # The previous reply stays and the stashed variants, which belong to no reply, go.
@@ -431,7 +432,7 @@ async def test_an_empty_turn_sends_no_swap_frame(state) -> None:
 
 @pytest.mark.asyncio
 async def test_the_write_names_the_rows_it_retires(state) -> None:
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     old = slot._regenerate_target.rows[0]
     chat_runner._note_reply_row(slot, slot.append("assistant", "new"))
     saved = AsyncMock(return_value=True)
@@ -442,18 +443,19 @@ async def test_the_write_names_the_rows_it_retires(state) -> None:
 
 
 def test_the_reply_record_holds_bounded_ids(state) -> None:
+    """A full record drops its oldest id: the swap uses the turn's last reply."""
     slot = _arm(state)
     with patch.object(chat_runner, "_MAX_SLOT_MESSAGES", 3):
-        for i in range(5):
-            chat_runner.note_regenerate_reply(slot, slot.append("assistant", f"seg {i}"))
+        rows = [slot.append("assistant", f"seg {i}") for i in range(5)]
+        for row in rows:
+            chat_runner.note_regenerate_reply(slot, row)
     mids = slot._regenerate_target.reply_mids
-    assert len(mids) == 3
-    assert all(isinstance(m, str) for m in mids)
+    assert mids == [chat_runner.row_mid(r) for r in rows[-3:]]
 
 
 @pytest.mark.asyncio
 async def test_a_failed_write_leaves_both_replies(state) -> None:
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     chat_runner._note_reply_row(slot, slot.append("assistant", "new"))
     with patch.object(
         chat_runner, "save_slot_off_loop", new=AsyncMock(side_effect=OSError("disk full"))
@@ -467,7 +469,7 @@ async def test_a_failed_write_leaves_both_replies(state) -> None:
 async def test_a_successor_turn_does_not_settle_the_target(state) -> None:
     """A turn of another generation (a queued successor) owns no target: its
     replies are not recorded and its end does not remove the old reply."""
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     slot._turn_generation += 1
     chat_runner._note_reply_row(slot, slot.append("assistant", "unrelated"))
     await chat_runner.settle_regenerate(state, slot)
@@ -480,7 +482,7 @@ async def test_a_successor_turn_does_not_settle_the_target(state) -> None:
 async def test_the_ordinal_rows_exclude_the_reply_being_replaced(state) -> None:
     """The re-run must draw the ordinal of the turn it repeats, so the crew log
     records it as a retry rather than a new turn."""
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     assert [m["content"] for m in rows_before_regenerate_target(slot, slot.messages)] == ["hi"]
     slot._turn_generation += 1
     assert len(rows_before_regenerate_target(slot, slot.messages)) == 2
@@ -488,7 +490,7 @@ async def test_the_ordinal_rows_exclude_the_reply_being_replaced(state) -> None:
 
 @pytest.mark.asyncio
 async def test_the_turn_end_settles_before_the_queue_hands_off(state) -> None:
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     order: list[str] = []
 
     async def _settle(*_a, **_k) -> None:
@@ -576,7 +578,7 @@ async def test_a_refused_regenerate_turn_keeps_the_previous_reply(tmp_path, monk
     slot.append("user", "hi")
     slot.append("assistant", "old")
     slot.drain()
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
 
     await _regenerate_through_the_runner(
         state, slot, [LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_REFUSAL)]
@@ -600,7 +602,7 @@ async def test_a_regenerate_turn_with_a_reply_replaces_the_previous_one(
     slot.append("user", "hi")
     slot.append("assistant", "old")
     slot.drain()
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
 
     await _regenerate_through_the_runner(
         state,
@@ -617,6 +619,56 @@ async def test_a_regenerate_turn_with_a_reply_replaces_the_previous_one(
     disk = _disk(state, slot)
     assert "old" not in disk and "fresh answer" in disk
     assert slot._regenerate_target is None
+
+
+@pytest.mark.asyncio
+async def test_each_regenerated_version_keeps_the_id_of_the_row_it_was_written_as(
+    tmp_path, monkeypatch
+) -> None:
+    """A discussion card keys its sends on that id, so it must hold through the
+    swap, the saved transcript and the rows the page is sent."""
+    from kiro_crew.dashboard.chat_utils import _prepare_messages
+    from kiro_crew.dashboard.state import row_mid
+    from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+    state = _run_chat_state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", "hi")
+    old_mid = row_mid(slot.append("assistant", "old"))
+    slot.drain()
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+
+    await _regenerate_through_the_runner(
+        state,
+        slot,
+        [
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text="fresh answer"),
+            LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+        ],
+    )
+
+    (reply,) = [m for m in slot.messages if m.get("role") == "assistant"]
+    new_mid = row_mid(reply)
+    assert old_mid and new_mid and new_mid != old_mid
+    (stored,) = [m for m in _disk_rows(state, slot) if m.get("role") == "assistant"]
+    (shown,) = [
+        m
+        for m in _prepare_messages(slot.messages, False, live_child="")
+        if m["role"] == "assistant"
+    ]
+    for row in (reply, stored, shown):
+        assert [v.get("mid") for v in row["variants"]] == [old_mid, new_mid]
+
+
+def test_a_row_with_versions_gives_its_mid_to_none_of_them() -> None:
+    """Its ``mid`` names its newest version, which may not be the one it shows."""
+    from kiro_crew.dashboard.chat_utils import variant_from_row
+
+    single = {"content": "a", "ts": "1", "meta": {"mid": "m-a"}}
+    versions = [{"content": "a", "mid": "m-a"}, {"content": "b", "mid": "m-b"}]
+    listed = {"content": "a", "ts": "1", "meta": {"mid": "m-b"}, "variants": versions}
+    assert variant_from_row(single)["mid"] == "m-a"
+    assert "mid" not in variant_from_row(listed)
 
 
 @pytest.mark.asyncio
@@ -639,7 +691,7 @@ async def test_switching_regenerated_replies_shows_each_ones_turn_stats(
     old_stats = {"elapsed_ms": 1200, "credits": 0.25, "model": "model-a"}
     slot.messages[-1]["meta"] = {"turn_stats": old_stats}
     slot.drain()
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
 
     await _regenerate_through_the_runner(
         state,
@@ -681,7 +733,7 @@ async def test_regenerating_a_command_answered_directly_replaces_its_reply(
     from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
 
     state = _run_chat_state(tmp_path, monkeypatch)
-    slot = _slash_slot(state, "/prompts")
+    slot = await asyncio.to_thread(_slash_slot, state, "/prompts")
     with patch.object(chat_runner, "_list_aim_prompts", return_value=[]):
         await _regenerate_through_the_runner(
             state, slot, [LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")]
@@ -699,7 +751,7 @@ async def test_regenerating_a_prompt_get_settles_in_its_nested_turn(tmp_path, mo
     from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 
     state = _run_chat_state(tmp_path, monkeypatch)
-    slot = _slash_slot(state, "/prompts get tidy")
+    slot = await asyncio.to_thread(_slash_slot, state, "/prompts get tidy")
     with patch.object(
         chat_runner, "_resolve_prompt_mention", return_value=("tidy up the notes", "ok", "")
     ):
@@ -731,7 +783,7 @@ def _notice_target(state, name: str = "s1"):
 async def test_a_notice_only_reply_that_dies_keeps_the_previous_reply(state) -> None:
     """Process-dies path: the partial-reply seam saves the notice as a row. It
     answers nothing, so the turn ends empty and the previous reply stays."""
-    slot = _notice_target(state)
+    slot = await asyncio.to_thread(_notice_target, state)
     chat_runner._note_reply_row(slot, slot.append("assistant", "Compacting..."))
     assert slot._regenerate_target.reply_mids == []
     await chat_runner.settle_regenerate(state, slot)
@@ -744,7 +796,7 @@ async def test_a_notice_only_reply_that_dies_keeps_the_previous_reply(state) -> 
 async def test_a_notice_only_reply_hands_the_target_to_the_continuation(state) -> None:
     """End-normally path: the compaction continuation queued after a notice-only
     reply takes the target, and its real reply replaces the previous one."""
-    slot = _notice_target(state)
+    slot = await asyncio.to_thread(_notice_target, state)
     target = slot._regenerate_target
     chat_runner._note_reply_row(slot, slot.append("assistant", "Compacting..."))
     qid = slot.queue_insert(0, "continue")
@@ -798,7 +850,7 @@ async def test_a_notice_only_regenerate_through_the_runner_waits_for_the_continu
     state, slot, client, run_chat = TestEmptyResponseRetry()._make_state_and_slot(tmp_path)
     slot.append("assistant", "old")
     slot.drain()
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
     old = slot.messages[-1]
     slot._pending_variants = [{"content": "old", "ts": old.get("ts", "")}]
     slot._regenerate_target = RegenerateTarget(
@@ -849,7 +901,7 @@ async def test_a_notice_only_regenerate_stopped_mid_compaction_saves_a_notice_ro
     state, slot, client, run_chat = TestEmptyResponseRetry()._make_state_and_slot(tmp_path)
     slot.append("assistant", "old")
     slot.drain()
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
     old = slot.messages[-1]
     slot._pending_variants = [{"content": "old", "ts": old.get("ts", "")}]
     slot._regenerate_target = RegenerateTarget(
@@ -923,7 +975,7 @@ async def test_a_cold_start_regenerate_replays_history_without_the_reply_it_repl
     leaves it out, from the window and from disk alike."""
     from types import SimpleNamespace
 
-    slot = _arm_after_an_earlier_turn(state)
+    slot = await asyncio.to_thread(_arm_after_an_earlier_turn, state)
     state.sessions.consume_replay_suppression = MagicMock(return_value=False)
     question = slot.messages[2]
     replay = await chat_runner._session_replay_history(
@@ -1023,7 +1075,7 @@ async def test_a_declined_write_after_a_real_flush_saves_no_variants(state, outc
     save runs before the swap is decided. A refused or failed replace write
     then keeps both replies, so the old one must not also be a variant of the
     new one, in memory or on disk."""
-    slot = _arm(state)
+    slot = await asyncio.to_thread(_arm, state)
     write = AsyncMock(**outcome)
     chat_runner._flush_segment(state, slot, "new", broadcast=False)
     # The dirty save of the running turn, before settle decides.
@@ -1048,7 +1100,7 @@ async def test_a_reply_trimmed_into_the_prefix_after_a_real_flush_saves_no_varia
     slot.append("assistant", "old-a")
     slot.append("assistant", "old-b")
     slot.drain()
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
     old_rows = slot.messages[1:]
     slot._pending_variants = [{"content": "old-b", "ts": old_rows[-1].get("ts", "")}]
     slot._regenerate_target = RegenerateTarget(

@@ -23,18 +23,16 @@
  *      teardown, cancelling any still-pending Node timer before the
  *      environment goes away.
  *
- * NOTE: the last test arms teardown mode (late registrations get cancelled),
- * so it must stay LAST in this file.
+ * Arming teardown mode itself is pinned in lottieTeardownMode.test.ts: once
+ * armed, the wrappers cancel every new timer for the rest of the file, so it
+ * cannot share a file with these cases.
  */
 import { describe, it, expect, vi } from 'vitest'
 import {
   setImmediate as nextImmediate,
   setTimeout as nextTimer,
 } from 'node:timers/promises'
-import {
-  clearLeakedTimers,
-  settleDOMTasksBeforeMockShutdown,
-} from '../../integration/setup'
+import { clearLeakedTimers } from '../../integration/setup'
 
 describe('lottie-web import-time timer neutralization', () => {
   it('serves the setup mock for BOTH runtime specifiers, so the real bundle never registers its interval', async () => {
@@ -111,24 +109,5 @@ describe('lottie-web import-time timer neutralization', () => {
     expect(closeHook).toBeGreaterThan(-1)
     expect(drainHook).toBeGreaterThan(closeHook)
     expect(source).not.toContain("process.on('unhandledRejection'")
-  })
-
-  it('drains owned DOM tasks before teardown and cancels late timers (MUST BE LAST)', async () => {
-    const order: string[] = []
-    await settleDOMTasksBeforeMockShutdown({
-      waitUntilComplete: async () => { order.push('dom-drained') },
-    })
-    expect(order).toEqual(['dom-drained'])
-    // Shared setup also runs in explicit jsdom suites, where window.happyDOM is
-    // absent. That environment still arms timer teardown and must not fail.
-    await expect(settleDOMTasksBeforeMockShutdown(undefined)).resolves.toBeUndefined()
-
-    const straggler = vi.fn(() => document.readyState)
-    setTimeout(straggler, 0)
-    setInterval(straggler, 0)
-    await nextTimer(0)
-    expect(straggler).not.toHaveBeenCalled()
-    // The file's own afterAll calls the drain again -- both operations are
-    // idempotent, and the real happy-dom queue is already empty here.
   })
 })

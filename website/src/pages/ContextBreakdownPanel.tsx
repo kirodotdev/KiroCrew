@@ -11,6 +11,7 @@ import { fmtNumber } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import type { SubagentActivity } from '../types'
 import { breakdownOf, Headline, headlineFigure, MESSAGE_COLOR, TurnBreakdown, type CrewCategory, type LatestTurn } from './ContextEngineBreakdown'
+import { PromptAsSent } from './PromptAsSent'
 import { SessionBreakdownTree } from './SessionBreakdownTree'
 import { CATEGORY_FILL } from './contextSourceColors'
 
@@ -871,6 +872,7 @@ function ContextBreakdownCard({
           ) : null}
           <TurnBreakdown breakdown={breakdown} engine={turn.engine} ttft={turn.ttft_ms} charsPerToken={trace.chars_per_token} />
           <BlockList turn={turn} />
+          <PromptAsSent slot={trace.slot} turn={turn.turn} version={rowVersion(trace, turn.turn)} />
         </div>
       ) : null}
 
@@ -983,7 +985,7 @@ function ContextBreakdownTabFor({ slot, subagents }: { slot: string; subagents?:
   // reads the same query): the live session's backend, else the slot's configured one.
   const caps = useQuery({
     queryKey: ['slot-selection-capabilities', slot],
-    queryFn: () => api.chatSlotSelectionCapabilities(slot),
+    queryFn: ({ signal }) => api.chatSlotSelectionCapabilities(slot, signal),
     enabled: !!slot && typeof api.chatSlotSelectionCapabilities === 'function',
     // Same key as the composer's read, so the same retry: whichever observer
     // fetches decides how a restart is ridden out.

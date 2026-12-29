@@ -28,7 +28,7 @@ from publish_sync_helpers import (  # noqa: F401 -- fixtures are requested by na
     store_fixture,
     wire,
 )
-from redaction_structured_cases import synth
+from redaction_structured_cases import github_classic
 
 from kiro_crew import publish_sync
 from kiro_crew.artifacts import (
@@ -39,8 +39,9 @@ from kiro_crew.artifacts import (
 # ── publish ──────────────────────────────────────────────────────────────────
 
 
-# A synthetic 40-character secret the redactor removes; an AWS key ID stays visible.
-_SECRET = synth(40, seed=203)
+# A synthetic GitHub token the redactor removes; an AWS key ID and a bare 40-character
+# run stay visible.
+_SECRET = github_classic(seed=203)
 
 
 @pytest.mark.asyncio
@@ -535,6 +536,31 @@ async def test_unpublish_clears_publication(store, fake_client):
 
 
 @pytest.mark.asyncio
+async def test_a_stale_confirm_does_not_delete_a_newer_publication(store, fake_client):
+    """The dashboard names the publication the user confirmed. When the slug now
+    carries another one (withdrawn and published again in another tab), nothing is
+    deleted and the newer record stays."""
+    store.create(name="Doc", content="x", kind="text", slug="d")
+    await publish_sync.publish("d")
+    pub = store.get("d").publication
+    with pytest.raises(publish_sync.PublishConflictError):
+        await publish_sync.unpublish(
+            "d", expect_publication_id="uuid-old", expect_published_at=pub.published_at
+        )
+    store.update_publication("d", published_at="2000-01-01T00:00:00+00:00")
+    with pytest.raises(publish_sync.PublishConflictError):
+        await publish_sync.unpublish(
+            "d", expect_publication_id=pub.artifact_id, expect_published_at=pub.published_at
+        )
+    assert fake_client.called("delete") == []
+    assert store.get("d").publication is not None
+    await publish_sync.unpublish(
+        "d", expect_publication_id=pub.artifact_id, expect_published_at="2000-01-01T00:00:00+00:00"
+    )
+    assert store.get("d").publication is None
+
+
+@pytest.mark.asyncio
 async def test_unpublish_keeps_the_publication_when_the_destination_fails(store, fake_client):
     """The publication block is the only handle to content that may still be served, so
     a failed removal must keep it rather than strand that content with no retry path."""
@@ -991,6 +1017,10 @@ def test_wrap_widget_html_self_contained():
     assert "cdn.tailwindcss.com" not in html
     # MCP auto-injects <base>; the wrapper must not add it.
     assert "<base" not in html
+    # The scheme is an attribute on the body, as the dashboard's frame marks it, so a
+    # widget's own `.light` rule reaches none of the wrapper's markup.
+    assert '<body data-mode="light">' in html
+    assert re.search(r"<body[^>]*\sclass=", html) is None
 
 
 def _csp_directives(csp: str) -> dict[str, set[str]]:
@@ -1311,7 +1341,7 @@ async def test_publishing_an_image_artifact_is_refused_not_published_empty(store
     publish as a success and handed back a link. A refusal is the honest outcome; an
     empty object reporting success is indistinguishable downstream from a real publish.
     """
-    store.create(name="Shot", content="", kind="image", slug="img1")
+    store.create_image(name="Shot", image_bytes=b"png", mime="image/png", slug="img1")
     with pytest.raises(publish_sync.ArtifactValidationError) as exc:
         await publish_sync.publish("img1")
     assert "empty file" in str(exc.value)

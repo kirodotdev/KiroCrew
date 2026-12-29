@@ -40,16 +40,37 @@ export function decodeLocalPath(src: string): string {
   return decoded
 }
 
+/** One percent-encoded character: an ASCII byte, or a whole UTF-8 sequence
+ *  whose lead byte fixes how many continuation bytes follow. */
+const ENCODED_CHAR_RE = /%[0-7][0-9A-F]|%[CD][0-9A-F]%[89AB][0-9A-F]|%E[0-9A-F](?:%[89AB][0-9A-F]){2}|%F[0-9A-F](?:%[89AB][0-9A-F]){3}/gi
+
+/** Recover the on-disk path from an UNWRAPPED destination's `src`.
+ *
+ *  micromark encodes a non-ASCII character (and `[`, `{`, a bare `%`, ...) but
+ *  leaves a `%XX` the author typed. So a sequence that `written`, the markdown
+ *  text, spells out is part of the file's name and stays; any other one is
+ *  micromark's and is decoded. An encoded backslash always stays: decoded, it
+ *  could turn a path into a UNC one (see WINDOWS_ABS_PATH_RE). */
+export function decodeUnwrappedPath(src: string, written: string): string {
+  return src.replace(ENCODED_CHAR_RE, (seq) =>
+    written.includes(seq) || /^%5C$/i.test(seq) ? seq : decodeLocalPath(seq))
+}
+
 export function urlTransform(url: string, key?: string): string {
   // A local image on Windows is an absolute drive path (`C:/…/uploads/x.png`).
   // `defaultUrlTransform` parses the drive letter as an unknown `c:` scheme and
   // returns '' — the <img> then renders as nothing (issue #3497). Pass the path
   // through for image `src` only: ImgWithFallback routes local paths to the
   // same-origin `/api/file-raw?path=…` endpoint, so the raw drive path never
-  // reaches the DOM. `href` and other keys keep the default strict transform
-  // (a link to a bare drive path has no meaning in the browser), and the shape
-  // cannot express `javascript:`/`data:` payloads (single letter + separator).
+  // reaches the DOM. The shape cannot express `javascript:`/`data:` payloads
+  // (single letter + separator).
   if (key === 'src' && WINDOWS_ABS_PATH_RE.test(url)) return url
+  // A link to a drive path is a file on a Windows gateway, the same reference
+  // a `/home/…` link is on POSIX: MdAnchor probes it and opens it in the file
+  // panel, and never hands the browser the drive path as a destination. A
+  // backslash destination arrives percent-encoded (`C:%5C…`), so the shape is
+  // tested on the decoded form. Other keys keep the default strict transform.
+  if (key === 'href' && WINDOWS_ABS_PATH_RE.test(decodeLocalPath(url))) return url
   try {
     const u = new URL(url)
     if (ALLOWED_PROTOCOLS.has(u.protocol) && u.href.length > u.protocol.length + '//'.length)

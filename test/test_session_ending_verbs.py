@@ -14,6 +14,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from own_thread_patch_helpers import patch_on_this_thread
 from session_helpers import (  # noqa: F401 -- the fixture is requested by name
     _mock_provider_factory,
     _raw_sid,
@@ -346,9 +347,9 @@ class TestResetWithPid:
         # Await points allow unrelated liveness probes in this process. Keep
         # every mocked probe successful instead of consuming a finite list.
         with (
-            patch("os.kill", return_value=None),
-            patch("os.killpg") as mock_killpg,
-            patch("os.getpgid", return_value=12345),
+            patch_on_this_thread("os.kill", return_value=None),
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.getpgid", return_value=12345),
             patch("kiro_crew.acp.client._get_child_pids", return_value=[]),
             patch("kiro_crew.platform_compat.get_process_start_id", return_value=None),
         ):

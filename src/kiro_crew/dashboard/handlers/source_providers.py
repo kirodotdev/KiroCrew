@@ -51,6 +51,12 @@ from urllib.parse import quote, urlparse, urlunparse  # noqa: F401
 from aiohttp import web
 
 from kiro_crew.config.fields import _coerce_bool
+from kiro_crew.dashboard.owner_identity import owner_view_for_request  # noqa: F401
+from kiro_crew.dashboard.owner_identity import (  # noqa: F401
+    _LOCAL_DASHBOARD_OWNER_SUBJECTS,
+    is_host_owner_dashboard_request,
+    is_owner_dashboard_request,
+)
 from kiro_crew.dashboard.source_providers.contract import (
     ConfirmationRequired,
     SourceCapacityError,
@@ -491,6 +497,8 @@ _OWNED_NAMES: dict[str, tuple[str, ...]] = {
     "issue_search": (),
     # Likewise; importing it installs Linear into issue search and the issue read.
     "linear": (),
+    # Likewise for ServiceNow.
+    "servicenow": (),
     "review": (
         "_branch_pattern_matches",
         "_flatten_paginated",
@@ -877,8 +885,6 @@ async def api_pull_request_status_refresh(request: web.Request) -> web.Response:
     return web.json_response({"refreshing": refreshing})
 
 
-_LOCAL_DASHBOARD_OWNER_SUBJECTS = frozenset({"local-app", "local-startup"})
-
 # The one owner-gate denial that gets a machine-readable label of its own. A
 # token subject is fixed at mint time as ``owner_id or <bootstrap subject>``,
 # and every refresh re-mints from the INCOMING subject, so a session signed in
@@ -939,34 +945,6 @@ def stale_owner_session_response(request: web.Request) -> web.Response | None:
     )
 
 
-def owner_view_for_request(request: web.Request) -> bool:
-    """Whether the owner's credential-redaction switch may apply to THIS request.
-
-    :func:`is_owner_dashboard_request` with the fail direction spelled out: any
-    request the owner predicate cannot evaluate (no ``state`` on the app, an
-    unexpected shape) is NOT an owner view, so the caller falls back to the
-    unconditional redaction pass. Used only by the owner-view seams
-    (``security.redaction_switch``); a gate that must REFUSE on non-owner keeps
-    calling the predicate directly.
-    """
-    try:
-        return is_owner_dashboard_request(request)
-    except Exception:
-        return False
-
-
-def is_owner_dashboard_request(request: web.Request) -> bool:
-    """Return whether request has a configured or implicit local owner identity."""
-    state = request.app["state"]
-    owner_id = str(getattr(state, "owner_id", "") or "")
-    caller = str(request.get("user") or "")
-    if "app" not in request or request["app"] != "" or not caller:
-        return False
-    if owner_id:
-        return caller == owner_id
-    return caller in _LOCAL_DASHBOARD_OWNER_SUBJECTS
-
-
 def _audit_source_api(
     request: web.Request,
     operation: str,
@@ -1025,7 +1003,7 @@ def _authorize_owner_request(request: web.Request, operation: str) -> web.Respon
     if not caller:
         _audit_source_api(request, operation, "denied", "non_owner")
         return web.json_response({"error": "forbidden"}, status=403)
-    if caller != owner_id:
+    if caller != owner_id and not is_owner_dashboard_request(request):
         _audit_source_api(request, operation, "denied", "non_owner")
         # Deny decision made above; the helper only relabels the response for a
         # signed pre-owner bootstrap subject. Every other caller stays generic.

@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import FolderSuggestionCard from '../pages/chat/FolderSuggestionCard'
+import { COMPOSER_RADIUS } from '../components/composerRadius'
 import type { ChatFolder } from '../types'
 import reducer, { setFolderSuggestion, clearFolderSuggestion, ageFolderSuggestion, startLocalTurn, confirmOptimisticSend, FOLDER_SUGGESTION_MAX_TURNS } from '../store/chatSlice'
 
@@ -23,6 +24,7 @@ const FOLDERS: ChatFolder[] = [
 
 function renderCard(over: Partial<React.ComponentProps<typeof FolderSuggestionCard>> = {}) {
   const onAccept = vi.fn()
+  const onUndo = vi.fn()
   const onDecline = vi.fn()
   render(
     <FolderSuggestionCard
@@ -30,16 +32,22 @@ function renderCard(over: Partial<React.ComponentProps<typeof FolderSuggestionCa
       suggestedFolderName="feature"
       folders={FOLDERS}
       onAccept={onAccept}
+      onUndo={onUndo}
       onDecline={onDecline}
       {...over}
     />,
   )
-  return { onAccept, onDecline }
+  return { onAccept, onUndo, onDecline }
 }
 
 const select = () => screen.getByTestId('folder-suggestion-select') as HTMLSelectElement
 
 describe('FolderSuggestionCard', () => {
+  it('is as round as the composer it sits on', () => {
+    renderCard()
+    expect(screen.getByTestId('folder-suggestion-card').style.borderRadius).toBe(`${COMPOSER_RADIUS}px`)
+  })
+
   it('prefills the dropdown with the suggested folder, named by the visible prompt', () => {
     renderCard()
     // The sentence is a real <label htmlFor>, so it is the select's accessible
@@ -114,11 +122,30 @@ describe('FolderSuggestionCard', () => {
     expect(onAccept).not.toHaveBeenCalled()
   })
 
+  it('an applied card names where the session went: Undo files it back to the top, Keep only dismisses', async () => {
+    const { onAccept, onUndo, onDecline } = renderCard({ applied: true })
+    // No question and no dropdown: the backend already filed it.
+    expect(screen.queryByTestId('folder-suggestion-select')).toBeNull()
+    // The full path shows in the tip on focus, never in a native title.
+    const applied = screen.getByTestId('folder-suggestion-applied')
+    expect(applied).toHaveAttribute('title', '')
+    expect(applied).toHaveAttribute('tabindex', '0')
+    expect(applied).toHaveAccessibleDescription('projects › feature')
+    fireEvent.focus(applied)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('projects › feature')
+    fireEvent.blur(applied)
+    await userEvent.click(screen.getByTestId('folder-suggestion-undo'))
+    expect(onUndo).toHaveBeenCalledTimes(1)
+    expect(onAccept).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByTestId('folder-suggestion-keep'))
+    expect(onDecline).toHaveBeenCalledTimes(1)
+  })
+
   it('always renders the lucide glyph, never a folder emoji', () => {
     // The card takes no icon prop: an emoji is font-dependent (tofu box wherever
     // the platform has no emoji font) and would not inherit --accent.
     const { container } = render(
-      <FolderSuggestionCard suggestedFolderId="f-feature" suggestedFolderName="feature" folders={FOLDERS} onAccept={vi.fn()} onDecline={vi.fn()} />,
+      <FolderSuggestionCard suggestedFolderId="f-feature" suggestedFolderName="feature" folders={FOLDERS} onAccept={vi.fn()} onUndo={vi.fn()} onDecline={vi.fn()} />,
     )
     const svg = container.querySelector('svg')
     expect(svg).toBeTruthy()

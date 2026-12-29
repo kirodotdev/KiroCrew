@@ -201,7 +201,7 @@ class TestForkStage2ExactHeadIdentity:
             "#!/usr/bin/env bash\n"
             'printf \'%s\\n\' "$*" >> "$CALLS"\n'
             'case "${2:-}" in\n'
-            '  *"pulls?state=open&per_page=100"*)\n'
+            '  *"pulls?state=open"*"&per_page=100"*)\n'
             '    if [ "$LIST_RC" -ne 0 ]; then exit "$LIST_RC"; fi\n'
             '    cat "$PAGES"; exit 0 ;;\n'
             "  */pulls/*) printf '%s\\n' \"$BASE_SHA\"; exit 0 ;;\n"
@@ -243,6 +243,7 @@ class TestForkStage2ExactHeadIdentity:
                     "WR_HEAD_SHA": self._SHA,
                     "WR_HEAD_REPO": self._REPO if repo is None else repo,
                     "WR_HEAD_REF": self._REF if ref is None else ref,
+                    "WR_HEAD_BRANCH": self._REF if ref is None else ref,
                     "PAGES": str(pages_file),
                     "CALLS": str(calls),
                     "SLEEPS": str(tmp_path / "sleeps"),
@@ -417,7 +418,7 @@ class TestForkStage2ExactHeadIdentity:
         gh.write_text(
             "#!/usr/bin/env bash\n"
             'case "${2:-}" in\n'
-            '  *"pulls?state=open&per_page=100"*)\n'
+            '  *"pulls?state=open"*"&per_page=100"*)\n'
             '    if [ "$LIST_RC" -ne 0 ]; then exit "$LIST_RC"; fi\n'
             '    cat "$PAGES"; exit 0 ;;\n'
             "  */pulls/*/files) printf 'src/example.py\\n'; exit 0 ;;\n"
@@ -618,7 +619,7 @@ FORK_SWEEP_LANES = (
         "first-principles",
         "Finalize check-run",
     ),
-    ("fork-gpt-review.yml", "GPT 6.1 Review", "gpt", "Finalize check-run (fail closed)"),
+    ("fork-gpt-review.yml", "GPT 6.2 Review", "gpt", "Finalize check-run (fail closed)"),
     ("fork-opus-review.yml", "Opus 5.5 Review", "opus", "Finalize check-run (fail closed)"),
     ("fork-ux-review.yml", "UX Review", "ux", "Finalize check-run"),
 )
@@ -890,7 +891,7 @@ class TestForkLaneStrandedRunSweeps:
         assert result.returncode != 0, _proc_log(result)
         assert calls.read_text(encoding="utf-8") == "", _proc_log(result)
         out = result.stdout + result.stderr
-        assert "could not list the incomplete GPT 6.1 Review check-runs" in out, _proc_log(result)
+        assert "could not list the incomplete GPT 6.2 Review check-runs" in out, _proc_log(result)
         assert "completing stranded check-run" not in out, _proc_log(result)
 
 
@@ -978,7 +979,7 @@ class TestProtectedCheckNameHasOnePublisherPerPrType:
 
     # (same-repo workflow, protected check name, Stage-2 fork workflow)
     PAIRS = (
-        ("codex-review.yml", "GPT 6.1 Review", "fork-gpt-review.yml"),
+        ("codex-review.yml", "GPT 6.2 Review", "fork-gpt-review.yml"),
         ("claude-review.yml", "Opus 5.5 Review", "fork-opus-review.yml"),
         ("design-review.yml", "Design Review", "fork-design-review.yml"),
         (

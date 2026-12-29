@@ -132,11 +132,13 @@ def ordered(slot: Any) -> list[dict[str, Any]]:
 
 
 def metadata_value(slot: Any) -> dict[str, Any] | None:
-    """The ``participants`` value a save writes, or ``None`` to write nothing."""
-    entries = _entries(slot)
-    if not entries:
-        return None
+    """The ``participants`` value a save writes, or ``None`` to write nothing. A list of
+    dropped people alone is written too: it still counts who wrote. The order is by id,
+    so a person writing again changes nothing but a time (``history_turn_state``)."""
+    entries = sorted(_entries(slot), key=lambda e: e["principal"]["id"])
     ids, more = _dropped(slot)
+    if not entries and not ids and not more:
+        return None
     return {"entries": [dict(e) for e in entries], "dropped_ids": list(ids), "dropped_more": more}
 
 
@@ -163,6 +165,22 @@ def _read_entry(raw: object) -> dict[str, Any] | None:
     }
 
 
+def other_participants_from_meta(meta: Mapping[str, Any], creator_id: str) -> list[dict[str, Any]]:
+    """The people besides *creator_id* a persisted metadata line names as having
+    written in the session, one public principal per id, each entry read as
+    :func:`restore_from_metadata` reads one. The catalog row carries them for
+    People, which lists its creator from the row's attribution, so a session only
+    its creator wrote in adds nothing to its row."""
+    raw = meta.get("participants")
+    items = raw.get("entries") if isinstance(raw, Mapping) else None
+    found: dict[str, dict[str, Any]] = {}
+    for item in items[:MAX_PARTICIPANTS] if isinstance(items, list) else ():
+        entry = _read_entry(item)
+        if entry is not None and entry["principal"]["id"] != creator_id:
+            found.setdefault(entry["principal"]["id"], entry["principal"])
+    return list(found.values())
+
+
 def _finite(raw: object) -> float:
     """*raw* as a finite float, else ``0.0`` (the line is agent-editable)."""
     if not isinstance(raw, (int, float)) or isinstance(raw, bool):
@@ -178,19 +196,35 @@ def restore_from_metadata(slot: Any, meta: Mapping[str, Any]) -> None:
     """Read the stored participants onto a slot hydrated from *meta*.
 
     An absent or unreadable value reads as nobody: a session written before this
-    field draws no initials until someone writes in it again.
+    field draws no initials until someone writes in it again. Each entry that is there
+    but cannot be read (or the whole value, when it is no object), and each dropped id or
+    count that cannot be read, counts as one more dropped person (:func:`dropped`), so
+    the next save keeps it and a restart's check of
+    who wrote (``turn_sender.may_hold_teammates``) never reads it as an empty list.
     """
     raw = meta.get("participants")
     stored = raw if isinstance(raw, Mapping) else {}
     items = stored.get("entries")
+    unread = int(
+        raw is not None
+        and (not isinstance(raw, Mapping) or (items is not None and not isinstance(items, list)))
+    )
     entries: dict[str, dict[str, Any]] = {}
     for item in items if isinstance(items, list) else ():
         entry = _read_entry(item)
         if entry is not None:
             entries[entry["principal"]["id"]] = entry
+        else:
+            unread += 1
+    # The dropped record too: an id that cannot be read, a list that is no list, or a
+    # count that is no count each stands for at least one more person, never for none.
     raw_ids = stored.get("dropped_ids")
     candidates = raw_ids if isinstance(raw_ids, list) else []
-    ids = list(dict.fromkeys(i for i in candidates if _is_id(i) and i not in entries))[
-        :MAX_DROPPED_IDS
-    ]
-    _store(slot, list(entries.values()), ids, _count(stored.get("dropped_more")))
+    unread += int("dropped_ids" in stored and not isinstance(raw_ids, list))
+    unread += sum(1 for i in candidates if not _is_id(i))
+    named = list(dict.fromkeys(i for i in candidates if _is_id(i) and i not in entries))
+    ids = named[:MAX_DROPPED_IDS]
+    raw_more = stored.get("dropped_more")
+    zero = type(raw_more) is int and raw_more == 0
+    more = _count(raw_more) + int("dropped_more" in stored and not zero and not _count(raw_more))
+    _store(slot, list(entries.values()), ids, more + len(named) - len(ids) + unread)

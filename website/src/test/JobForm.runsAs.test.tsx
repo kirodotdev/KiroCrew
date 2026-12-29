@@ -54,7 +54,7 @@ describe('cron JobForm "Runs as" switch', () => {
     renderWithProviders(<JobForm agents={catalog} defaultAgent="kirocrew" onSaved={() => {}} layout="vertical" />)
     expect(screen.getByRole('radiogroup', { name: 'Runs as' })).toBeInTheDocument()
     expect(segment('Custom agent')).toHaveAttribute('aria-checked', 'true')
-    expect(screen.getByText('Runs in a chat of its own, with shared memory.')).toBeInTheDocument()
+    expect(screen.getByText('Runs in a chat of its own, with Global memory.')).toBeInTheDocument()
     expect(optionNames()).toEqual(['kiro-review', 'kiro-lite'])
   })
 
@@ -117,7 +117,8 @@ describe('cron JobForm "Runs as" switch', () => {
     expect(screen.getByLabelText('Switch agent')).toHaveTextContent('kiro-review')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
-    expect(api.updateCron).toHaveBeenCalledWith('j1', expect.objectContaining({ agent: 'kiro-review' }))
+    // A reset pick would have moved `agent` and been sent; nothing moved.
+    expect(api.updateCron).not.toHaveBeenCalled()
   })
 
   it('clicking Mate again keeps the mate picked', () => {

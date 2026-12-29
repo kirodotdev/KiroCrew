@@ -202,6 +202,9 @@ class TestEntryPointLiveness:
         from kiro_crew.slack.gateway import GatewayOrchestrator
 
         source = textwrap.dedent(inspect.getsource(GatewayOrchestrator.run))
+        init_dashboard_source = textwrap.dedent(
+            inspect.getsource(GatewayOrchestrator._init_dashboard)
+        )
         tree = ast.parse(source)
         holds = [
             node
@@ -216,14 +219,20 @@ class TestEntryPointLiveness:
         assert len(holds) == 1, "the gateway must take its tree hold once, off-loop"
         hold = holds[0]
         ready = source.index('print(f"KIROCREW_READY:')
-        approval = source.index("approval_ready.set()")
+        dashboard_init = source.index("await self._init_dashboard()")
+        # Every saved chat is back before the update work, and the approval writes, begin.
+        barrier = source.index("await self._wait_for_saved_chats()")
+        behind = source.index("self._start_behind_saved_chats()")
+        assert "approval_ready.set()" in inspect.getsource(
+            GatewayOrchestrator._start_behind_saved_chats
+        )
+        assert "await start_dashboard(" in init_dashboard_source
         imported = source.index(
             "from kiro_crew.platform.tree_liveness import hold_running_tree_lock"
         )
         held = source.index("await asyncio.to_thread(hold_running_tree_lock)")
-        signals = source.index("self._install_shutdown_signal_handlers()")
         updates = source.index("asyncio.create_task(self._run_update_checks())")
-        assert ready < approval < imported < held < signals < updates
+        assert dashboard_init < ready < imported < held < barrier < behind < updates
         guarded = next(
             node
             for node in ast.walk(tree)

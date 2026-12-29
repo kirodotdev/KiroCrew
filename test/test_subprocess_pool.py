@@ -29,6 +29,8 @@ from kiro_crew.subprocess_pool.executor import (
     pack_strings,
     unpack_strings,
 )
+from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 _CHILD = pathlib.Path(child_mod.__file__)
@@ -55,6 +57,16 @@ utf8_relaxed_names_only = pytest.mark.skipif(
 @pytest.fixture
 def pool():
     executor = SubprocessPoolExecutor(workers=2)
+    try:
+        yield executor
+    finally:
+        executor.shutdown(wait=False)
+
+
+@pytest.fixture(scope="module")
+def single_worker_pool():
+    # Module-scoped: one interpreter child serves every case that requests it, not one per test.
+    executor = SubprocessPoolExecutor(workers=1, ceiling_secs=600.0)
     try:
         yield executor
     finally:
@@ -143,7 +155,7 @@ class TestResolutionParity:
         target = tmp_path / "target"
         target.mkdir()
         link = tmp_path / "link"
-        link.symlink_to(target)
+        make_dir_link(link, target)
         assert pool.realpath_spellings(str(link)) == _resolved_spellings(str(link))
         assert str(target.resolve()) in pool.realpath_spellings(str(link))
 
@@ -176,10 +188,10 @@ class TestResolutionParity:
         first.mkdir()
         second.mkdir()
         link = tmp_path / "link"
-        link.symlink_to(first)
+        make_dir_link(link, first)
         assert str(first.resolve()) in pool.realpath_spellings(str(link))
         link.unlink()
-        link.symlink_to(second)
+        make_dir_link(link, second)
         answer = pool.realpath_spellings(str(link))
         assert str(second.resolve()) in answer
         assert str(first.resolve()) not in answer
@@ -211,7 +223,7 @@ class TestRelativePathsResolveLikeTheParent:
         secret = tmp_path / "credential-store"
         secret.mkdir()
         link = tmp_path / "link"
-        link.symlink_to(secret)
+        make_dir_link(link, secret)
         monkeypatch.chdir(tmp_path)
         answer = pool.realpath_spellings("link")
         assert str(secret.resolve()) in answer
@@ -313,6 +325,72 @@ class TestFailClosed:
         with pytest.raises(SubprocessPoolUnavailable) as caught:
             pool.submit_op(99, os.fsencode(secret)).result(timeout=60)
         assert "credential-store-name" not in str(caught.value)
+
+
+class TestIdleStop:
+    """A pool nobody asks stops its children, and the next request brings them back."""
+
+    def test_an_idle_pool_stops_its_children_and_the_next_request_respawns_them(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    ) -> None:
+        # The idle period is read off the executor module's own clock; the reaper's
+        # tick and every pipe wait keep real time.
+        clock = ManualClock()
+        clock.install(monkeypatch, executor_mod)
+        executor = SubprocessPoolExecutor(workers=2)
+        target = tmp_path / "real"
+        target.mkdir()
+        try:
+            expected = _resolved_spellings(str(target))
+            answer = executor.realpath_spellings(str(target), timeout=FALLBACK_TIMEOUT_SECS)
+            assert answer == expected
+            wait_until(lambda: executor.live_children() == 2)
+            before = [child.proc for child in executor._children]
+            # The idle period, read off the module so a tree without it fails at the wait.
+            clock.advance(getattr(executor_mod, "_IDLE_STOP_SECS", 60.0))
+            wait_until(
+                lambda: executor.live_children() == 0
+                and all(proc is not None and proc.poll() is not None for proc in before),
+                describe=lambda: f"{executor.live_children()} children live, "
+                f"{sum(p is None or p.poll() is None for p in before)} unexited after idling",
+            )
+            answer = executor.realpath_spellings(str(target), timeout=FALLBACK_TIMEOUT_SECS)
+            assert answer == expected
+            wait_until(lambda: executor.live_children() == 2)
+            assert all(child.proc not in before for child in executor._children)
+        finally:
+            executor.shutdown(wait=False)
+
+    def test_no_pool_stops_its_children_on_its_own_during_a_test_run(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The shared path-resolver pool outlives the test that created it. An idle stop
+        # would SIGKILL its children from the reaper thread inside whichever later test
+        # is running, where a test that patches ``os.kill`` for the whole process takes
+        # those signals as its own.
+        executor = SubprocessPoolExecutor(workers=2)
+        try:
+            # Live and on the ready queue: the only children an idle stop takes.
+            wait_until(
+                lambda: executor.live_children() == 2
+                and all(child.queued for child in executor._children)
+            )
+            child_pids = {child.proc.pid for child in executor._children}
+            signalled: list[int] = []
+            real_kill = os.kill
+
+            def _recording_kill(pid: int, sig: int) -> None:
+                if pid in child_pids:
+                    signalled.append(pid)
+                real_kill(pid, sig)
+
+            monkeypatch.setattr(os, "kill", _recording_kill)
+            # The tick the reaper runs, an hour after the last request.
+            executor._stop_idle_children(time.monotonic() + 3600.0)
+            assert signalled == []
+            assert executor.live_children() == 2
+        finally:
+            executor.shutdown(wait=False)
 
 
 class TestCallerThreadDispatch:
@@ -443,18 +521,100 @@ class TestCallerBudget:
         assert len(destroyed) == 1, (before.keys(), still_held)
         assert destroyed[0].wait(timeout=10.0) is not None
 
+    @staticmethod
+    def _bound_caller_waits(
+        monkeypatch: pytest.MonkeyPatch,
+        executor: SubprocessPoolExecutor,
+        budget: float,
+        clock: ManualClock | None = None,
+    ) -> list[tuple[str, float | None]]:
+        """Record every wait the calling thread makes, refusing one past *budget*.
+
+        The caller blocks in exactly three places: the free-queue lease, ``select`` on
+        the child's pipe, and (where ``select`` cannot watch a pipe) the reader
+        future.  Each is handed a timeout derived from the caller's absolute deadline,
+        so each must be at most *budget* (plus float error from deadline minus clock).
+        A wait with no timeout, a pipe read with no deadline, or one past the budget is
+        refused at once on the calling thread, so the test fails by name instead of
+        hanging on the silent child.  Other threads are left alone.
+
+        With *clock* (a :class:`ManualClock` installed on the executor module) the
+        caller's deadline moves only through the reader wait: that wait still blocks
+        for real for the timeout it was handed, then advances the clock by it.
+        """
+        caller = threading.get_ident()
+        waits: list[tuple[str, float | None]] = []
+
+        def _check(kind: str, timeout: float | None) -> None:
+            if threading.get_ident() != caller:
+                return
+            waits.append((kind, timeout))
+            assert (
+                timeout is not None and timeout <= budget + 1e-6
+            ), f"the caller's {kind} waited {timeout!r}, past its {budget} s budget"
+
+        real_get = executor._free.get
+
+        def _bounded_get(block: bool = True, timeout: float | None = None):
+            _check("lease", timeout)
+            return real_get(block, timeout)
+
+        real_select = executor_mod.select.select
+
+        def _bounded_select(rlist, wlist, xlist, timeout=None):
+            _check("select", timeout)
+            return real_select(rlist, wlist, xlist, timeout)
+
+        real_read = executor_mod._read_exactly
+
+        def _deadlined_read(stream, count, deadline, **kwargs):
+            if threading.get_ident() == caller and executor_mod._CAN_SELECT_PIPES:
+                assert deadline is not None, "the caller read the pipe with no deadline"
+            return real_read(stream, count, deadline, **kwargs)
+
+        real_readers = executor._bounded_readers
+
+        class _BoundedFuture:
+            def __init__(self, future) -> None:
+                self._future = future
+
+            def done(self) -> bool:
+                return self._future.done()
+
+            def result(self, timeout: float | None = None):
+                _check("reader", timeout)
+                try:
+                    return self._future.result(timeout=timeout)
+                finally:
+                    if clock is not None and timeout is not None:
+                        clock.advance(timeout)
+
+        def _submit(fn, *args, **kwargs):
+            return _BoundedFuture(real_readers.submit(fn, *args, **kwargs))
+
+        monkeypatch.setattr(executor._free, "get", _bounded_get)
+        monkeypatch.setattr(executor_mod, "select", types.SimpleNamespace(select=_bounded_select))
+        monkeypatch.setattr(executor_mod, "_read_exactly", _deadlined_read)
+        monkeypatch.setattr(
+            executor,
+            "_bounded_readers",
+            types.SimpleNamespace(submit=_submit, shutdown=real_readers.shutdown),
+        )
+        return waits
+
     def test_a_silent_child_raises_timeout_at_the_callers_budget(
-        self, tmp_path: pathlib.Path
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
     ) -> None:
-        # The ceiling is parked far away so the CALLER's budget is what fires.
+        # The ceiling is parked far away so the CALLER's budget is what fires: every
+        # wait the caller makes is handed at most that budget.
         executor = SubprocessPoolExecutor(
             workers=2, script=self._hanging(tmp_path), ceiling_secs=600.0
         )
         try:
-            started = time.monotonic()
+            waits = self._bound_caller_waits(monkeypatch, executor, budget=1.0)
             with pytest.raises(TimeoutError):
                 executor.call_op(OP_REALPATH_SPELLINGS, b"/x", timeout=1.0)
-            assert time.monotonic() - started < 30.0
+            assert waits and waits[0][0] == "lease", waits
         finally:
             executor.shutdown(wait=False)
 
@@ -623,7 +783,7 @@ class TestCallerBudget:
             executor.shutdown(wait=False)
 
     def test_killed_but_unexited_children_are_bounded_and_a_slot_respawns_below_the_bound(
-        self, tmp_path: pathlib.Path
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # A child killed at its deadline on a wedged mount dies only when its syscall
         # returns -- for a hung mount, maybe never.  Two review findings meet here: the
@@ -658,10 +818,32 @@ class TestCallerBudget:
             assert (
                 slot.proc is None or slot.proc.poll() is not None
             ), "at the bound the slot must not spawn a third process"
-            started = time.monotonic()
-            with pytest.raises(SubprocessPoolUnavailable, match="have not exited"):
-                executor.call_op(OP_REALPATH_SPELLINGS, b"/x", timeout=5.0)
-            assert time.monotonic() - started < 1.0, "exhaustion is reported at once"
+            caller = threading.get_ident()
+            real_get = executor._free.get
+
+            def _refuse_waiting(*args, **kwargs):
+                if threading.get_ident() == caller:
+                    raise AssertionError(
+                        "exhaustion is reported at once: the caller waited on the free queue"
+                    )
+                return real_get(*args, **kwargs)
+
+            class _NoSleepOnCaller:
+                def __getattr__(self, name):
+                    return getattr(time, name)
+
+                def sleep(self, secs):
+                    if threading.get_ident() == caller:
+                        raise AssertionError("exhaustion is reported at once: the caller slept")
+                    time.sleep(secs)
+
+            # The caller may neither wait on the free queue nor sleep: the refusal
+            # comes from the pre-check, not after (part of) its 5 s budget.
+            with monkeypatch.context() as mp:
+                mp.setattr(executor._free, "get", _refuse_waiting)
+                mp.setattr(executor_mod, "time", _NoSleepOnCaller())
+                with pytest.raises(SubprocessPoolUnavailable, match="have not exited"):
+                    executor.call_op(OP_REALPATH_SPELLINGS, b"/x", timeout=5.0)
             executor._unreaped._procs = [types.SimpleNamespace(poll=lambda: 0)]  # one exited
             wait_until(
                 lambda: slot.proc is not None and slot.proc.poll() is None,
@@ -688,18 +870,43 @@ class TestCallerBudget:
             (lost,) = executor._children
             (victim,) = self._spawned(executor).values()
             real_readers = executor._bounded_readers
+            reader_waits: list[float | None] = []
+            readers: list[object] = []
+
+            class _RecordedReader:
+                # The caller's only handle on the reader: every wait on it is recorded.
+                def __init__(self, future) -> None:
+                    self._future = future
+
+                def done(self) -> bool:
+                    return self._future.done()
+
+                def result(self, timeout: float | None = None):
+                    reader_waits.append(timeout)
+                    assert timeout is not None, "the caller waited on the reader unbounded"
+                    return self._future.result(timeout=timeout)
+
+            def _submit(fn, *a, **k):
+                future = real_readers.submit(release.wait)
+                readers.append(future)
+                return _RecordedReader(future)
+
             monkeypatch.setattr(
                 executor,
                 "_bounded_readers",
-                types.SimpleNamespace(
-                    submit=lambda fn, *a, **k: real_readers.submit(release.wait),
-                    shutdown=real_readers.shutdown,
-                ),
+                types.SimpleNamespace(submit=_submit, shutdown=real_readers.shutdown),
             )
-            started = time.monotonic()
             with pytest.raises(SubprocessPoolTimeout):
                 executor.call_op(OP_REALPATH_SPELLINGS, b"/x", timeout=0.3)
-            assert time.monotonic() - started < 1.5, "the caller must not wait on the reader"
+            # The caller waited on the reader once, inside its own budget, and returned
+            # with the reader still blocked: it never waits for the reader to finish.
+            assert len(reader_waits) == 1, f"waited on the reader {reader_waits!r}"
+            # The wait is the budget's absolute deadline minus a clock read; on a coarse
+            # clock that subtraction can round a hair above 0.3, so allow float error.
+            assert (
+                reader_waits[0] is not None and 0.0 <= reader_waits[0] <= 0.3 + 1e-6
+            ), reader_waits
+            assert len(readers) == 1 and not readers[0].done(), "the reader is still blocked"
             (fresh,) = executor._children
             assert fresh is not lost, "the slot object was replaced"
             assert victim in executor._unreaped._procs or victim.poll() is not None
@@ -709,6 +916,58 @@ class TestCallerBudget:
         finally:
             release.set()
             executor.shutdown(wait=False)
+
+    @pytest.mark.xdist_group(name="subprocess_pool_single_worker")
+    def test_an_answer_the_reader_holds_when_the_expired_wait_is_handled_is_returned(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: pathlib.Path,
+        single_worker_pool: SubprocessPoolExecutor,
+    ) -> None:
+        # Windows arm: the caller can handle its expired wait on the reader late (it
+        # gets the GIL back after its deadline) while the reader already holds the
+        # child's answer.  That answer is the child's completed realpath, so it is
+        # returned, and the healthy child and its slot are kept.
+        monkeypatch.setattr(executor_mod, "_CAN_SELECT_PIPES", False)
+        executor = single_worker_pool
+        before = self._spawned(executor)
+        (slot,) = executor._children
+        real_readers = executor._bounded_readers
+        expired: list[float] = []
+
+        class _HandledLate:
+            # What the handler sees when the answer lands after the wait's own last
+            # check: the timed wait reports expiry and the reader holds the answer.
+            def __init__(self, future) -> None:
+                self._future = future
+
+            def done(self) -> bool:
+                return self._future.done()
+
+            def result(self, timeout: float | None = None):
+                if timeout is None:
+                    return self._future.result()
+                self._future.exception(timeout=FALLBACK_TIMEOUT_SECS)
+                expired.append(timeout)
+                raise TimeoutError
+
+        def _submit(fn, *a, **k):
+            return _HandledLate(real_readers.submit(fn, *a, **k))
+
+        monkeypatch.setattr(
+            executor,
+            "_bounded_readers",
+            types.SimpleNamespace(submit=_submit, shutdown=real_readers.shutdown),
+        )
+        try:
+            answer = executor.realpath_spellings(str(tmp_path), timeout=FALLBACK_TIMEOUT_SECS)
+        except SubprocessPoolTimeout:
+            pytest.fail("the answer the reader held was dropped and reported as a timeout")
+        assert len(expired) == 1, "the double never expired the caller's wait"
+        assert str(tmp_path.resolve()) in answer
+        assert executor._children == [slot], "the slot was retired"
+        assert {child.proc.pid for child in executor._children if child.proc} == set(before)
+        assert all(proc.poll() is None for proc in before.values()), "a child was killed"
 
     def test_an_emptied_slot_is_respawned_in_the_background(self, tmp_path: pathlib.Path) -> None:
         # The fork/exec of a replacement interpreter is paid on the reaper thread, not
@@ -748,16 +1007,23 @@ class TestCallerBudget:
         # The request then runs on a pool thread and the CALLER waits with the budget,
         # so a wedge still surfaces as the timeout subclass (charged by the resolver)
         # and the child is destroyed -- not a 20 s freeze followed by an EOF fault.
+        # The executor's clock moves only through the reader wait, so however long
+        # the caller is descheduled after its lease, the deadline is still ahead when
+        # the reader is submitted; the reader wait itself (1 s, refused if unbounded)
+        # stops a lost run.
         monkeypatch.setattr(executor_mod, "_CAN_SELECT_PIPES", False)
         executor = SubprocessPoolExecutor(
             workers=2, script=self._hanging(tmp_path), ceiling_secs=600.0
         )
         try:
-            started = time.monotonic()
             before = self._spawned(executor)
+            clock = ManualClock()
+            clock.install(monkeypatch, executor_mod)
+            waits = self._bound_caller_waits(monkeypatch, executor, budget=1.0, clock=clock)
             with pytest.raises(SubprocessPoolTimeout):
                 executor.call_op(OP_REALPATH_SPELLINGS, b"/x", timeout=1.0)
-            assert time.monotonic() - started < 30.0
+            # The caller waited on the reader with its budget, not on the child.
+            assert [kind for kind, _ in waits] == ["lease", "reader"], waits
             self._assert_leased_child_destroyed(executor, before)
         finally:
             executor.shutdown(wait=False)
@@ -896,17 +1162,85 @@ class TestCallerBudget:
         # With the reaper spawning, that failure has to reach a caller waiting on the
         # ready queue -- and reach it NOW, not when its whole budget has drained.
         def _unspawnable(self: executor_mod._Child) -> subprocess.Popen[bytes]:
+            events.append("spawn failed")
             raise FileNotFoundError("python")
 
+        # The notes are recorded on THIS pool only.  Patching the class would also
+        # record every other live pool's reaper tick (the process-wide path-resolve
+        # pool, an earlier test's pool still winding down), and that pool, with live
+        # children, notes "no marker" before this pool's first spawn.
+        class _Recorded(SubprocessPoolExecutor):
+            def _note_spawn_errors(self) -> None:
+                super()._note_spawn_errors()
+                events.append("marker queued" if self._failed_queued else "no marker")
+
+        events: list[str] = []
         monkeypatch.setattr(executor_mod._Child, "_spawn", _unspawnable)
-        executor = SubprocessPoolExecutor(workers=2, ceiling_secs=600.0)
+        # A bystander pool's tick, run before this pool exists, must not be recorded.
+        bystander = types.SimpleNamespace(
+            _children=[], _qlock=threading.Lock(), _spawn_error=None, _failed_queued=False
+        )
+        executor_mod.SubprocessPoolExecutor._note_spawn_errors(bystander)  # type: ignore[arg-type]
+        executor = _Recorded(workers=2, ceiling_secs=600.0)
         try:
-            started = time.monotonic()
+            # A TimeoutError here would mean the caller waited out its budget; the
+            # OSError means the reaper's verdict reached it first.
             with pytest.raises(FileNotFoundError):
                 executor.call_op(OP_REALPATH_SPELLINGS, b"/x", timeout=5.0)
-            assert time.monotonic() - started < 2.5, "the failure must not cost the budget"
+            # And the verdict is published on the very reaper tick whose spawns failed,
+            # not after further ticks: the first note after a failed spawn queues it.
+            # The caller can see the verdict before the recorder appends the note's
+            # outcome, so wait for that append (a lost-run bound, not a time budget).
+            wait_until(
+                lambda: any(e != "spawn failed" for e in events),
+                timeout=FALLBACK_TIMEOUT_SECS,
+                describe=lambda: f"the reaper never recorded a note: {events}",
+            )
+            first_note = next(i for i, e in enumerate(events) if e != "spawn failed")
+            assert first_note > 0 and events[first_note] == "marker queued", events
             with pytest.raises(FileNotFoundError):  # the marker stays for the next caller
                 executor.call_op(OP_REALPATH_SPELLINGS, b"/x", timeout=5.0)
+        finally:
+            executor.shutdown(wait=False)
+
+    def test_a_spawn_raising_a_non_oserror_is_a_failed_spawn_not_a_dead_reaper(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A spawn that raised anything but ``OSError`` ended the reaper, the only spawn
+        # site, and every later caller waited out its budget on an empty queue.
+        prefix = "test-nonoserror-spawn"
+        real = executor_mod._Child._spawn
+        attempts: list[None] = []
+
+        # Gated on the thread name: the reaper's first tick runs inside ``__init__``,
+        # before the test holds the instance an instance gate would need.  Another
+        # pool's reaper (the patch is class-wide) gets the real spawn.
+        def _broken(self: executor_mod._Child) -> subprocess.Popen[bytes]:
+            if threading.current_thread().name == f"{prefix}-reaper":
+                attempts.append(None)
+                raise AttributeError("'int' object has no attribute 'write'")
+            return real(self)
+
+        monkeypatch.setattr(executor_mod._Child, "_spawn", _broken)
+        executor = SubprocessPoolExecutor(workers=2, ceiling_secs=600.0, thread_name_prefix=prefix)
+        try:
+            with pytest.raises(OSError) as caught:
+                executor.call_op(
+                    OP_REALPATH_SPELLINGS,
+                    b"/x",
+                    timeout=5.0,  # flake-ok: the red case waits out this budget
+                )
+            # Exactly OSError: not the TimeoutError of a drained budget, not the raw type.
+            assert type(caught.value) is OSError, repr(caught.value)
+            assert "AttributeError" in str(caught.value)
+            assert executor._reaper.is_alive(), "the spawn failure ended the reaper"
+            # And a later reaper tick tries the spawn again.
+            seen = len(attempts)
+            wait_until(
+                lambda: len(attempts) > seen,
+                timeout=FALLBACK_TIMEOUT_SECS,
+                describe=lambda: f"the reaper never retried the spawn after {seen} attempts",
+            )
         finally:
             executor.shutdown(wait=False)
 
@@ -1063,7 +1397,7 @@ class TestChildFunctionsInProcess:
         target = tmp_path / "target"
         target.mkdir()
         link = tmp_path / "link"
-        link.symlink_to(target)
+        make_dir_link(link, target)
         spellings = {os.fsdecode(v) for v in child_mod.realpath_spellings(os.fsencode(str(link)))}
         assert spellings == _resolved_spellings(str(link))
 
@@ -1110,7 +1444,7 @@ class TestChildFunctionsInProcess:
         target = tmp_path / "t"
         target.mkdir()
         link = tmp_path / "l"
-        link.symlink_to(target)
+        make_dir_link(link, target)
         raws = [os.fsencode(str(link)), b"\x00bad", os.fsencode(str(tmp_path / "missing"))]
         out = child_mod.realpath_many(raws)
         assert out[0] == os.fsencode(os.path.realpath(str(link)))

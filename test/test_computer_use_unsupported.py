@@ -31,6 +31,7 @@ from kiro_crew.computer_use import enable_state
 from kiro_crew.computer_use import service as service_mod
 from kiro_crew.computer_use import tools as tools_mod
 from kiro_crew.computer_use.backend import (
+    UNKNOWN_PLATFORM_REASON,
     UnsupportedBackend,
     register_computer_use_backend,
     reset_shared_backend,
@@ -41,6 +42,7 @@ from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     PERMISSION_UNSUPPORTED,
     PLATFORM_LINUX,
+    PLATFORM_UNSUPPORTED,
     STATE_KEY_ENABLED,
     ComputerUseUnsupported,
 )
@@ -57,9 +59,6 @@ _MODULE_NAMES = tuple(
 )
 
 
-# ──────────────────────────────────────────────────────────────────────────
-# Import safety
-# ──────────────────────────────────────────────────────────────────────────
 class TestImportSafety:
     @pytest.mark.parametrize("module_name", _MODULE_NAMES)
     def test_every_module_imports_on_any_platform(self, module_name):
@@ -122,7 +121,7 @@ class TestImportSafety:
             macos_ffi.frameworks()
 
     def test_package_contains_no_subprocess_spawn(self):
-        """No spawn node in the package, with THREE audited exceptions.
+        """No spawn node in the package, with SIX audited exceptions.
 
         The in-process ImageIO capture replaced the only ``screencapture``
         shell-out, so nothing in the observation/input path shells out — and a
@@ -143,10 +142,35 @@ class TestImportSafety:
         an OS catalog and then verified — which the sibling tests here and in
         ``test_computer_use_launch.py`` pin structurally. Each also carries a
         ``BENIGN_SPAWNS`` entry in ``test_spawn_audit.py`` with the same reasoning.
+
+        ``launch_linux.py`` is the same verb on Linux, under either driver. Its argv
+        is the Exec line of a root-owned desktop entry, resolved to a root-owned
+        program with every field code removed; the agent supplies only the name that
+        selects the entry. ``test_computer_use_launch_linux.py`` pins that argv, and
+        it carries the same ``BENIGN_SPAWNS`` entry.
+
+        ``private_desktop.py`` starts the private desktop's X server, buses and apps,
+        each under a process-group supervisor (``supervised_tree.spawn_supervised``).
+        Its argv is built from fixed, root-owned programs, and an app's from the same
+        vetted launch target; ``test_computer_use_private_desktop.py`` pins both, and
+        its ``_spawn_tree`` carries a ``BENIGN_SPAWNS`` entry.
+
+        ``ax_trust_probe.py`` reads the Accessibility grant in a new process when this
+        one reads none, because this process keeps its first reading for its whole
+        life. Its argv is fixed (pinned by
+        ``test_the_accessibility_child_spawn_is_a_fixed_module_launch`` below), and its
+        ``_spawn`` carries a ``BENIGN_SPAWNS`` entry.
         """
         # ``os.system`` / ``os.popen`` invoke a SHELL and are forbidden everywhere in
         # the package, exceptions included — there is no legitimate use for either.
-        spawn_exempt = {"overlay.py", "launch_windows.py", "launch_macos.py"}
+        spawn_exempt = {
+            "overlay.py",
+            "launch_windows.py",
+            "launch_macos.py",
+            "launch_linux.py",
+            "private_desktop.py",
+            "ax_trust_probe.py",
+        }
         offenders: list[str] = []
         for path in sorted(_PACKAGE_ROOT.glob("*.py")):
             source = path.read_text(encoding="utf-8")
@@ -177,9 +201,10 @@ class TestImportSafety:
         expected = {
             # Windows: the verified executable, alone.
             "launch_windows.py": "[executable],",
-            # macOS: ``open -a <bundle>``. ``-a`` is what makes it an APPLICATION
-            # launch; ``open <path>`` would open a document with its handler.
-            "launch_macos.py": '[_OPEN_BIN, "-a", bundle_path],',
+            # macOS: ``open -g -a <bundle>``. ``-a`` is what makes it an APPLICATION
+            # launch; ``open <path>`` would open a document with its handler. ``-g`` is
+            # fixed, not caller input: it keeps the new app behind the user's own.
+            "launch_macos.py": '[_OPEN_BIN, "-g", "-a", bundle_path],',
         }
         for name, argv_literal in expected.items():
             source = (_PACKAGE_ROOT / name).read_text(encoding="utf-8")
@@ -191,37 +216,83 @@ class TestImportSafety:
         """The one permitted spawn carries nothing agent-supplied.
 
         Asserted structurally: the argv builder must be exactly
-        ``platform_compat.isolated_python_argv("-P", "-m", OVERLAY_MODULE)``. The only
+        ``platform_compat.isolated_python_argv("-P", "-m", self._module())``, and
+        ``_module`` must answer one of the child module constants: the two cursors, one per
+        platform, and the drawing child of ``annotation.py``. The only
         agent-influenced values in the whole overlay subsystem are numeric
-        coordinates, and they travel as JSON on the child's stdin — a spawn that
+        coordinates (and what is drawn), and they travel as JSON on the child's stdin; a spawn that
         started interpolating anything into its argv would be a new, unreviewed
         injection surface.
         """
-        tree = ast.parse((_PACKAGE_ROOT / "overlay.py").read_text(encoding="utf-8"))
+        nodes = {
+            name: list(ast.walk(ast.parse((_PACKAGE_ROOT / name).read_text(encoding="utf-8"))))
+            for name in ("overlay.py", "annotation.py")
+        }
+        argvs = [
+            ast.unparse(node.value)
+            for node in nodes["overlay.py"]
+            if isinstance(node, ast.Assign)
+            and any(getattr(t, "id", None) == "argv" for t in node.targets)
+        ]
+        assert argvs == ["platform_compat.isolated_python_argv('-P', '-m', self._module())"]
+        chosen = {
+            name: {
+                ast.unparse(answer.value)
+                for node in found
+                if isinstance(node, ast.FunctionDef) and node.name == "_module"
+                for answer in ast.walk(node)
+                if isinstance(answer, ast.Return) and answer.value is not None
+            }
+            for name, found in nodes.items()
+        }
+        assert chosen == {
+            "overlay.py": {"OVERLAY_WIN_MODULE", "OVERLAY_MODULE"},
+            "annotation.py": {"DRAWING_MODULE"},
+        }
+
+    def test_the_accessibility_child_spawn_is_a_fixed_module_launch(self):
+        """The grant read's child carries nothing but this interpreter and its module.
+
+        Asserted on the source, like the overlay's: one argv, built exactly as
+        ``platform_compat.isolated_python_argv("-P", "-m", AX_TRUST_PROBE_MODULE)``,
+        and that module name a string constant naming the file itself.
+        """
+        path = _PACKAGE_ROOT / "ax_trust_probe.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        assigned = {
+            target.id: node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            for target in node.targets
+            if isinstance(target, ast.Name)
+        }
         argvs = [
             ast.unparse(node.value)
             for node in ast.walk(tree)
             if isinstance(node, ast.Assign)
             and any(getattr(t, "id", None) == "argv" for t in node.targets)
         ]
-        assert argvs == ["platform_compat.isolated_python_argv('-P', '-m', OVERLAY_MODULE)"], argvs
+        assert argvs == [
+            "platform_compat.isolated_python_argv('-P', '-m', AX_TRUST_PROBE_MODULE)"
+        ], argvs
+        module = assigned["AX_TRUST_PROBE_MODULE"]
+        assert isinstance(module, ast.Constant), ast.unparse(module)
+        assert module.value == "kiro_crew.computer_use." + path.stem
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Refusals with no driver
-# ──────────────────────────────────────────────────────────────────────────
 @pytest.fixture
 def unsupported_backend(monkeypatch):
     """Pin the process to a driverless platform and install its backend.
 
-    LINUX is the driverless platform: Windows has a read-path driver, so pointing
-    this fixture there would assert a refusal the driver does not give. The
-    Windows read path and its per-verb input refusals are covered in
-    ``test_computer_use_windows_driver.py`` instead.
+    An operating system Kiro Crew does not know is the driverless platform: macOS,
+    Windows and Linux each have a driver (Linux's is covered in
+    ``test_computer_use_linux_driver.py``), so pointing this fixture at any of them
+    would assert a refusal no driver gives.
     """
     monkeypatch.setattr(platform_compat, "IS_MACOS", False)
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
-    monkeypatch.setattr(platform_compat, "IS_LINUX", True)
+    monkeypatch.setattr(platform_compat, "IS_LINUX", False)
     register_computer_use_backend(None)
     reset_shared_backend()
     service_mod.reset_shared_service()
@@ -251,22 +322,21 @@ def enabled_keystone(tmp_path, monkeypatch):
 class TestRefusalsOnUnsupportedPlatform:
     def test_a_driverless_platform_selects_the_shared_unsupported_base(self, unsupported_backend):
         assert isinstance(unsupported_backend, UnsupportedBackend)
-        assert unsupported_backend.platform_id == PLATFORM_LINUX
+        assert unsupported_backend.platform_id == PLATFORM_UNSUPPORTED
 
     def test_status_is_unsupported_with_an_actionable_reason(self, unsupported_backend):
         status = unsupported_backend.status()
         assert status.supported is False
-        # Concrete rather than "not supported": a user should learn what is missing
-        # and a maintainer should find the next implementation step named.
-        assert "AT-SPI" in status.reason
+        # Concrete rather than "not supported": a user should learn what is missing.
+        assert status.reason == UNKNOWN_PLATFORM_REASON
 
-    def test_linux_reason_names_the_wayland_capture_problem(self, monkeypatch):
+    def test_linux_selects_the_built_in_driver(self, monkeypatch):
         monkeypatch.setattr(platform_compat, "IS_MACOS", False)
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
         monkeypatch.setattr(platform_compat, "IS_LINUX", True)
         driver = select_default_backend()
         assert driver.platform_id == PLATFORM_LINUX
-        assert "Wayland" in driver.status().reason
+        assert not isinstance(driver, UnsupportedBackend)
 
     def test_permission_probe_reports_unsupported_not_missing(self, unsupported_backend):
         # "missing" would send the user to a System Settings pane that cannot help.
@@ -299,7 +369,7 @@ class TestRefusalsOnUnsupportedPlatform:
     @pytest.mark.asyncio
     async def test_refusal_names_the_platform(self, unsupported_backend, enabled_keystone):
         result = await tools_mod.dispatch("computer_list_apps", {}, session_key="dashboard:slot1")
-        assert PLATFORM_LINUX in result
+        assert f"({PLATFORM_UNSUPPORTED})" in result
 
     @pytest.mark.asyncio
     async def test_disabled_keystone_beats_the_platform_refusal(
@@ -317,7 +387,7 @@ class TestRefusalsOnUnsupportedPlatform:
         result = await tools_mod.dispatch("computer_list_apps", {}, session_key="dashboard:slot1")
         assert result.startswith(ERROR_PREFIX)
         assert "disabled" in result
-        assert PLATFORM_LINUX not in result
+        assert f"({PLATFORM_UNSUPPORTED})" not in result
 
     @pytest.mark.asyncio
     async def test_unknown_tool_is_refused_before_validation(

@@ -11,10 +11,15 @@ import asyncio
 import json
 import logging
 import os
+import ssl
+import traceback
 from typing import Any
 
 import aiohttp
 import pytest
+from aiohttp.client_reqrep import ConnectionKey
+from multidict import CIMultiDict, CIMultiDictProxy
+from yarl import URL
 
 from kiro_crew.discord import client as dc
 from kiro_crew.discord.client import (
@@ -32,11 +37,15 @@ from kiro_crew.discord.client import (
     _OP_RECONNECT,
     _OP_RESUME,
     DISCORD_MAX_TEXT,
+    DISCORD_OK,
+    DiscordApiResult,
     DiscordClient,
     DiscordInbound,
     DiscordInteraction,
     _resolve_proxy,
 )
+from kiro_crew.http_proxy import ProxyUnavailable
+from kiro_crew.messaging.attachments import Attachment, ingest_attachments
 from kiro_crew.messaging.outbound_files import OutboundFile
 
 _PROXY_VARS = (
@@ -409,11 +418,11 @@ class TestOutboundRest:
         client = _make_client()
         calls: list[tuple[str, str, Any]] = []
 
-        async def _api(method: str, path: str, payload: Any, timeout: int = 30, **_kw: Any) -> Any:
+        async def _api_json(method: str, path: str, payload: Any, **_kw: Any) -> DiscordApiResult:
             calls.append((method, path, payload))
-            return {"id": "t9"}
+            return DiscordApiResult(DISCORD_OK, {"id": "t9"}, status=200)
 
-        monkeypatch.setattr(client, "_api", _api)
+        monkeypatch.setattr(client, "api_json", _api_json)
         result = await client.create_thread_from_message("c1", "m2", "Topic")
 
         assert result == "t9"
@@ -558,6 +567,50 @@ class TestIsThreadChannel:
 
 # ── Attachment download guards ─────────────────────────────────────────────
 
+_SIGNATURE = "SIGNATURE0123456789abcdef"
+_SIGNED_URL = f"https://cdn.discordapp.com/attachments/1/2/a.png?ex=6a01&is=6a00&hm={_SIGNATURE}&"
+_SECRETS = (_SIGNATURE, "hm=", "/attachments/", "proxyuser", "proxypass")
+
+
+def _url_error(url: str, status: int = 502) -> aiohttp.ClientResponseError:
+    """The error aiohttp raises for a response: its text holds the whole URL."""
+    info = aiohttp.RequestInfo(URL(url), "GET", CIMultiDictProxy(CIMultiDict()), URL(url))
+    return aiohttp.ClientResponseError(info, (), status=status, message="Not Found")
+
+
+#: A connection key as aiohttp builds it for a proxied fetch: it holds the proxy's credentials.
+_PROXY_URL = URL("http://proxyuser:proxypass@proxy.example:8080")
+_PROXIED_KEY = ConnectionKey("cdn.discordapp.com", 443, True, True, _PROXY_URL, None, None)
+_BAD_CERT = aiohttp.ClientConnectorCertificateError(_PROXIED_KEY, ssl.SSLCertVerificationError(1))
+_OS_TIMEOUT = TimeoutError(110, "Connection timed out")  # the operating system's: it has an errno
+_REFUSED = aiohttp.ClientConnectorError(
+    _PROXIED_KEY, ConnectionRefusedError(111, "Connection refused")
+)
+_BAD_PROXY = ProxyUnavailable("socks5://proxyuser:proxypass@proxy.example:1080")
+
+
+class _ErrorStatus(FakeResponse):
+    def raise_for_status(self) -> None:  # as aiohttp's own does for an error status
+        raise _url_error(_SIGNED_URL, self.status)
+
+
+def _printed(exc: BaseException) -> str:
+    """What a ``logger.exception`` of *exc* writes: its text and every chained cause."""
+    return "".join(traceback.format_exception(exc))
+
+
+def _failing_client(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> DiscordClient:
+    """A client whose one fetch answers *outcome*: a response, or an error to raise."""
+    client = _make_client()
+    error = outcome if isinstance(outcome, BaseException) else None
+
+    class _Session:
+        def get(self, *_args: Any, **_kwargs: Any) -> _AsyncCM:
+            return _AsyncCM(outcome, enter_error=error)
+
+    _bind_session(client, _Session(), monkeypatch)
+    return client
+
 
 class TestAttachmentDownloadGuards:
     @pytest.mark.asyncio
@@ -595,7 +648,7 @@ class TestAttachmentDownloadGuards:
 
         class _Content:
             async def iter_chunked(self, size: int) -> Any:
-                assert size == 8192
+                assert size == 65536
                 yield b"ab"
                 yield b"cd"
 
@@ -613,6 +666,81 @@ class TestAttachmentDownloadGuards:
         )
         assert dest.read_bytes() == b"abcd"
         assert os.path.realpath(str(dest)) == os.path.realpath(str(tmp_path / "ok.bin"))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [400, 403, 404, 429, 500])
+    async def test_an_error_status_names_the_status_not_the_signed_url(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, status: int
+    ) -> None:
+        client = _failing_client(monkeypatch, _ErrorStatus(status))
+        dest = tmp_path / "a.png"
+        with pytest.raises(ValueError) as caught:
+            await client.download_attachment(_SIGNED_URL, str(dest))
+        assert str(caught.value) == f"Discord attachment download failed (status {status})"
+        assert _SIGNATURE not in _printed(caught.value)
+        assert not dest.exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error",
+        [
+            _url_error(_SIGNED_URL),
+            aiohttp.InvalidURL(_SIGNED_URL),
+            aiohttp.ClientConnectionError(_SIGNED_URL),
+            asyncio.TimeoutError(_SIGNED_URL),
+            _REFUSED,
+            _BAD_PROXY,
+        ],
+        ids=["response-error", "invalid-url", "connection", "timeout", "connect", "proxy"],
+    )
+    async def test_a_transport_error_names_its_class_only(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, caplog: Any, error: BaseException
+    ) -> None:
+        """The reason reaches the chat: no URL, and no host, port or proxy route either."""
+        client = _failing_client(monkeypatch, error)
+        with caplog.at_level(logging.WARNING), pytest.raises(ValueError) as caught:
+            await client.download_attachment(_SIGNED_URL, str(tmp_path / "a.png"))
+        name = type(error).__name__
+        assert str(caught.value) == f"Discord attachment download transport error ({name})"
+        for secret in _SECRETS:
+            assert secret not in _printed(caught.value) + caplog.text
+        # The log alone keeps a connect error's or an unusable proxy's host, port and cause.
+        assert (f"could not connect: {error}" in caplog.text) is (error in (_REFUSED, _BAD_PROXY))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [_BAD_CERT, _OS_TIMEOUT], ids=["certificate", "os-timeout"])
+    async def test_certificate_and_os_timeout_errors_pass_through(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, error: BaseException
+    ) -> None:
+        client = _failing_client(monkeypatch, error)
+        with pytest.raises(type(error)) as caught:
+            await client.download_attachment(_SIGNED_URL, str(tmp_path / "a.png"))
+        assert caught.value is error
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("outcome", "reason"),
+        [
+            (_ErrorStatus(404), "Discord attachment download failed (status 404)"),
+            (_REFUSED, "Discord attachment download transport error (ClientConnectorError)"),
+        ],
+        ids=["status", "connect"],
+    )
+    async def test_a_failed_fetch_leaves_no_url_in_the_log_the_chat_or_the_audit(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: Any, outcome: Any, reason: str
+    ) -> None:
+        client = _failing_client(monkeypatch, outcome)
+        audits: list[tuple[Any, ...]] = []
+        monkeypatch.setattr("kiro_crew.messaging.attachments._audit", lambda *a: audits.append(a))
+        attachment = Attachment(name="a.png", mimetype="image/png", size=4, url=_SIGNED_URL)
+        with caplog.at_level(logging.DEBUG):
+            result = await ingest_attachments(
+                [attachment], download=client.download_attachment, source="discord"
+            )
+        assert result.rejections == [f"[Attachment a.png — {reason}]"]
+        assert audits == [("discord", "discord.attachment_download", "error", "a.png", reason)]
+        assert f"refused attachment a.png: {reason}" in caplog.text
+        assert _SIGNATURE not in caplog.text and "hm=" not in caplog.text
 
 
 # ── Gateway loop ───────────────────────────────────────────────────────────
@@ -1236,9 +1364,9 @@ class TestDispatchNormalization:
             username="zed",
         )
 
-    @pytest.mark.parametrize("kind", [1, 4, 5])
+    @pytest.mark.parametrize("kind", [1, 5])
     def test_unanswerable_interaction_types_are_ignored(self, kind: int) -> None:
-        """PING, autocomplete and modal submit are dropped at the boundary.
+        """PING and modal submit are dropped at the boundary.
 
         Each needs its own callback shape inside Discord's ~3s deadline, so
         forwarding one to a handler that cannot answer it would leave the user's
@@ -1519,6 +1647,7 @@ class TestResolveProxy:
     def test_no_proxy_variables_resolves_to_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         for name in _PROXY_VARS:
             monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", dict)
         assert _resolve_proxy() is None
 
     def test_empty_variable_is_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:

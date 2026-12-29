@@ -13,7 +13,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { ReactElement } from 'react'
 import type { ChatMessage } from '../types'
-import { mergeRenderers, resolveRenderer, type MessageRenderContext, type MessageRenderer } from '../app-sdk/messageRenderers'
+import { defaultMessageRenderers, mergeRenderers, resolveRenderer, type MessageRenderContext, type MessageRenderer } from '../app-sdk/messageRenderers'
 import { createTranscriptRenderers, type TranscriptRendererOptions } from '../pages/chat/transcriptRenderers'
 import ToolCallLine from '../pages/chat/ToolCallLine'
 import StopEventCard from '../pages/chat/StopEventCard'
@@ -83,11 +83,12 @@ describe('the generic tool row', () => {
     expect(el!.type).toBe(ToolCallLine)
     expect(el!.props).toMatchObject({
       slot: 'zzq-slot',
-      running: true,
       disclosure: true,
       disclosureKey: 'zzq-key',
       appInPanel: true,
     })
+    // The row reads its run state from the tool log; the transcript's flag is not forwarded.
+    expect(el!.props).not.toHaveProperty('running')
     expect(el!.props.onFileOpen).toBe(OPTS.onFileOpen)
     expect(el!.props.onDisclosureChange).toBe(OPTS.onToolDisclosureChange)
     // Second argument to ctx.row is the wide-row flag.
@@ -173,7 +174,8 @@ describe('the refined role rows', () => {
 
   it('draws nothing for an inject that stops parsing as a recovery', () => {
     const { ctx } = ctxOf()
-    expect(entryById('recovery_inject').render(msg('inject', { content: 'zzq ordinary' }), ctx)).toBeNull()
+    const entry = defaultMessageRenderers.find(r => r.id === 'recovery_inject')!
+    expect(entry.render(msg('inject', { content: 'zzq ordinary' }), ctx)).toBeNull()
   })
 
   it('draws a workflow completion through its card, wrapped by the host', () => {

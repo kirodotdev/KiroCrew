@@ -17,11 +17,13 @@ no process, on a Claude config directory written under ``tmp_path``.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 
+from kiro_crew.acp import claude_background_calls
 from kiro_crew.acp.claude_background_calls import incomplete_tool_call_ids
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.transport_errors import AcpError
@@ -245,7 +247,11 @@ async def test_the_kind_is_read_from_data_never_from_the_sentence(store, data) -
         pytest.param(_SENTENCE + "toolu_a1, ", (), id="trailing-separator"),
         pytest.param(_SENTENCE + "toolu_a1 and more", (), id="trailing-text"),
         pytest.param("Note: " + _SENTENCE + "toolu_a1", (), id="another-lead"),
-        pytest.param(_SENTENCE + ", ".join(f"toolu_{n}" for n in range(65)), (), id="over-the-cap"),
+        pytest.param(
+            _SENTENCE + ", ".join(f"toolu_{n}" for n in range(65)),
+            tuple(f"toolu_{n}" for n in range(65)),
+            id="65-ids",
+        ),
     ],
 )
 def test_the_ids_are_read_from_the_whole_sentence(message, expected) -> None:
@@ -263,13 +269,243 @@ async def test_another_harness_keeps_the_error(store) -> None:
         await _via_stream_events(client)
 
 
+def _agents(project: Path) -> Path:
+    return project / SESSION / "subagents" / "workflows" / WORKFLOW
+
+
+def _filler(size: int) -> dict:
+    """A row of about *size* bytes that names no call."""
+    return {"type": "user", "message": {"role": "user", "content": "y" * size}}
+
+
+def _calls(count: int, tag: str = "Agent") -> tuple[str, ...]:
+    return tuple(f"toolu_bdrk_01{tag}Call{n:04d}" for n in range(count))
+
+
+def _set_mtime(path: Path, seconds: int) -> None:
+    os.utime(path, (seconds, seconds))
+
+
 @pytest.mark.asyncio
-async def test_a_call_past_the_tail_read_keeps_the_error(store, monkeypatch) -> None:
+@pytest.mark.parametrize("count", [64, 65, 453])
+async def test_any_number_of_background_calls_completes_the_turn(store, count) -> None:
     work, project = store
-    monkeypatch.setattr("kiro_crew.acp.claude_background_calls._TRANSCRIPT_TAIL_BYTES", 512)
-    # The first agent wrote more than the tail after its call.
-    filler = {"type": "user", "message": {"role": "user", "content": "y" * 1024}}
-    _append(project / SESSION / "subagents" / "workflows" / WORKFLOW / "agent-1.jsonl", filler)
+    calls = _calls(count)
+    # Six agents, as in a Workflow, each holding its share of the calls.
+    for agent in range(6):
+        _append(_agents(project) / f"agent-a{agent}.jsonl", *map(_tool_use_row, calls[agent::6]))
+    client, frames = _client(work)
+    _turn(frames, calls)
+
+    await _via_stream_events(client)
+
+    assert client._last_stop_reason == STOP_REASON_END_TURN
+
+
+@pytest.mark.asyncio
+async def test_a_call_in_the_first_line_of_a_large_transcript_completes(store) -> None:
+    work, project = store
+    early = "toolu_bdrk_01LongAgentFirstCallE1"
+    # A long agent's first call, followed by more than the old 1 MiB tail.
+    _append(_agents(project) / "agent-long.jsonl", _tool_use_row(early), *[_filler(1 << 19)] * 3)
+    client, frames = _client(work)
+    _turn(frames, (early, *BACKGROUND_CALLS))
+
+    await _via_stream_events(client)
+
+    assert client._last_stop_reason == STOP_REASON_END_TURN
+
+
+@pytest.mark.asyncio
+async def test_calls_in_the_oldest_of_many_transcripts_complete(store) -> None:
+    work, project = store
+    old = _calls(2, tag="Old")
+    for number, call in enumerate(old):
+        path = _agents(project) / f"agent-old{number}.jsonl"
+        _append(path, _tool_use_row(call))
+        _set_mtime(path, 1_000_000 + number)
+    # Newer than both: 66 transcripts naming none of the calls.
+    for number in range(66):
+        path = project / SESSION / "subagents" / f"agent-new{number}.jsonl"
+        _append(path, _filler(16))
+        _set_mtime(path, 2_000_000 + number)
+    client, frames = _client(work)
+    _turn(frames, old)
+
+    await _via_stream_events(client)
+
+    assert client._last_stop_reason == STOP_REASON_END_TURN
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "last", [None, "cut", "no-newline"], ids=["whole-rows", "cut-row", "row-without-newline"]
+)
+async def test_a_last_line_still_being_written(store, last) -> None:
+    """A row its newline has not reached is never read: its call keeps the error."""
+    work, project = store
+    partial = "toolu_bdrk_01PartialRowCallP1"
+    row = json.dumps(_tool_use_row(partial))
+    with (_agents(project) / "agent-1.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(row[:-3] if last == "cut" else row)
+    client, frames = _client(work)
+    _turn(frames, (*BACKGROUND_CALLS, partial) if last else BACKGROUND_CALLS)
+
+    if last:
+        with pytest.raises(AcpError):
+            await _via_stream_events(client)
+    else:
+        await _via_stream_events(client)
+        assert client._last_stop_reason == STOP_REASON_END_TURN
+
+
+@pytest.mark.asyncio
+async def test_a_row_the_budget_cuts_is_not_read(store, monkeypatch) -> None:
+    """A whole JSON object before the budget's end is not a row until its newline."""
+    work, project = store
+    cut = "toolu_bdrk_01BudgetCutRowCallC1"
+    row = json.dumps(_tool_use_row(cut))
+    path = project / SESSION / "subagents" / "agent-cut.jsonl"
+    path.write_text(row + " " * 2048 + "\n", encoding="utf-8")
+    # Read first, so the budget ends inside its row.
+    _set_mtime(path, 2_000_000_000)
+    monkeypatch.setattr(
+        "kiro_crew.acp.claude_background_calls._MAX_SCAN_BYTES", len(row.encode()) + 16
+    )
+    client, frames = _client(work)
+    _turn(frames, (cut,))
+
+    with pytest.raises(AcpError):
+        await _via_stream_events(client)
+
+
+@pytest.mark.asyncio
+async def test_the_newest_transcripts_are_read_wherever_they_sit(store, monkeypatch) -> None:
+    """The listing keeps the newest files of the whole tree, not the first ones walked."""
+    work, project = store
+    monkeypatch.setattr("kiro_crew.acp.claude_background_calls._MAX_LISTED", 4)
+    for number in range(8):
+        path = project / SESSION / "subagents" / f"agent-root{number}.jsonl"
+        _append(path, _filler(16))
+        _set_mtime(path, 1_000_000 + number)
+    for number in range(1, len(BACKGROUND_CALLS) + 1):
+        _set_mtime(_agents(project) / f"agent-{number}.jsonl", 2_000_000 + number)
+    client, frames = _client(work)
+    _turn(frames, BACKGROUND_CALLS)
+
+    await _via_stream_events(client)
+
+    assert client._last_stop_reason == STOP_REASON_END_TURN
+
+
+def _symlink(link: Path, target: Path) -> None:
+    try:
+        os.symlink(target, link, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks cannot be made here: {exc}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("linked", ["subagents", "transcript"])
+async def test_a_symlink_in_the_tree_is_not_followed(store, tmp_path, linked) -> None:
+    work, project = store
+    subagents = project / SESSION / "subagents"
+    if linked == "subagents":
+        elsewhere = tmp_path / "elsewhere"
+        os.replace(subagents, elsewhere)
+        _symlink(subagents, elsewhere)
+    else:
+        outside = tmp_path / "outside.jsonl"
+        _append(outside, _tool_use_row(OWN_CALL))
+        _symlink(subagents / "agent-linked.jsonl", outside)
+    client, frames = _client(work)
+    _turn(frames, (*BACKGROUND_CALLS, OWN_CALL) if linked == "transcript" else BACKGROUND_CALLS)
+
+    with pytest.raises(AcpError):
+        await _via_stream_events(client)
+
+
+@pytest.mark.asyncio
+async def test_repeated_ids_complete_the_turn(store) -> None:
+    work, _project = store
+    client, frames = _client(work)
+    frames.append(_incomplete(BACKGROUND_CALLS * 3))
+
+    await _via_stream_events(client)
+
+    assert client._last_stop_reason == STOP_REASON_END_TURN
+
+
+@pytest.mark.asyncio
+async def test_one_own_call_among_many_background_ones_still_fails_the_turn(store) -> None:
+    work, project = store
+    calls = _calls(100)
+    _append(_agents(project) / "agent-many.jsonl", *map(_tool_use_row, calls))
+    client, frames = _client(work)
+    _turn(frames, (*calls[:50], OWN_CALL, *calls[50:]))
+
+    with pytest.raises(AcpError) as raised:
+        await _via_stream_events(client)
+
+    assert OWN_CALL in str(raised.value)
+
+
+def test_empty_missing_and_non_file_transcripts_read_nothing(tmp_path) -> None:
+    empty = tmp_path / "agent-empty.jsonl"
+    empty.touch()
+    wanted = {call.encode(): call for call in BACKGROUND_CALLS}
+    for path in (empty, tmp_path / "agent-missing.jsonl", tmp_path):
+        found: set[str] = set()
+        assert claude_background_calls._scan_transcript(str(path), wanted, found, 1 << 20) == 0
+        assert found == set()
+
+
+def test_a_transcript_swapped_for_a_symlink_reads_nothing(tmp_path) -> None:
+    """The leaf is opened without following a link, as if one replaced it after the listing."""
+    if not getattr(os, "O_NOFOLLOW", 0):
+        pytest.skip("this platform has no O_NOFOLLOW")
+    outside = tmp_path / "outside.jsonl"
+    _append(outside, *map(_tool_use_row, BACKGROUND_CALLS))
+    link = tmp_path / "agent-1.jsonl"
+    _symlink(link, outside)
+    wanted = {call.encode(): call for call in BACKGROUND_CALLS}
+    found: set[str] = set()
+
+    assert claude_background_calls._scan_transcript(str(link), wanted, found, 1 << 20) == 0
+    assert found == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named_long", [False, True], ids=["after-it", "in-it"])
+async def test_a_row_over_the_row_limit_is_passed_over(store, monkeypatch, named_long) -> None:
+    """A call in an over-long row keeps the error; the rows after it are still read."""
+    work, project = store
+    monkeypatch.setattr("kiro_crew.acp.claude_background_calls._MAX_ROW_BYTES", 256)
+    long_call, after = "toolu_bdrk_01LongRowCallL1", "toolu_bdrk_01AfterLongRowA1"
+    long_row = _tool_use_row(long_call)
+    long_row["message"]["content"][0]["input"]["file_path"] = "y" * 1024
+    _append(_agents(project) / "agent-1.jsonl", long_row, _tool_use_row(after))
+    client, frames = _client(work)
+    _turn(frames, (*BACKGROUND_CALLS, long_call if named_long else after))
+
+    if named_long:
+        with pytest.raises(AcpError):
+            await _via_stream_events(client)
+    else:
+        await _via_stream_events(client)
+        assert client._last_stop_reason == STOP_REASON_END_TURN
+
+
+@pytest.mark.asyncio
+async def test_a_call_past_the_byte_budget_keeps_the_error(store, monkeypatch) -> None:
+    work, project = store
+    monkeypatch.setattr("kiro_crew.acp.claude_background_calls._MAX_SCAN_BYTES", 4096)
+    for number in range(1, len(BACKGROUND_CALLS) + 1):
+        _set_mtime(_agents(project) / f"agent-{number}.jsonl", 1_000_000 + number)
+    # The newest transcript uses the whole budget before the agents' calls are reached.
+    newest = project / SESSION / "subagents" / "agent-busy.jsonl"
+    _append(newest, *[_filler(1024)] * 8)
+    _set_mtime(newest, 2_000_000)
     client, frames = _client(work)
     _turn(frames, BACKGROUND_CALLS)
 

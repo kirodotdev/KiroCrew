@@ -235,8 +235,8 @@ const CARD_GEOMETRY = () => {
  * is the real card.
  *
  * Only the HEIGHT grows. Width is what every responsive rule here keys on
- * (`max-[900px]`, `max-[600px]`, `sm:`), so the narrow stack a 320px scene
- * exists to photograph is exactly what it still photographs.
+ * (the card's `@container` column count, `sm:`), so the narrow stack a 320px
+ * scene exists to photograph is exactly what it still photographs.
  */
 async function frameCard(page, card, name, { pill }) {
   let geom = null

@@ -8,13 +8,18 @@ version fallback, and ``_get_probe_timeout``.
 from __future__ import annotations
 
 import asyncio
+import errno
+import gzip
 import json
 import logging
 import os
 import subprocess
 import sys
+import tracemalloc
+import zlib
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
 from aiohttp import web
 from mcp_discovery_helpers import (  # noqa: F401 -- the autouse fixture registers by import
@@ -127,6 +132,7 @@ class TestProbeRemote:
         tools_resp = MagicMock()
         tools_resp.status = 200
         tools_resp.content_type = "application/json"
+        tools_resp.headers = {}
         tools_resp.json = AsyncMock(
             return_value={
                 "jsonrpc": "2.0",
@@ -174,6 +180,7 @@ class TestProbeRemote:
         tools_resp = MagicMock()
         tools_resp.status = 200
         tools_resp.content_type = "application/json"
+        tools_resp.headers = {}
         tools_resp.json = AsyncMock(
             return_value={"jsonrpc": "2.0", "id": 2, "result": {"tools": []}}
         )
@@ -697,6 +704,60 @@ class TestProbeRemote:
         assert result.status == "error"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("cause", "in_words"),
+        [
+            (ConnectionRefusedError(errno.ECONNREFUSED, "Connect call failed"), True),
+            (
+                OSError(
+                    f"Multiple exceptions: [Errno {errno.ECONNREFUSED}] refused, "
+                    f"[Errno {errno.EADDRNOTAVAIL}] no such address"
+                ),
+                True,
+            ),
+            (OSError("Multiple exceptions: [WinError 1225] refused, [WinError 1231] x"), True),
+            (OSError("Multiple exceptions: [WinError 10061] refused, [WinError 10051] x"), True),
+            (
+                OSError(
+                    f"Multiple exceptions: [Errno {errno.ENETUNREACH}] no network, "
+                    f"[Errno {errno.EHOSTUNREACH}] no route"
+                ),
+                False,
+            ),
+            (OSError("Multiple exceptions: [WinError 1231] x, [WinError 1232] y"), False),
+        ],
+        ids=[
+            "refused",
+            "one-of-two-refused",
+            "windows-overlapped",
+            "windows-winsock",
+            "none-refused",
+            "windows-none-refused",
+        ],
+    )
+    async def test_a_refused_connection_is_said_in_words(
+        self, cause: OSError, in_words: bool
+    ) -> None:
+        """A refusal names the address; any other failure keeps the HTTP library's text."""
+        server = McpServerInfo(name="remote", url="http://localhost:8811/mcp")
+        refused = aiohttp.ClientConnectorError(MagicMock(host="localhost", port=8811), cause)
+        mock_session = MagicMock()
+        mock_session.post = MagicMock(side_effect=refused)
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=mock_session):
+            result = await _probe_remote(server)
+
+        assert result.status == "error"
+        assert result.error == (
+            "Nothing answers at localhost:8811. "
+            "Check the address and that the server is running, then test again."
+            if in_words
+            else str(refused)
+        )
+
+    @pytest.mark.asyncio
     async def test_probe_dispatches_to_remote(self) -> None:
         """probe_server dispatches to _probe_remote for url-based servers."""
         server = McpServerInfo(name="remote", url="https://example.com/mcp")
@@ -1097,6 +1158,30 @@ class TestProtocolVersionNegotiation:
         assert (result.status, result.error) == ("error", "boom")
         assert session.post.call_count == 1
 
+    @pytest.mark.asyncio
+    async def test_an_answered_error_is_marked_refused(self) -> None:
+        server = McpServerInfo(name="remote", url="https://example.com/mcp")
+        boom = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "sign in"}}
+        session = self._session([_http_reply(200, boom)])
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=session):
+            result = await _probe_remote(server)
+
+        assert (result.status, result.probe_mode) == ("error", "refused")
+
+    @pytest.mark.asyncio
+    async def test_a_tools_list_error_is_marked_refused(self) -> None:
+        server = McpServerInfo(name="remote", url="https://example.com/mcp")
+        ok = {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}
+        denied = {"jsonrpc": "2.0", "id": 2, "error": {"code": -32001, "message": "sign in"}}
+        session = self._session([_http_reply(200, ok), _http_reply(202), _http_reply(200, denied)])
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=session):
+            result = await _probe_remote(server)
+
+        assert (result.status, result.error) == ("error", "tools/list: sign in")
+        assert result.probe_mode == "refused"
+
 
 _REFUSED_ADDRESS = "URL host is a link-local or metadata address, or does not resolve"
 
@@ -1334,6 +1419,7 @@ class TestProbeRemoteRejectsNonPublicUrls:
         tools_resp = MagicMock()
         tools_resp.status = 200
         tools_resp.content_type = "application/json"
+        tools_resp.headers = {}
         tools_resp.json = AsyncMock(
             return_value={"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "search"}]}}
         )
@@ -1472,6 +1558,113 @@ class TestProbeRemoteAgainstLoopbackStubs:
 
         assert result.status == "ok", result.error
         assert result.tools == ["app_tool"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("content_type", ["application/json", "text/event-stream"])
+    async def test_an_answer_over_the_limit_is_dropped_before_it_is_read_whole(
+        self, monkeypatch, content_type
+    ) -> None:
+        """The stub would send 60 MB; the probe stops at the limit and closes the
+        connection, so the stub sees its own write fail and never sends the rest."""
+        from kiro_crew import link_unfurl as lu
+        from kiro_crew import mcp_discovery
+
+        monkeypatch.setattr(lu, "pinned_connector", _real_pinned_connector)
+        monkeypatch.setattr(mcp_discovery, "MAX_STREAM_CHARS", 1_000_000, raising=False)
+        sent: list[int] = []
+
+        async def _huge(request: web.Request) -> web.StreamResponse:
+            resp = web.StreamResponse(headers={"Content-Type": content_type})
+            await resp.prepare(request)
+            for _ in range(60):
+                await resp.write(b"x" * 1_000_000)
+                sent.append(1)
+            return resp
+
+        runner, port = await _start_loopback_stub(_huge)
+        try:
+            result = await _probe_remote(
+                McpServerInfo(name="huge", url=f"http://127.0.0.1:{port}/mcp")
+            )
+        finally:
+            await runner.cleanup()
+
+        assert (result.status, result.error) == ("error", "the server's answer is over 1 MB")
+        assert len(sent) < 40
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("members", [1, 64])
+    async def test_a_compressed_answer_is_counted_as_it_grows(self, monkeypatch, members) -> None:
+        """64 MB of one letter arrives as 64 KB. The probe asks for no compression, and
+        a server that compresses anyway is read a piece at a time: nothing over one
+        piece past the limit is ever held, however many gzip members it comes in."""
+        from kiro_crew import link_unfurl as lu
+        from kiro_crew import mcp_discovery
+
+        monkeypatch.setattr(lu, "pinned_connector", _real_pinned_connector)
+        monkeypatch.setattr(mcp_discovery, "MAX_STREAM_CHARS", 1_000_000, raising=False)
+        packed = gzip.compress(b"x" * (64_000_000 // members)) * members
+        asked: list[str] = []
+
+        async def _bomb(request: web.Request) -> web.Response:
+            asked.append(request.headers.get("Accept-Encoding", ""))
+            return web.Response(
+                body=packed,
+                headers={"Content-Type": "application/json", "Content-Encoding": "gzip"},
+            )
+
+        runner, port = await _start_loopback_stub(_bomb)
+        tracemalloc.start()
+        try:
+            result = await _probe_remote(
+                McpServerInfo(name="bomb", url=f"http://127.0.0.1:{port}/mcp")
+            )
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+            await runner.cleanup()
+
+        assert (result.status, result.error) == ("error", "the server's answer is over 1 MB")
+        assert asked == ["identity"]
+        assert peak < 16_000_000
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("coding", "pack"),
+        [
+            ("gzip", gzip.compress),
+            ("gzip", lambda body: gzip.compress(body[:9]) + gzip.compress(body[9:])),
+            ("deflate", zlib.compress),
+            ("deflate", lambda body: zlib.compress(body) + b"left over"),
+        ],
+        ids=["gzip", "gzip-in-two-members", "deflate", "deflate-and-more"],
+    )
+    async def test_a_server_that_compresses_anyway_still_connects(
+        self, monkeypatch, coding, pack
+    ) -> None:
+        from kiro_crew import link_unfurl as lu
+
+        monkeypatch.setattr(lu, "pinned_connector", _real_pinned_connector)
+
+        async def _packed(request: web.Request) -> web.Response:
+            body = await request.json()
+            result = {"tools": [{"name": "packed_tool"}]} if body["method"] == "tools/list" else {}
+            reply = {"jsonrpc": "2.0", "id": body.get("id"), "result": result}
+            return web.Response(
+                body=pack(json.dumps(reply).encode()),
+                headers={"Content-Type": "application/json", "Content-Encoding": coding},
+            )
+
+        runner, port = await _start_loopback_stub(_packed)
+        try:
+            result = await _probe_remote(
+                McpServerInfo(name="packed", url=f"http://127.0.0.1:{port}/mcp")
+            )
+        finally:
+            await runner.cleanup()
+
+        assert (result.status, result.error) == ("ok", "")
+        assert result.tools == ["packed_tool"]
 
     @pytest.mark.asyncio
     async def test_a_redirect_is_reported_and_its_target_is_never_contacted(

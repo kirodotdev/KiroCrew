@@ -637,6 +637,8 @@ class TestPatchRejectionLeavesStateIntact:
 class _RefreshingState(_State):
     """``_State`` plus the refresh hook a successful PATCH calls on its way out."""
 
+    _agent_folder_signatures: dict = {}
+
     def push_refresh(self, kind: str) -> None:
         pass
 

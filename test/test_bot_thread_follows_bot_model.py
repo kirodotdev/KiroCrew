@@ -12,6 +12,7 @@ The REAL ``_run_chat`` runs against the mocked session boundary of
 
 from __future__ import annotations
 
+import asyncio
 import unittest.mock
 
 import pytest
@@ -70,10 +71,10 @@ def _next_turn(state, client) -> None:
     _set_stream(client, [_complete()])
 
 
-def _bot_thread(tmp_path, _runner_config):
+async def _bot_thread(tmp_path, _runner_config):
     cfg = _config(tmp_path, crew_model=CREW_PIN, default="auto")
     _runner_config(cfg)
-    _grant_researcher(cfg)
+    await asyncio.to_thread(_grant_researcher, cfg)
     state, client = _turn_state(tmp_path)
     # The backend reports the model it serves, as a live session does.
     client.client._model = CREW_PIN
@@ -84,7 +85,7 @@ def _bot_thread(tmp_path, _runner_config):
 
 @pytest.mark.asyncio
 async def test_an_engine_switch_lasts_until_the_next_fresh_start(tmp_path, _runner_config):
-    _cfg, state, client, slot = _bot_thread(tmp_path, _runner_config)
+    _cfg, state, client, slot = await _bot_thread(tmp_path, _runner_config)
     await _drive(state, slot)
     assert _requested(state) == CREW_PIN
 
@@ -102,7 +103,7 @@ async def test_an_engine_switch_lasts_until_the_next_fresh_start(tmp_path, _runn
 
 @pytest.mark.asyncio
 async def test_a_pick_in_a_bot_thread_wins_and_takes_the_promotion(tmp_path, _runner_config):
-    _cfg, state, client, slot = _bot_thread(tmp_path, _runner_config)
+    _cfg, state, client, slot = await _bot_thread(tmp_path, _runner_config)
     slot.model = SLOT_PIN
     client.client._model = SLOT_PIN
     await _drive(state, slot)
@@ -120,7 +121,7 @@ async def test_a_pick_in_a_bot_thread_wins_and_takes_the_promotion(tmp_path, _ru
 
 @pytest.mark.asyncio
 async def test_a_bot_model_change_reaches_the_next_turn(tmp_path, _runner_config):
-    cfg, state, client, slot = _bot_thread(tmp_path, _runner_config)
+    cfg, state, client, slot = await _bot_thread(tmp_path, _runner_config)
     await _drive(state, slot)
     assert slot.model == ""
 

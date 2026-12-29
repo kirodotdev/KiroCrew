@@ -5,7 +5,7 @@
 // the same `limit` the Billing card divides by; it is not clamped at 100%; and
 // it is a dash, never "0%", when there is no allowance to divide by.
 //
-import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach, onTestFinished } from 'vitest'
 import { render, screen, waitFor, cleanup, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { NormalizedUsage } from '../providers'
@@ -84,6 +84,7 @@ async function phoneLines(): Promise<string[]> {
   return within(table).getAllByRole('row').filter(r => r.hasAttribute('data-phone-line')).map(r => r.textContent ?? '')
 }
 
+beforeEach(() => { current = usage([], null) })
 afterEach(() => cleanup())
 
 describe('UsageTab Daily History credits columns (#3371)', () => {
@@ -221,5 +222,23 @@ describe('UsageTab counts and dates in the app language', () => {
     current = usage([{ date: '2026-02-30', sessions: 1, messages: 1, toolCalls: 0, credits: 1 }], null)
     mount()
     expect((await rows())[0][0]).toBe('2026-02-30')
+  })
+})
+
+describe('UsageTab period card activity line', () => {
+  it('uses the singular for one message and one tool call', async () => {
+    const u = usage([], null)
+    current = { ...u, sessions: { ...u.sessions, today: { sessions: 1, messages: 1, toolCalls: 1 } } }
+    mount()
+    expect(await screen.findByText('1 msg / 1 tool')).toBeInTheDocument()
+  })
+
+  it('picks the Russian plural form for each count', async () => {
+    onTestFinished(async () => { await i18next.changeLanguage('en') })
+    await i18next.changeLanguage('ru')
+    const u = usage([], null)
+    current = { ...u, sessions: { ...u.sessions, today: { sessions: 3, messages: 5, toolCalls: 2 } } }
+    mount()
+    expect(await screen.findByText('5 сообщ. / 2 инструмента')).toBeInTheDocument()
   })
 })

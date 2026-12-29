@@ -5,7 +5,7 @@
  */
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { renderWithProviders } from './helpers'
+import { createConnectedTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 import { REMOTE_CREW_WINDOWS_GUIDE_URL } from '../pages/settings/RemoteCrewWindowsNotice'
 import { __resetErrorJournalForTests } from '../utils/errorReport'
@@ -30,6 +30,8 @@ vi.mock('../api/client', () => {
     ApiError,
     isAuthExpiredError: () => false,
     api: {
+      // The relay viewer is off here (its route 404s), so its list stays hidden.
+      relayViewerCrews: vi.fn(async () => { throw new ApiError(404, 'off', JSON.stringify({ code: 'RELAY_VIEWER_OFF' })) }),
       listInstances: vi.fn(),
       addInstance: vi.fn(),
       connectInstance: vi.fn(),
@@ -72,8 +74,8 @@ const AWS_EC2_ROW = {
 
 async function openSetup() {
   const u = userEvent.setup()
-  renderWithProviders(<RemoteCrewPanel />)
-  await u.click(await screen.findByRole('radio', { name: /Set up a new one/i }))
+  renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+  await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
   return screen.findByRole('heading', { name: /Cloud crews can’t launch from this Windows dashboard/i })
 }
 
@@ -137,8 +139,8 @@ describe('RemoteCrewPanel Set-up tab on a Windows gateway', () => {
       session_manager_plugin: true, note: '', detail: '',
     })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
-    await u.click(await screen.findByRole('radio', { name: /Set up a new one/i }))
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+    await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     expect(await screen.findByRole('button', { name: /^Launch$/i })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: /Windows dashboard/i })).not.toBeInTheDocument()
   })

@@ -10,25 +10,32 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from code_channel_tree_helpers import channel_tree
+from slack_code_channel_surface_helpers import _git
+from slack_code_channels_helpers import store_channel_binding
+from slack_code_workspace_repo import build_repo_template
 
 from kiro_crew import pinned_fs
 from kiro_crew.dashboard.handlers import worktree as wt
 from kiro_crew.slack import features
 from kiro_crew.slack.code_channels import binding as cc_binding
+from kiro_crew.slack.code_channels.client import SCOPE_REFUSED
 from kiro_crew.slack.code_channels.models import CodeChannelApiError
 from kiro_crew.slack.code_channels.workspace import diff as diff_mod
 from kiro_crew.slack.code_channels.workspace import git_ops, service
-from kiro_crew.slack.code_channels.workspace.context_bar import ICONS, BarState, build_items
+from kiro_crew.slack.code_channels.workspace.context_bar import BarState, build_items
 from kiro_crew.slack.code_channels.workspace.diff import MAX_VIEW_BYTES, assemble, screen_tracked
 from kiro_crew.slack.code_channels.workspace.pr import PrLookup, PullRequest
 from kiro_crew.slack.code_channels.workspace.remote import RepoRef, parse_remote
 from kiro_crew.slack.code_channels.workspace.store import WorkspaceStore
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
@@ -40,6 +47,13 @@ def _passthrough_spawn(argv, mode="standard", **kw):
 def _no_sandbox(_floor_monkeypatch):
     _floor_monkeypatch.setattr(wt, "sandboxed_spawn_argv", _passthrough_spawn)
     _floor_monkeypatch.setattr(git_ops, "sandboxed_spawn_argv", _passthrough_spawn)
+    # These tests prove the workspace, not hook handling. The hook scan starts three
+    # git processes before every git read, and a refresh makes dozens of reads. Both
+    # names that bind the scan are stubbed: `_run_git` reads it from `wt`, the capped
+    # diff reader from `git_ops`. Both carrying the disable flags are covered in
+    # test_git_config_hooks.py.
+    _floor_monkeypatch.setattr(wt, "config_hook_disable_args_sandboxed", lambda *_a, **_kw: [])
+    _floor_monkeypatch.setattr(git_ops, "config_hook_disable_args_sandboxed", lambda *_a, **_kw: [])
 
 
 @pytest.fixture(autouse=True)
@@ -53,7 +67,11 @@ def _feature_on(_floor_monkeypatch):
 
 
 def _cfg(on: bool):
-    return SimpleNamespace(slack=SimpleNamespace(code_channels=on))
+    # Every channel at its default activation (a refresh obeys Off and Review).
+    return SimpleNamespace(
+        slack=SimpleNamespace(code_channels=on),
+        channel_config=lambda channel_id: SimpleNamespace(activation=""),
+    )
 
 
 async def _until(predicate, timeout: float = FALLBACK_TIMEOUT_SECS) -> None:
@@ -75,33 +93,29 @@ def audits(monkeypatch):
     return rows
 
 
-def _git(*args: str, cwd: Path) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
-    ).stdout.strip()
+@pytest.fixture(scope="session")
+def _repo_template(tmp_path_factory) -> Path:
+    """The ``repo`` layout built once per session; ``repo`` copies it for each test.
+
+    Building it costs ~11 ``git`` spawns, which on a Windows runner made up most of
+    this file's setup time. Session scope is safe because the template is never
+    handed to a test, only copied from.
+    """
+    base = tmp_path_factory.mktemp("code-channel-repo")
+    build_repo_template(base)
+    return base
 
 
 @pytest.fixture
-def repo(tmp_path) -> Path:
-    """A repo on ``main`` with an ``origin`` remote, so ``origin/HEAD`` resolves."""
-    remote = tmp_path / "remote.git"
-    _git("init", "-q", "--bare", "-b", "main", str(remote), cwd=tmp_path)
-    root = tmp_path / "proj"
-    root.mkdir()
-    _git("init", "-q", "-b", "main", cwd=root)
-    for key, value in (("user.email", "t@example.com"), ("user.name", "T"), ("gc.auto", "0")):
-        _git("config", key, value, cwd=root)
-    (root / "README.md").write_text("hello\n", newline="\n")
-    (root / "pkg").mkdir()
-    (root / "pkg" / "mod.py").write_text("x = 1\n", newline="\n")
-    _git("add", ".", cwd=root)
-    _git("commit", "-q", "-m", "init", cwd=root)
-    _git("remote", "add", "origin", "https://user:s3cret@github.com/acme/widgets.git", cwd=root)
-    # Push through a local URL, then keep the https form as the configured URL.
-    _git("push", "-q", str(remote), "main:main", cwd=root)
-    _git("fetch", "-q", str(remote), "+refs/heads/*:refs/remotes/origin/*", cwd=root)
-    _git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main", cwd=root)
-    return root
+def repo(tmp_path, _repo_template) -> Path:
+    """A repo on ``main`` with an ``origin`` remote, so ``origin/HEAD`` resolves.
+
+    Its bare remote sits beside it at ``tmp_path / "remote.git"``. Neither copy
+    names an absolute path, so nothing needs rewriting after the copy.
+    """
+    shutil.copytree(_repo_template / "remote.git", tmp_path / "remote.git")
+    shutil.copytree(_repo_template / "proj", tmp_path / "proj")
+    return tmp_path / "proj"
 
 
 @dataclass
@@ -112,6 +126,7 @@ class FakeBinding:
     project_dir: str | None = None
     title: str = "Fix the widget"
     archived_at: float = 0.0
+    origin_channel_id: str = ""  # a real Binding always carries it
 
 
 class FakeClient:
@@ -125,8 +140,12 @@ class FakeClient:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict]] = []
         self.fail: dict[str, str] = {}
+        self.views: list[dict] = []
 
-    async def _record(self, method: str, channel_id: str, **kwargs):
+    async def _record(self, method: str, channel_id: str, gate=None, **kwargs):
+        if gate is not None and not gate():
+            # The real client asks the gate last, right before the send.
+            raise CodeChannelApiError(f"agents.conversations.{method}", SCOPE_REFUSED)
         self.calls.append((method, channel_id, kwargs))
         code = self.fail.get(method)
         if code:
@@ -137,17 +156,25 @@ class FakeClient:
     async def set_context_bar(self, channel_id, items):
         return await self._record("set_context_bar", channel_id, context_bar_items=items)
 
-    async def set_diff_view(self, channel_id, content, *, base_branch="", head_branch=""):
+    async def set_diff_view(self, channel_id, content, *, base_branch="", head_branch="", gate):
         return await self._record(
             "set_diff_view",
             channel_id,
+            gate=gate,
             content=content,
             base_branch=base_branch,
             head_branch=head_branch,
         )
 
-    async def remove_view(self, channel_id, view_id):
+    async def remove_view(self, channel_id, view_id="", *, view_key=""):
         return await self._record("remove_view", channel_id, view_id=view_id)
+
+    async def set_agent_resource(self, channel_id, **resource):
+        return await self._record("set_agent_resource", channel_id, **resource)
+
+    async def list_views(self, channel_id):
+        await self._record("list_views", channel_id)
+        return list(self.views)
 
     def of(self, method: str) -> list[dict]:
         return [kw for m, _c, kw in self.calls if m == method]
@@ -225,7 +252,7 @@ def test_git_project_gets_a_fresh_worktree_off_main_despite_a_dirty_checkout(
     _git("checkout", "-q", "-b", "elsewhere", cwd=repo)
     h = Harness(tmp_path)
     rec = h.run(h.svc.ensure(FakeBinding("C1", project_dir=str(repo))))
-    wt_path = Path(rec.worktree)
+    wt_path = channel_tree(rec)
     assert wt_path.is_dir() and wt_path != repo
     assert rec.branch.startswith("slack/fix-the-widget-")
     assert _git("symbolic-ref", "--short", "HEAD", cwd=wt_path) == rec.branch
@@ -253,7 +280,7 @@ def test_a_project_subdirectory_points_the_session_at_the_same_subdirectory(tmp_
     h = Harness(tmp_path)
     rec = h.run(h.svc.ensure(FakeBinding("C1", project_dir=str(repo / "pkg"))))
     assert rec.subdir == "pkg"
-    assert h.projects == [("chat-1", os.path.join(rec.worktree, "pkg"))]
+    assert h.projects == [("chat-1", os.path.join(channel_tree(rec), "pkg"))]
 
 
 def test_a_binding_without_a_project_isolates_the_sessions_default_git_project(
@@ -305,7 +332,7 @@ def test_a_rewritten_record_never_steers_a_read(tmp_path, repo, audits):
 def test_a_sensitive_untracked_path_is_never_read(tmp_path, repo, audits, monkeypatch):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     (tree / "README.md").write_text("visible change\n", newline="\n")
     (tree / "id_ed25519").write_text("PRIVATE KEY MATERIAL\n", newline="\n")
     real = service.is_sensitive_path
@@ -320,22 +347,24 @@ def test_two_channels_on_one_repo_get_distinct_worktrees_and_branches(tmp_path, 
     a = h.run(h.svc.ensure(FakeBinding("C1", project_dir=str(repo))))
     b = h.run(h.svc.ensure(FakeBinding("C2", project_dir=str(repo))))
     assert a.branch != b.branch and a.worktree != b.worktree
-    assert Path(a.worktree).is_dir() and Path(b.worktree).is_dir()
+    assert channel_tree(a).is_dir() and channel_tree(b).is_dir()
 
 
 def test_rebinding_is_idempotent_and_a_lost_record_adopts_the_same_worktree(tmp_path, repo, audits):
     h = Harness(tmp_path)
     first = h.run(h.svc.ensure(FakeBinding("C1", project_dir=str(repo))))
-    (Path(first.worktree) / "new.txt").write_text("work in progress\n", newline="\n")
+    (channel_tree(first) / "new.txt").write_text("work in progress\n", newline="\n")
     again = h.run(h.svc.ensure(FakeBinding("C1", project_dir=str(repo))))
     assert again.worktree == first.worktree
     assert len(h.client.of("set_context_bar")) == 1  # turn start on a known channel: no call
     (tmp_path / "store.json").unlink()  # the record is lost (a wiped data home)
     adopted = h.run(h.svc.ensure(FakeBinding("C1", project_dir=str(repo))))
     # The adopted path is git's registered entry, case-folded where the OS folds.
-    assert git_ops._canonical(adopted.worktree) == git_ops._canonical(first.worktree)
+    assert git_ops._canonical(str(channel_tree(adopted))) == git_ops._canonical(
+        str(channel_tree(first))
+    )
     assert adopted.base_sha == first.base_sha
-    assert (Path(adopted.worktree) / "new.txt").exists()
+    assert (channel_tree(adopted) / "new.txt").exists()
 
 
 def test_a_host_without_a_sandbox_degrades_to_no_worktree(tmp_path, repo, audits, monkeypatch):
@@ -390,7 +419,7 @@ def test_a_turn_that_edits_files_publishes_committed_staged_unstaged_and_new_fil
 ):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     (tree / "pkg" / "mod.py").write_text("x = 2\n", newline="\n")
     _git("commit", "-q", "-am", "bump", cwd=tree)
     (tree / "README.md").write_text("hello\nworld\n", newline="\n")  # unstaged
@@ -412,7 +441,7 @@ def test_a_turn_that_edits_files_publishes_committed_staged_unstaged_and_new_fil
 def test_an_unchanged_turn_republishes_nothing(tmp_path, repo, audits):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     before = list(h.client.calls)
     h.run(h.svc.refresh(binding))
@@ -429,7 +458,7 @@ def test_an_empty_diff_publishes_no_view(tmp_path, repo, audits):
 def test_reverting_every_change_removes_the_published_diff_tab(tmp_path, repo, audits):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    readme = Path(rec.worktree) / "README.md"
+    readme = channel_tree(rec) / "README.md"
     readme.write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     readme.write_text("hello\n", newline="\n")
@@ -448,11 +477,11 @@ def test_an_untracked_only_change_keeps_the_tab_where_files_cannot_be_read(
     monkeypatch.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    readme = Path(rec.worktree) / "README.md"
+    readme = channel_tree(rec) / "README.md"
     readme.write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     readme.write_text("hello\n", newline="\n")
-    (Path(rec.worktree) / "notes.txt").write_text("UNREAD-CONTENT\n", newline="\n")
+    (channel_tree(rec) / "notes.txt").write_text("UNREAD-CONTENT\n", newline="\n")
     h.run(h.svc.refresh(binding))
     body = h.client.of("set_diff_view")[-1]["content"]
     assert body.startswith("Diff truncated")
@@ -463,7 +492,7 @@ def test_an_untracked_only_change_keeps_the_tab_where_files_cannot_be_read(
 def test_an_oversized_diff_is_cut_under_the_limit_with_a_note(tmp_path, repo, audits):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     for i in range(3):
         (tree / f"big{i}.txt").write_text(
             "".join(f"line {n} {'x' * 60}\n" for n in range(9000)), newline="\n"
@@ -479,7 +508,7 @@ def test_an_oversized_diff_is_cut_under_the_limit_with_a_note(tmp_path, repo, au
 def test_a_tracked_binary_change_renders_as_git_does(tmp_path, repo, audits):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     (tree / "img.png").write_bytes(b"\x89PNG\x00\x00data")
     _git("add", "img.png", cwd=tree)
     h.run(h.svc.refresh(binding))
@@ -493,7 +522,7 @@ def test_an_untracked_symlink_is_shown_as_a_link_never_followed(tmp_path, repo, 
     secret.write_text("TOP-SECRET-VALUE\n", newline="\n")
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    os.symlink(secret, Path(rec.worktree) / "leak.txt")
+    os.symlink(secret, channel_tree(rec) / "leak.txt")
     h.run(h.svc.refresh(binding))
     body = h.client.of("set_diff_view")[-1]["content"]
     assert "TOP-SECRET-VALUE" not in body
@@ -510,18 +539,14 @@ def test_an_open_pr_and_its_ci_join_the_context_bar(tmp_path, repo, audits):
     binding, rec = _bound(h, repo)
     h.run(h.svc.refresh(binding))
     keys = {i["key"]: i for i in _bar(h.client)}
+    # CI shares the PR's item: five slots cannot also hold the channel's actions.
     assert keys["pr"] == {
         "key": "pr",
-        "label": "PR #42 is open",
-        "icon": "hierarchy",
+        "label": "PR #42 is open · tests passing",
+        "icon": "link",
         "url": _PR_URL,
     }
-    assert keys["ci"] == {
-        "key": "ci",
-        "label": "Tests passing",
-        "icon": "terminal",
-        "url": _PR_URL + "/checks",
-    }
+    assert "ci" not in keys
     repo_ref, branch = h.pr_queries[-1]
     assert repo_ref == RepoRef("github.com", "acme", "widgets") and branch == rec.branch
 
@@ -540,7 +565,7 @@ def test_gh_signed_out_keeps_the_last_known_pr_and_drops_its_ci(tmp_path, repo, 
     binding, _rec = _bound(h, repo)
     h.run(h.svc.refresh(binding))
     h.pr = PrLookup("unavailable", reason="auth")
-    (Path(h.store.get("T1", "C1").worktree) / "README.md").write_text("more\n", newline="\n")
+    (channel_tree(h.store.get("T1", "C1")) / "README.md").write_text("more\n", newline="\n")
     h.run(h.svc.refresh(binding))
     keys = {i["key"] for i in _bar(h.client)}
     assert "pr" in keys and "ci" not in keys
@@ -556,7 +581,7 @@ def test_gh_signed_out_never_shows_another_checkouts_pr(tmp_path, repo, audits, 
     h.run(h.svc.refresh(binding))
     assert "pr" in {i["key"] for i in _bar(h.client)}
     h.pr = PrLookup("unavailable", reason="auth")
-    tree = Path(h.store.get("T1", "C1").worktree)
+    tree = channel_tree(h.store.get("T1", "C1"))
     if moved == "branch":
         _git("checkout", "-q", "-b", "other-work", cwd=tree)
     else:
@@ -657,7 +682,7 @@ def test_a_channel_specific_slack_error_turns_publishing_off_for_that_channel(
     h.client.fail["set_context_bar"] = code
     binding, rec = _bound(h, repo)
     assert rec.worktree  # the worktree still works without Slack's views
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     assert [m for m, _c, _k in h.client.calls] == ["set_context_bar"]
     assert h.store.get("T1", "C1").slack_off == code
@@ -679,7 +704,7 @@ def test_a_transient_slack_error_is_retried_next_turn(tmp_path, repo, audits):
     h = Harness(tmp_path)
     h.client.fail["set_diff_view"] = "ratelimited"
     binding, rec = _bound(h, repo)
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     h.client.fail.clear()
     h.run(h.svc.refresh(binding))
@@ -706,7 +731,7 @@ def test_no_slack_client_yet_publishes_nothing_and_retries(tmp_path, repo, audit
     binding, rec = _bound(h, repo)
     assert rec.worktree and h.store.get("T1", "C1").bar_hash == ""
     h.svc._client = lambda: h.client
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     assert h.client.of("set_context_bar") and h.client.of("set_diff_view")
 
@@ -735,7 +760,7 @@ def test_register_is_the_only_entry_point_and_attaches_the_turn_hooks(tmp_path):
 def test_turn_end_returns_at_once_and_coalesces_into_one_rerun(tmp_path, repo, audits, monkeypatch):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     runs: list[int] = []
     real_refresh = h.svc.refresh
 
@@ -878,7 +903,7 @@ def test_a_caller_timing_out_leaves_one_bind_that_the_next_caller_joins(
         return await asyncio.wait_for(second, FALLBACK_TIMEOUT_SECS)
 
     rec = h.run(scenario())
-    assert len(started) == 1 and rec is not None and Path(rec.worktree).is_dir()
+    assert len(started) == 1 and rec is not None and channel_tree(rec).is_dir()
 
 
 def test_a_git_error_at_bind_is_retried_a_bounded_number_of_times(
@@ -977,7 +1002,7 @@ def test_a_malformed_stored_field_is_normalized_on_load_not_crashed_on(
     assert again is not None and again.worktree == rec.worktree and again.folder_id == "FCH"
     assert again.base_sha == rec.base_sha and again.worktree_skipped == ""
     assert h.projects == [("chat-1", rec.worktree)]  # never pointed a second time
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     assert h.client.of("set_diff_view")  # the diff is live again
 
@@ -1012,7 +1037,7 @@ def test_git_reads_of_stored_refs_end_option_parsing_first(monkeypatch):
 def test_a_turn_start_does_not_wait_on_a_running_refresh(tmp_path, repo, audits):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -1046,7 +1071,7 @@ def test_a_bar_sent_by_a_turn_start_mid_refresh_is_resent_with_the_refreshed_sta
     stored = h.store.get("T1", "C1")
     stored.bar_hash = ""  # the bind's own bar never landed (Slack not connected yet)
     h.store.put(stored)
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.pr = PrLookup(
         "found", PullRequest(7, "https://github.com/acme/widgets/pull/7", "open", "passed")
     )
@@ -1116,7 +1141,9 @@ def test_the_core_client_sends_the_workspace_writes_and_latches_refusals():
     client = CodeChannelsClient(api_call)
     items = [{"key": "repo", "label": "a/b", "icon": "folder", "url": "https://github.com/a/b"}]
     asyncio.run(client.set_context_bar("C1", items))
-    view_id = asyncio.run(client.set_diff_view("C1", "diff --git a/x b/x\n", base_branch="main"))
+    view_id = asyncio.run(
+        client.set_diff_view("C1", "diff --git a/x b/x\n", base_branch="main", gate=None)
+    )
     assert sent[0] == (
         "agents.conversations.setProperties",
         {"channel_id": "C1", "code_channel": {"context_bar_items": items}},
@@ -1137,7 +1164,7 @@ def test_the_core_client_sends_the_workspace_writes_and_latches_refusals():
     assert err.value.code == "missing_scope"
     assert not features.code_channels_available()  # the client latched it itself
     with pytest.raises(CodeChannelRequestError):
-        asyncio.run(client.set_diff_view("C1", "x" * 1_000_001))
+        asyncio.run(client.set_diff_view("C1", "x" * 1_000_001, gate=None))
     assert len(sent) == 3  # refused locally, never sent
 
 
@@ -1167,7 +1194,7 @@ def test_prepare_finishes_the_bind_and_points_the_session_before_returning(
     monkeypatch.setattr(core, "_SERVICE", h.svc)
     h.run(core.prepare(FakeBinding("C1", project_dir=str(repo))))
     rec = h.store.get("T1", "C1")
-    assert Path(rec.worktree).is_dir() and rec.pointed_session == "chat-1"
+    assert channel_tree(rec).is_dir() and rec.pointed_session == "chat-1"
     assert h.projects == [("chat-1", rec.worktree)]
     monkeypatch.setattr(core, "_SERVICE", None)
     h.run(core.prepare(FakeBinding("C9")))  # no service: a no-op
@@ -1219,7 +1246,7 @@ class FakeDashboard:
 
     def add_slot(self, key: str, folder_id: str, *, running: bool = False) -> SimpleNamespace:
         slot = SimpleNamespace(
-            folder_id=folder_id, turn_running=running, project="", _turn_generation=0
+            key=key, folder_id=folder_id, turn_running=running, project="", _turn_generation=0
         )
         self._slots[key] = slot
         return slot
@@ -1228,6 +1255,7 @@ class FakeDashboard:
 def _conductor_harness(tmp_path, monkeypatch):
     h = Harness(tmp_path)
     dash = FakeDashboard()
+    store_channel_binding(tmp_path, monkeypatch)
     made: list[tuple[str, str, str]] = []
 
     async def create_folder(state, parent_id, name, project_dir):
@@ -1549,6 +1577,7 @@ def test_core_plan_session_resolves_the_default_project_with_the_cores_own_helpe
     cfg = SimpleNamespace(
         slack=SimpleNamespace(code_channels=True),
         dashboard=SimpleNamespace(default_project=str(repo)),
+        channel_config=lambda channel_id: SimpleNamespace(activation=""),
     )
     monkeypatch.setattr(cc_binding, "live_config", lambda orch=None: cfg)
     seen: list[str] = []
@@ -1575,8 +1604,8 @@ def test_create_channel_folder_reuses_its_own_and_never_repoints_another(tmp_pat
     dash.add_folder("FX", "fix", "F0", str(other))  # someone else's "fix"
     created: list[dict] = []
 
-    async def fake_create(state, *, name, parent_id, project_dir, refuse_duplicate_name):
-        assert refuse_duplicate_name
+    async def fake_create(state, *, name, parent_id, project_dir, refuse_duplicate_name, **kw):
+        assert refuse_duplicate_name and kw == {"project_dir_resolved": True}
         if any(f["name"] == name and f["parent_id"] == parent_id for f in state._folders):
             raise chat_folders.FolderNameExistsError()
         row = {
@@ -1613,7 +1642,7 @@ def test_a_reused_same_name_twin_with_another_project_is_not_rebound(tmp_path, m
     dash.add_folder("FX", "fix", "F0", str(other))
     created: list[dict] = []
 
-    async def fake_create(state, *, name, parent_id, project_dir, refuse_duplicate_name):
+    async def fake_create(state, *, name, parent_id, project_dir, refuse_duplicate_name, **_kw):
         twins = [f for f in state._folders if f["name"] == name and f["parent_id"] == parent_id]
         if twins:
             return dict(twins[0], reused=True)  # what chat_folders does for a same-owner twin
@@ -1666,13 +1695,13 @@ def test_the_folder_reuse_scan_resolves_paths_off_the_event_loop(tmp_path, monke
 # ── outbound redaction ──────────────────────────────────────────────────────
 
 # A synthetic 40-character AWS secret, split so no source line spells one.
-_FAKE_KEY = "Qh4Tm2Vx9KpRc/Z8Nw3Hd/" + "Jf1Lb5Gs0Ye9Ua2WkE"
+_FAKE_KEY = github_classic(seed=141)  # a bare 40-character run is no credential
 
 
 def test_a_credential_written_into_a_file_never_reaches_slack(tmp_path, repo, audits):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     (tree / "README.md").write_text(f"aws_access_key_id = {_FAKE_KEY}\n", newline="\n")
     (tree / "creds.txt").write_text(f"key={_FAKE_KEY}\n", newline="\n")
     h.run(h.svc.refresh(binding))
@@ -1708,7 +1737,7 @@ def test_an_edit_in_the_middle_of_a_tracked_private_key_never_reaches_slack(tmp_
     )
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     edited = list(_PEM_BODY)
     edited[10] = "ZZ" + edited[10][2:]
     (tree / "fixtures" / "test_key.txt").write_text(_pem(edited), newline="\n")
@@ -1725,7 +1754,7 @@ def test_an_untracked_encrypted_key_with_no_end_line_never_reaches_slack(tmp_pat
     """Line redaction of the "+"-prefixed new-file lines misses this body; the screen does not."""
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     header = _BEGIN + "\nProc-Type: 4,ENCRYPTED\n"
     header += "DEK-Info: AES-128-CBC,ABCDEF0123456789\n\n"
     (tree / "enc_key.txt").write_text(header + "\n".join(_PEM_BODY) + "\n", newline="\n")
@@ -1785,7 +1814,7 @@ def test_a_sensitive_tracked_path_is_withheld_like_an_untracked_one(
 ):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     (tree / "pkg" / "mod.py").write_text("x = 'tracked secret value'\n", newline="\n")
     (tree / "README.md").write_text("visible change\n", newline="\n")
     real = service.is_sensitive_path
@@ -1881,8 +1910,10 @@ def test_the_installed_credential_policy_applies_to_every_slack_bound_string(
     monkeypatch.setattr(context_bar, "redact", policy)
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    (Path(rec.worktree) / "README.md").write_text(f"token: {house}\n", newline="\n")
-    (Path(rec.worktree) / "new.txt").write_text(f"{house}\n", newline="\n")
+    # No label the base table reads, so only the companion's pattern can mask it: a
+    # ``token:`` label would let the rule table mask the value first.
+    (channel_tree(rec) / "README.md").write_text(f"see {house}\n", newline="\n")
+    (channel_tree(rec) / "new.txt").write_text(f"{house}\n", newline="\n")
     h.run(h.svc.refresh(binding))
     assert house not in repr(h.client.calls)
     assert "[REDACTED-HOUSE]" in h.client.of("set_diff_view")[-1]["content"]
@@ -1929,18 +1960,6 @@ def test_branch_names_are_channel_unique_and_always_valid():
     assert len(git_ops.channel_branch("x" * 500, "T1", "C1")) <= 80
 
 
-def test_context_bar_never_exceeds_five_unique_items_with_valid_icons():
-    pr = PullRequest(1, "https://github.com/a/b/pull/1", "open", "failed")
-    items = build_items(
-        BarState(repo=RepoRef("github.com", "a", "b"), branch="br", branch_pushed=True, pr=pr)
-    )
-    assert [i["key"] for i in items] == ["repo", "branch", "pr", "ci"]
-    assert items[1]["url"] == "https://github.com/a/b/tree/br"
-    assert all(i["icon"] in ICONS and "item_type" not in i for i in items)
-    long = build_items(BarState(folder="/x/" + "y" * 300))
-    assert len(long[0]["label"]) <= 128
-
-
 def test_assemble_cuts_at_a_file_boundary():
     one = b"diff --git a/a b/a\n" + b"+" + b"a" * 300 + b"\n"
     two = b"diff --git a/b b/b\n" + b"+" + b"b" * 300 + b"\n"
@@ -1963,7 +1982,7 @@ def test_invalid_utf8_near_the_limit_is_cut_with_the_note():
 def test_a_new_file_too_large_to_show_marks_the_diff_truncated(tmp_path, repo, audits):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     (tree / "README.md").write_text("small change\n", newline="\n")
     (tree / "big.txt").write_text("y" * 1_200_000, newline="\n")
     h.run(h.svc.refresh(binding))

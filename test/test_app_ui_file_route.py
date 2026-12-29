@@ -41,6 +41,9 @@ def ui_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for ext in sorted(app_routes._ALLOWED_EXTENSIONS):
         (ui / f"asset{ext}").write_bytes(f"bytes-for-{ext}".encode())
     (ui / "chunks" / "lazy.mjs").write_bytes(b"chunk-bytes")
+    # An app the gateway installed: the UI route serves its scripts from the copy
+    # taken of every installed app (``protected_app_ui``).
+    (root / APP / "installed.json").write_text('{"name": "demo-app"}', encoding="utf-8")
     monkeypatch.setattr(app_routes, "apps_dir", lambda: root)
     return ui
 
@@ -162,6 +165,64 @@ async def test_a_LINKED_ui_root_still_serves_under_the_dev_grant(
     status, body = await _get(f"/apps/{APP}/ui/index.mjs")
     assert status == 200
     assert body == b"dev-bytes"
+
+
+@pytest.mark.asyncio
+async def test_a_live_dev_script_is_opened_under_the_root_that_was_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The root judged for the dev exemption is the root opened, never a re-resolve."""
+    from kiro_crew.apps import protected_app_ui
+
+    monkeypatch.setattr(protected_app_ui, "enabled", lambda: True)
+    root = tmp_path / "apps"
+    (root / APP).mkdir(parents=True)
+    real = tmp_path / "source-ui"
+    real.mkdir()
+    (real / "index.mjs").write_bytes(b"dev-bytes")
+    make_dir_link(root / APP / "ui", real)
+    monkeypatch.setattr(app_routes, "apps_dir", lambda: root)
+    monkeypatch.setattr(dev_mode, "apps_dir", lambda: root)
+    dev_mode._write_dev_grants({APP: os.path.realpath(real)})
+    monkeypatch.setattr(dev_mode, "is_dev_mode", lambda name: name == APP)
+    swapped = root / APP / "inside"
+    swapped.mkdir()
+    (swapped / "index.mjs").write_bytes(b"swapped-in")
+    real_realpath = os.path.realpath
+    calls = {"n": 0}
+
+    def _swap_after_first(p, *a, **k):  # type: ignore[no-untyped-def]
+        out = real_realpath(p, *a, **k)
+        if str(p).endswith(f"{APP}/ui") or str(p).endswith(f"{APP}\\ui"):
+            calls["n"] += 1
+            if calls["n"] > 1:
+                return str(swapped)
+        return out
+
+    monkeypatch.setattr(app_routes.os.path, "realpath", _swap_after_first)
+    status, body = await _get(f"/apps/{APP}/ui/index.mjs")
+    assert b"swapped-in" not in body
+    assert (status, body) == (200, b"dev-bytes")
+
+
+@pytest.mark.asyncio
+async def test_a_dev_grant_INSIDE_the_install_still_serves_scripts_from_the_copy(
+    ui_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dev-mode root inside the install is the sandbox-writable tree itself: the
+    toggle route grants it without the operator's host-side confirmation."""
+    from kiro_crew.apps import protected_app_ui
+
+    monkeypatch.setattr(protected_app_ui, "enabled", lambda: True)
+    status, _ = await _get(f"/apps/{APP}/ui/asset.mjs")  # the copy is taken
+    assert status == 200
+    monkeypatch.setattr(dev_mode, "apps_dir", app_routes.apps_dir)
+    dev_mode._write_dev_grants({APP: os.path.realpath(ui_root)})
+    monkeypatch.setattr(dev_mode, "is_dev_mode", lambda name: name == APP)
+    (ui_root / "asset.mjs").write_bytes(b"changed-on-disk")
+    status, body = await _get(f"/apps/{APP}/ui/asset.mjs")
+    assert status == 200
+    assert body == b"bytes-for-.mjs"
 
 
 @pytest.mark.asyncio
@@ -473,6 +534,14 @@ def test_a_NUL_in_the_final_name_is_refused_at_the_resolver(ui_root: Path) -> No
     assert app_routes._open_ui_file(APP, "bad\x00.js") in ("invalid", "not_found")
 
 
+def test_a_NUL_in_the_app_name_is_refused_not_raised(ui_root: Path) -> None:
+    """Resolving the ui root raises ``ValueError`` for a name with a NUL on POSIX; the
+    resolver refuses it (400 or 404, as before scripts could be served from a copy)
+    instead of letting the request end as a 500."""
+    assert app_routes._open_ui_file("demo\x00", "asset.css") in ("invalid", "not_found")
+    assert app_routes._open_ui_file("demo\x00", "index.mjs") in ("invalid", "not_found")
+
+
 def test_the_windows_branch_also_refuses_an_unencodable_name(
     ui_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -533,7 +602,8 @@ async def _free_permits() -> int:
 
 
 @pytest.mark.asyncio
-async def test_a_client_that_stops_reading_releases_its_permit(ui_root: Path) -> None:
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+async def test_a_client_that_stops_reading_releases_its_permit(ui_root: Path, method: str) -> None:
     """The head-of-line fix. The write loop is bounded by wall clock, so a
     client that stops accepting bytes cannot hold a `_UI_STREAM_SEMAPHORE`
     permit (and its descriptor) for as long as it stays connected. This route
@@ -580,19 +650,28 @@ async def test_a_client_that_stops_reading_releases_its_permit(ui_root: Path) ->
         mp.setattr(web.StreamResponse, "write", _never_drains)
         mp.setattr(web.StreamResponse, "write_eof", _never_finishes)
         async with TestClient(TestServer(watched)) as client:
-            resp = await client.get(
-                f"/apps/{APP}/ui/stalled.js", headers={"Accept-Encoding": "identity"}
+            resp = await client.request(
+                method, f"/apps/{APP}/ui/stalled.js", headers={"Accept-Encoding": "identity"}
             )
             assert resp.status == 200
             try:
-                await await_until(torn_down, what="the stalled connection being torn down")
+                await await_until(
+                    torn_down,
+                    what="the stalled connection being torn down",
+                    timeout=5,  # flake-ok: 20x the 0.25 s deadline; a later teardown frees it too
+                )
             finally:
                 for watcher in watchers:
                     watcher.cancel()
-            # Headers are sent before the loop, so the abandoned write shows up
-            # as a body that cannot satisfy the announced Content-Length.
-            with pytest.raises(ClientPayloadError):
-                await resp.read()
+            # A HEAD has no body to cut short, but its `write_eof` waits on the
+            # peer too, so the deadline must cover it. Checked while the client
+            # still holds the connection: its close would also end the handler.
+            assert await _free_permits() == 8
+            if method == "GET":
+                # Headers are sent before the loop, so the abandoned write shows
+                # up as a body that cannot satisfy the announced Content-Length.
+                with pytest.raises(ClientPayloadError):
+                    await resp.read()
 
     assert await _free_permits() == 8
     async with TestClient(TestServer(_make_app())) as client:
@@ -895,3 +974,107 @@ async def test_a_file_truncated_mid_stream_never_completes_a_gzip_body(
         assert resp.headers["Content-Encoding"] == "gzip"
         with pytest.raises(ClientPayloadError):
             await resp.read()
+
+
+@pytest.mark.asyncio
+async def test_a_file_truncated_mid_stream_closes_an_identity_body(
+    ui_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The identity body announced the whole length, so a short one must close its
+    connection: kept alive, the client waits for bytes that never come."""
+    from kiro_crew.apps import routes_static
+    from kiro_crew.testing.wait import default_timeout
+
+    payload = _bundle(8192)
+    (ui_root / "entry.mjs").write_bytes(payload)
+    monkeypatch.setattr(app_routes, "_UI_STREAM_CHUNK", 1024)
+    real_read = routes_static.os.read
+    reads = {"n": 0}
+
+    def _shrinking_read(fd: int, n: int) -> bytes:
+        reads["n"] += 1
+        return real_read(fd, n) if reads["n"] == 1 else b""
+
+    monkeypatch.setattr(routes_static.os, "read", _shrinking_read)
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.get(
+            f"/apps/{APP}/ui/entry.mjs", headers={"Accept-Encoding": "identity"}
+        )
+        assert resp.status == 200
+        assert resp.content_length == len(payload)
+        # Bounded: a kept-alive connection leaves the read waiting forever.
+        try:
+            await asyncio.wait_for(resp.read(), timeout=default_timeout())
+            outcome = "complete body"
+        except ClientPayloadError:
+            outcome = "closed short"
+        except TimeoutError:
+            outcome = "left open"
+        assert outcome == "closed short"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "encoded",
+    [
+        "%5C%5Chost.invalid%5Cshare%5Cx.js",  # \\host\share\x.js: UNC, drops the ui root
+        "%5C%5C%3F%5CUNC%5Chost.invalid%5Cshare%5Cx.js",  # \\?\UNC\host\share\x.js
+        "chunks%5Cx.js",  # any backslash
+        "C%3A/Windows/x.js",  # a drive drops the ui root too
+        "asset.js%3Azone",  # an NTFS stream name
+    ],
+)
+async def test_a_backslash_or_colon_path_is_refused_before_any_filesystem_call(
+    ui_root: Path, monkeypatch: pytest.MonkeyPatch, encoded: str
+) -> None:
+    """On Windows the join and the resolve of a UNC name open SMB to its host."""
+    reached: list[str] = []
+
+    def tripwire(name: str, file_path: str) -> str:
+        reached.append(file_path)
+        return "not_found"
+
+    monkeypatch.setattr(app_routes, "_open_ui_file", tripwire)
+    status, _ = await _get(f"/apps/{APP}/ui/{encoded}")
+    assert status == 400
+    assert reached == []
+
+
+@pytest.mark.asyncio
+async def test_a_forward_slash_asset_still_serves_beside_the_screen(ui_root: Path) -> None:
+    status, body = await _get(f"/apps/{APP}/ui/chunks/lazy.mjs")
+    assert status == 200
+    assert body == b"chunk-bytes"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gzip", [False, True])
+async def test_head_sends_headers_without_a_body(ui_root: Path, gzip: bool) -> None:
+    """HEAD answers with the GET headers and no body bytes, plain or gzip.
+
+    aiohttp drops a HEAD body only for ``web.Response``; this route streams, so
+    any body it writes reaches the socket and a keep-alive client reads it as
+    the start of its next response. Two requests on one raw connection show it.
+    """
+    payload = _bundle()
+    (ui_root / "entry.mjs").write_bytes(payload)
+    encoding = "Accept-Encoding: gzip\r\n" if gzip else "Accept-Encoding: identity\r\n"
+    target = f"/apps/{APP}/ui/chunks/lazy.mjs"
+    requests = (
+        f"HEAD /apps/{APP}/ui/entry.mjs HTTP/1.1\r\nHost: t\r\n{encoding}\r\n"
+        f"GET {target} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"
+    ).encode()
+    async with TestClient(TestServer(_make_app())) as client:
+        reader, writer = await asyncio.open_connection(client.host, client.port)
+        try:
+            writer.write(requests)
+            await writer.drain()
+            raw = await finished(reader.read(-1), "the HEAD then GET exchange")
+        finally:
+            writer.close()
+    head_headers, sep, rest = raw.partition(b"\r\n\r\n")
+    assert sep, raw
+    assert head_headers.startswith(b"HTTP/1.1 200 ")
+    assert (b"Content-Encoding: gzip" in head_headers) is gzip
+    assert rest.startswith(b"HTTP/1.1 200 "), rest[:16]
+    assert rest.endswith(b"chunk-bytes")

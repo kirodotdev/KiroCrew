@@ -148,6 +148,27 @@ async def test_the_read_is_cached_and_a_failure_yields_no_rows():
 
 
 @pytest.mark.asyncio
+async def test_a_pinned_off_tailnet_never_reaches_localapi_or_the_cli(monkeypatch):
+    from kiro_crew.dashboard import tailnet
+
+    calls: list[str] = []
+
+    def _no_localapi_or_cli(*args, **kwargs):
+        calls.append("reached")
+        raise AssertionError("the tailscale daemon was asked while governance pins it off")
+
+    monkeypatch.setattr(tailnet, "is_governance_pinned_off", lambda **_k: True)
+    monkeypatch.setattr(tailnet_localapi, "_ask", _no_localapi_or_cli)
+    monkeypatch.setattr(tailnet_localapi, "_run_cli", _no_localapi_or_cli)
+    monkeypatch.setattr(tailnet_localapi, "_localapi_unix", _no_localapi_or_cli)
+    monkeypatch.setattr(tailnet_localapi, "_localapi_macsys", _no_localapi_or_cli)
+    # The real default reader, so the whole LocalAPI / CLI path is covered.
+    tailscale_sharees.reset_for_tests()
+    assert await tailscale_sharees.read_sharees() == []
+    assert calls == []
+
+
+@pytest.mark.asyncio
 async def test_a_slow_daemon_times_out_without_failing_the_read(monkeypatch):
     monkeypatch.setattr(tailscale_sharees, "READ_TIMEOUT_SECS", 0.01)
     release = threading.Event()

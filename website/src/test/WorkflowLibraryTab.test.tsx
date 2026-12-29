@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 const mockApi = vi.hoisted(() => ({
@@ -556,6 +557,56 @@ describe('WorkflowLibraryTab', () => {
     )
   })
 
+  // Line breaks in a stored description (#52240): the field holds them, and a
+  // revision saves them.
+  const saveRevision = () =>
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: i18nT('pages.overview.workflowLibrary.save_revision'),
+      }),
+    )
+
+  it('keeps a multi-line description\'s line breaks through an edit, and a typed Enter adds one', async () => {
+    mockApi.workflowDefinitions.mockResolvedValue({
+      definitions: [{ ...DEFINITION, description: 'zzq-step-one\nzzq-step-two\n' }],
+    })
+    renderTab()
+    await editorReady()
+    const box = screen.getByLabelText(
+      i18nT('pages.overview.workflowLibrary.workflow_description'),
+    )
+    expect(box).toHaveValue('zzq-step-one\nzzq-step-two\n')
+    await userEvent.type(box, 'zzq-step-three{Enter}')
+    saveRevision()
+
+    await waitFor(() =>
+      expect(mockApi.updateWorkflowDefinition).toHaveBeenCalledWith(
+        'wfd_1',
+        expect.objectContaining({
+          description: 'zzq-step-one\nzzq-step-two\nzzq-step-three\n',
+        }),
+      ),
+    )
+  })
+
+  it('sends an untouched multi-line description as stored when only the source changed', async () => {
+    mockApi.workflowDefinitions.mockResolvedValue({
+      definitions: [{ ...DEFINITION, description: 'zzq-step-one\r\nzzq-step-two' }],
+    })
+    renderTab()
+    fireEvent.change(await editorReady(), {
+      target: { value: DEFINITION.source + '# changed' },
+    })
+    saveRevision()
+
+    await waitFor(() =>
+      expect(mockApi.updateWorkflowDefinition).toHaveBeenCalledWith(
+        'wfd_1',
+        expect.objectContaining({ description: 'zzq-step-one\r\nzzq-step-two' }),
+      ),
+    )
+  })
+
   it('preserves edits made while a revision save is pending', async () => {
     let resolveUpdate!: (value: {
       ok: boolean
@@ -677,9 +728,15 @@ describe('WorkflowLibraryTab', () => {
     await waitFor(() =>
       expect(mockApi.workflowDefinitions).toHaveBeenCalledTimes(2),
     )
-    expect(save).toBeDisabled()
+    await waitFor(() => expect(save).toBeDisabled())
+    // The reload drops the typed source, so it asks first.
     fireEvent.click(screen.getByRole('button', { name: /Debug Project/ }))
-    expect(save).not.toBeDisabled()
+    fireEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', {
+        name: i18nT('pages.artifactDetailPage.discard_changes_button'),
+      }),
+    )
+    await waitFor(() => expect(save).not.toBeDisabled())
     expect(
       screen.getByLabelText(i18nT('pages.overview.workflowLibrary.source')),
     ).toHaveValue(latest.source)

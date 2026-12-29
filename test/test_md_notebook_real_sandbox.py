@@ -6,8 +6,10 @@ failed with ``EXDEV``. Each test here spawns a child under the real namespace sa
 while the test process plays the gateway, then judges what the child did by what is on
 disk afterwards.
 
-The backend child gets back what the Notes manifest declares (``credentialMasks``:
-``"state/"``, through ``app_declared_mask_targets``) and runs the real state writers. An
+The backend child gets back what the adopted Notes tree's manifest declares
+(``credentialMasks``: ``"state/"``, through ``app_declared_mask_targets`` on the installed
+record; Notes ships no wheel copy) and writes each state file the way that tree's writer
+does, with ``atomic_write(..., restrict_to_owner=True)`` into the state directory. An
 agent child gets nothing back and must see an empty stand-in. Each
 child reports its mount namespace, so a run that never entered the sandbox fails instead
 of passing on the host's own view.
@@ -26,10 +28,12 @@ import sys
 from pathlib import Path
 
 import pytest
+from adopted_notes_helpers import adopted_notes_lift
 
 from kiro_crew import md_notebook_state as mns
 from kiro_crew import sandbox
 from kiro_crew.sandbox import userns_available
+from kiro_crew.testing.wait import wait_until
 
 pytestmark = [
     pytest.mark.skipif(sys.platform != "linux", reason="the namespace launcher is Linux-only"),
@@ -43,11 +47,14 @@ pytestmark = [
     pytest.mark.xdist_group("md_notebook_real_sandbox"),
 ]
 
-# The backend's side: the real state writers, each step reporting its own outcome.
+# The backend's side: the adopted tree's state writes (the gateway's ``atomic_write``,
+# owner-only, inside the state directory), each step reporting its own outcome.
 _BACKEND = r"""
 import errno, json, os, sys
 
-from kiro_crew.apps.builtins.md_notebook import server_store as store
+from kiro_crew.atomic_write import atomic_write
+
+state = sys.argv[1]
 
 def attempt(step):
     try:
@@ -55,14 +62,21 @@ def attempt(step):
     except OSError as exc:
         return {"ok": False, "errno": errno.errorcode.get(exc.errno, str(exc.errno))}
 
+def read_pat():
+    with open(os.path.join(state, "pat"), encoding="utf-8") as fh:
+        return fh.read().strip() or None
+
+def write(name, text):
+    atomic_write(os.path.join(state, name), text, fsync=True, restrict_to_owner=True)
+
 report = {
     "mnt_ns": os.readlink("/proc/self/ns/mnt"),
     "marker": os.environ.get("KIROCREW_SANDBOX_ACTIVE"),
-    "read_moved_pat": attempt(store._read_pat_sync),
-    "pat": attempt(lambda: store._write_pat_sync("ghp_written_inside")),
-    "vaults": attempt(lambda: store._write_vaults_sync([{"id": "v1"}])),
-    "settings": attempt(lambda: store._write_settings_sync({"autoSync": False})),
-    "read_back": attempt(store._read_pat_sync),
+    "read_moved_pat": attempt(read_pat),
+    "pat": attempt(lambda: write("pat", "ghp_written_inside")),
+    "vaults": attempt(lambda: write("vaults.json", json.dumps([{"id": "v1"}]))),
+    "settings": attempt(lambda: write("settings.json", json.dumps({"autoSync": False}))),
+    "read_back": attempt(read_pat),
 }
 print("REPORT " + json.dumps(report), flush=True)
 """
@@ -130,6 +144,23 @@ def _run(argv: list[str], home: Path, **kwargs) -> dict:
     return report
 
 
+def _older_sandboxes() -> list[int]:
+    """What the scan of the live process table answers once that table holds still.
+
+    It answers ``None`` while processes come and go during it, which the other workers of
+    a run do all the time; the gateway then asks again at its next start."""
+    answers: list[list[int]] = []
+
+    def _answered() -> bool:
+        older = mns.older_sandboxes_masking_only_the_old_dir()
+        if older is not None:
+            answers.append(older)
+        return older is not None
+
+    wait_until(_answered)
+    return answers[-1]
+
+
 def test_the_backend_writes_every_state_file_inside_the_sandbox(home):
     """The EXDEV repro: the old layout failed every one of these writes."""
     legacy = home.joinpath(*mns.LEGACY_DIR_PARTS)
@@ -138,11 +169,11 @@ def test_the_backend_writes_every_state_file_inside_the_sandbox(home):
     state = home.joinpath(*mns.APP_STATE_PARTS)
 
     # The gateway's gate before the backend spawns: both moves, with no older sandbox alive.
-    assert mns.sealed_default_legacy_state() is True
+    wait_until(mns.sealed_default_legacy_state)
     report = _run(
-        [sys.executable, "-c", _BACKEND],
+        [sys.executable, "-c", _BACKEND, str(state)],
         home,
-        extra_visible_dirs=sandbox.app_declared_mask_targets("md-notebook", builtin=True),
+        extra_visible_dirs=adopted_notes_lift(home=home),
     )
 
     # The old PAT went through both moves before the child started, and the child saw it.
@@ -261,24 +292,24 @@ def test_the_move_waits_for_a_sandbox_that_masks_only_the_old_dir(home, shape):
 
     agent = _start_holder(home)
     try:
-        assert mns.older_sandboxes_masking_only_the_old_dir() == []
+        assert _older_sandboxes() == []
     finally:
         _stop(agent)
 
     older = _start_holder(
         home,
         *shape,
-        extra_visible_dirs=sandbox.app_declared_mask_targets("md-notebook", builtin=True),
+        extra_visible_dirs=adopted_notes_lift(home=home),
     )
     try:
-        assert mns.older_sandboxes_masking_only_the_old_dir(), "the older-shaped sandbox"
+        assert _older_sandboxes(), "the older-shaped sandbox"
         assert mns.sealed_default_legacy_state() is False
         assert (staging / "pat").read_text() == "ghp_still_here"
     finally:
         _stop(older)
 
-    assert mns.older_sandboxes_masking_only_the_old_dir() == []
-    assert mns.sealed_default_legacy_state() is True
+    assert _older_sandboxes() == []
+    wait_until(mns.sealed_default_legacy_state)
     assert (home.joinpath(*mns.APP_STATE_PARTS) / "pat").read_text() == "ghp_still_here"
 
 

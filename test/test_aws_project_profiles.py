@@ -219,7 +219,7 @@ class TestCoerce:
     def test_a_relative_key_is_dropped(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.aws_project_profiles"):
             assert app.coerce_project_profiles({"relative/dir": "dev", "": "dev"}) == {}
-        assert len(caplog.records) == 2
+        assert len([r for r in caplog.records if r.name == "kiro_crew.aws_project_profiles"]) == 2
 
     def test_a_non_mapping_is_ignored(self) -> None:
         assert app.coerce_project_profiles(None) == {}

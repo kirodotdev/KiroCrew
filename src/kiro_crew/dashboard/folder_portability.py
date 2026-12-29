@@ -105,7 +105,11 @@ def _clean_row(row: object) -> dict[str, Any] | None:
     if not isinstance(row, dict):
         return None
     from kiro_crew.dashboard.chat_folders_icons import _is_single_emoji, _is_valid_folder_color
-    from kiro_crew.dashboard.chat_folders_records import MAX_FOLDER_DEFAULT_PROMPT_CHARS
+    from kiro_crew.dashboard.chat_folders_records import (
+        MAX_FOLDER_DEFAULT_PROMPT_CHARS,
+        FolderCreateError,
+        clean_folder_chat_expiry_hours,
+    )
     from kiro_crew.instances.crew_ref import clean_crew_ref
 
     folder_id = _text(row.get("id"), _MAX_ID_CHARS)
@@ -134,6 +138,12 @@ def _clean_row(row: object) -> dict[str, Any] | None:
     prompt = _text(row.get("default_prompt"), MAX_FOLDER_DEFAULT_PROMPT_CHARS)
     if prompt.strip():
         clean["default_prompt"] = prompt
+    try:
+        expiry = clean_folder_chat_expiry_hours(row.get("chat_expiry_hours"))
+    except FolderCreateError:
+        expiry = 0
+    if expiry:
+        clean["chat_expiry_hours"] = expiry
     return clean
 
 
@@ -165,7 +175,10 @@ def read_archive_folders(staged: Path) -> tuple[list[dict[str, Any]], int] | Non
     ``None`` when the archive carries no ``folders.json``. Left out are the rows
     with no usable id or name and the usable rows past the folder cap; a repeat
     of an id is the same folder and is not counted. The first row of each id
-    wins. Raises ``ValueError`` when the file is present
+    wins. The rows come in the order the archive's sidebar drew them under the
+    Custom sort (each folder before its subfolders, siblings by ``order``, then
+    name), which a drag sets without moving a row in the file. Raises
+    ``ValueError`` when the file is present
     but not a readable list of folders, ``OSError`` when it cannot be opened.
     """
     path = staged / FOLDERS_FILE
@@ -178,8 +191,10 @@ def read_archive_folders(staged: Path) -> tuple[list[dict[str, Any]], int] | Non
     if not isinstance(raw, list) or exceeds_nesting(raw):
         raise ValueError("folders.json is not a list of folders")
     from kiro_crew.dashboard.chat_folders_records import MAX_CHAT_FOLDERS
+    from kiro_crew.mcp_dashboard import _chat_folder_render_order
 
     rows: list[dict[str, Any]] = []
+    entries: dict[str, dict[str, Any]] = {}
     seen: set[str] = set()
     omitted = 0
     for entry in raw:
@@ -192,9 +207,20 @@ def read_archive_folders(staged: Path) -> tuple[list[dict[str, Any]], int] | Non
             # already here; upgrade if a real archive holds more than the cap.
             if len(rows) < MAX_CHAT_FOLDERS:
                 rows.append(row)
+                entries[row["id"]] = entry
             else:
                 omitted += 1
     _break_parent_cycles(rows)
+    # The archive's tree as its sidebar drew it: each folder before its subfolders,
+    # siblings by the archive row's ``order`` and name (`_clean_row` does not carry
+    # ``order``). So the local cap, which keeps the first rows, never keeps a
+    # subfolder without its folder.
+    drawn = _chat_folder_render_order(
+        [{**entries[row["id"]], "id": row["id"], "parent_id": row["parent_id"]} for row in rows],
+        "custom",
+    )
+    position = {folder_id: index for index, (folder_id, _depth) in enumerate(drawn)}
+    rows.sort(key=lambda row: position[row["id"]])
     return rows, omitted
 
 
@@ -257,7 +283,7 @@ def add_missing_folders(
         pending = kept
     order = next_folder_order(local)
     for offset, row in enumerate(pending):
-        # After the local folders, in the archive's order.
+        # After the local folders, in the order the archive's sidebar drew them.
         row["order"] = order + offset
         current.append(row)
     result = FolderMergeResult(

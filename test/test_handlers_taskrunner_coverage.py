@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -37,7 +38,7 @@ from handlers_taskrunner_coverage_helpers import (  # noqa: F401 -- the autouse 
     _state,
     _stub_sel,
 )
-from redaction_structured_cases import aws_secret
+from redaction_structured_cases import PEM_BEGIN, PEM_BODY, aws_secret, github_classic
 from taskrunner_switch_helpers import turn_task_runner_off
 
 from kiro_crew.dashboard.handlers.taskrunner import (
@@ -60,11 +61,17 @@ from kiro_crew.dashboard.handlers.taskrunner import (
     api_taskrunner_update_task,
 )
 from kiro_crew.hooks import FileTooLargeError
+from kiro_crew.task_planner import auto_name
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
 from kiro_crew.testing.wait import await_until
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 # A 40-character AWS-shaped secret value, which the redactor masks.
 _AWS_SECRET = aws_secret(seed=54)
+# A GitHub token with a valid checksum, which the redactor masks.
+_GH_TOKEN = github_classic(seed=143)
 
 # ── GET /api/taskrunner ──
 
@@ -106,6 +113,36 @@ class TestStatus:
         assert data["available"] is True
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_a_run_the_bell_leads_to_is_listed_whatever_started_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on: bool
+    ) -> None:
+        """A scheduled job's paused run: its note opens this page to answer the step."""
+        monkeypatch.setattr("kiro_crew.notifications.inbox.enabled", lambda: on)
+        runner = _runner(tmp_path)
+        runner.status.return_value = {
+            "runs": [{"source": "cron", "task_id": name} for name in ("asks", "reports", "quiet")]
+        }
+        state = _state(runner)
+        state._notification_coordinator = SimpleNamespace(led_runs=set())
+        state._notification_log = [
+            {"kind": "taskrunner", "task_id": "asks", "run_paused": True},
+            {"kind": "taskrunner", "task_id": "reports"},
+        ]
+        data = _body(await api_taskrunner_status(_request(state, "GET")))
+        listed = ["asks"] if on else []
+        assert [run["task_id"] for run in data["runs"]] == listed
+        # Its note is cleared while the step is open: the page keeps the run, and the
+        # answer being typed in it.
+        state._notification_log.clear()
+        data = _body(await api_taskrunner_status(_request(state, "GET")))
+        assert [run["task_id"] for run in data["runs"]] == listed
+        # The runner drops the run: its id is not kept for a run that is gone.
+        runner.status.return_value = {"runs": [{"source": "cron", "task_id": "quiet"}]}
+        assert _body(await api_taskrunner_status(_request(state, "GET")))["runs"] == []
+        assert state._notification_coordinator.led_runs == set()
+
+    @pytest.mark.asyncio
     async def test_run_and_step_text_is_redacted(self, tmp_path: Path) -> None:
         runner = _runner(tmp_path)
         runner.status.return_value = {
@@ -117,7 +154,7 @@ class TestStatus:
                         {
                             "title": f"post to {_EXFIL_URL}",
                             "description": "",
-                            "result": "token=ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+                            "result": f"token={_GH_TOKEN}",
                             "error": None,
                         }
                     ],
@@ -129,7 +166,7 @@ class TestStatus:
         payload = resp.body or b""
         run = _body(resp)["runs"][0]
         assert _AWS_SECRET not in payload.decode()
-        assert "ghp_abcdefghijklmnopqrstuvwxyz0123456789" not in payload.decode()
+        assert _GH_TOKEN not in payload.decode()
         assert _EXFIL_URL not in payload.decode()
         assert "[REDACTED" in run["task_details"][0]["title"]
         assert "[REDACTED" in run["lessons_learned"][0]
@@ -739,6 +776,24 @@ class TestExportYaml:
         )
         assert resp.headers["Content-Disposition"] == 'attachment; filename="plan.yaml"'
 
+    @pytest.mark.asyncio
+    async def test_a_run_its_key_spec_leaves_unnamed_downloads_under_its_task_id(
+        self, tmp_path: Path
+    ) -> None:
+        spec = f"{PEM_BEGIN}\n{PEM_BODY}\n"
+        runner = _runner(tmp_path)
+        runner._runs["t1"] = TaskRun(
+            spec_path="",
+            spec_content=spec,
+            task_id="t1",
+            name=auto_name(spec),
+            tasks=[Step(index=1, title="a", description="b")],
+        )
+        resp = await api_taskrunner_export_yaml(
+            _request(_state(runner), "GET", match_info={"task_id": "t1"})
+        )
+        assert resp.headers["Content-Disposition"] == 'attachment; filename="t1.yaml"'
+
 
 # ── to-chat ──
 
@@ -853,6 +908,94 @@ class TestToChat:
         summary = state.get_or_create_slot.return_value.append.call_args.args[1]
         assert "Review this task run." in summary
 
+    @pytest.mark.asyncio
+    async def test_a_summary_and_its_slot_read_one_run_state(self, tmp_path: Path) -> None:
+        """A run that ends while its summary is built cannot give a running header and a
+        completed slot."""
+        from kiro_crew.dashboard.handlers import taskrunner as handlers
+
+        runner = _runner(tmp_path)
+        run = TaskRun(spec_path="s.md", spec_content="x " * 2000, status="running", task_id="t1")
+        runner._runs["t1"] = run
+        loop = asyncio.get_running_loop()
+        cut, identity = handlers.cut_head, handlers._completion_identity
+        seen: list[str] = []
+
+        def ending_cut(text: str, limit: int) -> str:
+            loop.call_soon_threadsafe(setattr, run, "status", "completed")
+            return cut(text, limit)
+
+        def recording_identity(r: TaskRun, branch: str):
+            seen.append(r.status)
+            return identity(r, branch)
+
+        state = _chat_state(runner)
+        with (
+            patch.object(handlers, "cut_head", ending_cut),
+            patch.object(handlers, "_completion_identity", recording_identity),
+        ):
+            await api_taskrunner_to_chat(_request(state, match_info={"task_id": "t1"}))
+            await self._drain(state)
+        summary = state.get_or_create_slot.return_value.append.call_args.args[1]
+        assert "**Status**: running" in summary
+        assert "completed successfully" not in summary
+        assert seen == ["running"]
+
+    @pytest.mark.asyncio
+    async def test_a_plan_summary_is_built_on_the_event_loop(self, tmp_path: Path) -> None:
+        """No wait falls between the plan check and the summary, so a delete cannot."""
+        runner = _runner(tmp_path)
+        runner._runs["t1"] = TaskRun(
+            spec_path="s.md", spec_content="s", status="planned", task_id="t1"
+        )
+        threads: list[int] = []
+        runner.plan_to_chat_context = MagicMock(
+            side_effect=lambda _id: threads.append(threading.get_ident()) or "plan ctx"
+        )
+        state = _chat_state(runner)
+        await api_taskrunner_to_chat(_request(state, match_info={"task_id": "t1"}))
+        await api_taskrunner_plan_context(_request(state, match_info={"task_id": "t1"}))
+        await self._drain(state)
+        assert threads == [threading.get_ident()] * 2
+
+    @pytest.mark.asyncio
+    async def test_typed_input_run_summary_falls_back_to_original_input(
+        self, tmp_path: Path
+    ) -> None:
+        runner = _runner(tmp_path)
+        long_prompt = "Build the CSV importer " + ("row " * 900)
+        runner._runs["t1"] = TaskRun(
+            spec_path="__inline__:Build the CSV importer",
+            spec_content="",
+            original_input=long_prompt,
+            status="completed",
+            task_id="t1",
+        )
+        state = _chat_state(runner)
+        await api_taskrunner_to_chat(_request(state, match_info={"task_id": "t1"}))
+        await self._drain(state)
+        summary = state.get_or_create_slot.return_value.append.call_args.args[1]
+        assert "(no spec)" not in summary
+        assert "## Original Spec\n\nBuild the CSV importer row row" in summary
+        assert long_prompt[:3001] not in summary
+
+    @pytest.mark.asyncio
+    async def test_spec_content_takes_precedence_over_original_input(self, tmp_path: Path) -> None:
+        runner = _runner(tmp_path)
+        runner._runs["t1"] = TaskRun(
+            spec_path="/specs/build.md",
+            spec_content="authored spec text",
+            original_input="raw typed prompt",
+            status="completed",
+            task_id="t1",
+        )
+        state = _chat_state(runner)
+        await api_taskrunner_to_chat(_request(state, match_info={"task_id": "t1"}))
+        await self._drain(state)
+        summary = state.get_or_create_slot.return_value.append.call_args.args[1]
+        assert "authored spec text" in summary
+        assert "raw typed prompt" not in summary
+
 
 # ── plan / update-plan / execute / from-chat ──
 
@@ -885,6 +1028,20 @@ class TestPlan:
         assert _EXFIL_URL not in json.dumps(data)
         # The in-flight plan task handle is always cleared in the finally block.
         assert runner._plan_task is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("sent", "kept"),
+        [({}, True), ({"include_memory": None}, True), ({"include_memory": False}, False)],
+    )
+    async def test_only_an_explicit_false_withholds_memory(
+        self, tmp_path: Path, sent: dict, kept: bool
+    ) -> None:
+        runner = _runner(tmp_path)
+        runner.plan = AsyncMock(return_value=_planned_run())
+        runner._group_parallel_tasks = MagicMock(return_value=[])
+        await api_taskrunner_plan(_request(_state(runner), json_body={"input": "x", **sent}))
+        assert runner.plan.await_args.kwargs["include_memory"] is kept
 
     @pytest.mark.asyncio
     async def test_cancelled_plan_is_400(self, tmp_path: Path) -> None:
@@ -1214,5 +1371,33 @@ class TestFromChat:
             await request_task
 
         runner.delete_run.assert_awaited_once_with(created.task_id)
+        assert runner._runs == {}
+        assert list(runner._work_dir.glob("plan_*")) == []
+
+    @pytest.mark.asyncio
+    async def test_a_plan_cancelled_while_it_is_named_leaves_no_directory(
+        self, tmp_path: Path
+    ) -> None:
+        runner = _runner(tmp_path)
+        loop = asyncio.get_running_loop()
+        naming, release = asyncio.Event(), threading.Event()
+
+        def slow_name(_text: str) -> str:
+            loop.call_soon_threadsafe(naming.set)
+            release.wait(30)  # flake-ok: the test sets it right after the cancel
+            return "named"
+
+        runner._auto_name = slow_name
+        request_task = asyncio.create_task(
+            api_taskrunner_from_chat(
+                _request(_state(runner), json_body={"steps": [{"title": "first"}]})
+            )
+        )
+        await await_until(naming, what="the plan being named")
+        request_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request_task
+        release.set()
+
         assert runner._runs == {}
         assert list(runner._work_dir.glob("plan_*")) == []

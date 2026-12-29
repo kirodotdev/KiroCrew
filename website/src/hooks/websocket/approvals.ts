@@ -20,13 +20,16 @@ import { loadUnreadOnAttention } from '../unreadOnAttention'
 import { approvalNotificationBody } from '../../lib/approvalNotificationBody'
 import { i18nT } from '../../i18n/t'
 import { api } from '../../api/client'
+import { closeNativeNotifications } from '../../lib/nativeNotify'
 import type { ApprovalTarget, ChatMessage, CoordinatorApprovalTarget, Notification } from '../../types'
 import {
-  approvalTargetKey, coordinatorTarget, nativeTarget, permissionRowTarget, sameApprovalTarget,
+  approvalBannerKey, approvalTargetKey, coordinatorTarget, nativeTarget, permissionRowTarget, sameApprovalTarget,
 } from '../../types/approvalTarget'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { attendArrival, crewWorkerRoot, isSlotOnScreen } from './attention'
 import { recordInBoundedLog, resolvedSince } from './retiredIds'
+import { spawnHoldReason, spawnPromptLabel } from '../../utils/spawnApprovalText'
+import { showInvisible } from '../../utils/invisibleText'
 import type { FrameData } from './frames'
 
 type AuthorityApproval = Awaited<ReturnType<typeof api.approvals>>[number]
@@ -40,6 +43,19 @@ function crewApprovalTarget(slot: string): { slot: string; crew_member: string; 
   const member = store.getState().dashboard.slots.find(s => s.key === slot)
   const name = member ? sessionDisplayTitle(member) : slot
   return { slot: root, crew_member: slot, title: i18nT('components.crewMode.approval_title', { name }) }
+}
+
+/** What a note's title names: the prompt, without a spawn approval's reason
+ *  (`spawnPromptLabel`), which the note's body carries, with hidden characters
+ *  as their code (`showInvisible`), as in the body. */
+function promptLabel(id: unknown, tool: unknown): string {
+  return typeof tool === 'string' ? showInvisible(spawnPromptLabel(id, tool)) : ''
+}
+
+/** A spawn approval's reason for its note, when it carries one (`spawnHoldReason`). */
+function withReason(id: unknown, tool: unknown): { approval_reason?: string } {
+  const reason = spawnHoldReason(id, typeof tool === 'string' ? tool : '')
+  return reason ? { approval_reason: reason } : {}
 }
 
 export interface ApprovalRegistry {
@@ -178,6 +194,9 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
         dispatch(resolveApprovalRow({ target, decision: displayDecision ?? (approved ? 'approved' : 'rejected') }))
       }
       settleActivity(target, approved, decision)
+      // The bell note's OS banner (useNativeNotification) names a request that
+      // is no longer waiting.
+      closeNativeNotifications(approvalBannerKey(target))
       const key = approvalTargetKey(target)
       recordInBoundedLog(retiredRef.current, seqRef, key)
       targetsRef.current.delete(key)
@@ -266,12 +285,17 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
           if (!items.some((n: Notification) => sameApprovalTarget(approvalDecideTarget(n), target))) {
             dispatch(addNotification({
               kind: 'approval',
-              title: i18nT('hooks.useWebSocket.tool_approval', { name: a.tool || i18nT('hooks.useWebSocket.unknown') }),
+              title: i18nT('hooks.useWebSocket.tool_approval', { name: promptLabel(a.id, a.tool) || i18nT('hooks.useWebSocket.unknown') }),
               body: approvalNotificationBody(a.source, a.tool_input),
               ts: String(a.ts || Date.now() / 1000),
               approval_id: a.id,
               approval_instance: target.instance,
+              ...withReason(a.id, a.tool),
               _local: true,
+              ...(a.deny_override_rule ? { deny_override: true } : {}),
+              ...(a.session_allow ? { session_allow: a.session_allow } : {}),
+              ...(a.soft_confirm ? { soft_confirm: a.soft_confirm } : {}),
+              ...(a.aws_first_use ? { aws_first_use: a.aws_first_use } : {}),
               ...(target.slot ? { slot: target.slot } : {}),
               ...crewApprovalTarget(target.slot),
             } as Notification))
@@ -328,12 +352,17 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
         // on another surface" (the banner is the interrupt).
         const approvalNote = {
           kind: 'approval',
-          title: i18nT('hooks.useWebSocket.tool_approval', { name: data.tool || i18nT('hooks.useWebSocket.unknown') }),
+          title: i18nT('hooks.useWebSocket.tool_approval', { name: promptLabel(target.id, data.tool) || i18nT('hooks.useWebSocket.unknown') }),
           body: approvalNotificationBody(data.source, data.tool_input, data.tool_purpose),
           ts: String(data.ts || Date.now() / 1000),
           approval_id: target.id,
           approval_instance: target.instance,
+          ...withReason(target.id, data.tool),
           _local: true,
+          ...(typeof data.deny_override_rule === 'string' && data.deny_override_rule ? { deny_override: true } : {}),
+          ...(typeof data.session_allow === 'string' && data.session_allow ? { session_allow: data.session_allow } : {}),
+          ...(typeof data.soft_confirm === 'string' && data.soft_confirm ? { soft_confirm: data.soft_confirm } : {}),
+          ...(typeof data.aws_first_use === 'string' && data.aws_first_use ? { aws_first_use: data.aws_first_use } : {}),
           ...(approvalSlot ? { slot: approvalSlot } : {}),
           ...crewTarget,
         } as Notification
@@ -349,6 +378,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
           if (!row.approval_instance || row.approval_instance === target.instance) continue
           if (Object.hasOwn(retired, row.ts) || Object.hasOwn(decided, row.ts)) continue
           dispatch(endApprovalRow(row.ts))
+          closeNativeNotifications(approvalBannerKey({ origin: 'coordinator', id: target.id, slot: '', instance: row.approval_instance }))
         }
         dispatch(addNotification(approvalNote))
         // The in-app banner hears LIVE arrivals only, same as the
@@ -382,6 +412,12 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
         // A chat runner's resolution. It never touches a coordinator row or a
         // feed note (the runner raises none), whatever their id.
         if (!frameSlot) return
+        // The permission row's OS banner (chatStream) names a prompt nobody
+        // waits on, unless the frame's mid is another row's that reused the id.
+        closeNativeNotifications(
+          approvalBannerKey({ origin: 'native', slot: frameSlot, id }),
+          typeof data.mid === 'string' ? data.mid : undefined,
+        )
         const decision = data.approved ? 'approved' : 'rejected'
         const named = nativeTarget(id, frameSlot, data.mid)
         if (named) {

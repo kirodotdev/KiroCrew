@@ -7,6 +7,9 @@ What is pinned:
   failure and a refusal, and names ``kirocrew kas install``;
 * the wheel route hands the wheel engine an engine step that runs the new tree's
   own interpreter with the apply's build context;
+* the wheel route then has the new tree prepare its first start, and only a cancel of
+  that child stops the update;
+* while the engine child runs, both routes' progress lines say how long it has run;
 * the engine step itself runs ``<new python> -I -P -m kiro_crew kas install
   --if-in-use`` through the update's one child spawn, and a nonzero exit is an
   :class:`EngineInstallError` carrying the child's redacted reason;
@@ -21,15 +24,21 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
 import threading
 from pathlib import Path
 
 import pytest
 
-from kiro_crew import dep_sync
+from kiro_crew import dep_sync, extras
 from kiro_crew.platform import release_apply, wheel_engine
 from kiro_crew.platform.release_apply import _install_engine as _real_install_engine
-from kiro_crew.platform.wheel_engine_contract import WheelUpdateError, _BuildContext
+from kiro_crew.platform.release_apply import _prepare_first_start as _real_prepare_first_start
+from kiro_crew.platform.wheel_engine_contract import (
+    WheelUpdateCancelled,
+    WheelUpdateError,
+    _BuildContext,
+)
 from kiro_crew.testing.wait import await_until
 
 _PY = Path("/venv/bin/python")
@@ -66,6 +75,17 @@ class TestGitRelease:
         assert release_engine_installs == [(_PY, False)]
         assert (release_apply.ENGINE_STEP_MESSAGE, False) in messages
 
+    def test_a_running_engine_install_says_how_long_it_has_run(self, monkeypatch):
+        """The child's output goes to a file, so this line is all the terminal hears from it."""
+        monkeypatch.setattr(dep_sync, "sync_or_reinstall", lambda *a, **k: 0)
+        monkeypatch.setattr(release_apply, "_install_engine", lambda _py, ctx: ctx.progress(90))
+        messages: list[tuple[str, bool]] = []
+        assert release_apply.apply_release(_git(messages)) == 0
+        assert messages == [
+            (release_apply.ENGINE_STEP_MESSAGE, False),
+            ("Still running the KAS engine install: 1m30s so far", False),
+        ]
+
     @pytest.mark.parametrize(("trusted_path", "expected"), [("/usr/bin:/bin", True), (None, False)])
     def test_a_host_without_a_trusted_path_keeps_the_gateway_environment(
         self, monkeypatch, release_engine_installs, trusted_path, expected
@@ -76,18 +96,15 @@ class TestGitRelease:
         assert release_apply.apply_release(_git([])) == 0
         assert release_engine_installs == [(_PY, expected)]
 
-    def test_an_engine_only_on_disk_that_did_not_refresh_still_switches(self, monkeypatch):
-        """Route off, engine on disk, download fails: the git update still succeeds."""
-        monkeypatch.setattr(dep_sync, "sync_or_reinstall", lambda *a, **k: 0)
+    def test_any_engine_failure_stops_the_git_update_whatever_the_switch(self, monkeypatch):
+        """Engine guarantee: an exit the install did not choose fails too."""
+        assert not hasattr(release_apply, "ENGINE_SKIPPED_MESSAGE")
+        assert not hasattr(release_apply, "ENGINE_OPTIONAL_FAILED_EXIT")
         monkeypatch.setattr(
-            release_apply,
-            "_install_engine",
-            lambda _py, _ctx: release_apply.ENGINE_SKIPPED_MESSAGE,
+            release_apply, "_spawn_build_child", lambda *a, **k: (4, b"", b"HTTP 403\n")
         )
-        messages: list[tuple[str, bool]] = []
-        assert release_apply.apply_release(_git(messages)) == 0
-        assert (release_apply.ENGINE_SKIPPED_MESSAGE, False) in messages
-        assert not any(error for _m, error in messages)
+        with pytest.raises(release_apply.EngineInstallError):
+            _real_install_engine(_PY, _BuildContext())
 
     def test_an_engine_failure_is_engine_failed_and_names_the_install(self, monkeypatch):
         monkeypatch.setattr(dep_sync, "sync_or_reinstall", lambda *a, **k: 0)
@@ -169,6 +186,12 @@ class TestWheelRelease:
         monkeypatch.setattr(
             release_apply, "_install_engine", lambda py, ctx: engine_calls.append((py, ctx))
         )
+        prepared: list[tuple[Path, _BuildContext, int]] = []
+        monkeypatch.setattr(
+            release_apply,
+            "_prepare_first_start",
+            lambda py, ctx: prepared.append((py, ctx, len(engine_calls))),
+        )
         progress: list[str] = []
         release = release_apply.WheelRelease(
             channel="stable",
@@ -183,25 +206,42 @@ class TestWheelRelease:
         assert passed["trusted_env"] is False
         ctx = _BuildContext(trusted_env=False)
         passed["install_engine"](tmp_path / "crew-venv-9.9.9", ctx)
-        assert engine_calls == [(tmp_path / "crew-venv-9.9.9" / "bin" / "python3", ctx)]
-        assert progress == [release_apply.ENGINE_STEP_MESSAGE]
+        [(python, engine_ctx)] = engine_calls
+        assert python == tmp_path / "crew-venv-9.9.9" / "bin" / "python3"
+        # The apply's own context, plus the step's "still running" line.
+        assert dataclasses.replace(engine_ctx, progress=None) == ctx
+        # The same interpreter, once the engine is in place.
+        assert prepared == [(python, ctx, 1)]
+        engine_ctx.progress(30)
+        assert progress == [
+            release_apply.ENGINE_STEP_MESSAGE,
+            release_apply.FIRST_START_MESSAGE,
+            "Still running the KAS engine install: 0m30s so far",
+        ]
 
-
-class TestWheelReleaseSkippedEngine:
-    def test_an_engine_only_on_disk_that_did_not_refresh_still_promotes(
-        self, monkeypatch, tmp_path
+    def test_the_update_names_a_package_the_new_tree_did_not_carry(
+        self, monkeypatch, tmp_path, caplog
     ):
-        """Route off, engine on disk, download fails: the wheel update still switches."""
-
-        def apply(**kwargs):
-            kwargs["install_engine"](tmp_path / "crew-venv-9.9.9", _BuildContext())
-            return tmp_path / "crew-venv-9.9.9"
-
-        monkeypatch.setattr(wheel_engine, "apply_wheel_update", apply)
+        """The note reaches the progress line and the log, naming the stable link."""
+        running = tmp_path / "crew-venv-1.0.0"
+        promoted = tmp_path / "crew-venv-9.9.9"
+        for tree, names in ((running, ("faiss_cpu", "httpx")), (promoted, ("httpx",))):
+            for name in names:
+                info = tree / "lib" / "python3.12" / "site-packages" / f"{name}-1.0.dist-info"
+                info.mkdir(parents=True)
+                (info / "METADATA").write_text(
+                    f"Metadata-Version: 2.1\nName: {name.replace('_', '-')}\nVersion: 1.0\n",
+                    encoding="utf-8",
+                )
+        stable = tmp_path / "crew-venv-current"
+        monkeypatch.setattr(wheel_engine, "apply_wheel_update", lambda **_kw: promoted)
+        monkeypatch.setattr(release_apply, "_running_tree", lambda: running, raising=False)
         monkeypatch.setattr(
-            release_apply,
-            "_install_engine",
-            lambda _py, _ctx: release_apply.ENGINE_SKIPPED_MESSAGE,
+            wheel_engine,
+            "managed_venv_layout",
+            lambda: wheel_engine.ManagedVenvLayout(
+                legacy=tmp_path / "crew-venv", stable_link=stable
+            ),
         )
         progress: list[str] = []
         release = release_apply.WheelRelease(
@@ -211,8 +251,14 @@ class TestWheelReleaseSkippedEngine:
             expected_version="9.9.9",
             progress=progress.append,
         )
-        assert release_apply.apply_release(release) == tmp_path / "crew-venv-9.9.9"
-        assert progress[-1] == release_apply.ENGINE_SKIPPED_MESSAGE
+        with caplog.at_level("WARNING", logger=release_apply.__name__):
+            assert release_apply.apply_release(release) == promoted
+
+        command = extras.pip_install_command_for("faiss-cpu", python=str(stable / "bin" / "python"))
+        expected = f"Add faiss-cpu back with: {command}"
+        assert len(progress) == 1 and progress[0].startswith("Note: "), progress
+        assert progress[0].endswith(expected)
+        assert [r.getMessage() for r in caplog.records] == progress
 
     def test_a_bundle_route_engine_failure_never_promotes(self, monkeypatch, tmp_path):
         promoted: list[bool] = []
@@ -237,16 +283,6 @@ class TestWheelReleaseSkippedEngine:
             release_apply.apply_release(release)
         assert promoted == []
 
-
-class TestEngineStep:
-    def test_the_optional_exit_is_reported_not_raised(self, monkeypatch):
-        monkeypatch.setattr(
-            release_apply,
-            "_spawn_build_child",
-            lambda *a, **k: (release_apply.ENGINE_OPTIONAL_FAILED_EXIT, b"", b"HTTP 403\n"),
-        )
-        assert _real_install_engine(_PY, _BuildContext()) == release_apply.ENGINE_SKIPPED_MESSAGE
-
     def test_runs_the_new_release_install_through_the_update_spawn(self, monkeypatch):
         spawned: list = []
 
@@ -266,33 +302,6 @@ class TestEngineStep:
                 True,
             )
         ]
-
-    @pytest.mark.parametrize("rc", [-9, 1, 137], ids=["signal", "error", "shell-kill"])
-    def test_an_optional_child_that_ends_any_other_way_is_reported_not_raised(
-        self, monkeypatch, rc
-    ):
-        """The child named its refresh optional first; however it then ends, the
-        update goes on (a signal, an exit the install did not choose)."""
-        out = f"{release_apply.ENGINE_OPTIONAL_MARKER}\nFetching manifest ...\n".encode()
-        monkeypatch.setattr(
-            release_apply, "_spawn_build_child", lambda *a, **k: (rc, out, b"Killed\n")
-        )
-        assert _real_install_engine(_PY, _BuildContext()) == release_apply.ENGINE_SKIPPED_MESSAGE
-
-    def test_the_marker_only_counts_as_a_whole_line(self, monkeypatch):
-        out = f"note: {release_apply.ENGINE_OPTIONAL_MARKER}\n".encode()
-        monkeypatch.setattr(release_apply, "_spawn_build_child", lambda *a, **k: (1, out, b""))
-        with pytest.raises(release_apply.EngineInstallError):
-            _real_install_engine(_PY, _BuildContext())
-
-    def test_an_optional_child_ends_itself_before_the_update_kills_it(self):
-        """The update's kill reads as a failed install, so both of the optional
-        refresh's own bounds sit below it, with room for the child to exit."""
-        assert (
-            release_apply.ENGINE_OPTIONAL_DEADLINE_SECS
-            < release_apply.ENGINE_OPTIONAL_HARD_STOP_SECS
-            < release_apply.ENGINE_INSTALL_TIMEOUT_SECS - 60
-        )
 
     def test_a_nonzero_exit_raises_with_the_childs_reason(self, monkeypatch):
         monkeypatch.setattr(
@@ -350,6 +359,39 @@ class TestEngineStep:
         )
         with pytest.raises(release_apply.EngineInstallError, match="exited 2"):
             _real_install_engine(_PY, _BuildContext())
+
+    def test_the_first_start_is_prepared_by_the_new_release_itself(self, monkeypatch):
+        spawned: list = []
+
+        def spawn(argv, timeout, step, *, ctx):
+            spawned.append((argv, timeout, ctx))
+            return 0, b"", b""
+
+        monkeypatch.setattr(release_apply, "_spawn_build_child", spawn)
+        ctx = _BuildContext(trusted_env=True)
+        _real_prepare_first_start(_PY, ctx)
+        argv = [str(_PY), "-I", "-P", "-m", "kiro_crew.first_start_prep"]
+        assert spawned == [(argv, release_apply.FIRST_START_TIMEOUT_SECS, ctx)]
+
+    @pytest.mark.parametrize("ending", ["exit", "timeout"])
+    def test_an_unprepared_first_start_does_not_fail_the_update(self, monkeypatch, caplog, ending):
+        def spawn(*_a, **_k):
+            if ending == "timeout":
+                raise WheelUpdateError("the preparation of the first start timed out")
+            return 1, b"", b"No module named kiro_crew.first_start_prep\n"
+
+        monkeypatch.setattr(release_apply, "_spawn_build_child", spawn)
+        with caplog.at_level("INFO", logger=release_apply.__name__):
+            _real_prepare_first_start(_PY, _BuildContext())
+        assert "first start was not prepared" in caplog.text
+
+    def test_a_cancel_during_the_preparation_stops_the_update(self, monkeypatch):
+        def spawn(*_a, **_k):
+            raise WheelUpdateCancelled("the update was cancelled")
+
+        monkeypatch.setattr(release_apply, "_spawn_build_child", spawn)
+        with pytest.raises(WheelUpdateCancelled):
+            _real_prepare_first_start(_PY, _BuildContext())
 
     def test_an_engine_failure_is_a_wheel_update_failure(self):
         """So the wheel routes classify it as ``failed``: nothing was promoted."""

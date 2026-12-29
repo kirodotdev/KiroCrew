@@ -5,7 +5,8 @@ Each scanner takes the names from its owner module's own rule, reads config only
 read it now. A scanner that cannot read its config raises, and the caller marks
 its kind incomplete.
 
-Owners covered: Bitbucket Server host tokens, the Linear API key, the Jev
+Owners covered: Bitbucket Server host tokens, the Linear API key, the
+ServiceNow API key and instance, the Jev
 decision provider key, the OTLP trace headers, Sprites profiles and the
 ``kirocrew secrets authorize`` approvals. A reader added to main later shows as
 no use found until it is added here.
@@ -56,28 +57,46 @@ def scan_linear(config: Any, stored: frozenset[str], add: Add) -> None:
         add(API_KEY_NAME, _place(KIND_INTEGRATION, "Linear"))
 
 
-def scan_decisions(config: Any, stored: frozenset[str], add: Add) -> None:
-    """The Jev key: referenced by ``decisions.provider.api_key`` and consented to."""
-    from kiro_crew.decisions import consent
+def scan_servicenow(config: Any, stored: frozenset[str], add: Add) -> None:
+    """The ServiceNow key and its instance: read on every ServiceNow read, with no switch."""
+    from kiro_crew.dashboard.source_providers.servicenow import API_KEY_NAME, INSTANCE_NAME
+
+    for name in (API_KEY_NAME, INSTANCE_NAME):
+        if name in stored:
+            add(name, _place(KIND_INTEGRATION, "ServiceNow"))
+
+
+def reads_decision_key(provider: Any) -> bool:
+    """Whether a decision sent to *provider*, the ``decisions.provider`` config, reads
+    ``VAULT_SECRET_NAME``."""
+    from kiro_crew import decision_models
     from kiro_crew.decisions.impl_sagemaker import is_sagemaker_endpoint
-    from kiro_crew.decisions.impl_systemone import HOSTED_TYPESAFE, VAULT_SECRET_NAME
+    from kiro_crew.decisions.impl_systemone import HOSTED_TYPESAFE, names_vault_key
     from kiro_crew.decisions.local_models import is_loopback_endpoint
 
-    provider = config.decisions.provider
-    if VAULT_SECRET_NAME not in stored:
-        return
-    # The name as ``resolve_api_key`` reads it: the prefix, then the name with
-    # the spaces around it dropped.
-    value = (provider.api_key or "").strip()
-    if not value.startswith("secret://") or value[len("secret://") :].strip() != VAULT_SECRET_NAME:
-        return
+    if not names_vault_key(provider.api_key):
+        return False
     # The endpoint the provider sends to, as it picks it. A loopback one is sent
     # no key, and a ``sagemaker://`` one goes to the SageMaker provider, which
     # signs with AWS credentials and never reads this entry.
     endpoint = str(provider.endpoint or HOSTED_TYPESAFE.endpoint)
     if is_loopback_endpoint(endpoint) or is_sagemaker_endpoint(endpoint):
+        return False
+    # An ``edition://`` address goes to an edition's own provider, or to nothing
+    # when no entry is registered for it: core's client, the one reader of this
+    # key, is never built for it.
+    return not decision_models.is_entry_endpoint(endpoint)
+
+
+def scan_decisions(config: Any, stored: frozenset[str], add: Add) -> None:
+    """The Jev key: referenced by ``decisions.provider.api_key`` and consented to."""
+    from kiro_crew.decisions import consent
+    from kiro_crew.decisions.impl_systemone import HOSTED_TYPESAFE, VAULT_SECRET_NAME
+
+    provider = config.decisions.provider
+    if VAULT_SECRET_NAME not in stored or not reads_decision_key(provider):
         return
-    if consent.permits(endpoint):
+    if consent.permits(str(provider.endpoint or HOSTED_TYPESAFE.endpoint)):
         add(VAULT_SECRET_NAME, _place(KIND_INTEGRATION, "Jev"))
 
 

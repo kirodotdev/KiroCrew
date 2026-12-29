@@ -318,7 +318,8 @@ rather than inventing a justification for it.
    description -- the description is the proposal, not the decision.
    Its provenance must be a decision this repository already recorded,
    in one of exactly two forms:
-   - an RFC under docs/request-for-change/ that the BASE commit
+   - an RFC under docs/request-for-change/, or an entry under
+     docs/decisions/ that the RFC status list names, that the BASE commit
      carries with one of exactly four statuses -- `accepted`,
      `in-progress`, `partial`, `implemented`, the directory README's
      vocabulary for "design agreed" -- and whose text covers THIS
@@ -337,7 +338,7 @@ rather than inventing a justification for it.
      link is checked against that list; a link to a `draft`, to a
      document the diff adds or edits, or to nothing, fails.
    - a maintainer's explicit decision on THIS head, recorded as
-     `/ai-review override first-principles <head sha> <class>: <decision>`.
+     `/ai-review override first-principles <head sha> owner-decision: <decision>, <link to the maintainer's decision comment>`.
      The workflow honours that before you are invoked, on a fork pull
      request as on a same-repo one, so if you are reading this, the
      workflow found no such decision for this head. In either lane the list
@@ -467,13 +468,17 @@ named, not as a `Subtraction:` line where the verdict does not carry it.
 inventory item changes a default, changes what a first-class loop,
 monitor, agent, skill or command does by default, or removes or
 replaces an existing user-facing capability, AND the RFC status list
-from the base commit names no non-draft RFC that covers this shape.
-The punchline opens `product-shape change without accepted RFC`. The
-`Clears when:` line names both records: an RFC covering <shape> merged
-non-draft on the base (then a push or rebase, so the run reads a base
-that carries it), or `/ai-review override first-principles <head
-sha> <class>: <decision>` from a maintainer. A well-argued description does
-not lower this: the argument is the proposal. This is the one
+from the base commit names no non-draft RFC or decision entry that
+covers this shape. The punchline opens `product-shape change without
+accepted RFC`. The `Clears when:` line names both records: an RFC or a
+linked decision entry covering <shape> merged non-draft on the base
+(then a push or rebase, so the run reads a base that carries it), or
+`/ai-review override first-principles <head sha> owner-decision:
+<decision>, <link to the maintainer's decision comment>` from a
+maintainer. Name the class `owner-decision` as written:
+`product-shape` is a trigger, not a class, and the override
+handler refuses it. A well-argued description does not
+lower this: the argument is the proposal. This is the one
 `cannot evaluate` this lane has, and it is deliberately the only
 one: the recorded decision is the single piece of evidence this
 contract requires and you cannot produce yourself (consumer counts

@@ -1,10 +1,10 @@
 ---
 title: Host resource pressure goes on the work ledger and wakes the conductor, which pauses dispatch
-status: in-progress
+status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-13
-last-audited: 2026-11-14
-audited-at: 16e11a1870
+last-audited: 2026-11-20
+audited-at: cdb601611f
 doc-pr: 36304
 implementation-prs: [36481, 37164]
 tracking-issues: []
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Host resource pressure goes on the work ledger and wakes the conductor
 
-Status: in-progress, narrowed. **Withdrawn 2026-11-14 by the repository owner:**
+Status: implemented, narrowed. **Withdrawn 2026-11-14 by the repository owner:**
 the `host_pressure` record (§3.1, §3.2), the conductor wake (§3.3), the
 conductor pause rule (§3.4, the tight advice in §3.5) and the §12 amendment.
 The owner's words: "我的想法是缩小，其实只要给个简单指示，说明派活要先查资源，然后给AI工具查资源不就好了？为什么改那么多代码"
@@ -23,7 +23,7 @@ before it dispatches (the existing tool), and only one piece of code stays: a
 work-ledger `create` is refused 409 `host_memory_critical` while
 `admission_check()` refuses (critical memory). All of it shipped in
 [#36481](https://github.com/kirodotdev/KiroCrew/pull/36481). The trim
-[#37164](https://github.com/kirodotdev/KiroCrew/pull/37164) removes the
+[#37164](https://github.com/kirodotdev/KiroCrew/pull/37164) (`05aab93d27`) removes the
 withdrawn parts and renames the refusal code from `host_pressure_critical` to
 `host_memory_critical`, since nothing named `host_pressure` is left. This
 withdrawal lands first in its own PR, so that trim rebases onto it.
@@ -65,13 +65,13 @@ itself based on current use.
 
 | Part | Where | What it does today | Gap |
 |---|---|---|---|
-| Posture | `_classify` in `src/kiro_crew/resource_status.py` | `ample` / `tight` (at or below `agent.resource_pressure_gb`, 4 GB) / `critical` (at or below `agent.resource_critical_gb`, 2 GB) / `unknown`. Memory only, cgroup-clamped. Load is reported, never classified. | none for memory |
+| Posture | `_classify` in `src/kiro_crew/resource_status.py` | `ample` / `tight` (at or below the tight line: `agent.resource_pressure_gb`, 4 GB floor, or 15% of the memory agents can use) / `critical` (at or below the critical line: `agent.resource_critical_gb`, 2 GB floor, or 5%) / `unknown`. Memory only, cgroup-clamped. Load is reported, never classified. | none for memory |
 | `[RESOURCES]` line | `ContextManager.build_message` | Added to any turn while posture is tight or critical. | Only on a turn. A conductor with no turn never sees it. |
 | Admission gate | `admission_check`, `cached_admission_check` (both in `resource_status.py`) | Refuses background work (cron, task-runner steps, helper turns) at critical; admits on `unknown`. | Work-ledger `create` does not consult it. |
 | Episode model | `ResourcePressureNotifier` in `src/kiro_crew/notifications/resource_pressure.py` | Samples every 30 s (`SAMPLE_INTERVAL_SECS`). An episode runs from the first non-ample probe to the first ample one. Alerts critical at once (re-alert every 30 min, `CRITICAL_REALERT_SECS`), tight after 600 s sustained (`SUSTAINED_TIGHT_SECS`), one recovery note. `unknown` is not a signal. | Talks to the notification bus (the person), not to conductors. |
 | Push to conductor | `_fire(svc, conductor_slot_key, item_id)` in `src/kiro_crew/conductor_wake.py`; boards from `_watched_boards` | `fire_now` on the conductor's work-ledger loop, batched, hourly budget per item. | Only a worker report in `WORK_WAKE_STATUSES` triggers it. |
 | Wake gate | `WorkLedgerProbe.observe` in `src/kiro_crew/probes/work_ledger.py` | Per-conductor dedupe by token and a 12/h budget per entry. A synthetic entry (`_ALL_CLOSED_ENTRY`) already carries the "all closed" wake. | No pressure observation. |
-| Conductor rules | goal-conductor skill, "Rounds are not gated, but spend is bounded" | Concurrency cap and no-progress check. | Nothing on pressure. |
+| Conductor rules | goal-conductor skill, "Rounds are not gated, but they are bounded" | Concurrency cap and no-progress check. | Nothing on pressure. |
 
 The signal exists and already has hysteresis. Three wires are missing: signal
 to a record the conductor can read, signal to a conductor wake, and a rule for
@@ -139,7 +139,7 @@ token `pressure:<episode>:<level>`, charged to a new synthetic entry
 ### 3.4 What the conductor does
 
 A short section in the goal-conductor skill after "Rounds are not gated, but
-spend is bounded", and the same rule in the Bot conductor text (parity with
+they are bounded", and the same rule in the Bot conductor text (parity with
 `test/test_mate_conductor_parity.py`):
 
 - `tight`: start nothing new (`create`, `bind`, `session_create`); let
@@ -276,7 +276,7 @@ wake it relied on (see the status above). Its code PR
 
 This section reverses the pin in §5 item 7 and the "held boards stay held"
 limit in §7. It builds on this document (on main) and on its code PR
-[#36481](https://github.com/kirodotdev/KiroCrew/pull/36481) (open), whose
+[#36481](https://github.com/kirodotdev/KiroCrew/pull/36481) (merged 2026-11-14), whose
 First Principles review asked for the reversal to be decided here first
 ([comment](https://github.com/kirodotdev/KiroCrew/pull/36481#issuecomment-6847130133)).
 

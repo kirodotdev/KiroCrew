@@ -85,10 +85,42 @@ describe('toolRowIndex — lookup semantics', () => {
     expect(denySiblingContent(withDeny, undefined, own)).toBe('')
   })
 
+  it('pairs each pill with the refusal before the next Tool row for a reused id', () => {
+    const older = toolMsg('a', '🔧 Running: first', 0)
+    const olderDeny = toolMsg('a', '🚫 Running: first — Blocked by security policy: one', 1)
+    const newer = toolMsg('a', '🔧 Running: second', 2)
+    const newerDeny = toolMsg('a', '🚫 Running: second — Blocked by security policy: two', 3)
+    const index = selectToolRowIndex([older, olderDeny, newer, newerDeny], [])
+
+    expect(denySiblingContent(index, 'a', older)).toContain('policy: one')
+    expect(denySiblingContent(index, 'a', newer)).toContain('policy: two')
+
+    const onlyNewerDenied = selectToolRowIndex([older, newer, newerDeny], [])
+    expect(denySiblingContent(onlyNewerDenied, 'a', older)).toBe('')
+    expect(denySiblingContent(onlyNewerDenied, 'a', newer)).toContain('policy: two')
+    expect(denySiblingContent(index, undefined, older)).toBe('')
+  })
+
   it('lastToolMsg is the transcript-newest tool message', () => {
     const a = toolMsg('a', '🔧 one', 0)
     const b = toolMsg('b', '🔧 two', 1)
     const index = selectToolRowIndex([a, { role: 'assistant', content: 'x', ts: '2' }, b], [])
     expect(index.lastToolMsg).toBe(b)
+  })
+})
+
+describe('toolRowIndex — trailing tool rows', () => {
+  const user: ChatMessage = { role: 'user', content: 'go', ts: '0', meta: {} }
+
+  it('keeps a running call in the trailing rows when the person typed into the turn after it', () => {
+    const call = toolMsg('a', '🔧 one', 1)
+    const steer: ChatMessage = { role: 'user', content: 'also this', ts: '2', meta: { steer: true, steerState: 'written' } }
+    expect(selectToolRowIndex([user, call, steer], []).trailingToolRows.has(call)).toBe(true)
+  })
+
+  it('leaves a call out of the trailing rows once text follows it', () => {
+    const call = toolMsg('a', '🔧 one', 1)
+    const text: ChatMessage = { role: 'assistant', content: 'done', ts: '2', meta: {} }
+    expect(selectToolRowIndex([user, call, text], []).trailingToolRows.has(call)).toBe(false)
   })
 })

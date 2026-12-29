@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+import kiro_crew.messaging.dispatch_tools as dispatch_tools
 import kiro_crew.whatsapp.gateway as gw
 from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE
 from kiro_crew.whatsapp.gateway import (
@@ -51,6 +52,7 @@ def _orch(*, enabled=True, state=None, approval_mode=None, **wa):
     return SimpleNamespace(
         _whatsapp_enabled=enabled,
         dashboard_state=state,
+        _channel_transports_started=False,
         sessions=SimpleNamespace(),
         ctx_builder=SimpleNamespace(),
         _cfg=_cfg(**wa),
@@ -122,6 +124,7 @@ def _patch_success(monkeypatch):
             self.db_path = db_path
             self.on_state_change = None
             self.state = "connected"
+            self.connect_failed = False
             created["client"] = self
 
         async def list_groups(self):
@@ -187,6 +190,20 @@ def test_state_observer_writes_the_failure_flag(monkeypatch, new_state, failed):
     client = asyncio.run(maybe_start_whatsapp(_orch(state=state)))
     client.on_state_change(new_state, "detail")
     assert state.whatsapp_connect_failed is failed
+
+
+def test_state_observer_reads_the_failure_of_a_device_that_never_paired(monkeypatch):
+    """A never-paired device that fails stays `unpaired`; the client flags it."""
+    _patch_success(monkeypatch)
+    state = FakeState()
+    client = asyncio.run(maybe_start_whatsapp(_orch(state=state)))
+    client.connect_failed = True
+    client.on_state_change("unpaired", "failed to dial whatsapp servers")
+    assert state.whatsapp_connect_failed is True
+    assert state.whatsapp_connect_error == "unpaired: failed to dial whatsapp servers"
+    client.connect_failed = False
+    client.on_state_change("pairing", "scan the QR code from your phone")
+    assert state.whatsapp_connect_failed is False
 
 
 def test_state_observer_clears_the_flag_on_reconnect(monkeypatch):
@@ -331,7 +348,8 @@ def _warnings(caplog) -> list[str]:
     return [
         r.getMessage()
         for r in caplog.records
-        if r.levelno >= logging.WARNING
+        if r.name == gw.logger.name
+        and r.levelno >= logging.WARNING
         and "configured with an empty allowlist" not in r.getMessage()
     ]
 
@@ -580,6 +598,11 @@ def test_configured_group_jids_leaves_the_user_part_case_alone():
     assert _configured_group_jids([{"jid": "AbC@G.US"}]) == ["AbC@g.us"]
 
 
+#: Both loggers ``_warn_if_non_operator_turns_unservable`` writes to: the gateway's
+#: own, for a group with an empty allowlist, and the shared tool-less warning's.
+_ADMISSION_WARNING_LOGGERS = (gw.logger.name, dispatch_tools.logger.name)
+
+
 class TestNonOperatorTurnsUnservableWarning:
     """A configuration that admits non-operators on a backend that cannot run a
     tool-less turn is named once at startup, not discovered one refused turn at
@@ -607,7 +630,7 @@ class TestNonOperatorTurnsUnservableWarning:
         cfg = self._cfg(groups=[], dm_policy="self", backend=ACP_BACKEND_CLAUDE)
         with caplog.at_level(logging.WARNING):
             gw._warn_if_non_operator_turns_unservable(cfg)
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name in _ADMISSION_WARNING_LOGGERS]
 
     def test_names_a_configured_group_whose_allowlist_is_empty(self, caplog):
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
@@ -628,7 +651,7 @@ class TestNonOperatorTurnsUnservableWarning:
         cfg.whatsapp.allowed_wa_ids = []
         with caplog.at_level(logging.WARNING):
             gw._warn_if_non_operator_turns_unservable(cfg)
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name in _ADMISSION_WARNING_LOGGERS]
 
     def test_warns_for_an_allowlist_policy_with_numbers_on_a_non_spec_backend(self, caplog):
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
@@ -648,7 +671,7 @@ class TestNonOperatorTurnsUnservableWarning:
         cfg.whatsapp.allowed_wa_ids = []
         with caplog.at_level(logging.WARNING):
             gw._warn_if_non_operator_turns_unservable(cfg)
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name in _ADMISSION_WARNING_LOGGERS]
 
     def test_silent_for_a_group_with_an_allowlist_on_the_kiro_backend(self, caplog):
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
@@ -657,7 +680,7 @@ class TestNonOperatorTurnsUnservableWarning:
         cfg.whatsapp.allowed_wa_ids = ["447700900111"]
         with caplog.at_level(logging.WARNING):
             gw._warn_if_non_operator_turns_unservable(cfg)
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name in _ADMISSION_WARNING_LOGGERS]
 
     def test_silent_on_a_backend_that_mounts_the_spec(self, caplog):
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
@@ -666,7 +689,7 @@ class TestNonOperatorTurnsUnservableWarning:
         cfg.whatsapp.allowed_wa_ids = ["447700900111"]
         with caplog.at_level(logging.WARNING):
             gw._warn_if_non_operator_turns_unservable(cfg)
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name in _ADMISSION_WARNING_LOGGERS]
 
     def test_a_groups_own_list_counts_when_the_global_list_is_empty(self, caplog):
         """A group's own ``allowed_wa_ids`` replaces the global list, so a group
@@ -681,7 +704,7 @@ class TestNonOperatorTurnsUnservableWarning:
         cfg.whatsapp.allowed_wa_ids = []
         with caplog.at_level(logging.WARNING):
             gw._warn_if_non_operator_turns_unservable(cfg)
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name in _ADMISSION_WARNING_LOGGERS]
 
     def test_a_groups_own_empty_list_is_reported_despite_a_global_list(self, caplog):
         """An empty list on the group admits nobody there, whatever the global

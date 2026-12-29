@@ -43,9 +43,8 @@ from kiro_crew.crew_log.store import crew_log_dir
 SLOT = "chat-onewalk"
 FIRST = "acp-ow-first"
 SECOND = "acp-ow-second"
-CREW = "crew-ow"
 #: Folds this test drives; the ones reading the same units as the ledger are the group.
-CANDIDATES = ("ledger", "radar", "mistakes", "goal", "waiting", "status", "timeline", "tools")
+CANDIDATES = ("ledger", "goal", "mistakes", "waiting", "status", "timeline", "tools")
 
 
 @pytest.fixture(autouse=True)
@@ -92,16 +91,8 @@ def _entries(unit_id: str, first: int, last: int) -> None:
             unit_id,
             {"slot": SLOT, "next": f"step {step}", "event": f"e{step}", "event_kind": "progress"},
         )
-        crew_log_emit.on_radar_recorded(
-            unit_id,
-            {
-                "crew_id": CREW,
-                "owner": "kirodotdev",
-                "repo": "KiroCrew",  # brand-ok: the repo half of the slug, an identifier
-                "number": 100 + step % 3,
-                "event": f"r{step}",
-                "event_kind": "investigate",
-            },
+        crew_log_emit.on_goal_recorded(
+            unit_id, {"goals": [{"text": f"goal {step % 3}"}], "milestones": []}
         )
         assert_drained()
 
@@ -434,3 +425,118 @@ def test_a_busy_sibling_is_left_out_and_a_held_one_answers_not_ready_at_once(mon
     assert seen["answered"] is True
     assert seen["joined"] == "not ready"
     assert seen["walk_still_inside"] is True
+
+
+def _page_folds() -> "list[str]":
+    """The group's SLOT folds, the ones a page's feed reads off this slot."""
+    from kiro_crew.crew_log import bus
+    from kiro_crew.dashboard_feed import scope_for
+
+    names = [name for name in _group() if scope_for(name) == bus.SCOPE_SLOT]
+    assert len(names) >= 2, names
+    return names
+
+
+class _InlinePool:
+    """The prime pool, running each submitted prime at once on the submitting thread.
+
+    Each prime records which cells were queued when it was SUBMITTED, and the inline run
+    removes the prime thread's start-up race: a prime submitted before its siblings were
+    queued folds alone every time, not only when that thread happens to start first.
+    """
+
+    def __init__(self) -> None:
+        self.queued_at_submit: "list[list[str]]" = []
+
+    def submit(self, fn, *args):
+        with slot_prime._lock:
+            self.queued_at_submit.append(
+                sorted(key[2] for key, at in slot_prime._state.items() if at.running)
+            )
+        fn(*args)
+
+
+def test_one_page_subscribing_several_cold_folds_walks_the_slot_once(walks, monkeypatch):
+    """A dashboard page reads several folds of one slot. Its subscribe queues every cold
+    cell before the first prime starts, so that prime folds them all over one walk; a
+    prime per fold walked the slot once per fold."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard_feed import DashboardFeed
+
+    _slot()
+    names = _page_folds()
+    _restart()
+    pool = _InlinePool()
+    monkeypatch.setattr(slot_prime, "_pool", lambda: pool)
+    walks.clear()
+
+    feed = DashboardFeed(SLOT, "")
+    assert feed.subscribe(SimpleNamespace(folds=frozenset(names))) == []
+    feed.wait_for_primes(0)
+    feed.unsubscribe()
+
+    assert pool.queued_at_submit[0] == sorted(names)
+    assert walks == {FIRST: 1, SECOND: 1}
+    assert set(_cells(names)) == set(names)
+
+
+def test_with_the_backfill_child_on_one_page_starts_one_child_for_its_cold_folds(monkeypatch):
+    """The gateway folds a cold cell in a child process. A page's cold cells go to ONE
+    child together, instead of one child (one interpreter start, one listing of every
+    session, one walk) per fold."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard_feed import DashboardFeed
+
+    _slot()
+    names = _page_folds()
+    _restart()
+    monkeypatch.setattr(slot_prime, "_pool", _InlinePool)
+    monkeypatch.setattr(slot_backfill_child, "usable", lambda: True)
+    asked: "list[list[str]]" = []
+
+    def group(slot: str, folds, **_kwargs) -> bool:
+        asked.append(list(folds))
+        return False
+
+    monkeypatch.setattr(slot_backfill_child, "backfill_group", group)
+    feed = DashboardFeed(SLOT, "")
+    feed.subscribe(SimpleNamespace(folds=frozenset(names)))
+    feed.unsubscribe()
+
+    # The first prime hands the whole page to one child. That child staged nothing here,
+    # so each cell's own read then asks for itself, as a lone cold cell always has.
+    assert asked[0] == sorted(names)
+    assert all(len(one) == 1 for one in asked[1:])
+
+
+def test_a_resume_looks_beside_only_the_units_nearest_the_newest(monkeypatch):
+    """Every unit keeps its own savepoint, so a slot that ran under many sessions holds one
+    per unit. When none admits, a read looked beside every one of them before folding
+    cold; it now looks beside at most ``OLDER_SAVEPOINT_PROBES`` units before the newest."""
+    units = [f"acp-ow-many-{nth:02d}" for nth in range(14)]
+    for nth, unit in enumerate(units):
+        _unit(unit)
+        _entries(unit, 3 * nth + 1, 3 * nth + 3)
+    assert projection_readers._slot_units_for_fold(SLOT, "ledger") == tuple(units)
+    crew_log.read_slot_projection(SLOT, "ledger")  # writes the savepoints
+    expected = _canon(crew_log.read_slot_projection(SLOT, "ledger").value)
+    _restart()
+    # A build whose stored shape for this fold changed: every savepoint is refused.
+    real_version = savepoints.fold_state_version
+    monkeypatch.setattr(savepoints, "fold_state_version", lambda name: real_version(name) + 1)
+    looked: "list[str]" = []
+    real_load = savepoints.load_slot
+
+    def counted(handle, name, **kwargs):
+        looked.append(handle.id)
+        return real_load(handle, name, **kwargs)
+
+    monkeypatch.setattr(savepoints, "load_slot", counted)
+
+    assert _canon(crew_log.read_slot_projection(SLOT, "ledger").value) == expected
+    assert looked == [
+        units[-1],
+        *reversed(units[-1 - projection_slot_memo.OLDER_SAVEPOINT_PROBES : -1]),
+    ]

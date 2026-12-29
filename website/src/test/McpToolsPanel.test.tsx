@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest'
+import type { ReactNode } from 'react'
+import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import McpToolsPanel, { SESSION_DOT_CLASS } from '../pages/chat/McpToolsPanel'
 
@@ -158,6 +159,29 @@ describe('McpToolsPanel', () => {
     expect(hints[0].textContent).toContain('aws-mcp')
   })
 
+  it('gives no credential hint to a server listed only because its config changed', () => {
+    const report = {
+      configured: [],
+      ready: [],
+      failed: ['slack-mcp'],
+      awaiting_auth: [],
+      failures: { 'slack-mcp': 'spawn ENOENT' },
+      restart_to_load: ['slack-mcp'],
+      reload_pending: ['slack-mcp'],
+    }
+    render(
+      <McpToolsPanel
+        servers={[{ name: 'slack-mcp', enabled: true }]}
+        toolsByServer={{}}
+        loaded={new Set()}
+        toolSearchOn={false}
+        loading={false}
+        sessionReport={report}
+      />,
+    )
+    expect(screen.queryByText(/start a new session to load/)).not.toBeInTheDocument()
+  })
+
   it('shows no restart hint when an older gateway sends no restart list', () => {
     const report = {
       configured: [],
@@ -177,5 +201,120 @@ describe('McpToolsPanel', () => {
       />,
     )
     expect(screen.queryByText(/start a new session to load/)).toBeNull()
+  })
+
+  it.each([
+    ['in no bucket', []],
+    ['also listed as failed by an older gateway', ['gh']],
+  ])('draws a host-disabled server with the muted switched-off ring (%s)', (_case, failed) => {
+    const report = {
+      configured: [],
+      ready: ['other-mcp'],
+      failed,
+      awaiting_auth: [],
+      failures: {},
+      states: { disabled: ['gh'] },
+    }
+    render(
+      <McpToolsPanel
+        servers={[{ name: 'gh', enabled: true }, { name: 'other-mcp', enabled: true }]}
+        toolsByServer={{}}
+        loaded={new Set()}
+        toolSearchOn={false}
+        loading={false}
+        sessionReport={report}
+      />,
+    )
+    const dot = screen.getByRole('button', { name: /gh/ }).querySelector('span.rounded-full')!
+    expect(dot).toHaveAttribute('title', 'Switched off')
+    expect(dot).toHaveClass('border-2', 'border-muted')
+    expect(dot).not.toHaveClass('border-danger')
+    expect(dot).not.toHaveClass('border-dashed')
+  })
+
+  it('keeps Sign in on a host-disabled server that waits for a sign-in', () => {
+    const renderSignIn = vi.fn((name: string) => <span data-testid="sign-in-control">{name}</span>)
+    render(
+      <McpToolsPanel
+        servers={[{ name: 'gh', enabled: true }]}
+        toolsByServer={{}}
+        loaded={new Set()}
+        toolSearchOn={false}
+        loading={false}
+        sessionReport={{
+          configured: [],
+          ready: [],
+          failed: [],
+          awaiting_auth: ['gh'],
+          failures: {},
+          sign_in_by_name: true,
+          states: { disabled: ['gh'] },
+        }}
+        renderSignIn={renderSignIn}
+      />,
+    )
+    expect(screen.getAllByTestId('sign-in-control').map(el => el.textContent)).toEqual(['gh'])
+  })
+
+  // A server waiting for a sign-in gets a way in for as long as it waits: the chat
+  // notice naming it shows once per gateway run.
+  describe('Sign in on a server waiting for a sign-in', () => {
+    const waiting = (signInByName?: boolean) => ({
+      configured: [],
+      ready: ['other-mcp'],
+      failed: [],
+      awaiting_auth: ['entra-mcp'],
+      failures: {},
+      ...(signInByName === undefined ? {} : { sign_in_by_name: signInByName }),
+    })
+    const renderPanel = (report: ReturnType<typeof waiting>, renderSignIn?: (name: string) => ReactNode, loading = false) =>
+      render(
+        <McpToolsPanel
+          servers={loading ? [] : [{ name: 'entra-mcp', enabled: true }, { name: 'other-mcp', enabled: true }]}
+          toolsByServer={{}}
+          loaded={new Set()}
+          toolSearchOn={false}
+          loading={loading}
+          sessionReport={report}
+          renderSignIn={renderSignIn}
+        />,
+      )
+    const control = (name: string) => <span data-testid="sign-in-control">{name}</span>
+
+    it("draws the host's Sign in control on the waiting server alone", () => {
+      const renderSignIn = vi.fn(control)
+      renderPanel(waiting(true), renderSignIn)
+      expect(screen.getAllByTestId('sign-in-control').map(el => el.textContent)).toEqual(['entra-mcp'])
+      expect(renderSignIn).toHaveBeenCalledWith('entra-mcp')
+      expect(renderSignIn).not.toHaveBeenCalledWith('other-mcp')
+    })
+
+    it('draws Sign in for a waiting server absent from the configured list without counting it', () => {
+      const renderSignIn = vi.fn(control)
+      renderPanel({ ...waiting(true), awaiting_auth: ['entra-mcp', 'session-mcp', 'session-mcp'] }, renderSignIn)
+      expect(screen.getAllByTestId('sign-in-control').map(el => el.textContent)).toEqual(['entra-mcp', 'session-mcp'])
+      expect(screen.getByText('session-mcp', { selector: 'code' })).toBeInTheDocument()
+      expect(renderSignIn).toHaveBeenCalledWith('session-mcp')
+      expect(renderSignIn).not.toHaveBeenCalledWith('other-mcp')
+      expect(screen.getByText('MCP Servers (2/2 enabled)')).toBeInTheDocument()
+    })
+
+    it.each([
+      ['a session whose message starts nothing', waiting(false)],
+      ['an older gateway that does not say', waiting()],
+    ])('draws nothing on %s', (_label, report) => {
+      renderPanel({ ...report, awaiting_auth: ['entra-mcp', 'session-mcp'] }, control)
+      expect(screen.queryByTestId('sign-in-control')).toBeNull()
+    })
+
+    it('draws no row of its own for a waiting server while the configured list loads', () => {
+      renderPanel(waiting(true), control, true)
+      expect(screen.queryByTestId('sign-in-control')).toBeNull()
+    })
+
+    it('draws nothing where the host has no control to offer', () => {
+      renderPanel(waiting(true))
+      expect(screen.queryByTestId('sign-in-control')).toBeNull()
+    })
   })
 })

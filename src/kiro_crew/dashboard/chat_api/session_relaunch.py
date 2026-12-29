@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         _append_session_switch_notice,
         _ChatSlot,
         _CommitToken,
+        _configured_backend_for_slot,
         _reset_slot_session,
         _reset_slot_session_or_warn,
         _save_recent_project,
@@ -40,7 +41,7 @@ if TYPE_CHECKING:
         default_project_dir,
         deny_app_slot_access,
         effective_session_key,
-        is_sensitive_path,
+        is_sensitive_canonical_path,
         is_system_notice,
         logger,
         owner_start_priority,
@@ -135,6 +136,7 @@ async def reload_slot_session(
     notice: str,
     after_reset_in_lock: Callable[[str], Awaitable[None]] | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    refuse_if: Callable[[str], bool] | None = None,
 ) -> web.Response:
     """Tear down *slot*'s agent process and re-arm its resume spawn.
 
@@ -162,6 +164,8 @@ async def reload_slot_session(
       returned as-is.
     * ``busy(session_key)`` -- the fast-path busy probe, refusing with
       ``turn_in_flight``.
+    * ``refuse_if(session_key)`` -- optional: busy-ness the reset cannot see, read
+      in its pop's lock hold; true declines that reset. Passed on only when set.
 
     Refused with 409 while a turn is in flight (killing an in-flight ACP
     process orphans the streaming prompt: resume refusals, empty responses)
@@ -260,6 +264,7 @@ async def reload_slot_session(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
         teardown_incomplete = False
+        declines = {} if refuse_if is None else {"refuse_if": lambda: refuse_if(session_key)}
 
         async def _reset() -> bool:
             # SessionManager.reset pops the session before its shutdown can
@@ -272,7 +277,9 @@ async def reload_slot_session(
             nonlocal teardown_incomplete
             prior_provider = state.sessions.get_provider(session_key)
             try:
-                return await _reset_slot_session(state, slot, session_key, skip_if_busy=True)
+                return await _reset_slot_session(
+                    state, slot, session_key, skip_if_busy=True, **declines
+                )
             except Exception:
                 if (
                     prior_provider is not None
@@ -690,6 +697,33 @@ async def api_chat_slot_workspace(request: web.Request) -> web.Response:
     return web.json_response(ws_resp)
 
 
+def probe_project_dir(raw: str) -> tuple[str, bool, bool] | None:
+    """Judge a project directory the way a person's pick is judged.
+
+    Returns ``(resolved, is_dir, sensitive)``, or ``None`` when the text cannot
+    name a path or its lookup fails. Blocking: call it off the loop. Shared by the
+    project route and a create that carries its project (``slot_create``), so both
+    refuse alike.
+    """
+    # A NUL byte, or a lone surrogate the filesystem encoding cannot carry,
+    # makes expanduser/realpath raise ValueError; refuse it lexically first.
+    try:
+        if b"\x00" in os.fsencode(raw):
+            return None
+    except UnicodeEncodeError:
+        return None
+    try:
+        resolved = os.path.realpath(os.path.expanduser(raw))
+    except OSError:
+        # Such as a relative path once the gateway's own start folder is deleted.
+        logger.warning("A project folder could not be looked up", exc_info=True)
+        return None
+    is_dir = os.path.isdir(resolved)
+    # *resolved* is canonical, so the canonical gate judges it: it answers
+    # inline off the loop, where a resolver stall cannot read as a match.
+    return resolved, is_dir, is_dir and is_sensitive_canonical_path(resolved)
+
+
 async def api_chat_slot_project(request: web.Request) -> web.Response:
     """POST /api/chat/slots/{slot}/project — set project directory for file search scoping."""
     state: DashboardState = request.app["state"]
@@ -709,7 +743,10 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
     project = body.get("project", "")
     if not isinstance(project, str):
         return web.json_response({"error": "project must be a string"}, status=400)
-    project = project.strip()
+    # Kept as sent: a folder name can end in a space, and the picker already trims the
+    # path a person types. Text that is only whitespace names no folder: a clear.
+    if not project.strip():
+        project = ""
     # Session-level app isolation BEFORE any filesystem probing: the
     # isdir / sensitive-path / voice-runtime checks below answer differently
     # for existing vs missing paths, so running them ahead of the denial
@@ -721,20 +758,48 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     if project:
-        # A NUL byte, or a lone surrogate the filesystem encoding cannot carry,
-        # makes expanduser/realpath raise ValueError; refuse it lexically first.
+        from kiro_crew.hooks import unc_root_refused
+
+        # Lexical, before probe_project_dir resolves it: on Windows, resolving
+        # a share spelling contacts the named host. A NUL makes expanduser
+        # raise; probe_project_dir refuses that text below.
         try:
-            unusable = b"\x00" in os.fsencode(project)
-        except UnicodeEncodeError:
-            unusable = True
-        if unusable:
+            expanded = os.path.expanduser(project)
+        except ValueError:
+            expanded = project
+        if await asyncio.to_thread(unc_root_refused, expanded):
+            sel().log_api_access(
+                caller=request.get("user", "dashboard"),
+                operation="chat_slot_project",
+                outcome="denied",
+                resources=f"slot={name} project={project}",
+                error="network share",
+            )
+            return web.json_response(
+                {
+                    "error": "Project must be a local directory, not a network share",
+                    "code": "unc_path_refused",
+                },
+                status=400,
+            )
+        probed = await asyncio.to_thread(probe_project_dir, project)
+        if probed is None:
             return web.json_response(
                 {"error": "Not a directory", "code": "not_a_directory"}, status=400
             )
-        project = os.path.realpath(os.path.expanduser(project))
-        if not os.path.isdir(project):
-            return web.json_response({"error": "Not a directory"}, status=400)
-        if is_sensitive_path(project):
+        typed = project
+        project, is_dir, sensitive = probed
+        if _slot_replaced_while_queued(state, slot, name, request, "chat.slot_project"):
+            return _slot_not_found()
+        if not is_dir:
+            from kiro_crew.dashboard.chat_folders_paths import wsl_spelling_hint
+
+            # Off the loop: the WSL probes read /proc and binfmt_misc, which can automount.
+            hint = await asyncio.to_thread(wsl_spelling_hint, typed)
+            return web.json_response(
+                {"error": f"Not a directory. {hint}" if hint else "Not a directory"}, status=400
+            )
+        if sensitive:
             sel().log_api_access(
                 caller=request.get("user", "dashboard"),
                 operation="chat_slot_project",
@@ -749,7 +814,17 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
         # with a spawn-time stack trace. Reject it here, at the moment of
         # choice, with the same actionable message. Off-loop: the check primes
         # the runtime path cache (mkdir/realpath) on first use.
-        conflict = await asyncio.to_thread(voice_runtime_workspace_conflict, project)
+        # Judged by the backend the spawn will pick (member-aware gate); a pin
+        # that cannot start keeps the strict answer.
+        from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
+
+        try:
+            spawn_backend: str | None = await _configured_backend_for_slot(slot)
+        except CrewmateHarnessUnavailable:
+            spawn_backend = None
+        conflict = await asyncio.to_thread(
+            voice_runtime_workspace_conflict, project, backend=spawn_backend
+        )
         if _slot_replaced_while_queued(state, slot, name, request, "chat.slot_project"):
             return _slot_not_found()
         if conflict is not None:
@@ -838,6 +913,15 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
         # would erase it; a per-request identity token can.
         committed_project = _CommitToken(project)
         slot.project = committed_project
+        # A person's pick, the folder the slot already has included: a Bot worker
+        # keeps it instead of being moved to the Bot's worktree on its next turn
+        # (crewmate_worktree_scope). Set before any await, so a write that moves the
+        # folder meanwhile clears it and a rollback restores the flag with the
+        # directory. An app caller's write is not a person's pick and leaves the flag
+        # as it is. A clear hands the choice back.
+        if not request.get("app", "") and slot._project_picked != bool(project):
+            slot._project_picked = bool(project)
+            slot._dirty = True
         logger.info("Slot %s project set to %r", name, project)
         sel().log_api_access(
             caller=request.get("user", "dashboard"),
@@ -930,9 +1014,9 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
             # running — the same killpg constraint that deferred the reset
             # applies to it.
             schedule_eager_spawn(state, slot, start_priority=owner_start_priority(request))
-            # _consume_pending_reset only spends the flag on a real teardown, so
-            # an arm that races a cold start stays queued for the next consume
-            # rather than clobbering a correct session.
+            # _consume_pending_reset spends the flag on a real teardown, or with
+            # none once the session runs in the new project, so an arm that races
+            # a cold start in the old one stays queued for the next consume.
             if arm_reset:
                 from kiro_crew.dashboard.transcript_binding import arm_project_reset
 

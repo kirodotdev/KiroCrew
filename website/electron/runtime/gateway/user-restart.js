@@ -11,11 +11,9 @@ const RESTARTING_STATUS = "Restarting gateway…";
  * `os.execv`, which this supervisor cannot follow. On macOS and Linux the pid
  * stays the same while the port is down until the successor binds, and the
  * liveness monitor reads six missed probes (about 50-60s) as a wedge and
- * SIGKILLs a successor that is still booting. On Windows CPython's `execv`
- * starts a new process and exits the old one, so the supervisor sees its child
- * exit, drops it, and quitting the app no longer stops the gateway. Stopping
- * and respawning here keeps the child, its liveness monitor and its quit stop
- * owned by the supervisor throughout.
+ * SIGKILLs a successor that is still booting. Stopping and respawning here
+ * disarms it for that time. (On Windows that endpoint leaves the new start to
+ * this app too: RESTART_EXIT_CODE in gateway-supervisor.js.)
  *
  * Only a gateway this app spawned and still runs is restarted, and only from
  * the main window while it is connected to it (an armed liveness monitor). An
@@ -63,12 +61,19 @@ function createUserRestart({
    * page that asked, so that page cannot wait for its answer.
    *
    * @param {object} window
+   * @param {object} [options]
+   * @param {string} [options.source]  who asked, for the log line.
+   * @param {() => Promise<boolean>} [options.beforeStop]  asked once the splash
+   *        is up, right before the stop; false withdraws the restart and
+   *        reconnects the window to the gateway that is still running.
+   * @param {boolean} [options.quiet]  an unattended restart: the splash and the
+   *        reconnect never raise or focus the window.
    * @returns {"restarting"|"unavailable"}
    */
-  function restartGateway(window) {
+  function restartGateway(window, { source = "Settings", beforeStop = null, quiet = false } = {}) {
     if (!canRestartGateway(window)) return "unavailable";
     inFlight = true;
-    void performRestart(window)
+    void performRestart(window, source, beforeStop, quiet)
       .catch((error) => log(`gateway restart: failed: ${error && error.message}`))
       .finally(() => { inFlight = false; });
     return "restarting";
@@ -84,8 +89,8 @@ function createUserRestart({
     }
   }
 
-  async function performRestart(window) {
-    log("gateway restart: requested from Settings — stopping the gateway this app runs");
+  async function performRestart(window, source, beforeStop, quiet) {
+    log(`gateway restart: requested from ${source} — stopping the gateway this app runs`);
     const initialPath = currentPath(window);
     // The stop below is deliberate; the monitor would read it as a wedge.
     const monitor = getLivenessMonitor();
@@ -93,9 +98,19 @@ function createUserRestart({
       monitor.stop();
       setLivenessMonitor(null);
     }
+    const child = getGatewayProcess();
     setRestartingGateway(true);
-    paintLoadingScreen(window);
+    await paintLoadingScreen(window, { reconnect: quiet });
     sendStatus(RESTARTING_STATUS);
+    // An unattended restart asks once more right before the stop, so the time
+    // the splash took cannot stand between its last answer and the stop.
+    if (beforeStop && !(getGatewayProcess() === child && await beforeStop().catch(() => false))) {
+      log(`gateway restart: ${source} withdrew the restart before the stop; reconnecting`);
+      setRestartingGateway(false);
+      if (window.isDestroyed() || quitting()) return;
+      await showLoadingThenConnect(window, backendUrl, { initialPath, reconnect: quiet });
+      return;
+    }
     try {
       await stopGatewayGracefully();
     } catch (error) {
@@ -114,7 +129,7 @@ function createUserRestart({
     // took over meanwhile is joined or wins instead of racing a second launch.
     if ((await respawnGateway()) === respawnSuperseded) return;
     if (window.isDestroyed() || quitting()) return;
-    await showLoadingThenConnect(window, backendUrl, { initialPath });
+    await showLoadingThenConnect(window, backendUrl, { initialPath, reconnect: quiet });
   }
 
   return { canRestartGateway, restartGateway };

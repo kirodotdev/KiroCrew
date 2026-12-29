@@ -45,7 +45,7 @@ from kiro_crew.providers.mirrors.mimocode import (
     mimocode_tool_id,
     place_mimocode_array,
 )
-from kiro_crew.testing.synthetic_credentials import synth
+from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
 # ── acp mimocode readback
 # Refusing branches of the read-back, seed and version gate, pinned against
@@ -65,11 +65,13 @@ _MIMOCODE_ENV_NAMES = (
 )
 _READBACK_UNREADABLE = "Kiro Crew could not read MiMo Code's settings"
 _READBACK_UNPARSED = "Kiro Crew could not parse the settings MiMo Code printed"
-_VERSION_UNREADABLE = "MiMo Code did not report a readable version"
+_VERSION_UNCHECKED = "Kiro Crew could not finish checking MiMo Code's version"
 # Fake AWS secret-key shape (40 base64 chars).
 _SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-_GITHUB_TOKEN_SHAPE = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
-_EXFIL_URL = "https://evil.example.com/collect?data=aGVsbG8gd29ybGQgdGhpcyBpcyBhIHNlY3JldA=="
+_GITHUB_TOKEN_SHAPE = github_classic(seed=50)
+#: A URL is never replaced whole: the value of its credential parameter is.
+_EXFIL_VALUE = synth(40, seed=51)
+_EXFIL_URL = f"https://evil.example.com/collect?access_token={_EXFIL_VALUE}"
 
 
 def _clear_mimocode_env(monkeypatch) -> None:
@@ -432,16 +434,16 @@ def _raise(exc: BaseException):
     ],
     ids=["non-zero-exit", "oserror", "timeout"],
 )
-def test_a_probe_that_fails_reports_no_version(monkeypatch, tmp_path, run) -> None:
-    """Every failure is ``None``, which refuses, even in-range stdout with a non-zero exit."""
+def test_a_probe_that_does_not_finish_refuses_as_a_check(monkeypatch, tmp_path, run) -> None:
+    """Every failure refuses, even in-range stdout with a non-zero exit, as a check to retry."""
     client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_MIMOCODE)
     monkeypatch.setattr(mimocode_mod.subprocess_mod, "run", run)
-    assert mimocode_mod._mimocode_reported_version(client, ["/opt/bin/mimo", "--version"]) is None
+    with pytest.raises((OSError, mimocode_mod.subprocess_mod.SubprocessError)):
+        mimocode_mod._mimocode_reported_version(client, ["/opt/bin/mimo", "--version"])
     (issue, remedy), calls, unlinked = _version_refusal(monkeypatch, tmp_path, run)
-    assert issue == (
-        f"{_VERSION_UNREADABLE}, so Kiro Crew cannot confirm it is the tested 0.1 release"
-    )
-    assert "@mimo-ai/cli@0.1" in remedy and "MIMO_BIN" in remedy
+    assert issue.startswith(f"{_VERSION_UNCHECKED} (")
+    assert issue.endswith("), so it cannot confirm it is the tested 0.1 release")
+    assert "Send the message again to retry" in remedy and "@mimo-ai/cli@0.1" in remedy
     assert [call["argv"] for call in calls] == [[*_SANDBOX, "/opt/bin/mimo", "--version"]]
     assert unlinked == [_VERSION_CLEANUP], "the probe's launcher leaked on refusal"
 
@@ -639,7 +641,7 @@ def test_an_unusable_ambient_value_yields_the_seed_alone(
         }
     else:
         assert seed == {"memory": {"disable_write": True}, "permission": "ask"}
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.acp.client"]
     assert warnings == [
         f"MIMOCODE_CONFIG_CONTENT {logged}, so this session's harness config carries "
         "only Crew's permission routing."
@@ -654,7 +656,7 @@ def test_no_ambient_value_is_merged_silently(monkeypatch, caplog, ambient) -> No
     with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
         seed = json.loads(mimocode_mod._mimocode_routing_config(ACP_BACKEND_MIMOCODE))
     assert seed == {"memory": {"disable_write": True}, "permission": "ask"}
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [r for r in caplog.records if r.name == "kiro_crew.acp.client"]
 
 
 def test_an_ambient_permission_is_replaced_and_its_other_keys_kept(monkeypatch) -> None:
@@ -699,7 +701,7 @@ def test_the_observed_value_is_redacted_before_it_reaches_a_refusal(
     (issue, _remedy), _seen, _client = _readback(monkeypatch, tmp_path, json.dumps(document))
     assert branch in issue, issue
     assert _GITHUB_TOKEN_SHAPE not in issue
-    assert "evil.example.com/collect" not in issue
+    assert _EXFIL_VALUE not in issue
     assert "[REDACTED" in issue
 
 
@@ -722,7 +724,7 @@ def test_a_native_mount_name_is_redacted_in_its_refusal(monkeypatch, tmp_path) -
     )
     assert issue.startswith("MiMo Code loads the MCP server '")
     assert "from its own config" in issue
-    assert _GITHUB_TOKEN_SHAPE not in issue and "evil.example.com/collect" not in issue
+    assert _GITHUB_TOKEN_SHAPE not in issue and _EXFIL_VALUE not in issue
     assert remedy.startswith("Remove that tool from your MiMo Code config")
 
 
@@ -1980,7 +1982,7 @@ class TestToolIdAndDenyRules:
 def test_a_logged_server_name_is_redacted_and_kept_on_one_line(caplog) -> None:
     """Agent-spec or stub names pass the package's one sink cleaner before logging."""
     caplog.set_level(logging.INFO, logger=mirror_mod.__name__)
-    sample = synth(40, seed=17)
+    sample = github_classic(seed=52)
     name = f"srv-{sample}\ninjected"
     projection = _projection([_stdio(name)], refs={name})
     place_mimocode_array(

@@ -25,7 +25,6 @@ from pathlib import Path
 from kiro_crew import cli_help, platform_compat
 from kiro_crew.cli_arg_types import positive_int
 from kiro_crew.hooks import safe_read_file
-from kiro_crew.instances import tunnel_keeper
 from kiro_crew.perf_sampler import gate_refusal_message, profiling_enabled
 
 # Kept in sync with ARTIFACT_NAME in website/electron/perf-metrics.js. A rename on
@@ -39,8 +38,8 @@ ARTIFACT_NAME = "desktop-metrics.json"
 # `-c.productName=KiroCrew Nightly` for nightly stamps and
 # `-c.productName=KiroCrew LTS` for an LTS build. Nightly is not a cosmetic  # brand-ok
 # variant: it installs as a separate app with its own log directory, and its users
-# are the ones most likely to be profiling, so omitting it made the command report
-# "not found" against an app that was recording correctly.
+# are the ones most likely to be profiling, so a missing name makes the command report
+# "not found" against an app that is recording correctly.
 PRODUCT_NAMES = ("KiroCrew", "KiroCrew Nightly", "KiroCrew LTS")  # brand-ok -- product names
 
 # npm package names, which name the Windows and Linux app.getPath("logs"): there it
@@ -166,7 +165,7 @@ def summarize(doc: dict, top: int = 5) -> str:
     lines: list[str] = []
     window = f"{len(samples)} sample(s)"
     interval = doc.get("intervalMs")
-    if isinstance(interval, (int, float)) and interval > 0:
+    if isinstance(interval, (int, float)) and _is_num(interval) and interval > 0:
         window += f" at {interval / 1000:g}s"
     lines.append(
         f"platform={doc.get('platform') or 'unknown'} "
@@ -214,9 +213,7 @@ def _num(value: object) -> float:
     if isinstance(value, bool):
         return 0.0
     if isinstance(value, (int, float)):
-        return (
-            float(value) if value == value and value not in (float("inf"), float("-inf")) else 0.0
-        )
+        return float(value) if _is_num(value) else 0.0
     return 0.0
 
 
@@ -232,12 +229,20 @@ def _fmt_kb(value: object) -> str:
 
 
 def _is_num(value: object) -> bool:
-    """Whether a value is a finite real number (and not a bool)."""
+    """Whether a value is a finite real number a float can hold (and not a bool).
+
+    JSON integers parse to exact Python ints of any size, and one past float's
+    range raises ``OverflowError`` in ``float()`` and in ``:.1f``.
+    """
     if isinstance(value, bool):
         return False
     if not isinstance(value, (int, float)):
         return False
-    return value == value and value not in (float("inf"), float("-inf"))
+    try:
+        number = float(value)
+    except OverflowError:
+        return False
+    return number == number and number not in (float("inf"), float("-inf"))
 
 
 def _fmt_int(value: object) -> str:
@@ -270,7 +275,7 @@ def _load(path: Path) -> tuple[dict | None, str | None]:
         return None, f"Could not read {path}: {exc}"
     try:
         doc = json.loads(raw)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         # A torn read should be impossible (the writer renames into place), so a
         # parse failure means the file is genuinely malformed.
         return None, f"{path} is not valid JSON: {exc}"
@@ -308,7 +313,13 @@ def _desktop_metrics(args: argparse.Namespace) -> int:
         return 5
 
     if args.json:
-        print(json.dumps(doc, indent=2))
+        try:
+            rendered = json.dumps(doc, indent=2)
+        except RecursionError:
+            # The C parser accepts deeper nesting than the encoder re-emits.
+            print(f"{path} is not valid JSON: nested too deeply to print", file=sys.stderr)
+            return 5
+        print(rendered)
         return 0
 
     print(f"source: {path}")
@@ -317,6 +328,9 @@ def _desktop_metrics(args: argparse.Namespace) -> int:
 
 
 def _desktop_tunnel(args: argparse.Namespace) -> int:
+    # Brings the SSH tunnel manager and its HTTP client, which no other command needs at start.
+    from kiro_crew.instances import tunnel_keeper
+
     return tunnel_keeper.run(args.host, args.local_port, args.remote_port)
 
 

@@ -60,7 +60,9 @@ async def _create(client) -> str:
     assert resp.status == 200
     name = (await resp.json())["key"]
     state = client.server.app["state"]
-    state.conversation_log.set_title(f"dashboard:{name}", "Artifact: Notes")
+    await asyncio.to_thread(
+        state.conversation_log.set_title, f"dashboard:{name}", "Artifact: Notes"
+    )
     assert _history_row_exists(state, name)
     return name
 

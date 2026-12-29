@@ -5,6 +5,7 @@ import { isChatPath } from '../hooks/notificationBanner'
 import { errMessage } from '../utils/thunkError'
 import { i18nT } from '../i18n/t'
 import { appPathname } from './basePath'
+import { isFramedOrEmbeddedPath } from './framedWindow'
 
 type CreateSlotArg = Parameters<typeof createSlot>[0]
 
@@ -41,8 +42,6 @@ const SELF_ROUTING_CHAT_PAGES = ['/chat', '/popout/chat', '/embed/chat']
  *  are the one tab page the user stayed on. */
 const SAME_PAGE_AS: Record<string, string> = { '/embed/sessions': '/embed/chat' }
 
-/** The frames whose router sends any route outside the frame back into it. */
-const FRAME_PREFIXES = ['/popout/', '/embed/']
 
 function chatPageOf(pathname: string): string | null {
   return SELF_ROUTING_CHAT_PAGES.find(p => pathname === p || pathname.startsWith(`${p}/`)) ?? null
@@ -123,9 +122,10 @@ export function handOffUnstagedPrefill(dispatch: AppDispatch, slot: string, prom
  * Bring the user to a create that took the view. A chat page already shows
  * the new session and writes its `?sid=`, so a create started there navigates
  * nowhere: an extra push of `/chat` would add a history entry that Back lands
- * on instead of the session the user came from. A popout or embed frame never
- * navigates to `/chat` from any of its pages: its router would redirect that
- * out of the chat, and the frame shows the session on its own. Returns `shown`.
+ * on instead of the session the user came from. A frame (a popout, the desktop
+ * agent panel, an embed) never navigates to `/chat` from any of its pages: its
+ * router would redirect that out of the chat, and the frame shows the session
+ * on its own. Returns `shown`.
  *
  * The page the user stayed on may have started holding a draft while the
  * create ran, so `navigate` must ask the leave guard when it is called
@@ -134,7 +134,7 @@ export function handOffUnstagedPrefill(dispatch: AppDispatch, slot: string, prom
  * returns `false` so the caller stages nothing for a session not on screen.
  */
 export function showCreatedChat(view: CreatedChatView, navigate: (route: string) => boolean | void): boolean {
-  const framed = FRAME_PREFIXES.some(p => view.from.startsWith(p))
+  const framed = isFramedOrEmbeddedPath(view.from)
   if (!view.shown || framed || isChatPath(view.from)) return view.shown
   return navigate('/chat') !== false
 }

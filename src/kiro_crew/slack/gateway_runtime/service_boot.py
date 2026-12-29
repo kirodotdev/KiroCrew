@@ -5,11 +5,11 @@ dashboard or API-only server; ``run`` itself, which brings everything up in orde
 and blocks until shutdown; and the post-bind session-start sizing log.
 
 Orchestrator fields read: ``_approval_mode``, ``_background_tasks``, ``_bot_token``,
-``_cfg``, ``_cron_injecting``, ``_json_ready``, ``_no_crons``, ``_no_dashboard``, ``_no_open``,
-``_owner_id``, ``_port_override``, ``_runner_admission_adopted``, ``_slack_enabled``,
-``_test_mode``,
+``_after_ready_steps``, ``_cfg``, ``_cron_injecting``, ``_headless``, ``_json_ready``, ``_listener``,
+``_no_crons``, ``_no_dashboard``, ``_owner_id``, ``_port_override``,
+``_runner_admission_adopted``, ``_server_start_over``, ``_slack_enabled``, ``_test_mode``,
 ``_tracking_channels``, ``autonudge_svc``, ``cron_svc``, ``subagent_mgr``.
-Orchestrator fields written: ``_configured_host``, ``_dashboard_port``,
+Orchestrator fields written: ``_app_update_task``, ``_configured_host``, ``_dashboard_port``,
 ``_dashboard_runner``, ``_feature_video_task``, ``_local_only``, ``_marker_write_task``,
 ``_member_reconcile_task``, ``_memory_startup``, ``_persistence_watchdog_task``,
 ``_profile_watch_task``, ``_session_environments_ready``, ``_sign_in_refresher_task``,
@@ -29,15 +29,11 @@ if TYPE_CHECKING:
     import contextlib
     import json
     import os
-    import sys
     import time
     import uuid
-    import webbrowser
     from pathlib import Path
 
     from kiro_crew.slack.gateway import (
-        _SIGNING_KEY_PREFLIGHT_TIMEOUT_SECS,
-        BOOT_RESTART_HINT,
         MAX_SESSION_TTL_SECS,
         ChannelHistory,
         ContextBuilder,
@@ -54,25 +50,17 @@ if TYPE_CHECKING:
         Task,
         TaskRunner,
         _live_session_work_dirs,
-        _run_signing_key_preflight_bounded,
         _session_work_dir,
-        _start_coder_retention,
         _sweep_predecessor_session_work_dirs,
-        build_dashboard_url,
-        build_provider_factory,
         cautious_boot,
         check_bundle_freshness,
         crash_guard,
-        current_context,
         data_home,
         datetime,
-        format_dashboard_urls,
         generate_token,
         hooks_config_from_config_dict,
         is_local_only,
-        kiro_agents_dir,
         ledger_of,
-        live,
         log_probe_failure,
         logger,
         parse_dashboard_url,
@@ -80,12 +68,11 @@ if TYPE_CHECKING:
         probe_data_home,
         redact_credentials,
         redact_exfiltration_urls,
-        resolve_dashboard_host,
+        refuse_unusable_signing_key,
         resolve_session_start_sizing,
         run_persistence_watchdog,
         run_sign_in_refresher,
         run_stale_asset_watchdog,
-        safe_context_call,
         sel,
         shutdown_event,
         start_dashboard,
@@ -94,48 +81,6 @@ if TYPE_CHECKING:
         warm_backend,
         warn_unreadable_tracked_channels,
     )
-
-    # The facade's KAS floor task (``process_entry._start_kas_cli_floor``); read only.
-    _KAS_CLI_FLOOR_TASK: asyncio.Task[None] | None
-
-
-async def _auto_open_dashboard(
-    self: GatewayOrchestrator, dashboard_url: str, *, print_link: bool
-) -> None:
-    """Open the dashboard in the operator's browser, best effort.
-
-    Offloaded to the subprocess executor — ``webbrowser.open()`` can block
-    indefinitely on a wedged ``/usr/bin/open``, which would starve the
-    default thread pool if this used ``asyncio.to_thread()``. The subprocess
-    executor is a dedicated pool for exactly this class of hang.
-
-    Runs as a background task rather than inline on the boot path so a slow
-    browser launch overlaps the MCP probe instead of adding to it. The URL
-    has already been printed by the time this is called, so a failure here
-    costs the operator a click, not the address.
-
-    The browser always gets the login link. *print_link* is the boot's one
-    decision on whether stdout is a terminal: when it is false, the slow-browser
-    fallback prints the URL without its ``?token=``, as the announcement does.
-    """
-    try:
-        await asyncio.wait_for(
-            asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(),
-                webbrowser.open,
-                dashboard_url,
-            ),
-            timeout=5.0,
-        )
-    except (TimeoutError, asyncio.TimeoutError):
-        logger.debug("webbrowser.open timed out — skipping")
-        shown_url = dashboard_url if print_link else dashboard_url.partition("?")[0]
-        print(
-            "👻 Browser was slow to open — skipping auto-open.\n"
-            "   Dashboard is running. Open this URL manually:\n"
-            f"   {shown_url}\n"
-            "   Or run: kirocrew token"
-        )
 
 
 async def _init_services(self: GatewayOrchestrator) -> None:
@@ -150,17 +95,39 @@ async def _init_services(self: GatewayOrchestrator) -> None:
     would trade a blocking bug for a thread-affinity one. The session map,
     which holds no asyncio primitives, is the exception: it is built in a
     worker thread so its startup read can retry a Windows sharing violation.
+    So is the skills loader, which holds none either. It is built without the
+    ``skills.extra_paths`` roots, whose resolve waits on a slow or unreachable
+    mount; a tracked background task screens and adds them, so neither the loop
+    nor the dashboard bind waits for that mount.
     (Other sync
     filesystem steps — e.g. agent-config install — remain on the loop;
     they are bounded small-file work, not usage-scaled. The builtin-skills
     sync verifies user-owned trees before replacing them, so it runs as a
     tracked background task in a worker thread and never gates readiness.)
     """
+    from kiro_crew.project_mcp_approvals import begin_boot_migration
+
+    # The folder list is read here, before any project pick can add to it; the
+    # scan of those folders scales with them, so it runs on a tracked task. A
+    # session check waits briefly for it and otherwise holds.
+    migration_scan = await asyncio.to_thread(begin_boot_migration)
+    if migration_scan is not None:
+        # Handed to the executor now, so a check that waits for it is never left
+        # waiting on a scan that did not start.
+        scan_done = asyncio.get_running_loop().run_in_executor(None, migration_scan)
+
+        async def _await_migration() -> None:
+            await scan_done
+
+        migration_task = asyncio.create_task(_await_migration())
+        self._background_tasks.add(migration_task)
+        migration_task.add_done_callback(self._background_tasks.discard)
+
     if not self._slack_enabled:
         logger.info("Slack not configured — starting without the Slack gateway")
 
-    # Check kiro-cli version (--agent requires >= 1.26)
-    await self._warn_if_kiro_cli_outdated()
+    # Check kiro-cli version (--agent requires >= 1.26). It only prints a warning.
+    self._after_ready_steps.append(self._warn_if_kiro_cli_outdated)
 
     # Auto-repair missing pip deps (handles chicken-and-egg after auto-update)
     try:
@@ -168,94 +135,37 @@ async def _init_services(self: GatewayOrchestrator) -> None:
     except Exception:
         logger.warning("Dep check failed", exc_info=True)
 
-    # Auto-install agent config so MCP servers are always up to date
-    try:
-        from kiro_crew.agent import rebuild_agent_config  # circular import
+    # Shares nothing with the spec rebuild below, so it is read beside it; taken where the
+    # session manager is built. In a worker thread, the one place
+    # ``read_bytes_with_retry`` rides out a Windows sharing violation; built on
+    # the loop, one contended read would refuse every session-map write.
+    session_map_read = asyncio.get_running_loop().run_in_executor(None, SessionMap)
 
-        # Off-loop, with the fork refresh deferred: the rebuild gates
-        # readiness, and per-fork work scales with fork count.
-        # rebuild_agent_config owns the deferral (skip + background
-        # schedule together), so this caller cannot get half the pair.
-        path = await asyncio.to_thread(rebuild_agent_config, refresh_forks="defer")
-        logger.info("Agent config installed: %s", path)
+    # The agent-spec rebuild runs on a worker thread through everything below. No step
+    # from here to the server may read a spec, or assume first-run setup has run,
+    # without waiting for it (``spec_boot``).
+    await self._begin_agent_specs()
 
-        # Deliver shim + one-time stale-MCP purge automatically — the
-        # desktop app launches the gateway but never runs `kirocrew setup`.
-        #
-        # Routed through the CPP seam (``AgentRuntime.run_first_run_setup``)
-        # rather than importing ``agent.run_first_run_setup`` directly, so
-        # first-run setup is genuinely extensible: an edition composes an
-        # adapter that adds its own one-time provisioning on top. The
-        # ``DefaultAgentRuntime`` delegates to exactly the same
-        # ``agent.run_first_run_setup()`` a direct import would call, so the
-        # standalone build is behaviorally identical (asserted in
-        # test_cpp_wiring_standalone).
-        #
-        # ``safe_context_call`` keeps a transient adapter error from breaking
-        # startup (``fallback=None`` matches the seam's ``-> None`` contract),
-        # matching the best-effort posture of this block.
-        # The fail-closed guarantee for a non-standalone host is already
-        # discharged EARLIER, by ``boot_platform`` in ``run_gateway``: it
-        # aborts before the orchestrator is built, so a companion that cannot
-        # compose never reaches this line. (Note the enclosing
-        # ``except Exception`` would itself absorb a PlatformCompositionError
-        # raised here — which is why boot, not this call site, is where that
-        # invariant is enforced.)
-        safe_context_call(
-            lambda: current_context().agent_runtime.run_first_run_setup(),
-            fallback=None,
-            log_message="agent_runtime.run_first_run_setup failed",
-        )
-    except Exception:
-        # A rebuild PlatformCompositionError lands here too: platform boot enforces composition.
-        # Boot deliberately continues: a gateway with no agent spec still
-        # serves the dashboard, and one command repairs it. But this is NOT a
-        # warning-level event — without a spec on disk kiro-cli answers every
-        # session/set_mode with "Mode '<name>' not found", so EVERY chat turn
-        # and every background turn fails for the life of the install. Log at
-        # ERROR and print the remedy, mirroring _check_missing_deps: the
-        # desktop app launches the gateway with no terminal in sight, so the
-        # log is the only durable record and the print is what a
-        # console-launched operator actually sees.
-        logger.error("Agent config install failed", exc_info=True)
-        print(
-            "ERROR: agent config install failed — chat sessions cannot start. "
-            "Repair with: kirocrew setup --agent-only --clean"
-        )
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY as _RELAY
 
-    # Verify what actually landed on disk, whether or not the block above
-    # raised. An exception is only one of the ways to end up with no spec (see
-    # missing_required_agent_specs for the two silent ones), and the failure
-    # mode is identical in all of them: every turn dies at session/set_mode.
-    # Deliberately outside the try above so a raising install still gets
-    # verified, and best-effort itself so a stat error cannot break boot.
-    try:
-        from kiro_crew.agent import missing_required_agent_specs  # circular import
+    if self._slack_enabled and self._slack_transport == _RELAY:
+        # Before the first Slack client is built: every one calls the relay's
+        # answer door on the host token, and none holds a Slack token.
+        from kiro_crew.slack.relay_inbound import install_relay_route
 
-        missing = missing_required_agent_specs()
-        if missing:
-            logger.error(
-                "Agent specs missing after install: %s (in %s) — every chat turn "
-                "will fail at session/set_mode with \"Mode '<name>' not found\". "
-                "Repair with: kirocrew setup --agent-only --clean",
-                ", ".join(missing),
-                kiro_agents_dir(),
-            )
-            print(
-                f"ERROR: agent specs missing after install: {', '.join(missing)} — "
-                "chat sessions cannot start. "
-                "Repair with: kirocrew setup --agent-only --clean"
-            )
-    except Exception:
-        logger.debug("Agent spec verification failed", exc_info=True)
+        install_relay_route(self)
+    from kiro_crew.slack.web_api import system_proxy_off_loop as _slack_system_proxy
 
-    self.slack = RealSlackClient(self._bot_token) if self._slack_enabled else None
+    self.slack = (
+        RealSlackClient(self._bot_token, proxy=await _slack_system_proxy())
+        if self._slack_enabled
+        else None
+    )
     # Slack agent sessions (status, title, native Stop): the driver is attached
     # at boot and reads slack.agent_sessions (and the install's capability) live.
     from kiro_crew.slack.agent_sessions.status import configure as _configure_agent_sessions
 
     _configure_agent_sessions(self)
-    factory = build_provider_factory(self._cfg)
 
     # Only in-memory wiring belongs on the boot path. The closed barrier
     # refuses memory consumers until the preparation worker has restored and
@@ -308,8 +218,41 @@ async def _init_services(self: GatewayOrchestrator) -> None:
     # task in a worker thread. The sync verifies user-owned trees before
     # it may replace them, so its cost scales with what users put in the
     # skills dir — it must gate neither the event loop nor the dashboard
-    # socket. Listings pick the synced skills up as soon as it completes.
-    skills = SkillsLoader(install_builtins=False)
+    # socket. It starts once the server answers: beside the steps before that it
+    # holds the interpreter they need, which costs the first page 0.1 s.
+    # Listings pick the synced skills up as soon as it completes.
+    # The configured extra roots follow the same rule: the loader is built
+    # without them and a tracked task screens and adopts them, so a root on an
+    # unreachable share holds neither the loop nor the bind. A session started
+    # before the adoption lands has no skills from those roots in its index.
+    from dataclasses import replace
+
+    cfg = self._cfg
+    no_extra_roots = replace(cfg, skills=replace(cfg.skills, extra_paths=[]))
+    skills = await asyncio.to_thread(
+        lambda: SkillsLoader(install_builtins=False, config=no_extra_roots)
+    )
+    boot_roots = skills._configured_extra_paths
+
+    def _adopt_unless_reloaded(screened: list[Path]) -> None:
+        # An empty result is what the loader was built with. A config reload that
+        # adopted while the screening ran holds the newer roots: each adoption
+        # installs a new list, so identity tells. The lock keeps one from landing
+        # between the check and the adoption.
+        with skills._roots_lock:
+            if screened and skills._configured_extra_paths is boot_roots:
+                skills._adopt_extra_paths(screened)
+
+    async def _adopt_extra_skill_roots() -> None:
+        try:
+            screened = await asyncio.to_thread(skills._screen_extra_paths, cfg)
+            await asyncio.to_thread(_adopt_unless_reloaded, screened)
+        except Exception:
+            logger.warning("skills.extra_paths screening failed", exc_info=True)
+
+    _extra_roots_task = asyncio.create_task(_adopt_extra_skill_roots())
+    self._background_tasks.add(_extra_roots_task)
+    _extra_roots_task.add_done_callback(self._background_tasks.discard)
     # The in-place restarts end in os.execv, which kills the usage ledger's
     # daemon flush thread with up to 60 s of hits still in memory. The pre-exec
     # seam runs this before both of them; _shutdown_and_exit flushes on its own.
@@ -320,6 +263,10 @@ async def _init_services(self: GatewayOrchestrator) -> None:
 
     async def _sync_builtin_skills() -> list[tuple[str, Path]]:
         try:
+            # The rebuild points specs at moved skills and first-run setup prunes one,
+            # both from the folders this sync rewrites.
+            await self._agent_specs_installed()
+            await self._server_start_over.wait()
             return await asyncio.to_thread(skills.sync_builtins)
         except Exception:
             logger.warning("builtin-skill sync failed", exc_info=True)
@@ -346,17 +293,20 @@ async def _init_services(self: GatewayOrchestrator) -> None:
         bot_name=self._cfg.agent.bot_name,
     )
 
-    self.conv_log = ConversationLog()
-    self.conv_log.init()
+    # A staged start's chats are read through one already.
+    conv_log = self._listener.dashboard_state.conversation_log if self._listener else None
+    if conv_log is None:
+        conv_log = ConversationLog()
+        conv_log.init()
+    self.conv_log = conv_log
     self.ctx_builder.conversation_log = self.conv_log
 
-    # The map's startup read runs in a worker thread, the one place
-    # ``read_bytes_with_retry`` rides out a Windows sharing violation; built on
-    # the loop, one contended read would refuse every session-map write.
-    session_map = await asyncio.to_thread(SessionMap)
-    self.sessions = SessionManager(  # type: ignore[arg-type]
-        self._cfg, provider_factory=factory, session_map=session_map
-    )
+    session_map = await session_map_read
+    # No provider factory yet: ``_settle_agent_specs`` installs it once the specs are
+    # settled, and no session can start without one.
+    self.sessions = SessionManager(self._cfg, session_map=session_map)
+    # The page and READY do not wait for the copy; what reads the skills does.
+    self.sessions.hold_starts_for(_skills_sync_task)
     # A turn's build names the MCP servers its session cannot use yet, and
     # records on the session that the turn is told.
     from kiro_crew.agent_sdk.mcp_problems import TurnMcpStatesReader
@@ -586,13 +536,12 @@ def _init_task_runner(self: GatewayOrchestrator) -> None:
             body, _ = redact_credentials(body)
             title, _ = redact_exfiltration_urls(title)
             title, _ = redact_credentials(title)
-            meta = {"task_id": task_id} if task_id else None
-            self.dashboard_state.notify("taskrunner", title, body, meta=meta)
+            from kiro_crew.dashboard import task_run_notices as origin
+
+            origin.tell_bell(self.dashboard_state, self.task_runner, title, body, task_id)
             self.dashboard_state.push_refresh("taskrunner")
             # A step's runtime death or a restart's recovery also reaches the
             # conversation the run was started from, if it still resolves.
-            from kiro_crew.dashboard import task_run_notices as origin
-
             if session_key and origin.reaches_origin(title):
                 notice = origin.notice_text(title, body)
                 try:
@@ -629,8 +578,8 @@ def _init_task_runner(self: GatewayOrchestrator) -> None:
                     if ch:
                         await self.slack.post_message(ch, notice)
             except Exception as exc:
-                # Not "to Slack DM" any more: the try now spans the channel
-                # ladder as well, so naming one surface would misdirect
+                # Names no single surface: the try spans the channel ladder
+                # as well as the DM, so naming one surface would misdirect
                 # whoever reads this line.
                 logger.warning("Failed to send task approval notification: %s", exc)
 
@@ -649,6 +598,9 @@ def _init_task_runner(self: GatewayOrchestrator) -> None:
         require_verification=self._cfg.taskrunner.require_verification,
     )
     self.task_runner._on_tool_approval = self._interactive_approval("taskrunner")
+    from kiro_crew.dashboard.inbox_settle import settle_paused_run
+
+    self.task_runner._on_run_dropped = lambda run: settle_paused_run(self.dashboard_state, run)
 
     # Task-level approval handler: blocks until user approves via dashboard UI
     async def _task_approval(task: "Task") -> bool:
@@ -672,6 +624,8 @@ def _init_task_runner(self: GatewayOrchestrator) -> None:
         # each gate by the record's instance; the id is opaque. The
         # executor sets the task's run before it awaits this callback.
         approval_id = f"task-gate-{task.index}-{uuid.uuid4().hex[:8]}"
+        from kiro_crew.messaging import owner_grants
+
         result = await self.dashboard_state.request_approval(
             approval_id=approval_id,
             source="taskrunner",
@@ -679,6 +633,7 @@ def _init_task_runner(self: GatewayOrchestrator) -> None:
             tool_purpose="Task requires manual approval before execution",
             run_task_id=task.run_task_id,
             task_index=task.index,
+            person_only=owner_grants.asking_run_withheld(),
         )
         sel().log_api_access(
             caller="taskrunner",
@@ -695,11 +650,15 @@ def _init_task_runner(self: GatewayOrchestrator) -> None:
 
     # An app turn (``AgentTurnSDK.run``: a meeting's agents) passes this prompt as
     # its approver, as a cron job does. Without it a call the hook gate neither
-    # denies nor grants is approved with nobody asked.
+    # denies nor grants is refused, since nobody can be asked. A turn on one of
+    # the app's own agents follows the gateway's approval mode as a channel turn
+    # does: under ``auto`` such a call runs without a prompt.
     from kiro_crew.apps import agent_turn_sdk
 
     agent_turn_sdk.set_turn_approver(
-        lambda app: self._interactive_approval("app", requester=f"app {app}")
+        lambda app, own_agent=False: self._interactive_approval(
+            "app", requester=f"app {app}", follows_approval_mode=own_agent
+        )
     )
 
 
@@ -708,6 +667,12 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
     assert self.sessions is not None
     assert self.cron_svc is not None
 
+    # Publish the owner's redaction setting to this process before the server takes a
+    # request, in every mode (the offline test mode included): the output seams read the
+    # process value, never the file.
+    from kiro_crew.dashboard.handlers import credential_redaction as _redaction
+
+    await asyncio.to_thread(_redaction.seed_pushed_switch)
     configured_host, dashboard_port = parse_dashboard_url(self._cfg.dashboard.url)
     # --port override (literal int or "auto" for ephemeral)
     if self._port_override == "auto":
@@ -716,7 +681,7 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
         dashboard_port = int(self._port_override)
     self._dashboard_port = dashboard_port
     self._configured_host = configured_host
-    self._local_only = is_local_only(configured_host, self._slack_enabled)
+    self._local_only = self._headless or is_local_only(configured_host, self._slack_enabled)
     self._dashboard_runner, self.dashboard_state = await start_dashboard(
         sessions=self.sessions,
         crons=self.cron_svc,
@@ -738,18 +703,24 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
         defer_channel_agent_resume=True,
         schedule_memory_preparation=self._schedule_memory_preparation,
         approval_mode=self._approval_mode,
+        headless=self._headless,
+        gateway_approval_mode=self._approval_mode or self._cfg.agent.approval_mode,
+        agent_specs_ready=self._agent_specs_ready,
+        # Not when headless: there is no page to open.
+        on_page_ready=None if self._headless else self._announce_open_page,
+        on_serving=self._hold_starting_server,
+        # ``run`` waits for the rest (``_wait_for_saved_chats``).
+        restore_in_background=True,
+        listener=self._listener,
     )
-    # When --port auto was requested, read the OS-assigned ephemeral port
-    # back from the runner so subsequent URL building and the READY line
-    # use the real bound port.
-    if dashboard_port == 0 and self._dashboard_runner is not None:
-        addresses = self._dashboard_runner.addresses
-        if addresses:
-            self._dashboard_port = addresses[0][1]
     if self.slack and self.dashboard_state:
         self.dashboard_state.slack_client = self.slack
     if self.dashboard_state:
         self.dashboard_state.no_crons = self._no_crons  # dashboard mode
+        # The cron service is created before this state, so the wiring where the
+        # service is created finds no state on a first start. Without a callback a
+        # store another process wrote reloads with no refresh for an open page.
+        self.cron_svc.set_refresh_callback(self.dashboard_state.push_refresh)
         # The dashboard restart takes the scheduler's pause, drain and fence, and
         # ``kirocrew restart --when-idle`` and the restart confirm read the one
         # quiescence census.
@@ -757,11 +728,8 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
 
         restart_admission.wire(self.dashboard_state, self)
     if self.dashboard_state and not self._test_mode:
-        # Told once, after the KAS floor answers: a Kiro CLI pick now runs on KAS.
-        from kiro_crew import kiro_on_kas_notice
-
-        kiro_on_kas_notice.schedule(self.dashboard_state, _KAS_CLI_FLOOR_TASK)
-        # Told when Crew bots cannot follow the Settings harness and run on KAS.
+        # Told when Crew bots cannot follow the Settings harness; the notice says
+        # where they run instead.
         from kiro_crew import crewmate_harness_notice
 
         crewmate_harness_notice.schedule(self.dashboard_state)
@@ -780,6 +748,8 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
                     f"version took that name. Your copy was moved to {path} and is no "
                     "longer loaded. To use it again, rename that folder to a name no "
                     "built-in skill uses, without the leading dot.",
+                    i18n={"id": "skill_set_aside", "params": {"name": name, "path": str(path)}},
+                    waits_on_person=True,  # it is not loaded until they rename it
                 )
 
         task = asyncio.create_task(_notify_set_aside_skills(sync_task))
@@ -793,6 +763,12 @@ async def _init_api_server(self: GatewayOrchestrator) -> None:
 
     assert self.sessions is not None
     assert self.cron_svc is not None
+    # Publish the owner's redaction setting to this process before the server takes a
+    # request, in every mode (the offline test mode included): the output seams read the
+    # process value, never the file.
+    from kiro_crew.dashboard.handlers import credential_redaction as _redaction
+
+    await asyncio.to_thread(_redaction.seed_pushed_switch)
     configured_host, dashboard_port = parse_dashboard_url(self._cfg.dashboard.url)
     # --port override (literal int or "auto" for ephemeral)
     if self._port_override == "auto":
@@ -802,6 +778,7 @@ async def _init_api_server(self: GatewayOrchestrator) -> None:
     self._dashboard_port = dashboard_port
     self._configured_host = configured_host
     self._local_only = is_local_only(configured_host, self._slack_enabled)
+    await self._agent_specs_ready()
     self._dashboard_runner, self.dashboard_state = await start_api_server(
         sessions=self.sessions,
         context_builder=self.ctx_builder,
@@ -818,13 +795,15 @@ async def _init_api_server(self: GatewayOrchestrator) -> None:
         kiro_prerequisite_service=self._boot_kiro_service,
         conversation_log=self.conv_log,
         schedule_memory_preparation=self._schedule_memory_preparation,
+        gateway_approval_mode=self._approval_mode or self._cfg.agent.approval_mode,
+        on_serving=self._hold_starting_server,
     )
-    if dashboard_port == 0 and self._dashboard_runner is not None:
-        addresses = self._dashboard_runner.addresses
-        if addresses:
-            self._dashboard_port = addresses[0][1]
     if self.dashboard_state:
         self.dashboard_state.no_crons = self._no_crons  # API-only mode
+        # The same restart admission and quiescence census the dashboard start wires.
+        from kiro_crew import restart_admission
+
+        restart_admission.wire(self.dashboard_state, self)
 
 
 async def run(self: GatewayOrchestrator) -> None:
@@ -832,7 +811,9 @@ async def run(self: GatewayOrchestrator) -> None:
     # ── Crash guard (D1/D2 of Lorikeets-3929) ──
     # Install the asyncio exception handler on the running loop.
     # atexit + excepthook were already installed in cli.py before asyncio.run().
-    crash_guard.install_loop_handler(asyncio.get_running_loop())
+    # A staged start did it below its listener's guards, which a second one would displace.
+    if self._listener is None:
+        crash_guard.install_loop_handler(asyncio.get_running_loop())
 
     # Log process identity to the gateway log (D3 of Lorikeets-3929)
     logger.info(
@@ -845,12 +826,22 @@ async def run(self: GatewayOrchestrator) -> None:
     # No-op on Windows (no per-process descriptor rlimit).
     platform_compat.raise_nofile_soft_limit(10240)
 
+    # A saved workspace root on a volume that mounts a few seconds after login is
+    # waited for (bounded) while the steps below run; the task runner's folder is
+    # fixed from it, before the bind, at ``_init_task_runner``, which awaits it.
+    from kiro_crew.workspace_boot_wait import wait_for_saved_workspace
+
+    _workspace_wait_task = asyncio.create_task(wait_for_saved_workspace())
+    self._background_tasks.add(_workspace_wait_task)
+    _workspace_wait_task.add_done_callback(self._background_tasks.discard)
+
     # ── Keystone content-provenance host probe ──
-    # Probe once, in a tracked background worker thread, whether this host can build the
-    # namespace sandbox, so later config reads (on the loop included) get the cached
-    # answer. Readiness never waits on it: until it returns the content check is ON, and
-    # a host without userns turns it OFF when it does. This is the shared gateway entry
-    # both the CLI (run_gateway) and the in-process test gateway reach.
+    # Probe once, in a tracked background worker thread, whether this Linux host can build
+    # the namespace sandbox (elsewhere there is none and nothing is probed), so later config
+    # reads (on the loop included) get the cached answer. Readiness never waits on it: until
+    # it returns the content check is ON, and a host without userns turns it OFF when it
+    # does. This is the shared gateway entry both the CLI (run_gateway) and the in-process
+    # test gateway reach.
     from kiro_crew.config import loosening_provenance
 
     async def _prime_keystone_probe() -> None:
@@ -863,46 +854,35 @@ async def run(self: GatewayOrchestrator) -> None:
     self._background_tasks.add(_keystone_probe_task)
     _keystone_probe_task.add_done_callback(self._background_tasks.discard)
 
-    # Refuse to boot on a truncated signing key (see signing_key_preflight).
-    # Off-loop, since its file I/O would wedge the loop on a stalled data home,
-    # and bounded: a key leaf on a disconnected mount must refuse the boot, not
-    # stall it.
-    try:
-        await _run_signing_key_preflight_bounded()
-    except (TimeoutError, asyncio.TimeoutError) as exc:
-        logger.critical(
-            "Signing key preflight failed — refusing to start: it did not finish "
-            "within %.0fs (unresponsive data home?)",
-            _SIGNING_KEY_PREFLIGHT_TIMEOUT_SECS,
-        )
-        print(
-            f"❌ The signing key preflight did not finish within "
-            f"{_SIGNING_KEY_PREFLIGHT_TIMEOUT_SECS:.0f}s. Check that the data "
-            f"home is reachable, then restart: {BOOT_RESTART_HINT}",
-            file=sys.stderr,
-        )
-        raise SystemExit(1) from exc
-    except RuntimeError as exc:
-        # No worker thread at boot (executor exhaustion/shutdown). Running
-        # the preflight inline would put its lstat and key load on the event
-        # loop, so a stalled data home would wedge boot instead of refusing
-        # it. Exit loud, the way the persistence preflight in the CLI does.
-        logger.critical(
-            "Signing key preflight failed — refusing to start: cannot run it off the "
-            "event loop: %s",
-            exc,
-        )
-        print(f"❌ Cannot run the signing key preflight: {exc}", file=sys.stderr)
-        raise SystemExit(1) from exc
+    if self._listener is None:
+        # Before anything binds. A start that opened its listener first has asked already.
+        await refuse_unusable_signing_key()
 
     # An update a person armed applies HERE, at the start, before the listeners bind
     # and before any session is restored: nothing is serving, so nothing is cut. A
     # successful apply re-execs and does not return; a failure leaves the old
     # version running and the error for the dashboard (``pending_apply_error``).
     # Never at shutdown (decision entry "updates never restart a running gateway").
-    from kiro_crew.update_boot_apply import apply_armed_update_at_boot
+    # A staged start is one with nothing armed; an arm that came since waits for the next.
+    from kiro_crew.update_boot_apply import apply_armed_update_at_boot, settle_last_update
 
-    await apply_armed_update_at_boot()
+    if self._listener is None:
+        await apply_armed_update_at_boot()
+    else:
+        await settle_last_update()
+
+    # From here a stop ends the start at once and in order (``start_stop.py``): the steps
+    # below start processes, and the default action of a SIGTERM would leave them behind.
+    # Not earlier: the armed update takes SIGTERM for itself while it applies.
+    self._install_shutdown_signal_handlers()
+    self._start_can_be_cut = True
+    if self._listener is not None:
+        self._listener.gateway_stops_itself = True
+        if shutdown_event.is_set():
+            # It came just before: who waits for a stop found nothing to cut, and looks once.
+            self._take_starting_server()
+            await self._shutdown_and_exit()
+            return
 
     # Clean up orphaned kiro-cli processes from previous runs
     from kiro_crew.session import cleanup_orphaned_sessions
@@ -1007,6 +987,7 @@ async def run(self: GatewayOrchestrator) -> None:
         await asyncio.to_thread(require_kas_harness, self._cfg, test_mode=self._test_mode)
 
     # ── Initialise all services ──
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
     from kiro_crew.slack.events import SeenCache, init_socket_mode
     from kiro_crew.slack.interactions import init as init_interactions
 
@@ -1027,84 +1008,50 @@ async def run(self: GatewayOrchestrator) -> None:
 
     # Auto-migration starts only after deferred restore and memory init.
 
-    # Start MCP gateway sidecar before any ACP session can spawn.  The
-    # rewriter writes the agent-JSON overlay first so kiro-cli picks up
-    # the broker-wired MCP entries the moment a session starts.  No-op
-    # when ``mcp_gateway.enabled`` is False.
-    await cautious_boot.pause_before("MCP gateway sidecar")
-    await self._init_mcp_gateway()
+    # The MCP gateway broker starts after the socket binds, from the auto-share
+    # task below (no-new-work-on-gateway-boot-path): its rewrite and daemon start
+    # took about 4 s on a heavy home, and 2 min on a loaded host after a restart.
+    # A chat that starts before it lands runs its servers per chat until it is
+    # reset, so the hold taken here makes the chats the dashboard starts on its
+    # own (resumed after a restart, pre-started) wait for it, at most
+    # ``live_manager.BOOT_APPLY_WAIT_SECS`` from now; the auto-share task
+    # releases it. A turn a person sends does not wait. Last run's overlays are
+    # moved aside before the bind (``_settle_agent_specs``).
+    from kiro_crew.mcp_gateway.live_manager import hold_starts_until_boot_apply
+
+    hold_starts_until_boot_apply()
 
     # Loading the cron scheduler reads and reconciles durable jobs. Under
     # cautious boot this pause keeps that work out of the app/MCP launch
     # window; overdue callbacks remain disarmed until memory is prepared.
     await cautious_boot.pause_before("cron scheduler")
-    # Load and reconcile durable jobs for the dashboard, but do not arm
-    # overdue callbacks while the restore/open worker still owns memory.
+    # Load durable jobs for the dashboard, but do not arm overdue callbacks
+    # while the restore/open worker still owns memory.
     await self._init_cron(arm=False)
-    self._init_mcp_discovery()
+    self._follow_agent_specs()
+    # A log line, from a read of every MCP config file: after the ready line, by when the
+    # specs are settled, and off the loop.
+    self._after_ready_steps.append(lambda: asyncio.to_thread(self._init_mcp_discovery))
     self._init_subagents()
+    await _workspace_wait_task
     self._init_task_runner()
 
-    async def _release_orphan_notices_once_rebuilt(tabs_rebuilt: asyncio.Event) -> None:
-        await tabs_rebuilt.wait()
-        if self.subagent_mgr is not None:
-            self.subagent_mgr.release_orphan_notices()
-
+    cut = False
     try:
         if not self._no_dashboard:
             await self._init_dashboard()
             self._announce_cron_quarantine()
         else:
             await self._init_api_server()
+    except asyncio.CancelledError:
+        cut = True
+        raise
     finally:
-        # The boot orphan sweep's notices go to the tabs that show their parents.
-        # A started dashboard has restored its own chats, but a channel
-        # conversation's tab comes back with the channel reconciler's first
-        # complete pass, which runs in the background: the release waits for it
-        # on a tracked task, so the boot does not (``startup_tabs_rebuilt`` is
-        # already set when channel surfacing is off). The API-only server has no
-        # tabs, and a start that failed before the dashboard state existed
-        # releases at once too, so the sweep can still send the owner DM digest;
-        # if the process exits first, the runs stay untombstoned and the next
-        # start announces them.
-        state = None if self._no_dashboard else self.dashboard_state
-        if state is not None and not state.startup_tabs_rebuilt.is_set():
-            _release_task = asyncio.create_task(
-                _release_orphan_notices_once_rebuilt(state.startup_tabs_rebuilt)
-            )
-            self._background_tasks.add(_release_task)
-            _release_task.add_done_callback(self._background_tasks.discard)
-        elif self.subagent_mgr is not None:
-            self.subagent_mgr.release_orphan_notices()
-    # The socket is bound. Move the boot heap into the permanent generation so
-    # later full collections stop re-scanning it (~150k objects, a 50 ms
-    # stop-the-world pass on the event loop), then turn cyclic GC back on:
-    # `kirocrew gateway` imports with it off (kiro_crew._bootstrap.main).
-    # O(1), and deliberately no gc.collect() first: that is a blocking pass.
-    import gc
-
-    gc.freeze()
-    gc.enable()
-    # Opt-in (KIROCREW_GC_WARM_FREEZE, off by default): a higher gen-2 threshold
-    # now, and one more freeze once the restored tabs are in (kiro_crew.gc_tuning).
-    from kiro_crew import gc_tuning
-
-    if gc_tuning.apply_threshold() and state is not None:
-        _freeze_task = asyncio.create_task(gc_tuning.freeze_when_warm(state.startup_tabs_rebuilt))
-        self._background_tasks.add(_freeze_task)
-        _freeze_task.add_done_callback(self._background_tasks.discard)
-    # A slot fold with nothing to resume folds cold in a child process from now on.
-    from kiro_crew.crew_log import slot_backfill_child
-
-    slot_backfill_child.enable()
-    # The dashboard/API socket is bound now. A missing wrapper can take the
-    # full pip timeout to repair, so track that work without delaying READY.
-    # The task itself catches and logs failures; startup remains available.
-    self._schedule_console_script_repair()
-    # Size agent.session_start_concurrency ("auto" reads the host) after
-    # the bind, as a tracked background task: nothing before READY needs
-    # the width, and readers resolve it lazily from the same cache.
-    self._schedule_session_start_sizing()
+        if not cut:
+            # A start that a stop ended begins no skill sync and has told nobody anything:
+            # both, and the runs the sweep would resume, are the next start's.
+            self._server_start_over.set()
+            self._release_orphan_notices_with_the_tabs()
 
     # Record this gateway's own kirocrew launcher, keyed by the port it
     # serves, so a remote token-mint execs THIS install's venv instead of
@@ -1116,9 +1063,12 @@ async def run(self: GatewayOrchestrator) -> None:
     # task, never awaited: write_marker does atomic file writes plus a
     # prune scan over prior runs' markers, so on a slow filesystem an
     # await here would gate READY on file-count-scaled maintenance. The
-    # marker is best-effort discovery metadata — nothing at boot depends
-    # on it, and write_marker never raises. The guard keeps startup alive
-    # even when dashboard init was skipped and no port was ever resolved.
+    # marker is best-effort discovery metadata, and write_marker never
+    # raises. The pid record the CLI's peer check reads is not waited for
+    # here: the credential publication wrote it, best-effort, before the
+    # dashboard answered ready (run_marker.write_identity_record). The
+    # guard keeps startup alive even when dashboard init was skipped and no
+    # port was ever resolved.
     try:
         from kiro_crew.instances import run_marker
 
@@ -1136,14 +1086,18 @@ async def run(self: GatewayOrchestrator) -> None:
     # DashboardState now that it exists (the broker started earlier).
     self._wire_mcp_gateway_dashboard()
 
+    from kiro_crew import boot_image
+
+    boot_image.start_is_ready()
     # Emit machine-readable READY line for test harnesses (--json-ready).
     # Printed BEFORE bg_session and other startup chatter so the harness
     # can read it deterministically with a single readline() in the
     # KIROCREW_READY: prefix matcher.
     #
-    # The dashboard/API factory synchronously published the memory task at
-    # its ready=True boundary. No suspension has followed its return, so the
-    # restore/open worker still cannot run before this process-ready marker.
+    # The API-only server published the memory task at its ready=True boundary, and no
+    # suspension has followed its return, so its restore/open worker cannot run before
+    # this process-ready marker. The dashboard's start passes published theirs, which may
+    # already run.
     if self._json_ready:
         from kiro_crew.dashboard.token_auth_tokens import owner_mint_extra
 
@@ -1160,15 +1114,17 @@ async def run(self: GatewayOrchestrator) -> None:
         }
         print(f"KIROCREW_READY:{json.dumps(ready_payload)}", flush=True)
 
-    self._session_environments_ready = True
-    if not self._test_mode:
-        _start_coder_retention(live.snapshot() or self._cfg)
+    # What the rest of this start and this gateway's own stop or restart import, while its
+    # files are there: ahead of the barrier below, which takes seconds in a large home.
+    from kiro_crew import late_imports
 
-    # The HTTP socket is bound, and the optional machine-readable marker
-    # has been emitted. Background approval-state writes may start now.
-    approval_ready = getattr(self, "_mcp_launch_approval_ready", None)
-    if approval_ready is not None:
-        approval_ready.set()
+    _late_imports_task = asyncio.create_task(
+        late_imports.load_after_start(self.dashboard_state, shutdown_event)
+    )
+    self._background_tasks.add(_late_imports_task)
+    _late_imports_task.add_done_callback(self._background_tasks.discard)
+
+    self._session_environments_ready = True
 
     # Protect the running tree before any update work can prune it, but
     # keep filesystem work off both the readiness path and the event loop.
@@ -1179,7 +1135,21 @@ async def run(self: GatewayOrchestrator) -> None:
     except Exception:
         logger.debug("Gateway tree liveness hold skipped", exc_info=True)
 
-    self._install_shutdown_signal_handlers()
+    if self._json_ready:  # a launcher that left before its ready line ends the start here
+        from kiro_crew.console_streams import wait_until_written
+
+        await wait_until_written(shutdown_event.wait)
+
+    # The link on screen and the browser open now, unless the restore of the saved chats
+    # opened them already: not behind that restore, nor the memory, cron, Slack and channel
+    # bring-up below, which can wait on a network.
+    self._start_announcement()
+
+    # The one barrier: nothing below runs before every saved chat is back.
+    if not await self._wait_for_saved_chats():
+        return
+    self._start_behind_saved_chats()
+    announcement = self._start_after_ready()
 
     # Warn when this gateway's code is a git work tree someone could rebase
     # under it, and when it was started from inside an agent session. Past
@@ -1194,6 +1164,12 @@ async def run(self: GatewayOrchestrator) -> None:
             self._background_tasks.add(_warn_task)
             _warn_task.add_done_callback(self._background_tasks.discard)
 
+        # An existing Windows workspace root outside the profile becomes owner-only, in a
+        # daemon thread a stopping gateway does not wait for (its next start finishes it).
+        from kiro_crew.workspace_root_lock import start_workspace_root_lock
+
+        start_workspace_root_lock()
+
         # Same contract: name files another account owns, with the repair line.
         from kiro_crew.data_home_owner import warn_if_data_home_not_owned
 
@@ -1203,6 +1179,44 @@ async def run(self: GatewayOrchestrator) -> None:
         self._background_tasks.add(_owner_task)
         _owner_task.add_done_callback(self._background_tasks.discard)
 
+        # Store the Task Runner switch once (an upgraded install keeps its state, a
+        # new one starts off). Past KIROCREW_READY (no-new-work-on-gateway-boot-path),
+        # off-loop, fire-and-forget: a failure is logged and the next start retries.
+        from kiro_crew.taskrunner_switch import settle_task_runner_default
+
+        async def _settle_task_runner() -> None:
+            try:
+                await asyncio.to_thread(settle_task_runner_default)
+            except Exception:  # a migration must never break boot
+                logger.warning("Could not store the Task Runner switch", exc_info=True)
+
+        _settle_task = asyncio.create_task(_settle_task_runner())
+        self._background_tasks.add(_settle_task)
+        _settle_task.add_done_callback(self._background_tasks.discard)
+
+        # A config file that does not parse is run on defaults: say so in the
+        # terminal and the bell, naming the file, the line and the fix. Imported
+        # here like the warnings above: this module's functions run on the
+        # gateway's globals, so a module-level import here would not reach them.
+        from kiro_crew.notifications import config_syntax_note
+
+        async def _report_config_syntax_errors() -> None:
+            try:
+                await config_syntax_note.publish(self.dashboard_state)
+            except Exception:  # a report must never break boot
+                logger.warning("config syntax report failed", exc_info=True)
+
+        _syntax_task = asyncio.create_task(_report_config_syntax_errors())
+        self._background_tasks.add(_syntax_task)
+        _syntax_task.add_done_callback(self._background_tasks.discard)
+
+    # A scheduled job whose MCP servers or sign-ins are missing, as after an
+    # update, is named in one bell note before its next run. It reads and writes
+    # only this data home, so it runs in test mode too.
+    from kiro_crew.notifications import cron_mcp_check_note
+
+    cron_mcp_check_note.schedule_at_start(self)
+
     # Disable and mark pending any app whose sessionApproval grant was never
     # consented to. Past KIROCREW_READY (no-new-work-on-gateway-boot-path):
     # the grant is refused on read already, so readiness need not wait.
@@ -1210,7 +1224,7 @@ async def run(self: GatewayOrchestrator) -> None:
     if not self._test_mode:
         from kiro_crew.apps.session_consent import reconcile_after_ready
 
-        _consent_task = asyncio.create_task(reconcile_after_ready())
+        _consent_task = asyncio.create_task(reconcile_after_ready(self.dashboard_state))
         self._background_tasks.add(_consent_task)
         _consent_task.add_done_callback(self._background_tasks.discard)
 
@@ -1224,6 +1238,13 @@ async def run(self: GatewayOrchestrator) -> None:
         )
         self._background_tasks.add(_skill_read_task)
         _skill_read_task.add_done_callback(self._background_tasks.discard)
+
+        # The compiled code later starts load: the ``-OO`` chat servers' bytecode and
+        # the gateway's own boot image. Past KIROCREW_READY
+        # (no-new-work-on-gateway-boot-path), in low-priority children, never raises.
+        from kiro_crew import compile_caches
+
+        compile_caches.start(self._background_tasks)
 
     # The run directories a PREDECESSOR gateway of this data home left behind
     # (session_work_dir). Ordered after ``cleanup_orphaned_sessions`` above,
@@ -1290,6 +1311,10 @@ async def run(self: GatewayOrchestrator) -> None:
         # it while the probe is missing -- which would let the repair close a
         # child that is still running.
         self._register_child_liveness()
+    # Past readiness too, and before the dashboard workers and cron start, so the slot
+    # carry of the first session they open can ask the session map. Not gated on the
+    # subagent manager: every slot that moves to a new session id needs it.
+    self._register_session_key_probe()
     # Past the store-ready pass: with no adoption sweep armed, none will
     # decide the runs a restart recovered, so fair admission stops holding them.
     if self.task_runner is not None and not self._runner_admission_adopted:
@@ -1363,7 +1388,9 @@ async def run(self: GatewayOrchestrator) -> None:
                 prime_ceiling_projection,
                 reproject_for_ceiling_change,
             )
+            from kiro_crew.dashboard.bind_refresh import restart_if_bind_refused
             from kiro_crew.dashboard.origin import withdraw_refused_origins
+            from kiro_crew.dashboard.tailnet import running_tailnet_https_port
             from kiro_crew.dashboard.tailnet_serve import (
                 revoke_if_governance_now_pins_off,
             )
@@ -1375,14 +1402,22 @@ async def run(self: GatewayOrchestrator) -> None:
             # Hooks are registered BEFORE the poller starts, so the first installed
             # ceiling already re-derives what was materialised from the previous one.
             # Most governed controls are live evaluations and need nothing here. These
-            # three are the exceptions: a published tailnet origin, whose gate fires when
+            # four are the exceptions: a published tailnet origin, whose gate fires when
             # publish is CALLED and so does not retract what is already serving; the
-            # server's origin set, whose extras are asked only when added; and the agent
+            # server's origin set, whose extras are asked only when added; the address
+            # the server is bound to, asked only when it binds; and the agent
             # config's ``allowedTools``, which kiro-cli reads from the FILE — so a list
             # written under a looser ceiling keeps auto-approving what the fleet has
             # since forbidden.
             _tailnet_port = self._dashboard_port
-            register_post_install_hook(lambda: revoke_if_governance_now_pins_off(_tailnet_port))
+            _https_port = self._cfg.dashboard.tailscale.https_port
+            if self._dashboard_runner is not None:
+                _https_port = running_tailnet_https_port(self._dashboard_runner.app)
+            register_post_install_hook(
+                lambda: revoke_if_governance_now_pins_off(
+                    _tailnet_port, startup_https_port=_https_port
+                )
+            )
             if self._dashboard_runner is not None:
                 _app, _loop = self._dashboard_runner.app, asyncio.get_running_loop()
                 register_post_install_hook(lambda: withdraw_refused_origins(_app, _loop))
@@ -1392,10 +1427,12 @@ async def run(self: GatewayOrchestrator) -> None:
                 )
 
                 register_post_install_hook(lambda: end_shells_if_policy_refuses(_app, _loop))
+                _state = self.dashboard_state
+                if _state is not None:
+                    register_post_install_hook(lambda: restart_if_bind_refused(_state, _loop))
                 # A policy that withdraws the redaction opt-in must purge open dashboards.
                 from kiro_crew.dashboard.handlers import credential_redaction as _redaction
 
-                await asyncio.to_thread(_redaction.seed_pushed_switch)
                 register_post_install_hook(
                     lambda: _redaction.push_switch_moved_by_policy(_app, _loop)
                 )
@@ -1466,12 +1503,15 @@ async def run(self: GatewayOrchestrator) -> None:
     # logging fault never blocks boot.
     if self.dashboard_state is not None:
         from kiro_crew import eventlog_hooks
+        from kiro_crew.dashboard import quiet_queue
 
         async def _reconcile_members() -> None:
             # Off-loop (ensure/append are synchronous file IO, and first-boot
             # migration fsyncs per record) and best-effort. Run as a background
             # task rather than an awaited boot step: it must not delay Slack
-            # availability or socket connect, and it is idempotent on reboot.
+            # availability or socket connect, and it is idempotent on reboot. Each
+            # closer is decided from the live slots and loops when it runs, so it
+            # can wait its turn in the quiet queue.
             try:
                 await asyncio.to_thread(
                     eventlog_hooks.reconcile_members_at_startup,
@@ -1484,7 +1524,9 @@ async def run(self: GatewayOrchestrator) -> None:
 
         # Retain a strong reference: a bare create_task is only weakly held,
         # so the loop could garbage-collect it mid-run.
-        self._member_reconcile_task = asyncio.create_task(_reconcile_members())
+        self._member_reconcile_task = quiet_queue.run_when_quiet(
+            self.dashboard_state, quiet_queue.MEMBER_LOGS, _reconcile_members
+        )
 
     # Wire up event routing and interactive handlers
     init_interactions(self)
@@ -1498,107 +1540,80 @@ async def run(self: GatewayOrchestrator) -> None:
     # are offloaded individually within the coroutine instead, preserving
     # the security-relevant early-return ordering.  Pinned by
     # test_slack_events_coverage.py::TestInitSocketMode.
-    await init_socket_mode(self, seen)
+    if self._slack_transport == SLACK_TRANSPORT_RELAY:
+        # No socket: the relay's Slack door takes events (slack.relay_inbound).
+        from kiro_crew.slack.relay_inbound import init_relay_mode
+
+        await init_relay_mode(self, seen)
+    else:
+        await init_socket_mode(self, seen)
 
     await self._start_channel_transports()
 
     # Update coordinator — fire-and-forget, NOT awaited. The first cycle runs
     # immediately; later cycles own both checking and automatic application.
     # Registered so shutdown can cancel a stalled network or installer child.
-    print("👻 Checking for updates…")
+    # Each status line from here on is best-effort: a terminal that closed after
+    # the ready line fails every write to stdout, and that must not end the boot.
+    with contextlib.suppress(Exception):
+        print("👻 Checking for updates…")
     self._update_check_task = asyncio.create_task(self._run_update_checks())
     # Named so the shutdown's did-not-stop warning can say which update task it was.
     self._update_check_task.set_name("update-coordinator")
     self._background_tasks.add(self._update_check_task)
     self._update_check_task.add_done_callback(self._background_tasks.discard)
 
-    # ── Announce the dashboard URL — deliberately NOT behind the probe ──
-    # The HTTP port is already listening (bound by _init_dashboard above), and
-    # nothing about building, formatting or printing a URL depends on MCP
-    # state. The ordering constraint documented below covers ONLY session
-    # spawn. Printing here instead of after the probe removes up to
-    # ~mcp_probe_timeout_secs+15 of "no URL on screen" from every boot, and
-    # all of it from the timed-out path.
-    dashboard_url = ""
-    if not self._no_dashboard:
-        try:
-            host = resolve_dashboard_host(self._local_only, self._configured_host)
-            _cfg_url = self._cfg.dashboard.url
-            if _cfg_url and "://" in _cfg_url:
-                base_url = _cfg_url.rstrip("/")
-            else:
-                base_url = f"http://{host}:{self._dashboard_port}"
-            from kiro_crew.dashboard.token_auth_tokens import owner_mint_extra
+    # Installed-app updates (``app_updates``): their own loop, because an app
+    # update restarts one app's backend, not the gateway, and waits on that
+    # app's own work rather than the gateway-wide drain. It needs the
+    # dashboard state for its notes, its idle check and the cron scheduler.
+    if self.dashboard_state is not None:
+        from kiro_crew.apps import auto_update as _app_auto_update
 
-            startup_token = generate_token(
-                self._owner_id or "local-startup",
-                ttl_seconds=MAX_SESSION_TTL_SECS,
-                extra=owner_mint_extra(),
-            )
-            dashboard_url = build_dashboard_url(
-                base_url, startup_token, local_only=self._local_only
-            )
-            # The login link is printed to a terminal only. Any other stdout is
-            # a log something keeps (the systemd journal, the launchd file),
-            # where a reader could redeem the link for a session, so that boot
-            # prints the bare URL and names `kirocrew token`, here and in the
-            # auto-open fallback. Auto-open itself still gets the link.
-            from kiro_crew.dashboard.urls import login_link_may_print
-
-            print_link = login_link_may_print()
-            # Off the loop: the Remote hint resolves the host's own name, and
-            # a name the resolver cannot answer (every hosted macOS runner)
-            # would otherwise sit on the loop for the lookup's bound.
-            url_lines = await asyncio.to_thread(
-                format_dashboard_urls,
-                dashboard_url,
-                port=self._dashboard_port,
-                local_only=self._local_only,
-                has_custom_host=bool(self._configured_host),
-                with_token=print_link,
-            )
-            for line in url_lines:
-                print(line)
-
-            # Auto-open dashboard — skip on headless remote sessions
-            _is_ssh = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
-            _has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-            _skip_open = _is_ssh and not _has_display and sys.platform != "darwin"
-            if self._no_open or not self._cfg.dashboard.auto_open_browser:
-                pass  # suppressed via --no-open flag or config
-            elif _skip_open:
-                print("👻 Headless remote session — skipping browser auto-open")
-            else:
-                # Runs as a task so a slow browser launch overlaps the MCP
-                # probe instead of delaying it. Tracked so it is not GC'd
-                # mid-flight and is reaped on shutdown with the rest.
-                _open_task = asyncio.create_task(
-                    self._auto_open_dashboard(dashboard_url, print_link=print_link)
-                )
-                self._background_tasks.add(_open_task)
-                _open_task.add_done_callback(self._background_tasks.discard)
-        except Exception:
-            # Announcing the URL is BEST EFFORT and must never abort boot.
-            # It sits ON the boot path, where an escaping failure WOULD take
-            # the gateway down, so every failure is contained here rather than
-            # propagated. The dashboard is already listening either way — the
-            # operator loses a printed line, not
-            # the service, and `kirocrew token` still produces a URL.
-            logger.warning("Dashboard URL announcement failed", exc_info=True)
+        _app_auto_update.reset_for_boot()
+        self._app_update_task = asyncio.create_task(
+            _app_auto_update.run_forever(self.dashboard_state), name="app-auto-update"
+        )
+        self._background_tasks.add(self._app_update_task)
+        self._app_update_task.add_done_callback(self._background_tasks.discard)
 
     # Wait for MCP probe to finish before warming sessions —
     # kiro-cli reads MCP config at spawn time, so sessions must
     # start AFTER the probe has synced all servers to mcp.json.
     from kiro_crew.dashboard.handlers import _bg_mcp_probe
 
-    print("👻 Probing MCP servers…")
-    # self._cfg is the config this boot already loaded — re-reading it here
-    # would pay a deepcopy plus a full nested-dataclass rebuild for one scalar.
-    _probe_t = self._cfg.dashboard.mcp_probe_timeout_secs + 15
+    async def _probe_before_sessions() -> None:
+        # A slow lookup of this host's own name can still hold the link: it prints before
+        # this line. ``wait`` never raises.
+        await asyncio.wait({announcement})
+        with contextlib.suppress(Exception):
+            print("👻 Probing MCP servers…")
+        # self._cfg is the config this boot already loaded: re-reading it here
+        # would pay a deepcopy plus a full nested-dataclass rebuild for one scalar.
+        _probe_t = self._cfg.dashboard.mcp_probe_timeout_secs + 15
+        # Under cautious boot the dashboard's own probe task is still pausing for its launch
+        # window; whoever asks first starts the one probe both share.
+        await cautious_boot.pauses_over()
+        try:
+            await asyncio.wait_for(_bg_mcp_probe(self.dashboard_state), timeout=_probe_t)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(Exception):
+                print("👻 MCP probe timed out — continuing without full probe")
+
+    # A stop ends this wait at once. The probe first waits for the starting apps' own
+    # servers, seconds that a service manager counts against the stop.
+    _probing = asyncio.create_task(_probe_before_sessions())
+    _stop_asked = asyncio.create_task(shutdown_event.wait())
     try:
-        await asyncio.wait_for(_bg_mcp_probe(self.sessions), timeout=_probe_t)
-    except asyncio.TimeoutError:
-        print("👻 MCP probe timed out — continuing without full probe")
+        await asyncio.wait({_probing, _stop_asked}, return_when=asyncio.FIRST_COMPLETED)
+        _probed = _probing.done()
+    finally:
+        _probing.cancel()
+        _stop_asked.cancel()
+    if not _probed:
+        await self._shutdown_and_exit()
+        return
+    _probing.result()
 
     # ── Start background session (this IS gated on the probe) ──
     async def _start_bg_session() -> None:
@@ -1689,15 +1704,19 @@ async def run(self: GatewayOrchestrator) -> None:
         # that boot's init_socket_mode then replaces without closing; until
         # then the route answers 503 slack_reconnect_unavailable. The
         # API-only server leaves it None.
-        from kiro_crew.slack.reconnect import reconnect_slack
+        from kiro_crew.slack.reconnect import reconnect_slack, wait_for_reconnect
 
         self.dashboard_state.slack_reconnect = lambda: reconnect_slack(self)
+        self.dashboard_state.slack_reconnect_wait = lambda: wait_for_reconnect(self)
+        from kiro_crew.slack.owner_claim import OwnerClaim
+
+        self.dashboard_state.slack_owner_claim = OwnerClaim(self)
 
     # Deferred tracked-channel capability probe (fire-and-forget, never
-    # awaited — boot latency is unaffected). A Slack install created before
-    # the manifest gained groups:history keeps its old grant, so a tracked
-    # private channel delivers no events and nothing logs; the probe turns
-    # that silent-dead state into a warning + dashboard notification.
+    # awaited — boot latency is unaffected). Under a Slack install without
+    # groups:history (the default manifest leaves it out) a tracked private
+    # channel delivers only @mentions and nothing logs; the probe turns
+    # that quiet state into a warning + dashboard notification.
     if connected and self.slack is not None and self._tracking_channels:
         _scope_task = asyncio.create_task(
             warn_unreadable_tracked_channels(
@@ -1713,7 +1732,9 @@ async def run(self: GatewayOrchestrator) -> None:
     # Boot is finished here: the dashboard is bound and the process serves until
     # it is stopped. This is the last line a foreground gateway prints, so it
     # must not read as a step still in progress.
-    print("👻 Kiro Crew gateway running — press Ctrl+C to stop")
+    with contextlib.suppress(Exception):
+        print("👻 Kiro Crew gateway running — press Ctrl+C to stop")
+    self._start_can_be_cut = False
     await shutdown_event.wait()
     await self._shutdown_and_exit(_watchdog)
 

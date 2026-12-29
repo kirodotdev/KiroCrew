@@ -26,7 +26,7 @@ from aiohttp import web
 import kiro_crew
 import kiro_crew._facade_mirror as _facade_mirror
 import kiro_crew.config.resolution as _resolution
-from kiro_crew import aws_consent, beacon, edition, platform_compat, stt
+from kiro_crew import aws_consent, beacon, platform_compat, stt
 from kiro_crew.acp_backends import selectable_backend_values, selectable_stored_backend_values
 from kiro_crew.apps.manifest import KEBAB_RE
 from kiro_crew.computer_use.types import MAX_SCREENSHOT_MAX_PX as _CU_MAX_SCREENSHOT_MAX_PX
@@ -57,7 +57,6 @@ from kiro_crew.config.loader import (
     SOFT_STOP_BUDGET_MAX,
     SOFT_STOP_BUDGET_MIN,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
     SWEEP_CHUNK_BUDGET_MAX,
     ConfigReadError,
     ConfigWriteRefused,
@@ -92,7 +91,6 @@ from kiro_crew.config.sections import (
 from kiro_crew.config.superseded_defaults import ack_explicit_write
 from kiro_crew.context_management import RESULT_FILE_MAX_BYTES
 from kiro_crew.dashboard.chat_utils import drained_to_thread, run_config_write
-from kiro_crew.dashboard.dist_file_response import DistFileResponse
 from kiro_crew.dashboard.handlers._shared import (
     _owner_denial_response,
     _pip_install_channel_available,
@@ -101,9 +99,9 @@ from kiro_crew.dashboard.handlers._shared import (
     pip_extra_install_command,
     require_owner_dashboard_request,
 )
-from kiro_crew.dashboard.handlers.core_local_token import _unix_peer_is_self
-from kiro_crew.dashboard.handlers.core_security import _sel
+from kiro_crew.dashboard.local_secret_routes import _sel, _unix_peer_is_self
 from kiro_crew.dashboard.origin import check_host, is_direct_local_request
+from kiro_crew.dashboard.page_files import _theme_payload
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.stt_stream import _STREAMING_PROVIDERS, PROVIDER_LOCAL
 from kiro_crew.dashboard.token_auth import (
@@ -118,7 +116,6 @@ from kiro_crew.executors import discovery_executor
 from kiro_crew.external_text import redact_external_text as _redact_external
 from kiro_crew.gateway_identity import gateway_id
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self
-from kiro_crew.metrics import provider as _metrics_provider
 from kiro_crew.security_posture import build_posture_snapshot_async, posture_counts_async
 from kiro_crew.session_workspace import is_valid_id
 from kiro_crew.stt import capabilities as stt_capabilities
@@ -150,148 +147,13 @@ from kiro_crew.validation import QUALIFIED_MODEL_PATTERN
 
 logger = logging.getLogger(__name__)
 
-_STATIC_DIR = Path(__file__).resolve().parent.parent.parent / "static"
-_DIST_DIR = _STATIC_DIR / "dist"
-_DIST_INDEX = _DIST_DIR / "index.html"
-# mtime-keyed cache of the SPA shell HTML.  Each request stat()s _DIST_INDEX
-# (cheap) and re-reads the file only when its mtime_ns differs from the cached
-# key, so a Vite rebuild that rewrites index.html (new hashed asset refs) is
-# picked up on the very next request WITHOUT a gateway restart — the cache
-# never pins a pre-rebuild shell.  A missing-then-present bundle also self-heals
-# because a FileNotFoundError is never cached.  The stat replaces a full
-# read_text of the bundle on the hot path, which is the win.
-# SECURITY CONTRACT: the cached value must stay ``None`` or equal the static,
-# secret-free bundle — never inject per-request/dynamic data.  Pinned by
-# test_served_shell_is_auth_independent.
-_INDEX_HTML_CACHE: tuple[int, str] | None = None
 _SSE_INTERVAL_SECS = 5
 # The most unsent text the sub-agent output stream holds for the next poll.
 _AGENT_STREAM_HOLD_MAX = 1 << 16
 
 
-# Static, secret-free fallback served when the dashboard's static bundle cannot
-# be read. Most commonly this is a stale install after an update: the
-# long-running gateway process keeps executing the old install path (it does
-# not hot-swap to the freshly-installed version), so it can no longer read
-# index.html. It can also mean the web assets were never built (dev /
-# first-run). MUST stay static and secret-free -- index() serves it
-# UNAUTHENTICATED on the cold-start path (see the SECURITY CONTRACT on index());
-# no server/user/session state may be injected.
-#
-# Marker phrase embedded in the fallback body. Exported so out-of-process
-# probes (e.g. `kirocrew token`'s stale-dashboard warning) can detect that
-# the gateway is serving the fallback without duplicating the wording.
-DASHBOARD_HTML_NOT_FOUND_MARKER = "Dashboard HTML not found"
-_DASHBOARD_HTML_NOT_FOUND = (
-    f"<h1>{DASHBOARD_HTML_NOT_FOUND_MARKER}</h1>"
-    "<p>The gateway is running but could not read the dashboard's"
-    " static files.</p>"
-    "<p>This most commonly happens after an update leaves a stale install:"
-    " the long-running gateway keeps executing the old install path and"
-    " cannot read the dashboard bundle (the process does not hot-swap to the"
-    " newly-installed version). It can also mean the web assets were never"
-    " built (dev / first-run) &mdash; build the frontend and stage it into"
-    " the package before starting the gateway.</p>"
-    "<p><strong>Try restarting Kiro Crew.</strong> The exact restart step"
-    " depends on your environment: if you installed it as a service use"
-    " <code>kirocrew restart</code> (systemd / launchd); otherwise"
-    " stop the running <code>kirocrew gateway</code> process and start it"
-    " again.</p>"
-)
-
-
-# ── Page ──
-
-
-def _resolve_index_html() -> str:
-    """Return the SPA shell HTML, using the mtime-keyed cache.
-
-    Runs entirely in a worker thread (see ``index``): performs the blocking
-    ``stat()`` and, only on first load or after a rebuild changed the mtime, the
-    blocking ``read_text()``. A ``FileNotFoundError`` returns the static fallback
-    and is never cached, so a transiently-absent dist self-heals on the next
-    request (e.g. after a dev build). SECURITY CONTRACT: the cached value is
-    solely the on-disk bundle — never per-request/dynamic data.
-    """
-    global _INDEX_HTML_CACHE
-    try:
-        mtime = _DIST_INDEX.stat().st_mtime_ns
-        cached = _INDEX_HTML_CACHE
-        if cached is not None and cached[0] == mtime:
-            return cached[1]
-        html = _DIST_INDEX.read_text(encoding="utf-8")
-        _INDEX_HTML_CACHE = (mtime, html)
-        return html
-    except FileNotFoundError:
-        return _DASHBOARD_HTML_NOT_FOUND
-
-
-async def index(request: web.Request) -> web.Response:
-    """Serve the React dashboard SPA shell (``static/dist/index.html``).
-
-    When the built SPA bundle is absent/unreadable, serve the static
-    ``_DASHBOARD_HTML_NOT_FOUND`` guidance page (restart/rebuild instructions).
-    The React SPA is the only shell; there is no server-rendered HTML fallback,
-    which would ship an incomplete ``esc()`` and a permissive inline-script
-    surface.
-
-    SECURITY CONTRACT — DO NOT inject server/user/session state into this
-    response. The auth middleware serves this handler UNAUTHENTICATED on the
-    cold-start path (no/expired token, GET/HEAD), including to remote clients
-    in non-local mode, so the SPA can boot and self-refresh. That bypass is
-    only safe while the body is a static, secret-free bundle. Inlining
-    bootstrap JSON, feature flags, a username, or any per-request state here
-    would leak it across the auth boundary. Keep dynamic data behind gated
-    ``/api/*`` routes. Pinned by test_served_shell_is_auth_independent.
-    """
-    # Resolve the shell entirely off the event loop: the stat() + conditional
-    # read_text() are the only blocking calls, and even a bare stat() can stall
-    # the loop on slow/network-backed storage. Route through the dedicated
-    # discovery_executor rather than the shared default thread pool: index() is
-    # served UNAUTHENTICATED on the cold-start path, so a remote SPA GET flood on
-    # slow storage must not be able to saturate the pool other gateway work
-    # (DNS, etc.) depends on. The mtime cache still serves repeat requests
-    # without a read.
-    loop = asyncio.get_running_loop()
-    html = await loop.run_in_executor(discovery_executor(), _resolve_index_html)
-    return web.Response(text=html, content_type="text/html")
-
-
-async def logo(request: web.Request) -> web.StreamResponse:
-    """Serve the logo — prefer custom avatar from config, fall back to default."""
-    import kiro_crew.dashboard.handlers as _h  # noqa: F811
-    from kiro_crew.hooks import validate_file_path  # noqa: F811
-
-    cfg = _h.KiroCrewConfig.load()
-    if cfg.dashboard.avatar:
-        if _h.is_sensitive_path(cfg.dashboard.avatar):
-            return web.Response(status=404)
-        validated = validate_file_path(cfg.dashboard.avatar)
-        # Two ifs, not `validated and await ...`: mypy infers the right operand of
-        # `and` in the left operand's type (str | None), which rejects is_file's bool.
-        if validated:
-            if await asyncio.to_thread(Path(validated).is_file):
-                return DistFileResponse(Path(validated))
-    # The DEFAULT logo is channel-aware: nightly builds serve the night-sky
-    # variant so the whole in-app surface -- sidebar logo, browser favicon,
-    # and native-notification avatar all resolve through /logo.png -- matches
-    # the nightly app's Dock/tray identity. Stamp check mirrors the desktop
-    # shell's channelForVersion ("-nightly." marks nightly); a user-configured
-    # avatar above always wins over channel branding.
-    from kiro_crew import __version__
-
-    names = ["kirocrew-logo.png"]
-    if "-nightly." in __version__:
-        names.insert(0, "kirocrew-logo-nightly.png")
-    for name in names:
-        path = _h._STATIC_DIR / name
-        if await asyncio.to_thread(path.is_file):
-            return DistFileResponse(path)
-    return web.Response(status=404)
-
-
 async def api_branding(request: web.Request) -> web.Response:
-    """GET /api/dashboard/branding — bot name and avatar config.
+    """GET /api/dashboard/branding — bot name, instance label and avatar config.
 
     Reads the config the live watcher has already adopted. Every dashboard tab
     asks for branding, and ``KiroCrewConfig.load()`` rebuilds every config
@@ -320,6 +182,7 @@ async def api_branding(request: web.Request) -> web.Response:
     return web.json_response(
         {
             "bot_name": cfg.dashboard.bot_name or "Kiro Crew",
+            "instance_label": cfg.dashboard.instance_label,
             "avatar": "/logo.png",
             "direct_local": is_direct_local_request(request),
             "desktop_launcher": await asyncio.to_thread(platform_compat.desktop_launcher_available),
@@ -344,64 +207,6 @@ def _remote_editor_branding(raw: dict) -> dict[str, str]:
     }
 
 
-async def _liveness_payload(request: web.Request) -> dict[str, object]:
-    """Return public liveness plus identity only for direct-local callers.
-
-    Identity requires BOTH gates: a direct-local peer (loopback, no
-    forwarding headers) AND a Host header naming a host we serve. The probe
-    paths are exempt from the host_validation middleware (orchestrators
-    address pods by IP — see origin.PROBE_PATHS), so a DNS-rebound loopback
-    request CAN reach this handler with a forged Host; ``check_host`` here
-    keeps the exact-version fingerprint off that path. A rebound page then
-    learns only ``{"ok": true}`` — indistinguishable from the TCP connect
-    succeeding, which it could already observe.
-
-    ``gateway_id`` rides the same gate for the same reason: it is an identity
-    fingerprint, so it belongs behind the direct-local check rather than on the
-    public probe boundary. A hub reads it through the loopback end of a tunnel it
-    just opened, which IS a direct-local request, so the gate does not fence off
-    the caller that needs it. It is minted on first read
-    (:func:`kiro_crew.gateway_identity.gateway_id`) and reveals nothing about the
-    machine: a random id, not a derived one. It is read in a worker thread: the
-    first read on a fresh data home mints the file, and ``/api/health`` is the
-    most-polled route there is, so a stalled filesystem would otherwise stall the
-    loop that answers every other request. Later reads are served from the
-    module's cache and the hop costs only a thread round-trip.
-    """
-    payload: dict[str, object] = {"ok": True}
-    if is_direct_local_request(request) and check_host(request):
-        # The desktop production/nightly cross-app guard calls over loopback and
-        # needs exact identity to decide whether it can reuse the shared port.
-        # Anonymous non-loopback probes get only the liveness bit, avoiding an
-        # exact-version fingerprint on the public probe boundary. `edition`
-        # lets an LTS shell tell its own gateway from an oss one on the port.
-        payload.update(
-            {
-                "app": "kirocrew",
-                "version": kiro_crew.__version__,
-                "edition": edition.EDITION,
-                "gateway_id": await asyncio.to_thread(gateway_id),
-            }
-        )
-        # The off-loop watchdog's sustained-lag reading, for a local probe
-        # telling a slow gateway from a dead one.
-        from kiro_crew.dashboard.loop_watchdog import LoopStallWatchdog
-
-        state = request.app.get("state")
-        watchdog = getattr(state, "_loop_watchdog", None)
-        if isinstance(watchdog, LoopStallWatchdog):
-            payload["loop"] = {
-                "lagging": bool(watchdog.lagging),
-                "sustained_lag_episodes": int(watchdog.sustained_lag_episodes),
-            }
-    return payload
-
-
-async def api_health(request: web.Request) -> web.Response:
-    """GET /api/health — liveness, with identity for direct-local callers."""
-    return web.json_response(await _liveness_payload(request))
-
-
 async def api_version(request: web.Request) -> web.Response:
     """GET /api/version — this gateway's exact version, for an authenticated peer.
 
@@ -421,78 +226,13 @@ async def api_version(request: web.Request) -> web.Response:
     that was not exposed before, and the fingerprint decision at
     :func:`_liveness_payload` stands unchanged.
     """
-    return web.json_response({"version": kiro_crew.__version__})
+    # The pane-relay protocol rides along: a hub relays a pane only to a remote
+    # that enforces the relay marker's restrictions (instance_pane_marker).
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_PROTOCOL
 
-
-async def api_live(request: web.Request) -> web.Response:
-    """GET /api/live — Kubernetes-style liveness alias for /api/health."""
-    return web.json_response(await _liveness_payload(request))
-
-
-async def api_ready(request: web.Request) -> web.Response:
-    """GET /api/ready — Kubernetes-style readiness probe.
-
-    Distinct from liveness: the process may be UP (``/api/live`` 200) yet not
-    able to serve application traffic. Readiness reflects the observable
-    lifecycle state:
-
-    * **Startup** — before the socket binds, connection failure is the external
-      not-ready signal. After bind, ``DashboardState.ready`` remains false and
-      the probe returns 503 while session restoration, tunnel setup, and other
-      pre-ready wiring finishes.
-    * **Serving** — the server publishes ``DashboardState.ready = True`` at the
-      same final boundary used by the boot-to-ready metric; readiness is then
-      200 while required control state is wired and shutdown has not been
-      requested. The separately tracked memory preparation task starts at this
-      boundary: memory content routes remain fail-closed and agent turns wait
-      at admission until it settles.
-    * **Shutdown requested** — when SIGTERM/SIGINT or ``POST /api/shutdown``
-      sets the process-wide ``shutdown_event``, readiness changes to 503 while
-      ``/api/live`` remains 200 until the HTTP server exits. Supervisors that
-      poll during this interval can stop routing new work; this endpoint does
-      not itself impose or promise a minimum load-balancer drain delay.
-
-    Shutdown takes precedence over subsystem checks. The response carries only
-    fixed, low-cardinality booleans/markers — no paths, ids, counts, secrets, or
-    user/session content. The probe paths are exempt from the host_validation
-    middleware (orchestrators address pods by IP — see origin.PROBE_PATHS), so
-    a disallowed-Host request CAN reach this handler; the detail fields
-    (startup/shutdown/subsystem markers) are therefore gated on ``check_host``,
-    mirroring ``_liveness_payload``. A disallowed-Host caller gets only
-    ``{"ready": bool}`` — exactly the bit the status code already tells it.
-    """
-    # Graceful-shutdown gate: as soon as a stop is requested, stop advertising
-    # readiness so traffic drains before the socket closes.
-    shutting_down = kiro_crew.shutdown_event.is_set()
-
-    state = request.app.get("state")
-    # Boot-wired subsystems this gateway needs before it can serve dashboard
-    # traffic. Keys are stable + low-cardinality so the payload leaks nothing.
-    checks = {
-        "state": state is not None,
-        "sessions": getattr(state, "sessions", None) is not None,
-    }
-    # NOTE: readiness deliberately does NOT wait on the Kiro CLI check. Kiro
-    # readiness is not a prerequisite for serving the dashboard — a signed-out
-    # user is meant to get in and see the reauthentication banner — and gating
-    # this endpoint on it would only delay first paint. (It would also not do
-    # what it looks like: the desktop splash polls /api/status and accepts any
-    # status < 500, so a 503 here is invisible to it.)
-    # Require the literal bool set at the final startup boundary. This stays
-    # fail-closed for partial/mocked state objects and cannot become truthy just
-    # because the socket is already accepting probe requests.
-    startup_complete = getattr(state, "ready", False) is True
-    ready = all(checks.values()) and startup_complete and not shutting_down
-    payload: dict = {"ready": ready}
-    if check_host(request):
-        # Diagnostic detail for operators/orchestrators addressing the
-        # gateway by an allowed hostname. Withheld from disallowed-Host
-        # callers (e.g. a DNS-rebound page reaching the probe exemption).
-        payload["startup_complete"] = startup_complete
-        payload["checks"] = checks
-        if shutting_down:
-            payload["shutting_down"] = True
-    return web.json_response(payload, status=200 if ready else 503)
+    return web.json_response(
+        {"version": kiro_crew.__version__, "pane_relay_protocol": PANE_RELAY_PROTOCOL}
+    )
 
 
 #: Accepted shape for ``dashboard.language`` — a conservative BCP-47 subset
@@ -509,98 +249,18 @@ async def api_ready(request: web.Request) -> web.Response:
 _LANGUAGE_TAG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}$")
 
 
-def _theme_payload(cfg: KiroCrewConfig) -> dict[str, object]:
-    """Workspace display preferences shared by the boot + config endpoints.
-
-    One builder for all four response sites so a newly-added preference cannot
-    be surfaced by some of them and silently omitted by the rest.
-
-    An LTS build reports ``privacy_acked`` as true and the notice version as
-    current, so the SPA never opens the first-run Privacy chapter there, nor the
-    once-more showing of a changed notice: the admin, not the user, decides where
-    usage data goes. Only the response says so; the stored values are unchanged.
-
-    The notice version is also reported as current while local recording is off
-    (the heartbeat turned off with ``telemetry.enabled`` unset, a written
-    ``false``, or ``DO_NOT_TRACK``): a user who opted out is not asked again. The
-    one exception is a written ``false`` older builds put in every new config
-    (``kiro_export.off_offer_due``): that user sees the current notice once, in
-    its off form, which asks whether to turn recording on.
-    """
-    from kiro_crew.beacon import PRIVACY_NOTICE_VERSION
-    from kiro_crew.edition import is_lts
-
-    lts = is_lts()
-    try:
-        recording_on = _metrics_provider._consent_enabled(cfg.telemetry)
-    except Exception:  # noqa: BLE001 - unknown keeps today's behaviour
-        recording_on = True
-    notice_current = lts or (not recording_on and not _off_offer_due(cfg))
-
-    return {
-        "mode": cfg.dashboard.theme_mode or "",
-        "color": cfg.dashboard.theme_color or "",
-        "language": cfg.dashboard.language or "",
-        "translucent_panels": cfg.dashboard.translucent_panels or "",
-        "onboarded": cfg.dashboard.onboarded,
-        "import_onboarded": cfg.dashboard.import_onboarded,
-        "privacy_acked": cfg.dashboard.privacy_acked or lts,
-        "privacy_ack_version": (
-            max(cfg.dashboard.privacy_ack_version, PRIVACY_NOTICE_VERSION)
-            if notice_current
-            else _ack_version_for_the_chapter(cfg)
-        ),
-        "crewmates_onboarded": cfg.dashboard.crewmates_onboarded,
-    }
-
-
-def _off_offer_due(cfg: Any) -> bool:
-    try:
-        from kiro_crew.metrics import kiro_export
-
-        return kiro_export.off_offer_due(cfg)
-    except Exception:  # noqa: BLE001 - not due, as before
-        return False
-
-
-def _ack_version_for_the_chapter(cfg: Any) -> int:
-    """The acknowledged notice version, held back while Kiro telemetry is owed.
-
-    An acknowledgement whose text never named the build's Kiro telemetry
-    destination (a chapter whose text did not name it, a redirected
-    ``kirocrew telemetry enable``) leaves that destination waiting, so the
-    chapter, which names it, shows once more. Unreadable: the stored value.
-    """
-    stored = cfg.dashboard.privacy_ack_version
-    try:
-        from kiro_crew.metrics import kiro_export
-
-        if kiro_export.destinations() and not kiro_export.notice_shown(cfg):
-            return min(stored, cfg.dashboard.kiro_telemetry_ack_version)
-    except Exception:  # noqa: BLE001 - the stored value, as before
-        logger.debug("kiro telemetry notice state unreadable", exc_info=True)
-    return stored
-
-
-async def api_theme_boot(request: web.Request) -> web.Response:
-    """GET /api/theme/boot — workspace display config for frontend boot.
-
-    Unauthenticated (same boundary as /api/health) so the SPA can read the
-    workspace theme and UI language before the token flow completes. Contains
-    no secrets — only workspace-level display preferences and onboarding flags.
-    """
-    # Off the loop: the payload reads config files and the policy profiles.
-    cfg = await asyncio.to_thread(KiroCrewConfig.load)
-    return web.json_response(await asyncio.to_thread(_theme_payload, cfg))
+#: A 24-hour ``HH:MM``, the value a browser's time field submits. Matched with
+#: ``fullmatch``: a ``$`` anchor would also accept a trailing newline.
+_CLOCK_TIME_RE = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 
 
 async def api_theme_config(request: web.Request) -> web.Response:
     """GET/PUT /api/config/theme — read or update workspace display settings.
 
     GET returns the current config. PUT accepts
-    {mode?, color?, language?, translucent_panels?, onboarded?, import_onboarded?,
-    privacy_acked?, privacy_ack_version?, crewmates_onboarded?} and persists ONLY
-    those ``dashboard.*`` keys.
+    {mode?, schedule_light?, schedule_dark?, color?, language?, translucent_panels?,
+    onboarded?, import_onboarded?, privacy_acked?, privacy_ack_version?,
+    crewmates_onboarded?} and persists ONLY those ``dashboard.*`` keys.
 
     The PUT is a locked delta read-modify-write, never a whole-document
     ``KiroCrewConfig.save()``. A momentarily unreadable ``config.json`` (a torn
@@ -632,9 +292,17 @@ async def api_theme_config(request: web.Request) -> web.Response:
     updates: dict[str, object] = {}
     if "mode" in body:
         mode = body["mode"]
-        if mode not in ("", "dark", "light", "system"):
-            raise web.HTTPBadRequest(text="mode must be '', 'dark', 'light', or 'system'")
+        if mode not in ("", "dark", "light", "system", "schedule"):
+            raise web.HTTPBadRequest(
+                text="mode must be '', 'dark', 'light', 'system', or 'schedule'"
+            )
         updates["theme_mode"] = mode
+    for key in ("schedule_light", "schedule_dark"):
+        if key in body:
+            value = body[key]
+            if value != "" and not (isinstance(value, str) and _CLOCK_TIME_RE.fullmatch(value)):
+                raise web.HTTPBadRequest(text=f"{key} must be '' or a 24-hour HH:MM time")
+            updates[f"theme_{key}"] = value
     if "color" in body:
         color = body["color"]
         if not isinstance(color, str) or len(color) > 64:
@@ -647,7 +315,7 @@ async def api_theme_config(request: web.Request) -> web.Response:
         # stored choice.
         if not isinstance(language, str):
             raise web.HTTPBadRequest(text="language must be a string")
-        if language and not _LANGUAGE_TAG_RE.match(language):
+        if language and not _LANGUAGE_TAG_RE.fullmatch(language):
             raise web.HTTPBadRequest(
                 text="language must be '' or a BCP-47 tag (e.g. 'en', 'zh-CN')"
             )
@@ -719,30 +387,20 @@ async def api_theme_config(request: web.Request) -> web.Response:
     return web.json_response(await asyncio.to_thread(_theme_payload, cfg))
 
 
-async def pwa_file(request: web.Request) -> web.StreamResponse:
-    """Serve PWA root files (manifest, service worker, icons) from dist/."""
-    name = request.match_info["name"]
-    path = _DIST_DIR / name
-    # Resolve both sides so a symlinked _DIST_DIR (dev-backend.sh points it
-    # at KiroCrewWebsite/dist) still passes the traversal guard.
-    if (
-        await asyncio.to_thread(path.is_file)
-        and await asyncio.to_thread(_DIST_DIR.resolve)
-        in (await asyncio.to_thread(path.resolve)).parents
-    ):
-        return DistFileResponse(path)
-    raise web.HTTPNotFound()
-
-
 # This module is the facade of the core dashboard routes: every name is reached through it
 # as ``kiro_crew.dashboard.handlers.core.<name>``. A read is served by the owner that binds
 # the name, and a write -- ``monkeypatch.setattr``, ``mock.patch`` -- reaches every owner
 # holding it (:mod:`kiro_crew._facade_mirror`). Owners never import this module, and they
-# log under its logger name. The page, asset, health and theme routes, the session
-# sub-agent routes, logout, shutdown and the app token stay here; new work goes to the
+# log under its logger name. The branding, version and theme settings routes, the session
+# sub-agent routes, logout and the app token stay here; new work goes to the
 # owner of its responsibility:
 #
-#   ``core_security`` -- the SEL accessor, the security event log and posture routes
+#   ``dashboard.liveness`` -- ``/api/health``, ``/api/live`` and ``/api/ready``
+#   ``dashboard.page_files`` -- the page shell, the logo, the files at the build's root
+#   and the theme a page starts with
+#   ``dashboard.local_secret_routes`` -- the local token bootstrap, the stop, their
+#   same-user transport check, and the SEL accessor every core route uses
+#   ``core_security`` -- the security event log and posture routes
 #   ``core_stt_access`` -- STT error codes, background tasks, refusals and their audit
 #   ``core_stt_settings`` -- the STT settings route and the choices it offers
 #   ``core_stt_status`` -- STT readiness: status, vocabularies, download, fetch, prewarm
@@ -751,9 +409,11 @@ async def pwa_file(request: web.Request) -> web.StreamResponse:
 #   ``core_config_models`` -- whether the account can use a pinned model
 #   ``core_config_schema`` -- the editable config paths and their rules
 #   ``core_config_patch`` -- the config PATCH route
-#   ``core_local_token`` -- the local token bootstrap and its same-user transport check
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
+    "kiro_crew.dashboard.liveness",
+    "kiro_crew.dashboard.page_files",
+    "kiro_crew.dashboard.local_secret_routes",
     "kiro_crew.dashboard.handlers.core_security",
     "kiro_crew.dashboard.handlers.core_stt_access",
     "kiro_crew.dashboard.handlers.core_stt_settings",
@@ -763,13 +423,13 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.core_config_models",
     "kiro_crew.dashboard.handlers.core_config_schema",
     "kiro_crew.dashboard.handlers.core_config_patch",
-    "kiro_crew.dashboard.handlers.core_local_token",
 )
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.core_config_models import (
         _KAS_VAULT_IDENTITY_KEY,
+        _LIVE_IDENTITY_KEY,
         _ROLE_PIN_REVALIDATING,
         _ROLE_PIN_REVALIDATION_MAX_RESELECTS,
         _active_advertised_ids,
@@ -781,14 +441,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _provider_backend,
         _read_kas_vault_identity,
         _revalidate_role_pin_evidence,
+        _spawned_for_another_account,
         _validate_role_model,
     )
     from kiro_crew.dashboard.handlers.core_config_patch import (
         _MOVED_CONFIG_FIELDS,
+        _acp_backend_sandbox_refusal,
         _beacon_governance_pinned_off,
         _check_default_profile_is_saved,
         _ConfigKeyAlreadySet,
         _drop_dangling_default_profile,
+        _drop_retired_keys,
         _keep_omitted_session_environment_keys,
         _keep_saved_profiles,
         _profile_ids,
@@ -799,9 +462,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_kirocrew_config_patch,
     )
     from kiro_crew.dashboard.handlers.core_config_schema import (
+        _APP_AUTO_UPDATE_SPEC,
         _APP_MODEL_SPEC,
         _APP_MUTE_SESSIONS_SPEC,
         _EDITABLE_CONFIG,
+        _MODEL_PIN_MAX_LEN,
+        _MODEL_PIN_NAME_MAX_LEN,
         _MODEL_PIN_PATTERN,
         _acp_backend_patch_values,
         _agent_values,
@@ -809,9 +475,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _preview,
         _selectable_acp_backends,
         _tier,
+        judge_pin_takes,
+        mark_judge_pin_refusals,
     )
     from kiro_crew.dashboard.handlers.core_config_view import (
         _AGENT_UNTRUSTED_TEXT_FIELDS,
+        _AGENT_UNTRUSTED_TEXT_LIST_FIELDS,
         _DASHBOARD_LOCKS,
         _SENSITIVE_MASK,
         _changed_paths_need_restart,
@@ -819,12 +488,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _hot_apply_after_write,
         _kas_in_use,
         _mask_agent_free_text,
+        _mask_agent_free_text_list,
         _mask_strings,
         _masked_config_dict,
         api_kirocrew_config,
-    )
-    from kiro_crew.dashboard.handlers.core_local_token import (
-        api_token_local,
     )
     from kiro_crew.dashboard.handlers.core_security import (
         api_security_posture,
@@ -839,6 +506,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CODE_STT_FAILED,
         _CODE_STT_MISSING_AUDIO,
         _CODE_STT_UNAVAILABLE,
+        OWNER_ONLY_SPEECH_FIELDS,
         _audit_custom_model_disclosure,
         _audit_stt_custom_model_write_allowed,
         _audit_stt_refusal,
@@ -849,6 +517,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _stt_background_tasks,
         _stt_custom_model_refusal,
         _stt_positive_int,
+        deny_non_owner_speech_fields,
     )
     from kiro_crew.dashboard.handlers.core_stt_settings import (
         _LANGUAGE_IDENTIFYING_PROVIDERS,
@@ -858,6 +527,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _builtin_stt_rows,
         _ffmpeg_install_commands,
         _language_identifying_providers,
+        _offers_auto,
+        _stt_language_code,
         _stt_language_codes,
         _stt_prereq_commands,
         _stt_provider_rows,
@@ -897,6 +568,30 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_stt_prewarm,
         api_stt_status,
         api_stt_vocabularies,
+    )
+    from kiro_crew.dashboard.liveness import (
+        _liveness_payload,
+        api_health,
+        api_live,
+        api_ready,
+    )
+    from kiro_crew.dashboard.local_secret_routes import (
+        _handlers,
+        api_shutdown,
+        api_token_local,
+    )
+    from kiro_crew.dashboard.page_files import (
+        _DASHBOARD_HTML_NOT_FOUND,
+        _DIST_DIR,
+        _DIST_INDEX,
+        _INDEX_HTML_CACHE,
+        _STATIC_DIR,
+        _page_names,
+        _resolve_index_html,
+        api_theme_boot,
+        index,
+        logo,
+        pwa_file,
     )
 
 
@@ -1053,9 +748,14 @@ async def api_session_agent_stream(request: web.Request) -> web.StreamResponse:
         if sent:
             await resp.write(f"data: {json.dumps(sent)}\n\n".encode())
 
-    polls = 1200  # 20 min max
+    poll_secs = 1
+    polls = 20 * 60 // poll_secs
     try:
         for poll in range(polls):
+            # aiohttp does not cancel a handler whose client left, and a quiet poll
+            # writes nothing that could fail, so stop once the connection is gone.
+            if request.transport is None or request.transport.is_closing():
+                break
             chunk = await asyncio.to_thread(tail.read_new)
             # Check if the subagent is done.
             state: DashboardState = request.app["state"]
@@ -1070,23 +770,18 @@ async def api_session_agent_stream(request: web.Request) -> web.StreamResponse:
             if done:
                 await resp.write(b"event: done\ndata: {}\n\n")
                 break
-            await asyncio.sleep(1)
+            await asyncio.sleep(poll_secs)
     except ConnectionResetError:
         pass
     return resp
 
 
-async def api_logout(request: web.Request) -> web.Response:
-    """POST /api/logout — revoke all active dashboard sessions.
+def _local_cli_caller_refusal(request: web.Request) -> web.Response | None:
+    """The 403 for a ``kirocrew logout`` call that is not this owner's CLI, else ``None``.
 
-    Called by ``kirocrew logout`` CLI. Admits a loopback origin OR a
-    kernel-attested same-user AF_UNIX peer (``_unix_peer_is_self``, which the
-    owner-only socket transport arrives as, with an empty ``request.remote``),
-    plus the local secret — same auth as /api/token/local — to prevent
-    unauthorized revocation.
+    Shared by ``/api/logout`` and ``/api/logout/link``, so the two cannot drift apart.
     """
     import kiro_crew.dashboard.handlers as _h  # noqa: F811
-    from kiro_crew.dashboard.token_auth import revoke_all_sessions  # noqa: F811
 
     # Reachable over loopback TCP or the dashboard's AF_UNIX socket. A unix peer
     # has an EMPTY request.remote, so the loopback test alone would 403 the
@@ -1114,14 +809,55 @@ async def api_logout(request: web.Request) -> web.Response:
             resources="invalid-secret",
         )
         return web.json_response({"error": "invalid secret"}, status=403)
+    return None
 
-    # Fail-closed: bump_revocation_gen raises when the persisted counter
-    # cannot be read (bumping from an assumed base could persist a LOWER
+
+async def api_logout_link(request: web.Request) -> web.Response:
+    """POST /api/logout/link — revoke one link's credential family (``kirocrew logout --link``).
+
+    Its own route rather than a body on ``/api/logout``: a gateway that predates it
+    answers 404 here and changes no session, where ``/api/logout`` would ignore the
+    body and revoke them all. Same caller check as ``/api/logout``.
+    """
+    refusal = _local_cli_caller_refusal(request)
+    if refusal is not None:
+        return refusal
+    try:
+        body = await request.json() if request.can_read_body else None
+    except (ValueError, TypeError):
+        body = None
+    link = body.get("link") if isinstance(body, dict) else None
+    if not isinstance(link, str) or not link.strip():
+        return web.json_response(
+            {"error": "link must be a dashboard link or its token", "code": "invalid_link"},
+            status=400,
+        )
+    return await _logout_link(request, link)
+
+
+async def api_logout(request: web.Request) -> web.Response:
+    """POST /api/logout — revoke all active dashboard sessions.
+
+    Called by ``kirocrew logout`` CLI. Admits a loopback origin OR a
+    kernel-attested same-user AF_UNIX peer (``_unix_peer_is_self``, which the
+    owner-only socket transport arrives as, with an empty ``request.remote``),
+    plus the local secret — same auth as /api/token/local — to prevent
+    unauthorized revocation.
+    """
+    from kiro_crew.dashboard.token_auth import revoke_all_sessions_async  # noqa: F811
+
+    refusal = _local_cli_caller_refusal(request)
+    if refusal is not None:
+        return refusal
+
+    # Fail-closed: the counter bump raises when neither the live nor the
+    # persisted counter can be read (bumping from an assumed base could persist a LOWER
     # counter, resurrecting revoked sessions after restart) or when the write
     # fails (the counter is left unchanged, so the revocation did not take
-    # effect). Report the failure instead of a false success.
+    # effect). Report the failure instead of a false success. Only the counter
+    # write runs on a worker thread, so a slow disk delays this request, not the loop.
     try:
-        revoke_all_sessions()
+        await revoke_all_sessions_async()
     except OSError:
         logger.warning("logout failed: could not persist session revocation", exc_info=True)
         _sel().log_api_access(
@@ -1148,61 +884,54 @@ async def api_logout(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
-async def api_shutdown(request: web.Request) -> web.Response:
-    """POST /api/shutdown — gracefully stop the gateway process.
+async def _logout_link(request: web.Request, link: str) -> web.Response:
+    """Revoke one link's credential family for an already-authorized ``/api/logout/link``."""
+    from urllib.parse import parse_qs, urlsplit
 
-    Sets the process-wide ``shutdown_event``, which is the same trigger the
-    SIGTERM/SIGINT handler uses: it unblocks the gateway run loop, runs the
-    graceful ``_shutdown()`` sequence (flushes session/memory/cron state,
-    cleans up the dashboard runner), kills orphaned kiro-cli subprocesses, and
-    exits the process.
+    from kiro_crew.dashboard.token_auth_tokens import LegacyFamilyLink, revoke_token_family
 
-    Intended for the desktop app to call before installing an auto-update, so
-    the Squirrel bundle swap never races a live gateway. Requires loopback (or a
-    kernel-attested same-user AF_UNIX peer, ``_unix_peer_is_self``, which is how
-    ``kirocrew stop``'s owner-verified socket send arrives, with an empty
-    ``request.remote``) plus the local secret (same auth as
-    ``/api/token/local`` and ``/api/logout``) so a web page cannot trigger a
-    shutdown.
-    """
-    import kiro_crew.dashboard.handlers as _h  # noqa: F811
-    from kiro_crew import shutdown_event  # noqa: F811
-
-    if not _h.is_loopback(request.remote or "") and not _unix_peer_is_self(request):
-        _sel().log_api_access(
-            caller=request.remote or "unknown",
-            operation="shutdown",
-            outcome="denied",
-            source="local-app",
-            resources="non-loopback",
+    token = link.strip()
+    try:
+        if "token=" in token:
+            token = (parse_qs(urlsplit(token).query).get("token") or [""])[0]
+    except ValueError:
+        return web.json_response(
+            {"error": "not a dashboard link signed by this gateway", "code": "invalid_link"},
+            status=400,
         )
-        return web.json_response({"error": "loopback only"}, status=403)
-
-    expected = request.app.get("local_secret", "")
-    provided = request.headers.get("X-Local-Secret", "")
-    if not expected or not provided or not _ct_eq(expected, provided):
-        _sel().log_api_access(
-            caller=request.remote or "unknown",
-            operation="shutdown",
-            outcome="denied",
-            source="local-app",
-            resources="invalid-secret",
+    try:
+        revoked = await asyncio.to_thread(revoke_token_family, token)
+    except LegacyFamilyLink:
+        return web.json_response(
+            {
+                "error": "this link was minted before per-link revocation, so its sessions "
+                "cannot be found; run `kirocrew logout` to revoke every session",
+                "code": "legacy_link",
+            },
+            status=400,
         )
-        return web.json_response({"error": "invalid secret"}, status=403)
-
+    except OSError:
+        logger.warning("logout --link failed: could not persist the revocation", exc_info=True)
+        return web.json_response(
+            {
+                "error": "could not persist the link revocation; logout not completed",
+                "code": "revocation_persist_failed",
+            },
+            status=500,
+        )
+    if not revoked:
+        return web.json_response(
+            {"error": "not a dashboard link signed by this gateway", "code": "invalid_link"},
+            status=400,
+        )
     _sel().log_api_access(
         caller=request.remote or "unknown",
-        operation="shutdown",
+        operation="logout",
         outcome="success",
-        source="local-app",
-        resources="gateway",
+        source="cli",
+        resources="link-family-revoked",
     )
-    logger.info("shutdown requested via /api/shutdown — triggering graceful stop")
-
-    # Fire the shutdown only AFTER this 200 has flushed to the client, so the
-    # desktop app receives a definitive ack before the gateway tears down.
-    asyncio.get_running_loop().call_later(0.25, shutdown_event.set)
-    return web.json_response({"ok": True, "shutting_down": True})
+    return web.json_response({"ok": True, "scope": "link"})
 
 
 async def api_app_token(request: web.Request) -> web.Response:
@@ -1211,53 +940,96 @@ async def api_app_token(request: web.Request) -> web.Response:
     Apps authenticate by presenting their per-app secret (stored on disk
     at install time) via the ``X-App-Secret`` header.  On success, returns
     an HMAC token with ``app=<name>`` in the payload so downstream
-    middleware can extract the verified app identity.
+    middleware can extract the verified app identity, and ``expires_in``,
+    the seconds a caller can present it before it must exchange again. A
+    refusal at the secret check repeated within a window is counted instead of written,
+    and every refusal at the secret check is a 403 with ``Retry-After`` (``app_token_denials``).
+
+    With the ``installed_app_crew_api`` preview on (the default), a body
+    ``{"audience": "crew-api"}`` asks instead for a Crew API access token of the App's
+    installed grant (``dashboard.app_crew_api_token``); every other body gets the App
+    Kit token as before. With it off, or with no body, the body is not read.
     """
+    from kiro_crew import edition_locks
+    from kiro_crew.apps.crew_api_grant import PREVIEW_NAME, install_digest
+    from kiro_crew.apps.manager import app_token_iat_floor
+    from kiro_crew.dashboard import app_crew_api_token, app_token_denials
     from kiro_crew.dashboard.token_auth import generate_token, validate_app_secret  # noqa: F811
+    from kiro_crew.dashboard.token_auth_tokens import LINK_WINDOW_SECS
     from kiro_crew.sel import sel
 
     app_name = request.match_info["name"]
     provided_secret = request.headers.get("X-App-Secret", "")
     if not provided_secret:
-        sel().log_api_access(
-            caller=app_name,
-            operation="app_token_exchange",
-            outcome="denied",
-            source="app_auth",
-            error="missing X-App-Secret header",
+        return await app_token_denials.refuse(
+            request,
+            app_name,
+            "missing X-App-Secret header",
+            "missing_secret",
         )
-        return web.json_response({"error": "missing X-App-Secret header"}, status=403)
 
     # Off the loop: the check reads sealed records from disk.
     if not await asyncio.to_thread(validate_app_secret, app_name, provided_secret):
-        sel().log_api_access(
-            caller=app_name,
-            operation="app_token_exchange",
-            outcome="denied",
-            source="app_auth",
-            error="invalid secret",
-        )
-        return web.json_response(
-            {
-                "error": "invalid secret",
-                # One message for every refusal reason, so it tells a caller nothing
-                # about which check failed. The second sentence is the upgrade path.
-                "hint": (
-                    "The app must be enabled by the owner. An app installed before "
-                    "this version must be turned off and on once in the App Store."
-                ),
-            },
-            status=403,
+        return await app_token_denials.refuse(
+            request,
+            app_name,
+            "invalid secret",
+            "invalid_secret",
+            # One message for every refusal reason, so it tells a caller nothing
+            # about which check failed. The second sentence is the upgrade path.
+            hint=(
+                "The app must be enabled by the owner. An app installed before "
+                "this version must be turned off and on once in the App Store."
+            ),
         )
 
-    token = generate_token(app_name, app=app_name)
+    if edition_locks.preview_on(PREVIEW_NAME):
+        # Bind the exchange to the credential proved before the client-paced body read.
+        presented_install = install_digest(provided_secret)
+        del provided_secret
+        # A request with no body (what every App Kit client sends) asks for the App Kit
+        # token: nothing is read, and the install check below still runs.
+        audience = (
+            await app_crew_api_token.requested_audience(request) if request.body_exists else ""
+        )
+        if audience:
+            return await app_crew_api_token.crew_api_token_response(
+                request, app_name, presented_install=presented_install
+            )
+        # After the body read, the secret it proved must still be this App's, and the
+        # App still on, when the App Kit token is minted. Off the loop: the check reads
+        # sealed records from disk, and only the cutoff read below awaits before the mint.
+        if not await asyncio.to_thread(
+            app_crew_api_token.still_this_install, app_name, presented_install
+        ):
+            sel().log_api_access(
+                caller=app_name,
+                operation="app_token_exchange",
+                outcome="denied",
+                source="app_auth",
+                error="invalid secret",
+            )
+            return web.json_response(
+                {"error": "invalid secret", "code": "invalid_secret"}, status=403
+            )
+
+    # ``iat`` just past the App's cutoff, which can be ahead of the clock. Off the loop: it
+    # reads the install record.
+    iat_floor = await asyncio.to_thread(app_token_iat_floor, app_name)
+    token = generate_token(app_name, app=app_name, iat_floor=iat_floor)
+    # A token is minted, so the name's refusal streaks end here, and their counts are
+    # written before the grant's row. A refusal after the secret check ends none.
+    app_token_denials.release(app_name)
     sel().log_api_access(
         caller=app_name,
         operation="app_token_exchange",
         outcome="granted",
         source="app_auth",
     )
-    return web.json_response({"token": token})
+    # The token authenticates as ``?token=`` until its ``exp`` (the link window) and
+    # as the session cookie until ``session_exp``. Report the shorter, so a caller
+    # renewing by it never presents an expired token on either path.
+    return web.json_response({"token": token, "expires_in": LINK_WINDOW_SECS})
 
 
 # The session sub-agent routes are owner surfaces under their own audit labels;

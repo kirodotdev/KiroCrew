@@ -24,7 +24,8 @@ export const SESSION_SORT_CONFIG_PATH = 'dashboard.session_sort'
 export const LEGACY_SESSION_SORT_STORAGE_KEY = 'mc-session-sort'
 // Mirrors SESSION_SORT_MODES in src/kiro_crew/config/sections.py.
 const SORT_KEYS = new Set<SortKey>([
-  'date-desc', 'date-asc', 'created-desc', 'created-asc', 'name-asc', 'name-desc', 'manual',
+  'date-desc', 'date-asc', 'created-desc', 'created-asc', 'name-asc', 'name-desc', 'manual', 'active-then-date',
+  'unread-then-date',
 ])
 
 function isSessionSortKey(raw: unknown): raw is SortKey {
@@ -50,8 +51,11 @@ export function readLegacySessionSortKey(): SortKey | null {
 }
 
 /** `manual` is the person's own drag order, kept on the gateway (each slot row
- *  carries its place as `manual_rank`). */
-export type SortKey = 'date-desc' | 'date-asc' | 'created-desc' | 'created-asc' | 'name-asc' | 'name-desc' | 'manual'
+ *  carries its place as `manual_rank`). `active-then-date` is the running rows
+ *  first, then the rest, each part `date-desc`; `unread-then-date` is the same
+ *  with the unread rows first. */
+export type SortKey = 'date-desc' | 'date-asc' | 'created-desc' | 'created-asc' | 'name-asc' | 'name-desc' | 'manual' | 'active-then-date'
+  | 'unread-then-date'
 
 /** Catalog key per sort option, the label the sort menu shows for it. */
 export const SORT_LABEL_KEY: Record<SortKey, string> = {
@@ -62,6 +66,21 @@ export const SORT_LABEL_KEY: Record<SortKey, string> = {
   'name-asc': 'pages.chatSidebar.sort_name_asc',
   'name-desc': 'pages.chatSidebar.sort_name_desc',
   manual: 'pages.chatSidebar.sort_manual',
+  'active-then-date': 'pages.chatSidebar.sort_active_then_date',
+  'unread-then-date': 'pages.chatSidebar.sort_unread_then_date',
+}
+
+/** Whether the stale-session collapse applies under a sort: the sorts that end
+ *  in the oldest activity. `active-then-date` and `unread-then-date` only lift
+ *  running or unread rows, which are never stale. */
+export function staleCollapseApplies(key: SortKey): boolean {
+  return key === 'date-desc' || liftsRows(key)
+}
+
+/** The sorts that draw one set of rows above the rest, each part newest first:
+ *  the running rows (`active-then-date`) or the unread ones (`unread-then-date`). */
+export function liftsRows(key: SortKey): key is 'active-then-date' | 'unread-then-date' {
+  return key === 'active-then-date' || key === 'unread-then-date'
 }
 
 /** The subset of a session either surface needs in order to rank it. Active
@@ -138,9 +157,22 @@ export function lastActivityEpoch(item: Sortable): number {
   return epoch
 }
 
-/** Shared comparator for both active sessions and history items. */
-export function compareBySort(a: Sortable, b: Sortable, key: SortKey): number {
+/** Shared comparator for both active sessions and history items. `lifted` is
+ *  the set a `liftsRows` sort draws first (running or unread rows); a caller
+ *  that passes none reads those sorts as `date-desc`. */
+export function compareBySort<T extends Sortable>(
+  a: T,
+  b: T,
+  key: SortKey,
+  lifted?: (item: T) => boolean,
+): number {
   if (key === 'manual') return compareManual(a, b)
+  if (liftsRows(key)) {
+    const ra = !!lifted?.(a)
+    const rb = !!lifted?.(b)
+    if (ra !== rb) return ra ? -1 : 1
+    return compareBySort(a, b, 'date-desc')
+  }
   if (key === 'name-asc' || key === 'name-desc') {
     // Session titles are free text, so ordering follows the app language:
     // `compareText` is case- and accent-insensitive with numeric collation, so
@@ -169,25 +201,31 @@ export function compareBySort(a: Sortable, b: Sortable, key: SortKey): number {
 /**
  * Pinned sessions first, then the chosen sort. Pinning is a reachability
  * promise, not a ranking hint: a pinned session the user parked stays findable
- * even when it is the least recently touched thing in the list. Both surfaces
- * apply it, so a pinned row does not jump position between them.
+ * even when it is the least recently touched thing in the list.
+ *
+ * Inside the pinned group the chosen sort applies, the same as below it. The
+ * person's own pinned order (`pinnedRank`) is read only under `manual`, just
+ * as an unpinned row's manual place is: under "Newest" the freshest pinned
+ * session is the first one. `lifted` is the set a `liftsRows` sort draws
+ * first, for the pinned rows as for the rest.
  */
-export function comparePinnedThenSort(
-  a: Sortable,
-  b: Sortable,
+export function comparePinnedThenSort<T extends Sortable>(
+  a: T,
+  b: T,
   key: SortKey,
   pinned: ReadonlySet<string>,
   pinnedRank?: ReadonlyMap<string, number>,
+  lifted?: (item: T) => boolean,
 ): number {
   const aPinned = pinned.has(a.key)
   const bPinned = pinned.has(b.key)
   if (aPinned !== bPinned) return aPinned ? -1 : 1
-  if (aPinned && bPinned && pinnedRank) {
+  if (key === 'manual' && aPinned && bPinned && pinnedRank) {
     const rankDiff = (pinnedRank.get(a.key) ?? Number.MAX_SAFE_INTEGER)
       - (pinnedRank.get(b.key) ?? Number.MAX_SAFE_INTEGER)
     if (rankDiff !== 0) return rankDiff
   }
-  return compareBySort(a, b, key)
+  return compareBySort(a, b, key, lifted)
 }
 
 /**

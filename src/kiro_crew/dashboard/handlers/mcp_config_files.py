@@ -1,6 +1,6 @@
 """Where the MCP config files are, and reading, refusing and writing them.
 
-The server-name check, the Kiro-global ``mcp.json`` path and the Kiro Crew one, the extra
+The server-name check and the toggle routes' typed body fields, the Kiro-global ``mcp.json`` path and the Kiro Crew one, the extra
 provider scopes an edition adds, the files the servers list skips for their encoding, the
 refusal of a commented (JSONC) file, the retrying read of the Kiro-global file, the atomic
 write and its off-loop form, resolving which key of a file names a server, the synchronous
@@ -25,9 +25,9 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import platform_compat
-from kiro_crew.agent import _atomic_json_write
+from kiro_crew.agent import SharedAgentHomeRefused, _atomic_json_write
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.config.paths import data_home
+from kiro_crew.config.paths import data_home, kiro_home
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.user_json import has_json_comments, loads_user_jsonc
 
@@ -56,10 +56,31 @@ def _is_valid_mcp_name(name: str) -> bool:
         return False
     if ".." in name:  # reject path traversal even if it matches the charset
         return False
-    return bool(_VALID_MCP_NAME_RE.match(name))
+    return bool(_VALID_MCP_NAME_RE.fullmatch(name))
 
 
-_GLOBAL_MCP_JSON = Path.home() / ".kiro" / "settings" / "mcp.json"
+# The file the agent spec builder copies from (``agent._kiro_mcp_json``), so a
+# server the page writes reaches the chats: under ``KIRO_HOME`` when it is set.
+# Override hooks read through the accessors below, never paths resolved at import
+# time (``test_lazy_data_home_paths``); tests patch the hooks.
+_GLOBAL_MCP_JSON: Path | None = None
+_MCP_LOCK_PATH: Path | None = None
+
+
+def _global_mcp_json() -> Path:
+    """kiro-cli's global ``settings/mcp.json``: the override hook, else under ``kiro_home()``."""
+    if _GLOBAL_MCP_JSON is not None:
+        return _GLOBAL_MCP_JSON
+    return kiro_home() / "settings" / "mcp.json"
+
+
+def _mcp_lock_path() -> Path:
+    """The sidecar lock beside :func:`_global_mcp_json`, unless its hook is set."""
+    if _MCP_LOCK_PATH is not None:
+        return _MCP_LOCK_PATH
+    return _global_mcp_json().with_suffix(".lock")
+
+
 # Surface label carried into the provenance decision so a declined rewrite names
 # the file it declined to touch.
 _KIRO_GLOBAL_SURFACE = "~/.kiro/settings/mcp.json"
@@ -68,7 +89,6 @@ _KIRO_GLOBAL_SURFACE = "~/.kiro/settings/mcp.json"
 # File-based lock for mcp.json — shared with bridges_mcp_config.py so that app
 # registration and dashboard MCP handlers coordinate properly.
 # Uses fcntl.flock on a sidecar .lock file (works cross-process too).
-_MCP_LOCK_PATH = _GLOBAL_MCP_JSON.with_suffix(".lock")
 
 
 class _McpFileLockSync:
@@ -88,11 +108,11 @@ class _McpFileLockSync:
 
     def __enter__(self) -> None:
         try:
-            _GLOBAL_MCP_JSON.parent.mkdir(parents=True, exist_ok=True)
-            _MCP_LOCK_PATH.touch(exist_ok=True)
+            _global_mcp_json().parent.mkdir(parents=True, exist_ok=True)
+            _mcp_lock_path().touch(mode=0o600, exist_ok=True)
             # Non-truncating "r+", kept inline for the same reason as
             # :class:`_McpFileLock` in handlers/mcp.py.
-            fd = open(_MCP_LOCK_PATH, "r+")
+            fd = open(_mcp_lock_path(), "r+")
         except OSError as exc:
             # Same report, same rationale as :class:`_McpFileLock`: the sweep
             # that takes this lock runs under a request's finally, so its
@@ -100,9 +120,9 @@ class _McpFileLockSync:
             logger.warning(
                 "cannot open the mcp config lock %s (%s) -- writes to %s cannot be "
                 "serialized, so this update is being skipped",
-                _MCP_LOCK_PATH,
+                _mcp_lock_path(),
                 exc.strerror or exc,
-                _GLOBAL_MCP_JSON,
+                _global_mcp_json(),
             )
             raise
         try:
@@ -112,7 +132,7 @@ class _McpFileLockSync:
             # OSError only, as in :class:`_McpFileLock`: the lock's own
             # refusal, never this caller's lifecycle.
             if isinstance(exc, OSError):
-                logger.warning("mcp config lock %s: %s", _MCP_LOCK_PATH, exc)
+                logger.warning("mcp config lock %s: %s", _mcp_lock_path(), exc)
             raise
         self._fd = fd
 
@@ -245,6 +265,26 @@ def _string_identifier(body: dict, field: str) -> tuple[str, web.Response | None
     )
 
 
+def _enabled_field(body: dict) -> tuple[bool, web.Response | None]:
+    """The ``enabled`` toggle field as a bool, or a 400 to return.
+
+    ``(value, None)`` for a real boolean, ``(True, response)`` for anything else.
+    An absent field means ``True``, the on default these routes already assumed.
+    The toggle writes the value into ``mcp.json`` as given, so a non-boolean handed
+    through raw -- the string ``"false"`` is the one that bites, since it is truthy
+    -- would turn the server ON while the route answered ok. Only a real boolean is
+    accepted, the same ``invalid_enabled`` refusal the cron, updates and webhook
+    toggle routes already make, so every toggle route answers a bad ``enabled`` the
+    same way.
+    """
+    enabled = body.get("enabled", True)
+    if not isinstance(enabled, bool):
+        return True, web.json_response(
+            {"error": "enabled must be a boolean", "code": "invalid_enabled"}, status=400
+        )
+    return enabled, None
+
+
 # ─── The Kiro Crew mcp.json, provider scopes, reads and writes ──────────
 
 # Resolved per call, never captured at import: an import-time binding freezes
@@ -260,6 +300,54 @@ def _mcp_config_corrupt(name: str = "global mcp.json") -> web.Response:
     return web.json_response(
         {"error": f"cannot parse {name}", "code": "config_corrupt"}, status=500
     )
+
+
+def _change_names(changes: list[Any], *, uninstall: bool | None = None) -> list[str]:
+    """The valid server names in an apply's *changes*, sorted, each once.
+
+    *uninstall* keeps only the removals (``True``) or only the others (``False``).
+    """
+    return sorted(
+        {
+            n
+            for c in changes
+            if isinstance(c, dict)
+            and (uninstall is None or bool(c.get("uninstall")) is uninstall)
+            and (n := str(c.get("name", "")).strip())
+            and _is_valid_mcp_name(n)
+        }
+    )
+
+
+def _change_refused_text(names: list[str]) -> str:
+    listed = ", ".join(sorted(names))
+    return f"Not saved for {listed}: the entry changed in a file. Check the list, then try again."
+
+
+def _mcp_change_refused(names: list[str]) -> web.Response:
+    """An apply that a config file did not take for *names*: no file holds the server any
+    more, or its key there is ambiguous. What held it before still does."""
+    return web.json_response(
+        {"error": _change_refused_text(names), "code": "mcp_change_refused"}, status=409
+    )
+
+
+def _mcp_not_saved(
+    names: list[str], failed: McpConfigWriteFailed, *, partly: str | None, changed: list[str]
+) -> web.Response:
+    """An apply that stopped at a file it could not write. *names* are the changes left out,
+    *partly* the one of them that another file did take, and *changed* the ones an earlier
+    file did not take, for a reason of their own."""
+    if partly not in names:
+        partly = None  # its removal was finished after all, by the cleanup sweep
+    whole = ", ".join(n for n in names if n != partly)
+    said = f"Not saved for {whole}" if whole else f"Saved only in part for {partly}"
+    if whole and partly:
+        said += f", and only in part for {partly}"
+    said += f": {failed.reason_text}."
+    if changed:
+        said += f" {_change_refused_text(changed)}"
+    return web.json_response({"error": said, "code": "config_write_failed"}, status=500)
 
 
 def _mcp_config_unreadable(name: str = "global mcp.json") -> web.Response:
@@ -288,7 +376,7 @@ def _read_global_mcp_text() -> str:
     """
     from kiro_crew.atomic_write import read_bytes_with_retry
 
-    return read_bytes_with_retry(_GLOBAL_MCP_JSON).decode("utf-8")
+    return read_bytes_with_retry(_global_mcp_json()).decode("utf-8")
 
 
 def _load_config_or_refusal(
@@ -305,23 +393,38 @@ def _load_config_or_refusal(
     writers refuse a commented file separately (:func:`_refuse_commented_config`).
     *name* is how the refusal names the file.
     """
+    loaded = _load_config_or_reason(path)
+    if isinstance(loaded, dict):
+        return loaded
+    if loaded == "unreadable":
+        return _mcp_config_unreadable(name)
+    return _mcp_config_corrupt(name)
+
+
+def _load_config_or_reason(path: Path) -> dict[str, Any] | str:
+    """:func:`_load_config_or_refusal` for a caller with no reply.
+
+    Answers the document, or ``"unreadable"`` (the file exists but could not be
+    read) or ``"corrupt"`` (it does not decode, parse, or hold an object), so a
+    caller can still name which refusal applies.
+    """
     try:
         data = loads_user_jsonc(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"mcpServers": {}}
     except (UnicodeDecodeError, json.JSONDecodeError):
-        return _mcp_config_corrupt(name)
+        return "corrupt"
     except OSError:
-        return _mcp_config_unreadable(name)
+        return "unreadable"
     if not isinstance(data, dict) or not isinstance(data.setdefault("mcpServers", {}), dict):
-        return _mcp_config_corrupt(name)
+        return "corrupt"
     return data
 
 
 def _load_config_for_update(path: Path) -> dict[str, Any] | None:
     """:func:`_load_config_or_refusal` for a caller with no reply: ``None`` when refused."""
-    loaded = _load_config_or_refusal(path)
-    return None if isinstance(loaded, web.Response) else loaded
+    loaded = _load_config_or_reason(path)
+    return loaded if isinstance(loaded, dict) else None
 
 
 def _mcp_write_failed(route: str, name: str = "global mcp.json") -> web.Response:
@@ -394,27 +497,29 @@ async def api_mcp_global_scopes(request: web.Request) -> web.Response:
 
 
 def _unreadable_mcp_files() -> list[dict[str, str]]:
-    """Each MCP config file the servers list skips for its encoding, home as ``~``."""
+    """Each MCP config file the servers list has to leave out, home as ``~``."""
     from kiro_crew.mcp_discovery import _load_mcp_json_by_source  # circular import
 
     skipped: list[tuple[Path, str]] = []
     _load_mcp_json_by_source(skipped=skipped)
+    return [{"file": _shown_path(path), "reason": reason} for path, reason in skipped]
+
+
+def _shown_path(path: Path) -> str:
+    """*path* as the page names it, with the home folder as ``~``."""
     home = Path.home()
-    files = []
-    for path, reason in skipped:
-        shown = f"~/{path.relative_to(home).as_posix()}" if path.is_relative_to(home) else str(path)
-        files.append({"file": shown, "reason": reason})
-    return files
+    return f"~/{path.relative_to(home).as_posix()}" if path.is_relative_to(home) else str(path)
 
 
 async def api_mcp_unreadable_files(request: web.Request) -> web.Response:
     """GET /api/mcp/unreadable — the MCP config files the servers list skipped.
 
-    A file saved as UTF-16 or UTF-32 is skipped, so it adds no row to
-    ``GET /api/mcp`` and nothing there says why its servers are missing. This
-    names each one with the fixed repair reason the chat notice and the log give
-    (``user_json.wide_bom_reason``), never its content. The scan reads files, so
-    it runs off the loop.
+    A file that is not UTF-8 text (UTF-16, UTF-32, Latin-1), is not JSON, holds no
+    object of servers or cannot be opened is skipped, so it adds no row to
+    ``GET /api/mcp`` and nothing there says why its servers are missing. This names
+    each one with its reason, never its content. An encoding gets the fixed repair
+    reason the chat notice gives (``user_json.wide_bom_reason`` or
+    ``user_json.NOT_UTF8_REASON``). The scan reads files, so it runs off the loop.
     """
     return web.json_response({"files": await asyncio.to_thread(_unreadable_mcp_files)})
 
@@ -468,7 +573,7 @@ def _user_mcp_config_paths() -> list[Path]:
     """The MCP config files a person edits by hand, which may hold JSONC."""
     return [
         _kirocrew_mcp_json(),
-        _GLOBAL_MCP_JSON,
+        _global_mcp_json(),
         *(scope.global_json for scope in _extra_mcp_scopes()),
     ]
 
@@ -546,6 +651,42 @@ async def _offload_config_write(fn, /, *args, **kwargs):
     return result
 
 
+class McpConfigWriteFailed(web.HTTPInternalServerError):
+    """A settings file could not be written: the disk is full, or it is read-only.
+
+    An HTTP 500 with a coded JSON body that names the file and the system's own
+    words for the cause, so a handler that lets it propagate answers the client
+    with them. The file keeps what it held: every write replaces it whole.
+    """
+
+    def __init__(self, cause: OSError) -> None:
+        shown = _shown_path(Path(cause.filename)) if cause.filename else "a settings file"
+        self.reason_text = f"could not write {shown}" + (
+            f" ({cause.strerror})" if cause.strerror else ""
+        )
+        super().__init__(
+            text=json.dumps({"error": self.reason_text, "code": "config_write_failed"}),
+            content_type="application/json",
+        )
+
+
+McpConfigWriteFailed.__module__ = "kiro_crew.dashboard.handlers.mcp"
+
+
+async def _offload_named_write(fn, /, *args, **kwargs):
+    """:func:`_offload_config_write`, raising :class:`McpConfigWriteFailed` on a failed write.
+
+    ``SharedAgentHomeRefused`` is a refusal with an answer of its own, so it passes through.
+    """
+    try:
+        return await _offload_config_write(fn, *args, **kwargs)
+    except SharedAgentHomeRefused:
+        raise
+    except OSError as exc:
+        logger.warning("an MCP settings file could not be written", exc_info=True)
+        raise McpConfigWriteFailed(exc) from exc
+
+
 def _atomic_write(path: Path, data: dict) -> None:
     """Atomic JSON write; secret-aware for the store owned by Kiro Crew.
 
@@ -568,12 +709,30 @@ def _atomic_write(path: Path, data: dict) -> None:
     """
     if path in _user_mcp_config_paths():
         _refuse_commented_config(path)
+    try:
+        _publish(path, data)
+    except OSError as exc:
+        # The writers name their temp file or nothing; the reader needs the file itself.
+        exc.filename = str(path)
+        raise
+
+
+def _publish(path: Path, data: dict) -> None:
+    """The write half of :func:`_atomic_write`."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path == _kirocrew_mcp_json():
+        # Imported here so the facade serves no extra module names.
+        import os
+
+        from kiro_crew.config import write_provenance
+
+        # The store is sealed read-only in every sandbox, and a save is a new inode, so
+        # the save is recorded for the launcher's pin (``config.write_provenance``).
         atomic_write(
             path,
             (json.dumps(data, indent=2) + "\n").encode("utf-8"),
             restrict_to_owner=True,
+            on_staged=write_provenance.staging_hook(path) if os.name == "posix" else None,
         )
     else:
         _atomic_json_write(path, data)

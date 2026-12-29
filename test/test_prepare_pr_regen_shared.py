@@ -8,17 +8,23 @@ generator.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 from pathlib import Path
 
+import git_repo_templates
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
-from skill_script_helpers import load_skill_script
+from printed_command_helpers import HOST_SHELLS, run_printed, shell_blocks
+from skill_script_helpers import load_skill_script, skill_text
 
+from kiro_crew import platform_compat
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -27,6 +33,8 @@ SKILL = PREPARE_PR / "SKILL.md"
 REFERENCE = PREPARE_PR / "references" / "split-and-regen.md"
 
 rs = load_skill_script("prepare_pr_regen_shared_under_test", SCRIPT)
+
+repo_templates = git_repo_templates.repo_templates  # the fixture, bound for this module
 
 
 def _env() -> dict[str, str]:
@@ -49,7 +57,14 @@ def _env() -> dict[str, str]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=_env())
+    subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        env=_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -83,10 +98,12 @@ def _entry(
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> Path:
+def repo(tmp_path: Path, repo_templates) -> Path:
     """``origin/main`` is one commit; HEAD adds a commit that edits nothing shared."""
-    root = tmp_path / "repo"
-    root.mkdir()
+    return repo_templates.copy(_build_repo, tmp_path / "repo")
+
+
+def _build_repo(root: Path) -> None:
     _git(root, "init", "-q", "-b", "main")
     _write(root / "gen" / "out.txt", "stale\n")
     _write(root / "src.txt", "1\n")
@@ -95,7 +112,6 @@ def repo(tmp_path: Path) -> Path:
     _git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
     _write(root / "src.txt", "2\n")
     _git(root, "commit", "-q", "-am", "mine")
-    return root
 
 
 REWRITE = "open('gen/out.txt','w').write('fresh\\n')"
@@ -123,24 +139,95 @@ def test_a_stale_file_is_regenerated_and_exit_is_twenty(repo: Path) -> None:
     assert code == 20
     assert (repo / "gen" / "out.txt").read_text(encoding="utf-8") == "fresh\n"
     assert "  rewrote: gen/out.txt" in lines
-    hint = shlex.split(lines[-1].removeprefix("amend what changed: "))
-    assert hint[0] == "python3"
-    assert hint[2:] == ["--amend", "--", "gen/out.txt"]
+    hint = _amend_hint(lines)
+    if platform_compat.IS_WINDOWS:
+        words = [
+            w.replace("''", "'") for w in re.findall("'((?:[^']|'')*)'", hint["powershell"][0])
+        ]
+    else:
+        words = shlex.split(hint["sh"][0])
+    assert words[0] == sys.executable
+    assert words[2:] == ["--amend", "--", "gen/out.txt"]
     # Run from the repository root, the script must be reachable by the printed path.
-    assert os.path.isabs(hint[1])
-    assert Path(hint[1]).is_file()
-    assert Path(hint[1]) == PREPARE_PR / "scripts" / "push_guard.py"
+    assert os.path.isabs(words[1])
+    assert Path(words[1]).is_file()
+    assert Path(words[1]) == PREPARE_PR / "scripts" / "push_guard.py"
 
 
-def test_the_amend_hint_quotes_a_path_with_spaces(
+def _amend_hint(lines: list[str]) -> dict[str, list[str]]:
+    return shell_blocks(lines[lines.index("amend what changed:") + 1 :])
+
+
+_ARGV_DUMP = """import json, os, sys
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "argv.json"), "w", encoding="utf-8") as out:
+    json.dump(sys.argv[1:], out)
+"""
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "my skill",
+        "O'Brien",
+        pytest.param(
+            'say "hi"',
+            marks=pytest.mark.skipif(platform_compat.IS_WINDOWS, reason='no " in a name'),
+        ),
+        "100% sure",
+        "Hey!",
+        "R^D",
+        "R&D",
+        "Grüße 文档",
+    ],
+)
+def test_the_amend_hint_runs_as_pasted_in_each_shell(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str
+) -> None:
+    """Every line the hint prints runs in its own shell and passes the words it shows.
+
+    cmd.exe gets no line for a path holding %, ! or a ", which it would expand or end
+    the quoting on; PowerShell and sh get one for every path."""
+    stand_in = tmp_path / folder / "push_guard.py"
+    stand_in.parent.mkdir()
+    stand_in.write_text(_ARGV_DUMP, encoding="utf-8")
+    monkeypatch.setattr(rs, "PUSH_GUARD", str(stand_in))
+    _touch_generated(repo)
+    _, lines = rs.regen(str(repo), "main", [_entry(["gen/out.txt"], REWRITE)])
+    hint = _amend_hint(lines)
+    expected = [s for s in HOST_SHELLS if not (s == "cmd" and any(c in folder for c in '%!"'))]
+    assert sorted(hint) == sorted(expected), lines
+    for shell, commands in hint.items():
+        (stand_in.parent / "argv.json").unlink(missing_ok=True)
+        assert len(commands) == 1, lines
+        ran = run_printed(shell, commands[0], repo, tmp_path)
+        assert ran.returncode == 0, (shell, commands[0], ran.stderr)
+        argv = json.loads((stand_in.parent / "argv.json").read_text(encoding="utf-8"))
+        assert argv == ["--amend", "--", "gen/out.txt"], (shell, commands[0])
+
+
+def test_the_amend_hint_on_windows_has_a_line_per_shell(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _touch_generated(repo)
-    monkeypatch.setattr(rs, "PUSH_GUARD", "/tmp/my skill/scripts/push_guard.py")
-    _, lines = rs.regen(str(repo), "main", [_entry(["gen/out.txt"], REWRITE)])
-    assert shlex.split(lines[-1].removeprefix("amend what changed: "))[1] == (
-        "/tmp/my skill/scripts/push_guard.py"
+    """PowerShell's line puts the call operator before the quoted interpreter, and
+    cmd.exe's double-quotes every word."""
+    entry = _entry(["gen/out.txt"], REWRITE)  # before sys.executable is replaced below
+    shell_lines = rs._quoting.shell_lines
+    monkeypatch.setattr(
+        rs._quoting, "shell_lines", lambda commands, windows: shell_lines(commands, True)
     )
+    monkeypatch.setattr(rs, "PUSH_GUARD", r"C:\O'Brien\R&D\push_guard.py")
+    monkeypatch.setattr(rs.sys, "executable", r"C:\Py 3\python.exe")
+    _touch_generated(repo)
+    _, lines = rs.regen(str(repo), "main", [entry])
+    assert lines[lines.index("amend what changed:") :] == [
+        "amend what changed:",
+        "In PowerShell:",
+        r"    & 'C:\Py 3\python.exe' 'C:\O''Brien\R&D\push_guard.py' '--amend' '--' 'gen/out.txt'",
+        "In cmd.exe:",
+        r'    "C:\Py 3\python.exe" "C:\O'
+        + "'"
+        + r'Brien\R&D\push_guard.py" "--amend" "--" "gen/out.txt"',
+    ]
 
 
 def test_a_generator_that_changes_nothing_is_exit_zero(repo: Path) -> None:
@@ -161,6 +248,36 @@ def test_a_file_the_base_moved_also_counts(repo: Path) -> None:
     assert code == 20
 
 
+def test_the_default_base_is_the_remote_default_branch_beside_a_local_namesake(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no base argument, the base comes from ``refs/remotes/origin/HEAD``.
+    Beside a local branch named ``origin/trunk``, git's ``--short`` record of it turns
+    into ``remotes/origin/trunk``; read in full, it still names ``trunk``."""
+    _git(repo, "update-ref", "refs/remotes/origin/trunk", "refs/remotes/origin/main")
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    _git(repo, "branch", "origin/trunk", "HEAD")
+    monkeypatch.setattr(rs, "REGEN", [])
+    monkeypatch.chdir(repo)
+
+    assert rs.main(["regen_shared.py"]) == 0
+
+
+def test_a_local_branch_named_like_the_remote_base_does_not_hide_its_move(repo: Path) -> None:
+    """The base is read as ``refs/remotes/origin/main``. A short ``origin/main``
+    resolves a local branch of that name first, and one left at the old base would
+    hide the base's edit to the generated file."""
+    _git(repo, "branch", "origin/main", "refs/remotes/origin/main")
+    _git(repo, "checkout", "-q", "-b", "upstream", "refs/remotes/origin/main")
+    _write(repo / "gen" / "out.txt", "base moved\n")
+    _git(repo, "commit", "-q", "-am", "base edits generated file")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    code, _ = rs.regen(str(repo), "main", [_entry(["gen/out.txt"], REWRITE)])
+    assert code == 20
+
+
 def test_an_uncommitted_edit_counts_as_the_branchs_own(repo: Path) -> None:
     _write(repo / "gen" / "out.txt", "edited, not committed\n")
     code, _ = rs.regen(str(repo), "main", [_entry(["gen/out.txt"], REWRITE)])
@@ -170,6 +287,18 @@ def test_an_uncommitted_edit_counts_as_the_branchs_own(repo: Path) -> None:
 def test_a_changed_generator_input_makes_the_output_stale(repo: Path) -> None:
     """``src.txt`` changed on the branch; the generated file itself did not."""
     entry = _entry(["gen/out.txt"], REWRITE, inputs=["src.*"])
+    code, lines = rs.regen(str(repo), "main", [entry])
+    assert code == 20
+    assert "  rewrote: gen/out.txt" in lines
+
+
+def test_a_changed_input_with_a_non_ascii_name_makes_the_output_stale(repo: Path) -> None:
+    """Line output C-quotes ``site/src/fé.ts`` with a leading double quote, which
+    matches no ``site/src/*`` pattern, so reading it that way leaves the output stale."""
+    _write(repo / "site" / "src" / "fé.ts", "export const x = 1\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "a non-ASCII generator input")
+    entry = _entry(["gen/out.txt"], REWRITE, inputs=["site/src/*"])
     code, lines = rs.regen(str(repo), "main", [entry])
     assert code == 20
     assert "  rewrote: gen/out.txt" in lines
@@ -211,6 +340,7 @@ def test_taking_the_base_side_of_a_conflicted_output_is_still_stale(tmp_path: Pa
         cwd=root,
         capture_output=True,
         env=_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert stopped.returncode != 0, "the rebase must stop on the generated file"
     _git(root, "checkout", "--ours", "--", "gen/out.txt")
@@ -221,6 +351,7 @@ def test_taking_the_base_side_of_a_conflicted_output_is_still_stale(tmp_path: Pa
         check=True,
         capture_output=True,
         env={**_env(), "GIT_EDITOR": "true"},
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
     changed = subprocess.run(
@@ -231,6 +362,7 @@ def test_taking_the_base_side_of_a_conflicted_output_is_still_stale(tmp_path: Pa
         encoding="utf-8",
         env=_env(),
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.split()
     assert changed == ["src.txt"], "the output now equals the base side"
 
@@ -286,7 +418,7 @@ def test_the_generator_is_launched_by_the_path_which_found(
     found = str(repo / "bin" / "npm.CMD")
     launched: list[list[str]] = []
     real_run = subprocess.run
-    real_which = rs.shutil.which
+    real_which = rs._tool_argv.which
 
     def fake_run(args, *rest, **kwargs):
         if args and args[0] == found:
@@ -295,7 +427,7 @@ def test_the_generator_is_launched_by_the_path_which_found(
         return real_run(args, *rest, **kwargs)
 
     monkeypatch.setattr(
-        rs.shutil, "which", lambda name: found if name == "npm" else real_which(name)
+        rs._tool_argv, "which", lambda name: found if name == "npm" else real_which(name)
     )
     monkeypatch.setattr(rs.subprocess, "run", fake_run)
     entry = _entry(["gen/out.txt"], NOOP)
@@ -303,6 +435,40 @@ def test_the_generator_is_launched_by_the_path_which_found(
     code, lines = rs.regen(str(repo), "main", [entry])
     assert code == 0, lines
     assert launched == [[found, "--prefix", "website", "run", "gen:ui"]]
+
+
+def test_a_generator_in_the_current_directory_is_not_launched(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A same-named file where the script runs must not stand in for PATH's tool.
+
+    Windows searches the current directory for a bare name; POSIX does through a
+    relative PATH entry, so ``.`` is put on PATH to reach the same lookup here.
+    """
+    name = "kc-regen-planted-tool"
+    planted = repo / (name + (".exe" if os.name == "nt" else ""))
+    planted.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    planted.chmod(0o755)
+    real_run = subprocess.run
+    launched: list[str] = []
+
+    def fake_run(args, *rest, **kwargs):
+        if args and Path(args[0]).name.startswith(name):
+            launched.append(str(args[0]))
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return real_run(args, *rest, **kwargs)
+
+    monkeypatch.setattr(rs.subprocess, "run", fake_run)
+    monkeypatch.chdir(repo)
+    empty = tmp_path / "empty-bin"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", os.pathsep.join([".", str(empty), os.environ.get("PATH", "")]))
+    entry = _entry(["gen/out.txt"], NOOP)
+    entry["argv"] = [name, "run"]
+    error, changed = rs.run_entry(str(repo), entry)
+    assert launched == []
+    assert error == f"stub: tool `{name}` not found on PATH"
+    assert changed == []
 
 
 def test_an_entry_whose_generator_is_absent_is_skipped(repo: Path) -> None:
@@ -431,12 +597,12 @@ def test_the_baseline_generators_accept_the_flag_the_table_passes() -> None:
         assert "--update-baseline" in (ROOT / entry["argv"][1]).read_text(encoding="utf-8")
 
 
-def test_the_ui_index_generator_is_the_npm_script_that_writes_both_files() -> None:
+def test_the_ui_index_generator_is_the_npm_script_that_writes_its_three_files() -> None:
     package = (ROOT / "website" / "package.json").read_text(encoding="utf-8")
     assert '"gen:ui": "node scripts/gen-ui-index.mjs"' in package
     entry = next(e for e in rs.REGEN if e["argv"][-1] == "gen:ui")
     assert entry["argv"] == ["npm", "--prefix", "website", "run", "gen:ui"]
-    assert len(entry["files"]) == 2
+    assert len(entry["files"]) == 3
 
 
 def test_no_covered_file_is_also_listed_as_uncovered() -> None:
@@ -450,7 +616,7 @@ def test_every_uncovered_file_exists_so_the_reminder_names_a_real_path() -> None
 
 
 def test_the_skill_names_the_script_and_the_reference_it_points_to_exists() -> None:
-    skill = SKILL.read_text(encoding="utf-8")
+    skill = skill_text(SKILL)
     assert "`regen_shared.py [base]`" in skill
     assert "references/split-and-regen.md" in skill
     reference = REFERENCE.read_text(encoding="utf-8")

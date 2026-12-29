@@ -87,15 +87,17 @@ logger = logging.getLogger(__name__)
 def ensure_ffmpeg_in_path() -> None:
     """Add known ffmpeg directories to PATH if they contain an ffmpeg binary.
 
-    Probes each candidate dir with ``shutil.which("ffmpeg", path=d)`` — that
-    honours ``PATHEXT`` on Windows (so ``ffmpeg.exe`` resolves) while still
-    matching a plain ``ffmpeg`` on POSIX.
+    Probes each candidate dir through :func:`soffice_discovery.which_within` with
+    the name joined to the directory, the same probe :func:`_find_system_ffmpeg`
+    uses. ``PATHEXT`` still applies on Windows (so ``ffmpeg.exe`` resolves), but a
+    bare ``"ffmpeg"`` would let a working-directory ``ffmpeg.exe`` answer for every
+    candidate and prepend folders that hold nothing, or do not exist.
     """
     path_parts = os.environ.get("PATH", "").split(os.pathsep)
     for d in reversed(_FFMPEG_CANDIDATE_DIRS):
         if d in path_parts:
             continue
-        if shutil.which("ffmpeg", path=d):
+        if d and soffice_discovery.which_within(os.path.join(d, "ffmpeg"), d):
             os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
             path_parts.insert(0, d)
 
@@ -187,6 +189,9 @@ def find_brew() -> str | None:
     if found:
         return found
     for p in _BREW_CANDIDATE_PATHS:
+        # macOS automounts /home: a probe there is a directory-service lookup.
+        if platform_compat.IS_MACOS and p.startswith("/home/"):
+            continue
         if os.path.isfile(p) and os.access(p, os.X_OK):
             return p
     return None
@@ -486,7 +491,9 @@ async def transcribe_audio(audio_path: str, stt_config=None) -> str | None:  # t
     if stt_config is None:
         stt_config = await asyncio.to_thread(_load_stt_config)
 
-    if not stt_config.enabled or stt_config.provider == STT_PROVIDER_OFF:
+    from kiro_crew.config.sections_stt import voice_input_on
+
+    if not voice_input_on(stt_config):
         logger.debug("STT disabled in config")
         return None
 
@@ -1242,7 +1249,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _load_aws_transcribe_components,
         _make_temp_ogg,
         _ProfileCredentialResolver,
+        _ProxiedConnection,
+        _proxy_target,
         _read_audio_bytes,
+        _streaming_endpoint,
+        _use_configured_proxy,
         boto3,
         list_custom_vocabularies,
     )
@@ -1291,6 +1302,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.transcribe_local import (  # noqa: F401
         _LANGUAGE_RE,
+        _WAV_SLICE_BYTES,
         _WAV_SUFFIXES,
         _make_temp_wav,
         _pcm_from_wav,

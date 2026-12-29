@@ -3,11 +3,13 @@
  * is pinned here without a DOM: search, star, origin, the OR'd status set, the
  * sort, the per-row counts, and the storage parsers' junk handling.
  */
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect } from 'vitest'
 
+import { i18next } from '../../i18n/all'
+import { i18nT } from '../../i18n/t'
 import {
-  countByFilter, hasNoCrewmates, listedByDefault, matchesStatus, narrowRoster, parseSort, parseStatusFilters, queryNarrows,
-  chatRecency, rosterPopulation, rosterShows, sortRoster,
+  countByFilter, hasNoCrewmates, listedByDefault, matchesSearch, matchesStatus, narrowRoster, parseSort, parseStatusFilters, queryNarrows,
+  chatRecency, rosterPopulation, rosterShows, rowLabel, sortRoster,
   type MemberSignals, type RosterQuery,
 } from './rosterFilter'
 
@@ -279,6 +281,30 @@ describe('Recent order: the newest message in each thread, whoever sent it', () 
     expect(sortRoster(CHAT, 'recent').map((m) => m.name)).toEqual(['bg-only', 'app-bot', 'new-chat', 'default', 'old-chat'])
     expect(chatRecency({ name: 'x', last_active_ts: 7 })).toBe(7)
     expect(chatRecency({ name: 'x' })).toBe(0)
+  })
+})
+
+describe('the first Bot is sorted and searched by the name its row shows', () => {
+  const shown = () => i18nT('components.assistantWelcome.default_name')
+  afterEach(async () => { await i18next.changeLanguage('en') })
+
+  it('reads as its localized name while it has no display name; any other row reads as before', () => {
+    expect(rowLabel({ name: 'mate' })).toBe(shown())
+    expect(rowLabel({ name: 'mate', display_name: ' Scout ' })).toBe('Scout')
+    expect(rowLabel({ name: 'writer' })).toBe('writer')
+  })
+  it('a search for that name finds it, and its key still does', () => {
+    expect(matchesSearch({ name: 'mate' }, shown().toLowerCase())).toBe(true)
+    expect(matchesSearch({ name: 'mate' }, 'mate')).toBe(true)
+  })
+  it('the name sort places it by that name', () => {
+    expect(names(sortRoster([{ name: 'writer' }, { name: 'mate' }, { name: 'cat' }], 'name'))).toEqual(['mate', 'cat', 'writer'])
+  })
+  it('follows the interface language', async () => {
+    await i18next.changeLanguage('en-XA')
+    expect(shown()).not.toBe('Bot')
+    expect(rowLabel({ name: 'mate' })).toBe(shown())
+    expect(matchesSearch({ name: 'mate' }, shown().toLowerCase())).toBe(true)
   })
 })
 

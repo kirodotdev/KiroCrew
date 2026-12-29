@@ -523,7 +523,7 @@ class TestMemberRoutes:
                 data = await response.json()
 
         preview = {row["name"]: row for row in data["members"]}[CREW]["last_message"]
-        assert preview == "password=[REDACTED]"
+        assert preview == "password=[REDACTED: credential]"
 
     @pytest.mark.asyncio
     async def test_roster_orders_by_message_ts_not_file_mtime(self, tmp_path, monkeypatch):
@@ -879,7 +879,7 @@ class TestMemberRoutes:
         log = state.conversation_log
         log.append(key, "user", "remember the roadmap discussion")
         log.append(key, "assistant", "noted: roadmap discussion")
-        log.update_metadata(key, {"agent": CREW, "mode": DM_SLOT_MODE})
+        await asyncio.to_thread(log.update_metadata, key, {"agent": CREW, "mode": DM_SLOT_MODE})
         assert member_slot_key(CREW) not in state._slots
         resolved = str(tmp_path / "team-workspace")
         with (
@@ -911,7 +911,7 @@ class TestMemberRoutes:
         log = state.conversation_log
         log.append(key, "user", "remember the roadmap discussion")
         log.append(key, "assistant", "noted: roadmap discussion")
-        log.update_metadata(key, {"agent": CREW, "mode": DM_SLOT_MODE})
+        await asyncio.to_thread(log.update_metadata, key, {"agent": CREW, "mode": DM_SLOT_MODE})
         assert member_slot_key(CREW) not in state._slots
         with _patched_config([CREW]):
             async with TestClient(TestServer(_make_members_app(state))) as client:
@@ -1333,6 +1333,7 @@ class TestPinEnforcement:
     async def test_runner_refuses_a_non_dispatchable_default_member_on_an_ordinary_slot(
         self, tmp_path, caplog
     ):
+        from kiro_crew.chat_names import ClearedName
         from kiro_crew.dashboard.chat_runner import _run_chat
 
         name = "crew password=shortvalue"
@@ -1347,7 +1348,8 @@ class TestPinEnforcement:
         state.context_builder.build_message = MagicMock(
             side_effect=AssertionError("context construction must not run")
         )
-        slot = state.get_or_create_slot(slot_key)
+        # A chat from before such a name was refused, as a restore brings it back.
+        slot = state.get_or_create_slot(ClearedName(slot_key))
         # PICKED on an ordinary slot: an agent-less slot is the default template
         # and inherits no member, dispatchable or not.
         slot.agent = name
@@ -1499,8 +1501,8 @@ class TestPinEnforcement:
     async def test_mid_turn_agent_switch_is_vetoed_on_member_threads(
         self, tmp_path, monkeypatch, mode, switch_to
     ):
-        state, slot, _run_chat = self._runner_harness(
-            tmp_path, monkeypatch, mode=mode, switch_to=switch_to
+        state, slot, _run_chat = await asyncio.to_thread(
+            self._runner_harness, tmp_path, monkeypatch, mode=mode, switch_to=switch_to
         )
 
         await _run_chat(state, slot, "test message")
@@ -1559,7 +1561,9 @@ class TestPinEnforcement:
             LLMEvent,
         )
 
-        state, slot, _run_chat = self._runner_harness(tmp_path, monkeypatch, mode=DM_SLOT_MODE)
+        state, slot, _run_chat = await asyncio.to_thread(
+            self._runner_harness, tmp_path, monkeypatch, mode=DM_SLOT_MODE
+        )
         merged_from = sanitize_merged_from(
             {
                 "session": "dashboard:fork",
@@ -1574,7 +1578,7 @@ class TestPinEnforcement:
         )
         assert merged_from is not None
         # The slot's transcript must exist for the card's durable hold to land.
-        state.flush_slot_now(slot)
+        await asyncio.to_thread(state.flush_slot_now, slot)
         delivery = await deliver_note(
             state,
             slot,

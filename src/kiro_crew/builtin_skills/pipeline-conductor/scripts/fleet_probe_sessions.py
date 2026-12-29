@@ -186,7 +186,8 @@ def data_home() -> Path:
 #: Attempts at the final rename on Windows, and the pause between them. The
 #: script is stdlib-only, so this is a small inline twin of
 #: ``kiro_crew.atomic_write.replace_with_retry`` rather than an import of it.
-_REPLACE_ATTEMPTS = 5
+#: Must stay equal to ``kiro_crew.atomic_write._REPLACE_MAX_ATTEMPTS``.
+_REPLACE_ATTEMPTS = 10
 _REPLACE_BACKOFF_SECONDS = 0.05
 #: Only Windows refuses to replace a file another handle has open.
 _ON_WINDOWS = os.name == "nt"
@@ -268,6 +269,40 @@ def _tail_entries(path: Path, max_bytes: int) -> tuple[list[dict[str, Any]], int
     return entries, (produced - 1 if produced else None)
 
 
+#: The roles of the rows a turn writes as it runs, tool rows included.
+_TURN_ROW_ROLES = (
+    frozenset({"user", "assistant", "nudge", "subagent", "inject", "error"}) | TOOL_ROLES
+)
+
+
+def _turn_end_row(entries: list[dict[str, Any]], last: dict[str, Any]) -> dict[str, Any]:
+    """*last*, or the error row it follows when it is the row a turn's file changes ride on.
+
+    A turn that changed files and wrote no reply gets a text-less assistant row
+    carrying them (``meta.file_changes``) after its error row; the error row is what
+    that turn ended on. After any other turn row it is a later turn's quiet ending.
+    """
+    meta = last.get("meta")
+    if (
+        last.get("role") != "assistant"
+        or _text_of(last).strip()
+        or not isinstance(meta, dict)
+        or not isinstance(meta.get("file_changes"), list)
+    ):
+        return last
+    older = False
+    for entry in reversed(entries):
+        if entry is last:
+            older = True
+            continue
+        if not older:
+            continue
+        role = str(entry.get("role", ""))
+        if role in _TURN_ROW_ROLES:
+            return entry if role == "error" else last
+    return last
+
+
 def _classify(entries: list[dict[str, Any]], err_res: list[re.Pattern[str]]) -> tuple[str, str]:
     """Return (tag, tail_text) for one session's transcript tail.
 
@@ -304,7 +339,7 @@ def _classify(entries: list[dict[str, Any]], err_res: list[re.Pattern[str]]) -> 
             sticky_report = (tag, text)
             break
 
-    last_any = spoken[-1] if spoken else {}
+    last_any = _turn_end_row(entries, spoken[-1]) if spoken else {}
     last_any_text = _text_of(last_any)
     if "error" in str(last_any.get("role", "")).lower() or any(
         rx.search(last_any_text) for rx in err_res

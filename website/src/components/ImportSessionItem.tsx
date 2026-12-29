@@ -15,6 +15,7 @@ import ErrorNotice, {
 import { i18nT } from '../i18n/t'
 import { useNavigate } from 'react-router-dom'
 import { useGuardedLeave } from './NavigationLeaveGuard'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * The endpoint's refusal codes, in the vocabulary of what the person chose.
@@ -128,6 +129,13 @@ interface ImportOutcome {
 }
 let outcome: ImportOutcome = { pending: false, failure: null, success: null }
 const outcomeListeners = new Set<() => void>()
+/** Test seam: no import outcome and no picker input, as at load. */
+function __resetImportSessionForTests(): void {
+  outcome = { pending: false, failure: null, success: null }
+  pendingInput?.remove()
+  pendingInput = null
+}
+registerModuleStateReset(__resetImportSessionForTests)
 function setOutcome(next: Partial<ImportOutcome>): void {
   outcome = { ...outcome, ...next }
   for (const listener of outcomeListeners) listener()

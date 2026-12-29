@@ -291,22 +291,45 @@
   var lede = el("p", "lede"); put(lede, d.lede, true); page.appendChild(lede);
 
   /* ---------- the board ---------- */
+  var pg = held(d.progress) ? d.progress : {};
+  /* NORMALISED once, so nothing downstream coerces a raw value. `String(x)` throws a
+     TypeError on an object whose `toString` and `valueOf` are not callable, and that
+     aborts the whole script -- leaving a half-drawn panel, which is the one state a
+     status board must never reach, because a reader cannot tell it from an empty one.
+     A record stored in the free shape before this contract existed reaches here
+     untouched whenever its crew has no work fold, so such a value is not theoretical.
+     `textOf` answers "" for anything that is not a string or a number and cannot
+     throw; an unrecognised name then falls to the default tone instead of killing
+     the render. The board's column heads and the progress legend both read this list. */
+  var segAll = (Array.isArray(pg.segments) ? pg.segments : []).filter(function(s){
+    return s && typeof s === "object" && intOf(s.n) !== null && intOf(s.n) >= 0;
+  }).map(function(s){ return { name: textOf(s.name), n: intOf(s.n) }; });
+
   var cols = Array.isArray(d.columns) ? d.columns.filter(held) : [];
+  /* A column's WHOLE share is its progress segment: the cards the fold still holds plus
+     the closed items it let go, the number the legend prints. Heading a column with its
+     cards alone put "accepted 27" over a legend reading "40 of 48 accepted". The
+     dashboard card heads its columns the same way, with the same "closed earlier" line. */
+  var shares = Object.create(null);
+  segAll.forEach(function(s){ if (s.name) shares[s.name] = s.n; });
+  function unlistedLine(n){ return el("div", "empty", "+" + n + " closed earlier, not listed"); }
   var board = el("div", "board");
   cols.forEach(function(c){
     var items = Array.isArray(c.cards) ? c.cards.filter(held) : [];
     var card = el("section", "card");
+    var share = (typeof c.name === "string" && Object.prototype.hasOwnProperty.call(shares, c.name)) ? shares[c.name] : null;
+    var unlisted = (share !== null && share > items.length) ? share - items.length : 0;
 
     var head = el("header");
     var h2 = el("h2"); put(h2, c.name, true); head.appendChild(h2);
     var count = el("span", "badge");
-    count.textContent = String(items.length);
+    count.textContent = String(share !== null ? share : items.length);
     head.appendChild(count);
     card.appendChild(head);
 
     var body = el("div", "body");
     if (!items.length){
-      body.appendChild(el("div", "empty", "empty"));
+      body.appendChild(unlisted ? unlistedLine(unlisted) : el("div", "empty", "empty"));
     } else {
       var hd = el("div", "hd");
       hd.appendChild(el("span", null, "PR"));
@@ -326,6 +349,7 @@
           var al = el("div", "alert"); put(al, k.you, false); body.appendChild(al);
         }
       });
+      if (unlisted) body.appendChild(unlistedLine(unlisted));
     }
     card.appendChild(body);
     board.appendChild(card);
@@ -333,20 +357,8 @@
   page.appendChild(board);
 
   /* ---------- progress: counts, never a percentage ---------- */
-  var pg = held(d.progress) ? d.progress : {};
   var total = intOf(pg.total);
-  /* NORMALISED once, so nothing downstream coerces a raw value. `String(x)` throws a
-     TypeError on an object whose `toString` and `valueOf` are not callable, and that
-     aborts the whole script -- leaving a half-drawn panel, which is the one state a
-     status board must never reach, because a reader cannot tell it from an empty one.
-     A record stored in the free shape before this contract existed reaches here
-     untouched whenever its crew has no work fold, so such a value is not theoretical.
-     `textOf` answers "" for anything that is not a string or a number and cannot
-     throw; an unrecognised name then falls to the default tone instead of killing
-     the render. */
-  var segs = (Array.isArray(pg.segments) ? pg.segments : []).filter(function(s){
-    return s && typeof s === "object" && intOf(s.n) !== null && intOf(s.n) > 0;
-  }).map(function(s){ return { name: textOf(s.name), n: intOf(s.n) }; });
+  var segs = segAll.filter(function(s){ return s.n > 0; });
   /* The segment names are the work board's own CLOSED item states, so this map lists
      exactly those four and nothing else. A map keyed on invented words silently matches
      none of them: every band falls to the default tone and the headline below counts zero

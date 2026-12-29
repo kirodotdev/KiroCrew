@@ -1,0 +1,72 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- /* The metadata service is always excluded, so neither except list is empty. */}}
+{{- $v4 := list "169.254.169.254/32" }}
+{{- $v6 := list "fd00:ec2::254/128" }}
+{{- range .Values.networkPolicy.extraDeniedCidrs }}
+{{- if contains ":" . }}
+{{- $v6 = append $v6 . }}
+{{- else }}
+{{- $v4 = append $v4 . }}
+{{- end }}
+{{- end }}
+# Deny every inbound connection. Allow outbound DNS to the cluster DNS pods,
+# and the listed TCP ports to any address except the EC2 instance metadata
+# service and networkPolicy.extraDeniedCidrs. Enforced only where the
+# cluster's network plugin enforces NetworkPolicy (on EKS: the VPC CNI with
+# network policy enabled). A cluster runs IPv4 or IPv6 rules, not both.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "kiro-crew.name" . }}
+  labels:
+    {{- include "kiro-crew.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "kiro-crew.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.dns.namespaceSelector | nindent 14 }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.dns.podSelector | nindent 14 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- /* Helm --set egressTcpPorts={} yields a list containing an empty string. */}}
+    {{- if .Values.networkPolicy.egressTcpPorts | compact }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- toYaml (uniq $v4) | nindent 14 }}
+        - ipBlock:
+            cidr: ::/0
+            except:
+              {{- toYaml (uniq $v6) | nindent 14 }}
+      ports:
+        {{- range .Values.networkPolicy.egressTcpPorts | compact }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- end }}
+    {{- if .Values.networkPolicy.podIdentityAgentCredentials }}
+    # The EKS Pod Identity agent's credentials endpoint.
+    - to:
+        - ipBlock:
+            cidr: 169.254.170.23/32
+        - ipBlock:
+            cidr: fd00:ec2::23/128
+      ports:
+        - protocol: TCP
+          port: 80
+    {{- end }}
+{{- end }}

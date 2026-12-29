@@ -49,6 +49,9 @@ vi.mock('../api/client', () => ({
     // FAILS and the notice says so -- correctly, but it is a second `role="alert"`
     // in a file that asks for the only one.
     chatSlotsUnrestored: vi.fn().mockResolvedValue({ reported: true, count: 0 }),
+    // The composer dock reads the chat's background tasks; unmocked, that read fails
+    // and adds another `role="alert"`, as above.
+    backgroundTasks: vi.fn().mockResolvedValue({ enabled: false, actions: {}, tasks: [] }),
     sendChat: vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ ok: true }) }),
     chatHistory: vi.fn().mockResolvedValue({ sessions: [] }),
     dashboardConfig: vi.fn().mockResolvedValue({}),
@@ -214,6 +217,9 @@ describe('ChatPage follow-up worktree orchestration', () => {
       .toBeLessThan((api.createChatSlot as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0])
     // The prompt is SENT to the new session, once, and lands in no composer.
     await waitFor(() => expect(sendCalls()).toEqual([[ITEM.prompt, 'chat-2']]))
+    // The person did not type the prompt, so it goes out as context: `launchOrigin`
+    // is `api.sendChat`'s last argument.
+    expect((api.sendChat as ReturnType<typeof vi.fn>).mock.calls[0][9]).toBe('software')
     await waitFor(() => expect(store.getState().chat.followups['chat-1']).toBeUndefined())
     expect(composer().value).toBe('')
     expect(sessionStorage.getItem('kirocrew_prefill')).toBeNull()

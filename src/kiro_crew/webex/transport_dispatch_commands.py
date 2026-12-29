@@ -26,8 +26,16 @@ import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew.history import transcript_stem
+from kiro_crew.llm_helpers import provider_fallback_active, provider_model_pin_refused
+from kiro_crew.messaging.commands import YOLO_OWNER_ONLY
 from kiro_crew.messaging.link import build_dm_session_key
-from kiro_crew.safety_override import describe_grant_lifetime, safety_override
+from kiro_crew.safety_override import (
+    ARM_POLICY_DENIED_TEXT,
+    ARM_REFUSED_TEXT,
+    describe_grant_lifetime,
+    safety_override,
+    yolo_policy_permits,
+)
 from kiro_crew.sel import sel
 from kiro_crew.webex.client import WebexInbound
 from kiro_crew.webex.commands import parse_command_argument
@@ -89,6 +97,30 @@ async def _handle_model(self: WebexDispatcher, inbound: "WebexInbound") -> None:
     arg = parse_command_argument(inbound.text)
     if not arg:
         current = self._model_pref.get(email, "")
+        if (
+            current
+            and self.sessions.has_session(session_key)
+            and not self.sessions.is_retiring(session_key)
+        ):
+            # A pick the live switch did not reach (a reply was running, the adapter
+            # refused or raised) is stored for the next conversation while this one
+            # keeps its model, so the header and the mark name the advertised model
+            # the session reports serving. A session on a fallback, or one the engine
+            # moved, names the pick as before; so does a retiring session, whose next
+            # message starts on the pick. Imported here, from the driver vocabulary,
+            # as the facade imports ``follow_engine_promotion``.
+            from kiro_crew.agent_sdk.drivers.acp_vocab import engine_served_model
+
+            provider = self.sessions.get_provider(session_key)
+            served = str(getattr(provider, "served_model", "") or "")
+            if (
+                served
+                and served != current
+                and any(mid == served for mid, _label in choices)
+                and not provider_fallback_active(provider)
+                and not engine_served_model(provider)
+            ):
+                current = served
         lines = [
             f"**Model** — currently {self._model_label(choices, current)}",
             "",
@@ -171,12 +203,22 @@ async def _apply_model(
             f"conversation keeps its current model; the switch applies to your "
             f"next one (`/new`)."
         )
+    couldnt_switch = (
+        f"⚠️ Couldn't switch this conversation to **{label}** — it applies to "
+        f"your next conversation (`/new`)."
+    )
     try:
         provider = self.sessions.get_provider(session_key)
         set_model = getattr(getattr(provider, "client", None), "set_model", None)
         if set_model is None:
             return next_new
         await set_model(model_id)
+        # The shared-runtime handle refuses a pick without raising: it keeps
+        # serving its old model and records the id, resetting the record at
+        # the start of every call, so a value is THIS pick's verdict.
+        if provider is not None and provider_model_pin_refused(provider):
+            logger.warning("Webex /model: live set_model refused for %s", session_key)
+            return couldnt_switch
     except Exception as exc:
         logger.warning(
             "Webex /model: live set_model failed for %s: %s",
@@ -298,6 +340,18 @@ async def _handle_yolo(self: WebexDispatcher, inbound: "WebexInbound") -> None:
     arg = parse_command_argument(inbound.text)
     action = arg.lower().split()[0] if arg else ""
 
+    if action in ("on", "off", "renew") and not self._is_owner(inbound.person_email):
+        sel().log_api_access(
+            caller=f"webex:{inbound.person_email}",
+            operation="webex.yolo_mode",
+            outcome="denied",
+            source="webex",
+            resources=f"yolo_{action}",
+            error="not_owner",
+        )
+        await self._reply(inbound, YOLO_OWNER_ONLY)
+        return
+
     if action in ("on", "off", "renew"):
         outcome = "allowed"
         if action == "on":
@@ -309,15 +363,19 @@ async def _handle_yolo(self: WebexDispatcher, inbound: "WebexInbound") -> None:
                     f"auto-approves. Denied-by-policy tools are still blocked."
                 )
             else:
-                reply = "❌ Couldn't turn YOLO on (audit system unavailable)."
+                reply = ARM_REFUSED_TEXT if yolo_policy_permits() else ARM_POLICY_DENIED_TEXT
                 outcome = "denied"
         elif action == "off":
+            from kiro_crew import kept_grants
+
             # Unconditional: deactivate() also zeroes the deadline of a grant
             # that already lapsed, which closes the renew grace window so a
             # later "/yolo renew" cannot resurrect it, and records the
             # operator's decision either way.
             await asyncio.to_thread(so.deactivate, "webex")
             reply = "🔴 YOLO OFF — tools ask for approval again."
+            if not await kept_grants.settle():  # the answer waits for the disk
+                reply = f"{reply}\n⚠️ {kept_grants.NOT_SAVED}"
         else:
             renewed = (await asyncio.to_thread(so.renew, "webex")).renewed
             reply = (
@@ -362,9 +420,14 @@ async def _handle_dashboard(self: WebexDispatcher, inbound: "WebexInbound") -> N
     from kiro_crew.dashboard.token_auth import (
         MAX_SESSION_TTL_SECS,
         generate_token,
+        owner_mint_extra,
         parse_duration,
     )
-    from kiro_crew.dashboard.urls import dashboard_origin, parse_dashboard_url
+    from kiro_crew.dashboard.urls import (
+        dashboard_origin,
+        login_link_host,
+        parse_dashboard_url,
+    )
 
     # Positive test against the named constant, not ``!= "direct"``: a Webex
     # room type this code has not seen must not inherit what a direct room
@@ -389,13 +452,34 @@ async def _handle_dashboard(self: WebexDispatcher, inbound: "WebexInbound") -> N
     ttl_secs = min(parse_duration(_ttl_spec(arg)) or _DEFAULT_TTL_SECS, MAX_SESSION_TTL_SECS)
     caller = f"webex:{inbound.person_email}"
     try:
-        token = generate_token(inbound.person_email, ttl_seconds=ttl_secs)
+        # The owner's own link carries the owner's dashboard session, as the
+        # owner's Slack link does: the sender must be the address the owner
+        # named as theirs (``webex.owner_email``, the KIROCREW_OWNER_ID of this
+        # channel), read live so a removed owner stops at once, and compared
+        # case-insensitively as the allow-list is. The subject is the one the
+        # dashboard's owner gate admits (its owner id, else ``local-app``), so
+        # the link needs the dashboard attached. Every other link stays under
+        # the sender's own address, which the owner's chat refuses.
+        owner_email = self._live_cfg().webex.owner_email
+        state = getattr(self, "dashboard_state", None)
+        if (
+            state is not None
+            and isinstance(owner_email, str)
+            and owner_email.strip()
+            and inbound.person_email.lower() == owner_email.strip().lower()
+        ):
+            from kiro_crew.shared_crew.owner import DEFAULT_OWNER_SUBJECT
+
+            subject = str(getattr(state, "owner_id", "") or "") or DEFAULT_OWNER_SUBJECT
+            token = generate_token(subject, ttl_seconds=ttl_secs, extra=owner_mint_extra())
+        else:
+            token = generate_token(inbound.person_email, ttl_seconds=ttl_secs)
         origin = dashboard_origin(self.cfg.dashboard.url)
         if not origin:
             # No configured dashboard.url: fall back to the local port
             # (parse_dashboard_url applies the KIROCREW_PORT override).
             _, port = parse_dashboard_url(self.cfg.dashboard.url)
-            origin = f"http://localhost:{port}"
+            origin = f"http://{login_link_host('localhost', port)}:{port}"
         # Credential issuance MUST be audited (backend-security-controls).
         sel().log_api_access(
             caller=caller,

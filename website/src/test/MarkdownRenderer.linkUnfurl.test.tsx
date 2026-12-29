@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import MarkdownRenderer, { LinkOverrideCtx, unfurlableHref } from '../components/MarkdownRenderer'
 import { __resetLinkMetaForTests } from '../lib/linkMeta'
+import { namedCeiling } from './namedCeiling'
 
 // Link unfurl wiring: a link the model emitted renders as favicon + page title
 // instead of a raw URL — a CHIP when it sits inside a sentence, a block CARD
@@ -92,6 +93,14 @@ describe('MarkdownRenderer link unfurl — card vs chip', () => {
     await waitFor(() => expect(cardShown()).toBe(true))
   })
 
+  it('titles a standalone card with the whole link name, formatted words included, when the page has none', async () => {
+    fetchMock.mockImplementation(async () => ok(wire({ title: '' })))
+    render(<MarkdownRenderer content={`[Launch **plan**](${HREF})`} linkPreviews />)
+    await waitFor(() => expect(cardShown()).toBe(true))
+    expect(screen.getByText('Launch plan')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Copy URL of Launch plan' })).toBeTruthy()
+  })
+
   it('renders a link inside a sentence as an inline chip, keeping the paragraph', async () => {
     const { container } = render(
       <MarkdownRenderer content={`Read the [docs](${HREF}) carefully.`} linkPreviews />
@@ -129,7 +138,9 @@ describe('MarkdownRenderer link unfurl — gates', () => {
 
   it('fetches nothing while streaming even for an already-complete URL', async () => {
     render(<MarkdownRenderer content={HREF} linkPreviews streaming />)
-    await waitFor(() => expect(screen.getByRole('link')).toHaveAttribute('href', HREF))
+    // A streaming reply draws the link as its text until its blocked-link records arrive.
+    await waitFor(() => expect(screen.getByText(HREF)).toBeTruthy())
+    expect(screen.queryByRole('link')).toBeNull()
     expect(fetchMock).not.toHaveBeenCalled()
     expect(cardShown()).toBe(false)
   })
@@ -238,5 +249,26 @@ describe('MarkdownRenderer link unfurl — metadata unavailable', () => {
     expect(container.querySelector('p')).not.toBeNull()
     expect(screen.getByRole('link')).toHaveAttribute('href', HREF)
     expect(cardShown()).toBe(false)
+  })
+})
+
+describe('MarkdownRenderer link unfurl — crewmate bubble width', () => {
+  it('marks a standalone link as one its bubble spans the column for while the preview loads and once the card lands', async () => {
+    let answer!: (r: Response) => void
+    fetchMock.mockImplementation(() => new Promise<Response>(resolve => { answer = resolve }))
+    const { container } = render(<MarkdownRenderer content={HREF} linkPreviews />)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1), namedCeiling('LINK_META_ASKED', 3000))
+    expect(container.querySelector('p')).toHaveAttribute('data-fills-bubble')
+    answer(ok(wire()))
+    await waitFor(() => expect(cardShown()).toBe(true), namedCeiling('LINK_CARD_SHOWN', 3000))
+    expect(container.querySelectorAll('[data-fills-bubble]')).toHaveLength(1)
+  })
+
+  it('drops the mark when no preview comes back, so the link fits its text again', async () => {
+    fetchMock.mockImplementation(async () => err(502, 'fetch_failed'))
+    const { container } = render(<MarkdownRenderer content={HREF} linkPreviews />)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1), namedCeiling('LINK_META_FAILED', 3000))
+    await waitFor(() => expect(container.querySelector('[data-fills-bubble]')).toBeNull(), namedCeiling('LINK_MARK_DROPPED', 3000))
+    expect(container.querySelector('p')).not.toBeNull()
   })
 })

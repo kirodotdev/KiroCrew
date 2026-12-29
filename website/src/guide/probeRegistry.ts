@@ -25,6 +25,7 @@
  * opened by the probe: the guide asks the person to open it.
  */
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type Context, type MutableRefObject, type Ref } from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type ProbeKind = 'popup' | 'tab'
 
@@ -43,6 +44,8 @@ export interface ProbeEntry extends ProbeTarget {
 
 const entries = new Map<number, ProbeEntry>()
 let nextId = 1
+// Ids keep rising across tests: an earlier test's unregister deletes by id.
+registerModuleStateReset(() => entries.clear())
 
 export function registerProbeTarget(target: ProbeTarget): () => void {
   const id = nextId++

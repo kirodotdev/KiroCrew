@@ -8,7 +8,6 @@ import errno  # noqa: F401
 import faulthandler
 import functools
 import logging
-import mimetypes
 import os
 import socket  # noqa: F401
 import stat  # noqa: F401
@@ -22,13 +21,17 @@ from urllib.parse import quote  # noqa: F401
 
 from aiohttp import web
 
-from kiro_crew import platform_compat, port_resolution, shutdown_event  # noqa: F401
+from kiro_crew import platform_compat, port_resolution, served_dist, shutdown_event  # noqa: F401
 from kiro_crew._facade_compose import compose as _facade_compose
+from kiro_crew.agent_sdk import kas_bundle as _kas_bundle  # noqa: F401
+from kiro_crew.apps import boot_start
 from kiro_crew.apps.backend import (  # noqa: F401
     _RESTART_STEADY_INTERVAL,
     revive_lost_app_backends,
     start_enabled_app_backends,
+    vet_enabled_apps,
 )
+from kiro_crew.apps.frame_sources import frame_src_extra as _app_frame_src_extra  # noqa: F401
 from kiro_crew.apps.hook_reconcile import init_hook_reconciler, stop_hook_reconciler  # noqa: F401
 from kiro_crew.apps.hooks_integration import (  # noqa: F401
     _stop_spawned_backends,
@@ -36,7 +39,10 @@ from kiro_crew.apps.hooks_integration import (  # noqa: F401
     on_gateway_shutdown,
     on_gateway_startup,
 )
-from kiro_crew.apps.manager import cleanup_migrated_builtin, register_builtin_apps
+from kiro_crew.apps.manager import (  # noqa: F401
+    cleanup_migrated_builtin,
+    register_builtin_apps,
+)
 from kiro_crew.autonudge import get_instance as _autonudge_get  # noqa: F401
 from kiro_crew.autonudge_authz import authorize_and_add_nudge  # noqa: F401
 from kiro_crew.channel_transcript_migration import migrate_channel_transcripts  # noqa: F401
@@ -65,6 +71,7 @@ from kiro_crew.dashboard import (  # noqa: F401
     slot_retention,
     tailnet,
     tailnet_serve,
+    watchdog_reasons,
 )
 from kiro_crew.dashboard.agent_ipc import (  # noqa: F401
     AGENT_SOCKET_HOLDER_KEY,
@@ -88,13 +95,18 @@ from kiro_crew.dashboard.crash_dump_store import (  # noqa: F401
     rotate_dumps,
     sweep_stale_dumps,
 )
-from kiro_crew.dashboard.dist_file_response import DistFileResponse  # noqa: F401
+from kiro_crew.dashboard.crew_api_auth import bearer_without_session_cookie  # noqa: F401
+from kiro_crew.dashboard.dist_file_response import (  # noqa: F401
+    _AIOHTTP_CONTENT_TYPES,
+    DistFileResponse,
+)
 from kiro_crew.dashboard.handlers.artifacts import (  # noqa: F401
     api_artifact_asset,
     api_artifact_comments,
     api_artifact_delete,
     api_artifact_delete_comment,
     api_artifact_detail,
+    api_artifact_docx,
     api_artifact_edit_comment,
     api_artifact_events,
     api_artifact_folder_create,
@@ -152,6 +164,7 @@ from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller  # noqa
 from kiro_crew.dashboard.kiro_relay.ingress import (  # noqa: F401
     RELAY_INGRESS_APP_KEY,
     RelayIngress,
+    install_relay_ingress,
     relay_ingress_middleware,
 )
 from kiro_crew.dashboard.listener_guard import (  # noqa: F401
@@ -162,6 +175,7 @@ from kiro_crew.dashboard.listener_guard import (  # noqa: F401
 from kiro_crew.dashboard.loop_watchdog import LoopStallWatchdog  # noqa: F401
 from kiro_crew.dashboard.loop_watchdog import (  # noqa: F401
     PAGING_GRACE_MAX_SECS_MACOS,
+    host_memory_stalled,
     read_loop_pageins_under_pressure,
 )
 from kiro_crew.dashboard.origin import (  # noqa: F401
@@ -191,15 +205,26 @@ from kiro_crew.dashboard.refresh_tokens import bears_session_cookie_for_host  # 
 from kiro_crew.dashboard.relay_headers import relay_header_strip_middleware  # noqa: F401
 from kiro_crew.dashboard.routes import register_all
 from kiro_crew.dashboard.server_internal_paths import (  # noqa: F401
-    _CSRF_SAFE_METHODS,
     _MIXED_INTERNAL_API_PATHS,
-    _PRE_AUDIT_DENY_STATUSES,
     _STRICT_INTERNAL_API_PATHS,
+)
+from kiro_crew.dashboard.server_listener_values import (  # noqa: F401
+    _CLIENT_MAX_SIZE,
+    _CSRF_SAFE_METHODS,
+    _MAX_HEADER_FIELD_SIZE,
+    _PRE_AUDIT_DENY_STATUSES,
+    _TIME_WAIT_BUDGET_SECS,
     _VIA_PROXY_SUFFIX,
+    _WSAEACCES,
+    AMBIGUOUS_LOOPBACK_HOSTS,
+    SECONDARY_LOOPBACK_FOR,
 )
 from kiro_crew.dashboard.server_response_headers import (  # noqa: F401
+    _BASE_CSP,
     _IMMUTABLE_CACHE_CONTROL,
     _IMMUTABLE_PATH_PREFIXES,
+    _INSTANCES_FRAME_SRC_EXTRA,
+    _LOOPBACK_FRAME_SRC,
     _NO_STORE_CACHE_CONTROL,
     _PERMISSIONS_POLICY,
     _PNA_REQUEST_HEADER,
@@ -212,6 +237,7 @@ from kiro_crew.dashboard.server_response_headers import (  # noqa: F401
 )
 from kiro_crew.dashboard.server_runtime import api_entrypoint as _owner_api_entrypoint
 from kiro_crew.dashboard.server_runtime import app_platform as _owner_app_platform
+from kiro_crew.dashboard.server_runtime import boot_files as _owner_boot_files
 from kiro_crew.dashboard.server_runtime import browser_lifecycle as _owner_browser_lifecycle
 from kiro_crew.dashboard.server_runtime import config_watch as _owner_config_watch
 from kiro_crew.dashboard.server_runtime import crewmate_prune as _owner_crewmate_prune
@@ -232,6 +258,7 @@ from kiro_crew.dashboard.server_runtime import security_middleware as _owner_sec
 from kiro_crew.dashboard.server_runtime import service_hooks as _owner_service_hooks
 from kiro_crew.dashboard.server_runtime import session_restore as _owner_session_restore
 from kiro_crew.dashboard.server_runtime import skill_learning as _owner_skill_learning
+from kiro_crew.dashboard.server_runtime import start_around_tabs as _owner_start_around_tabs
 from kiro_crew.dashboard.server_runtime import static_assets as _owner_static_assets
 from kiro_crew.dashboard.server_runtime import stt_hooks as _owner_stt_hooks
 from kiro_crew.dashboard.server_runtime import tunnel as _owner_tunnel
@@ -240,15 +267,21 @@ from kiro_crew.dashboard.server_runtime.api_entrypoint import (  # noqa: F401
     start_api_server,
 )
 from kiro_crew.dashboard.server_runtime.app_platform import (  # noqa: F401
+    _app_hook_services,
     _apply_builtin_adoptions,
     _kick_app_backend_backstop,
+    _kick_app_start,
     _kick_builtin_adoption_staging,
     _kick_default_app_installs,
     _kick_interrupted_update_sweep,
-    _reconcile_app_resources,
-    _start_app_backends,
+    _retire_migrated_builtins,
+    _settle_apps,
     _warm_builtin_app_names,
     _warm_materialized_agents,
+)
+from kiro_crew.dashboard.server_runtime.boot_files import (  # noqa: F401
+    _install_deploy_skills,
+    _load_dashboard_records,
 )
 from kiro_crew.dashboard.server_runtime.browser_lifecycle import (  # noqa: F401
     _register_browser_harness_lifecycle,
@@ -268,6 +301,7 @@ from kiro_crew.dashboard.server_runtime.crewmate_prune import (  # noqa: F401
     await_crewmate_prune_settled,
 )
 from kiro_crew.dashboard.server_runtime.diagnostics import (  # noqa: F401
+    _kick_ready_records,
     _precompute_telemetry,
     _register_diag_recorder_shutdown,
     _start_diag_recorder,
@@ -277,6 +311,7 @@ from kiro_crew.dashboard.server_runtime.heartbeat import (  # noqa: F401
     _open_loop_watchdog,
     _register_watchdog_shutdown,
     _report_prior_crash_dump,
+    _spawn_watchdog_reasons,
     _start_loop_heartbeat,
 )
 from kiro_crew.dashboard.server_runtime.inherited_trust import (  # noqa: F401
@@ -295,6 +330,9 @@ from kiro_crew.dashboard.server_runtime.listener import (  # noqa: F401
     _export_bound_port,
     _export_reserved_bind_evidence,
     _holds_every_loopback_family,
+    _host_lacks_address,
+    _is_windows_port_refusal,
+    _log_port_refused,
     _log_port_still_in_use,
     _port_wait_message,
     _register_unix_socket_cleanup,
@@ -308,15 +346,25 @@ from kiro_crew.dashboard.server_runtime.listener import (  # noqa: F401
     _start_unix_site,
 )
 from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
+    _arm_entry_listener_guards,
     _arm_listener_guard,
     _arm_secondary_listener_guard,
+    _close_entry_port,
+    _entry_listener_probe,
+    _listener_closed_before_arming,
+    _listener_lost,
+    _listener_restored,
     _live_sibling_port,
+    _login_host_lock,
+    _loopback_literal,
     _note_listener_sidecar,
+    _reclose_entry_listeners,
     _reconcile_listener_publication,
     _register_listener_guard_shutdown,
     _republish_listener_sidecar,
     _request_listener_lost_exit,
     _secondary_listener_given_up,
+    _sync_login_host,
     _withdraw_listener_sidecar,
     _write_instance_credentials,
     _write_secret_file,
@@ -324,6 +372,8 @@ from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
 from kiro_crew.dashboard.server_runtime.maintenance import (  # noqa: F401
     _kick_connections_warm_scavenge,
     _kick_display_verdicts,
+    _kick_driver_removal,
+    _kick_kiro_cli_carry_over,
     _kick_knowledge_orphan_reclaim,
     _kick_local_decision_model,
     _kick_otel_crew_log_subscriber,
@@ -347,6 +397,7 @@ from kiro_crew.dashboard.server_runtime.middleware_chain import (  # noqa: F401
     _insert_lts_gate,
     _install_api_middlewares,
     _install_dashboard_middlewares,
+    _relay_origin_middleware,
     _resolve_tailnet_trust,
     _tailnet_origin_enabled,
 )
@@ -389,14 +440,14 @@ from kiro_crew.dashboard.server_runtime.security_middleware import (  # noqa: F4
     _make_deny_audit_middleware,
     _make_host_validation_middleware,
     _mixed_internal_api_paths,
+    _strict_internal_api_paths,
     _would_soften_a_strict_path,
     audit_actor,
     build_host_canonical_redirect,
 )
 from kiro_crew.dashboard.server_runtime.service_hooks import (  # noqa: F401
     _register_kiro_service_shutdown,
-    _start_remote_puller,
-    _stop_remote_puller,
+    _sweep_remote_closes,
     _wire_status_delta_sink,
 )
 from kiro_crew.dashboard.server_runtime.session_restore import (  # noqa: F401
@@ -408,9 +459,15 @@ from kiro_crew.dashboard.server_runtime.skill_learning import (  # noqa: F401
     _register_lesson_change_hook,
     _register_pending_skill_hooks,
 )
+from kiro_crew.dashboard.server_runtime.start_around_tabs import (  # noqa: F401
+    _run_start_passes,
+    _start_after_tabs,
+    _start_beside_tabs,
+)
 from kiro_crew.dashboard.server_runtime.static_assets import (  # noqa: F401
     _dist_file_handler,
     _is_anchored,
+    _register_build_folders,
     _register_dist_static_routes,
     _resolve_dist_file,
     _serve_dist_file,
@@ -430,35 +487,43 @@ from kiro_crew.dashboard.server_runtime.tunnel import (  # noqa: F401
 )
 from kiro_crew.dashboard.server_runtime.workflow_startup import (  # noqa: F401
     _initialize_workflow_service,
+    _install_kas_workflow_hooks,
     _kick_workflow_initialization,
     _register_workflow_lifecycle,
+    workflow_not_ready,
 )
 from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware  # noqa: F401
 from kiro_crew.dashboard.slowloris import (  # noqa: F401
     build_hardened_runner,
     reject_compressed_body_middleware,
 )
-from kiro_crew.dashboard.state import _DEFAULT_PORT, DashboardState
+from kiro_crew.dashboard.state import (  # noqa: F401
+    _DEFAULT_PORT,
+    DashboardState,
+    _load_notifications,
+    hold_file_to_ring,
+)
 from kiro_crew.dashboard.token_auth import (  # noqa: F401
     _cookie_port_from_host,
     _is_spa_shell_request,
     internal_path_matches,
     is_csrf_exempt,
-    register_app_window_paths,
+    is_pane_relay_bypass,
+    redact_capability_in_path,
     token_auth_middleware,
     token_embed_parent_port,
     warm_auth_singletons,
 )
-from kiro_crew.deploy import _register_core_skills as _register_deploy_skills
+from kiro_crew.deploy import _register_core_skills as _register_deploy_skills  # noqa: F401
 from kiro_crew.deploy.handlers import register_routes as _register_deploy_routes
 from kiro_crew.executors import static_asset_executor  # noqa: F401
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.hooks import ScriptHookStore, set_global_hook_store
 from kiro_crew.instances import run_marker  # noqa: F401
-from kiro_crew.instances.registry import InstancesRegistry  # noqa: F401
+from kiro_crew.instances.registry import InstanceDisabledError, InstancesRegistry  # noqa: F401
 from kiro_crew.instances.ssh_tunnel_manager import SshTunnelManager, TunnelState  # noqa: F401
 from kiro_crew.lesson_events import set_lessons_changed_hook  # noqa: F401
-from kiro_crew.mate_config_migration import migrate_existing_crewmates
+from kiro_crew.mate_config_migration import migrate_existing_crewmates  # noqa: F401
 from kiro_crew.mcp_gateway.socketsec import chmod_socket_0600  # noqa: F401
 from kiro_crew.metrics.http_metrics import (  # noqa: F401
     make_route_latency_middleware,
@@ -484,14 +549,17 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls  # n
 from kiro_crew.security.argv_floor import warm_own_host_names  # noqa: F401
 from kiro_crew.sel import sel, sel_is_warm, warm_sel_singleton  # noqa: F401
 from kiro_crew.sel_request_provenance import bind_request_forwarded  # noqa: F401
+from kiro_crew.session_memory_guard_hold import TreeHold  # noqa: F401
 from kiro_crew.skill_usage import register_skill_read_observer
 from kiro_crew.skills import (  # noqa: F401
     SkillsLoader,
     set_pending_consumed_hook,
     set_pending_staged_hook,
 )
+from kiro_crew.skills_drafting import set_skill_drafting_hook  # noqa: F401
 from kiro_crew.stall_attribution import attribute_dump, describe  # noqa: F401
 from kiro_crew.tunnel.setup import setup_tunnel  # noqa: F401
+from kiro_crew.update_boot_apply import hosted_by_desktop  # noqa: F401
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard._types import (  # noqa: F401
@@ -504,27 +572,16 @@ if TYPE_CHECKING:
         SubagentManager,
         TaskRunner,
     )
+    from kiro_crew.dashboard.first_stage import FirstStage
+    from kiro_crew.dashboard.low_battery_notice import LowBatteryNotifier  # noqa: F401
     from kiro_crew.dashboard.ssm_gate import GateRef as SsmGateRef
     from kiro_crew.dashboard.tailnet_direct import DirectGate, GateRef  # noqa: F401
     from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
 
-# aiohttp's static file handler uses its own ``mimetypes.MimeTypes()`` instance
-# (``aiohttp.web_fileresponse.CONTENT_TYPES``) which does NOT load the system
-# mime.types database.  Font extensions are missing from the built-in Python
-# fallback, so aiohttp returns ``application/octet-stream`` for .woff/.woff2/.ttf.
-# Register the correct font MIME types into that singleton at import time so ALL
-# static routes (including ``/fonts``) serve proper Content-Type headers.
-# aiohttp 3.9 has no such table (None here) and guesses with the stdlib's module table.
-from kiro_crew.dashboard.dist_file_response import _AIOHTTP_CONTENT_TYPES
-
-(_AIOHTTP_CONTENT_TYPES or mimetypes).add_type("font/woff", ".woff")
-(_AIOHTTP_CONTENT_TYPES or mimetypes).add_type("font/woff2", ".woff2")
-(_AIOHTTP_CONTENT_TYPES or mimetypes).add_type("font/ttf", ".ttf")
-
 logger = logging.getLogger(__name__)
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
-_DIST_DIR = _STATIC_DIR / "dist"
+_DIST_DIR = served_dist.dist_dir()
 
 # How often the prevent-sleep poll re-evaluates whether the host should be kept
 # awake. It only needs to beat OS idle-sleep timers (minutes), so a coarse
@@ -564,112 +621,6 @@ _TAILNET_AWAKE_TTL_SECS = 60.0
 _tailnet_awake_cache: tuple[float, bool] = (0.0, False)
 
 
-# Base Content-Security-Policy applied to all dashboard responses.
-# See ``_apply_security_headers`` for the full rationale and the
-# instances-mode ``frame-src`` extension.
-_BASE_CSP = (
-    "default-src 'self'; "
-    # https://esm.sh: MCP App (SEP-1865) srcdoc iframes INHERIT this header
-    # CSP (a srcdoc document has no HTTP response of its own), and the real
-    # excalidraw/pdf MCP apps load their ESM runtime (React, @excalidraw/…)
-    # from esm.sh via importmap. Without these allowances the app's module
-    # imports are blocked no matter what the per-app srcdoc <meta> CSP says
-    # (when two policies apply, the most restrictive wins per directive).
-    # Same pattern as the widget CDN allowances (tailwind/jsdelivr/cdnjs).
-    # 'wasm-unsafe-eval': the Pierre highlight workers tokenize with the
-    # shiki-wasm engine (website/src/pierre/config.ts, PIERRE_REGEX_ENGINE —
-    # chosen there because the JS engine has no backtracking ceiling and a
-    # pathological grammar match kills the renderer as a cage OOM).
-    # WebAssembly.compile/instantiate requires this source expression in the
-    # executing context's script-src, and a same-origin worker takes its CSP
-    # from its own script RESPONSE — this header — not from the document that
-    # spawned it. Without it the tokenizer worker's WASM instantiation is
-    # refused and every diff surface dies on first highlight. It permits ONLY
-    # WebAssembly compilation, never JS eval ('unsafe-eval' stays out).
-    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' "
-    "https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com "
-    "https://esm.sh; "
-    # The UI's two brand faces (Space Grotesk, JetBrains Mono) are served from
-    # this origin (website/src/assets/fonts/, hashed into /assets/ by Vite), so
-    # style-src and font-src name no third-party font host; 'self' covers them.
-    "style-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net "
-    "https://esm.sh; "
-    "img-src 'self' data: blob: https:; "
-    "font-src 'self' data: https://esm.sh; "
-    # Loopback http(s) origins ({connect_src_extra}) mirror the frame-src note
-    # below: WebPreviewPanel does not merely FRAME the local dev server, it also
-    # polls it with a no-cors `fetch` liveness probe (a cross-origin iframe
-    # cannot report that its server died). Framing without connecting made that
-    # probe throw on every tick, so two strikes flipped a perfectly healthy
-    # preview to "server stopped responding" and unmounted the iframe. The
-    # probe is no-cors, so no response data is ever readable — this admits the
-    # reachability check only, and to the same origins frame-src already allows.
-    "connect-src 'self' ws://localhost:* ws://127.0.0.1:* "
-    "https://esm.sh{connect_src_extra}; "
-    "media-src 'self' blob:; "
-    "worker-src 'self' blob:; "
-    # https://*.cloudfront.net: live preview iframes for deployed webapp
-    # artifacts (WebAppArtifactCard / WebAppThumb). The artifact-deploy
-    # contract only ever produces `<dist-id>.cloudfront.net` URLs; the FE
-    # additionally gates on that exact host shape (framablePreviewUrl) so a
-    # crafted webapp_metadata URL on any other host is never framed.
-    # http://127.0.0.1:* / http://localhost:*: the Web Preview panel
-    # (WebPreviewPanel) frames a local dev/static server. Always admitted so
-    # the feature works in the packaged dashboard, not only in instances mode.
-    # The panel isolates the preview host from the dashboard host
-    # (isolatePreviewHost) so host-scoped dashboard cookies are never sent to
-    # the framed server. The *.localhost tunnel wildcard stays instances-gated.
-    "frame-src 'self' blob: https://*.cloudfront.net{frame_src_extra}; "
-    # form-action does not fall back to default-src, so without it an injected
-    # <form> could post to any host. Every dashboard form posts to its own origin.
-    "object-src 'none'; base-uri 'self'; form-action 'self'; "
-    "frame-ancestors {frame_ancestors}"
-)
-
-# Loopback preview origins — always framable AND connectable (see the
-# frame-src / connect-src notes above). Aligned with the URLs
-# WebPreviewPanel.normalizeUrl accepts: http+https on every loopback host, so a
-# preview never renders blank due to a CSP-blocked frame, nor gets declared
-# unreachable due to a CSP-blocked liveness probe.
-#
-# IPv6 loopback ([::1]) is deliberately OMITTED. A CSP host-source that pairs a
-# bracketed IPv6 literal with a wildcard port — `http://[::1]:*` — is invalid
-# per the CSP grammar, so Chromium drops that ENTIRE source and logs
-# "contains an invalid source: 'http://[::1]:*'". Because the source was being
-# dropped anyway, `[::1]:*` never actually admitted anything; removing it is
-# behaviour-preserving for IPv4 loopback (127.0.0.1 / localhost / 0.0.0.0, whose
-# non-bracketed literals accept a wildcard port) and only silences the console
-# error the pet page surfaced. There is no wildcard-port form Chromium accepts
-# for a bracketed IPv6 host, so IPv6 loopback preview cannot be expressed here
-# without pinning a specific port — which the arbitrary-port preview use case
-# rules out.
-# The client mirrors this set in `isEmbeddableLoopbackOrigin`
-# (website/src/lib/tunnelOrigin.ts) to decide, before mounting a remote-crew
-# pane, whether the dashboard's own origin can embed it. Edit the two in step:
-# admitting a new frame-src origin here (e.g. [::1] or https *.localhost) while
-# the client stays unchanged leaves the pane silently refused on an origin the
-# server now allows.
-_LOOPBACK_FRAME_SRC = (
-    " http://127.0.0.1:* http://localhost:* http://0.0.0.0:*"
-    " https://127.0.0.1:* https://localhost:* https://0.0.0.0:*"
-)
-# Additional tunnel wildcard, only when the instances feature is enabled.
-# Mirrored client-side in isEmbeddableLoopbackOrigin (see above).
-_INSTANCES_FRAME_SRC_EXTRA = " http://*.localhost:*"
-
-# Max size of a single incoming HTTP header field, raised from aiohttp's
-# 8190-byte default. Browser cookies are not port-isolated (RFC 6265), so on
-# 127.0.0.1 the per-port mc_token_<port>/mc_refresh_<port> cookies of every
-# gateway instance pile up in one shared Cookie header. At the 8190 default
-# that header crosses the limit after ~16 ports and aiohttp's C parser rejects
-# the request with 400 LineTooLong BEFORE any handler runs — so the request
-# that would prune the jar can never execute. This headroom lets an oversized
-# request reach the handler, which then expires the other-port cookies (see
-# refresh_tokens.foreign_port_cookies) so the jar self-trims. 32 KiB stays well
-# under a DoS-relevant size while covering ~60 accumulated ports plus other
-# request headers.
-_MAX_HEADER_FIELD_SIZE = 32 * 1024
-
 # Upper bound on the tunnel teardown at shutdown. The provider behind the
 # ``TunnelProvider`` seam may talk to a remote control plane (or supervise a
 # child process), so an unbounded await here could hang ``runner.cleanup()``
@@ -689,24 +640,7 @@ APP_WINDOW_URL_PREFIX = "app-windows"
 _APP_WINDOWS_SUBDIR = "src/apps"
 
 
-# Windows TcpTimedWaitDelay default: remnant connections from the previous
-# generation pin the port for up to 4 minutes, during which an exclusive
-# (SO_EXCLUSIVEADDRUSE) bind is refused. The reservation ladder stretches to
-# this budget ONLY on Windows and ONLY when the reclaim probe found no live
-# holder — see _reserve_dashboard_port.
-_TIME_WAIT_BUDGET_SECS = 240
-
-
-SECONDARY_LOOPBACK_FOR = {"127.0.0.1": "::1", "::1": "127.0.0.1"}
-
-#: Hostnames that name a SET of loopback listeners rather than one, so reaching
-#: them can land on either family. The client side keeps the same list
-#: (``AMBIGUOUS_LOOPBACK_NAMES`` in ``website/electron/local-token.js``), because
-#: both sides answer the same question: may a credential be sent to this host?
-AMBIGUOUS_LOOPBACK_HOSTS = frozenset({"localhost", "kirocrew.localhost"})
-
-
-_UNATTENDED_EXPIRY_TITLE = "🔒 Auto-approve expired while an unattended run was in progress"
+_UNATTENDED_EXPIRY_TITLE = "Auto-approve expired while an unattended run was in progress"
 
 
 # How long a mutating request waits for the startup crewmate prune before it is
@@ -721,7 +655,8 @@ _CREWMATE_PRUNE_GATE_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 #: pure read either: it calls ``MemberEventLogService.ensure`` for every row
 #: and ``reconcile_member_config`` appends to the member log. Every
 #: ``/api/members`` route (and its Crew API twin) reaches the same rows, so both wait.
-_CREWMATE_PRUNE_GATE_HELD_PREFIXES = ("/api/members", "/v1/crew/owner/bots")
+#: ``/v1/crew/bots`` lists the same rows to an app and waits for the same reason.
+_CREWMATE_PRUNE_GATE_HELD_PREFIXES = ("/api/members", "/v1/crew/owner/bots", "/v1/crew/bots")
 
 
 # Strong references to in-flight warm tasks, so the loop cannot collect one
@@ -750,15 +685,40 @@ async def start_dashboard(
     defer_channel_agent_resume: bool = False,
     schedule_memory_preparation: "Callable[[DashboardState], asyncio.Task[None] | None] | None" = None,
     approval_mode: str | None = None,
+    headless: bool = False,
+    gateway_approval_mode: str = "",  # --approval, else agent.approval_mode
+    agent_specs_ready: "Callable[[], Awaitable[None]] | None" = None,
+    on_page_ready: "Callable[[int], None] | None" = None,
+    on_serving: "Callable[[web.AppRunner, DashboardState, int], None] | None" = None,
+    restore_in_background: bool = False,
+    listener: "FirstStage | None" = None,
 ) -> tuple[web.AppRunner, DashboardState]:
-    """Start the dashboard web server.  Returns ``(runner, state)``."""
+    """Start the dashboard web server.  Returns ``(runner, state)``.
+
+    *headless* serves the API alone (``dashboard/headless.py``). *agent_specs_ready*
+    waits for the gateway's agent specs (``slack.gateway_runtime.spec_boot``); nothing
+    above that wait may read a spec or start a child that does. *on_page_ready* gets the
+    bound port once a page has saved chats to show (``dashboard/page_open.py``).
+    *on_serving* gets what this will return, and the bound port, as soon as the listener
+    accepts, for a stop that comes before it returns (``slack.gateway_runtime.start_stop``).
+
+    With *restore_in_background* this returns, and the server is ready, once the chats on
+    screen are back. The caller must then wait for ``tab_restore.wait_until_over`` before
+    it starts anything that works without a person. Without it every chat is back.
+
+    *listener* is a staged start's: it is bound, published and guarded, and answers a page
+    already (``dashboard/first_stage.py``). This start uses it instead of its own, with the
+    dashboard state it reads the saved chats from, and the application built here answers
+    nothing until it takes over, once the chats on screen are back.
+    """
     # Channels retain this same runner on the gateway, independently of state.
     # Close shared admission before the first startup await, not just the UI pointer.
     if task_runner is not None:
         task_runner.defer_workflow_attachment()
-    # The generated service marker describes this launch, not every process the
-    # dashboard may later spawn. Snapshot it before starting app backends or
-    # child terminals, then use only that snapshot to choose the watchdog grace.
+    # The service and supervised markers describe this launch, not every
+    # process the dashboard may later spawn. Snapshot them before starting app
+    # backends or child terminals, then use only that snapshot to choose the
+    # watchdog grace.
     _launch_environment = consume_managed_service_launch_environment()
 
     # Auto-create consolidator if conversation_log available but no consolidator
@@ -767,23 +727,45 @@ async def start_dashboard(
             sessions, lessons, context_builder, conversation_log
         )
 
-    state = DashboardState(
-        sessions=sessions,
-        crons=crons,
-        lessons=lessons,
-        start_time=time.time(),
-        subagents=subagents,
-        context_builder=context_builder,
-        conversation_log=conversation_log,
-        consolidator=consolidator,
-        task_runner=task_runner,
-        slack_client=slack_client,
-        owner_id=owner_id,
-    )
-    # Before anything can serve a request: until _restore_dashboard_sessions has
-    # rebuilt the slot set, a list read here would be missing every tab it has
-    # not reached yet.
-    state.begin_slot_list_rebuild()
+    if listener is None:
+        state = DashboardState(
+            sessions=sessions,
+            crons=crons,
+            lessons=lessons,
+            start_time=time.time(),
+            subagents=subagents,
+            context_builder=context_builder,
+            conversation_log=conversation_log,
+            consolidator=consolidator,
+            task_runner=task_runner,
+            slack_client=slack_client,
+            owner_id=owner_id,
+            # Off-loop: a file no trim has reached can be far past its cap.
+            notifications=await asyncio.to_thread(_load_notifications),
+        )
+    else:
+        # The one its page reads its chats from already.
+        state = listener.dashboard_state
+        state.attach_services(
+            sessions=sessions,
+            crons=crons,
+            lessons=lessons,
+            subagents=subagents,
+            context_builder=context_builder,
+            consolidator=consolidator,
+            task_runner=task_runner,
+            slack_client=slack_client,
+        )
+    state.gateway_approval_mode = gateway_approval_mode  # a model's workflow start reads it
+    if listener is None:  # else it has begun (``first_stage_chat.open_state``)
+        # Before anything can serve a request: until _restore_dashboard_sessions has
+        # rebuilt the slot set, a list read here would be missing every tab it has
+        # not reached yet.
+        state.begin_slot_list_rebuild()
+    from kiro_crew.dashboard.chat_trust_restart import expect_record
+
+    # Likewise: until the restore arms the chats record, a widening pick is refused.
+    expect_record(state)
 
     # --- Pending-skill approval notifications ---
     _register_pending_skill_hooks(state)
@@ -792,6 +774,9 @@ async def start_dashboard(
 
     state._hook_store = ScriptHookStore()
     set_global_hook_store(state._hook_store)
+    from kiro_crew.dashboard.handlers._shared import install_hook_scope_projects
+
+    install_hook_scope_projects(state)
 
     # Credit the skill-usage ledger for skill bodies the model reads directly
     # (a file-read tool or `cat`), which bypass the loader entirely.
@@ -817,14 +802,7 @@ async def start_dashboard(
     # no dashboard turn passes
     state.wire_session_release_listener()
 
-    app = web.Application(
-        client_max_size=60 * 1024 * 1024
-    )  # 60 MB: covers a 50 MB BUFFERED upload + multipart overhead. NOT a
-    # ceiling on every upload: aiohttp enforces this in Request.read()/.post(),
-    # not on the streaming multipart() reader, so the video path in
-    # handlers/files.py streams past it under its own _MAX_VIDEO_UPLOAD_BYTES
-    # (pinned by test_streaming_bypasses_the_app_client_max_size). Reading this
-    # number as a global request cap is the false invariant to avoid.
+    app = web.Application(client_max_size=_CLIENT_MAX_SIZE)
     app["state"] = state
 
     # Bind the serving loop once, here: this runs ON that loop, so every
@@ -836,13 +814,6 @@ async def start_dashboard(
     crewmate_feed.start(state)  # the goal and waiting folds a crewmate's page reads
     # The roster's has_goal / heartbeat_on re-read after every goal write.
     members_roster_goals.start_roster_refresh(state)
-    # Voice settings live in slack/handler's module state and are otherwise
-    # loaded only on the Slack startup path (set_orch_cfg) — without this a
-    # dashboard-only gateway (no Slack tokens) resets TTS to defaults on
-    # every restart (see load_voice_reply_config).
-    from kiro_crew.slack.handler import load_voice_reply_config
-
-    await asyncio.to_thread(load_voice_reply_config)
     # ── Tunnel teardown (FIRST cleanup hook, deliberately) ───────────────────
     # aiohttp dispatches ``on_cleanup`` in registration order and gateway
     # shutdown has a hard deadline, so this is registered ahead of every other
@@ -868,6 +839,9 @@ async def start_dashboard(
         )
     app["kiro_prerequisite_service"] = kiro_prerequisite_service
     state.kiro_prerequisite_service = app["kiro_prerequisite_service"]
+    from kiro_crew.dashboard import usage_limit_refresh
+
+    usage_limit_refresh.bind(state)  # the usage read a Kiro 402 waits for, before any poll
     # LTS build only: the gate starts open on that sign-in and closes if
     # it is lost. The middleware chain installed below reads it.
     from kiro_crew.dashboard.lts_gate_middleware import (
@@ -900,22 +874,7 @@ async def start_dashboard(
     # task step, a channel turn or a cron run cannot reuse a session left on a
     # previous Kiro account. The dashboard chat turn runs its own check.
     install_acquire_identity_check(state)
-    # Probe Kiro readiness during boot rather than on the dashboard's first
-    # status request: the cold probe spawns sandboxed CLI subprocesses and can
-    # take seconds, which is what made the first-run setup chrome visible to
-    # returning users. Fire-and-forget — a warm-up is never a boot dependency,
-    # and the task is cancelled by the service's shutdown hook.
-    app["kiro_prerequisite_service"].warm_up()
-    state.load_folders()
-    # Off-loop: a large cron_folders.json would otherwise block the event
-    # loop with synchronous file I/O + JSON parsing during startup.
-    await asyncio.to_thread(state.load_cron_folders)
-    # Off-loop: a large chat_pins.json must not block the event loop at startup.
-    await asyncio.to_thread(state.load_chat_pins)
-    # Off-loop: load_tags runs a synchronous save_tags() during load (status
-    # back-fill / seed) which fsyncs on the event loop; a large tags.json —
-    # including preserved-but-malformed rows — must not stall startup.
-    await asyncio.to_thread(state.load_tags)
+    await _load_dashboard_records(state)
     app["port"] = port
     app["dashboard_url"] = dashboard_url
 
@@ -924,12 +883,26 @@ async def start_dashboard(
     # whole gateway (see test_wire_status_delta_sink_registers_and_cleans_up).
     _wire_status_delta_sink(app, state)
 
-    _precompute_telemetry(state)
+    # The last step that reads and writes no agent spec is above. Adoption, the app
+    # pass and every child below use the specs, or the mcp.json the rebuild merged.
+    if agent_specs_ready is not None:
+        await agent_specs_ready()
+
+    # Probe Kiro readiness now, not on the first status request: the cold probe spawns
+    # sandboxed CLI children and can take seconds. Fire-and-forget: never a boot
+    # dependency, and the service's shutdown hook cancels it.
+    app["kiro_prerequisite_service"].warm_up()
 
     # Former built-in adoption, BEFORE any route is registered: a released wheel
     # copy must not mount its routes beside the adopted one (app-kit-platform.md
     # § Former built-in adoption).
-    await _apply_builtin_adoptions(app)
+    await _apply_builtin_adoptions()
+
+    # Read the spec folders for the materialized-agent snapshot while the routes are
+    # registered. Awaited before ``_settle_apps``, the next step that writes them.
+    _agents_warm = asyncio.create_task(_warm_materialized_agents())
+    state._background_tasks.add(_agents_warm)
+    _agents_warm.add_done_callback(state._background_tasks.discard)
 
     # MCP tool routes (shared with start_api_server)
     _register_mcp_routes(app)
@@ -962,39 +935,16 @@ async def start_dashboard(
     # dirs, which must not block the event loop during startup.
     await asyncio.get_running_loop().run_in_executor(subprocess_executor(), register_builtin_apps)
 
-    # Warm the gate's builtin app names and the materialized-agent snapshot, then
-    # reconcile every enabled app's resources; each runs its I/O on the executor.
+    # Warm the gate's builtin app names on the executor. Enabled apps' resources are
+    # reconciled once, after each app's vet, by ``vet_enabled_apps`` (``_settle_apps``
+    # below).
     await _warm_builtin_app_names()
-    await _warm_materialized_agents()
-    await _reconcile_app_resources()
-
-    # One-time migration: disable stale deploy_web builtin installs (now core module).
-    # Idempotent — logs once and silently succeeds if already gone.
-    # R34 F1: the cleanup reads/deletes files under the data dir — run it off
-    # the event loop so wedged filesystem I/O cannot block gateway startup.
-    from kiro_crew.apps.builtins import _MIGRATED_BUILTINS
-
-    def _run_migrated_cleanup() -> None:
-        for _migrated in _MIGRATED_BUILTINS:
-            try:
-                _result = cleanup_migrated_builtin(_migrated)
-                if not _result.ok:
-                    logger.warning(
-                        "migrated builtin cleanup failed for %s: %s", _migrated, _result.error
-                    )
-                elif _result.message and "cleaned up" in _result.message:
-                    logger.info("migrated builtin cleanup: %s — %s", _migrated, _result.message)
-            except Exception:  # noqa: BLE001
-                logger.debug("migrated builtin cleanup skipped for %s", _migrated)
-
-    await asyncio.to_thread(_run_migrated_cleanup)
+    await _retire_migrated_builtins()
 
     # Core deploy module routes (folded from deploy_web app)
     _register_deploy_routes(app)
 
-    # Core deploy skills — symlink into <home>/skills/ so the agent can load them.
-    # Offloaded: copytree/rmtree/stat are blocking filesystem calls.
-    await asyncio.to_thread(_register_deploy_skills)
+    await _install_deploy_skills()
 
     # Knowledge Library. ``setup_knowledge_routes`` reads the lazy store, whose
     # constructor prepares and opens SQLite files (owner-only preparation,
@@ -1012,31 +962,61 @@ async def start_dashboard(
     # gateway restart.
     setup_link_meta_routes(app)
 
-    # Reserve the dashboard port BEFORE the app-backend boot pass below, and
+    # Reserve the dashboard port BEFORE any app backend is spawned, and
     # publish the reserved socket's REAL name as bound-port evidence (the
     # origin/proof injection in apps.backend is fail-closed on
     # KIROCREW_BOUND_PORT). Bound-and-LISTENING is the point: this gateway
     # OWNS the port kernel-hard — a squatter cannot overlap-bind it while
     # backends spawn trusting its value, which is what made exporting the mere
     # CONFIGURED port a credential-exposure window (a backend would present
-    # its X-App-Secret to whatever answered there). Nothing is served yet —
+    # its X-App-Secret to whatever answered there). Nothing is served yet:
     # connections queue in the backlog until the runner wraps this socket and
-    # starts accepting — so no HTTP lifecycle handler can race the boot pass,
-    # and an early child callback waits instead of being refused. Binding here
-    # also makes --port auto (port == 0) real before the spawn: every
-    # boot-spawned backend gets the true origin, fixed and auto alike.
-    _dashboard_sock = await _reserve_dashboard_port(bind_address_for(local_only), port)
+    # starts accepting, so no HTTP lifecycle handler can race _settle_apps.
+    # Binding here also makes --port auto (port == 0) real before the spawn:
+    # every boot-spawned backend gets the true origin, fixed and auto alike.
+    from kiro_crew.dashboard.headless import bind_address
+
+    state._bind_asked = bind_address(headless, bind_address_for(local_only))
     runner: web.AppRunner | None = None
+    if listener is None:
+        _dashboard_sock = await _reserve_dashboard_port(state._bind_asked, port)
+    else:
+        _dashboard_sock, runner = listener.sock, listener.runner
+        # Armed since its accept: whatever closes the listener stops them first.
+        listener.hand_over_to(state)
     try:
-        _bind_ip = _export_reserved_bind_evidence(_dashboard_sock)
+        _bind_ip = (
+            _export_reserved_bind_evidence(_dashboard_sock)
+            if listener is None
+            else listener.bind_ip
+        )
         # The port this gateway serves on. Under --port auto the requested port is
         # 0, which names no listener. app["port"] keeps the requested port because
         # it is the auth-cookie name fallback (mc_token_<port> when the Host header
         # has no port), and changing it would stop reading cookies set under it.
-        _served_port = port or _dashboard_sock.getsockname()[1]
+        _served_port = (
+            port or _dashboard_sock.getsockname()[1] if listener is None else listener.served_port
+        )
         app["served_port"] = _served_port
 
-        await _start_app_backends(app, state)
+        # Loaded here, so a dashboard.entry_port value that can never be served
+        # stops the start before any app is touched
+        # and before the gateway's own port serves. The bind, and its refusal of a
+        # port in use, stay in entry_gate.start after the gateway's own site.
+        # Off the loop: the load reads and validates config.json from disk.
+        _cfg = await asyncio.to_thread(KiroCrewConfig.load)
+        from kiro_crew.dashboard import entry_gate
+
+        # The SSM port counts only when its listener is configured to run.
+        _entry_ssm_port = (
+            _cfg.dashboard.shared_crew.ssm_port
+            if _shared_crew_preview and _cfg.dashboard.shared_crew.ssm
+            else None
+        )
+        entry_gate.configured_port(_cfg.dashboard.entry_port, _served_port, _entry_ssm_port)
+
+        await _agents_warm
+        await _settle_apps(app, state)
 
         # Edition-contributed dashboard routes + background services (CPP
         # DashboardContributor seam). The Default contributes nothing, so the public
@@ -1073,6 +1053,11 @@ async def start_dashboard(
         app.on_startup.append(_contrib_startup)
         app.on_cleanup.append(_contrib_shutdown)
 
+        # The registry loopback site has its own runner, stopped with this app.
+        from kiro_crew.dashboard import registry_loopback_boot as registry_loopback
+
+        registry_loopback.register_shutdown(app)
+
         # Static files — the React dist/ build, registered whether or not it is
         # built yet (each route resolves static/dist per request), then static/.
         _register_dist_static_routes(app, _DIST_DIR)
@@ -1098,9 +1083,9 @@ async def start_dashboard(
         # Off by default; resolved in a thread so the daemon call cannot stall the
         # loop; "" whenever Tailscale is absent, stopped, or produced nothing that
         # validated.
-        _cfg = KiroCrewConfig.load()
         _ts_cfg = _cfg.dashboard.tailscale
         _tailnet_host = await tailnet.resolve_tailnet_host(_ts_cfg.enabled)
+        _tailnet_https_port = _ts_cfg.https_port
         _tailnet_trust = await _resolve_tailnet_trust(_cfg)
         # Shared Crew: record the tailnet path. The middleware chain carries an
         # empty holder for the direct tailnet listener's gate (off by default);
@@ -1108,21 +1093,34 @@ async def start_dashboard(
         _direct: GateRef | None = None
         _ssm_ref: SsmGateRef | None = None
         if _shared_crew_preview:
-            from kiro_crew.dashboard import tailnet_direct_listener
-
             if _cfg.dashboard.shared_crew.ssm:
                 # Only an SSM-enabled launch loads the SSM modules before the bind.
                 from kiro_crew.dashboard import ssm_gate
 
                 _ssm_ref = ssm_gate.GateRef()
 
-            _direct = tailnet_direct_listener.prepare_at_start(
-                _cfg, host=_tailnet_host, trust=_tailnet_trust, local_only=local_only
-            )
+            from kiro_crew.dashboard import tailnet_direct_listener
+
+            if not headless:
+                _direct = tailnet_direct_listener.prepare_at_start(
+                    _cfg, host=_tailnet_host, trust=_tailnet_trust, local_only=local_only
+                )
+
+                async def _stop_direct_tls(_app: web.Application) -> None:
+                    if _direct is not None:
+                        await tailnet_direct_listener.stop_https_renewal(_direct)
+
+                app.on_cleanup.append(_stop_direct_tls)
+            else:
+                # Headless: the same tailnet path and access set, and no direct
+                # tailnet site. Its bind is loopback whatever local_only says.
+                tailnet_direct_listener.prepare_tailnet_path(
+                    _cfg, host=_tailnet_host, trust=_tailnet_trust, local_only=True
+                )
         if _tailnet_host:
             logger.info(
-                "tailnet access enabled: trusting origin https://%s (bind and auth unchanged)",
-                _tailnet_host,
+                "tailnet access enabled: trusting origin %s (bind and auth unchanged)",
+                tailnet.tailnet_https_origin(_tailnet_host, _tailnet_https_port),
             )
         # Keep the initial snapshot on both startup surfaces for compatibility.
         # Runtime-aware handlers read the mutable state installed below, which can
@@ -1133,25 +1131,35 @@ async def start_dashboard(
         # with, for handlers the middleware bypasses (POST /api/auth/refresh must
         # re-bind a rotated access token to the same verified peer identity).
         app["tailnet_trust"] = _tailnet_trust
+        # The pane-relay capability store's slot (RFC rfc-remote-crew-pane-relay),
+        # reserved while the app is built so its typed AppKey is never written
+        # after aiohttp freezes the application. The store is created on first
+        # use, so a gateway with the relay off imports and builds none of it.
+        from kiro_crew.dashboard.instance_pane_store_slot import PANE_STORE_SLOT_KEY, PaneStoreSlot
+
+        app[PANE_STORE_SLOT_KEY] = PaneStoreSlot()
         # The relay client's door into this app (dashboard/kiro_relay). Built off
         # unless tunnel.relay_enabled is set, and always off in an LTS build,
         # which ignores that local switch with the rest of the tunnel control. Either
         # way the ingress middleware hands every request that is not a verified
         # handover on to the client-sent relay-header strip.
-        from kiro_crew.edition_locks import relay_selected
-
-        app[RELAY_INGRESS_APP_KEY] = RelayIngress(
-            enabled=relay_selected(_cfg),
-            handle_email_domains=_cfg.tunnel.relay_handle_email_domains,
-        )
+        install_relay_ingress(app, _cfg)
         app["allowed_origins"] = build_allowed_origins(
-            port, local_only, configured_host, tailnet_host=_tailnet_host
+            port,
+            local_only,
+            configured_host,
+            tailnet_host=_tailnet_host,
+            tailnet_https_port=_tailnet_https_port,
         )
         if _served_port != port:
             # Added to the requested port's set, never in place of it, so nothing
             # the set admitted before is dropped.
             app["allowed_origins"] |= build_allowed_origins(
-                _served_port, local_only, configured_host, tailnet_host=_tailnet_host
+                _served_port,
+                local_only,
+                configured_host,
+                tailnet_host=_tailnet_host,
+                tailnet_https_port=_tailnet_https_port,
             )
         # Exposed to handlers (e.g. knowledge.pick_folder) that only make sense when
         # the browser and gateway are co-located on localhost.
@@ -1163,7 +1171,11 @@ async def start_dashboard(
         host_validation_middleware = _make_host_validation_middleware("dashboard_user")
         # Same factory as the headless server's barrier, so the CSRF exemption set is
         # one decision rather than two (see _make_csrf_middleware).
-        csrf_middleware = _make_csrf_middleware("dashboard_user")
+        # The listener holders are the ones token auth gets: on those listeners a
+        # bearer is not what admits the request, so it keeps the Origin check.
+        csrf_middleware = _make_csrf_middleware(
+            "dashboard_user", tailnet_direct=_direct, ssm_gate=_ssm_ref
+        )
         # Audit boundary for refusals raised before sel_audit_middleware runs. Same
         # factory as the headless server's, so the guarantee cannot hold on one
         # entrypoint and not the other (see _make_deny_audit_middleware).
@@ -1176,6 +1188,8 @@ async def start_dashboard(
         # keep blocking fs I/O off the event loop.
         _secret_path = data_home() / ".local_secret"
         _internal_secret = os.urandom(16).hex()
+        if listener is not None:
+            _internal_secret = listener.secret  # this run's too, and published already
         app["local_secret"] = _internal_secret
 
         host_canonical_redirect = _dashboard_canonical_redirect(local_only, state)
@@ -1192,6 +1206,15 @@ async def start_dashboard(
         # failed warm never blocks readiness.
         await warm_sel_singleton()
 
+        if headless:
+            from kiro_crew.dashboard.headless import HEADLESS_KEY
+
+            app[HEADLESS_KEY] = True
+
+        # The entry port's gate holder, empty until the port is bound after the
+        # gateway's own (dashboard/entry_gate.py).
+        _entry_ref = app[entry_gate.ENTRY_GATE_APP_KEY] = entry_gate.GateRef()
+
         # The ordered chain and the dashboard_url token-auth invariant live with the
         # headless chain in one owner, so the two cannot drift apart unseen.
         _install_dashboard_middlewares(
@@ -1205,6 +1228,7 @@ async def start_dashboard(
             local_only=local_only,
             tailnet_trust=_tailnet_trust,
             tailnet_host=_tailnet_host,
+            tailnet_https_port=_tailnet_https_port,
             configured_host=configured_host,
             dashboard_url=dashboard_url,
             tailnet_direct=_direct,
@@ -1220,6 +1244,7 @@ async def start_dashboard(
             enabled=_ts_cfg.enabled,
             initial_host=_tailnet_host,
             load_enabled=_tailnet_origin_enabled,
+            https_port=_tailnet_https_port,
         )
 
         # ── Loop stall watchdog and diagnostic recorder shutdown ─────────────────
@@ -1252,12 +1277,12 @@ async def start_dashboard(
         # Register the opt-in instances startup/cleanup hooks HERE, before
         # ``runner.setup()`` freezes the app's signal lists. See
         # ``_register_instances_hooks`` for why ordering matters.
-        # Remote dispatch (preview): stop the hub's background report puller on
-        # cleanup, before the instance tunnels and the crew-log drain it uses.
-        # Imports nothing here; the puller is started after bind, below.
-        app.on_cleanup.append(_stop_remote_puller)
-        _register_instances_hooks(app, state, _dashboard_sock.getsockname()[1])
+        _register_instances_hooks(app, state, _served_port)
         _register_browser_harness_lifecycle(app, state)
+        # Computer Use's driver child and private desktop stop with the gateway.
+        from kiro_crew.computer_use import lifecycle_hooks as _cu_lifecycle_hooks
+
+        _cu_lifecycle_hooks.register(app)
         _register_connections_warm_lifecycle(app, state)
         _register_workflow_lifecycle(app, state)
         _register_crewmate_prune_gate(app, state)
@@ -1267,47 +1292,111 @@ async def start_dashboard(
 
             lifecycle.install(app)
         _register_change_card_hook(app)
+        # Innermost: what only the Crew's owner may do (shared_crew.teammate_rules).
+        from kiro_crew.shared_crew import teammate_gate
+
+        teammate_gate.install(app)
 
         # Unix-socket cleanup hook — registered before runner.setup freezes the
-        # signal lists; the path itself only becomes known after the site starts
+        # signal lists; the path itself only becomes known as the site starts
         # (below), hence the holder indirection.
-        _unix_socket_holder: dict[str, Path | None] = {"path": None}
-        _register_unix_socket_cleanup(app, _unix_socket_holder)
+        _register_unix_socket_cleanup(app, {"path": None})
 
         # Hardened runner: bounds the request-line/header read time (slowloris /
         # CWE-400) and reaps idle keep-alive connections. See dashboard.slowloris.
         # max_field_size is raised from aiohttp's 8190 default so the accumulated
         # shared per-port cookie jar can't 400 at the parser before a handler
         # prunes it (see refresh_tokens.foreign_port_cookies).
-        runner = build_hardened_runner(app, max_field_size=_MAX_HEADER_FIELD_SIZE)
-        await runner.setup()
-        # Serve on the socket reserved BEFORE the app-backend boot pass (see
-        # _reserve_dashboard_port above): the socket is already listening, so
-        # SockSite.start()'s create_server re-listen is a harmless backlog update
-        # and starting to ACCEPT here drains any callbacks that queued during the
-        # pass. The origin evidence the backends were spawned with is this
-        # socket's own kernel-assigned name.
-        site = web.SockSite(runner, _dashboard_sock)
-        await site.start()
+        if listener is None:
+            runner = build_hardened_runner(app, max_field_size=_MAX_HEADER_FIELD_SIZE)
+            await runner.setup()
+            # Serve on the socket reserved above (_reserve_dashboard_port): it is
+            # already listening, so SockSite.start()'s create_server re-listen is a
+            # harmless backlog update. The origin evidence the app backends get is
+            # this socket's own kernel-assigned name.
+            site = web.SockSite(runner, _dashboard_sock)
+            await site.start()
+        else:
+            runner = listener.runner
+            await listener.runner.set_up_whole(app)
+        # The entry port, when the owner set one. Inside this guard: a port that
+        # cannot be bound stops the start, and the cleanup below closes what was
+        # opened.
+        _entry_sites = await entry_gate.start(
+            _entry_ref,
+            runner,
+            _cfg.dashboard.entry_port,
+            _served_port,
+            ssm_port=_entry_ssm_port,
+        )
     except BaseException:
-        # Every post-reservation failure must release both the app processes and
-        # the socket before another process can claim this trusted origin.
+        # Every post-reservation failure must give back what this start took before
+        # another process can claim its trusted origin: the apps it holds as starting,
+        # a backend a request started since the accept, and the socket.
+        if listener is not None:
+            listener.stop_guards()
         if runner is not None:
             with contextlib.suppress(Exception):
                 await runner.cleanup()
         with contextlib.suppress(Exception):
+            await boot_start.stop()
+        with contextlib.suppress(Exception):
             await _stop_spawned_backends()
         _dashboard_sock.close()
         raise
-    # After the bind, never on the boot path (no-new-work-on-gateway-boot-path):
-    # from here an app cron naming a missing folder creates it through the
-    # dashboard's own folder service. Boot-time registration stays read-only.
-    from kiro_crew.dashboard.handlers.cron_board import wire_app_cron_folder_creator
+    # From here an app a person enables creates the Schedule folder its cron names
+    # through the dashboard's own folder service. The apps' own start creates none.
+    from kiro_crew.dashboard.handlers.cron import wire_app_cron_folder_creator
 
     wire_app_cron_folder_creator(state)
     # The listener is up -- keep it up. One failed accept() on Windows would
     # otherwise close it for the life of the process (see listener_guard).
-    _arm_listener_guard(state, runner, site)
+    if listener is None:
+        _arm_listener_guard(state, runner, site)
+    _arm_entry_listener_guards(state, runner, _entry_sites, _entry_ref)
+    # The entry binds above are awaits, so a listener may have died before its
+    # guard was armed. Such a guard has no name to rebind: stop here, before
+    # anything is published. The gateway's own listener exits as a guard that
+    # cannot rebind does; an entry listener stops the start as an entry port that
+    # cannot be bound does.
+    _closed = _listener_closed_before_arming(state)
+    if _closed:
+        logger.critical(
+            "The %s listener closed during startup, before its guard was armed; "
+            "the gateway does not start",
+            "gateway's own" if _closed == "primary" else "entry port's",
+        )
+        # Before the first await: a guard still armed would rebind a listener
+        # while the cleanup closes it. Newest first; the cleanup hook's second
+        # stop of each guard does nothing.
+        for _armed in (
+            state._secondary_listener_guard,
+            *reversed(state._entry_listener_guards),
+            state._listener_guard,
+        ):
+            if _armed is not None:
+                _armed.stop()
+        with contextlib.suppress(Exception):
+            await runner.cleanup()
+        with contextlib.suppress(Exception):
+            await _stop_spawned_backends()
+        _dashboard_sock.close()
+        if _closed == "primary":
+            raise SystemExit(LISTENER_LOST_EXIT_CODE)
+        raise entry_gate.EntryPortError(
+            "an entry port listener closed before the gateway finished starting"
+        )
+    # The start is past the entry port: a note an earlier run left, saying the
+    # port is closed, is untrue. After the check above, so nothing is
+    # awaited between a listener's start and the question about it.
+    await entry_gate.clear_closed_note(state)
+    # Read which tabs were open, in a worker thread beside the rest of the start. The
+    # restore below builds from this one read.
+    from kiro_crew.dashboard import boot_tabs
+
+    boot_tabs.kick(state)
+    if on_serving is not None:
+        on_serving(runner, state, _served_port)
     start_shared_crew_maintenance()
     # One-time prune of the crewmates an enrol-on-mount agent sync generated
     # from the user's own specs (see crewmate_prune_migration). Kicked here,
@@ -1319,28 +1408,34 @@ async def start_dashboard(
     _kick_pinned_order_load(state)
     # (No _export_bound_port republish here: the reservation above already
     # exported this same socket's name before the spawn pass — the one
-    # authoritative write on this path. The headless entrypoint, which binds
-    # via _start_site with no reservation step, still exports post-listen.)
-    _kick_default_app_installs(state)
-    _kick_builtin_adoption_staging(state)
-    _kick_interrupted_update_sweep(state)
-    _kick_app_backend_backstop(state)
+    # authoritative write on this path. The headless entrypoint, which spawns
+    # no app backends before it serves, still exports post-listen.)
     # Resolved ONCE, and used for the unix socket's name, the second bind and the
     # publication below. Under `--port auto` the requested port is 0 and stays 0:
     # a socket named for it is one no client dials (they name the real port), and
     # binding the second family on it lands on an unrelated ephemeral port while
     # the sidecar is filed under the real one -- which would publish coverage for
     # an address nothing listens on and leave the real one free for anyone to take.
-    _bound_port = _resolved_bound_port(runner, port)
+    # It is the port of the socket this gateway reserved, not the first address of
+    # the runner: the runner holds other listeners too, in an order a rebind changes.
+    _bound_port = _served_port
     # The gateway announces this to the MCP gateway daemon it owns.
     state._listener_bound_port = _bound_port
+    # These two share nothing with the binds and the credential write below, so they run
+    # beside them; each is waited for where its result is used.
     # Additional kernel-verifiable transport for the internal API (POSIX only;
     # degrades to TCP-only on any failure — see _start_unix_site).
-    _unix_socket_holder["path"] = await _start_unix_site(runner, _bound_port)
+    _unix_site = asyncio.create_task(_start_unix_site(runner, _bound_port))
+    # The loop stall watchdog's dump file and exit budget (see the heartbeat owner).
+    _watchdog_open = asyncio.create_task(_open_loop_watchdog(_launch_environment))
     # Hold the OTHER loopback family too, so a client dialling a NAME cannot be
     # answered by anyone else -- see _start_secondary_loopback_site. None when
     # there is no second listener, and the client then signs in explicitly.
-    _second_loopback = await _start_secondary_loopback_site(runner, _bound_port, _bind_ip)
+    _second_loopback = (
+        await _start_secondary_loopback_site(runner, _bound_port, _bind_ip)
+        if listener is None
+        else listener.second
+    )
     # The direct tailnet sites, on the same port; nothing when the gate is off.
     if _direct is not None:
         from kiro_crew.dashboard import tailnet_direct_listener
@@ -1348,6 +1443,11 @@ async def start_dashboard(
         await tailnet_direct_listener.start_after_bind(
             app, runner, _bound_port, _cfg, _direct, local_only=local_only
         )
+    elif _shared_crew_preview:
+        # Headless: finish the access set the placeholder stands in for.
+        from kiro_crew.dashboard import tailnet_direct_listener
+
+        await tailnet_direct_listener.finish_access_set()
     # The SSM site, on its own loopback port; nothing when it is off.
     if _ssm_ref is not None:
         from kiro_crew.dashboard import ssm_gate
@@ -1355,18 +1455,23 @@ async def start_dashboard(
         await ssm_gate.start_after_bind(
             app, runner, _cfg.dashboard.shared_crew, _bound_port, _ssm_ref
         )
+    # The loopback site an MCP-registry account's catalog points Crew's servers
+    # at, imported and bound only where registry mode is declared; a held port
+    # is logged and only costs governed KAS sessions those servers.
+    await registry_loopback.start_if_declared(_cfg)
 
-    # Port bind succeeded — now safe to write the secret file. Offloaded:
-    # _write_secret_file does blocking fs I/O (os.open/os.close, plus the
-    # owner-only lockdown on Windows), so it must not run on the
-    # event loop (no-blocking-call-on-event-loop). The port is passed so the
-    # credential is published per listener, not only into the shared file every
-    # gateway in this data home writes (see _write_instance_credentials). The
-    # bound ADDRESS goes with it because a port number names a set of listeners:
-    # the same port on another address is a different party, and a client that
-    # dialled one must not resolve the other's credential.
-    try:
-        await asyncio.get_running_loop().run_in_executor(
+    # A staged start published and claimed them right after its accept.
+    if listener is None:
+        # Port bind succeeded — now safe to write the secret file. Offloaded:
+        # _write_secret_file does blocking fs I/O (os.open/os.close, plus the
+        # owner-only lockdown on Windows), so it must not run on the
+        # event loop (no-blocking-call-on-event-loop). The port is passed so the
+        # credential is published per listener, not only into the shared file every
+        # gateway in this data home writes (see _write_instance_credentials). The
+        # bound ADDRESS goes with it because a port number names a set of listeners:
+        # the same port on another address is a different party, and a client that
+        # dialled one must not resolve the other's credential.
+        _publishing = asyncio.get_running_loop().run_in_executor(
             subprocess_executor(),
             _write_instance_credentials,
             _secret_path,
@@ -1375,73 +1480,59 @@ async def start_dashboard(
             _internal_secret,
             (_second_loopback.address,) if _second_loopback else (),
         )
-    except OSError:
-        await runner.cleanup()
-        raise
+        try:
+            await asyncio.shield(_publishing)
+        except asyncio.CancelledError:
+            await asyncio.wait({_publishing})  # else it writes behind the exit's clearing
+            raise
+        except OSError:
+            _watchdog_open.cancel()
+            # The cleanup below unlinks this socket, so it must be up, or have failed, first.
+            await _unix_site
+            await runner.cleanup()
+            raise
 
-    # Published -- now the guards may maintain those claims. Recorded after the
-    # write, so a claim that never landed is never withdrawn or re-published.
-    _note_listener_sidecar(state, "primary", _bound_port, _bind_ip, _internal_secret)
-    # The publication above ran in an executor, so it is an AWAIT between each bind
-    # and the line that records its claim -- and one failed accept() on Windows
-    # closes a LISTEN socket for good while the process lives on. A death inside
-    # that await is invisible to both halves: for the second family the guard is
-    # not armed yet, and for the primary the guard IS armed but has no claim to
-    # withdraw, which a withdrawal answers True without touching the file. Either
-    # way the sidecar advertises an address this gateway does not hold, and arming
-    # earlier only moves the hole, because the write is in flight either way. So
-    # every claim is reconciled against its live socket the moment it is recorded.
-    _reconcile_listener_publication(state, "primary", _bound_port, _bind_ip)
-    if _second_loopback is not None:
-        _note_listener_sidecar(
-            state, "secondary", _bound_port, _second_loopback.address, _internal_secret
-        )
-        _arm_secondary_listener_guard(state, runner, _second_loopback, _bound_port)
-        _reconcile_listener_publication(state, "secondary", _bound_port, _second_loopback.address)
+        # Published -- now the guards may maintain those claims. Recorded after the
+        # write, so a claim that never landed is never withdrawn or re-published.
+        _note_listener_sidecar(state, "primary", _bound_port, _bind_ip, _internal_secret)
+        # The publication above ran in an executor, so it is an AWAIT between each bind
+        # and the line that records its claim -- and one failed accept() on Windows
+        # closes a LISTEN socket for good while the process lives on. A death inside
+        # that await is invisible to both halves: for the second family the guard is
+        # not armed yet, and for the primary the guard IS armed but has no claim to
+        # withdraw, which a withdrawal answers True without touching the file. Either
+        # way the sidecar advertises an address this gateway does not hold, and arming
+        # earlier only moves the hole, because the write is in flight either way. So
+        # every claim is reconciled against its live socket the moment it is recorded.
+        _reconcile_listener_publication(state, "primary", _bound_port, _bind_ip)
+        if _second_loopback is not None:
+            _note_listener_sidecar(
+                state, "secondary", _bound_port, _second_loopback.address, _internal_secret
+            )
+            _arm_secondary_listener_guard(state, runner, _second_loopback, _bound_port)
+            _reconcile_listener_publication(
+                state, "secondary", _bound_port, _second_loopback.address
+            )
+    await _unix_site
+    # A page can sign in from here on, and has chats to show once the tabs are known.
+    from kiro_crew.dashboard import page_open
 
-    # Listener is bound and credentials are published — now kick the warm
-    # crash-residue scavenge. Deliberately NOT an on_startup hook: those run
-    # inside runner.setup(), before the bind, and the scavenge's deferred
-    # import must never sit in front of the listener
-    # (no-new-work-on-gateway-boot-path).
+    page_open.kick(state, _bound_port, on_page_ready)
+
+    # The listener is bound and the credentials are published. Not held until the start's
+    # passes are over, as the jobs of ``_start_beside_tabs`` are: a turn attaches only to a
+    # workflow service that exists, and a setting saved from here on takes effect.
     _kick_workflow_initialization(state)
-    _kick_connections_warm_scavenge(state)
-    _kick_session_search_index(state)
     _kick_config_watch(app, state)
-    _kick_local_decision_model(state)
-    # Same shape for the knowledge store's writer-locked orphan sweep: it left
-    # the constructor (which runs pre-bind, on the loop) and runs here on a
-    # worker thread once requests are already being served.
-    _kick_knowledge_orphan_reclaim(state)
-    # And for the data home's owner-only mode repair, whose walk grows with the
-    # files the user has accumulated.
-    _kick_owner_only_sweep(state)
-    _kick_display_verdicts(state)
     # Bind the crew-log push to this loop and register it with the session emitter,
     # once the listener is serving: installing it imports and builds the publisher,
     # which the crew log's default-on flag would otherwise put in front of the bind.
     # It is installed here rather than on a first request because the frame exists
     # so a watching client learns of a growth it did not ask for.
     handlers.install_crew_log_publisher(state)
-    # The OTel usage export's own subscription to the same bus, gated on telemetry
-    # consent rather than on the crew-log flag above: a no-op when
-    # ``telemetry.enabled`` is off, so a host that turned recording off installs no
-    # subscriber and sends nothing. Kicked as a tracked task off the loop, not called
-    # inline: on an opted-in host the first ``get_recorder()`` the install reaches
-    # builds the recorder synchronously (SDK import plus the install-id write), which
-    # must not sit in front of the publish (``no-new-work-on-gateway-boot-path``). See
-    # ``maintenance._kick_otel_crew_log_subscriber``.
-    #
-    # WHAT THE GATE DOES NOT COVER, said plainly: the usage FOLDS themselves are
-    # members of the crew log's own ``_FOLDS``, so they advance in the eager worker's
-    # pass and are written into the savepoint on every host that keeps a crew log,
-    # consent or none. That cost is a handful of integers per session and the enum
-    # ``otel_usage`` folds an agent name down to; only the egress is behind the
-    # consent flag. See ``crew_log_export.install_otel_crew_log_subscriber``.
-    _kick_otel_crew_log_subscriber(state)
 
     # Event-loop heartbeat and its off-loop stall watchdog (see the heartbeat owner).
-    _loop_watchdog = await _open_loop_watchdog(_launch_environment)
+    _loop_watchdog = await _watchdog_open
     _heap_trim_maintainer = platform_compat.HeapTrimMaintainer()
     # Held on ``state`` so the task is not collected.
     state._loop_heartbeat = _start_loop_heartbeat(state, _loop_watchdog, _heap_trim_maintainer)
@@ -1483,15 +1574,10 @@ async def start_dashboard(
     # Surface any prior crash dump from a previous gateway session.
     await _report_prior_crash_dump(state)
 
-    # Fire background MCP probe at startup (non-blocking). The probe spawns a
-    # handshake subprocess per configured MCP server, so under cautious boot it
-    # gets its own launch window instead of landing on top of the app backends.
-    await cautious_boot.pause_before("MCP server probe")
-    # Held in state._background_tasks: the loop keeps only a weak reference to a
-    # task, so a dropped one can be garbage-collected before the probe finishes.
-    probe_task = asyncio.create_task(handlers._bg_mcp_probe(state.sessions))
-    state._background_tasks.add(probe_task)
-    probe_task.add_done_callback(state._background_tasks.discard)
+    # Post-bind, after the config watcher's prime: learned Bot note rules, while on.
+    from kiro_crew.dashboard.notification_coordinator import load_rules_soon
+
+    load_rules_soon(state)
 
     # Refresh config.json's meta stamp when an upgrade left it naming the
     # previous build. Post-bind and fire-and-forget (never awaited on
@@ -1506,8 +1592,7 @@ async def start_dashboard(
     async def _refresh_meta_stamp() -> None:
         try:
             async with handlers._get_config_lock():
-                if await asyncio.to_thread(refresh_config_meta_stamp):
-                    logger.info("config.json meta stamp refreshed to the running version")
+                await asyncio.to_thread(refresh_config_meta_stamp)  # logs its own rewrite
         except Exception:
             logger.debug("config meta stamp refresh failed", exc_info=True)
 
@@ -1515,18 +1600,11 @@ async def start_dashboard(
     state._background_tasks.add(_stamp_task)
     _stamp_task.add_done_callback(state._background_tasks.discard)
 
-    # Remote dispatch (preview): the hub's background report puller. Post-bind and
-    # fire-and-forget; with work_ledger.remote_dispatch off it starts nothing.
-    _puller_task = asyncio.create_task(_start_remote_puller(state))
-    state._background_tasks.add(_puller_task)
-    _puller_task.add_done_callback(state._background_tasks.discard)
-
     # Start terminal orphan reaper (kills PTYs with no WS past the reaper window)
     _reaper = asyncio.create_task(handlers.reap_orphaned_terminals(app))
     _reaper.add_done_callback(lambda t: t.result() if not t.cancelled() else None)
     state._terminal_reaper = _reaper  # prevent GC
 
-    # Start terminal title poller (pushes live foreground-command / cwd titles)
     _title_poller = asyncio.create_task(handlers.poll_terminal_titles(app))
     _title_poller.add_done_callback(lambda t: t.result() if not t.cancelled() else None)
     state._terminal_title_poller = _title_poller  # prevent GC
@@ -1577,56 +1655,48 @@ async def start_dashboard(
     from kiro_crew.approval_mode_policy import register_deny_hook
 
     register_deny_hook("dashboard", functools.partial(_drop_policy_denied_trust, state))
+    # Which KAS sessions may keep approve-for-me on: the ones a person turned it on
+    # for here, while no Trust, Reads, YOLO or policy deny says otherwise.
+    from kiro_crew.dashboard import approve_for_me
+
+    approve_for_me.install(state)
+    # The account's hidden models can change on another Kiro client, or land after
+    # a picker's first read; an open picker then reads again.
+    from kiro_crew.agent_sdk import kas_model_catalog
+    from kiro_crew.dashboard.handlers.models_cold_probe import MODELS_CHANGED_EVENT
+
+    kas_model_catalog.on_hidden_models_changed(
+        functools.partial(state.broadcast_ws, MODELS_CHANGED_EVENT, {})
+    )
+    # A per-chat session's capture filled or changed a harness's list.
+    from kiro_crew import model_registry
+
+    model_registry.on_advertised_models_changed(
+        functools.partial(state.broadcast_ws, MODELS_CHANGED_EVENT, {})
+    )
 
     await _notify_restart_dropped_grant(state)
 
-    # Converge leftover channel transcript copies BEFORE the restores read them.
-    await _converge_channel_transcripts(state)
+    # Imported here, so the server's own namespace, which its composition contract test
+    # freezes, gains no name.
+    from kiro_crew.dashboard import quiet_queue, tab_restore
 
-    # Move every existing crewmate still bound to an agent onto its worker and
-    # its own file, carrying that agent's kit, so the product never carries two
-    # kinds of crewmate at once. Additive and idempotent (see
-    # mate_config_migration.py), so a failure here is logged and left for the
-    # next boot rather than blocking startup.
-    # The move is one way: nothing undoes it.
-    try:
-        await asyncio.to_thread(migrate_existing_crewmates, cfg)
-    except Exception:
-        logger.warning("bot-owned-config migration failed", exc_info=True)
-    # Each folder whose Default agent holds a crewmate's label is named in one
-    # notice: once per data home, after the socket is up; never raises.
-    # Imported here, like the Crew Mode start pass below, so the server's own
-    # namespace, which its composition contract test freezes, gains no name.
-    from kiro_crew.dashboard.chat_folders_records import migrate_folder_member_labels
-
-    await migrate_folder_member_labels(state, cfg)
-
-    # Publish and start the gateway's shared memory task before the restore so
-    # the preparation overlaps it rather than following it. The restore awaits,
-    # so the task's worker can start now; state.ready stays False until the end
-    # of boot, and a turn waits on this task, not on ready.
-    if schedule_memory_preparation is not None:
-        state.memory_startup_task = schedule_memory_preparation(state)
-
-    await _restore_dashboard_sessions(state, cfg)
-
-    # Crew Mode's start pass (learn closed roots, move roots onto a conductor an
-    # update changed) and its retry of busy roots, now that the restore has rebuilt
-    # the slot set it reads. The dashboard alone starts it: a headless gateway
-    # restores no slots, so it would have nothing to move and a name to misrecord.
-    from kiro_crew.dashboard import crew_mode_migration
-
-    _crew_task = asyncio.create_task(crew_mode_migration.run(state))
-    state._background_tasks.add(_crew_task)
-    _crew_task.add_done_callback(state._background_tasks.discard)
-
-    # A crewmate the migration above moved tells its user once, in its own
-    # thread; a thread not open yet is offered it at its next turn end.
-    from kiro_crew.dashboard.mate_thread_wakes import offer_upgrade_notices
-
-    _notice_task = asyncio.create_task(offer_upgrade_notices(state))
-    state._background_tasks.add(_notice_task)
-    _notice_task.add_done_callback(state._background_tasks.discard)
+    restoring = tab_restore.start(
+        state,
+        lambda on_screen: _restore_dashboard_sessions(
+            state,
+            cfg,
+            passes=functools.partial(_run_start_passes, state, cfg, schedule_memory_preparation),
+            on_screen=on_screen,
+        ),
+    )
+    if restore_in_background:
+        await tab_restore.wait_for_screen(state)
+    else:
+        await restoring
+    if listener is not None:
+        # What a page asks for next is here: the chats on screen and all that serves them.
+        listener.take_over()
 
     # Relaunch agents in non-archived channels. A gateway defers this batch
     # until its restore/open task completes; a standalone dashboard preserves
@@ -1676,19 +1746,15 @@ async def start_dashboard(
     # ── AEA Tunnel ───────────────────────────────────────────────────────────
     await _start_aea_tunnel(app, state, cfg, port)
 
-    # Boot-to-ready (rec #1): full dashboard init is complete and the server is
-    # about to accept traffic. Privacy-safe — the only labels are the fixed
-    # ``server``/``outcome`` enums. Best-effort; never blocks the return.
+    # The jobs nobody waits for stay held until every chat is back.
+    quiet_queue.hold(state)
+    # Its task is there when ready turns true, for an edition that then waits for it.
+    _kick_default_app_installs(state)
+    # The dashboard's own part of the start is complete, and ``/api/ready`` answers 200
+    # from here. In the background the other chats may still be coming back.
     state.ready = True
-    record_boot_to_ready((time.time() - state.start_time) * 1000.0, server="dashboard")
-    # Tells the NEXT boot that this instance got the whole startup battery
-    # away, so a stall from here on does not implicate the battery.
-    _dispatch_healthy_boot_marker(state)
-    # Chats a planned in-app restart cut off resume once the loop is serving.
-    from kiro_crew.dashboard.restart_resume import schedule_resume_after_restart
-
-    schedule_resume_after_restart(state)
-
+    _kick_ready_records(state, server="dashboard")
+    tab_restore.serving(state, functools.partial(_start_after_tabs, state))
     return runner, state
 
 
@@ -1701,6 +1767,7 @@ _facade_compose(
     (
         _owner_api_entrypoint,
         _owner_app_platform,
+        _owner_boot_files,
         _owner_browser_lifecycle,
         _owner_config_watch,
         _owner_crewmate_prune,
@@ -1721,6 +1788,7 @@ _facade_compose(
         _owner_service_hooks,
         _owner_session_restore,
         _owner_skill_learning,
+        _owner_start_around_tabs,
         _owner_static_assets,
         _owner_stt_hooks,
         _owner_tunnel,

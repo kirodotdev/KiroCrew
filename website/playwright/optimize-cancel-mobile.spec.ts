@@ -71,9 +71,14 @@ async function openComposer(page: Page, baseURL: string) {
 async function startOptimize(page: Page, touch: boolean) {
   const composer = page.locator('textarea[data-composer-input]')
   await composer.fill(DRAFT)
-  const optimizeButton = page.getByRole('button', { name: 'Optimize prompt' }).first()
-  if (touch) await optimizeButton.tap()
-  else await optimizeButton.click()
+  // "Optimize prompt" is a row in the "+" menu on every device.
+  if (touch) {
+    await page.getByRole('button', { name: 'Add files & options' }).tap()
+    await page.getByTestId('composer-menu-optimize').tap()
+  } else {
+    await page.getByRole('button', { name: 'Add files & options' }).click()
+    await page.getByTestId('composer-menu-optimize').click()
+  }
   await expect(page.getByText(OPTIMIZING)).toBeVisible()
   return composer
 }

@@ -298,6 +298,22 @@ describe('ActivityViewer — subagent transcript loading', () => {
     expect(screen.getByText('macOS memory pressure did not ease in time; once it eases or a running agent finishes, use “Retry failed”')).toBeInTheDocument()
   })
 
+  it('names the per-lane share, not memory, for a run the share held past the bound', () => {
+    const { container } = renderPanel(
+      <ActivityViewer
+        {...baseProps}
+        view="subagents"
+        subagents={{ s1: mkAgent('s1', { status: 'error', error: 'never started: waiting for its turn (subagents in another lane kept waiting to start and this lane already ran its share); retry once a running agent finishes' }) }}
+      />,
+    )
+    fireEvent.click(cardHeader(container))
+    expect(screen.getByText('Never started')).toBeInTheDocument()
+    expect(screen.queryByText('Error')).not.toBeInTheDocument()
+    expect(screen.getByText('Waited too long for its turn: subagents in another lane kept waiting to start; once a running agent finishes, use “Retry failed”')).toBeInTheDocument()
+    expect(screen.queryByText(/memory/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Retry failed \(1\)/)).toBeInTheDocument()
+  })
+
   it('hands the agent the backend terminal, not the reworded notice', () => {
     const terminal = 'never started: waiting for memory (not enough memory freed up in time); retry once memory frees up'
     setGatewayConnected(true)
@@ -618,6 +634,28 @@ describe('ActivityViewer — subagent card controls', () => {
       () => expect(cardHeader(container)).toHaveAttribute('aria-expanded', 'false'),
       { timeout: 4000 },
     )
+  })
+
+  it('unfolds a card whose agent works again, and folds it at the next end', () => {
+    vi.useFakeTimers()
+    try {
+      const panel = (status: SubagentActivity['status'], streaming = '') => (
+        <ActivityViewer {...baseProps} view="subagents" subagents={{ s1: mkAgent('s1', { status, streaming }) }} />
+      )
+      const { container, rerender } = renderPanel(panel('done'))
+      expect(cardHeader(container)).toHaveAttribute('aria-expanded', 'false')
+
+      // A running card has no control to unfold it.
+      rerender(panel('running', 'second run'))
+      expect(screen.getByTestId('subagent-output-body')).toHaveTextContent('second run')
+
+      rerender(panel('done'))
+      expect(cardHeader(container)).toHaveAttribute('aria-expanded', 'true')
+      act(() => { vi.advanceTimersByTime(2000) })
+      expect(cardHeader(container)).toHaveAttribute('aria-expanded', 'false')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('cancels a running agent without selecting the card', () => {
@@ -1023,6 +1061,45 @@ describe('ActivityViewer — panel behaviour', () => {
     expect(store.getState().chat.selectedSubagentId).toBeNull()
   })
 
+  /** The gateway's answer for a card it holds no record of. */
+  const notFound = () => new ApiError(404, 'not found', JSON.stringify({ error: 'not found' }))
+
+  /** Click Dismiss done and wait until its DELETEs have settled. The panel reads
+   *  the same promises in a `Promise.allSettled` it created at the click, before
+   *  this one, so its result handler has run by the time this one resolves. */
+  async function clickDismissAndSettle(calls: number) {
+    fireEvent.click(screen.getByTestId('dismiss-done-btn'))
+    await waitFor(() => expect(api.spawnDelete).toHaveBeenCalledTimes(calls))
+    await act(async () => {
+      await Promise.allSettled(vi.mocked(api.spawnDelete).mock.results.map(r => r.value))
+    })
+  }
+
+  const finishedNativeAndManaged = () => ({
+    'native:n1': mkAgent('native:n1', { status: 'done' }),
+    d1: mkAgent('d1', { status: 'done' }),
+  })
+
+  it('reports no failure when the gateway already holds no record of the dismissed cards', async () => {
+    vi.mocked(api.spawnDelete).mockImplementation(() => Promise.reject(notFound()))
+    renderPanel(<ActivityViewer {...baseProps} view="subagents" subagents={finishedNativeAndManaged()} />)
+
+    await clickDismissAndSettle(2)
+
+    expect(screen.queryByText(i18nT('pages.chat.activityViewer.dismiss_failed'))).not.toBeInTheDocument()
+  })
+
+  it('still reports a dismissal the gateway could not record', async () => {
+    vi.mocked(api.spawnDelete).mockImplementation((id: string) => Promise.reject(id === 'd1'
+      ? new ApiError(503, 'dismissal not recorded', JSON.stringify({ error: 'dismissal not recorded', code: 'dismissal_unwritable' }))
+      : notFound()))
+    renderPanel(<ActivityViewer {...baseProps} view="subagents" subagents={finishedNativeAndManaged()} />)
+
+    await clickDismissAndSettle(2)
+
+    expect(await screen.findByText(i18nT('pages.chat.activityViewer.dismiss_failed'))).toBeInTheDocument()
+  })
+
   it('caps the rendered pile and reveals the rest on request', () => {
     const many: Record<string, SubagentActivity> = {}
     for (let i = 0; i < 31; i++) {
@@ -1380,7 +1457,7 @@ describe('ActivityViewer — subagent tool-call timeline', () => {
     const items = within(list).getAllByRole('listitem')
     expect(items).toHaveLength(2)
     expect(items[0]).toHaveTextContent('Reading src/a.ts')
-    expect(items[1].textContent?.trim()).toBe('npm test')
+    expect(items[1].textContent?.trim()).toBe(i18nT('utils.toolCallTitle.run_tests'))
     expect(items[1]).toHaveAttribute('aria-current', 'step')
   })
 
@@ -1396,9 +1473,9 @@ describe('ActivityViewer — subagent tool-call timeline', () => {
       />,
     )
     const items = within(screen.getByTestId('subagent-tool-calls')).getAllByRole('listitem')
-    expect(items[0].textContent?.trim()).toBe('git status')
+    expect(items[0].textContent?.trim()).toBe(i18nT('utils.toolCallTitle.git', { sub: 'status' }))
     expect(items[0]).toHaveAttribute('title', 'git status')
-    expect(items[1].textContent?.trim()).toBe('npm test')
+    expect(items[1].textContent?.trim()).toBe(i18nT('utils.toolCallTitle.run_tests'))
     expect(items[1]).toHaveAttribute('aria-current', 'step')
   })
 
@@ -1416,7 +1493,7 @@ describe('ActivityViewer — subagent tool-call timeline', () => {
     // A finished card starts collapsed; open it.
     fireEvent.click(screen.getByRole('button', { expanded: false }))
     const items = within(screen.getByTestId('subagent-tool-calls')).getAllByRole('listitem')
-    expect(items[0].textContent?.trim()).toBe('npm test')
+    expect(items[0].textContent?.trim()).toBe(i18nT('utils.toolCallTitle.run_tests'))
     expect(items[0]).not.toHaveAttribute('aria-current')
   })
 

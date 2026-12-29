@@ -5,7 +5,8 @@ The xdist worker budget divides this reading by a per-worker reservation. ``0`` 
 :class:`TestEveryPlatformProducesAReading` fails if any branch stops answering.
 
 macOS and Windows are driven through their C entry points: a fake ``libSystem`` over
-``ctypes.CDLL`` for Mach, and a stubbed ``system_memory`` for ``GlobalMemoryStatusEx``.
+``ctypes.CDLL`` for Mach, and a fake ``kernel32.GlobalMemoryStatusEx`` filling
+``MEMORYSTATUSEX``.
 """
 
 from __future__ import annotations
@@ -84,8 +85,12 @@ def as_macos(monkeypatch: pytest.MonkeyPatch):
     multiplies a PAGE COUNT by it.
     """
 
-    def _install(page_size: int = _PAGE, **kwargs) -> _FakeLibSystem:
+    def _install(
+        page_size: int = _PAGE, swap_headroom: int | None = None, **kwargs
+    ) -> _FakeLibSystem:
         fake = _FakeLibSystem(**kwargs)
+        # None is an unreadable swap reading, which counts every anonymous page.
+        monkeypatch.setattr(pc, "macos_swap_headroom_bytes", lambda: swap_headroom)
         monkeypatch.setattr(pc, "IS_LINUX", False)
         monkeypatch.setattr(pc, "IS_MACOS", True)
         monkeypatch.setattr(pc, "IS_WINDOWS", False)
@@ -108,6 +113,26 @@ def as_macos(monkeypatch: pytest.MonkeyPatch):
 
         monkeypatch.setattr(pc.os, "sysconf", fake_sysconf, raising=False)
         return fake
+
+    return _install
+
+
+@pytest.fixture
+def as_windows(monkeypatch: pytest.MonkeyPatch):
+    """Present as Windows with a fake ``GlobalMemoryStatusEx`` filling ``MEMORYSTATUSEX``."""
+
+    def _install(*, avail_phys: int, avail_commit: int, ok: bool = True) -> None:
+        def _status(ref) -> int:
+            ref._obj.ullTotalPhys = 16 * 1024**3
+            ref._obj.ullAvailPhys = avail_phys
+            ref._obj.ullAvailPageFile = avail_commit
+            return 1 if ok else 0
+
+        monkeypatch.setattr(pc, "IS_LINUX", False)
+        monkeypatch.setattr(pc, "IS_MACOS", False)
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        kernel32 = type("K32", (), {"GlobalMemoryStatusEx": staticmethod(_status)})
+        monkeypatch.setattr(ctypes, "windll", type("W", (), {"kernel32": kernel32}), raising=False)
 
     return _install
 
@@ -143,11 +168,8 @@ class TestEveryPlatformProducesAReading:
 
         assert pc.host_available_mib() == 512
 
-    def test_windows_reads_global_memory_status(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(pc, "IS_LINUX", False)
-        monkeypatch.setattr(pc, "IS_MACOS", False)
-        monkeypatch.setattr(pc, "IS_WINDOWS", True)
-        monkeypatch.setattr(pc, "system_memory", lambda: (16 * 1024**3, 3 * 1024**3))
+    def test_windows_reads_global_memory_status(self, as_windows) -> None:
+        as_windows(avail_phys=3 * 1024**3, avail_commit=8 * 1024**3)
 
         assert pc.host_available_mib() == 3072
 
@@ -204,63 +226,92 @@ class TestTheMacosCompositionIsConservative:
 
         assert pc.host_available_mib() == 100
 
-    def test_purgeable_pages_count_as_available(self, as_macos) -> None:
-        """The kernel can drop them outright, with no I/O."""
+    def test_purgeable_pages_count_even_when_swap_is_full(self, as_macos) -> None:
+        """The kernel can drop them outright, with no I/O and no swap."""
         as_macos(
-            fields={"free_count": 100 * _PAGES_PER_MIB, "purgeable_count": 50 * _PAGES_PER_MIB}
+            swap_headroom=0,
+            fields={
+                "free_count": 100 * _PAGES_PER_MIB,
+                "inactive_count": 50 * _PAGES_PER_MIB,
+                "purgeable_count": 50 * _PAGES_PER_MIB,
+            },
         )
 
         assert pc.host_available_mib() == 150
 
-    def test_inactive_is_bounded_by_the_file_backed_page_count(self, as_macos) -> None:
-        """Inactive mixes clean file pages with DIRTY ANONYMOUS pages.
+    def test_while_swap_can_grow_it_is_the_kernels_free_figure(self, as_macos) -> None:
+        """``free + active + inactive``: what ``kern.memorystatus_level`` counts.
 
-        ``HOST_VM_INFO64`` has no inactive-and-file counter, so
-        ``min(inactive, external_page_count)`` is the tightest bound on reclaimable pages.
+        Anonymous pages count while swap can take them, so a Mac whose apps hold
+        gigabytes it can page out does not read as full.
         """
         as_macos(
+            swap_headroom=100 * 1024**3,
             fields={
                 "free_count": 100 * _PAGES_PER_MIB,
+                "active_count": 4000 * _PAGES_PER_MIB,
                 "inactive_count": 900 * _PAGES_PER_MIB,
                 "external_page_count": 200 * _PAGES_PER_MIB,
             },
             filled=pc._EXTERNAL_PAGE_COUNT_ELEMENTS,
         )
 
-        assert pc.host_available_mib() == 300  # 100 free + min(900, 200)
+        assert pc.host_available_mib() == 5000
 
-    def test_a_kernel_too_old_for_the_field_keeps_the_looser_bound(self, as_macos) -> None:
-        """``external_page_count`` reads 0 on a kernel that predates it.
+    def test_an_unreadable_swap_reading_keeps_the_kernels_figure(self, as_macos) -> None:
+        as_macos(fields={"free_count": 100 * _PAGES_PER_MIB, "active_count": 4000 * _PAGES_PER_MIB})
 
-        ``min(inactive, 0)`` would then be 0, collapsing a HEALTHY Mac to one
-        worker for a reason no log would explain. The count the kernel writes back
-        is what distinguishes "no file-backed pages" from "field not written".
+        assert pc.host_available_mib() == 4100
+
+    def test_with_no_room_for_swap_only_reclaimable_pages_count(self, as_macos) -> None:
+        """A full swap volume: anonymous pages have nowhere to go.
+
+        The low-disk M2 of rfc-host-memory-guard.md §4.6 read 17% free by the
+        kernel's figure seconds before it hung; what it could reclaim was a third of that.
         """
         as_macos(
+            swap_headroom=0,
+            fields={
+                "free_count": 100 * _PAGES_PER_MIB,
+                "active_count": 4000 * _PAGES_PER_MIB,
+                "inactive_count": 900 * _PAGES_PER_MIB,
+                "external_page_count": 200 * _PAGES_PER_MIB,
+            },
+            filled=pc._EXTERNAL_PAGE_COUNT_ELEMENTS,
+        )
+
+        assert pc.host_available_mib() == 300  # 100 free + 200 file-backed
+
+    def test_anonymous_pages_count_as_far_as_swap_can_take_them(self, as_macos) -> None:
+        as_macos(
+            swap_headroom=1024 * 1024**2,
+            fields={"free_count": 100 * _PAGES_PER_MIB, "active_count": 4000 * _PAGES_PER_MIB},
+        )
+
+        assert pc.host_available_mib() == 1124
+
+    def test_a_kernel_too_old_for_the_field_takes_inactive_as_file_backed(self, as_macos) -> None:
+        """``external_page_count`` reads 0 on a kernel that predates it.
+
+        Taking that 0 as "no file-backed pages" would drop a full-disk Mac's whole
+        cache from the figure. The count the kernel writes back tells the two apart.
+        """
+        as_macos(
+            swap_headroom=0,
             fields={"free_count": 100 * _PAGES_PER_MIB, "inactive_count": 900 * _PAGES_PER_MIB},
             filled=pc._EXTERNAL_PAGE_COUNT_ELEMENTS - 1,
         )
 
         assert pc.host_available_mib() == 1000  # inactive taken whole
 
-    def test_compressed_pages_are_not_available(self, as_macos) -> None:
+    def test_compressed_and_wired_pages_are_not_available(self, as_macos) -> None:
         """Compressor pages are occupied; only their contents were shrunk."""
         as_macos(
             fields={
                 "free_count": 100 * _PAGES_PER_MIB,
+                "wire_count": 4000 * _PAGES_PER_MIB,
                 "compressor_page_count": 800 * _PAGES_PER_MIB,
                 "total_uncompressed_pages_in_compressor": 2000 * _PAGES_PER_MIB,
-            }
-        )
-
-        assert pc.host_available_mib() == 100
-
-    def test_wired_and_active_pages_are_not_available(self, as_macos) -> None:
-        as_macos(
-            fields={
-                "free_count": 100 * _PAGES_PER_MIB,
-                "wire_count": 4000 * _PAGES_PER_MIB,
-                "active_count": 4000 * _PAGES_PER_MIB,
             }
         )
 
@@ -328,30 +379,49 @@ class TestTheMacosReadingFailsSafely:
 
 
 class TestTheWindowsReadingFailsSafely:
-    def test_an_unavailable_reading_is_unknown(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(pc, "IS_LINUX", False)
-        monkeypatch.setattr(pc, "IS_MACOS", False)
-        monkeypatch.setattr(pc, "IS_WINDOWS", True)
-        monkeypatch.setattr(pc, "system_memory", lambda: None)
+    def test_a_failed_call_is_unknown(self, as_windows) -> None:
+        as_windows(avail_phys=3 * 1024**3, avail_commit=3 * 1024**3, ok=False)
 
         assert pc.host_available_mib() == 0
 
-    def test_a_sub_mib_reading_truncates_to_zero_and_is_treated_as_unknown(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Documents the one place the unit choice still bites.
+    def test_a_sub_mib_reading_reads_as_full_not_unknown(self, as_windows) -> None:
+        """``0`` is this function's "unknown", and an unknown reading skips the floor.
 
-        ``GlobalMemoryStatusEx`` reports bytes, so under 1 MiB available the
-        integer division yields 0 = unknown and the bound is skipped. A Windows
-        host with under 1 MiB free has already lost, so the direction is
-        acceptable -- but it is asserted rather than left to be discovered.
+        So a successful call with under 1 MiB free answers 1: the starved host
+        keeps its floor instead of reading as unmeasured.
         """
-        monkeypatch.setattr(pc, "IS_LINUX", False)
-        monkeypatch.setattr(pc, "IS_MACOS", False)
-        monkeypatch.setattr(pc, "IS_WINDOWS", True)
-        monkeypatch.setattr(pc, "system_memory", lambda: (16 * 1024**3, 1000))
+        as_windows(avail_phys=1000, avail_commit=8 * 1024**3)
 
-        assert pc.host_available_mib() == 0
+        assert pc.host_available_mib() == 1
+
+
+class TestTheWindowsReadingCountsCommitHeadroom:
+    """A process must commit what it maps, so the smaller of the two figures binds."""
+
+    def test_commit_headroom_below_physical_binds(self, as_windows) -> None:
+        as_windows(avail_phys=6 * 1024**3, avail_commit=512 * 1024**2)
+
+        assert pc.host_available_mib() == 512
+
+    def test_physical_below_commit_headroom_binds(self, as_windows) -> None:
+        as_windows(avail_phys=2 * 1024**3, avail_commit=8 * 1024**3)
+
+        assert pc.host_available_mib() == 2048
+
+    def test_exhausted_commit_reads_as_full_not_unknown(self, as_windows) -> None:
+        as_windows(avail_phys=6 * 1024**3, avail_commit=0)
+
+        assert pc.host_available_mib() == 1
+
+    def test_sub_mib_commit_headroom_reads_as_full_not_unknown(self, as_windows) -> None:
+        as_windows(avail_phys=6 * 1024**3, avail_commit=512 * 1024)
+
+        assert pc.host_available_mib() == 1
+
+    def test_system_memory_still_reports_physical_ram(self, as_windows) -> None:
+        as_windows(avail_phys=6 * 1024**3, avail_commit=512 * 1024**2)
+
+        assert pc.system_memory() == (16 * 1024**3, 6 * 1024**3)
 
 
 class TestTheLinuxReadingIsUnchanged:

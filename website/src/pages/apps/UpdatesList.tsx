@@ -20,12 +20,16 @@
  * No last-updated timestamps and no release notes here — the backend has no
  * `updatedAt` and the catalog carries no release-notes field, so the version
  * diff is everything an honest row can say (deferred, see the PR2 spec).
+ *
+ * `PermissionsWaitingList` below is the same tab's second list.
  */
+import { useId } from 'react'
 import { ArrowUp } from 'lucide-react'
 import { Btn } from '../../components/ui'
 import AppIconTile from '../../components/appstore/AppIconTile'
 import { appDisplayName } from '../../components/appstore/appManifest'
 import { installedIcon } from '../../components/appstore/useHeroArt'
+import type { InstalledApp } from '../../components/appstore/types'
 import { i18nT } from '../../i18n/t'
 import { offlineProps } from '../../utils/offline'
 import type { LibraryApp } from './useAppsData'
@@ -35,8 +39,27 @@ import type { LibraryApp } from './useAppsData'
  *  stays on screen. These are the `aria-disabled:` twins of `Btn`'s dimming. */
 const HELD = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-30'
 
+/** A row's icon: the shared installed-app icon chain verbatim, so an app wears
+ *  the same mark on this tab as on its Library card: a page icon glyph, else the
+ *  app's own installed art through the resolver that refuses external hosts,
+ *  else the name-hashed gradient inside AppIconTile. */
+function RowIcon({ app }: { app: InstalledApp }) {
+  const m = app.manifest
+  // `iconPath` FIRST, matching every other surface: the order is only
+  // observable for a manifest declaring both, and there it decides which
+  // file the app wears. See LaunchpadTile for the full rationale.
+  return (
+    <AppIconTile
+      name={app.name}
+      icon={m?.ui?.pages?.[0]?.icon || ''}
+      iconUrl={installedIcon(m?.iconPath, m?.iconUrl, app.name)}
+      iconUrlDark={installedIcon(m?.iconPathDark, m?.iconUrlDark, app.name)}
+    />
+  )
+}
+
 export default function UpdatesList({
-  rows, updatingAll, updatePending, connected, onUpdate, onUpdateAll,
+  rows, updatingAll, updatePending, connected, connecting = false, onUpdate, onUpdateAll,
 }: {
   /** The updatable Library rows (`useAppsData.updatables`) — non-empty; the page owns the empty state. */
   rows: LibraryApp[]
@@ -46,6 +69,8 @@ export default function UpdatesList({
   updatePending: string | null
   /** The gateway connection flag: offline, every update control is held and refuses. */
   connected: boolean
+  /** With `connected` false: the page's first socket is still opening (`useGatewayConnecting()`). */
+  connecting?: boolean
   /** Per-row update dispatch (`useAppUpdates.runUpdate`). */
   onUpdate: (name: string) => void
   /** The shared sequential batch (`useAppUpdates.updateAll`). */
@@ -65,7 +90,7 @@ export default function UpdatesList({
         <Btn
           className={`!bg-[var(--info)] !text-info-fg hover:!opacity-80 ${HELD}`}
           onClick={() => { if (connected && !updatingAll && !updatePending) onUpdateAll() }}
-          {...offlineProps(connected, offlineVerb, i18nT('pages.appsPage.update_all'))}
+          {...offlineProps(connected, offlineVerb, i18nT('pages.appsPage.update_all'), connecting)}
           aria-disabled={!!updatingAll || !connected || undefined}
           // A row's own update owns the single pending slot: a batch started
           // now would post that app a second time. Nobody pressed this button
@@ -79,17 +104,6 @@ export default function UpdatesList({
       </div>
       <div className="space-y-2">
         {rows.map(app => {
-          // Icon resolution — the shared installed-app icon chain verbatim, so an app
-          // wears the same mark on this worklist as on its Library card: a
-          // page icon glyph, else the app's own installed art through the
-          // resolver that refuses external hosts, else the name-hashed
-          // gradient inside AppIconTile.
-          const m = app.manifest
-          // `iconPath` FIRST, matching every other surface: the order is only
-          // observable for a manifest declaring both, and there it decides which
-          // file the app wears. See LaunchpadTile for the full rationale.
-          const iconUrl = installedIcon(m?.iconPath, m?.iconUrl, app.name)
-          const iconUrlDark = installedIcon(m?.iconPathDark, m?.iconUrlDark, app.name)
           // Disabled while ANY update runs — the batch, this row's own call,
           // or another row's: `updatePending` is a single slot, so letting a
           // sibling stay clickable would invite a dispatch the hook refuses
@@ -100,12 +114,7 @@ export default function UpdatesList({
               key={app.name}
               className="border border-border rounded-lg p-3 flex items-center gap-3"
             >
-              <AppIconTile
-                name={app.name}
-                icon={m?.ui?.pages?.[0]?.icon || ''}
-                iconUrl={iconUrl}
-                iconUrlDark={iconUrlDark}
-              />
+              <RowIcon app={app} />
               <div className="flex-1 min-w-0">
                 <div className="font-medium text-text truncate">{appDisplayName(app)}</div>
                 <div className="text-[12px] text-muted">
@@ -119,7 +128,7 @@ export default function UpdatesList({
                 className={`!bg-[var(--info)] !text-info-fg hover:!opacity-80 shrink-0 ${HELD}`}
                 onClick={() => { if (connected && !busy) onUpdate(app.name) }}
                 title={i18nT('components.appstore.installedAppCard.update_to', { version: app._newVersion || app.version })}
-                {...offlineProps(connected, offlineVerb, i18nT('components.appstore.installedAppCard.update'))}
+                {...offlineProps(connected, offlineVerb, i18nT('components.appstore.installedAppCard.update'), connecting)}
                 // The pressed row is held rather than disabled, so it keeps
                 // focus while it runs and after a failed update leaves it here.
                 aria-disabled={updatePending === app.name || !connected || undefined}
@@ -135,6 +144,49 @@ export default function UpdatesList({
           )
         })}
       </div>
+    </div>
+  )
+}
+
+/**
+ * The Updates tab's "Permissions waiting for approval" list: one row per app the
+ * page hands it (each enabled app whose detail page asks the owner to approve
+ * permissions, by the Library mark's own test). A row's button only opens that
+ * app's detail page, which shows each waiting entry and is the one place that
+ * approves or leaves the request as it is; this list approves nothing and is not
+ * a count.
+ */
+export function PermissionsWaitingList({ rows, onOpen }: {
+  /** The waiting apps — non-empty; the page renders nothing when none waits. */
+  rows: InstalledApp[]
+  /** Opens the app's detail page (`useAppActions.openDetail`). */
+  onOpen: (name: string, e?: React.MouseEvent) => void
+}) {
+  const headingId = useId()
+  return (
+    <section className="mt-6" aria-labelledby={headingId}>
+      <h3 id={headingId} className="text-[17px] font-semibold text-text-strong mb-3">
+        {i18nT('app.app_permissions_waiting')}
+      </h3>
+      <div className="space-y-2">
+        {rows.map(app => <PermissionsWaitingRow key={app.name} app={app} onOpen={onOpen} />)}
+      </div>
+    </section>
+  )
+}
+
+function PermissionsWaitingRow({ app, onOpen }: { app: InstalledApp; onOpen: (name: string, e?: React.MouseEvent) => void }) {
+  const nameId = useId()
+  const buttonId = useId()
+  return (
+    <div className="border border-border rounded-lg p-3 flex items-center gap-3">
+      <RowIcon app={app} />
+      <div id={nameId} className="flex-1 min-w-0 font-medium text-text truncate">{appDisplayName(app)}</div>
+      {/* The bell note's own words for the same hand-off. Every row's button
+          reads the same, so its accessible name adds the row's app name. */}
+      <Btn id={buttonId} className="shrink-0" aria-labelledby={`${buttonId} ${nameId}`} onClick={e => onOpen(app.name, e)}>
+        {i18nT('components.notifications.systemNote.app_permissions_waiting_link')}
+      </Btn>
     </div>
   )
 }

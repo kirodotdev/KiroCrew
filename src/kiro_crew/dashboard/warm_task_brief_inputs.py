@@ -25,10 +25,6 @@ from kiro_crew.session_summary import TranscriptTurn
 
 logger = logging.getLogger(__name__)
 
-# The open-items list's budget, in characters of each entry's compact JSON: it
-# keeps whole entries, most important first, until the next would not fit.
-OPEN_ITEMS_CHARS = 9_000
-_ITEM_TEXT_CHARS = 400
 # The live read: at most this many pull requests, each answer reused for 15
 # minutes (the repo's GitHub polling rule).
 MAX_LIVE_PRS = 5
@@ -90,30 +86,6 @@ def clock(epoch: float | None) -> str:
     return when.strftime("%H:%M" if same_day else "%Y-%m-%d %H:%M")
 
 
-def _ends(text: str, cap: int) -> str:
-    if len(text) <= cap:
-        return text
-    half = max(1, (cap - 40) // 2)
-    return f"{text[:half]}\n[... {len(text) - 2 * half} characters omitted ...]\n{text[-half:]}"
-
-
-def _size(entry: object) -> int:
-    return len(json.dumps(entry, ensure_ascii=False, separators=(",", ":")))
-
-
-def fit(entries: Iterable[dict[str, Any]], budget: int) -> list[dict[str, Any]]:
-    """The leading *entries* whose compact JSON fits *budget*, whole."""
-    kept: list[dict[str, Any]] = []
-    used = 0
-    for entry in entries:
-        size = _size(entry)
-        if used + size > budget:
-            break
-        kept.append(entry)
-        used += size
-    return kept
-
-
 def row_epoch(raw: object) -> float | None:
     """Epoch of a transcript row's ``ts``; older builds wrote naive local time."""
     if not isinstance(raw, str) or not raw:
@@ -142,53 +114,15 @@ def is_open_ask(item: Mapping[str, Any], terminal: Callable[[object], bool]) -> 
     return not terminal(item.get("state")) and item.get("status") in ("question", "blocked")
 
 
-def _item_entry(item: Mapping[str, Any], anchor: float | None) -> dict[str, Any]:
-    entry: dict[str, Any] = {
-        "item_id": item.get("item_id"),
-        "title": item.get("title"),
-        "state": item.get("state"),
-        "status": item.get("status"),
-    }
-    if item.get("reason"):
-        entry["reason"] = item["reason"]
-    # Spelled "#N", the form the brief writes and the PR-number post-check reads.
-    if isinstance(item.get("pr"), int) and item["pr"] > 0:
-        entry["pr"] = f"#{item['pr']}"
-    for key in ("summary", "decision"):
-        value = item.get(key)
-        if isinstance(value, str) and value:
-            entry[key] = _ends(value, _ITEM_TEXT_CHARS)
-    reported = parse_epoch(item.get("last_report_at"))
-    if reported is not None:
-        entry["worker_report_at"] = clock(reported)
-    if changed_since(item, anchor):
-        entry["changed_since_away"] = True
-    return entry
-
-
-def open_item_entries(
+def task_count(
     items: Sequence[Mapping[str, Any]],
     anchor: float | None,
     terminal: Callable[[object], bool],
-) -> list[dict[str, Any]]:
-    """Open items, and terminal ones that closed while the owner was away.
-
-    Questions and blocked items first, then the ones that changed, then the
-    rest by their newest report.
-    """
-    chosen = [
-        item for item in items if not terminal(item.get("state")) or changed_since(item, anchor)
-    ]
-
-    def rank(item: Mapping[str, Any]) -> tuple[int, int, float]:
-        epochs = _item_epochs(item)
-        return (
-            0 if is_open_ask(item, terminal) else 1,
-            0 if changed_since(item, anchor) else 1,
-            -max(epochs, default=0.0),
-        )
-
-    return fit((_item_entry(item, anchor) for item in sorted(chosen, key=rank)), OPEN_ITEMS_CHARS)
+) -> int:
+    """Open items, plus terminal ones that closed while the owner was away."""
+    return sum(
+        1 for item in items if not terminal(item.get("state")) or changed_since(item, anchor)
+    )
 
 
 # Fields a ledger READ derives from the clock or from other fields. They are
@@ -505,7 +439,8 @@ async def _observe(unit: str, entries: Sequence[Mapping[str, Any]]) -> None:
 
 def language_of(text: str) -> str:
     """The fixed-line language for *text*, judged only by its script."""
-    counts = {"zh": 0, "ja": 0, "ko": 0, "ru": 0, "hi": 0, "bn": 0}
+    counts = {"zh": 0, "ja": 0, "ko": 0, "cyrillic": 0, "hi": 0, "bn": 0}
+    cyrillic_letters: set[str] = set()
     for char in text:
         point = ord(char)
         if 0x3040 <= point <= 0x30FF:
@@ -515,7 +450,9 @@ def language_of(text: str) -> str:
         elif 0xAC00 <= point <= 0xD7AF or 0x1100 <= point <= 0x11FF:
             counts["ko"] += 1
         elif 0x0400 <= point <= 0x04FF:
-            counts["ru"] += 1
+            counts["cyrillic"] += 1
+            if char.isalpha():
+                cyrillic_letters.add(char.lower())
         elif 0x0900 <= point <= 0x097F:
             counts["hi"] += 1
         elif 0x0980 <= point <= 0x09FF:
@@ -524,7 +461,36 @@ def language_of(text: str) -> str:
     if counts["ja"]:
         return "ja"
     best = max(counts, key=lambda lang: counts[lang])
-    return best if counts[best] else "en"
+    if not counts[best]:
+        return "en"
+    return _cyrillic_language(cyrillic_letters) if best == "cyrillic" else best
+
+
+# Letters the Russian alphabet has and the Ukrainian one lacks, and the reverse.
+_RUSSIAN_ONLY = frozenset("ёъыэ")
+_UKRAINIAN_ONLY = frozenset("ґєії")
+# Every lower-case letter of either alphabet.
+_RUSSIAN_OR_UKRAINIAN = frozenset("абвгдежзийклмнопрстуфхцчшщьюя") | _RUSSIAN_ONLY | _UKRAINIAN_ONLY
+
+
+def _cyrillic_language(letters: set[str]) -> str:
+    """``ru``, ``uk`` or ``en`` for text whose most-used script is Cyrillic, from the
+    lower-case Cyrillic *letters* it holds.
+
+    A letter neither alphabet has (Belarusian ``ў``, Serbian ``ј``, Kazakh ``ә``), or
+    a letter only Russian has beside one only Ukrainian has (Belarusian writes ``ы``
+    and ``і``), is a language with no fixed lines, so English. Text with only shared
+    letters stays Russian: a short Russian line often has none of ``ё ъ ы э``.
+    """
+    russian = not letters.isdisjoint(_RUSSIAN_ONLY)
+    ukrainian = not letters.isdisjoint(_UKRAINIAN_ONLY)
+    if not letters <= _RUSSIAN_OR_UKRAINIAN or (russian and ukrainian):
+        return "en"
+    # shortcut: shared letters alone read as Russian, so a terse Ukrainian sample
+    # with none of ґ є і ї ("Так, дякую") and Bulgarian, whose letters all sit in
+    # the Russian alphabet, still get Russian. If owners report it, send such text
+    # to English instead, at the cost of short Russian lines.
+    return "uk" if ukrainian else "ru"
 
 
 def redact(text: str) -> str:

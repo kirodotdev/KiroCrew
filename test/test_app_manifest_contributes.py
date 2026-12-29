@@ -9,13 +9,16 @@ values. The minimal valid manifest lives in ``app_manifest_helpers.py``.
 
 from __future__ import annotations
 
+import itertools
 import json
+import re
 
 import pytest
 from app_manifest_helpers import (
     _valid_manifest,
 )
 
+from kiro_crew.apps import manifest_contributes
 from kiro_crew.apps.manifest import ARGUMENT_TOKEN, AppManifest, CommandArgument
 
 
@@ -616,6 +619,7 @@ class TestContributedCommands:
 
         app = tmp_path / "selfapp"
         app.mkdir()
+        (app / "installed.json").write_text("{}")  # the listing walks entries with a record
         (app / "app.json").write_text(
             json.dumps(self._with_agents(self._command(agent="kirocrew"), []) | {"name": "selfapp"})
         )
@@ -624,7 +628,7 @@ class TestContributedCommands:
         monkeypatch.setattr(
             manager,
             "_read_installed",
-            lambda name: (
+            lambda name, **_kw: (
                 manager.InstalledApp(name=name, lifecycle="app") if name == "selfapp" else None
             ),
         )
@@ -645,6 +649,7 @@ class TestContributedCommands:
         app = root / "selfapp"
         (app / "agents").mkdir(parents=True)
         (app / "agents" / "spec.json").write_text('{"name": "ticket-analyst"}')
+        (app / "installed.json").write_text("{}")  # the listing walks entries with a record
         (app / "app.json").write_text(
             json.dumps(
                 self._with_agents(self._command(agent="ticket-analyst"), ["agents/spec.json"])
@@ -661,7 +666,7 @@ class TestContributedCommands:
         monkeypatch.setattr(
             manager,
             "_read_installed",
-            lambda name: (
+            lambda name, **_kw: (
                 manager.InstalledApp(name=name, lifecycle="app") if name == "selfapp" else None
             ),
         )
@@ -967,7 +972,6 @@ class TestContributesLinkPreviews:
             ({"hosts": [".com"]}, "not a hostname"),
             ({"hosts": ["nodot"]}, "not a hostname"),
             ({"hosts": ["a.example.com", "a.example.com"]}, "repeats"),
-            ({"hosts": [f"h{i}.example.com" for i in range(65)]}, "exceeds the limit"),
         ],
     )
     def test_refuses_malformed_entries(self, override, fragment):
@@ -975,6 +979,29 @@ class TestContributesLinkPreviews:
             _valid_manifest(contributes={"linkPreviews": [_link_preview(**override)]})
         )
         assert any(fragment in e for e in m.contributes.validate()), m.contributes.validate()
+
+    def test_a_text_only_provider_needs_no_host(self):
+        text_only = _link_preview(hosts=[], textPatterns=[{"pattern": "R[0-9]+"}])
+        m = AppManifest.from_dict(_valid_manifest(contributes={"linkPreviews": [text_only]}))
+        assert m.contributes.validate() == []
+        no_hosts_key = _link_preview(textPatterns=[{"pattern": "R[0-9]+"}])
+        del no_hosts_key["hosts"]
+        m = AppManifest.from_dict(_valid_manifest(contributes={"linkPreviews": [no_hosts_key]}))
+        assert m.contributes.validate() == []
+
+    def test_any_number_of_hosts_is_valid(self):
+        """No host cap: an app may claim thousands, each still checked on its own."""
+        hosts = [f"h{i}.example.com" for i in range(5000)] + [".example.dev"]
+        m = AppManifest.from_dict(
+            _valid_manifest(contributes={"linkPreviews": [_link_preview(hosts=hosts)]})
+        )
+        assert m.contributes.validate() == []
+        bad = AppManifest.from_dict(
+            _valid_manifest(
+                contributes={"linkPreviews": [_link_preview(hosts=[*hosts, "localhost"])]}
+            )
+        )
+        assert any("not a hostname" in e for e in bad.contributes.validate())
 
     def test_one_provider_per_app_and_shape_errors(self):
         two = AppManifest.from_dict(
@@ -1053,6 +1080,43 @@ class TestLinkPreviewTextPatterns:
         )
         errors = m.contributes.validate()
         assert any(fragment in e for e in errors), errors
+
+
+#: The flags pattern as it stood before the length guard, kept as the oracle.
+_OLD_FLAGS_RE = re.compile(r"^(?!.*(.).*\1)[giu]*$")
+_FLAGS_ERROR = "contributes.linkPreviews[cards]: textPatterns[0] flags must be a subset of 'giu'"
+
+
+def _flags_errors(flags: str) -> list[str]:
+    patterns = [dict(_TICKET_PATTERN, flags=flags)]
+    preview = manifest_contributes.LinkPreviewConfig.from_dict(_link_preview(textPatterns=patterns))
+    return preview.validate()
+
+
+def test_every_short_flags_value_gets_the_verdict_of_the_pattern_alone():
+    """Lengths 0 to 4 over ``g i u y`` and newline (781 values): the guard changes none."""
+    values = ["".join(c) for n in range(5) for c in itertools.product("giuy\n", repeat=n)]
+    assert len(values) == 781
+    for flags in values:
+        expected = [] if _OLD_FLAGS_RE.fullmatch(flags) else [_FLAGS_ERROR]
+        assert _flags_errors(flags) == expected, repr(flags)
+
+
+def test_a_long_flags_value_is_refused_before_the_pattern_runs(monkeypatch):
+    """The no-repeat lookahead is quadratic, so it never sees a value over three characters."""
+    ran: list[str] = []
+
+    class _Recording:
+        def fullmatch(self, value: str):
+            ran.append(value)
+            return _OLD_FLAGS_RE.fullmatch(value)
+
+    monkeypatch.setattr(manifest_contributes, "_TEXT_PATTERN_FLAGS_RE", _Recording())
+    distinct = "".join(map(chr, range(0x4E00, 0x4E00 + 20_000)))
+    assert _flags_errors("uig") == []
+    for flags in ("giug", "giu\n", distinct, "g" * 20_000):
+        assert _flags_errors(flags) == [_FLAGS_ERROR], flags[:8]
+    assert ran == ["uig"]
 
 
 def test_a_text_pattern_keeps_its_own_flags_and_switch():

@@ -97,4 +97,16 @@ describe('markdown inside a widget tag', () => {
     expect(getByTestId('widget-frame')).toHaveTextContent('Card')
     expect(queryByTestId('markdown-widget')).toBeNull()
   })
+
+  // A crewmate's bubble fits its text, and spans the content column only
+  // around an element carrying `data-fills-bubble` (crewmateBubbles.ts).
+  it('marks the markdown widget and the streaming placeholder as widget blocks', () => {
+    const done = renderWithQuery(<MarkdownRenderer content={MD_WIDGET} />)
+    expect(done.getByTestId('markdown-widget')).toHaveAttribute('data-fills-bubble', '')
+    done.unmount()
+    const streaming = renderWithQuery(<MarkdownRenderer content={'<mcwidget title="Chart">\n<div>Shard'} streaming />)
+    const marked = streaming.container.querySelectorAll('[data-fills-bubble]')
+    expect(marked).toHaveLength(1)
+    expect(marked[0]).toHaveTextContent('Chart')
+  })
 })

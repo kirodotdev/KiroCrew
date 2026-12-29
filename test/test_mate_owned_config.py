@@ -297,6 +297,42 @@ def test_write_mate_config_overwrites_an_existing_crewmate_file(layout):
     assert written["mcpServers"] == {} and written["tools"] == []
 
 
+def test_a_create_that_lost_the_race_leaves_the_winners_file(layout, monkeypatch, tmp_path):
+    """A create writing the file before it publishes refuses a name already bound."""
+    from kiro_crew.config import loader as config_loader
+    from kiro_crew.memory_stores import MemberAlreadyExists
+
+    _user, mates, _checkout = layout
+    config = tmp_path / "config.json"
+    monkeypatch.setattr(config_loader, "config_path", lambda: config)
+    config.write_text(json.dumps({"agents": {"other": {"kiro_agent": "other"}}}))
+    assert json.loads(write_mate_config("ada", unbound=True).read_text())["name"] == "ada"
+
+    edited = {"name": "ada", "prompt": "the owner's edit", "tools": ["fs_read"]}
+    _write(mates, "ada", edited)
+    config.write_text(json.dumps({"agents": {"ada": {"kiro_agent": "ada"}}}))
+    with pytest.raises(MemberAlreadyExists):
+        write_mate_config("ada", unbound=True)
+    assert json.loads((mates / "ada.json").read_text()) == edited
+
+
+@pytest.mark.parametrize("text", ['{"agents": {"ada": ', '{"agents": []}'])
+def test_a_roster_that_cannot_be_read_refuses_the_write(text, layout, monkeypatch, tmp_path):
+    """A config.json that cannot be read may bind the Bot, so its file is kept."""
+    from kiro_crew.config import loader as config_loader
+    from kiro_crew.memory_stores import UnknownMemoryStore
+
+    _user, mates, _checkout = layout
+    config = tmp_path / "config.json"
+    monkeypatch.setattr(config_loader, "config_path", lambda: config)
+    edited = {"name": "ada", "prompt": "the owner's edit", "tools": ["fs_read"]}
+    _write(mates, "ada", edited)
+    config.write_text(text)
+    with pytest.raises(UnknownMemoryStore, match="configuration is unreadable"):
+        write_mate_config("ada", unbound=True)
+    assert json.loads((mates / "ada.json").read_text()) == edited
+
+
 def test_another_instances_crewmate_file_is_never_overwritten(layout, monkeypatch, tmp_path):
     """Two instances share one Kiro home; the same crewmate name names one file."""
     from kiro_crew.mate_config import MateConfigError
@@ -423,7 +459,7 @@ def _mate_edit_env(layout, monkeypatch, member="qwe", spec=None):
 
     _user, mates, _checkout = layout
     spec = spec or {"name": member, "prompt": "hi", "tools": [], "allowedTools": []}
-    (mates / f"{member}.json").write_text(json.dumps(spec), encoding="utf-8")
+    mate_config_path(member).write_text(json.dumps(spec), encoding="utf-8")
     # mate_config + mate_capabilities resolve the owned path through paths_mod
     # (kiro home is already patched by the layout fixture), so has_mate_config,
     # mate_config_path and mate_agents_dir all land in the layout's mates dir.
@@ -561,9 +597,13 @@ def test_a_removed_servers_approvals_leave_the_list_a_kept_servers_stay_off(layo
     assert _approvals(mc.get("qwe", {})) == {"@notes/read": False}
 
 
-def test_a_base_approval_the_file_never_listed_can_be_switched_off_and_on(layout, monkeypatch):
+# ``Nul``'s file is ``_Nul.json``, so its revocations must be kept under ``Nul``, not the file name.
+@pytest.mark.parametrize("member", ["qwe", "Nul"])
+def test_a_base_approval_the_file_never_listed_can_be_switched_off_and_on(
+    layout, monkeypatch, member
+):
     """A migrated file holds only additions; the worker base's own grants are still editable."""
-    mc, mates = _mate_edit_env(layout, monkeypatch)
+    mc, mates = _mate_edit_env(layout, monkeypatch, member=member)
     (mates / "kirocrew-mate-worker.json").write_text(
         json.dumps(
             {"name": "kirocrew-mate-worker", "tools": ["fs_read"], "allowedTools": ["fs_read"]}
@@ -576,10 +616,10 @@ def test_a_base_approval_the_file_never_listed_can_be_switched_off_and_on(layout
             r for r in view["rows"] if r["section"] == "allowedTools" and r["id"] == "fs_read"
         )
 
-    assert _row(mc.get("qwe", {}))["present"] is True
+    assert _row(mc.get(member, {}))["present"] is True
 
     def _put(action):
-        revision = mc._revision(json.loads((mates / "qwe.json").read_text()))
+        revision = mc._revision(json.loads(mate_config_path(member).read_text()))
         op = {"section": "allowedTools", "id": "fs_read", "action": action}
         if action == "set":
             op["value"] = True
@@ -591,15 +631,15 @@ def test_a_base_approval_the_file_never_listed_can_be_switched_off_and_on(layout
             "accept_members": [],
         }
         preview_body = {k: v for k, v in body.items() if k != "preview_token"}
-        assert any(i["id"] == "fs_read" for i in mc.preview("qwe", preview_body, {})["impact"])
-        return mc.put("qwe", body, {})
+        assert any(i["id"] == "fs_read" for i in mc.preview(member, preview_body, {})["impact"])
+        return mc.put(member, body, {})
 
     from kiro_crew import mate_approval_revocations as revocations
 
     assert _row(_put("remove"))["present"] is False
-    assert revocations.revoked("qwe") == ["fs_read"]
+    assert revocations.revoked(member) == ["fs_read"]
     assert _row(_put("set"))["present"] is True
-    assert revocations.revoked("qwe") == []
+    assert revocations.revoked(member) == []
 
 
 def test_a_mate_preview_labels_each_impact_and_shows_the_proposed_rows(layout, monkeypatch):

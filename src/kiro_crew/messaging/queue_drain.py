@@ -13,11 +13,11 @@ Three things therefore cannot live in any one channel's module.
 The first is the ownership predicate. A drain can only answer the entries its OWN
 channel recorded, because an entry from another transport carries no address it can
 reach: the origin fields are channel-specific, so :data:`QUEUED_CHANNEL_KEY` is the
-one field every drain can read on every entry. Four channels drain this queue
-(telegram, discord, teams, webex) and a fifth is a plausible addition, so the key and
-its reader are defined ONCE here rather than restated per module. A restated literal
-is a silent failure: one typo makes that channel's entries "not mine" to every drain,
-including its own, so they are unowned and stranded with nothing raising.
+one field every drain can read on every entry. Telegram, Discord, Teams, Webex and
+Slack all drain this queue, so the key and its reader are defined ONCE here rather
+than restated per module. A restated literal is a silent failure: one typo makes that
+channel's entries "not mine" to every drain, including its own, so they are unowned
+and stranded with nothing raising.
 
 The second is WHOSE each entry is. ``/stop`` cancels one person's turn, so it may drop
 only that person's queued messages; under a unified scope the rest of the queue belongs
@@ -319,9 +319,10 @@ async def drain_until_quiet(
     ``pump`` is given the set to record the channels whose entries it set aside; a fresh
     set per round, because an earlier round's peers have already been woken.
 
-    Defined here rather than in each dispatcher because all four need exactly this
-    sequence, and a channel that got the order wrong -- waking under its own queue lock,
-    or outside its own marker -- would be a defect with no local symptom.
+    Defined here rather than in each dispatcher because every dispatcher that calls it
+    needs exactly this sequence, and a channel that got the order wrong -- waking under
+    its own queue lock, or outside its own marker -- would be a defect with no local
+    symptom.
     """
     if str(channel) in _ACTIVE.get(str(session_key), ()):
         # This channel is already draining this session -- a turn tail reaching here

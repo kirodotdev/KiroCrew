@@ -1,7 +1,7 @@
 /** Shared file-token utilities used by send() and renderUserContent(). */
 
 import { decodeLocalPath } from './urlTransform'
-import { WINDOWS_SHAPED_PATH_RE, backslashIsSeparator, pathBasename } from './pathBasename'
+import { WINDOWS_SHAPED_PATH_RE, backslashIsSeparator, pathBasename, uploadDisplayName } from './pathBasename'
 
 export const IMG_EXT = /\.(png|jpe?g|gif|webp|bmp|svg)$/i
 
@@ -56,6 +56,19 @@ export function buildFileLabels(paths: string[]): Map<string, string> {
       depth += 1
     }
     map.set(p, labelAt(p, depth))
+  }
+  // A dashboard upload is labelled by the name it was attached as, whatever the
+  // widening gave it: its parent segments are the host's upload folder. A name
+  // another label already holds gets a counter (`notes.txt (2)`), so every
+  // label stays unique.
+  const taken = new Set(paths.filter(p => uploadDisplayName(p) === null).map(p => map.get(p)))
+  for (const p of new Set(paths)) {
+    const name = uploadDisplayName(p)
+    if (name === null) continue
+    let label = name
+    for (let n = 2; taken.has(label); n += 1) label = `${name} (${n})`
+    taken.add(label)
+    map.set(p, label)
   }
   return map
 }
@@ -518,12 +531,23 @@ export interface SendPayload {
  *  the gateway's trusted attachment roots server-side. */
 const WIN_PRODUCER_PATH_RE = WINDOWS_SHAPED_PATH_RE
 
-/** Forward-slash form of a Windows-shaped absolute path (drive letter / UNC).
+/** Windows' extended-length prefix on a drive path (`\\?\C:\…`).
+ *  `Path.resolve()` keeps a prefix its input had, so a data home spelled with
+ *  one hands back prefixed upload paths. Only the drive form is folded, as the
+ *  server's own `_fold_extended_length_local` does: a share keeps its
+ *  `\\?\UNC\` spelling (`//?/UNC/host/…`), because the server's UNC gate
+ *  compares it by text against the data home, which keeps that spelling too. */
+const EXTENDED_DRIVE_PREFIX_RE = /^\\\\\?\\(?=[A-Za-z]:\\)/
+
+/** Forward-slash form of a Windows-shaped absolute path (drive letter / UNC),
+ *  written without an extended-length drive prefix: kept, the prefix would read
+ *  as a share whose host is `?` (`//?/C:/…`), which names no file.
  *  A path that is not Windows-shaped is returned untouched: on POSIX `\` is a
  *  legal filename character, so a blanket backslash rewrite would corrupt a
  *  real name (`weird\name.txt`) into a nonexistent nested path. */
 export function normalizeWindowsPath(p: string): string {
-  return WIN_PRODUCER_PATH_RE.test(p) ? p.replace(/\\/g, '/') : p
+  const plain = p.replace(EXTENDED_DRIVE_PREFIX_RE, '')
+  return WIN_PRODUCER_PATH_RE.test(plain) ? plain.replace(/\\/g, '/') : p
 }
 
 /** Whether `p` carries a drive-letter or UNC prefix, checked directly against

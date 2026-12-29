@@ -46,21 +46,23 @@ from security_path_resolve_bounded_helpers import (  # noqa: F401 -- the autouse
     _REAL_REBUILD_BUDGET,
     _REAL_WAIT_CAP,
     _fresh_resolver_state,
+    _lift_resolver_budgets,
     _stall_like_a_child,
     _StalledResolver,
 )
 
 import kiro_crew.executors as ex
 from kiro_crew import security
-from kiro_crew.agent_sdk import host_auth
+from kiro_crew.security import paths_targets
 from kiro_crew.subprocess_pool import OP_REALPATH_MANY, SubprocessPoolTimeout
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import wait_until
 
 
-def test_symlink_alias_is_still_resolved_on_a_healthy_filesystem(tmp_path) -> None:
+def test_symlink_alias_is_still_resolved_on_a_healthy_filesystem(tmp_path, monkeypatch) -> None:
     # The whole point of the resolved forms is defeating a link bypass; bounding
     # the wait must not cost that on a filesystem that answers.
+    _lift_resolver_budgets(monkeypatch)
     target = tmp_path / "real"
     target.mkdir()
     link = tmp_path / "alias"
@@ -71,18 +73,42 @@ def test_symlink_alias_is_still_resolved_on_a_healthy_filesystem(tmp_path) -> No
 
 
 def test_a_stalled_resolution_is_refused_within_the_budget(monkeypatch) -> None:
+    from kiro_crew.security import paths_resolver
+
     stalled = _StalledResolver()
-    monkeypatch.setattr(security, "_resolved_spellings", stalled)
+    granted: list[float] = []
+    armed: list[bool] = []
+    real_resolve_here = paths_resolver._resolve_on_calling_thread
+
+    def _recording_resolve_here(worker, expanded: str, timeout: float):
+        # The allowance the call hands the deadline it arms: the whole of the
+        # caller's wait, read as a value rather than off a clock.
+        granted.append(timeout)
+        return real_resolve_here(worker, expanded, timeout)
+
+    def _recording_stall(expanded: str) -> set[str]:
+        armed.append(getattr(security.paths._child_budget, "deadline", None) is not None)
+        return stalled(expanded)
+
+    monkeypatch.setattr(paths_resolver, "_resolve_on_calling_thread", _recording_resolve_here)
+    monkeypatch.setattr(security, "_resolved_spellings", _recording_stall)
     try:
-        started = time.monotonic()
         with pytest.raises(security.PathResolutionStalled) as info:
             security._candidate_forms("/home/someone/ws/../ws/file")
-        elapsed = time.monotonic() - started
     finally:
         stalled.release.set()
-    # Bounded: well under a second against a 0.2s budget, where the unbounded
-    # call would have sat for as long as the mount did.
-    assert elapsed < 1.5, f"caller blocked {elapsed:.2f}s on a stalled resolver"
+    # Bounded: the one stalled resolution ran under a deadline no later than the
+    # (scaled-down) budget plus its grace, where an unbounded call would sit for as
+    # long as the mount did.
+    budget = security.paths._PATH_RESOLVE_TIMEOUT_SECS
+    entitled = budget + min(
+        budget * security.paths._PATH_RESOLVE_GRACE_FACTOR,
+        security.paths._PATH_RESOLVE_GRACE_MAX_SECS,
+    )
+    assert armed == [True], f"the stalled resolution ran without a deadline: {armed!r}"
+    assert len(granted) == 1, f"expected one bounded resolution: {granted!r}"
+    assert 0.0 < granted[0] <= entitled, f"granted {granted[0]:.3f}s past budget+grace {entitled}"
+    assert entitled < 1.0, "the autouse fixture's scaled-down budget is in force"
     assert info.value.prefix == os.path.normpath("/home/someone")
     assert len(stalled.calls) == 1
 
@@ -123,7 +149,8 @@ def test_a_stall_is_refused_as_unverifiable_not_as_a_match(monkeypatch) -> None:
     assert security.is_sensitive_path(token) is True
 
 
-def test_a_match_and_a_benign_path_keep_their_answers(tmp_path) -> None:
+def test_a_match_and_a_benign_path_keep_their_answers(tmp_path, monkeypatch) -> None:
+    _lift_resolver_budgets(monkeypatch)
     benign = tmp_path / "notes.md"
     benign.write_text("x")
     assert security.sensitive_path_refusal(str(benign)) is None
@@ -152,6 +179,7 @@ def test_a_matched_path_spelled_like_the_stall_wording_is_still_a_match(monkeypa
     # fixed PREFIX the path cannot reach, never by searching the text. A path
     # carrying the whole stall opening keeps the match wording and is not a stall.
     forged = f"/home/someone/{security.UNVERIFIABLE_PATH_PREFIX}/x"
+    _lift_resolver_budgets(monkeypatch)
     monkeypatch.setattr(security.paths, "_path_in_home_dirs", lambda *a, **k: True)
     reason = security.sensitive_path_refusal(forged)
     assert reason == f"Blocked: access to sensitive path: {forged}"
@@ -211,7 +239,9 @@ def test_the_cooldown_is_scoped_to_the_stalled_prefix(monkeypatch, tmp_path) -> 
     target.write_text("k")
     link = tmp_path / "link"
     link.symlink_to(target)
-    assert str(target) in security._candidate_forms(str(link))
+    with monkeypatch.context() as mp:
+        _lift_resolver_budgets(mp)
+        assert str(target) in security._candidate_forms(str(link))
 
     # Past the cooldown the stalled prefix is tried again.
     stalled2 = _StalledResolver()
@@ -357,17 +387,32 @@ def test_the_grace_is_a_fraction_of_the_budget_so_a_tight_budget_stays_tight(
     the loosest caller's tail.
     """
     stalled = _StalledResolver()
+    granted: list[float] = []
+    real_resolve_here = security.paths._resolve_on_calling_thread
+
+    def _recording_resolve_here(worker, expanded: str, timeout: float):
+        # The deadline the stalled resolution runs under, read as the value the
+        # gate hands it: the whole of the caller's wait, budget and grace.
+        granted.append(timeout)
+        return real_resolve_here(worker, expanded, timeout)
+
+    # Through the facade: its mirror writes the name into the owner that reads it.
+    monkeypatch.setattr(security.paths, "_resolve_on_calling_thread", _recording_resolve_here)
     monkeypatch.setattr(security, "_resolved_spellings", stalled)
     try:
-        started = time.monotonic()
         with pytest.raises(security.PathResolutionStalled):
             security._candidate_forms("/home/someone/ws/file")
-        elapsed = time.monotonic() - started
     finally:
         stalled.release.set()
     budget = security.paths._PATH_RESOLVE_TIMEOUT_SECS  # 0.2 under the autouse fixture
     ceiling = budget * (1 + security.paths._PATH_RESOLVE_GRACE_FACTOR)
-    assert elapsed < ceiling + 0.6, f"blocked {elapsed:.2f}s against a {budget:.2f}s budget"
+    # The grace scales with this budget: well under the fixed cap, the deadline is
+    # the budget plus its fraction, not the cap's multi-second tail.
+    assert ceiling < security.paths._PATH_RESOLVE_GRACE_MAX_SECS
+    assert len(granted) == 1, f"expected one bounded resolution: {granted!r}"
+    assert (
+        0.0 < granted[0] <= ceiling + 1e-6
+    ), f"granted {granted[0]:.3f}s against a {budget:.2f}s budget"
 
 
 def test_the_stall_prefix_counts_components_past_the_drive(monkeypatch) -> None:
@@ -507,10 +552,40 @@ def test_unc_paths_are_never_probed_on_windows(monkeypatch) -> None:
         token = "//server//share//project//readme.md"
         forms = security._candidate_forms(token)
         assert forms == {os.path.normpath(token), token}
+        _lift_resolver_budgets(monkeypatch)  # the anchors behind is_sensitive_path are real
         assert not security.is_sensitive_path(token)
         assert stalled.calls == []
     finally:
         stalled.release.set()
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "\\\\\\server\\share\\f.txt",
+        "\\\\\\\\server\\share\\f.txt",
+        "///server/share/f.txt",
+        "\\/\\server\\share\\f.txt",
+    ],
+)
+def test_extra_leading_separators_are_unc_and_never_probed_on_windows(monkeypatch, token) -> None:
+    # ``is_unc_shape`` calls any text with two or more leading separators a share, so the
+    # resolver must skip it too rather than hand it to ``realpath``.
+    monkeypatch.setattr(security, "_ON_WINDOWS", True)
+    stalled = _StalledResolver()
+    monkeypatch.setattr(security, "_resolved_spellings", stalled)
+    try:
+        assert security._is_unc_path(token)
+        assert security._candidate_forms(token) == {os.path.normpath(token), token}
+        assert stalled.calls == []
+    finally:
+        stalled.release.set()
+
+
+def test_drive_and_separator_only_paths_are_not_unc() -> None:
+    assert not security._is_unc_path("C:\\x")
+    assert not security._is_unc_path("\\x")
+    assert not security._is_unc_path("\\\\\\")
 
 
 def test_repeated_stalls_back_off_exponentially_and_recovery_resets(monkeypatch) -> None:
@@ -615,6 +690,7 @@ def test_an_empty_resolver_pool_knob_is_the_default_without_a_warning(
 def test_a_failed_resolution_still_falls_back_to_lexical_forms(monkeypatch) -> None:
     # FAILURE (OSError inside the worker -> empty set) is not a STALL: it keeps
     # the pre-existing lexical fallback and never refuses.
+    _lift_resolver_budgets(monkeypatch)
     monkeypatch.setattr(security, "_resolved_spellings", lambda e: set())
     token = "/home/someone/ws/../ws/README.md"
     assert security._candidate_forms(token) == {os.path.normpath(token), token}
@@ -641,6 +717,7 @@ def test_symlinked_home_is_fenced_by_its_logical_spelling_when_resolution_fails(
     # the logical home is the link on every platform.
     monkeypatch.setenv("HOME", str(link_home))
     monkeypatch.setenv("USERPROFILE", str(link_home))
+    _lift_resolver_budgets(monkeypatch)
     security._home_targets_cache.clear()
     assert str(security._resolved_root_key()[0]) == str(real_home.resolve())
 
@@ -1076,7 +1153,6 @@ def test_a_run_of_slow_but_completing_waits_still_exhausts_the_allowance(monkeyp
     assert pool.waits[6] < 2.0, "the seventh's budget must be clamped by the exhausted allowance"
 
 
-# ---------------------------------------------------------------------------
 # The TARGET anchors -- $HOME, the override roots and the keystone leaves --
 # are the other half of every gate, and until the change these tests pin they
 # were still ``realpath``'d inline on the event loop.  Field report (Windows,
@@ -1090,7 +1166,6 @@ def test_a_run_of_slow_but_completing_waits_still_exhausts_the_allowance(monkeyp
 # canonically, within the budget; anything else refuses.  Three weaker
 # fallbacks each leave the fence open -- lexical spellings, a UNC skip, and
 # serving the previous canonical resolution -- and are pinned shut below.
-# ---------------------------------------------------------------------------
 
 
 class _StalledRealpath:
@@ -1119,16 +1194,17 @@ class _AnsweringRealpath(_StalledRealpath):
 
 
 def _clear_override_roots(monkeypatch) -> None:
-    """Unset every anchor variable, the host's own AND each harness's.
+    """Unset every anchor variable, the host's own AND each one an anchored row names.
 
-    A harness credential home is declared rather than listed in
-    ``_OVERRIDE_ROOT_ENVS``, so iterating that tuple alone would leave a developer
-    machine's exported ``CODEX_HOME`` anchoring a real extra root -- and a case that
-    counts resolutions would then count one the assertion does not expect.
+    A harness credential home or a store's root variable is declared rather than
+    listed in ``_OVERRIDE_ROOT_ENVS``, so iterating that tuple alone would leave a
+    developer machine's exported ``CODEX_HOME``, or a Windows host's ``LOCALAPPDATA``,
+    anchoring a real extra root -- and a case that counts resolutions would then
+    count one the assertion does not expect.
     """
     for _field, env in security._OVERRIDE_ROOT_ENVS:
         monkeypatch.delenv(env, raising=False)
-    for env in host_auth.home_override_env_vars():
+    for env in paths_targets._ADAPTER_ROOT_ENVS:
         monkeypatch.delenv(env, raising=False)
 
 
@@ -1149,14 +1225,36 @@ def _count_child_requests(monkeypatch) -> list[int]:
 def test_a_stalled_root_anchor_refuses_within_the_budget(monkeypatch, tmp_path) -> None:
     _clear_override_roots(monkeypatch)
     security._home_targets_cache.clear()
-    security._resolved_root_key()  # a warm, canonical resolution must NOT be served later
+    # A warm, canonical resolution must NOT be served later. The warm-up is a real
+    # resolution, so it gets the lost-run bound rather than the fixture's 0.2 s: a
+    # slow or loaded host must not turn the setup itself into a stall.
+    with monkeypatch.context() as mp:
+        _lift_resolver_budgets(mp)
+        security._resolved_root_key()
     stalled = _StalledRealpath()
     monkeypatch.setattr(security.paths, "_realpaths_or_none", stalled)
+    # "Within the budget" is asserted as the deadline the call arms, not as
+    # seconds: the stall stub waits out exactly that deadline, so the caller's
+    # wait is the deadline it was granted. A grant past the anchor budget and
+    # its grace is refused before the stub sleeps through it.
+    resolver = security.paths_resolver
+    budget = resolver._PATH_RESOLVE_TIMEOUT_SECS
+    entitled = budget + min(
+        budget * resolver._PATH_RESOLVE_GRACE_FACTOR, resolver._PATH_RESOLVE_GRACE_MAX_SECS
+    )
+    granted: list[float] = []
+    real_resolve = resolver._resolve_on_calling_thread
+
+    def resolve(worker, expanded, timeout):
+        granted.append(timeout)
+        assert timeout <= entitled, f"granted {timeout}s against a {entitled}s anchor budget"
+        return real_resolve(worker, expanded, timeout)
+
+    monkeypatch.setattr(resolver, "_resolve_on_calling_thread", resolve)
     try:
-        started = time.monotonic()
         with pytest.raises(security.PathResolutionStalled):
             security._resolved_root_key()
-        elapsed = time.monotonic() - started
+        root_grants = list(granted)
         # ...and every gate turns that into a refusal, exactly as it does for a
         # stalled candidate: an ordinary workspace file is denied, not passed on
         # a stale or lexical anchor set.
@@ -1165,7 +1263,9 @@ def test_a_stalled_root_anchor_refuses_within_the_budget(monkeypatch, tmp_path) 
     finally:
         stalled.release.set()
         security._home_targets_cache.clear()
-    assert elapsed < 1.0
+    # One bounded wait for the anchors, no retry. (The gates' own candidate
+    # resolutions afterwards are held to the same grant by ``resolve``.)
+    assert root_grants == [entitled], root_grants
     logical_home = str(security.Path.home())
     assert stalled.calls == [logical_home]
     # The stall was recorded against the home's prefix, the same bookkeeping a
@@ -1261,6 +1361,7 @@ def test_root_anchors_resolve_in_one_pool_hop(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
     monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    _lift_resolver_budgets(monkeypatch)
     requests = _count_child_requests(monkeypatch)
     security._home_targets_cache.clear()
     try:
@@ -1289,7 +1390,9 @@ def test_a_stalled_rebuild_refuses_even_with_a_warm_cache(monkeypatch, tmp_path)
     clock = [1_000.0]
     monkeypatch.setattr(security.time, "monotonic", lambda: clock[0])
     security._home_targets_cache.clear()
-    warm = security._home_dir_targets(security._SENSITIVE_HOME_DIRS)  # canonical
+    with monkeypatch.context() as mp:
+        _lift_resolver_budgets(mp)
+        warm = security._home_dir_targets(security._SENSITIVE_HOME_DIRS)  # canonical
     assert str(crew_home / "token_signing.key").casefold() in warm
     # The EFFECTIVE expiry, read through the adaptive law rather than off the
     # floor constant: under a frozen clock the warm build above measures as
@@ -1317,6 +1420,7 @@ def test_the_rebuild_is_one_pool_job(monkeypatch, tmp_path) -> None:
     # A single bash command can drive ~200 rebuilds; 40 hops each is what turns
     # a 9s gate into a 15s one.  Roots and rebuild are one submission apiece.
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+    _lift_resolver_budgets(monkeypatch)
     requests = _count_child_requests(monkeypatch)
     security._home_targets_cache.clear()
     try:
@@ -1348,7 +1452,9 @@ def test_a_repointed_override_root_is_never_served_stale_through_a_stall(
     clock = [1_000.0]
     monkeypatch.setattr(security.time, "monotonic", lambda: clock[0])
     security._home_targets_cache.clear()
-    assert security.is_sensitive_path(str(real_a / "security_policy.json")) is True  # warm on A
+    with monkeypatch.context() as mp:
+        _lift_resolver_budgets(mp)
+        assert security.is_sensitive_path(str(real_a / "security_policy.json")) is True  # warm on A
     clock[0] += security._home_targets_ttl(0.0) + 0.01
     link.unlink()
     link.symlink_to(real_b, target_is_directory=True)  # repointed...
@@ -1365,6 +1471,7 @@ def test_a_repointed_override_root_is_never_served_stale_through_a_stall(
         security._home_targets_cache.clear()
     # And once the disk answers again, B is anchored canonically.
     monkeypatch.setattr(security.paths, "_realpaths_or_none", real_resolver)
+    _lift_resolver_budgets(monkeypatch)
     security._home_targets_cache.clear()
     security._path_resolve_degraded.clear()
     assert str(security.Path(real_b / "security_policy.json").resolve()).casefold() in (

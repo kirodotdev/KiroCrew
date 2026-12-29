@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import FollowUpBar, { FOLLOWUP_CHIP_DEBOUNCE_MS } from '../components/FollowUpBar'
 import { readIndexCss } from './indexCssSource'
+import { pressMouse } from './mousePress'
 
 // jsdom polyfill: scroll-layout uses ResizeObserver to track when the chip
 // strip can scroll left/right.
@@ -651,21 +652,21 @@ describe('FollowUpBar', () => {
       const chip = screen.getByRole('button', { name: 'Alpha' })
       expect(chip).toHaveAttribute('type', 'button')
       // fireEvent returns false when the cancelable event had preventDefault called.
-      expect(fireEvent.mouseDown(chip)).toBe(false)
+      expect(pressMouse(chip)).toBe(false)
     })
 
     it('debounced chip (with onSend) is type=button and prevents mousedown default', () => {
       render(<FollowUpBar options={['Beta']} picked={new Set()} onSelect={() => {}} onSend={() => {}} />)
       const chip = screen.getByRole('button', { name: 'Beta' })
       expect(chip).toHaveAttribute('type', 'button')
-      expect(fireEvent.mouseDown(chip)).toBe(false)
+      expect(pressMouse(chip)).toBe(false)
     })
 
     it('picked chip prevents mousedown default (so Enter in textarea sends, not toggles off)', () => {
       render(<FollowUpBar options={['Gamma']} picked={new Set(['Gamma'])} onSelect={() => {}} onSend={() => {}} />)
       const chip = screen.getByRole('button', { name: 'Gamma' })
       expect(chip).toHaveAttribute('type', 'button')
-      expect(fireEvent.mouseDown(chip)).toBe(false)
+      expect(pressMouse(chip)).toBe(false)
     })
   })
 

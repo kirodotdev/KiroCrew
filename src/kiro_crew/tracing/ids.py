@@ -25,7 +25,7 @@ import hashlib
 import os
 from pathlib import Path
 
-from kiro_crew.owner_only_files import owner_only_opener_for
+from kiro_crew.owner_only_files import owner_only_opener_for, publish_staged_once
 
 #: Version tag at the front of every hashed input. A change to the formula
 #: changes this tag, so ids from two formulas never compare equal by accident.
@@ -50,6 +50,31 @@ _ZERO32 = "0" * 32
 def is_hex32(value: str) -> bool:
     """Whether *value* is exactly 32 lowercase hex digits."""
     return len(value) == 32 and set(value) <= _HEX_DIGITS
+
+
+def parse_traceparent(value: object) -> tuple[str, str] | None:
+    """``(trace_id, parent_id)`` of a W3C ``traceparent`` value, or ``None``.
+
+    Only version ``00`` is read: 55 characters, four ``-`` separated fields of
+    lowercase hex (2, 32, 16 and 2 digits), the trace and parent ids not all zero.
+    Plain string methods, so a hostile value costs one length check.
+    """
+    if not isinstance(value, str) or len(value) != 55:
+        return None
+    fields = value.split("-")
+    if len(fields) != 4 or [len(f) for f in fields] != [2, 32, 16, 2]:
+        return None
+    version, trace, parent, flags = fields
+    if version != "00" or any(not set(f) <= _HEX_DIGITS for f in fields):
+        return None
+    if trace == _ZERO32 or parent == _ZERO16:
+        return None
+    return trace, parent
+
+
+def format_traceparent(trace_id: str, span_id: str) -> str:
+    """A ``traceparent`` value for a recorded span, from ids this module produced."""
+    return f"00-{trace_id}-{span_id}-01"
 
 
 def esc(part: object) -> str:
@@ -113,8 +138,9 @@ def load_namespace(directory: Path) -> str:
         try:
             with open(staged, "x", encoding="utf-8", opener=owner_only_opener_for(staged)) as fh:
                 fh.write(minted + "\n")
-            os.link(staged, path)
-            return minted
+            if publish_staged_once(staged, path):
+                return minted
+            value = path.read_text(encoding="utf-8").strip()
         except FileExistsError:
             value = path.read_text(encoding="utf-8").strip()
         finally:

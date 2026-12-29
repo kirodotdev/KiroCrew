@@ -31,6 +31,7 @@ from typing import Any
 from kiro_crew.appearance_packs.ids import pack_id_key
 from kiro_crew.appearance_packs.sounds import SOUND_STATES, SOUND_SUFFIXES, read_sound
 from kiro_crew.appearance_packs.store import (
+    ART_CATEGORIES,
     DEFAULT_PACK,
     MAX_FILE_BYTES,
     _safe_filename,
@@ -320,13 +321,13 @@ def _export_one_revision(appearances: Any, pack_id: str) -> dict[str, Any] | Non
     raw_categories = detail.get("categories")
     slot_category: dict[str, str] = {}
     if isinstance(raw_categories, dict):
-        for category in ("states", "moods", "random"):
+        for category in ART_CATEGORIES:
             names = raw_categories.get(category)
             if isinstance(names, list):
                 for name in names:
                     slot_category[str(name)] = category
     files: dict[str, str] = {}
-    manifest_maps: dict[str, dict[str, str]] = {"states": {}, "moods": {}, "random": {}}
+    manifest_maps: dict[str, dict[str, str]] = {category: {} for category in ART_CATEGORIES}
     for slot, entry in animations.items():
         safe_slot = _safe_filename(f"{slot}.svg")
         if safe_slot is None:
@@ -341,7 +342,7 @@ def _export_one_revision(appearances: Any, pack_id: str) -> dict[str, Any] | Non
         # Extension must match the slot's real format: pack_detail infers the
         # renderer from the filename, so a sprite (base64 PNG) exported as
         # `.svg` imports "successfully" and then renders blank. Mirror the
-        # inference table in appearances.pack_detail exactly.
+        # inference table in AppearanceStore.pack_detail exactly.
         if fmt == "lottie":
             ext = "json"
         elif fmt == "sprite":
@@ -393,7 +394,7 @@ def _export_one_revision(appearances: Any, pack_id: str) -> dict[str, Any] | Non
         # The store answers carry and refusal from ONE read of each file, so a
         # failure cannot slip between two passes.
         logger.warning(
-            "appearance-packs: refusing to export %s while a declared sound cue " "cannot be read",
+            "appearance-packs: refusing to export %s while a declared sound cue cannot be read",
             pack_id,
         )
         return None
@@ -457,10 +458,6 @@ def _sound_reference_problem(manifest: Any, carried: dict[str, str]) -> str:
         if name not in carried:
             return f"That bundle names sounds.{state} = {name!r} but does not carry it"
     return ""
-
-
-#: The manifest maps that name art files, the three ``pack_detail`` reads.
-ART_CATEGORIES = ("states", "moods", "random")
 
 
 def _art_reference_problem(manifest: Any, carried: dict[str, str]) -> str:

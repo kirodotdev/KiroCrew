@@ -2,9 +2,12 @@
 
 A server that is still connecting when a turn needs it is not in the model's tool
 list yet. The turn's prompt says so (``context_assembly/mcp_servers.py``) and points here: the
-model tells the user the tool is still starting, calls this once, and the call
+model calls this once, before it says anything about the server, and the call
 returns the moment the server has connected, so the turn can load the tool and
-finish the task without spending a model round trip per look.
+finish the task without spending a model round trip per look. What the model
+does and says afterwards is this call's answer, and only that: the prompt adds
+one thing, that a server which has connected is not described as having been
+starting.
 
 The answer is the calling session's own MCP report, read by the gateway
 (``agent_sdk.mcp_problems.mcp_server_state``) on the keepalive route every parked
@@ -59,6 +62,23 @@ _SETTLED_TEXT = {
         "not wait for it. Tell the user it is switched off (it can be switched on "
         "from the MCP page) and do what you can of the task without it."
     ),
+    "secret_withheld": (
+        "MCP server {server} is on, but Kiro Crew held it back from this session "
+        "because its env holds a secret:// reference, which only the MCP gateway "
+        "resolves, so its tools are not available. Do not wait for it, and do not "
+        "tell the user to switch it on. Tell them why it was held back: to use it, "
+        "turn on Share for it in MCP Servers, Sharing tab, so the gateway starts it, "
+        "check that the secret it names is stored in the Crew vault, then start a new "
+        "chat. Do what you can of the task without it."
+    ),
+    "secret_withheld_registry": (
+        "MCP server {server} is on, but Kiro Crew held it back from this session "
+        "because its env holds a secret:// reference, so its tools are not available. "
+        "Do not wait for it, and do not tell the user to switch it on or share it. "
+        "Tell them why it was held back: this install is MCP registry-governed, and "
+        "while that mode is on no secret:// reference is resolved for their own "
+        "servers. Do what you can of the task without it."
+    ),
     "registry_dropped": (
         "MCP server {server} was left out by the organization's MCP registry and "
         "will not start in this session. Tell the user so and do what you can of "
@@ -67,13 +87,15 @@ _SETTLED_TEXT = {
 }
 #: No report names the server. That is not proof it is absent: some hosts report
 #: none of their servers, and a name may be misspelt. So the text sends the model
-#: to its tool list and never says the server is missing.
+#: to its tool list and never says the server is missing. A host that loads tools
+#: on demand lists none of them until loaded, hence the load step (in both texts).
 _UNKNOWN_TEXT = (
     "Kiro Crew has no report of an MCP server named {server} in this session{hint}. "
     "That does not mean it is missing: {why}. Check your tool list: if the server's "
-    "tools are there, use them. If the name was misspelt, call this again with the "
-    "right one. Otherwise tell the user you cannot see that server in this session. "
-    "Do not say it does not exist."
+    "tools are there, use them; if your tool list lacks them, load them as the "
+    "[TOOL NAMES] block says first. If the name was misspelt, call this again with "
+    "the right one. Otherwise tell the user you cannot see that server in this "
+    "session. Do not say it does not exist."
 )
 #: Why no report names the server: the host may report none, or (the second) Kiro
 #: Crew kept some of its reports out at its bound and says how many.
@@ -89,8 +111,10 @@ _TIMED_OUT_TEXT = (
 )
 _UNREADABLE_TEXT = (
     "Kiro Crew could not read this session's MCP servers{why}. Check your tool "
-    "list: if the server's tools are there, use them; if not, tell the user the "
-    "server is not ready yet and that they can ask again in a moment."
+    "list: if the server's tools are there, use them; if your tool list lacks "
+    "them, load them as the [TOOL NAMES] block says first; if they are still not "
+    "there, tell the user the server is not ready yet and that they can ask again "
+    "in a moment."
 )
 
 
@@ -99,6 +123,21 @@ def _quoted(name: str) -> str:
     safe, _ = redact_exfiltration_urls(name)
     safe, _ = redact_credentials(safe)
     return json.dumps(safe[:128], ensure_ascii=False)
+
+
+def _registry_mode() -> bool:
+    """True when this install declares MCP registry mode; False when that cannot be read.
+
+    Under a registry the gateway serves none of the user's own servers, so the
+    held-back text does not send the user to Share.
+    """
+    # Call time: the agent plane is heavy and owns the one registry-mode read.
+    from kiro_crew import agent as agent_mod
+
+    try:
+        return agent_mod._mcp_registry_mode()
+    except Exception:  # noqa: BLE001 - the text falls back to the ungoverned one
+        return False
 
 
 def _count(value: Any) -> int:
@@ -150,6 +189,8 @@ class _McpWaitStep(DeferredTool):
                 return _UNREADABLE_TEXT.format(why="")
         else:
             self.unanswered = 0
+            if state == "secret_withheld" and _registry_mode():
+                state = "secret_withheld_registry"
             if state in _SETTLED_TEXT:
                 return _SETTLED_TEXT[state].format(server=_quoted(self.server))
             if state != "connecting":

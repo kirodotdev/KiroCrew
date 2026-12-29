@@ -23,6 +23,8 @@
  * hostile or buggy callers.
  */
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 /** No single hold may exceed this. A slide is ~420ms; a full second of frozen
  *  transcript is already at the edge of what reads as "paused on purpose". */
 const HOLD_MAX_MS = 1_000
@@ -46,6 +48,7 @@ export function holdStreamingFlushes(ms: number): void {
 export function releaseStreamingFlushes(): void {
   holdUntil = 0
 }
+registerModuleStateReset(releaseStreamingFlushes)
 
 /** How much longer flushes should stay quiet, in ms. 0 = not held. */
 export function streamingFlushHoldMs(): number {

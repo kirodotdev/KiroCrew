@@ -1,0 +1,25 @@
+// The one SPIFFE Workload API method the sidecar calls, trimmed from
+// https://github.com/spiffe/go-spiffe/blob/main/proto/spiffe/workload/workload.proto
+// (Apache-2.0). Names and field numbers are unchanged, so the wire format is
+// the same. The service lists FetchJWTSVID only: the sidecar cannot call
+// FetchJWTBundles, ValidateJWTSVID or any X.509 method through this file.
+syntax = "proto3";
+
+service SpiffeWorkloadAPI {
+    rpc FetchJWTSVID(JWTSVIDRequest) returns (JWTSVIDResponse);
+}
+
+message JWTSVIDRequest {
+    repeated string audience = 1;
+    string spiffe_id = 2;
+}
+
+message JWTSVIDResponse {
+    repeated JWTSVID svids = 1;
+}
+
+message JWTSVID {
+    string spiffe_id = 1;
+    string svid = 2;
+    string hint = 3;
+}

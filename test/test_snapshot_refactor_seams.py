@@ -37,6 +37,7 @@ from test_snapshot import _make_snapshot, _setup_fake_kirocrew, unpinnable_argv
 from conftest import requires_o_nofollow
 from kiro_crew import snapshot as snap
 from kiro_crew import (
+    snapshot_agent_config,
     snapshot_archive,
     snapshot_build,
     snapshot_components,
@@ -53,6 +54,7 @@ _OWNERS = (
     snapshot_merge,
     snapshot_build,
     snapshot_merge_driver,
+    snapshot_agent_config,
 )
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _REPO_SRC = _REPO_ROOT / "src"
@@ -954,11 +956,6 @@ _ALIAS = "from kiro_crew import snapshot as snap\nfrom unittest import mock\n"
             ["safe_tree_root"],
         ),
         (
-            "from kiro_crew.apps.builtins.aws_control.backend import backup\nbk = backup\n"
-            'monkeypatch.setattr(bk.snapshot, "safe_tree_root", None)\n',
-            ["safe_tree_root"],
-        ),
-        (
             _ALIAS + "def test_x(monkeypatch, fast):\n"
             '    method = "safe_tree_root" if fast else "restore_main"\n'
             "    monkeypatch.setattr(snap, method, None)\n",
@@ -997,6 +994,19 @@ _ALIAS = "from kiro_crew import snapshot as snap\nfrom unittest import mock\n"
 def test_the_patch_scan_flags_a_patch_no_call_site_sees(source: str, flagged: list[str]) -> None:
     hits = _wrong_target(_FacadePatches(ast.parse(source)).hits)
     assert [name for _fn, _line, _module, name in hits] == flagged
+
+
+def test_the_patch_scan_follows_the_facade_as_another_modules_attribute(monkeypatch) -> None:
+    """``bk.snapshot`` is the facade when module *bk* binds it, as an app's engine does."""
+    holder = ModuleType("snapshot_holder_stand_in")
+    holder.snapshot = snap  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, holder.__name__, holder)
+    source = (
+        "import snapshot_holder_stand_in as bk\n"
+        'monkeypatch.setattr(bk.snapshot, "safe_tree_root", None)\n'
+    )
+    hits = _wrong_target(_FacadePatches(ast.parse(source)).hits)
+    assert [name for _fn, _line, _module, name in hits] == ["safe_tree_root"]
 
 
 @pytest.mark.parametrize(

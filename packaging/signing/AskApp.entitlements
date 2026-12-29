@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Entitlements for the nested Ask app (Contents/Applications/*.app): none.
+     It only hides itself and opens a kirocrew:// link, under the hardened
+     runtime, so it is signed with this empty dict rather than with the main
+     app's Entitlements.entitlements. sign.sh copies it into SIGNING_METADATA
+     and generate-manifest.py names it for that entry.
+     This is the release-lane twin of
+     website/electron/build/entitlements.ask-app.plist; both must stay empty.
+     website/electron/test/ask-app-packaging.test.js pins both. -->
+<plist version="1.0">
+<dict>
+</dict>
+</plist>

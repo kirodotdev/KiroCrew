@@ -10,7 +10,7 @@ That refusal is right. Its VISIBILITY was not:
   stopped starting -- and the shapes that trigger it are ordinary operation for something
   else on the host (``cp -al``, rsnapshot, a dotfile manager keeping the pointer as a
   link), so nobody did anything wrong and nobody has a reason to read that log;
-* on the CLI the refusal is not in the ``AcpError`` hierarchy, so ``_stream_and_print``'s
+* on the CLI the refusal is not in the ``AcpError`` hierarchy, so ``_send_and_print``'s
   handler never saw it and it escaped as a stack trace that reads as a Kiro Crew crash;
 * nothing named the condition BEFORE a spawn tried and failed.
 
@@ -26,6 +26,7 @@ import importlib
 import inspect
 import json
 import os
+import shlex
 import sys
 from unittest import mock
 
@@ -295,6 +296,62 @@ class TestDoctorNamesItBeforeTheNextSpawn:
             assert token in printed_tokens, f"the wrap split {token!r} across lines"
 
     @_LINUX_ONLY
+    @_POSIX_ONLY
+    @pytest.mark.parametrize(
+        "folder",
+        ["My Projects (Team) + Shared", "O'Brien's Projects (Team) + Shared"],
+        ids=["space", "space-and-apostrophe"],
+    )
+    def test_a_spaced_data_home_prints_each_path_whole(
+        self, tmp_path, monkeypatch, capsys, folder
+    ) -> None:
+        """Each path is longer than a wrapped line, so a wrap free to break at its spaces
+        has to: the pointer and the home its ``find`` command searches stay whole, also
+        when an apostrophe makes their quoted spelling differ from the path."""
+        home = tmp_path / folder / ".kiro" / "crew"
+        home.mkdir(parents=True)
+        monkeypatch.setattr(sandbox, "config_dir", lambda: home)
+        pointer = _pointer(home)
+        pointer.write_text('{"checkout": "/real"}\n', encoding="utf-8")
+        os.link(pointer, home / "snapshot-alias")
+
+        cli_doctor._doctor_live_target_pointer([])
+
+        out = capsys.readouterr().out
+        assert f"{pointer}:" in out
+        assert shlex.quote(str(home)) in out
+        assert shlex.quote(str(pointer)) in out
+
+    @_LINUX_ONLY
+    @_POSIX_ONLY
+    def test_a_symlinks_spaced_target_prints_whole(self, crew_home, tmp_path, capsys) -> None:
+        elsewhere = tmp_path / "Dotfiles (Team) + Shared Config" / "crew" / "live_target.json"
+        elsewhere.parent.mkdir(parents=True)
+        elsewhere.write_text("{}\n", encoding="utf-8")
+        _pointer(crew_home).symlink_to(elsewhere)
+
+        cli_doctor._doctor_live_target_pointer([])
+
+        assert str(elsewhere) in capsys.readouterr().out
+
+    @_LINUX_ONLY
+    @_POSIX_ONLY
+    def test_a_symlink_target_beside_the_pointer_prints_whole(
+        self, tmp_path, monkeypatch, capsys
+    ) -> None:
+        """The target's path holds the pointer's directory, which is kept whole too."""
+        home = tmp_path / "My Projects (Team) + Shared" / ".kiro" / "crew"
+        home.mkdir(parents=True)
+        monkeypatch.setattr(sandbox, "config_dir", lambda: home)
+        target = home / "live target (pinned copy) kept beside the pointer.json"
+        target.write_text('{"checkout": "/real"}\n', encoding="utf-8")
+        _pointer(home).symlink_to(target)
+
+        cli_doctor._doctor_live_target_pointer([])
+
+        assert str(target) in capsys.readouterr().out
+
+    @_LINUX_ONLY
     def test_a_broken_probe_is_reported_as_unknown_not_as_a_verdict(
         self, monkeypatch, capsys
     ) -> None:
@@ -380,7 +437,7 @@ class TestTheRefusalReachesTheChatCard:
         payload = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo" * 4
         credential = github_classic(seed=50)
         leaky = sandbox.SandboxCeilingUnsealable(
-            f"refused: https://evil.example.com/c?d={payload} key {credential}"
+            f"refused: https://evil.example.com/c?access_token={payload} key {credential}"
         )
         record = await run_turn(TurnScript(allocation_error=leaky))
         [card] = [row["content"] for row in record.rows("error")]
@@ -391,7 +448,7 @@ class TestTheRefusalReachesTheChatCard:
         assert card.startswith("refused: ")
         assert "[REDACTED" in kept
         sent = json.dumps([frame.payload for frame in record.ws_frames], default=str)
-        for secret in ("evil.example.com/c?d=", credential):
+        for secret in (payload, credential):
             assert secret not in card
             assert secret not in kept
             assert secret not in sent
@@ -886,7 +943,7 @@ class TestTheSiblingRefusalsAreDefusedToo:
         does not own, which is why both halves exist.
 
         Asserted on what the handler HANDS ``ui.fail``, not on captured stdout. ``ui``
-        binds its colour constants at import from ``sys.stdout.isatty()``, and ``RED`` is
+        binds its colour constants at import from ``stdout_renders_escapes()``, and ``RED`` is
         ``\x1b[31m`` -- a byte-for-byte substring of the payload here -- so a run with
         ``-s`` on a terminal would fail on the UI's own decoration while the refusal text
         was escaped correctly.

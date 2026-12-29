@@ -19,9 +19,11 @@ if TYPE_CHECKING:
         DashboardState,
         FileTooLargeError,
         _body_err_code,
+        _displaying_slot,
         _parse_range_header,
         _PathProbeBusy,
         _probe_busy_response,
+        _refuse_if_unverified,
         _resolve_session_target,
         _run_path_probe,
         _sel,
@@ -34,6 +36,7 @@ if TYPE_CHECKING:
         logger,
         read_bounded_json,
         redact,
+        refuses,
         rehydrate_slot_from_history_async,
         summary_rows,
         wide_content_is_flagged,
@@ -44,7 +47,8 @@ def _read_outbox_file(raw_path: str, relative: bool = False) -> tuple[Path | Non
     """Resolve, authorize, read and close on one bounded transfer worker.
 
     Only bytes and a path leave the worker, so cancelling its waiter never
-    transfers descriptor cleanup to a cancelled coroutine.
+    transfers descriptor cleanup to a cancelled coroutine. A refusal the path gate
+    could not verify raises :class:`_PathProbeBusy` (:func:`_refuse_if_unverified`).
     """
     from kiro_crew.hooks import safe_read_file_bytes  # noqa: F811
 
@@ -52,7 +56,10 @@ def _read_outbox_file(raw_path: str, relative: bool = False) -> tuple[Path | Non
     path = ((outbox / raw_path) if relative else Path(raw_path)).resolve()
     if not path.is_relative_to(outbox.resolve()):
         return None, None
-    return path, safe_read_file_bytes(str(path))
+    data = safe_read_file_bytes(str(path))
+    if data is None:
+        _refuse_if_unverified(str(path))
+    return path, data
 
 
 async def api_outbox_notify(request: web.Request) -> web.Response:
@@ -94,8 +101,10 @@ async def api_outbox_notify(request: web.Request) -> web.Response:
             },
             status=400,
         )
-    # Reject files whose names/paths contain sensitive patterns
-    if redact(raw_filename) != raw_filename or redact(raw_path) != raw_path:
+    # Reject files whose names/paths contain sensitive patterns. A safety decision, so
+    # the names are scanned in full whatever the owner's setting.
+    sensitive_name = refuses(raw_filename, redact) or refuses(raw_path, redact)
+    if sensitive_name:
 
         _sel().log_tool_invocation(
             session_key="api",
@@ -210,25 +219,19 @@ async def api_outbox_notify(request: web.Request) -> web.Response:
                 if active is None:
                     active = await rehydrate_slot_from_history_async(state, origin_slot_key)
     elif session_key.startswith(_SUBAGENT_SESSION_PREFIX):
-        # A sub-agent has no tab of its own, so route its card to the slot its
-        # ``subagent_*`` WS frames draw in: its PARENT's, or for a nested run the
-        # root chat's. Only the dedicated-process arm arrives here: a
-        # shared-runtime sub-agent's MCP stub carries the parent's own key and is
-        # resolved by the branch below. An unknown run or a parent with no open tab
-        # yields "" and falls through to suppression — never into an unrelated
-        # conversation.
-        parent_key = _subagent_parent_session_key(state, session_key)
-        parent_slot_key = dashboard_slot_key(parent_key) if parent_key else ""
-        if parent_slot_key:
-            active = state.get_slot(parent_slot_key)
+        # A sub-agent has no tab of its own, so route its card to the tab showing
+        # its PARENT's session, or for a nested run the root chat's. Only the
+        # dedicated-process arm arrives here: a shared-runtime sub-agent's MCP stub
+        # carries the parent's own key and is resolved by the branch below. An
+        # unknown run or a parent no open tab shows falls through to suppression —
+        # never into an unrelated conversation.
+        active = _displaying_slot(state, _subagent_parent_session_key(state, session_key))
     else:
-        # A channel-born conversation keeps its channel key (slack:<ts>)
-        # while its tab is open, so the slot name comes from the surface
-        # lookup — stripping a "dashboard:" prefix would miss it and drop the
-        # card into whichever tab happened to be active last.
-        slot_key = dashboard_slot_key(session_key)
-        if slot_key:
-            active = state.get_slot(slot_key)
+        # The tab showing the session is asked for, never derived by stripping a
+        # "dashboard:" prefix: a channel-born conversation keeps its channel key
+        # (slack:<ts>) while its tab is open, and a result tab is named apart from
+        # its key's fold. A derived name would miss both and drop the card.
+        active = _displaying_slot(state, session_key)
     # An explicitly header-targeted slot receives the file even when empty
     header_targeted = active is not None
     # Fallback: most recently active slot — ONLY for a legacy headerless caller,
@@ -296,17 +299,28 @@ def _caller_is_owner(request: web.Request) -> bool:
 
     The outbox download route needs authentication, not owner identity: a Slack
     allow-listed non-owner running ``!dashboard`` authenticates too. So the owner
-    gets the bytes as-is, and anyone else still meets the content scan.
+    gets the bytes as-is, and anyone else still meets the content scan. The machine
+    owner alone: a Shared Crew teammate clears the owner gate but is scanned, as every
+    redaction seam treats them.
     """
     from kiro_crew.dashboard.handlers.source_providers import (  # lazy: import cycle
-        is_owner_dashboard_request,
+        owner_view_for_request,
     )
 
-    return bool(is_owner_dashboard_request(request))
+    # A request the pane relay forwarded is scanned too (owner_view_for_request).
+    return owner_view_for_request(request)
 
 
 async def api_outbox_download(request: web.Request) -> web.StreamResponse:
     """GET /api/outbox/{filename} — download a file from the outbox."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    # One folder holds every file the owner's agents sent, so a dashboard session
+    # that is neither the owner nor a teammate (a messaging allow-list link) is
+    # refused. App tokens and internal callers pass to their own controls.
+    denied = await require_owner_for_dashboard_caller(request, "outbox.download")
+    if denied is not None:
+        return denied
     filename = request.match_info["filename"]
     try:
         path, raw = await _run_path_probe(_read_outbox_file, filename, True, transfer=True)
@@ -360,9 +374,9 @@ async def api_outbox_download(request: web.Request) -> web.StreamResponse:
         # NUL-interleaved ASCII, decodes as valid UTF-8 into this very branch, and
         # arrives with its characters separated so no contiguous-ASCII detector
         # matches. Short-circuited, so a file the text pass already flags pays no
-        # second scan.
-        redacted = redact(text)
-        narrow_flagged = redacted != text
+        # second scan. Both are safety decisions, scanned in full whatever the owner's
+        # setting; the wide pass reads the full verdicts ``platform.context`` keeps.
+        narrow_flagged = refuses(text, redact)
         if narrow_flagged or await asyncio.to_thread(wide_content_is_flagged, raw):
             _sel().log_tool_invocation(
                 session_key="api",
@@ -483,12 +497,15 @@ def _list_outbox_entries() -> list[dict[str, object]]:
     odir = outbox_dir()
     if not odir.is_dir():
         return entries
+    # Which names may be listed is a safety decision: scanned in full whatever the
+    # owner's setting.
     for f in odir.iterdir():
         try:
             st = f.stat()
         except FileNotFoundError:
             continue
-        if f.is_file() and redact(f.name) == f.name:
+        listable = not refuses(f.name, redact)
+        if f.is_file() and listable:
             entries.append({"filename": f.name, "size": st.st_size, "modified": st.st_mtime})
     entries.sort(key=lambda x: float(x["modified"]), reverse=True)  # type: ignore[arg-type]
     return entries
@@ -496,6 +513,12 @@ def _list_outbox_entries() -> list[dict[str, object]]:
 
 async def api_outbox_list(request: web.Request) -> web.Response:
     """GET /api/outbox — list files in the outbox."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    # The same refusal as the download route: the list names every sent file.
+    denied = await require_owner_for_dashboard_caller(request, "outbox.list")
+    if denied is not None:
+        return denied
     entries = await asyncio.to_thread(_list_outbox_entries)
 
     _sel().log_tool_invocation(

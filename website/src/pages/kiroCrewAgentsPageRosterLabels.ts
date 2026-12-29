@@ -39,3 +39,8 @@ export function rosterBuiltFrom(agent: { kiro_agent: string; owns_mate_file?: bo
   const ownsFile = !!agent.owns_mate_file
   return { label: ownsFile ? mateAbilitiesLabel() : templateDisplayName(agent.kiro_agent) }
 }
+
+/** The model a roster cell shows for a crewmate, '' for Inherited: the server's `own_model`. */
+export function rosterModel(agent: { own_model?: string }): string {
+  return agent.own_model ?? ''
+}

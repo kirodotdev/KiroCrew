@@ -150,11 +150,7 @@ async def test_a_hold_is_cleared_once_hard_limits_are_found_off(monkeypatch):
 @pytest.mark.parametrize("entrypoint", [server.start_dashboard, server.start_api_server])
 def test_both_servers_start_maintenance_only_after_socket_accepts(entrypoint):
     source = inspect.getsource(entrypoint)
-    bind = (
-        "await site.start()"
-        if entrypoint is server.start_dashboard
-        else "await _start_site(site, port)"
-    )
+    bind = "await site.start()"
     registration = "start_shared_crew_maintenance = lifecycle.install_lifecycle(app)"
     assert source.index(registration) < source.index("await runner.setup()") < source.index(bind)
     assert source.index(bind) < source.index("start_shared_crew_maintenance()")

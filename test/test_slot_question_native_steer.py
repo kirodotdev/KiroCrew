@@ -166,6 +166,27 @@ async def test_owner_app_steers_a_native_answer_into_its_running_turn(state, sel
 
 
 @pytest.mark.asyncio
+async def test_an_app_question_answer_makes_an_automation_run_chime(state, sel_spy) -> None:
+    """A ChatEmbed answer is a person's action even though its actor stays app."""
+    _seed(state)
+    _native_card(state, "mine", "c1")
+    slot = state._slots["mine"]
+    slot._run_automation_started = True
+    _steer_capable(state, "mine")
+
+    with patch(_GRANT, return_value=True):
+        async with _client(state, APP) as c:
+            resp = await c.post(
+                "/api/chat/slots/mine/question/steer",
+                json={"card_id": "c1", "message": "dev"},
+            )
+            assert resp.status == 200
+            assert (await resp.json())["steered"] is True
+
+    assert slot._run_automation_started is False
+
+
+@pytest.mark.asyncio
 async def test_a_requeued_steer_is_delivered_and_retires_the_card(state, sel_spy) -> None:
     """A turn teardown during the RPC requeues the steer: still delivered, card retired."""
     _seed(state)

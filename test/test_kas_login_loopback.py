@@ -8,12 +8,14 @@ the device tests use — so no test touches Kiro's servers.
 The allowlisted ports are shared machine-wide, so every test cancels its login
 (or drives it to a terminal state) before returning: a leaked listener would make
 the next test bind a different port, not fail, but would hold the port for the
-whole 300s deadline.
+whole 300s deadline. A signed-in listener keeps answering until that deadline by
+design; the rootdir conftest cancels its close task with the test's loop.
 """
 
 from __future__ import annotations
 
 import asyncio
+import errno
 import socket
 import threading
 import urllib.parse
@@ -31,7 +33,8 @@ from kiro_crew.auth.service import (
 )
 from kiro_crew.auth.shape import Transport
 from kiro_crew.auth.store import TokenStore
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.cloud import ssm
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 class _FakeResp:
@@ -194,23 +197,86 @@ async def test_loopback_callback_exchanges_code_and_persists(tmp_path, loopback_
     assert body["redirect_uri"] == (
         f"http://localhost:{begin['port']}/oauth/callback?login_option=github"
     )
-    # Terminal: the entry is gone and the port is released.
+    # Terminal: the entry is gone.
     with pytest.raises(UnknownLoginError):
         await service.poll_device(begin["login_id"])
 
 
 @pytest.mark.asyncio
-async def test_loopback_state_mismatch_is_error_and_saves_nothing(tmp_path, loopback_shape):
+async def test_loopback_callback_without_state_is_error_and_saves_nothing(tmp_path, loopback_shape):
     service, _ = _service(tmp_path)
     begin = await service.begin_loopback("google")
-    page = await _hit_callback(
-        begin["port"], {"login_option": "google", "code": "c", "state": "not-ours"}
-    )
+    page = await _hit_callback(begin["port"], {"login_option": "google", "code": "c"})
     assert "Login failed" in page
     result = await _poll_until_terminal(service, begin["login_id"])
     assert result["status"] == "error"
+    assert _port_is_closed(begin["port"])
     assert result["code"] == "loopback_failed"
     assert TokenStore(tmp_path).resolve() is None
+
+
+@pytest.mark.asyncio
+async def test_loopback_tab_of_a_replaced_sign_in_changes_nothing(tmp_path, loopback_shape):
+    """Start over re-binds the same port, so the replaced sign-in's tab comes back to it."""
+    ok = {"accessToken": "at", "expiresIn": 3600, "profileArn": "arn:aws:kiro::1:profile/s"}
+    service, session = _service(tmp_path, responses=[_FakeResp(200, ok)])
+    begin = await service.begin_loopback("google")
+    for older_tab in (
+        {"login_option": "google", "code": "older", "state": "older-sign-in"},
+        {"error": "access_denied", "state": "older-sign-in"},
+    ):
+        assert "replaced by a newer one" in await _hit_callback(begin["port"], older_tab)
+    assert await service.poll_device(begin["login_id"]) == {"status": "pending"}
+    page = await _hit_callback(
+        begin["port"],
+        {"login_option": "google", "code": "c", "state": _state_from(begin["auth_url"])},
+    )
+    assert "Login complete" in page
+    result = await _poll_until_terminal(service, begin["login_id"])
+    assert result["status"] == "authorized"
+    assert [body["code"] for _, body in session.calls] == ["c"]
+
+
+@pytest.mark.asyncio
+async def test_loopback_second_tab_after_sign_in_gets_a_page(tmp_path, loopback_shape):
+    """A later tab of a finished sign-in gets a page from the listener, not a closed port."""
+    ok = {"accessToken": "at", "expiresIn": 3600, "profileArn": "arn:aws:kiro::1:profile/s"}
+    service, session = _service(tmp_path, responses=[_FakeResp(200, ok)])
+    begin = await service.begin_loopback("google")
+    query = {"login_option": "google", "code": "c", "state": _state_from(begin["auth_url"])}
+    assert "Login complete" in await _hit_callback(begin["port"], query)
+    assert "already finished" in await _hit_callback(begin["port"], query)
+    result = await _poll_until_terminal(service, begin["login_id"])
+    assert result["status"] == "authorized"
+    # Still answering once the sign-in landed and its entry is gone.
+    assert "already finished" in await _hit_callback(begin["port"], query)
+    assert len(session.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_new_sign_in_retires_a_signed_in_listener(tmp_path, loopback_shape, monkeypatch):
+    """The next sign-in takes the port back, as a container maps only a few."""
+    held: list[socket.socket] = []
+
+    def _bind_and_hold():
+        sock, port = _bind_ephemeral()
+        held.append(sock)
+        return sock, port
+
+    monkeypatch.setattr(portal, "bind_allowed_port", _bind_and_hold)
+    ok = {"accessToken": "at", "expiresIn": 3600, "profileArn": "arn:aws:kiro::1:profile/s"}
+    service, _ = _service(tmp_path, responses=[_FakeResp(200, ok)])
+    first = await service.begin_loopback("google")
+    query = {"login_option": "google", "code": "c", "state": _state_from(first["auth_url"])}
+    assert "Login complete" in await _hit_callback(first["port"], query)
+    assert (await _poll_until_terminal(service, first["login_id"]))["status"] == "authorized"
+    second = await service.begin_loopback("google")
+    try:
+        # The first listener's own socket, not its port number: the second listener
+        # (or another test worker) can be handed that ephemeral port again.
+        assert held[0].fileno() == -1
+    finally:
+        await service.cancel(second["login_id"])
 
 
 @pytest.mark.asyncio
@@ -229,9 +295,105 @@ async def test_loopback_near_miss_callback_path_fails_fast(tmp_path, loopback_sh
             assert "Sign-in could not finish" in await resp.text()
     result = await _poll_until_terminal(service, begin["login_id"])
     assert result["status"] == "error"
-    assert result["code"] == "loopback_failed"
+    assert result["code"] == "loopback_wrong_address"
     assert "not a callback address" in result["error"]
     assert session.calls == []
+    assert TokenStore(tmp_path).resolve() is None
+
+
+class _RaisingResp:
+    """A token request that fails before the auth service answers."""
+
+    def __init__(self, err: BaseException):
+        self._err = err
+
+    async def __aenter__(self):
+        raise self._err
+
+    async def __aexit__(self, *a):
+        return False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "response, error",
+    [
+        (_FakeResp(500, "boom"), "token exchange failed: HTTP 500 boom"),
+        (_RaisingResp(aiohttp.ClientConnectionError("connection refused")), "connection refused"),
+        (_RaisingResp(asyncio.TimeoutError()), ""),
+    ],
+)
+async def test_loopback_failed_code_exchange_is_its_own_code(
+    tmp_path, loopback_shape, response, error
+):
+    """The browser came back with a good code; the exchange, not the return, failed."""
+    service, _ = _service(tmp_path, responses=[response])
+    begin = await service.begin_loopback("google")
+    page = await _hit_callback(
+        begin["port"],
+        {"login_option": "google", "code": "c", "state": _state_from(begin["auth_url"])},
+    )
+    # The tab is answered after the exchange, so it names the failure, in fixed
+    # words that leave the auth service's response body off the page.
+    assert "Login complete" not in page
+    assert "Sign-in could not finish" in page
+    assert "boom" not in page
+    result = await _poll_until_terminal(service, begin["login_id"])
+    assert result == {"status": "error", "code": "loopback_exchange_failed", "error": error}
+    assert TokenStore(tmp_path).resolve() is None
+
+
+class _GatedResp(_FakeResp):
+    """A token answer held back until the test releases it."""
+
+    def __init__(self, status: int, payload):
+        super().__init__(status, payload)
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def __aenter__(self):
+        self.entered.set()
+        await self.release.wait()
+        return self
+
+
+@pytest.mark.asyncio
+async def test_loopback_tab_says_login_complete_only_after_the_exchange(tmp_path, loopback_shape):
+    ok = {"accessToken": "a", "expiresIn": 3600, "profileArn": "arn:p"}
+    gated = _GatedResp(200, ok)
+    service, _ = _service(tmp_path, responses=[gated])
+    begin = await service.begin_loopback("google")
+    page = asyncio.create_task(
+        _hit_callback(
+            begin["port"],
+            {"login_option": "google", "code": "c", "state": _state_from(begin["auth_url"])},
+        )
+    )
+    await await_until(gated.entered, what="the token request")
+    # The exchange is in flight: the tab has no answer yet.
+    assert not page.done()
+    gated.release.set()
+    assert "Login complete" in await await_until(page, what="the tab's page")
+    result = await _poll_until_terminal(service, begin["login_id"])
+    assert result == {"status": "authorized", "provider": "Google"}
+
+
+@pytest.mark.asyncio
+async def test_loopback_cancelled_mid_exchange_tells_the_tab(tmp_path, loopback_shape):
+    gated = _GatedResp(200, {"accessToken": "a", "expiresIn": 3600, "profileArn": "arn:p"})
+    service, _ = _service(tmp_path, responses=[gated])
+    begin = await service.begin_loopback("google")
+    page = asyncio.create_task(
+        _hit_callback(
+            begin["port"],
+            {"login_option": "google", "code": "c", "state": _state_from(begin["auth_url"])},
+        )
+    )
+    await await_until(gated.entered, what="the token request")
+    await service.cancel(begin["login_id"])
+    text = await await_until(page, what="the tab's page")
+    assert "Login complete" not in text
+    assert "Sign-in could not finish" in text
     assert TokenStore(tmp_path).resolve() is None
 
 
@@ -257,16 +419,75 @@ async def test_loopback_stray_hits_without_our_state_change_nothing(tmp_path, lo
 
 
 @pytest.mark.asyncio
-async def test_loopback_portal_error_is_error(tmp_path, loopback_shape):
+@pytest.mark.parametrize(
+    "error, page_says",
+    [
+        ("access_denied", "Login failed: the sign-in was cancelled or not approved. You can"),
+        ("server_error", "Login failed: the sign-in service ran into a problem. You can"),
+        (
+            "temporarily_unavailable",
+            "Login failed: the sign-in service is temporarily unavailable.",
+        ),
+        ("invalid_scope", "Login failed: the sign-in service did not accept the request. You"),
+        ("not_an_rfc_code", "Login failed. You can close this window"),
+    ],
+)
+async def test_loopback_portal_error_is_error(tmp_path, loopback_shape, error, page_says):
+    """The tab names an RFC 6749 error code's reason in fixed words, never the provider's text."""
     service, _ = _service(tmp_path)
     begin = await service.begin_loopback("google")
-    await _hit_callback(begin["port"], {"error": "access_denied"})
+    page = await _hit_callback(
+        begin["port"], {"error": error, "error_description": "<b>provider text</b>"}
+    )
+    assert page_says in page
+    assert "provider text" not in page
     result = await _poll_until_terminal(service, begin["login_id"])
     assert result == {
         "status": "error",
         "code": "loopback_failed",
-        "error": "portal returned error: access_denied",
+        "error": f"portal returned error: {error}",
     }
+
+
+_OK = {"accessToken": "at", "expiresIn": 3600, "profileArn": "arn:aws:kiro::1:profile/s"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "landing, responses, path, status, says",
+    [
+        ("signed in", [_FakeResp(200, _OK)], "/oauth/callback", 200, "Login complete"),
+        ("exchange failed", [_FakeResp(500, "boom")], "/oauth/callback", 200, "could not finish"),
+        ("login failed", [], "/oauth/callback", 200, "Login failed"),
+        ("already finished", [_FakeResp(200, _OK)], "/oauth/callback", 200, "already finished"),
+        ("replaced", [], "/oauth/callback", 200, "replaced by a newer one"),
+        ("wrong address", [], "/oauth/callback/", 404, "could not finish here"),
+    ],
+)
+async def test_every_page_the_tab_lands_on_is_titled_and_names_the_dashboard(
+    tmp_path, loopback_shape, landing, responses, path, status, says
+):
+    service, _ = _service(tmp_path, responses=responses)
+    begin = await service.begin_loopback("google")
+    query = {"login_option": "google", "code": "c", "state": _state_from(begin["auth_url"])}
+    if landing == "login failed":
+        query = {"error": "access_denied"}
+    elif landing == "replaced":
+        query["state"] = "older-sign-in"
+    url = f"http://127.0.0.1:{begin['port']}{path}?{urllib.parse.urlencode(query)}"
+    try:
+        async with aiohttp.ClientSession() as s:
+            if landing == "already finished":
+                async with s.get(url) as first_tab:
+                    assert first_tab.status == 200
+            async with s.get(url) as resp:
+                assert (resp.status, resp.content_type) == (status, "text/html")
+                page = await resp.text()
+    finally:
+        await service.cancel(begin["login_id"])
+    assert says in page
+    assert "<title>Kiro Crew sign-in</title>" in page
+    assert "the Kiro Crew dashboard" in page
 
 
 @pytest.mark.asyncio
@@ -288,8 +509,7 @@ async def test_cancel_releases_the_port_for_reuse(tmp_path, loopback_shape):
     first = await service.begin_loopback("google")
     assert not _port_is_closed(first["port"])
     await service.cancel(first["login_id"])
-    # Let the cancelled listener task unwind and close its socket.
-    await asyncio.sleep(0.05)
+    # cancel() returns only once the listener has closed its socket.
     assert _port_is_closed(first["port"])
     with pytest.raises(UnknownLoginError):
         await service.poll_device(first["login_id"])
@@ -308,8 +528,7 @@ async def test_close_releases_pending_loopback_logins(tmp_path, loopback_shape):
     service, _ = _service(tmp_path)
     begin = await service.begin_loopback("google")
     await service.close()
-    await asyncio.sleep(0.05)
-    # The listener is gone, and a fresh service can bind again.
+    # The listener is gone as soon as close() returns, and a fresh service can bind again.
     assert _port_is_closed(begin["port"])
     other, _ = _service(tmp_path)
     again = await other.begin_loopback("google")
@@ -317,6 +536,27 @@ async def test_close_releases_pending_loopback_logins(tmp_path, loopback_shape):
         assert not _port_is_closed(again["port"])
     finally:
         await other.cancel(again["login_id"])
+
+
+@pytest.mark.asyncio
+async def test_a_listener_cancelled_before_its_first_step_closes_its_socket(
+    tmp_path, loopback_shape, monkeypatch
+):
+    # Hold every bound socket, as a reference cycle under load can, so the port
+    # is released by the service and not by the garbage collector.
+    held: list[socket.socket] = []
+
+    def _bind_and_hold():
+        sock, port = _bind_ephemeral()
+        held.append(sock)
+        return sock, port
+
+    monkeypatch.setattr(portal, "bind_allowed_port", _bind_and_hold)
+    service, _ = _service(tmp_path)
+    begin = await service.begin_loopback("google")
+    await service.close()
+    assert held[0].fileno() == -1
+    assert _port_is_closed(begin["port"])
 
 
 @pytest.mark.asyncio
@@ -424,14 +664,6 @@ async def test_cancel_cannot_interleave_with_an_in_flight_save(tmp_path, loopbac
 # ── bind_allowed_port (the production binder, driven against ephemeral ports) ──
 
 
-def _free_port() -> int:
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
-    return port
-
-
 def test_bind_allowed_port_skips_a_busy_port_and_listens_on_the_next(monkeypatch):
     # A squatter on the first candidate must be skipped, not fatal; the port
     # actually bound must already be listening when the binder returns (a
@@ -439,13 +671,16 @@ def test_bind_allowed_port_skips_a_busy_port_and_listens_on_the_next(monkeypatch
     busy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     busy.bind(("127.0.0.1", 0))
     busy.listen(1)
-    free = _free_port()
-    monkeypatch.setattr(portal, "CALLBACK_PORTS", (busy.getsockname()[1], free))
     try:
+        busy_port = busy.getsockname()[1]
+        monkeypatch.setattr(portal, "CALLBACK_PORTS", (busy_port, 0))
+        monkeypatch.setattr(ssm, "hold_loopback_port", lambda *_a, **_k: None)
         sock, port = portal.bind_allowed_port()
         try:
-            assert port == free
-            assert not _port_is_closed(port)
+            listening_port = sock.getsockname()[1]
+            assert port == 0
+            assert listening_port != busy_port
+            assert not _port_is_closed(listening_port)
         finally:
             sock.close()
     finally:
@@ -478,6 +713,8 @@ def test_bind_allowed_port_sets_the_platform_exclusivity_option(monkeypatch, pos
     exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", -5)
     monkeypatch.setattr(socket, "SO_EXCLUSIVEADDRUSE", exclusive, raising=False)
     monkeypatch.setattr(platform_compat, "IS_POSIX", posix)
+    # Only the IPv4 listener's options are pinned here; the [::1] hold sets its own.
+    monkeypatch.setattr(portal.ssm, "hold_loopback_port", lambda port: None)
     # Port 0: the OS picks the port at bind time, so no other listener can take it first.
     monkeypatch.setattr(portal, "CALLBACK_PORTS", (0,))
     options: list[int] = []
@@ -535,3 +772,94 @@ def test_a_sign_in_skips_a_port_another_reuseaddr_listener_holds(monkeypatch):
             sock.close()
     finally:
         held.close()
+
+
+def _ipv6_loopback() -> bool:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+    except OSError:
+        return False
+    return True
+
+
+needs_ipv6 = pytest.mark.skipif(not _ipv6_loopback(), reason="no IPv6 loopback")
+
+
+def _v6_listener(port: int) -> socket.socket:
+    stranger = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    stranger.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    stranger.bind(("::1", port))
+    stranger.listen(1)
+    return stranger
+
+
+@needs_ipv6
+def test_a_sign_in_listener_keeps_a_stranger_off_ipv6_localhost(monkeypatch):
+    """The redirect says ``localhost``: ``[::1]`` at the port is held while the listener lives."""
+    # Several fresh ephemeral candidates: another worker may already hold [::1] at the
+    # port the OS picks, and then the loop's skip moves on instead of failing the test.
+    monkeypatch.setattr(portal, "CALLBACK_PORTS", (0,) * 8)
+    sock, _port = portal.bind_allowed_port()
+    bound = sock.getsockname()[1]
+    hold = getattr(sock, "_hold", None)
+    try:
+        with pytest.raises(OSError):
+            _v6_listener(bound).close()
+    finally:
+        sock.close()
+    assert hold is not None
+    # Closing the listener closes the hold with it. Checked on the socket, not by
+    # rebinding the port, which another worker may take in between.
+    assert hold.fileno() == -1
+
+
+@needs_ipv6
+def test_a_sign_in_skips_a_port_whose_ipv6_localhost_is_taken(monkeypatch):
+    """A candidate whose ``[::1]`` hold is refused is closed, and the next one is tried.
+
+    The refusal is made at the hold seam so the OS's choice of ports cannot decide the
+    outcome; the real ``[::1]`` reservation is checked by the listener-lifetime test.
+    """
+    held: list[int] = []
+
+    def hold(port: int) -> None:
+        held.append(port)
+        if len(held) == 1:
+            raise OSError(errno.EADDRINUSE, "address already in use")
+        return None
+
+    listeners: list[socket.socket] = []
+
+    class Recorded(portal._HeldListener):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            listeners.append(self)
+
+    monkeypatch.setattr(portal.ssm, "hold_loopback_port", hold)
+    monkeypatch.setattr(portal, "_HeldListener", Recorded)
+    # Port 0: the OS picks each port at bind time, so no other listener can take it first.
+    monkeypatch.setattr(portal, "CALLBACK_PORTS", (0, 0))
+    sock, port = portal.bind_allowed_port()
+    try:
+        assert port == 0
+        assert len(held) == 2
+        assert sock.getsockname()[1] == held[1]
+        assert not _port_is_closed(held[1])
+        # The skipped candidate's IPv4 socket was closed. Checked on the socket, not
+        # by rebinding its port, which another worker may take in between.
+        assert len(listeners) == 2 and listeners[1] is sock
+        assert listeners[0].fileno() == -1
+    finally:
+        sock.close()
+
+
+def test_a_host_without_ipv6_loopback_still_signs_in(monkeypatch):
+    monkeypatch.setattr(portal.ssm, "hold_loopback_port", lambda port: None)
+    monkeypatch.setattr(portal, "CALLBACK_PORTS", (0,))
+    sock, port = portal.bind_allowed_port()
+    try:
+        assert port == 0
+        assert not _port_is_closed(sock.getsockname()[1])
+    finally:
+        sock.close()

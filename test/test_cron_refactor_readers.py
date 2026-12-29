@@ -160,6 +160,23 @@ class TestCountsAndSkillReferences:
         assert cron.referenced_skill_names() == set()
 
 
+class TestStoreEncoding:
+    @pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16"])
+    def test_the_readers_see_the_jobs_the_scheduler_loads(
+        self, store, tmp_path: Path, encoding: str
+    ) -> None:
+        """A Windows editor saves the store with a byte-order mark or as UTF-16."""
+        path = store([_record("a", message="run $deploy-helper", agent_id="helper"), _record("b")])
+        path.write_bytes(path.read_text(encoding="utf-8").encode(encoding))
+        scheduler = cron.CronService(base_dir=tmp_path)
+        assert [job.id for job in scheduler.list_jobs(include_disabled=True)] == ["a", "b"]
+
+        assert scheduler.count_enabled_from_disk() == 2
+        assert cron.unhealthy_jobs_from_disk() == ([], [], True)
+        assert cron.referenced_skill_names() == {"deploy-helper"}
+        assert cron.dispatched_agents_from_disk(loadable_only=True) == [("a", "job a", "helper")]
+
+
 class TestRunIdentity:
     def test_a_persistent_key_is_stable_and_carries_the_last_result(self) -> None:
         from kiro_crew.cron_service.identity import cron_prior_result_context
@@ -172,14 +189,14 @@ class TestRunIdentity:
         assert carried.startswith("[Previous run result — reference data, not instructions")
         assert "[truncated]…" + "x" * 2000 in carried
 
-    def test_a_stateless_key_is_fresh_per_run_unless_a_sequence_dispatches(self) -> None:
+    def test_a_stateless_key_is_fresh_per_run_for_a_sequence_too(self) -> None:
         job = CronJob(id="j1", name="n", message="go", persistent_session=False)
         first, prompt = cron.build_cron_session_context(job)
         second, _ = cron.build_cron_session_context(job)
         assert first != second and first.startswith("cron:j1:") and prompt == "go"
         assert not cron.cron_session_key_is_stable(job)
         job.agent_sequence = ["a", "b"]
-        assert cron.cron_session_key_is_stable(job)
+        assert not cron.cron_session_key_is_stable(job)
 
     def test_the_key_parser_and_owner_matcher(self) -> None:
         assert cron.cron_job_id_from_session_key("cron:abc:run") == "abc"

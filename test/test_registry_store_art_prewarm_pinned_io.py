@@ -38,10 +38,9 @@ from kiro_crew.apps.registry import (
     _read_manifest_cache,
     _store_art_cache_path,
 )
+from kiro_crew.testing.links import make_dir_link
 
-# ---------------------------------------------------------------------------
 # The manifest size cap
-# ---------------------------------------------------------------------------
 
 
 class TestManifestSizeCap:
@@ -79,9 +78,7 @@ class TestManifestSizeCap:
         assert _read_manifest_cache(entry) == big_manifest
 
 
-# ---------------------------------------------------------------------------
 # The checkout hooks-path neutralizer
-# ---------------------------------------------------------------------------
 
 
 class TestFetchRefHooksNeutralizer:
@@ -135,7 +132,10 @@ class TestFetchRefHooksNeutralizer:
         assert err is None
         assert spawned, "no git process was spawned"
         for argv in spawned:
-            assert argv[0] == "git"
+            # argv[0] is the validated ABSOLUTE git, never a bare PATH ``git``.
+            assert os.path.basename(argv[0]).lower() in ("git", "git.exe") and os.path.isabs(
+                argv[0]
+            )
             assert f"core.hooksPath={os.devnull}" in argv, argv
             assert "core.fsmonitor=false" in argv, argv
             # The neutralizer precedes the git subcommand.
@@ -155,9 +155,7 @@ class TestFetchRefHooksNeutralizer:
         assert all(f"core.hooksPath={os.devnull}" not in argv for argv in spawned)
 
 
-# ---------------------------------------------------------------------------
 # The asset read is a pinned, no-follow descriptor walk
-# ---------------------------------------------------------------------------
 
 
 def _clone_with(tmp_path: Path, tree: dict[str, bytes]) -> Path:
@@ -311,9 +309,7 @@ class TestPinnedNoFollowAssetRead:
         assert _open_pinned_asset(clone, ()) is None
 
 
-# ---------------------------------------------------------------------------
 # The DESTINATION publish is pinned too
-# ---------------------------------------------------------------------------
 
 
 class TestPinnedDestinationPublish:
@@ -365,7 +361,7 @@ class TestPinnedDestinationPublish:
         outside.mkdir()
         key_dir = cache_path.parent.parent.parent  # blob_root/<key>
         key_dir.parent.mkdir(parents=True, exist_ok=True)
-        os.symlink(outside, key_dir, target_is_directory=True)
+        make_dir_link(key_dir, outside)
 
         with pytest.raises(OSError):
             _publish_pinned_asset(cache_path, b"<svg/>")
@@ -458,9 +454,7 @@ class TestPinnedDestinationPublish:
         assert cache_path.is_file() and cache_path.read_bytes() == b"<svg/>"
 
 
-# ---------------------------------------------------------------------------
 # app.json is read through the pinned no-follow walk, not by path
-# ---------------------------------------------------------------------------
 
 
 class TestPinnedManifestRead:
@@ -580,9 +574,7 @@ class TestPinnedManifestRead:
         assert reg_mod._open_pinned_asset(clone, ("app.json",), max_bytes=16) is None
 
 
-# ---------------------------------------------------------------------------
 # The manifest-cache sidecars are read once through a pinned no-follow descriptor
-# ---------------------------------------------------------------------------
 
 
 class TestSidecarPinnedRead:
@@ -671,9 +663,7 @@ class TestSidecarPinnedRead:
         assert reg_mod._read_clone_failure(entry) is None
 
 
-# ---------------------------------------------------------------------------
 # The manifest-cache source coordinates degrade a hostile row to safe defaults
-# ---------------------------------------------------------------------------
 
 
 class TestManifestSourceCoordinatesDegradeHostileValues:

@@ -22,6 +22,8 @@ points at provision); provision / ``--provision`` does the full chain.
 from __future__ import annotations
 
 import collections
+import contextlib
+import contextvars
 import itertools
 import json
 import os
@@ -49,10 +51,28 @@ _STEPERR_TAIL = 4
 #: survivor keeps it open and EOF never arrives; late lines are dropped instead
 #: of wedging the provision.
 _STEPERR_DRAIN_S = 5.0
+#: Seconds an optional step (pip's own upgrade, the dev tools) may run before it is stopped
+#: and provisioning goes on without it, so a slow package index cannot use up the time the
+#: caller gave the whole provision (a host job's phase). A required step has no such bound.
+OPTIONAL_STEP_SECS = 600
+_step_limit: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "_step_limit", default=None
+)
+
+
+@contextlib.contextmanager
+def _optional_step():
+    """Run the :func:`_run` calls inside with the :data:`OPTIONAL_STEP_SECS` bound."""
+    token = _step_limit.set(OPTIONAL_STEP_SECS)
+    try:
+        yield
+    finally:
+        _step_limit.reset(token)
+
 
 #: The Dev Fleet gateway reads this process's merged output with
 #: ``asyncio.StreamReader.readline()``, whose limit is 64 KiB of BYTES
-#: (``dev_fleet/runtime.py``). A line past it raises there, and that handler
+#: (Dev Fleet's ``runtime.py``). A line past it raises there, and that handler
 #: reaps the whole process tree -- so the ceiling forwarded under is not ours to
 #: pick.
 _GATEWAY_LINE_BYTES = 64 * 1024
@@ -90,6 +110,12 @@ _STEP_INDEX = itertools.count()
 #: --group dev`` and ``npm ci`` each fall back to a second command, and a
 #: recovered failure must not be named as the reason provisioning failed.
 _last_failed_step: tuple[int, list[str]] | None = None
+
+
+#: Set by the gateway on the pod CLI child it runs for an app (``apps/pods_cli.py``): that
+#: ``pod up`` refuses a checkout without a current venv instead of building one, so a
+#: checkout's build hooks run only in the app's own sandbox.
+NO_BUILD_ENV = "KIROCREW_POD_NO_BUILD"
 
 
 def _say(msg: str) -> None:
@@ -162,11 +188,14 @@ _PROBE_TIMEOUT_S = 60
 #: and the provision steps do not carry one.
 _PROBE_DROPPED_ENV = ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH")
 
-#: Runs INSIDE the throwaway venv: the version floor, and ``ensurepip``, which
+#: Runs INSIDE the throwaway venv: the version floor, ``ensurepip``, which
 #: the pip path needs and a stripped bundled interpreter (the desktop app's)
-#: does not ship.
+#: does not ship, and the C extensions the gateway imports at boot. Those link
+#: libraries outside libpython (``libffi``, ``libssl``, ``libsqlite3``) that a
+#: relocatable build may find only through its launcher's library path.
 _PROBE_SNIPPET = (
-    "import sys, ensurepip; " f"sys.exit(0 if sys.version_info[:2] >= {MIN_PYTHON!r} else 3)"
+    "import sys, ensurepip, ctypes, ssl, sqlite3; "
+    f"sys.exit(0 if sys.version_info[:2] >= {MIN_PYTHON!r} else 3)"
 )
 
 
@@ -331,6 +360,29 @@ def venv_bin(checkout: Path) -> Path:
     """
     name = "kirocrew.exe" if platform_compat.IS_WINDOWS else "kirocrew"
     return venv_bin_dir(checkout) / name
+
+
+def entry_refusal(name: str, checkout: str) -> str:
+    """Why pod *name*'s boot cannot start *checkout*'s venv entry point, or ``""``.
+
+    Every backend's boot execs :func:`venv_bin` of the pinned checkout, so ``pod
+    restart`` asks this before its halt: a checkout whose venv is gone (a rebuild in
+    progress) never leaves a healthy pod stopped. ``""`` when nothing is pinned.
+    """
+    if not checkout:
+        return ""
+    entry = venv_bin(Path(checkout).expanduser())
+    if entry.is_file() and os.access(entry, os.X_OK):
+        if dist_dir(Path(checkout).expanduser()).is_dir():
+            return ""
+        return (
+            f"the checkout {checkout} of pod {name!r} has no built dashboard, so its boot "
+            f"refuses. Build it (`kirocrew pod provision {name}`), then retry."
+        )
+    return (
+        f"the checkout {checkout} of pod {name!r} has no runnable {entry}, so its boot "
+        f"cannot start. Build it (`kirocrew pod provision {name} --venv-only`), then retry."
+    )
 
 
 def dist_dir(checkout: Path) -> Path:
@@ -617,6 +669,67 @@ def has_dist(checkout: Path) -> bool:
     return built[0] == want
 
 
+def _website_dirty(checkout: Path) -> bool:
+    """Whether ``website/`` has uncommitted or untracked changes in *checkout*.
+
+    False when git cannot answer (no trusted git, not a checkout): the caller
+    then has nothing to compare and keeps what is there. True, without running
+    git status, when the checkout names a ``filter.<name>.clean`` driver that
+    status would execute: the rebuild direction, as
+    ``frontend._write_build_source_fingerprint`` takes for the same probe."""
+    from kiro_crew.platform.update_governance import repo_exec_driver_reason
+
+    git = _git_exe()
+    if not git:
+        return False
+    if repo_exec_driver_reason(str(checkout), git=git):
+        return True
+    try:
+        out = subprocess.run(  # nosec B603 - trusted absolute git, argv list, no shell
+            [
+                git,
+                "-C",
+                str(checkout),
+                "status",
+                "--porcelain",
+                # A repo-local status.showUntrackedFiles=no would hide a new file.
+                "--untracked-files=normal",
+                "--",
+                "website",
+            ],
+            capture_output=True,
+            timeout=10,
+            env=hardened_git_env(),
+            **UTF8_TEXT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0 and bool(out.stdout.strip())
+
+
+def _dist_serves_current_source(checkout: Path) -> bool:
+    """Whether provision may keep the staged dist instead of rebuilding it.
+
+    Stricter than :func:`has_dist`, which reports a dist it cannot verify as
+    built so the Fleet view never hides one. Provision is the explicit request
+    to bring the bundle up to date, so it also rebuilds when the dist cannot
+    carry the source a pod would run: ``website/`` has uncommitted edits (the
+    stamp names HEAD, not the working tree), or the dist's ``build-id.json``
+    carries no tree id because Vite built it from a dirty tree. With no
+    resolvable ``HEAD:website`` (no trusted git, not a checkout) there is
+    nothing to compare, so it keeps the dist, as ``has_dist`` does."""
+    from kiro_crew.dashboard.stale_bundle_guard import read_dist_tree
+
+    if not has_dist(checkout):
+        return False
+    if _resolve_oid(checkout, "website") is None:
+        return True
+    if _website_dirty(checkout):
+        return False
+    dist = dist_dir(checkout)
+    return not ((dist / "build-id.json").is_file() and read_dist_tree(dist) is None)
+
+
 def _pump(stream, tail: "collections.deque[str] | None") -> None:
     """Relay one of a step's streams to our stderr, optionally keeping its tail.
 
@@ -699,12 +812,20 @@ def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> int:
     for pump in pumps:
         pump.start()
     try:
-        rc = proc.wait()
+        limit = _step_limit.get()
+        try:
+            rc = proc.wait() if limit is None else proc.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            rc = proc.wait()
+            _say(f"  step pid={proc.pid} stopped after {limit:.0f}s")
         # AFTER wait(): the child is gone, so the pumps are draining what is
         # left in the pipes and reach EOF unless a surviving grandchild holds
         # one open.
         for pump in pumps:
             pump.join(timeout=_STEPERR_DRAIN_S)
+        if any(pump.is_alive() for pump in pumps):
+            _say(f"  step pid={proc.pid} exited rc={rc}, output pipe still held")
     except BaseException:
         # An interrupt (Ctrl-C on a long pip/npm step, a shutdown signal)
         # unwinds this frame; without this the step keeps mutating the
@@ -713,6 +834,7 @@ def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> int:
         # callers, kept here because the relay took over its spawn.
         proc.kill()
         proc.wait()
+        _say(f"  step pid={proc.pid} killed on interrupt")
         raise
     if rc != 0:
         _last_failed_step = (idx, list(tail))
@@ -801,8 +923,8 @@ def _find_uv() -> str | None:
 
     Resolution is :func:`kiro_crew.env.resolve_uv` — ``uv`` is a declared
     dependency shipped as a wheel, located through ``uv.find_uv_bin()`` and then
-    ``PATH`` — the same ladder the pptx-maker engine uses. ``None`` is a
-    reportable condition (the pip path runs), never an exception.
+    ``PATH`` — the same ladder the backend SDK's ``uv_executable`` answers. ``None``
+    is a reportable condition (the pip path runs), never an exception.
     """
     if not env_flag_enabled(USE_UV_ENV):
         return None
@@ -968,19 +1090,16 @@ def ensure_venv(checkout: Path) -> bool:
     pip = venv_bin_dir(checkout) / ("pip.exe" if platform_compat.IS_WINDOWS else "pip")
     # Upgrade pip first — `pip install --group` (PEP 735) needs pip >= 25.1, and a
     # fresh `python -m venv` ships an older pip on many hosts.
-    _run([str(pip), "install", "--quiet", "--upgrade", "pip"], checkout)
+    with _optional_step():
+        _run([str(pip), "install", "--quiet", "--upgrade", "pip"], checkout)
     # Install runtime deps AND the PEP 735 `dev` dependency-group (pytest, flake8,
     # isort, mypy, …) so the documented build gate can run inside the pod venv.
     # If `--group` is unsupported (pip < 25.1) the command exits
-    # nonzero, so fall back to a runtime-only editable install and warn — never
+    # nonzero, as it does past OPTIONAL_STEP_SECS, so fall back to a runtime-only editable install and warn — never
     # hard-fail provisioning just because the dev extras could not be installed.
-    if (
-        _run(
-            [str(pip), "install", "--editable", str(checkout), "--group", "dev"],
-            checkout,
-        )
-        != 0
-    ):
+    with _optional_step():
+        dev = _run([str(pip), "install", "--editable", str(checkout), "--group", "dev"], checkout)
+    if dev != 0:
         _say(
             "[provision] `pip install --group dev` failed (pip < 25.1?) — falling "
             "back to a runtime-only editable install; dev tools (pytest/flake8) "
@@ -1060,7 +1179,7 @@ def build_dist(checkout: Path) -> bool:
     """Build the worktree's SPA dist (the slow step): ``npm run build`` in
     ``website/`` (→ ``website/dist``), then stage it into the served
     ``src/kiro_crew/static/dist``. Returns True if the dist exists afterward."""
-    if has_dist(checkout):
+    if _dist_serves_current_source(checkout):
         return True
     website = checkout / "website"
     if not website.is_dir():

@@ -123,12 +123,12 @@ class TestEffectiveTurnLimit:
             default_turn_limit=default_turn_limit,
         )
 
-    def test_unconfigured_manager_has_finite_long_task_budget(self) -> None:
+    def test_unconfigured_manager_has_no_turn_limit_or_deadline(self) -> None:
         from kiro_crew.subagent import SubagentInfo
 
         manager = SubagentManager(sessions=_mock_sessions(), ctx_builder=None)
-        assert manager._effective_turn_limit(SubagentInfo(id="long", task="test")) == 1000
-        assert manager._default_timeout == 10800
+        assert manager._effective_turn_limit(SubagentInfo(id="long", task="test")) == 0
+        assert manager._default_timeout == 0
 
     @pytest.mark.parametrize(
         ("max_turns", "expected"),
@@ -423,9 +423,9 @@ class TestSpawnMemoryGuard:
         assert info is not None
         assert info.done is False and info.queued is True and info.error == ""
         assert info.queued_reason == "low_memory"
-        assert "2.5 GB available" in info.queued_reason_detail
-        assert "need 5.0 GB" in info.queued_reason_detail  # the 4.0 floor plus this start
-        assert "1.00 GB for this start" in info.queued_reason_detail
+        assert "2.5 GB free" in info.queued_reason_detail
+        assert "needs 5.0 GB" in info.queued_reason_detail  # the 4.0 floor plus this start
+        assert info.queued_reason_detail.endswith("; close other apps to free some")
         assert [p["_preassigned_id"] for p in mgr._queue] == [info.id]
         assert info.id not in mgr._agents and mgr._running_count == 0
         mock_sel.return_value.log_tool_invocation.assert_called_once()
@@ -635,6 +635,8 @@ class TestSpawnMemoryModeSnapshot:
         await await_until(asyncio.ensure_future(asyncio.gather(*manager._tasks.values())))
         running = manager.get(info.id)
         assert running is not None and running.memory_mode == mode
+        # ``_run`` is a double here, so nothing else waits for the folder write.
+        await manager._await_spawn_record(running)
         assert read_run_memory_mode(info.id) == mode
         resolver.assert_called_once_with("dashboard:parent")
 
@@ -659,6 +661,8 @@ class TestSpawnMemoryModeSnapshot:
         info = SubagentInfo(id="mode-write-failure", task="task", memory_mode="temporary")
         with patch("kiro_crew.subagent.create_agent_folder", side_effect=OSError("write failed")):
             manager._log_spawned(info)
+        # The folder write runs off the loop; its outcome is recorded once it lands.
+        await manager._await_spawn_record(info)
         assert info.error.startswith("memory_unavailable:")
         with pytest.raises(RuntimeError, match="memory_unavailable"):
             await manager._run_inner(info, f"subagent:{info.id}")
@@ -691,6 +695,8 @@ class TestSpawnMemoryModeSnapshot:
             modes.clear()
             approved.set_result(True)
             await await_until(asyncio.ensure_future(asyncio.gather(*manager._tasks.values())))
+            # ``_run`` is a double here, so nothing else waits for the folder write.
+            await manager._await_spawn_record(info)
             assert info.memory_mode == mode
             assert read_run_memory_mode(info.id) == mode
         finally:

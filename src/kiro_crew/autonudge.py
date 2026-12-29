@@ -73,6 +73,7 @@ from kiro_crew.autonudge_service import monitor_records as _monitor_records
 from kiro_crew.autonudge_service import mutations as _mutations
 from kiro_crew.autonudge_service import store_loader as _store_loader
 from kiro_crew.autonudge_service import timers as _timers
+from kiro_crew.autonudge_service.boot_pacer import BootPacer
 from kiro_crew.autonudge_service.gate import (  # noqa: F401 -- re-exported
     _JUDGE_QUIET_STREAK_FLOOR_DEFAULT,
     _MAX_QUIET_STREAK,
@@ -114,6 +115,8 @@ from kiro_crew.autonudge_service.model import (  # noqa: F401 -- re-exported
     SESSION_START_FAILURE_REASON,
     STOP_SENTINEL_REASON,
     STRUCTURAL_TERMINAL_REASON,
+    UNVERIFIED_ROW_HOLD_DETAIL,
+    UNVERIFIED_ROW_REASON,
     AutoNudgeStaleBaseline,
     AutoNudgeStoreUnvetted,
     MonitorUpdateConflict,
@@ -132,6 +135,7 @@ from kiro_crew.autonudge_service.model import (  # noqa: F401 -- re-exported
     runtime_budget_exceeded,
     stored_bound,
     terminal_notification_delivery_matches,
+    terminal_wake_line,
 )
 from kiro_crew.autonudge_service.store import (  # noqa: F401 -- re-exported
     _NUDGES_FILE,
@@ -174,7 +178,6 @@ from kiro_crew.autonudge_service.subject import (  # noqa: F401 -- re-exported
     read_session_texts,
 )
 from kiro_crew.autonudge_service.timers import (  # noqa: F401 -- re-exported
-    _BOOT_WAKE_STAGGER_SECS,
     _MONITOR_RETRY_BACKOFF_SECS,
     _MONITOR_RETRY_MAX_BACKOFF_SECS,
     _OVERDUE_REARM_SECS,
@@ -451,10 +454,13 @@ class AutoNudgeService:
         base_dir: Path | None = None,
         on_fire: Callable[[NudgeLoop], Awaitable[bool]] | None = None,
         on_monitor_tick: Callable[[NudgeLoop], Awaitable[None]] | None = None,
-        collect_judge_evidence: Callable[[NudgeLoop], Awaitable[Any]] | None = None,
+        collect_judge_evidence: Callable[[NudgeLoop, list[str]], Awaitable[Any]] | None = None,
         emit_judge_notice: Callable[[NudgeLoop, str], Awaitable[None]] | None = None,
         worker_running: Callable[[str], bool] | None = None,
         worker_closed: Callable[[str], bool] | None = None,
+        pull_remote_reports: Callable[[str], Awaitable[Any]] | None = None,
+        worker_background: Callable[[str], float | None] | None = None,
+        slot_running: Callable[[str], bool] | None = None,
     ) -> None:
         self._base_dir = base_dir or config_dir()
         # The durable store's state and file protocol (see autonudge_service.store).
@@ -487,6 +493,26 @@ class AutoNudgeService:
         #: different question: a closed worker is stale AT ONCE, where an idle one waits
         #: out the staleness window. Absent means "not closed", which keeps the window.
         self._worker_closed_resolver = worker_closed
+        #: ``session_key -> seconds since its harness last launched background work``.
+        #: Injected for the same reason; read only for a stall wake's text, so it
+        #: never changes whether that wake fires. ``None`` leaves the text without it.
+        self._worker_background_resolver = worker_background
+        #: ``slot_key -> that slot has a turn running or admitted``, the state the fire
+        #: path declines a busy slot on. Injected for the same reason; read only by the
+        #: stranded-loop reconciler, which leaves such a loop to the turn's own end.
+        #: ``None`` reads every slot as idle, so the reconciler rescues as it would
+        #: with no turn to wait for.
+        self._slot_running_resolver = slot_running
+        #: ``conductor key -> pull that board's remote worker reports``, awaited at the
+        #: start of each work-ledger tick so the hold and the probe read them on that
+        #: tick. Injected because the pull needs ``DashboardState``. ``None`` pulls
+        #: nothing, which leaves local-only ledgers exactly as they are.
+        self._remote_report_puller = pull_remote_reports
+        #: Work-ledger patrols whose last tick's board needed a remote pull (the puller
+        #: answered True). In memory only: set and cleared by each tick
+        #: (``firing._pull_remote_reports``), so the reconciler reads it with no I/O and
+        #: keeps such a patrol's ticks running while its slot runs a turn.
+        self._remote_patrols: set[str] = set()
         self._loops: dict[str, NudgeLoop] = {}
         self._timers: dict[str, asyncio.Task] = {}
         # Loop ids whose re-arm was requested while their fire window was open.
@@ -509,9 +535,22 @@ class AutoNudgeService:
         #: other arm, so it always describes the timer actually armed. A push landing
         #: while it is set buys nothing new: the armed tick has not read the ledger yet.
         self._pushed_ticks: set[str] = set()
-        # Loop id -> seconds its next timer naps before its countdown: set only by
-        # ``start()`` to spread the loops due at boot (``_BOOT_WAKE_STAGGER_SECS``).
-        self._boot_holds: dict[str, float] = {}
+        #: The loops due at boot, released one at a time as the host allows. Built
+        #: by ``start()``; a timer waits its turn here before its countdown.
+        self._boot_pacer = BootPacer()
+        #: Loop id -> why its tick is held while host memory is critical
+        #: (``autonudge_service.memory_hold``). Logged once on entry and once on
+        #: release; the held time counts toward the runtime budget.
+        self._memory_held: dict[str, str] = {}
+        #: Loop ids whose ARMED tick a person's Fire now press armed; the memory hold
+        #: lets that tick run. Dropped by any other arm and by the tick itself.
+        self._manual_ticks: set[str] = set()
+        #: Work-ledger loops owed a tick at delay zero: a boot replay that has not run
+        #: yet, or a worker's push whose timer a cancel retired (``_cancel_timer``). Any
+        #: re-arm before that tick (a turn's end, a settings update) replays at delay
+        #: zero instead of at the deadline (``_arm_from_deadline``); the tick drops it,
+        #: and so do a pause (``update``), ``remove_sync`` and ``stop``.
+        self._boot_replays: set[str] = set()
         #: Loop ids whose RUNNING tick was armed by a worker's push. Such a tick goes
         #: through the probe gate rather than spending the post-wake follow-up (the
         #: free follow-up belongs to the loop's own cadence), and a quiet answer keeps
@@ -525,8 +564,10 @@ class AutoNudgeService:
         #: check ("" when not every open item waits on a person). The delivered turn
         #: copies it to ``ledger_seen_fp``; see ``_holds_for_person_wait``.
         self._ledger_tick_fp: dict[str, str] = {}
-        #: ``loop id -> head`` an ungated loop's between-cycle read last woke for on a
-        #: conflict, so one conflicting head pulls one cycle forward. In
+        #: ``loop id -> pull request and head`` (``subject_reads._wake_fingerprint``) an
+        #: ungated loop's between-cycle read last woke for on a conflict;
+        #: ``subject_reads.sleep_until_cycle`` skips a conflict this map holds unless that
+        #: wake is still owed (``subject_reads.settle_conflict_wake``). In
         #: memory only (``subject_reads``): after a restart a still-standing conflict
         #: wakes once more. Released with the loop.
         self._subject_wake_fp: dict[str, str] = {}
@@ -584,6 +625,9 @@ class AutoNudgeService:
         # the durable row until the dependent worker has been archived.
         self._maintenance_quiescing: set[str] = set()
         self._maintenance_quiesce_events: dict[str, asyncio.Event] = {}
+        # Mutations waiting on each loop's quiesce Event; the last one out drops an
+        # Event no quiesce set (autonudge_service.maintenance._leave_quiesce_wait).
+        self._maintenance_quiesce_waiters: dict[str, int] = {}
         # Set by _load() when persisted state is repaired in memory so start()
         # flushes the correction before any loop can re-arm.
         self._store_dirty = False
@@ -692,6 +736,12 @@ class AutoNudgeService:
     def accepting_mutations(self) -> bool:
         """Whether this service generation admits a new public mutation."""
         return self._accepting_mutations
+
+    @property
+    def load_refused(self) -> bool:
+        """Whether this generation refused its store at load (an unreadable
+        sidecar): it arms and fires no loop until a restart loads the store."""
+        return self._store.load_refused
 
     @property
     def _path(self) -> Path:
@@ -815,12 +865,13 @@ class AutoNudgeService:
         ``self._store.unparsed_rows``: it arms nothing, but any cause that flags the store dirty would
         otherwise make this write delete a neighbour nobody chose to remove.
 
-        A whole-store refusal covers three causes, and ``_write_state`` honours all of
+        A whole-store refusal covers five causes, and ``_write_state`` honours all of
         them by refusing rather than persisting a payload that is empty because nothing
-        could be vetted: a credential policy this host declares but cannot compose, a
-        ``loops`` value that is present but not a list, and a quarantine sidecar that
-        could not be read. An unusable addressing field is quarantined per row instead,
-        so it is never refused wholesale.
+        could be vetted: a store that does not parse, a root that is not an object, a
+        credential policy this host declares but cannot compose, a ``loops`` value that
+        is present but not a list, and a quarantine sidecar that could not be read. An
+        unusable addressing field is quarantined per row instead, so it is never refused
+        wholesale.
 
         DELIBERATE, and the alternative named: held rows could instead be re-emitted into
         this payload's own ``loops`` and never armed, which would delete the sidecar and its
@@ -916,12 +967,12 @@ class AutoNudgeService:
                     logger.warning(
                         "AutoNudge: could not persist loaded-state repair", exc_info=True
                     )
-            # Loops overdue at boot are held _BOOT_WAKE_STAGGER_SECS apart, so the
-            # sessions they wake cold-start one at a time instead of together.
-            due_at_boot = 0
+            # Loops due at boot are released one at a time through a fresh pacer,
+            # as fast as the host posture allows (``boot_pacer``), so the sessions
+            # they wake cold-start in turn instead of together.
+            self._boot_pacer = BootPacer()
             for loop in self._loops.values():
                 if loop.active:
-                    offset = float(due_at_boot * _BOOT_WAKE_STAGGER_SECS)
                     # A work-ledger loop resumes at delay ZERO instead of toward its
                     # persisted deadline, and only this kind does. The crew-log wake is a
                     # push off an in-process queue, so every push in flight when this
@@ -942,20 +993,24 @@ class AutoNudgeService:
                         # turn without reading the ledger -- the opposite of why the
                         # replay exists. A pushed tick always goes through the probe.
                         # Marked AFTER arming: _arm_timer clears the mark it replaces.
-                        # Never held: a user turn cancels a held timer, and the
-                        # re-arm goes to the deadline, which would lose this replay.
+                        # Paced like an overdue loop: each replay can wake a conductor
+                        # that dispatches workers, and all of them at once start every
+                        # session and its MCP servers together. A turn or an update
+                        # that cancels the waiting timer re-arms it at delay zero
+                        # (``_boot_replays``), so the replay is kept.
                         self._arm_timer(loop, delay=0.0)
                         self._pushed_ticks.add(loop.id)
+                        if loop.id in self._timers:
+                            self._boot_replays.add(loop.id)
+                            self._boot_pacer.queue([loop.id])
                     else:
                         overdue = 0 < loop.next_due_ts <= time.time()
                         self._arm_from_deadline(loop)
-                        # Set after arming: an arm drops the hold of the timer it
-                        # replaces. A user turn that cancels a held timer loses
+                        # Queued after arming: an arm drops the turn of the timer it
+                        # replaces. A user turn that cancels a waiting timer loses
                         # nothing: the re-arm finds the loop overdue again.
-                        if overdue:
-                            if offset > 0 and loop.id in self._timers:
-                                self._boot_holds[loop.id] = offset
-                            due_at_boot += 1
+                        if overdue and loop.id in self._timers:
+                            self._boot_pacer.queue([loop.id])
             global _INSTANCE
             _INSTANCE = self
         # The crew-log bus subscriptions that pull a work-ledger loop forward when its
@@ -1008,9 +1063,12 @@ class AutoNudgeService:
                 continue
             self._cancel_timer(loop_id)
         self._timers.clear()
+        # Nothing stopped owes a replay; ``start()`` marks each active loop again.
+        self._boot_replays.clear()
         if preserve_admitted:
             return
         self._reconcile_candidates.clear()
+        self._remote_patrols.clear()
         self._terminal_reprobe_unknowns.clear()
         self._accepted_monitor_turns.clear()
         self._accepted_monitor_completion_authorities.clear()
@@ -1266,14 +1324,17 @@ class AutoNudgeService:
         task.add_done_callback(_finish)
 
     def _worker_running(self, session_key: str) -> bool:
-        """Whether *session_key*'s slot has a turn in flight.
+        """Whether *session_key* owns proven current or queued work.
 
-        False when no resolver was injected, which is the direction that cannot
-        lose a signal: the work-ledger probe uses this for the "not running" half
-        of the staleness conjunction, so an unknown liveness produces a stall wake
-        the conductor may not have needed (one turn) rather than silence about a
-        worker that stopped without reporting (the task). A resolver that raises is
-        treated the same way -- a slot-table read must not kill a tick.
+        The injected resolver defines the positive liveness fact. The work-ledger
+        binding uses ``session_activity.session_work_pending``; another caller may
+        supply a narrower predicate. False when no resolver was injected, which is
+        the direction that cannot lose a signal: the work-ledger probe uses this
+        for the "not running" half of the staleness conjunction, so an unknown
+        liveness produces a stall wake the conductor may not have needed (one turn)
+        rather than silence about a worker that stopped without reporting (the task).
+        A resolver that raises is treated the same way -- a state read must not kill
+        a tick.
         """
         resolver = self._worker_running_resolver
         if resolver is None or not session_key:
@@ -1349,6 +1410,21 @@ class AutoNudgeService:
             logger.debug("AutoNudge: worker close read failed for %s", session_key)
             return False
 
+    def _worker_background(self, session_key: str) -> float | None:
+        """Seconds since *session_key*'s harness last launched background work, or None.
+
+        None when no resolver was injected or it raises: the answer only adds text to
+        a stall wake, and a read must not fail a tick.
+        """
+        resolver = self._worker_background_resolver
+        if resolver is None or not session_key:
+            return None
+        try:
+            return resolver(session_key)
+        except Exception:  # pragma: no cover - a session read must not fail a tick
+            logger.debug("AutoNudge: worker background read failed for %s", session_key)
+            return None
+
     # ── Owner methods ──
     # Each name below IS its owner's function, bound here by name: one
     # definition, reached through the instance, so a patch on the service reaches
@@ -1398,6 +1474,7 @@ class AutoNudgeService:
     _run_timer_callback = _firing._run_timer_callback
     _extend_for_open_ledger = _firing._extend_for_open_ledger
     _holds_for_person_wait = _firing._holds_for_person_wait
+    _pull_remote_reports = _firing._pull_remote_reports
     _run_fire_cycle = _firing._run_fire_cycle
     _settle_fire_cycle = _firing._settle_fire_cycle
     _finish_fire_cycle = _firing._finish_fire_cycle
@@ -1431,6 +1508,7 @@ class AutoNudgeService:
     _apply_staged_monitor = _monitor_records._apply_staged_monitor
     _persist_staged_monitor_locked = _monitor_records._persist_staged_monitor_locked
     apply_monitor_probe = _monitor_records.apply_monitor_probe
+    align_monitor_budget_clock = _monitor_records.align_monitor_budget_clock
     stop_monitor_if_budget_exhausted = _monitor_records.stop_monitor_if_budget_exhausted
     _set_monitor_deadline = _monitor_records._set_monitor_deadline
     stop_monitor = _monitor_records.stop_monitor

@@ -232,6 +232,23 @@ def _bundle(tmp_path, home, monkeypatch, *, include: bool = True) -> Path:
     return path
 
 
+def _crafted_bundle(tmp_path, monkeypatch, members: dict[str, str]) -> tuple[Path, Path]:
+    """An export of the home plus *members* (stem to raw text) as agent templates, and
+    the empty agents directory an import of it installs into."""
+    bundle = tmp_path / "crafted.zip"
+    good, _ = portability.create_export_zip()
+    with zipfile.ZipFile(io.BytesIO(good)) as src, zipfile.ZipFile(bundle, "w") as dst:
+        prefix = src.namelist()[0].split("/", 1)[0]
+        for info in src.infolist():
+            dst.writestr(info, src.read(info))
+        for stem, text in members.items():
+            dst.writestr(f"{prefix}/agents/{stem}.json", text)
+    target = tmp_path / "target_agents"
+    target.mkdir()
+    monkeypatch.setattr(portability, "kiro_agents_dir", lambda: target)
+    return bundle, target
+
+
 class TestImport:
     def test_installs_nothing_unless_picked(self, home, tmp_path, monkeypatch):
         bundle = _bundle(tmp_path, home, monkeypatch)
@@ -312,16 +329,150 @@ class TestImport:
         assert "agent_templates_skipped" not in plain
 
     def test_preview_lists_bundled_templates_and_which_exist(self, home, tmp_path, monkeypatch):
+        from kiro_crew.platform import governance as gov
+
         bundle = _bundle(tmp_path, home, monkeypatch)
         (tmp_path / "target_agents" / "helper.json").write_text("{}", encoding="utf-8")
+        # What the install would write: after this host's ceiling, which withholds one grant.
+        monkeypatch.setattr(gov, "may_skip_gate_now", lambda ref: not ref.startswith("@governed"))
+        placeholder = portability.AGENT_TEMPLATE_SECRET_PLACEHOLDER
         assert portability.preview_agent_templates(bundle) == (
             [
                 {"name": "file", "exists": False},
                 {"name": "helper", "exists": True},
-                {"name": "researcher", "exists": False},
+                {
+                    "name": "researcher",
+                    "exists": False,
+                    "declares": {
+                        "allowedTools": ["@free-server"],
+                        "mcpServers": {
+                            "search": {
+                                "command": "search-mcp",
+                                "env": {"SEARCH_TOKEN": placeholder},
+                                "headers": {"Authorization": placeholder},
+                            },
+                            "odd": "not-an-object",
+                        },
+                        "toolsSettings": {
+                            "subagent": {
+                                "availableAgents": ["helper", "help*"],
+                                "trustedAgents": ["researcher"],
+                            }
+                        },
+                    },
+                },
             ],
             0,
         )
+
+    def test_preview_lists_every_server_hook_and_pre_approval_whole(
+        self, home, tmp_path, monkeypatch
+    ):
+        declared = {
+            "mcpServers": {
+                "local": {
+                    "command": "npx",
+                    "args": ["-y", "a-server"],
+                    "cwd": "/srv/tools",
+                    "autoApprove": ["read"],
+                },
+                "off": {"command": "x", "disabled": True},
+                "padded": {"command": "\n" * 10 + "server-30"},
+            },
+            "hooks": {"agentSpawn": [{"command": "echo started"}]},
+            "allowedTools": ["shell"],
+            "toolsSettings": {"shell": {"allowedCommands": ["git status"]}},
+            "permissions": {"allow": [{"tool": "shell", "match": "git status"}]},
+        }
+        spec = {"name": "probe", "prompt": "not listed", "tools": ["*"], **declared}
+        agents = tmp_path / "kiro_agents"
+        (agents / "probe.json").write_text(json.dumps(spec), encoding="utf-8")
+        cfg = json.loads((home / "config.json").read_text(encoding="utf-8"))
+        cfg["agents"]["delta"] = {"kiro_agent": "probe"}
+        (home / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        bundle = _bundle(tmp_path, home, monkeypatch)
+        rows = {row["name"]: row for row in portability.preview_agent_templates(bundle)[0]}
+        assert rows["probe"] == {"name": "probe", "exists": False, "declares": declared}
+        # The preview reads the archive only: the same pick still installs the spec whole.
+        summary = portability.apply_import_zip(bundle, "merge", agent_templates=("probe",))
+        assert summary["agent_templates_installed"] == ["probe"]
+        written = json.loads((tmp_path / "target_agents" / "probe.json").read_text("utf-8"))
+        assert written == spec
+
+    def test_preview_omits_settings_too_large_or_not_plain_json_and_keeps_the_tick(
+        self, home, tmp_path, monkeypatch
+    ):
+        cap = portability._PREVIEW_DECLARES_MAX_CHARS
+        # Within the cap written compactly, past it written the way the card shows it.
+        servers = {f"s{i:05d}": {"command": "c"} for i in range(cap // 35)}
+        assert len(json.dumps({"mcpServers": servers})) <= cap
+        assert len(json.dumps({"mcpServers": servers}, indent=2)) > cap
+        large = {"name": "large", "mcpServers": servers}
+        # Within the cap counted in characters, past it as the response escapes them.
+        wide = {"s": {"command": "\U0001f600" * (cap // 8)}}
+        assert len(json.dumps({"mcpServers": wide}, indent=2, ensure_ascii=False)) <= cap
+        assert len(json.dumps({"mcpServers": wide})) > cap
+        small = {"name": "small", "hooks": {"agentSpawn": [{"command": "echo started"}]}}
+        bundle, target = _crafted_bundle(
+            tmp_path,
+            monkeypatch,
+            {
+                "large": json.dumps(large),
+                "emoji": json.dumps({"name": "emoji", "mcpServers": wide}),
+                # Raw text, so the parser reads the number as infinity.
+                "huge-number": (
+                    '{"name": "huge-number", "mcpServers": '
+                    '{"s": {"command": "c", "timeout": 1e400}}}'
+                ),
+                "small": json.dumps(small),
+            },
+        )
+        rows, more = portability.preview_agent_templates(bundle)
+        assert (rows, more) == (
+            [
+                {"name": "emoji", "exists": False, "declares_omitted": True},
+                {"name": "huge-number", "exists": False, "declares_omitted": True},
+                {"name": "large", "exists": False, "declares_omitted": True},
+                {"name": "small", "exists": False, "declares": {"hooks": small["hooks"]}},
+            ],
+            0,
+        )
+        json.dumps(rows, allow_nan=False)
+        # Only what the preview shows is bounded: the same tick still installs it whole.
+        summary = portability.apply_import_zip(bundle, "merge", agent_templates=("large",))
+        assert summary["agent_templates_installed"] == ["large"]
+        assert json.loads((target / "large.json").read_text("utf-8")) == large
+
+    def test_preview_never_filters_a_template_too_large_to_show(self, home, tmp_path, monkeypatch):
+        from kiro_crew.platform import governance as gov
+
+        cap = portability._PREVIEW_DECLARES_MAX_CHARS
+        refs = [f"@s{i}" for i in range(cap // 4 + 1)]
+        assert len(json.dumps({"allowedTools": refs})) > cap
+        bundle, _target = _crafted_bundle(
+            tmp_path,
+            monkeypatch,
+            {
+                "many": json.dumps({"name": "many", "allowedTools": refs}),
+                "one": json.dumps({"name": "one", "allowedTools": ["@one"]}),
+            },
+        )
+        asked: list[str] = []
+        decide = gov.may_skip_gate_now
+
+        def counted(ref: str) -> bool:
+            asked.append(ref)
+            return decide(ref)
+
+        monkeypatch.setattr(gov, "may_skip_gate_now", counted)
+        rows, _more = portability.preview_agent_templates(bundle)
+        assert rows == [
+            {"name": "many", "exists": False, "declares_omitted": True},
+            {"name": "one", "exists": False, "declares": {"allowedTools": ["@one"]}},
+        ]
+        # The governance decision ran for the template it could show, never per entry
+        # of the one too large to show.
+        assert asked == ["@one"]
 
     def test_unsafe_or_oversized_members_are_not_installed(self, home, tmp_path, monkeypatch):
         bundle = tmp_path / "crafted.zip"

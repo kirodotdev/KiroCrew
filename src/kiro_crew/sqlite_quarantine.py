@@ -6,13 +6,16 @@ recovers from a damaged file at open (the task store and the knowledge store).
 
 from __future__ import annotations
 
+import contextlib
 import os
-import sqlite3 as _stdlib_sqlite3
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.owner_only_files import SQLITE_SIDECAR_SUFFIXES
 
 # SQLite's own verdicts that the FILE is damaged. Exact phrases: a bare substring
@@ -34,7 +37,11 @@ def is_damaged_database_error(exc: BaseException) -> bool:
     VALID file aside would lose data. Accepts errors from either driver this
     tree binds.
     """
-    if not isinstance(exc, (_stdlib_sqlite3.DatabaseError, sqlite3.DatabaseError)):
+    # The stdlib driver only when imported: its errors exist only then, and
+    # importing it here would map a second SQLite into a pysqlite3 process.
+    std = sys.modules.get("sqlite3")
+    kinds = (sqlite3.DatabaseError,) if std is None else (std.DatabaseError, sqlite3.DatabaseError)
+    if not isinstance(exc, kinds):
         return False
     text = str(exc).lower()
     if any(marker in text for marker in _NOT_DAMAGE_MARKERS):
@@ -42,14 +49,19 @@ def is_damaged_database_error(exc: BaseException) -> bool:
     return any(marker in text for marker in _DAMAGE_MARKERS)
 
 
-def move_without_overwrite(src: Path, dst: Path) -> None:
+def move_without_overwrite(src: Path, dst: Path, *, restoring: bool = False) -> None:
     """Rename that FAILS on an existing destination on every platform.
 
-    POSIX ``rename`` replaces silently and Windows refuses, so neither is the
-    portable form. A hard link never replaces anywhere: link, then unlink the
-    source. A filesystem without links gets a rename behind an existence
-    check, which is the best that filesystem offers.
+    Windows ``rename`` refuses an existing destination and leaves a held file
+    where it was. POSIX ``rename`` replaces, so there a hard link comes first and
+    the source is unlinked after; a source that will not unlink takes the link
+    back. Without links: a rename behind an existence check. *restoring* (a
+    put-back, any platform) keeps the link even when the old name will not unlink.
     """
+    if platform_compat.IS_WINDOWS and not restoring:
+        # Sharing is per file, not per name: a link to a held file would stay.
+        os.rename(src, dst)  # rename-ok: no-overwrite; a refused move changes nothing
+        return
     try:
         os.link(src, dst)
     except FileExistsError:
@@ -59,7 +71,16 @@ def move_without_overwrite(src: Path, dst: Path) -> None:
             raise FileExistsError(str(dst))
         src.rename(dst)
         return
-    src.unlink()
+    try:
+        src.unlink()
+    except FileNotFoundError:
+        # Something else removed the old name: the file is at dst alone, moved.
+        return
+    except OSError:
+        if not restoring:
+            with contextlib.suppress(OSError):
+                dst.unlink()
+        raise
 
 
 def reserve_quarantine_name(path: Path) -> Path:
@@ -107,7 +128,7 @@ def _put_back(moves: list[tuple[Path, Path]]) -> None:
     """Undo sidecar moves, newest first, so a refused quarantine changes nothing."""
     for src, dst in reversed(moves):
         try:
-            move_without_overwrite(dst, src)
+            move_without_overwrite(dst, src, restoring=True)
         except OSError:
             pass
 
@@ -126,7 +147,8 @@ def quarantine_sqlite_file(path: Path, *, data_sidecars_must_move: bool = False)
     :class:`SidecarNotMovable` with every file back where it was: left beside
     a recreated database it would be overwritten, and its pages kept nowhere.
     Raises ``OSError`` also when the database itself cannot move (or no free
-    name exists); the reserved placeholder is removed first.
+    name exists); the reserved placeholder is removed first. On Windows that
+    move retries a short hold by another program before it gives up.
     """
     target = reserve_quarantine_name(path)
     result = Quarantine(target=target)
@@ -159,7 +181,7 @@ def quarantine_sqlite_file(path: Path, *, data_sidecars_must_move: bool = False)
     try:
         # Onto the placeholder this call created: the one replace that is ours
         # to make.
-        os.replace(path, target)
+        replace_with_retry(path, target)
     except OSError:
         _put_back(data_moved)
         try:

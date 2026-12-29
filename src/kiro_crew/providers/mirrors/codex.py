@@ -19,10 +19,11 @@ inferred (``test/test_codex_session_mcp.py::test_real_codex_acp_accepts_the_crew
 1. **One element the adapter will not take costs the whole session, and
    which elements those are is measured.** ``codex-acp`` advertises
    ``agentCapabilities.mcpCapabilities`` as ``{"acp": false, "http": true,
-   "sse": false}`` (1.11.0 through 2.3.0). An ``sse`` element that parses as
-   its transport -- one carrying the schema-required ``headers`` array, which
-   is the shape Crew's translation emits -- is refused with ``-32600`` (``Codex
-   doesn't support MCP SSE transport protocol``), and the refusal fails the
+   "sse": false}`` (1.11.0 through 2.3.0; 2.12.1, 2.13.0 and 2.15.0 answer ``"acp": true``). An
+   ``sse`` element that parses as its transport -- one carrying the
+   schema-required ``headers`` array, which is the shape Crew's translation
+   emits -- is refused (``Codex doesn't support MCP SSE transport protocol``,
+   ``-32600`` up to 2.3.0 and ``-32602`` on 2.12.1), and the refusal fails the
    WHOLE ``session/new``: every server in the array lost over one entry. Since
    2.3.0 the adapter validates the array against the ACP schema, so an element
    that parses as no variant -- the same ``sse`` element without ``headers``,
@@ -35,8 +36,10 @@ inferred (``test/test_codex_session_mcp.py::test_real_codex_acp_accepts_the_crew
    constant, so a version that gains or loses a transport needs no edit here.
    Stdio is exempt because ACP states every agent MUST support it.
 2. **The child MCP process inherits almost nothing**, so Crew's control plane
-   carries its identity on the element -- and ONLY the control plane does, because
-   an element the spec describes is one whose command, args and env the spec chose.
+   carries its identity on the element -- and only elements Crew builds from its
+   managed launch do (the control plane, and a granted dashboard or work ledger),
+   because an element the spec describes is one whose command, args and env the
+   spec chose.
    ``codex-rs``'s stdio launcher runs ``Command::env_clear()`` and then re-adds an
    ALLOWLIST
    (``rmcp-client/src/stdio_server_launcher.rs``, ``utils.rs::DEFAULT_ENV_VARS``:
@@ -59,17 +62,22 @@ costs the session outright.
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from typing import Any, Mapping
 
 from kiro_crew.acp import session_mcp
+from kiro_crew.acp.mcp_session_report import WITHHELD_TOOL_LIMIT
 from kiro_crew.acp.session_mcp import CONTROL_PLANE_SERVERS, session_mcp_projection
-from kiro_crew.acp_backends import ACP_BACKEND_CODEX
+from kiro_crew.acp_backends import (
+    ACP_BACKEND_CODEX,
+    ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
+    ACP_BACKENDS_MATE_WORKER_KIT,
+)
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway import STUB_MODULE
-from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags
 from kiro_crew.members import MEMBER_DISPATCH_SERVER
 from kiro_crew.providers.mirrors.base import (
@@ -97,6 +105,18 @@ _D = Disposition
 #: element with no ``type`` at all is this one: ACP v1 spells ``McpServer`` as
 #: ``serde(tag = "type")`` with the stdio variant as the untagged fallback.
 _ACP_BASELINE_TRANSPORT = "stdio"
+
+
+@functools.cache
+def _managed_session_mounts() -> frozenset[str]:
+    """The identity-bound Crew servers whose granted entry is rebuilt from the gateway's
+    managed launch and bound to this session: dispatch and the work ledger, the two
+    halves of conductor mode. Each name comes from the module that owns it.
+    """
+    # Imported at call time: the work-ledger server module loads its gateway client.
+    from kiro_crew.mcp_work import SERVER_NAME as WORK_LEDGER_SERVER
+
+    return frozenset({MEMBER_DISPATCH_SERVER, WORK_LEDGER_SERVER})
 
 
 def _stub_registered_servers(args: Any) -> list[str] | None:
@@ -147,9 +167,9 @@ def is_session_bound_crew_stub(stub: Mapping[str, Any], session_token: str) -> b
       session from a pooled backend, so it is not admitted;
     * it is a stdio element whose argv runs the broker stub module and registers
       under exactly one ``--server``, that same name;
-    * its ``env`` is exactly one pair: :data:`STUB_SESSION_TOKEN_ENV` carrying
-      *session_token*, which must be nonempty. The gateway clears a stub's env and
-      the client adds only that token, so any other pair, a second token, or a
+    * its ``env`` is one ``STUB_SESSION_TOKEN_ENV`` pair carrying *session_token*,
+      which must be nonempty, plus only ``PER_CHAT_ENV=1`` for a confined session
+      (``session_servers.stub_env_binds``). Any other pair, a second token, or a
       token naming another session means the element is not this session's stub.
 
     Fails closed: anything unreadable answers ``False``. Grants and restrictions
@@ -180,16 +200,10 @@ def _is_stub_for(stub: Mapping[str, Any], server: str, session_token: str) -> bo
         return False
     if _stub_registered_servers(stub.get("args")) != [server]:
         return False
-    env = stub.get("env")
-    if not isinstance(env, list) or len(env) != 1:
-        return False
-    pair = env[0]
-    return (
-        isinstance(pair, Mapping)
-        and set(pair) == {"name", "value"}
-        and pair.get("name") == STUB_SESSION_TOKEN_ENV
-        and pair.get("value") == session_token
-    )
+    from kiro_crew.mcp_gateway.session_servers import stub_env_binds
+
+    # The token, and for a confined session exactly the per-chat mark after it.
+    return stub_env_binds(stub.get("env"), session_token)
 
 
 def drop_unadvertised_transports(
@@ -207,11 +221,11 @@ def drop_unadvertised_transports(
     Why this is not tidiness: codex-acp refuses an element whose transport it
     declares unsupported, and the refusal fails the WHOLE ``session/new``. A
     schema-complete element (an ``sse`` entry with its ``headers`` array, the
-    shape Crew emits) is refused with ``-32600``; since 2.3.0 a bare one, or an
-    unknown tag, is refused with ``-32602`` (up to 2.2.2 those were accepted and
-    never wired). This filter is therefore what keeps one unsupported entry from
-    costing the session -- and the array is the only channel Crew has onto that
-    session.
+    shape Crew emits) is refused with ``-32600`` (``-32602`` on 2.12.1); since
+    2.3.0 a bare one, or an unknown tag, is refused with ``-32602`` (up to 2.2.2
+    those were accepted and never wired). This filter is therefore what keeps one
+    unsupported entry from costing the session -- and the array is the only
+    channel Crew has onto that session.
 
     **An unknown advertisement keeps stdio only.** The fail-safe direction, and not
     an arbitrary one: ACP requires every agent to support stdio, so it is the one
@@ -291,8 +305,9 @@ def codex_withheld_servers(restricted: frozenset[str]) -> frozenset[str]:
     Two reasons a name lands here, and they share a shape: this transport cannot
     deliver the thing that makes the server correct.
 
-    * its spec narrows it per tool and codex has no deny channel
-      (:func:`~kiro_crew.acp.session_mcp.session_mcp_restricted_servers`);
+    * a tool of it is switched off with a pattern Crew's relay cannot match
+      (:func:`~kiro_crew.acp.mcp_relay_launch.hideable_tools`), and codex has no deny
+      channel for it;
     * it is one of Crew's own identity-bound servers, which cannot be handed this
       session's credential on an element the spec describes
       (:func:`_identity_bound_crew_servers`).
@@ -363,15 +378,17 @@ def codex_elements(
     Other identity-bound servers therefore do not appear at all rather than
     appearing unusable -- :func:`codex_withheld_servers` drops them upstream of
     this function. The projection additionally reconstructs an explicitly granted
-    dashboard entry before attaching identity; its broker stub may carry verified
-    per-call identity instead. Every other identity-bound server is admitted only
-    as the gateway's broker stub bound to this session's token
-    (:func:`is_session_bound_crew_stub`); a spec-described entry for one stays
-    withheld and is never handed a credential.
+    dashboard or work-ledger entry from the managed launch before attaching
+    identity; a dashboard broker stub may carry verified per-call identity
+    instead. Every other identity-bound server is admitted only as the gateway's
+    broker stub bound to this session's token (:func:`is_session_bound_crew_stub`),
+    as is a work-ledger stub; a spec-described entry for one stays withheld, and no
+    spec-described entry is ever handed a credential.
 
     A folded name is still claimed only once, first writer keeping it: two spec
     entries CAN legitimately fold together (``"my server"`` and ``"my_server"``),
-    codex would let the second silently take the first's slot, and a session whose
+    codex-acp up to 2.3.0 let the second silently take the first's slot and 2.12.1
+    refuses the whole ``session/new`` over the pair, and a session whose
     roster does not match what registered is worth a warning either way. With no
     credential on a spec element this is an ordinary naming clash, not a privilege
     question.
@@ -399,8 +416,8 @@ def codex_elements(
         if folded in claimed:
             logger.warning(
                 "codex session MCP: dropping a second server that folds to the name %r "
-                "(raw name %r) -- codex registers by name, so keeping both would let one "
-                "silently take the other's slot",
+                "(raw name %r) -- codex registers by name, so keeping both would lose one "
+                "server or fail the whole session/new",
                 folded,
                 raw_name,
             )
@@ -419,6 +436,7 @@ def codex_projection(
     session_key: str = "",
     channel_id: str = "",
     session_token: str = "",
+    session_control_mounted: bool | None = None,
 ) -> SessionProjection:
     """The whole codex array -- spec translation AND pooled stubs -- plus the deny set.
 
@@ -437,8 +455,11 @@ def codex_projection(
     over both halves in one place instead of being re-spelled at the call site.
 
     Stubs are not run through :func:`codex_elements`: they are gateway-authored and
-    carry their session as a token, so there is no session identity to add and no
-    name the fold could collide with. A stub for one of Crew's OWN servers is the
+    carry their session as a token, so there is no session identity to add. They are
+    named as codex registers them (:func:`codex_name`), and one whose name a kept
+    server already holds is left out. ``denied_tools`` and ``hidden_tools`` hold the
+    limits of the server that kept the name, never those of the one left out. A stub
+    for one of Crew's OWN servers is the
     exception on one axis: ``kirocrew-core`` can be pooled (it is the stub leader),
     and when the broker is unreachable its stub execs the real server with the
     environment codex gave it, so it carries the instance env
@@ -448,7 +469,14 @@ def codex_projection(
     overlay is written per agent from the global settings file too, so it can carry
     a stub for a server this agent never references, and a stub is that server.
 
-    ``denied_tools`` is derived on the same parse as the array, so it cannot name a
+    ``hidden_tools`` is the other half of that obligation, for every server but Crew's
+    control plane: codex runs a tool its server annotates as harmless without asking, so
+    a refusal at the approval request does not reach it. The client starts such a server
+    through Crew's relay, which keeps the tool out of codex's list
+    (:mod:`kiro_crew.acp.mcp_relay_launch`). The control plane's tools carry no
+    annotations, so the refusal is complete there and it needs no relay.
+
+    Both are derived on the same parse as the array, so neither can name a
     tool on a spec revision the array never saw. Server names are folded the way
     codex folds them (:func:`codex_name`), because the identity codex reports on a
     tool call -- ``rawInput.server`` -- is the REGISTERED spelling, and comparing a
@@ -460,17 +488,42 @@ def codex_projection(
         agent,
         stub_server_names=stub_server_names,
         work_dir=work_dir,  # type: ignore[arg-type]
-        # A crewmate's worker reads its own spec by its session's record.
+        # A crewmate's worker reads its own spec by its session's record, and its
+        # conducting kit follows what the runtime decided this start mounts.
         session_key=session_key,
+        default_crew_servers=ACP_BACKEND_CODEX in ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
+        session_control_mounted=session_control_mounted,
+        bot_app_tools_carried=ACP_BACKEND_CODEX in ACP_BACKENDS_MATE_WORKER_KIT,
     )
-    withheld = codex_withheld_servers(projection.restricted)
+    # circular import: the relay's launch module reads this package's siblings.
+    from kiro_crew.acp.mcp_relay_launch import hideable_tools
+
+    # ``projection.restricted`` is every narrowed server but the control plane.
+    hidden, unhideable = hideable_tools(
+        [pair for pair in projection.disabled_tools if pair[0] in projection.restricted]
+    )
+    withheld = codex_withheld_servers(unhideable)
+    # The servers a switched-off tool withholds whole here, for the session's report.
+    tool_limited: set[str] = set()
     kept: list[dict[str, Any]] = []
     for element in projection.servers:
         name = element.get("name")
-        if name == MEMBER_DISPATCH_SERVER:
+        if name in _managed_session_mounts():
             # The grant and restrictions come from the same parsed spec as the
             # rest of this array. Only the gateway's managed launch gets identity.
-            if name in projection.restricted or name in projection.disabled_servers:
+            if name in unhideable or name in projection.disabled_servers:
+                if name in unhideable:
+                    tool_limited.add(str(name))
+                continue
+            # Imported at call time, as session_mcp does: it loads dashboard code.
+            from kiro_crew.acp.default_crew_servers import narrowed_per_tool
+
+            if name != MEMBER_DISPATCH_SERVER and narrowed_per_tool(
+                projection.agent_spec or {}, name
+            ):
+                # This array cannot apply an ``excludedTools`` entry, so a narrowed
+                # work ledger stays withheld whole rather than mounting un-narrowed.
+                tool_limited.add(str(name))
                 continue
             managed = session_mcp.managed_mcp_spec_entry(name, include_opt_in=True)
             owned = session_mcp.acp_server_element(name, managed) if managed else None
@@ -480,16 +533,22 @@ def codex_projection(
         if name in withheld:
             logger.warning(
                 "codex session MCP: withholding server %r -- this transport cannot deliver "
-                "what makes it correct (a per-tool restriction it has no deny channel for, "
+                "what makes it correct (a switched-off tool pattern Crew cannot match here, "
                 "or the session identity a Crew server binds to), and a mounted server that "
                 "cannot work is the defect this projection exists to remove",
                 name,
             )
+            if name in unhideable:
+                tool_limited.add(str(name))
             continue
         kept.append(element)
     out: list[dict[str, Any]] = codex_elements(
         kept, session_key=session_key, channel_id=channel_id, session_token=session_token
     )
+    # The name codex registers -> the server that holds it, as the spec spells it.
+    holders: dict[str, str] = {}
+    for element in kept:
+        holders.setdefault(codex_name(str(element.get("name"))), str(element.get("name")))
     instance_env: dict[str, str] | None = None
     for stub in stub_elements:
         if not isinstance(stub, Mapping):
@@ -503,15 +562,16 @@ def codex_projection(
             stub, session_token
         )
         if name in withheld and not (
-            admissible
-            and name not in projection.restricted
-            and name not in projection.disabled_servers
+            admissible and name not in unhideable and name not in projection.disabled_servers
         ):
             logger.warning(
                 "codex session MCP: withholding pooled stub %r -- the projection withheld "
                 "the server it wraps, and a stub re-adds it unrestricted",
                 name,
             )
+            # Only a server the spec selects: one it never selects is not withheld.
+            if name in unhideable and projection.allowlist.grants(str(name)):
+                tool_limited.add(str(name))
             continue
         if not projection.allowlist.grants(str(name)):
             # The overlay is written per agent from the GLOBAL settings file as well
@@ -526,6 +586,17 @@ def codex_projection(
                 name,
             )
             continue
+        registered = codex_name(str(name))
+        if registered in holders:
+            logger.warning(
+                "codex session MCP: dropping pooled stub %r -- another server already holds "
+                "the name %r codex registers it under",
+                name,
+                registered,
+            )
+            continue
+        holders[registered] = str(name)
+        stub = {**stub, "name": registered}
         if name in KIROCREW_BIN_MCP_SERVERS:
             # A stub for one of Crew's own servers is the one stub whose fallback
             # runs Crew's code. codex clears the child environment, so without the
@@ -537,22 +608,27 @@ def codex_projection(
             # only credential a session-bound stub carries.
             if instance_env is None:
                 instance_env = control_plane_instance_env(label="codex")
-            out.append(with_env(dict(stub), instance_env))
+            out.append(with_env(stub, instance_env))
             continue
-        out.append(dict(stub))
-    denied = frozenset((codex_name(server), tool) for server, tool in projection.disabled_tools)
+        out.append(stub)
+
+    def as_registered(pairs: Iterable[tuple[str, str]]) -> frozenset[tuple[str, str]]:
+        named = ((codex_name(server), server, tool) for server, tool in pairs)
+        return frozenset((name, tool) for name, own, tool in named if holders.get(name, own) == own)
+
+    held = dict(projection.withheld)
+    for name in sorted(tool_limited):
+        held.setdefault(name, WITHHELD_TOOL_LIMIT)
     return SessionProjection(
         params={"mcpServers": out},
-        denied_tools=denied,
-        # Recorded for the caller, not acted on differently here: this backend's
-        # ``PerToolDeny`` is ``PER_CALL`` and ``denied_tools`` above carries every
-        # switched-off pair, control plane included, so a name here stays refusable at
-        # permission time even when something re-adds it.
+        denied_tools=as_registered(projection.disabled_tools),
+        hidden_tools=as_registered(hidden),
         disabled_servers=projection.disabled_servers,
-        restricted_servers=projection.restricted,
+        restricted_servers=unhideable,
         derived_spec_snapshot=projection.derived_spec_snapshot,
         zero_tools=projection.zero_tools,
         agent_spec=projection.agent_spec,
+        withheld_servers=tuple(held.items()),
     )
 
 
@@ -572,16 +648,18 @@ class CodexMirror(AgentConfigMirror):
                 "reading initialize's mcpCapabilities), because codex-acp fails the "
                 "whole session/new over such an entry (2.2.2 and earlier accepted a "
                 "bare one silently and never wired it). "
-                "(2) A third-party server whose spec narrows it per tool is "
-                "omitted, not forwarded un-narrowed, and a narrowed CONTROL-PLANE "
+                "(2) A third-party server whose spec narrows it per tool starts "
+                "through Crew's relay, never un-narrowed, and a narrowed CONTROL-PLANE "
                 "tool is refused at the approval request instead -- see "
                 "DENIED_TOOLS. (3) Crew's own control "
                 "plane carries KIROCREW_SESSION_KEY on the element, because codex-rs "
                 "launches a stdio server with env_clear() plus an allowlist and "
-                "inherits nothing; that credential rides ONLY kirocrew-core and "
-                "kirocrew-cron, the two entries the translation replaces from the "
-                "managed source, so no part of a hand-editable spec reaches a child "
-                "holding it. Every OTHER managed Crew server is withheld rather than "
+                "inherits nothing; that credential rides ONLY entries built from the "
+                "managed source: kirocrew-core and kirocrew-cron, which the "
+                "translation replaces, and a granted dashboard or work-ledger entry, "
+                "which this module rebuilds from the managed launch, so no part of a "
+                "hand-editable spec reaches a child holding it. "
+                "Every OTHER managed Crew server is withheld rather than "
                 "mounted credential-less, since it would answer not_bound to every "
                 "call, and that set is DERIVED as the managed servers minus the "
                 "control plane -- see _identity_bound_crew_servers. Gateway "
@@ -610,32 +688,27 @@ class CodexMirror(AgentConfigMirror):
             ),
             Concern.DENIED_TOOLS: Ruling(
                 _D.TRANSLATED,
-                "the restriction is honoured by WITHHOLDING THE SERVER. codex-rs has "
+                "the restriction is honoured by CREW'S RELAY in front of the server, and at "
+                "the approval request. codex-rs has "
                 "per-server tool narrowing (McpServerConfig.disabled_tools) but "
                 "codex-acp's build_session_config hardcodes it to None for a "
                 "client-provided server, so the ACP element has no slot it can ride "
                 "in -- and claude's answer, re-applying it as permissions.deny, needs "
-                "a settings file codex does not have. Forwarding the server without "
-                "its narrowing would drop the restriction, and the dashboard writes "
-                "disabledTools on an ordinary tool-off action. So "
-                "acp.session_mcp.session_mcp_restricted_servers "
-                "names those servers and the array omits them. An availability cost "
-                "is the honest price of a deny channel this transport does not have; "
-                "reachability of a tool the user switched off is not. Crew's own "
-                "CONTROL PLANE is the one exception, and it is honoured differently "
-                "rather than dropped: withholding kirocrew-core would leave the "
-                "session unable to report back at all, so it stays mounted and the "
-                "client refuses a call to a switched-off tool when codex asks "
-                "permission for it (AcpClient._deny_spec_disabled_tool, on the (server, "
-                "tool) pairs codex_projection derives from the same parse -- read from "
-                "the spec AND the global settings file, the only place the dashboard's "
-                "tool-off action writes them for a managed server). "
-                "That channel is complete for the control plane because its tools "
+                "a settings file codex does not have. So the narrowed server is started "
+                "through acp.mcp_tool_relay (SessionProjection.hidden_tools), which "
+                "leaves the tool out of every tools/list answer and answers a call that "
+                "names it. Every switched-off pair is ALSO refused by the client when "
+                "codex asks permission for it (AcpClient._deny_spec_disabled_tool, on "
+                "the (server, tool) pairs codex_projection derives from the same parse -- "
+                "read from the spec AND the global settings file, the only place the "
+                "dashboard's tool-off action writes them for a managed server). For Crew's "
+                "own CONTROL PLANE that refusal is the whole of it, and it is complete "
+                "there because its tools "
                 "carry no annotations and codex prompts for every un-annotated MCP "
                 "call under mode=read-only (codex-rs requires_mcp_tool_approval); "
                 "it is NOT complete for a third-party server, whose readOnlyHint "
                 "tools codex approves internally without asking, which is why "
-                "those are withheld whole. `disabled` "
+                "those go through the relay. `disabled` "
                 "needs nothing here -- build_agent_config strips a disabled server's "
                 "@alias from `tools`, and the allowlist mounts nothing `tools` does "
                 "not name",
@@ -758,7 +831,7 @@ class CodexMirror(AgentConfigMirror):
         cannot discover them, and they are not decoration: a codex stdio child
         starts from ``env_clear()`` plus an allowlist, so without them Crew's own
         control plane comes up with no session to act on, and the out-of-band
-        session-directive path (``dashboard/directive_queue``) -- the one that
+        session-directive path (``directive_queue``) -- the one that
         carries ``monitor_start`` and friends on a backend emitting no
         ``_meta.kiro`` -- has nothing to claim against.
 
@@ -799,6 +872,7 @@ class CodexMirror(AgentConfigMirror):
         session_key: str = "",
         channel_id: str = "",
         session_token: str = "",
+        session_control_mounted: bool | None = None,
         **kwargs: object,
     ) -> SessionProjection:
         """The structured face: :func:`codex_projection`, with ``kwargs`` ignored as
@@ -812,4 +886,5 @@ class CodexMirror(AgentConfigMirror):
             session_key=session_key,
             channel_id=channel_id,
             session_token=session_token,
+            session_control_mounted=session_control_mounted,
         )

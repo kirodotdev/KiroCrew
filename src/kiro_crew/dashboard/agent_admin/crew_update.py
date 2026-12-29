@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -70,15 +71,43 @@ def _effort_inputs(crew: KiroCrewAgentConfig | None) -> tuple[str, str] | None:
     return (crew.kiro_agent, coerce_effort(crew.reasoning_effort))
 
 
+def _starters_masked(stored: object) -> bool:
+    """Whether a raw stored starters value holds one the roster would mask.
+
+    Judged on what the loader keeps (the config load's own cleaning), so the locked
+    check agrees with the read: an entry the loader drops is neither shown nor
+    protected.
+    """
+    from kiro_crew.member_starters import clean_starters
+
+    kept = clean_starters(stored, check_credentials=False).kept
+    return any(_roster_mask(s) != s for s in kept)
+
+
+def _starters_masked_response() -> web.Response:
+    return web.json_response(
+        {
+            "error": "the saved starters include one this API cannot show;"
+            " a list sent here would delete it",
+            "code": "starters_masked",
+        },
+        status=409,
+    )
+
+
 async def _apply_member_approval_to_live_thread(request: web.Request, name: str, mode: str) -> None:
     """Put crewmate ``name``'s live DM slot and live workers on ``mode`` (``/api/chat/mode``'s path)."""
     from kiro_crew import members as members_mod
+    from kiro_crew.dashboard import pending_modes
     from kiro_crew.dashboard.chat_handlers import apply_approval_mode
     from kiro_crew.dashboard.crewmate_approval import apply_to_live_sessions
 
     state = request.app.get("state")
     if state is None:
         return
+    # First what its sessions that are not back kept: one that comes back from here on
+    # takes nothing, and one that came back before is live now.
+    await pending_modes.end_for_bot(state, name)
     # Its workers follow the Profile too; a worker not live now takes the record
     # at its next turn.
     await apply_to_live_sessions(state, name, mode)
@@ -172,6 +201,14 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
     # by recomputing the redaction of `agent` would have to wait for the config
     # load inside the lock, and would therefore sit after these validations.
     body = {key: val for key, val in body.items() if not _carries_mask(val)}
+    # Its open chats take a new harness and name from here, so every one of them must be
+    # back. A new approval mode alone waits for less, below: it ends what the chats still
+    # coming back would bring with them.
+    from kiro_crew.dashboard.slot_ownership import hold_for_every_chat
+
+    if set(body) - {"approval_mode", "expected_approval_mode"}:
+        if (held := await hold_for_every_chat(request)) is not None:
+            return held
     # Binding-only fast path (the template pane's saved-as-you-go switch). The
     # generic path below writes a full ``cfg.save()`` snapshot, which races
     # every other config writer (CLI, settings PUTs) and silently reverts
@@ -216,12 +253,46 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         # its load->save span and awaits in between). Without taking the same
         # lock here, that stale snapshot lands after the delta and silently
         # reverts the switch while both requests report success.
+        from kiro_crew.dashboard.handlers.undo_identity_guard import (
+            REQ_CARD_UNDO_CREWMATE_EXPECT,
+            UNDO_IDENTITY_CHANGED_CODE,
+            UNDO_IDENTITY_CHANGED_MESSAGE,
+        )
+        from kiro_crew.dashboard.handlers.update_request_keys import (
+            REQ_CAPTURE_CHANGES,
+            REQ_CHANGES,
+        )
+
+        # The card Undo's recorded member_id is compared inside the rebind's
+        # cross-process critical section, so a crew recreated under this name by
+        # another process before that lock is refused rather than rebound.
+        undo_expect = request.get(REQ_CARD_UNDO_CREWMATE_EXPECT)
         try:
             async with _get_config_lock():
-                await asyncio.to_thread(_rebind_crew_locked, name, expected, new_target)
+                # The binding replaced, read under the rebind's own file lock.
+                replaced = await asyncio.to_thread(
+                    _rebind_crew_locked,
+                    name,
+                    expected,
+                    new_target,
+                    expect_member_id=undo_expect if isinstance(undo_expect, str) else None,
+                )
+                if request.get(REQ_CAPTURE_CHANGES):
+                    request[REQ_CHANGES] = {"kiro_agent": (replaced, new_target)}
         except CapabilityError as exc:
-            return web.json_response({"error": exc.code, "code": exc.code}, status=exc.status)
-        except _StaleBinding:
+            error = exc.code
+            if exc.code == "capabilities_editor_required":
+                error = (
+                    f"Template '{stored_target}' is managed by this crew's Capabilities "
+                    "editor, so it cannot be switched here; change it in the Capabilities panel."
+                )
+            return web.json_response({"error": error, "code": exc.code}, status=exc.status)
+        except _StaleBinding as exc:
+            if exc.args == ("identity_changed",):
+                return web.json_response(
+                    {"error": UNDO_IDENTITY_CHANGED_MESSAGE, "code": UNDO_IDENTITY_CHANGED_CODE},
+                    status=409,
+                )
             return web.json_response(
                 {
                     "error": "The crew's template changed underneath this switch; reload and retry.",
@@ -314,6 +385,18 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    if "approval_mode" in body:
+        # The Bot's live thread takes the new mode below, so one still coming back after a
+        # restart is waited for. One this start could not read holds no save: what it kept
+        # is ended with the save (``pending_modes.end_for_bot``).
+        from kiro_crew.dashboard import owed_tabs, pending_modes, tab_waits
+
+        state = request.app.get("state")
+        loading = await tab_waits.hold_for_bot(request, name=name)
+        if loading is not None and not owed_tabs.over(state):
+            return loading
+        if not await pending_modes.until_read(state, owed_tabs.CHANGE_WAIT_SECONDS):
+            return tab_waits.sessions_loading()
     if "starred" in body and not isinstance(body["starred"], bool):
         return web.json_response(
             {"error": "starred must be a boolean", "code": "invalid_starred"}, status=400
@@ -349,14 +432,6 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             },
             status=400,
         )
-    if "dynamic_capabilities" in body and not isinstance(body["dynamic_capabilities"], bool):
-        return web.json_response(
-            {
-                "error": "dynamic_capabilities must be a boolean",
-                "code": "invalid_dynamic_capabilities",
-            },
-            status=400,
-        )
     # Strictly strings, like display_name: the loader reads each as a string and
     # turns any other type into the default, but only on the NEXT load, so a
     # stored int or list would sit in the live record until then.
@@ -366,13 +441,22 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                 {"error": f"{_text_field} must be a string", "code": f"invalid_{_text_field}"},
                 status=400,
             )
-    if "dashboard_card_send" in body and not isinstance(body["dashboard_card_send"], bool):
+    for _bool_field in ("dashboard_card_send", "show_sessions_in_list", "worker_conducts"):
+        if _bool_field in body and not isinstance(body[_bool_field], bool):
+            return web.json_response(
+                {"error": f"{_bool_field} must be a boolean", "code": f"invalid_{_bool_field}"},
+                status=400,
+            )
+    # Imported here, not at module level: every global an owner function reads
+    # must be bound on the agents facade, which has no line to spare.
+    from kiro_crew.config.sections_limits import crew_autocompact_pct_refusal
+
+    autocompact_reason = (
+        crew_autocompact_pct_refusal(body["autocompact_pct"]) if "autocompact_pct" in body else None
+    )
+    if autocompact_reason is not None:
         return web.json_response(
-            {
-                "error": "dashboard_card_send must be a boolean",
-                "code": "invalid_dashboard_card_send",
-            },
-            status=400,
+            {"error": autocompact_reason, "code": "invalid_autocompact_pct"}, status=400
         )
     if "memory_store" in body:
         memory_store_reason = _crew_memory_store_rejected(body["memory_store"])
@@ -383,7 +467,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
     if "provision_memory" in body:
         return web.json_response(
             {
-                "error": "Memory is initialized only when creating a new member. Restore missing member memory from backup.",
+                "error": "A bot's memory is set up only when the bot is created. Restore missing memory from a backup.",
                 "code": "member_memory_creation_only",
             },
             status=400,
@@ -395,8 +479,9 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
     if "acp_backend" in body:
         from kiro_crew.crewmate_harness import harness_pin_rejected
 
-        backend_reason = harness_pin_rejected(
-            body["acp_backend"], await asyncio.to_thread(KiroCrewConfig.load)
+        pin_config = await asyncio.to_thread(KiroCrewConfig.load)
+        backend_reason = await asyncio.to_thread(
+            harness_pin_rejected, body["acp_backend"], pin_config
         )
         if backend_reason:
             return web.json_response(
@@ -442,6 +527,16 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             )
     harness_changed = False
     harness_refreshed = False
+    from kiro_crew.dashboard.bot_chat_follow import (
+        clear_tab_on_line,
+        follow_bot_save,
+        follow_mark,
+        follow_reload,
+    )
+
+    # Before the write: the config watcher sees it too, and a follow it makes after
+    # this mark means the chat is already on the saved value.
+    follow_since = follow_mark()
     async with _get_config_lock():
         cfg = KiroCrewConfig.load()
         if name not in cfg.agents:
@@ -498,19 +593,40 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         # crewmate gets a new store). An ordinary update carries no key.
         from kiro_crew.dashboard.handlers.undo_identity_guard import (
             REQ_CARD_UNDO_CREWMATE_EXPECT,
+            REQ_CREWMATE_BEFORE_WRITE,
+            REQ_CREWMATE_EXPECT_SOURCE,
             UNDO_IDENTITY_CHANGED_CODE,
             UNDO_IDENTITY_CHANGED_MESSAGE,
             identity_mismatch,
         )
 
         undo_expect = request.get(REQ_CARD_UNDO_CREWMATE_EXPECT)
-        if isinstance(undo_expect, str) and identity_mismatch(
-            undo_expect or None, getattr(agent, "member_id", None) or None
-        ):
+        # Compared here before any side effect, and by the write itself with the record
+        # on disk under the cross-process lock.
+        expected_source = request.get(REQ_CREWMATE_EXPECT_SOURCE)
+        if (
+            isinstance(undo_expect, str)
+            and identity_mismatch(undo_expect or None, getattr(agent, "member_id", None) or None)
+        ) or (expected_source is not None and agent.source != expected_source):
             return web.json_response(
                 {"error": UNDO_IDENTITY_CHANGED_MESSAGE, "code": UNDO_IDENTITY_CHANGED_CODE},
                 status=409,
             )
+        from kiro_crew.dashboard.handlers.update_request_keys import (
+            REQ_CAPTURE_CHANGES,
+            REQ_CHANGES,
+            REQ_REFUSE_MASKED_STARTERS,
+        )
+
+        # The Owner PATCH arms this: its read leaves a masked starter out, so a list
+        # it sends would delete that starter. Refused here on the record loaded under
+        # the gateway lock, before any side effect, and again by the write itself on
+        # the record on disk under the cross-process lock (another process's save).
+        refuse_masked_starters = "starters" in body and bool(
+            request.get(REQ_REFUSE_MASKED_STARTERS)
+        )
+        if refuse_masked_starters and _starters_masked(agent.starters):
+            return _starters_masked_response()
         if "kiro_agent" in body and body["kiro_agent"] != agent.kiro_agent:
             new_target = body["kiro_agent"]
             if not isinstance(new_target, str) or not TEMPLATE_NAME_RE.fullmatch(new_target):
@@ -521,7 +637,13 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             try:
                 await asyncio.to_thread(require_unmanaged_template, agent.kiro_agent)
             except CapabilityError as exc:
-                return web.json_response({"error": exc.code, "code": exc.code}, status=exc.status)
+                error = exc.code
+                if exc.code == "capabilities_editor_required":
+                    error = (
+                        f"Template '{agent.kiro_agent}' is managed by this crew's Capabilities "
+                        "editor, so it cannot be switched here; change it in the Capabilities panel."
+                    )
+                return web.json_response({"error": error, "code": exc.code}, status=exc.status)
         prior_memory_store = agent.memory_store
         # A binding is immutable in both directions: a private store is never
         # shared or rebound, and a live V1 binding is kept until the owner opts
@@ -539,6 +661,11 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             )
         # Captured BEFORE any mutation: what the effort chain reads today.
         effort_inputs_before = _effort_inputs(agent)
+        effort_before = agent.reasoning_effort
+        conducts_before = agent.worker_conducts
+        # The Owner PATCH audits each field it changed. The record as loaded under
+        # this lock, before any edit below, is what the save replaces.
+        audit_before = copy.deepcopy(agent) if request.get(REQ_CAPTURE_CHANGES) else None
         # Best-effort per-member event log: snapshot the config-derived roster
         # fields before mutation so member/config can report which changed.
         _ev_before = {
@@ -553,6 +680,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         }
         changed: list[str] = []
         warnings: list[str] = []
+        starters_answer: dict = {}
         if "kiro_agent" in body:
             try:
                 owner = await asyncio.to_thread(
@@ -626,11 +754,18 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             harness_changed = pending_backend != (agent.acp_backend or "")
             agent.acp_backend = pending_backend
             changed.append("acp_backend")
-        if "dynamic_capabilities" in body:
-            # The per-crewmate preview (``kiro_crew.crewmate_dynamic_capabilities``);
-            # validated above as a strict bool.
-            agent.dynamic_capabilities = body["dynamic_capabilities"]
-            changed.append("dynamic_capabilities")
+        if "autocompact_pct" in body:
+            # Validated above. 0 inherits; the crew's sessions read it live
+            # (``crew_autocompact_pct``), a session's own override still wins.
+            agent.autocompact_pct = float(body["autocompact_pct"])
+            changed.append("autocompact_pct")
+        if "worker_conducts" in body:
+            # Validated above as a strict bool. Only this owner route writes it:
+            # no Bot tool does, as for ``max_workers``. Read at each worker's
+            # session start (``members.conducting_worker_session``); a change
+            # reloads the Bot's workers after the save, below.
+            agent.worker_conducts = body["worker_conducts"]
+            changed.append("worker_conducts")
         if "approval_mode" in body:
             # Compare-and-set: the profile sends the value it last read, and a
             # write made from a stale read is refused with the current value,
@@ -669,6 +804,25 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         if "description" in body:
             agent.description = body["description"]
             changed.append("description")
+        if "starters" in body:
+            # The owner's button text, never a refusal: what passes is saved and each
+            # value left out, or kept without some characters, is named in ``warnings``;
+            # a non-list keeps the saved ones. The answer carries what was kept and the
+            # place and reason of each such value, with the characters taken out, so the
+            # editor shows the saved list and says why each line went or changed.
+            from kiro_crew.member_starters import clean_starters
+
+            if isinstance(body["starters"], list):
+                cleaned = clean_starters(body["starters"])
+                agent.starters = cleaned.kept
+                changed.append("starters")
+                warnings.extend(cleaned.warnings)
+                starters_answer = {
+                    "starters": list(cleaned.kept),
+                    "starters_left_out": [item._asdict() for item in cleaned.left_out],
+                }
+            else:
+                warnings.append("starters must be a list of text; the saved starters were kept")
         if "display_name" in body:
             # Presentation only, but strictly a string: a non-string here would
             # be stored verbatim and then rendered by every roster surface.
@@ -817,14 +971,27 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             # Already validated above, before any mutation.
             agent.dashboard_card_send = body["dashboard_card_send"]
             changed.append("dashboard_card_send")
+        if "show_sessions_in_list" in body:
+            agent.show_sessions_in_list = body["show_sessions_in_list"]
+            changed.append("show_sessions_in_list")
         effort_inputs_after = _effort_inputs(agent)
         # Avatar rollback applies only to ordinary failure: cancellation may
         # arrive after the drained worker published the new avatar pin. Store
         # cleanup independently checks the current locked config, so a landed
         # memory binding survives even when the request was cancelled.
-        from kiro_crew.memory_stores import MemberApprovalConflict, check_member_approval_mode
+        from kiro_crew.memory_stores import (
+            MemberApprovalConflict,
+            MemberFieldConflict,
+            MemberStartersMasked,
+            check_member_approval_mode,
+            check_member_starters,
+        )
 
         expected_on_disk = body.get("expected_approval_mode") if "approval_mode" in body else None
+        # The audited save takes its "before" from the values the write replaced on
+        # disk, under the cross-process lock: a CLI write since audit_before was taken
+        # is what it overwrote. The save itself stays last-write-wins.
+        replaced_on_disk: dict[str, object] | None = {} if audit_before is not None else None
 
         async def _persist() -> None:
             await _drained_to_thread(
@@ -834,6 +1001,12 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                     expected_store=prior_memory_store,
                     changed_fields=set(changed),
                     expected_approval_mode=expected_on_disk,
+                    expected_values=(
+                        None if expected_source is None else {"source": expected_source}
+                    ),
+                    replaced=replaced_on_disk,
+                    refuse_stored_starters=_starters_masked if refuse_masked_starters else None,
+                    before_write=request.get(REQ_CREWMATE_BEFORE_WRITE),
                 )
             )
             if harness_changed:
@@ -854,6 +1027,8 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                         key = members_mod.member_thread_session_alias(
                             slug, binding.get("memory_store", "")
                         )
+                        # A tab still open on it (a workflow result tab) holds the chat's picks.
+                        await clear_tab_on_line(state, key, {"model", "reasoning_effort"}, agent)
                         await _drained_to_thread(
                             lambda: log.update_metadata_if(
                                 key,
@@ -916,8 +1091,12 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                     ),
                     False,
                 )
-            # The write's permission check, run before the teardown it would follow.
+            # The write's permission and starters checks, run before the teardown
+            # they would follow.
             await _drained_to_thread(check_member_approval_mode, name, expected_on_disk)
+            await _drained_to_thread(
+                check_member_starters, name, _starters_masked if refuse_masked_starters else None
+            )
 
             def _busy(slot: Any, session_key: str) -> bool:
                 provider = state.sessions.get_provider(session_key)
@@ -949,6 +1128,8 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             async def _reload(index: int) -> web.Response | None:
                 if index == len(order):
                     await _persist()
+                    # The respawn starts on the saved model and effort: no follow restarts it.
+                    follow_reload(state, name, agent)
                     await _refresh_session_defaults(request, name)
                     for s in slots:
                         # The chat's own picks were made for the old harness.
@@ -1005,6 +1186,19 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        except MemberStartersMasked:
+            # Another process saved a starter this API would mask: nothing was saved.
+            if _avatar_promoted:
+                await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)
+            return _starters_masked_response()
+        except MemberFieldConflict:
+            # Another process changed the Bot's source: nothing was saved.
+            if _avatar_promoted:
+                await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)
+            return web.json_response(
+                {"error": UNDO_IDENTITY_CHANGED_MESSAGE, "code": UNDO_IDENTITY_CHANGED_CODE},
+                status=409,
+            )
         except BaseException as exc:
             if isinstance(exc, Exception) and _avatar_promoted:
                 await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)
@@ -1015,6 +1209,20 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             if _avatar_promoted:
                 await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)
             return harness_refusal
+        if audit_before is not None and replaced_on_disk is not None:
+            # (replaced on disk, stored) per field; audit_before only for a field the
+            # persist did not write.
+            request[REQ_CHANGES] = {
+                f: (
+                    (
+                        replaced_on_disk[f]
+                        if f in replaced_on_disk
+                        else getattr(audit_before, f, None)
+                    ),
+                    copy.deepcopy(getattr(agent, f, None)),
+                )
+                for f in dict.fromkeys(changed)
+            }
         if _avatar_promoted:
             await _drained_to_thread(_commit_promoted_avatar, name, _avatar_pin)
         if _remove_files_after_save:
@@ -1032,7 +1240,24 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             from kiro_crew.dashboard.mate_folders import follow_display_name
 
             await follow_display_name(
-                request.app.get("state"), agent.memory_store, member_label(name, agent)
+                request.app.get("state"), name, agent.memory_store, member_label(name, agent)
+            )
+        if agent.worker_conducts is not conducts_before:
+            # A running worker keeps what its session start gave it, the kit and the
+            # parts read per call alike, until its next start. Reloading the Bot's
+            # workers brings that start now (an idle one at once, a busy one at its
+            # turn end, its conversation kept), as a worker-kit policy change does.
+            # Each says the setting changed: the reload's default notice says
+            # capabilities were added, which turning the switch off is not.
+            from kiro_crew.dashboard.crewmate_worker_reload import schedule_reload_workers
+
+            schedule_reload_workers(
+                request.app.get("state"),
+                name,
+                notice=(
+                    "Session reloaded so it picks up this Bot's changed worker setting. "
+                    "The conversation is kept."
+                ),
             )
         # Best-effort per-member event log: the save succeeded, so emit a
         # config snapshot with the list of fields that actually changed.
@@ -1100,13 +1325,21 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         effort_inputs_after != effort_inputs_before or harness_changed or model_changed
     ) and not harness_refreshed:
         await _refresh_session_defaults(request, name)
-    if {"model", "reasoning_effort"} & set(changed):
-        # On every save that carries the field, an unchanged value included. After
-        # the refresh, so a turn that consumes the chat's reset restarts through a
-        # factory that already holds the saved effort.
-        from kiro_crew.dashboard.bot_chat_follow import follow_bot_save
-
-        await follow_bot_save(request.app.get("state"), name, cfg, changed)
+    # Only a field whose value changed: a save that repeats the stored model or
+    # effort (a rename in the editor, a card naming the current model) keeps the
+    # chat's own pick. After the refresh, so a turn that consumes the chat's reset
+    # restarts through a factory that already holds the saved effort.
+    followed = [
+        field
+        for field, before in (
+            # A hand-edited "auto" is stored back as "", the same inherit.
+            ("model", normalize_agent_model(_ev_before["model"])),
+            ("reasoning_effort", effort_before),
+        )
+        if field in changed and getattr(agent, field) != before
+    ]
+    if followed:
+        await follow_bot_save(request.app.get("state"), name, cfg, followed, since=follow_since)
     _sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="agent.update",
@@ -1115,6 +1348,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         resources=f"{name} ({','.join(changed)})",
     )
     result: dict = {"ok": True, "name": name, "memory_store": agent.memory_store}
+    result.update(starters_answer)
     if warnings:
         result["warnings"] = warnings
     return web.json_response(result)

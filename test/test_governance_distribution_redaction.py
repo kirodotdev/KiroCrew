@@ -227,11 +227,6 @@ class TestTheBootReRaiseIsSanitised:
         assert "policy.example" not in str(caught.value)
 
 
-# ──────────────────────────────────────────────────────────────────────────
-# Read-only posture
-# ──────────────────────────────────────────────────────────────────────────
-
-
 class TestPosture:
     def test_an_unconfigured_host_reports_nothing_configured(self):
         posture = pd.distribution_posture()

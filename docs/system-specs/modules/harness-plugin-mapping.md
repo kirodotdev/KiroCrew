@@ -73,9 +73,10 @@ accepts five events -- `preToolUse`, `postToolUse`, `userPromptSubmit`, `agentSp
 path to an existing file with no shell metacharacters. It is operator config, not an
 app contribution, so no app can add to it by being installed.
 
-**App backends are eager.** `start_enabled_app_backends` runs at gateway startup
-(`dashboard/server_runtime/app_platform.py`), so every enabled app with a backend costs a process at boot
-whether or not anything calls it. Every runtime adapter in this file pays that cost.
+**App backends all come up.** After a gateway start an app's backend starts when something
+calls the app, and otherwise in the background within minutes
+([app-kit-platform](app-kit-platform.md) §7.5), so every enabled app
+with a backend costs a process whether or not anything calls it. Every runtime adapter in this file pays that cost.
 
 ## 3. The matrix
 
@@ -97,7 +98,7 @@ under the package root. In-process extensions are Rust contributor traits collec
 | `keywords` | (c) | `tags`. Pure converter. |
 | `hooks` -- `command` handlers | (d) today | 4 of their 11 event names (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`) exist on the agent hook surface, but that surface is operator config and takes an absolute path to a metacharacter-free file, so a shell-line command needs materializing as a script the operator installs. No app can declare it. Closing it needs a new app-declarable hook surface. |
 | `hooks` -- `mcp_tool`, `prompt`, `agent` handlers | (d) | Handler kinds with no Kiro Crew counterpart; `prompt` and `agent` are loop-internal. |
-| `hooks` -- `PermissionRequest`, `Pre/PostCompact`, `Session*`, `Subagent*` | (d) | No app-facing event for these. `SessionStart` is not reported as `agentSpawn`, though the kiro-cli trigger map pairs them; whether plugin import should is open (#13243). Kiro Crew's own PreToolUse gate (`agent_sdk/tool_gate.py`) is core and not app-extensible. |
+| `hooks` -- `PermissionRequest`, `Pre/PostCompact`, `Session*`, `Subagent*` | (d) | No app-facing event for these. `SessionStart` is not reported as `agentSpawn`, though the kiro-cli trigger map pairs them; whether plugin import should is an open maintainer question. Kiro Crew's own PreToolUse gate (`agent_sdk/tool_gate.py`) is core and not app-extensible. |
 | `apps` (connectors, a single path) | (d) | A foreign connector concept with no Kiro Crew equivalent. |
 | Contributor traits: thread/turn/tool lifecycle, prompt/context, config, MCP-server, skill-invocation | (d) | Agent-loop internals. They run inside their own agent process; hosting them would not put them in our loop. |
 | Contributor traits: token-usage, turn-item | (b) | Observation only. An adapter that hosts them can append their output as namespaced events and publish a projection. Runtime adapter. |

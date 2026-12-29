@@ -47,6 +47,9 @@ const SRC = SHELL_FILES.map((f) => {
   return readFileSync(resolve(__dirname, f), 'utf8')
 }).join('\n// ---- file boundary ----\n')
 
+// The live region element is its own component; read it for the region's markup.
+const REGION_SRC = readFileSync(resolve(__dirname, '../pages/chat/TranscriptLiveRegion.tsx'), 'utf8')
+
 /** Slice the source between two unique anchors (inclusive of neither).
  *  Failing to find an anchor is itself a pin: renaming or deleting the
  *  anchored construct must turn this suite red, not silently shrink it. */
@@ -133,12 +136,37 @@ describe('scroll shell: the scroller element contract', () => {
     expect(scroller()).toContain("overscrollBehavior: 'contain'")
   })
 
-  it('is an accessible live region wired to the pin-scroll handler', () => {
-    expect(scroller()).toContain("aria-label={i18nT('pages.chatPage.chat_messages')}")
-    expect(scroller()).toContain('aria-live="polite"')
+  it('names the scroller but does NOT make it a live region', () => {
+    // The opening tag only — the sr-only announcer that DOES carry aria-live is
+    // a child, and slicing to `onScroll=` is what keeps this pin honest about
+    // which element the attribute sits on.
+    const openingTag = between('ref={scrollerRef}', 'onScroll={onScroll}')
+    expect(openingTag).toContain("aria-label={i18nT('pages.chatPage.chat_messages')}")
+    // Load-bearing ABSENCE. The rows under this element are virtualized, so
+    // scrolling inserts and removes DOM here; a live region cannot tell those
+    // insertions from a new message and re-announces rows already spoken.
+    // Restoring aria-live here is the regression this pin exists to catch.
+    // Matched as an ATTRIBUTE (`aria-live=`) so the prose above the element,
+    // which has to name the attribute to explain the absence, does not read as
+    // the attribute itself.
+    expect(openingTag).not.toContain('aria-live=')
+    expect(openingTag).not.toContain('role=')
     // PAGE-owned wiring: the single scroll controller's handler reaches the
     // scroller no matter which file renders the element.
     expect(SRC).toContain('onScrollPin}')
+  })
+
+  it('carries exactly one live region, outside the virtualized rows', () => {
+    // Before the header spacer, so it is a stable child the virtualizer never
+    // unmounts — a remount would re-announce text the reader already heard.
+    // The region element itself lives in TranscriptLiveRegion.
+    const beforeRows = between('onScroll={onScroll}', '{/* Header spacer */}')
+    expect(beforeRows).toContain("<TranscriptLiveRegion announcement={announcement ?? ''} />")
+    expect(REGION_SRC).toContain('className="sr-only" aria-live="polite" aria-atomic="true"')
+    // PAGE-owned wiring, same seam as `onScrollPin}` above: the region is inert
+    // unless the page actually feeds it, and nothing else here would notice the
+    // prop being dropped at the call site.
+    expect(SRC).toContain('announcement={announcement}')
   })
 })
 
@@ -155,7 +183,6 @@ describe('scroll shell: element order inside the scroller', () => {
     const anchors = [
       '<div className="h-16" />',
       'ref={virt.topSentinelRef}',
-      'data-testid="older-messages-loading"',
       'height: Math.round(virt.offsetBefore)',
       'height: virt.offsetAfter',
       'ref={virt.bottomSentinelRef}',
@@ -200,28 +227,14 @@ describe('scroll shell: element order inside the scroller', () => {
     expect(SHELL).toContain('{slotHasMore && cursorIsForActiveSlot && (')
   })
 
-  it('keeps the loading spinner an ABSOLUTE overlay below the header, anchor-exempt, badge-backed', () => {
-    // Slice the WHOLE conditional block (gate to the next skeleton comment) so
-    // the class is bound to the spinner element itself — a SHELL-wide contain
-    // would stay green with the literal parked in a comment anywhere.
-    //
-    // ABSOLUTE, not sticky: a sticky element still owns flow space, so
-    // mounting/unmounting it on every loadingOlder flip inserted/removed its
-    // own ~32px above the content — ±32px content twitches for a reader parked
-    // at the top, once per landing (momentum rig). The opaque background moved
-    // from the box to an inner badge, since a zero-footprint overlay now sits
-    // OVER transcript text and the glyph has to stay legible.
-    const spinner = between('{loadingOlder && spinnerNearTop !== false && (', '{/* Top spacer')
-    expect(spinner).toContain('className="absolute top-16 inset-x-0 z-[1] flex justify-center py-2 pointer-events-none"')
-    expect(spinner).toContain('data-testid="older-messages-loading"')
-    expect(spinner).toContain("overflowAnchor: 'none'")
-    expect(spinner).toContain("background: 'var(--bg)'")
-    expect(spinner).toContain('<Loader size={16} className="animate-spin text-muted" />')
-    // The overlay has no flow footprint, so its class must not go sticky
-    // again. Asserted against the className ATTRIBUTE, not the whole slice:
-    // the block's own comment explains why sticky was wrong, and a slice-wide
-    // negative would read that prose as the violation.
-    expect(spinner).not.toMatch(/className="[^"]*sticky/)
+  it('keeps the older-messages spinner out of the scroller: it lives in chrome, not over rows', () => {
+    // An overlay pinned at a fixed offset from the scroller's top landed on
+    // message text wherever the header and pinned card are taller than that
+    // offset (a phone). The page draws it in the pinned card or the
+    // earlier-messages bar instead (OlderMessagesSpinner).
+    const shellOnly = readFileSync(resolve(__dirname, '../pages/chat/TranscriptScrollShell.tsx'), 'utf8')
+    expect(shellOnly).not.toContain('older-messages-loading')
+    expect(shellOnly).not.toContain('loadingOlder')
   })
 })
 
@@ -271,10 +284,6 @@ describe('scroll shell: extraction wiring (the seams the split created)', () => 
     expect(SRC).toContain("import { useTranscriptWidth } from './chat/TranscriptScrollShell'")
     expect(SRC).toContain('scrollerRef={scrollerRef}')
     expect(SRC).toContain('virt={virt}')
-    // Two consumers thread loadingOlder (the pinned-banner row props and the
-    // shell call); a bare contain() would let either deletion hide behind the
-    // other, so pin the count.
-    expect((SRC.match(/loadingOlder=\{loadingOlder\}/g) ?? []).length).toBeGreaterThanOrEqual(2)
   })
 })
 

@@ -62,13 +62,16 @@ def test_wire_publishes_manager_and_callbacks_onto_dashboard_state() -> None:
         _mcp_gateway_manager="MGR",
         _apply_mcp_gateway_enabled="ENABLE_CB",
         _apply_mcp_stub="POOLABLE_CB",
+        _apply_mcp_declarations_now="DECLARE_CB",
         _refresh_mcp_resolutions="RESOLVE_CB",
-        _stop_mcp_broker="STOP_CB",
+        # The exit stop: it cancels the post-bind auto-share task first.
+        _stop_mcp_broker_for_exit="STOP_CB",
     )
     GatewayOrchestrator._wire_mcp_gateway_dashboard(orch)  # type: ignore[arg-type]
     assert ds._mcp_gateway_manager == "MGR"
     assert ds._mcp_gateway_apply == "ENABLE_CB"
     assert ds._mcp_gateway_apply_stub == "POOLABLE_CB"
+    assert ds._mcp_declarations_apply == "DECLARE_CB"
     # The pre-resolve refresh is wired the same way: the handler reads it off
     # DashboardState, so leaving it on the orchestrator makes the endpoint 503.
     assert ds._mcp_resolve_refresh == "RESOLVE_CB"

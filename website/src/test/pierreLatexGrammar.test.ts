@@ -1,6 +1,6 @@
 /**
- * `.tex` resolves through two independent paths — a FILENAME (the Papyrus editor,
- * the Files tab, a diff header) and a markdown FENCE TAG — and they must agree.
+ * `.tex` resolves through two independent paths — a FILENAME (the Files tab, a
+ * diff header) and a markdown FENCE TAG — and they must agree.
  * Pierre's own extension table sends `.tex` to the coarse `tex` grammar, which
  * leaves section titles and `\cite`/`\ref`/`\label` keys as plain body text; the
  * override moves both paths onto `latex`.

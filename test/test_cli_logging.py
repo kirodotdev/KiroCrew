@@ -13,10 +13,14 @@ Covers:
 """
 
 import ast
+import contextlib
 import errno
 import io
+import json
 import logging
 import os
+import signal
+import subprocess
 import sys
 import threading
 from logging.handlers import RotatingFileHandler
@@ -27,6 +31,7 @@ import pytest
 
 import kiro_crew.cli as cli_mod
 from conftest import requires_symlinks
+from kiro_crew import platform_compat
 from kiro_crew.cli import (
     _CliLogQueueHandler,
     _fd_targets_file,
@@ -40,8 +45,9 @@ from kiro_crew.cli_log_files import boot_log_dir, boot_log_paths, older_boot_log
 from kiro_crew.cli_logging import _chat_console_filter
 from kiro_crew.cli_logging import _fd_is_regular_file as _real_fd_is_regular_file
 from kiro_crew.cli_logging import _rotate_boot_logs, _start_gateway_log_after_lock
-from kiro_crew.config import config_dir, loader_credentials, loader_pipeline
+from kiro_crew.config import KiroCrewConfig, config_dir, loader_credentials, loader_pipeline
 from kiro_crew.dashboard import token_secret
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture(autouse=True)
@@ -1122,18 +1128,25 @@ class TestGatewayConsoleEchoOffLoop:
         def _spy(timeout=None):
             # The file listener is already retired when the console's turn comes.
             calls.append((cli_mod._LOG_QUEUE_LISTENER is None, timeout))
+            # The file has drained; unstick the console so its stop does not wait on it.
+            self.console.release.set()
             real_stop(timeout)
 
+        # Above the stop's budget: a console handed its default, not the remainder, fails below.
+        _floor_monkeypatch.setattr(
+            "kiro_crew.cli._CONSOLE_DRAIN_TIMEOUT", 2 * FALLBACK_TIMEOUT_SECS, raising=False
+        )
         _setup_cli_logging("gateway", 1)
         _floor_monkeypatch.setattr("kiro_crew.cli._stop_console_queue_listener", _spy)
         log = logging.getLogger("kiro_crew.test_console")
         log.warning("stuck-record")
         assert self.console.entered.wait(10)
         log.warning("file-record")
-        _stop_log_queue_listener(0.2)
+        # The file's join rides on this budget: a slow runner's write must land inside it.
+        _stop_log_queue_listener(FALLBACK_TIMEOUT_SECS)
         ((file_first, budget),) = calls
         assert file_first
-        assert budget is not None and 0.0 <= budget <= 0.2
+        assert budget is not None and 0.0 <= budget <= FALLBACK_TIMEOUT_SECS
         text = (config_dir() / "gateway.log").read_text(encoding="utf-8")
         assert text.count("file-record") == 1
 
@@ -1151,6 +1164,76 @@ class TestGatewayConsoleEchoOffLoop:
         _setup_cli_logging("chat", 1)
         logging.getLogger("kiro_crew.test_console").info("chat-record")
         assert "chat-record" in self.console.getvalue()  # no drain needed
+
+    def test_drain_that_gives_up_leaves_logging_shutdown_list(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr("kiro_crew.cli._CONSOLE_DRAIN_TIMEOUT", 0.1, raising=False)
+        _setup_cli_logging("gateway", 1)
+        logging.getLogger("kiro_crew.test_console").warning("stuck-record")
+        assert self.console.entered.wait(10)  # the listener now holds the handler lock
+        moved = {id(h) for h in cli_mod._CONSOLE_QUEUE_LISTENER.handlers}
+        _stop_log_queue_listener()  # gives up on the console
+        # logging.shutdown takes every listed handler's lock; the stuck one must be gone.
+        assert not [ref for ref in logging._handlerList if id(ref()) in moved]
+
+    def test_console_stays_off_loop_when_the_log_file_cannot_open(self, _floor_monkeypatch):
+        def _deny(*_a, **_k):
+            raise PermissionError(1, "Operation not permitted")
+
+        _floor_monkeypatch.setattr("kiro_crew.cli._OwnerOnlyRotatingFileHandler", _deny)
+        _floor_monkeypatch.setattr("kiro_crew.cli._CONSOLE_DRAIN_TIMEOUT", 60.0, raising=False)
+        _setup_cli_logging("gateway", 1)
+        assert self.console.entered.wait(10)  # the "unavailable" warning is stuck in write
+        logging.getLogger("kiro_crew.test_console").warning("next-record")
+        assert threading.get_ident() not in self.console.writer_threads
+        self.console.release.set()
+        _stop_log_queue_listener()
+        assert "next-record" in self.console.getvalue()
+
+
+_STUCK_STDERR_CHILD = """
+import logging, sys
+from kiro_crew.cli import _setup_cli_logging
+_setup_cli_logging("gateway", 1)
+log = logging.getLogger("kiro_crew.test_stuck_stderr")
+for i in range(4000):
+    log.warning("filler %05d %s", i, "x" * 80)
+sys.exit(0)
+"""
+
+
+@pytest.mark.skipif(
+    not platform_compat.IS_POSIX, reason="needs a POSIX pipe that blocks a full writer"
+)
+def test_gateway_exits_cleanly_while_its_stderr_pipe_is_never_read(tmp_path):
+    """A foreground gateway whose stderr nobody reads still exits with 0.
+
+    The parent never reads the pipe, so the child's console write blocks. Without
+    the fix the exit waits on that write in ``logging.shutdown``, then in the
+    interpreter's final flush of ``sys.stderr``.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    env = dict(os.environ, KIROCREW_HOME=str(home), KIROCREW_TELEMETRY="0")
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _STUCK_STDERR_CHILD],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,  # never read: the pipe fills and the console write blocks
+        env=env,
+        cwd=tmp_path,
+        start_new_session=True,
+    )
+    try:
+        rc = proc.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        rc = None
+    finally:
+        if proc.poll() is None:
+            with contextlib.suppress(ProcessLookupError):  # it may exit before the kill
+                platform_compat.kill_process_tree(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=30)
+        assert proc.stderr is not None
+        proc.stderr.close()
+    assert rc == 0, f"child exit code {rc} (None means it hung)"
 
 
 class TestChatConsoleShowsErrorsOnly:
@@ -1199,6 +1282,142 @@ class TestChatConsoleShowsErrorsOnly:
         assert "kc-warn-record" in self.console.getvalue()
 
 
+class _ReportConsole:
+    """A terminal console handler, and one record of each kind a report command sees."""
+
+    @pytest.fixture(autouse=True)
+    def _console(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr("kiro_crew.cli._fd_targets_file", lambda fd, path: False)
+        self.console = io.StringIO()
+
+        def _basic_config(**_kwargs):
+            logging.getLogger().addHandler(logging.StreamHandler(self.console))
+
+        _floor_monkeypatch.setattr(logging, "basicConfig", _basic_config)
+
+    @staticmethod
+    def _log_one_of_each() -> None:
+        logging.getLogger("kiro_crew.sandbox").warning("kc-sandbox-warn")
+        logging.getLogger("kiro_crew.mcp_discovery").warning("kc-mcp-warn")
+        logging.getLogger("kiro_crew.sandbox").error("kc-error-record")
+        logging.getLogger("kiro_crew.cli_doctor").warning("doctor-warn-record")
+        logging.getLogger("kiro_crew.sandbox").warning("SECURITY: sandbox-security-record")
+        logging.getLogger("third_party_lib").warning("lib-warn-record")
+
+
+class TestDoctorConsoleShowsErrorsOnly(_ReportConsole):
+    """``kirocrew doctor`` without ``-v`` keeps internal records below ERROR off its
+    terminal, and its last line says how many went only to ``gateway.log``."""
+
+    def test_doctor_warnings_reach_the_log_file_only_and_its_last_line_counts_them(self, capsys):
+        _setup_cli_logging("doctor", 0)
+        self._log_one_of_each()
+        console = self.console.getvalue()
+        assert "kc-sandbox-warn" not in console
+        assert "kc-mcp-warn" not in console
+        for shown in ("kc-error-record", "doctor-warn-record", "sandbox-security-record"):
+            assert shown in console
+        assert "lib-warn-record" in console
+        text = (config_dir() / "gateway.log").read_text(encoding="utf-8")
+        assert text.count("kc-sandbox-warn") == 1
+        assert text.count("kc-mcp-warn") == 1
+        cli_mod.print_doctor_held_back_line()
+        assert capsys.readouterr().out == (
+            "2 log record(s) went only to gateway.log; `kirocrew -v doctor` shows them\n"
+        )
+
+    def test_doctor_names_vv_when_it_held_back_a_debug_record(self, capsys):
+        """Under ``agent.log_level`` DEBUG, ``-v`` (INFO) would not show a held-back DEBUG record."""
+        _setup_cli_logging("doctor", 0)
+        logging.getLogger("kiro_crew").setLevel(logging.DEBUG)  # what agent.log_level DEBUG sets
+        logging.getLogger("kiro_crew.sandbox").debug("kc-sandbox-debug")
+        assert "kc-sandbox-debug" not in self.console.getvalue()
+        cli_mod.print_doctor_held_back_line()
+        assert capsys.readouterr().out == (
+            "1 log record(s) went only to gateway.log; `kirocrew -vv doctor` shows them\n"
+        )
+
+    @pytest.mark.parametrize(
+        "verbose, log_file_opens", [(1, True), (0, False)], ids=["verbose", "no-log-file"]
+    )
+    def test_doctor_echoes_every_record_with_v_or_without_a_log_file(
+        self, verbose, log_file_opens, _floor_monkeypatch, capsys
+    ):
+        if not log_file_opens:
+
+            def _deny(*_a, **_k):
+                raise PermissionError(1, "Operation not permitted")
+
+            _floor_monkeypatch.setattr("kiro_crew.cli._AppendOnlyLogFileHandler", _deny)
+        _setup_cli_logging("doctor", verbose)
+        self._log_one_of_each()
+        cli_mod.print_doctor_held_back_line()
+        console = self.console.getvalue()
+        assert "kc-sandbox-warn" in console
+        assert "kc-mcp-warn" in console
+        assert capsys.readouterr().out == ""
+
+
+class TestSupersededDefaultsNoticeStaysOffShortLivedTerminals(_ReportConsole):
+    """The stored-defaults notice describes the install, so a short-lived command's
+    terminal does not repeat it on every run; ``-v`` and the gateway still show it."""
+
+    _NOTICE = "still hold a superseded default"
+
+    @pytest.fixture(autouse=True)
+    def _drifted_config(self):
+        from kiro_crew.config import migration
+
+        migration._REPORTED_SUPERSEDED_KEYS.clear()
+        (config_dir() / "config.json").write_text(
+            json.dumps({"agent": {"subagent_spawn_stagger_secs": 2.0}}), encoding="utf-8"
+        )
+        yield
+        migration._REPORTED_SUPERSEDED_KEYS.clear()
+
+    @pytest.mark.parametrize("command", ["update", "status", "doctor", "config"])
+    def test_a_short_lived_command_keeps_it_off_the_terminal(self, command):
+        _setup_cli_logging(command, 0)
+        KiroCrewConfig.load()  # the command's own load, after logging is set up
+        assert self._NOTICE not in self.console.getvalue()
+
+    @pytest.mark.parametrize("command, verbose", [("status", 1), ("gateway", 0)])
+    def test_v_and_the_gateway_still_show_it(self, command, verbose):
+        _setup_cli_logging(command, verbose)
+        KiroCrewConfig.load()
+        assert self._NOTICE in self.console.getvalue()
+
+
+class TestCloudConsoleShowsErrorsOnly(_ReportConsole):
+    """``kirocrew cloud`` without ``-v`` keeps internal records below ERROR off its
+    terminal, and its last line, on stderr, names the file they went to."""
+
+    def test_cloud_warnings_reach_the_log_file_only_and_its_last_line_counts_them(self, capsys):
+        _setup_cli_logging("cloud", 0)
+        self._log_one_of_each()  # doctor's own logger is internal here
+        logging.getLogger("kiro_crew.cloud.ec2").warning("kc-cloud-warn")
+        console = self.console.getvalue()
+        for held in ("kc-sandbox-warn", "kc-mcp-warn", "doctor-warn-record", "kc-cloud-warn"):
+            assert held not in console
+        for shown in ("kc-error-record", "sandbox-security-record", "lib-warn-record"):
+            assert shown in console
+        assert "kc-cloud-warn" in (config_dir() / "gateway.log").read_text(encoding="utf-8")
+        cli_mod.print_cloud_held_back_line()
+        out = capsys.readouterr()
+        assert out.out == ""  # `iam-policy`'s stdout stays a document
+        assert out.err == (
+            f"4 log record(s) went only to {config_dir() / 'gateway.log'}; "
+            "with `kirocrew -v cloud` they also show on the terminal\n"
+        )
+
+    def test_cloud_echoes_every_record_with_v(self, capsys):
+        _setup_cli_logging("cloud", 1)
+        self._log_one_of_each()
+        cli_mod.print_cloud_held_back_line()
+        assert "kc-sandbox-warn" in self.console.getvalue()
+        assert capsys.readouterr().err == ""
+
+
 def _overlay_world_writable() -> None:
     path = MagicMock()
     path.is_file.return_value = True
@@ -1225,7 +1444,7 @@ def _signing_key_cannot_be_locked_down() -> None:
 def test_permission_warnings_stay_on_the_chat_terminal(emit, _floor_monkeypatch, caplog):
     """A file other users can read or write is the user's to fix, so chat still shows it."""
     # Through the facade: more than one loader owner binds this name.
-    _floor_monkeypatch.setattr("kiro_crew.config.loader.read_config_text", lambda _p: "{}")
+    _floor_monkeypatch.setattr("kiro_crew.config.loader.read_config_text", lambda _p, **_how: "{}")
     _floor_monkeypatch.setattr(loader_credentials.platform_compat, "IS_POSIX", True)
 
     def _refuse(_path):
@@ -1480,7 +1699,7 @@ class TestQueueOffLoop:
 
     def test_short_lived_command_keeps_sync_handler(self):
         """Short-lived verbs get NO queue: several replace the process via
-        os.exec* (``logs -f``, ``config edit``), which skips atexit — a queued
+        os.exec* (``logs -f``), which skips atexit — a queued
         tail there would be lost, while a sync handler has already written it.
         They also run no event loop, so there is nothing for the queue to
         protect."""
@@ -1506,32 +1725,57 @@ class TestQueueOffLoop:
         """The force-exit path (timeout=) must still flush a healthy queue."""
         _setup_cli_logging("gateway", 1)
         logging.getLogger("kiro_crew.bounded").warning("bounded-record")
-        _stop_log_queue_listener(timeout=5.0)
+        _stop_log_queue_listener(timeout=FALLBACK_TIMEOUT_SECS)
         text = (config_dir() / "gateway.log").read_text(encoding="utf-8")
         assert "bounded-record" in text
         assert cli_mod._LOG_QUEUE_LISTENER is None
 
     def test_bounded_stop_gives_up_on_wedged_handler(self):
-        """A wedged disk must not hang the force exit: the bounded stop
-        returns within the deadline and skips flush/close."""
-        import time
-
+        """A wedged disk must not hang the force exit: the bounded stop joins
+        the listener thread for the caller's timeout only, returns while the
+        handler is still wedged, and skips flush/close."""
         _setup_cli_logging("gateway", 1)
-        (fh,) = cli_mod._LOG_QUEUE_LISTENER.handlers
+        listener = cli_mod._LOG_QUEUE_LISTENER
+        (fh,) = listener.handlers
+        thread = listener._thread
         release = threading.Event()
+        entered = threading.Event()
         orig_emit = fh.emit
 
         def wedged_emit(record):
-            release.wait(5.0)  # simulate blocking handler I/O
+            entered.set()
+            release.wait(30.0)  # simulate blocking handler I/O
             orig_emit(record)
 
+        join_timeouts: list[float | None] = []
+        real_join = thread.join
+
+        def recording_join(timeout=None):
+            join_timeouts.append(timeout)
+            real_join(timeout)
+
+        closed_while_wedged: list[bool] = []
+        real_close = fh.close
+
+        def recording_close():
+            closed_while_wedged.append(not release.is_set())
+            real_close()
+
         fh.emit = wedged_emit  # type: ignore[method-assign]
+        fh.close = recording_close  # type: ignore[method-assign]
+        thread.join = recording_join  # type: ignore[method-assign]
         logging.getLogger("kiro_crew.wedged").warning("wedged-record")
-        t0 = time.monotonic()
-        _stop_log_queue_listener(timeout=0.2)
-        elapsed = time.monotonic() - t0
-        release.set()  # unblock the daemon thread so teardown closes cleanly
-        assert elapsed < 2.0
+        assert entered.wait(5.0), "listener never reached the wedged handler"
+        try:
+            _stop_log_queue_listener(timeout=0.2)
+            # Still inside the wedged emit: the stop did not wait for it.
+            assert thread.is_alive()
+        finally:
+            release.set()  # unblock the daemon thread so teardown closes cleanly
+            real_join(5.0)
+        assert not thread.is_alive()
+        assert join_timeouts == [0.2]
+        assert not any(closed_while_wedged), "flush/close ran on the wedged handler"
         assert cli_mod._LOG_QUEUE_LISTENER is None
 
 
@@ -1551,7 +1795,7 @@ class TestDrainBeforeHardExit:
         post-mortem actually needs - are on disk when the drain returns."""
         _setup_cli_logging("gateway", 1)
         logging.getLogger("kiro_crew.shutdown").warning("shutdown-tail-record")
-        await drain_log_queue_before_hard_exit()
+        await drain_log_queue_before_hard_exit(timeout=FALLBACK_TIMEOUT_SECS)
         text = (config_dir() / "gateway.log").read_text(encoding="utf-8")
         assert "shutdown-tail-record" in text
         assert cli_mod._LOG_QUEUE_LISTENER is None
@@ -1579,25 +1823,43 @@ class TestDrainBeforeHardExit:
     @pytest.mark.asyncio
     async def test_wedged_handler_does_not_delay_the_exit(self):
         """A wedged disk must not hold the loop past the deadline: the drain
-        returns bounded, and the exit proceeds without it."""
-        import time
+        hands its timeout to the listener join and returns while the handler
+        is still wedged, so the exit proceeds without it."""
+        import asyncio
 
         _setup_cli_logging("gateway", 1)
-        (fh,) = cli_mod._LOG_QUEUE_LISTENER.handlers
+        listener = cli_mod._LOG_QUEUE_LISTENER
+        (fh,) = listener.handlers
+        thread = listener._thread
         release = threading.Event()
+        entered = threading.Event()
         orig_emit = fh.emit
 
         def wedged_emit(record):
-            release.wait(10.0)  # simulate blocking handler I/O
+            entered.set()
+            release.wait(30.0)  # simulate blocking handler I/O
             orig_emit(record)
 
+        join_timeouts: list[float | None] = []
+        real_join = thread.join
+
+        def recording_join(timeout=None):
+            join_timeouts.append(timeout)
+            real_join(timeout)
+
         fh.emit = wedged_emit  # type: ignore[method-assign]
+        thread.join = recording_join  # type: ignore[method-assign]
         logging.getLogger("kiro_crew.wedged").warning("wedged-shutdown-record")
-        t0 = time.monotonic()
-        await drain_log_queue_before_hard_exit(timeout=0.2)
-        elapsed = time.monotonic() - t0
-        release.set()  # unblock the daemon thread so teardown closes cleanly
-        assert elapsed < 3.0
+        assert entered.wait(5.0), "listener never reached the wedged handler"
+        try:
+            await asyncio.wait_for(drain_log_queue_before_hard_exit(timeout=0.2), 30.0)
+            # Still inside the wedged emit: the drain did not wait for it.
+            assert thread.is_alive()
+        finally:
+            release.set()  # unblock the daemon thread so teardown closes cleanly
+            real_join(5.0)
+        assert not thread.is_alive()
+        assert join_timeouts == [0.2]
 
     @pytest.mark.asyncio
     async def test_no_listener_is_a_silent_no_op(self):

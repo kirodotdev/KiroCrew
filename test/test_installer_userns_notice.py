@@ -62,7 +62,7 @@ def test_a_restricted_host_without_the_profile_is_told_the_command_and_that_it_n
     notice = _notice(tmp_path, "1\n", profile=False)
 
     assert "agents cannot run until Kiro Crew's AppArmor profile is installed" in notice
-    assert "kirocrew service install    # needs sudo" in notice
+    assert "kirocrew service install    # asks for sudo itself" in notice
 
 
 @pytest.mark.parametrize(
@@ -74,6 +74,42 @@ def test_no_notice_where_agents_can_run_or_the_kernel_has_no_such_restriction(
     tmp_path: Path, sysctl: str | None, profile: bool
 ) -> None:
     assert _notice(tmp_path, sysctl, profile=profile) == ""
+
+
+@pytest.mark.parametrize("profile", [True, False])
+def test_the_next_steps_name_the_service_first_until_the_profile_is_there(
+    tmp_path: Path, profile: bool
+) -> None:
+    """`service install` refuses beside a running gateway, so where it is needed it goes first."""
+    text = CLI_SH.read_text(encoding="utf-8")
+    steps = text[text.index('  echo "Next steps:"') :].split("\nfi\n", 1)[0]
+    steps = steps.replace("  _data_home_note\n", "")
+    (tmp_path / "sysctl").write_text("1\n", encoding="utf-8")
+    if profile:
+        (tmp_path / "profile").touch()
+    script = _function(text, "_userns_profile_notice") + '\n_userns_profile_notice "$1" "$2"\n'
+    result = subprocess.run(
+        [
+            "sh",
+            "-eu",
+            "-c",
+            script + steps,
+            "sh",
+            str(tmp_path / "sysctl"),
+            str(tmp_path / "profile"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert result.returncode == 0, result.stderr
+    listed = [line.split("#")[0].strip() for line in result.stdout.splitlines()]
+    for order in (
+        ["kirocrew gateway", "kirocrew service install"],
+        ["kirocrew gateway --port 5477", "KIROCREW_PORT=5477 kirocrew service install"],
+    ):
+        assert [line for line in listed if line in order] == (order if profile else order[::-1])
 
 
 def test_the_installer_reads_the_real_sysctl_and_profile_before_its_next_steps() -> None:

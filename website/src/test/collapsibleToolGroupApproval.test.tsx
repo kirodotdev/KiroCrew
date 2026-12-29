@@ -6,8 +6,8 @@
  * is running — exactly when a pending approval arrives — and grouped permission
  * messages render null inside the children, so an expanded pending group whose
  * approval row is gated on !expanded is a dead end: the agent is parked waiting
- * on a decision the user has no buttons to give. This file is the pinning test
- * named by docs/system-specs/modules/ops-mission-control.md.
+ * on a decision the user has no buttons to give. This file pins that the row
+ * stays reachable in both states.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { screen, fireEvent, waitFor } from '@testing-library/react'
@@ -151,6 +151,24 @@ describe('CollapsibleToolGroup batch multi-select (Req 4.1-4.4)', () => {
     expect(screen.getByText('cmd-alpha')).toBeInTheDocument()
     expect(screen.getByText('cmd-bravo')).toBeInTheDocument()
     expect(screen.getByText('cmd-charlie')).toBeInTheDocument()
+  })
+
+  it('never batches a first-use AWS card: the row shows one input whole and decides that one request', async () => {
+    const onApprove = vi.fn(() => Promise.resolve())
+    const onApproveBatch = vi.fn(() => Promise.resolve())
+    const aws = { tool_input: 'Account: 000000000000\nRole: MadeUpVerifyRole', aws_first_use: '1' }
+    renderWithProviders(
+      <CollapsibleToolGroup count={2} hasPermission autoExpand isRunning pendingPermCount={2}
+        permissionMeta={aws} permissionMetas={[{ tool_input: 'cmd-alpha' }, aws]}
+        onApprove={onApprove} onApproveBatch={onApproveBatch}>
+        <div>zzq-child</div>
+      </CollapsibleToolGroup>,
+    )
+    expect(screen.queryByText(T('approve_all', { count: 2 }))).not.toBeInTheDocument()
+    expect(screen.getByText(/Account: 000000000000/)).toHaveTextContent('Role: MadeUpVerifyRole')
+    fireEvent.click(screen.getByText(T('approve')))
+    await waitFor(() => expect(onApprove).toHaveBeenCalled())
+    expect(onApproveBatch).not.toHaveBeenCalled()
   })
 
   it('renders a placeholder row for a pending call with no derivable command, so N rows == N approvals', () => {

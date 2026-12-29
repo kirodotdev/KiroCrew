@@ -1,10 +1,10 @@
 """Tracked-channel history-readability probe.
 
-Slack grants OAuth scopes only at install time: an install created before the
-app manifest gained ``groups:history``/``message.groups`` keeps its old grant
-set even after the manifest is fixed, so a tracked private channel delivers no
-message events and the silence is indistinguishable from "nobody wrote
-anything". This probe gives that dead state a trace: one cheap
+Slack grants OAuth scopes only at install time. An install without
+``groups:history``/``message.groups`` (the default manifest offers them on
+commented lines; code channels ask for them) cannot read a tracked private
+channel's history, even when the bot receives @mentions there.
+The probe makes one
 ``conversations.history(limit=1)`` capability check per tracked channel,
 emitting a log warning (and a dashboard notification) for every channel the
 bot token cannot read.
@@ -31,20 +31,31 @@ logger = logging.getLogger(__name__)
 
 # Slack error codes that definitively mean the bot token cannot read the
 # channel's history under its current OAuth grant:
-# - ``missing_scope``: the install predates a required scope (for a private
-#   channel that is ``groups:history`` on a pre-manifest-fix install).
+# - ``missing_scope``: the install lacks a scope (for a private channel that
+#   is ``groups:history``, which the default manifest leaves out).
 # - ``channel_not_found``: the token cannot see the channel at all (a private
 #   channel outside the grant's visibility looks nonexistent to the API).
 UNREADABLE_ERRORS = frozenset({"missing_scope", "channel_not_found"})
 
 _REINSTALL_HINT = (
-    "the Slack app install likely predates the current OAuth scopes "
-    "(groups:history / message.groups) — reinstall the Slack app from the "
-    "bundled manifest to restore private-channel message delivery. A manifest "
+    "With the default manifest in a private channel the bot has joined, an @mention of the bot "
+    "still arrives. Messages and thread replies without an @mention do not arrive, and the bot "
+    "cannot read earlier messages. If the bot should read the whole private channel, add the "
+    "groups:history scope and message.groups event (uncomment both in the bundled manifest) and "
+    "reinstall the app. A manifest "
     "from `kirocrew manifest` renames the slash command to /kirocrew-<alias>; "
-    "run the `kirocrew config set slack.command` line it prints, then restart "
-    "the gateway."
+    "the gateway answers it, and running the `kirocrew config set slack.command` "
+    "line it prints keeps later manifest updates on that name (no restart)."
 )
+
+_HINT_BY_ERROR = {
+    "missing_scope": _REINSTALL_HINT,
+    "channel_not_found": (
+        "Nothing arrives from a channel the bot has not joined. "
+        "Check the channel ID and invite the bot if it is not a member. "
+        "Check app permissions only if the channel is private and the bot is already a member."
+    ),
+}
 
 
 def log_probe_failure(task: asyncio.Task[dict[str, str]]) -> None:
@@ -61,7 +72,7 @@ def log_probe_failure(task: asyncio.Task[dict[str, str]]) -> None:
 async def warn_unreadable_tracked_channels(
     slack: "SlackClientOps",
     channel_ids: Iterable[str],
-    notify: Callable[..., None] | None = None,
+    notify: Callable[..., object] | None = None,
 ) -> dict[str, str]:
     """Probe each tracked channel's history readability; warn on failures.
 
@@ -79,25 +90,25 @@ async def warn_unreadable_tracked_channels(
             # logs only a channel ID, a Slack error code, and a static hint —
             # no credential is in scope here.
             logger.warning(  # nosemgrep: python-logger-credential-disclosure
-                "Tracked Slack channel %s is not readable by the bot token (%s) "
-                "— messages there will NOT be delivered. If this is a private "
-                "channel, %s",
+                "The bot token cannot read the history of tracked Slack channel %s (%s). %s",
                 cid,
                 err,
-                _REINSTALL_HINT,
+                _HINT_BY_ERROR[err],
             )
     if unreadable and notify is not None:
-        channels = ", ".join(sorted(unreadable))
+        groups: dict[str, list[str]] = {}
+        for cid, code in unreadable.items():
+            groups.setdefault(code, []).append(cid)
+        advice = "\n".join(
+            f"{', '.join(channels)}: {_HINT_BY_ERROR[code]}" for code, channels in groups.items()
+        )
         try:
             notify(
                 "agent",
                 "Slack: tracked channel(s) unreadable",
-                (
-                    f"The Slack bot token cannot read tracked channel(s) "
-                    f"{channels} — messages there will NOT be delivered. "
-                    f"If these are private channels, {_REINSTALL_HINT}"
-                ),
+                f"The bot cannot read the history of these tracked Slack channels.\n{advice}",
                 meta={"channels": sorted(unreadable)},
+                waits_on_person=True,
             )
         except Exception:
             logger.debug("scope-probe notification failed", exc_info=True)
@@ -369,7 +380,7 @@ async def refresh_capabilities(client: Any, *, probe_code_channels: bool = False
         logger.debug("Slack capability probe failed", exc_info=True)
 
 
-def capability_notifier(notify: Callable[..., None] | None) -> Callable[[str, str], None] | None:
+def capability_notifier(notify: Callable[..., object] | None) -> Callable[[str, str], None] | None:
     """A ``features.set_capability_notifier`` callback posting one dashboard note."""
     if notify is None:
         return None
@@ -388,6 +399,8 @@ def capability_notifier(notify: Callable[..., None] | None) -> Callable[[str, st
             f"{labels.get(feature, feature)} is on in Settings, but "
             f"{reasons.get(error, error)}. Slack keeps working as before.",
             meta={"feature": feature, "error": error},
+            # A permission or a token is the person's to give; a workspace feature is not.
+            waits_on_person=error in ("missing_scope", "not_allowed_token_type"),
         )
 
     return _notify

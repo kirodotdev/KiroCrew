@@ -18,11 +18,14 @@ import { useWebSocket } from '../hooks/useWebSocket'
 import { store as globalStore } from '../store'
 import chatReducer, { setActiveSlot, clearMessages } from '../store/chatSlice'
 import { recentErrors } from '../utils/errorReport'
+import { _resetSpoken, noteSpoken, playedSince } from '../lib/spokenLines'
 import { ACTIVE, WS_INSTANCES, MockWebSocket, mirrorVoiceFlagsToSingleton } from './UseWebSocketCoverageTestUtils'
 
 // ── Web Speech fake ───────────────────────────────────────────────────
 
 class FakeUtterance {
+  rate = 1
+  onstart: (() => void) | null = null
   onend: (() => void) | null = null
   onerror: ((e: { error: string }) => void) | null = null
   constructor(public text: string) {}
@@ -61,6 +64,20 @@ describe('clientSpeech helper', () => {
     expect(onPlaying).not.toHaveBeenCalled()
   })
 
+  it('does not wake the engine to say it is there, nor to stop it when nothing plays', () => {
+    // The first read of `speechSynthesis` loads the system's voices on the browser's main thread.
+    const { getCancelCount } = installSpeechSynthesis()
+    const engine = window.speechSynthesis
+    let reads = 0
+    Object.defineProperty(window, 'speechSynthesis', { configurable: true, get: () => { reads += 1; return engine } })
+    expect(clientSpeechAvailable()).toBe(true)
+    stopClientSpeech()
+    expect([reads, getCancelCount()]).toEqual([0, 0])
+    expect(speakOnClient('x', { onPlaying: vi.fn(), onError: vi.fn() })).toBe(true)
+    stopClientSpeech()
+    expect(getCancelCount()).toBe(1)
+  })
+
   it('speaks on the client and brackets playback with onPlaying', () => {
     const { spoken } = installSpeechSynthesis()
     expect(clientSpeechAvailable()).toBe(true)
@@ -73,6 +90,18 @@ describe('clientSpeech helper', () => {
     spoken[0].onend?.()
     expect(onPlaying).toHaveBeenLastCalledWith(false)
     expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('speaks at the requested rate multiplier', () => {
+    const { spoken } = installSpeechSynthesis()
+    speakOnClient('x', { onPlaying: vi.fn(), onError: vi.fn(), rate: 1.5 })
+    expect(spoken[0].rate).toBe(1.5)
+  })
+
+  it('leaves the engine at its normal rate when none is given', () => {
+    const { spoken } = installSpeechSynthesis()
+    speakOnClient('x', { onPlaying: vi.fn(), onError: vi.fn() })
+    expect(spoken[0].rate).toBe(1)
   })
 
   it('does not report a user cancel as an error', () => {
@@ -272,6 +301,19 @@ describe('playback owner client fallback (#22710)', () => {
     expect(spoken.map(u => u.text)).not.toContain('cancelled reply')
   })
 
+  it('notes what it speaks as playing once the engine starts saying it, until it ends', () => {
+    _resetSpoken()
+    const { spoken } = installSpeechSynthesis()
+    const ws = mount({ slot: ACTIVE, request_id: 'rq-heard', clientFallback: true, text: 'The reply said on the client.' })
+    act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: 'rq-heard', code: 'voice_unavailable' } }) })
+    for (let i = 1; i <= 9; i++) noteSpoken(`Queued line ${i}.`)
+    expect(playedSince(Infinity)).not.toContain('The reply said on the client.')
+    act(() => { spoken[0].onstart?.() })
+    expect(playedSince(Infinity)).toContain('The reply said on the client.')
+    act(() => { spoken[0].onend?.() })
+    expect(playedSince(Infinity)).not.toContain('The reply said on the client.')
+  })
+
   it('speaks the gateway-cleaned text when the error carries speakable', () => {
     const { spoken } = installSpeechSynthesis()
     const ws = mount({ slot: ACTIVE, request_id: 'rq-clean', clientFallback: true, text: 'Here is code:\n```js\nconst x=1\n```' })
@@ -327,6 +369,38 @@ describe('playback owner client fallback (#22710)', () => {
       expect(testStore.getState().chat.voicePaused).toBe(false)
       expect(engine.paused).toBe(false)
     })
+
+    it('keeps a paused reading paused when the speed changes', () => {
+      const { engine, getCancelCount } = installSpeechSynthesis()
+      const ws = mount({ slot: ACTIVE, request_id: 'rq-pause-rate', clientFallback: true, text: 'hold on' })
+      act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: 'rq-pause-rate', code: 'voice_unavailable' } }) })
+      press('voice-pause')
+      const cancelsBefore = getCancelCount()
+
+      act(() => { window.dispatchEvent(new CustomEvent('voice-config-changed', { detail: { rate: '150%' } })) })
+      expect(testStore.getState().chat.voicePaused).toBe(true)
+      expect(engine.paused).toBe(true)
+      expect(engine.resume).not.toHaveBeenCalled()
+      expect(getCancelCount()).toBe(cancelsBefore)
+    })
+  })
+
+  it('speaks at the rate chosen in the playback bar', () => {
+    const { spoken } = installSpeechSynthesis()
+    const ws = mount({ slot: ACTIVE, request_id: 'rq-rate', clientFallback: true, text: 'fast please' })
+    act(() => { window.dispatchEvent(new CustomEvent('voice-config-changed', { detail: { rate: '150%' } })) })
+    act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: 'rq-rate', code: 'voice_unavailable' } }) })
+    expect(spoken[0].rate).toBe(1.5)
+  })
+
+  it('does not silence a reading when a rate-only config change arrives', () => {
+    const { spoken, getCancelCount } = installSpeechSynthesis()
+    const ws = mount({ slot: ACTIVE, request_id: 'rq-keep', clientFallback: true, text: 'keep going' })
+    act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: 'rq-keep', code: 'voice_unavailable' } }) })
+    const cancelsBefore = getCancelCount()
+    act(() => { window.dispatchEvent(new CustomEvent('voice-config-changed', { detail: { rate: '125%' } })) })
+    expect(spoken.map(u => u.text)).toContain('keep going')
+    expect(getCancelCount()).toBe(cancelsBefore)
   })
 
   it('keeps client speech alive and raises no notice when the socket drops', () => {

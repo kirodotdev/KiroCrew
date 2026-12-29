@@ -102,12 +102,13 @@ class TestNoOpenCliFlag:
             patch("kiro_crew.slack.gateway.GatewayOrchestrator") as mock_orch_cls,
         ):
             mock_orch = MagicMock()
-            mock_orch.run = AsyncMock()
+            mock_orch.run_until_stopped = AsyncMock()
             mock_orch_cls.return_value = mock_orch
             await run_gateway(cfg, no_open=True)
             mock_orch_cls.assert_called_once_with(
                 cfg,
                 no_dashboard=False,
+                headless=False,
                 no_crons=False,
                 no_open=True,
                 port_override=None,
@@ -115,4 +116,5 @@ class TestNoOpenCliFlag:
                 approval_mode=None,
                 test_mode=False,
                 credentials=ANY,
+                listener=None,
             )

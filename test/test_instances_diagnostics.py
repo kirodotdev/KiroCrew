@@ -17,7 +17,7 @@ class TestDiagnostics:
         from kiro_crew.instances import diagnostics as diag
 
         async def _ssh(h, connect_timeout_secs=10.0):
-            return ssh
+            return ssh, ""
 
         async def _rem(h, p, connect_timeout_secs=10.0):
             return remote
@@ -84,9 +84,9 @@ class TestDiagnostics:
 
         # _run_ok: exit 0 -> True, nonzero -> False
         monkeypatch.setattr(asyncio, "create_subprocess_exec", mk(0))
-        assert asyncio.run(diag._run_ok(["true"], 1.0)) is True
+        assert asyncio.run(diag._run_ok(["true"], 1.0)) == (True, "")
         monkeypatch.setattr(asyncio, "create_subprocess_exec", mk(1))
-        assert asyncio.run(diag._run_ok(["false"], 1.0)) is False
+        assert asyncio.run(diag._run_ok(["false"], 1.0)) == (False, "")
 
         # _run_stdout: exit 0 -> decoded stdout, nonzero -> None
         monkeypatch.setattr(asyncio, "create_subprocess_exec", mk(0, b"200"))
@@ -96,13 +96,61 @@ class TestDiagnostics:
 
         # _probe_ssh delegates to _run_ok
         monkeypatch.setattr(asyncio, "create_subprocess_exec", mk(0))
-        assert asyncio.run(diag._probe_ssh("cd-1")) is True
+        assert asyncio.run(diag._probe_ssh("cd-1")) == (True, "")
 
         # _probe_remote_dashboard: a real HTTP code -> True, '000'/empty -> False
         monkeypatch.setattr(asyncio, "create_subprocess_exec", mk(0, b"200"))
         assert asyncio.run(diag._probe_remote_dashboard("cd-1", 7777)) is True
         monkeypatch.setattr(asyncio, "create_subprocess_exec", mk(0, b"000"))
         assert asyncio.run(diag._probe_remote_dashboard("cd-1", 7777)) is False
+
+    def test_unspawnable_ssh_child_raises_from_the_run_helpers(self, monkeypatch):
+        """A child that never started is not "ssh ran and exited non-zero"."""
+        from kiro_crew.instances import diagnostics as diag
+
+        async def _no_ssh(*a, **k):
+            raise FileNotFoundError(2, "No such file or directory", "ssh")
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", _no_ssh)
+        with pytest.raises(FileNotFoundError):
+            asyncio.run(diag._run_ok(["ssh", "x", "true"], 1.0))
+        with pytest.raises(FileNotFoundError):
+            asyncio.run(diag._run_stdout(["ssh", "x", "true"], 1.0))
+
+    def test_missing_local_ssh_client_is_named_not_the_host(self, monkeypatch):
+        from kiro_crew.instances.diagnostics import SSH_CLIENT_MISSING, diagnose_instance
+
+        async def _no_ssh(*a, **k):
+            raise FileNotFoundError(2, "No such file or directory", "ssh")
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", _no_ssh)
+        r = asyncio.run(diagnose_instance("cd-1-alias", 7777, 7778))
+        assert r.code == SSH_CLIENT_MISSING and not r.ok
+        assert "OpenSSH client" in r.reason
+        assert r.probes == [{"name": "ssh", "ok": False}]
+
+    def test_missing_ssh_client_at_the_remote_rung_is_not_remote_down(self, monkeypatch):
+        from kiro_crew.instances.diagnostics import SSH_CLIENT_MISSING, diagnose_instance
+
+        class _Exited0:
+            returncode = 0
+
+            async def communicate(self):
+                return b"", b""
+
+        spawns: list[tuple] = []
+
+        async def _first_spawns_then_missing(*argv, **k):
+            spawns.append(argv)
+            if len(spawns) == 1:
+                return _Exited0()
+            raise FileNotFoundError(2, "No such file or directory", "ssh")
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", _first_spawns_then_missing)
+        r = asyncio.run(diagnose_instance("cd-1-alias", 7777, 7778))
+        assert r.code == SSH_CLIENT_MISSING
+        assert r.probes == [{"name": "ssh", "ok": True}, {"name": "remote_dashboard", "ok": False}]
+        assert len(spawns) == 2
 
     def test_probes_honor_connect_timeout_secs(self, monkeypatch):
         """The hardcoded ConnectTimeout=10 must not silently override a
@@ -129,7 +177,7 @@ class TestDiagnostics:
             return FakeProc()
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
-        assert asyncio.run(diag._probe_ssh("cd-1", connect_timeout_secs=42.0)) is True
+        assert asyncio.run(diag._probe_ssh("cd-1", connect_timeout_secs=42.0)) == (True, "")
         assert "ConnectTimeout=42" in captured["argv"]
         # Probe children never inherit the gateway's stdin: an inherited one
         # keeps the ssh stdin channel open past the remote command's exit and
@@ -396,7 +444,22 @@ class TestSsmRemoteProbeSnippet:
                 "remote_wrong_port",
                 ("port 7777, not 5476",),
             ),
-            ((), None, "", 5476, "remote_not_installed", ("user ec2-user", "Remote kirocrew")),
+            (
+                (),
+                None,
+                "",
+                5476,
+                "remote_not_installed",
+                (
+                    "user ec2-user",
+                    "Remote kirocrew",
+                    f"aws ssm start-session --target {_SSM_TARGET}",
+                    "sudo -iu ec2-user",
+                    "curl -fsSL https://download.crew.kiro.dev/cli.sh | sh",
+                    "kirocrew service install",
+                    "docs/guides/remote-crew-on-ec2.md",
+                ),
+            ),
             (
                 ("gateway-6100.bin",),
                 ".kirocrew-app/.venv/bin/kirocrew",

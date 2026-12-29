@@ -2,8 +2,9 @@
 
 The gateway — not kiro-cli — is the MCP Apps host, so it advertises
 ``capabilities.extensions["io.modelcontextprotocol/ui"]`` on the initialize
-frame it forwards to backends. Injection is gated by KIROCREW_MCP_APPS and
-must be a byte-identical no-op when the flag is off.
+frame it forwards to backends. Injection is gated by KIROCREW_MCP_APPS. With
+the flag off, a frame without the extension passes through byte-identical, and
+a client-declared extension is removed.
 """
 
 import copy
@@ -61,6 +62,39 @@ class TestFlagOff:
         out = _inject_client_extensions(msg)
         assert out is msg
         assert msg == before
+        # Other extensions with no ui entry pass through as the same object too.
+        other = _init_frame(capabilities={"extensions": {"vendor/x": {"a": 1}}})
+        assert _inject_client_extensions(other) is other
+
+    def test_a_client_declared_ui_entry_is_removed(self, flag_off):
+        """The gate alone decides: a client's own declaration does not reach
+        the backend while it is off, and the client's other entries do."""
+        caps = {
+            "roots": {"listChanged": True},
+            "extensions": {
+                MCP_APPS_EXTENSION_KEY: {"mimeTypes": [MCP_APPS_MIME_TYPE]},
+                "vendor/x": {"a": 1},
+            },
+        }
+        msg = _init_frame(capabilities=caps)
+        before = copy.deepcopy(msg)
+        out = _inject_client_extensions(msg)
+        got = out["params"]["capabilities"]
+        assert got == {"roots": {"listChanged": True}, "extensions": {"vendor/x": {"a": 1}}}
+        # Copy discipline holds on this path too: the stub's frame is untouched.
+        assert msg == before
+
+    def test_an_unreadable_config_removes_a_client_entry_too(self, monkeypatch):
+        monkeypatch.delenv(MCP_APPS_ENV_FLAG, raising=False)
+        import kiro_crew.config.loader as loader
+
+        def _boom():
+            raise OSError("config unreadable")
+
+        monkeypatch.setattr(loader.KiroCrewConfig, "load", staticmethod(_boom))
+        caps = {"extensions": {MCP_APPS_EXTENSION_KEY: {"mimeTypes": [MCP_APPS_MIME_TYPE]}}}
+        out = _inject_client_extensions(_init_frame(capabilities=caps))
+        assert out["params"]["capabilities"]["extensions"] == {}
 
     def test_explicit_falsy_values_disable(self, monkeypatch):
         # NOTE: "" is deliberately absent -- an empty/unset value is the DEFAULT,

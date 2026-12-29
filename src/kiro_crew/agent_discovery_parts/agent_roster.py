@@ -238,21 +238,25 @@ def _with_edition_agents(disk_agents: list[AgentInfo]) -> list[AgentInfo]:
 
 def _global_agent_info(f: Path, data: dict[str, Any]) -> AgentInfo:
     """Build an :class:`AgentInfo` for a user-level (``~/.kiro/agents``) config."""
-    # Coerced BEFORE the package-detection below, which does
-    # ``stem.endswith(agent_name)``: a non-string name raised TypeError there, and
-    # the broad ``except`` around the caller's loop turned that into a silently
-    # DROPPED agent rather than a degraded one. Falling back to the filename stem
-    # keeps the row selectable under the name its file already implies.
+    # Coerced BEFORE the package-detection below: a non-string name (an int, say)
+    # would raise TypeError at ``len(agent_name)`` when the package prefix is
+    # sliced off, and the broad ``except`` around the caller's loop would turn
+    # that into a silently DROPPED agent rather than a degraded one. Falling back
+    # to the filename stem keeps the row selectable under the name its file
+    # already implies.
     agent_name = spec_str(data, "name", f.stem)
     stem = f.stem
 
     package = ""
     # Package-installed agents follow the "{package}-{name}.json" filename
     # convention (a generic package-manager convention, not tied to any specific
-    # tool). A plain "{name}.json" is built-in.
-    is_package_filename = agent_name and stem.endswith(agent_name) and stem != agent_name
+    # tool). A plain "{name}.json" is built-in, and so is a stem that merely
+    # ends with the name ("my_atlas", "myreviewer"): only a non-empty package
+    # followed by "-" and the name counts.
+    suffix = f"-{agent_name}"
+    is_package_filename = bool(agent_name) and stem.endswith(suffix) and len(stem) > len(suffix)
     if is_package_filename:
-        pkg_stem = f.stem
+        pkg_stem = stem
         if pkg_stem.startswith("local-"):
             pkg_stem = pkg_stem[len("local-") :]
         package = pkg_stem[: -(len(agent_name) + 1)]
@@ -315,8 +319,9 @@ def list_agents(
     ``session/set_mode``.
 
     With *project_dir*, both the user directory (``~/.kiro/agents``, or
-    *agents_dir*) and the project's (``<project>/.kiro/agents`` plus
-    ``<project>/.kiro/*.agent-spec.json``) are searched. A project agent SHADOWS
+    *agents_dir*) and the project's ``<project>/.kiro/agents`` are searched; the
+    legacy ``<project>/.kiro/*.agent-spec.json`` specs are not, because kiro-cli
+    cannot activate a name declared only there. A project agent SHADOWS
     a same-named user agent (logged), mirroring kiro-cli, which resolves
     ``--agent`` against its cwd first and is spawned with the project dir as cwd.
     The loser is unreachable, so it is not returned.
@@ -373,29 +378,32 @@ def list_agents(
             )
         user_candidates = 0
         user_parsed = 0
-        for f in iter_agent_spec_files(d):
-            # An app launch copy is the spec kiro-cli runs a palette-opened app
-            # agent under, never an agent to offer: the app's own agent is
-            # listed under its own name already (apps.agent_launch).
-            if is_app_agent_launch_name(f.name):
-                continue
-            # AppleDouble sidecars are rejected by design, not by failure — a
-            # directory holding only sidecars is empty of specs, not broken.
-            if not f.name.startswith("._"):
-                user_candidates += 1
-            try:
-                data = _read_agent_spec(f, operation="list_agents", source="unknown")
-                if data is None:
+        from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
+        with one_walk():
+            for f in iter_agent_spec_files(d):
+                # An app launch copy is the spec kiro-cli runs a palette-opened app
+                # agent under, never an agent to offer: the app's own agent is
+                # listed under its own name already (apps.agent_launch).
+                if is_app_agent_launch_name(f.name):
                     continue
-                agents.append(_global_agent_info(f, data))
-                # Counted AFTER the append: a spec that parses but whose row
-                # construction raises into the handler below still ends in
-                # "discovery listed nothing", which is exactly what the
-                # systematic-failure warning exists to surface.
-                user_parsed += 1
-            except Exception:
-                logger.debug("Skipping invalid agent config: %s", f)
-                continue
+                # AppleDouble sidecars are rejected by design, not by failure — a
+                # directory holding only sidecars is empty of specs, not broken.
+                if not f.name.startswith("._"):
+                    user_candidates += 1
+                try:
+                    data = _read_agent_spec(f, operation="list_agents", source="unknown")
+                    if data is None:
+                        continue
+                    agents.append(_global_agent_info(f, data))
+                    # Counted AFTER the append: a spec that parses but whose row
+                    # construction raises into the handler below still ends in
+                    # "discovery listed nothing", which is exactly what the
+                    # systematic-failure warning exists to surface.
+                    user_parsed += 1
+                except Exception:
+                    logger.debug("Skipping invalid agent config: %s", f)
+                    continue
         _warn_on_systematic_scan_failure(d, user_candidates, user_parsed)
         # One sidecar read for the whole scan, not one per row. Global scope
         # only: forks are made from (and recorded against) user-level templates.
@@ -476,28 +484,31 @@ def list_agents(
     project_candidates = 0
     project_parsed = 0
     project_rows: list[AgentInfo] = []
-    for pf in project_files:
-        if not pf.name.startswith("._"):
-            project_candidates += 1
-        try:
-            data = _read_agent_spec(pf, operation="list_agents", source="unknown")
-            if data is None:
+    from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
+    with one_walk():
+        for pf in project_files:
+            if not pf.name.startswith("._"):
+                project_candidates += 1
+            try:
+                data = _read_agent_spec(pf, operation="list_agents", source="unknown")
+                if data is None:
+                    continue
+                info = _project_agent_info(pf, data)
+                project_rows.append(info)
+                shadowed = seen.get(info.name)
+                if shadowed is not None and shadowed.scope == SCOPE_GLOBAL:
+                    logger.warning(
+                        "Project agent '%s' (%s) shadows the user-level agent in %s",
+                        info.name,
+                        pf,
+                        shadowed.filename,
+                    )
+                seen[info.name] = info
+                project_parsed += 1
+            except Exception:
+                logger.debug("Skipping invalid project agent config: %s", pf)
                 continue
-            info = _project_agent_info(pf, data)
-            project_rows.append(info)
-            shadowed = seen.get(info.name)
-            if shadowed is not None and shadowed.scope == SCOPE_GLOBAL:
-                logger.warning(
-                    "Project agent '%s' (%s) shadows the user-level agent in %s",
-                    info.name,
-                    pf,
-                    shadowed.filename,
-                )
-            seen[info.name] = info
-            project_parsed += 1
-        except Exception:
-            logger.debug("Skipping invalid project agent config: %s", pf)
-            continue
     if scope:  # type narrowing only; without it candidates is 0 anyway
         _warn_on_systematic_scan_failure(
             project_agents_dir(scope), project_candidates, project_parsed

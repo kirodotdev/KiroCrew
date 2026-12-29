@@ -58,8 +58,10 @@
  * own cost.
  */
 
-/** The only actions the one-shot endpoint honors, so the only admissible literals. */
-const HONORED_ACTIONS = new Set(['approve', 'reject', 'reject_once'])
+/** The only actions the one-shot endpoint honors, so the only admissible literals.
+ *  The two override actions record no standing grant either: the endpoint takes
+ *  them only for a deny-rule override card, from the owner alone. */
+const HONORED_ACTIONS = new Set(['approve', 'reject', 'reject_once', 'deny_override_once', 'deny_override_session'])
 
 /** The shared mapping every computed decision must come from. */
 const SHARED_MAPPER = 'toApiDecision'

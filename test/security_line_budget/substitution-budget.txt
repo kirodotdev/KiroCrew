@@ -1,0 +1,2 @@
++82
+The gate call's substitution budget: call_views.substitution_budget and substitution_budget_spent (one counter in the call scope is_denied already opens, each distinct resolver input charged once), the charge at each place the two same-line assignment resolvers put a value in, the refusal key and note, the one check before the allow exit of is_denied and the case-name hint's check of it, plus the key in deny_waiver's self-guard list and the facade manifest line. No pattern or rule changes; under the budget every answer is unchanged.

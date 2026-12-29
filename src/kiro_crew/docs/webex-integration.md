@@ -74,22 +74,30 @@ excludes. Four things have to line up.
 
 A space is its OWN conversation, shared by everyone in it — not a branch of your
 DM. `/new` there resets the space's conversation and leaves your DM untouched,
-and `/sessions` there lists the space's history rather than yours.
+and `/sessions` there lists the space's history rather than yours. The agent answers
+a space without your memory, lessons, chat folder, board tags or the output of the hooks
+on your Hooks page, also when you write in the space's tab on the dashboard. A project you
+pick for that tab still applies. The output of the agent's own hooks reaches it when
+someone writes in the space, not when you write in the tab. When a hook refuses a call,
+the agent is told the reason in the space, and in the tab only that a hook refused it.
+What the engine loads by itself applies there as in every chat: with Kiro the rules in
+`~/.kiro/steering`, with Claude Code your `~/.claude/CLAUDE.md` and your Claude Code
+hooks. Keep nothing private in those.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `/new` | Start a fresh, restart-safe conversation; its first turn adds it to `/sessions` |
-| `/compact` | Compress the conversation context |
+| `/new` (or `/start`) | Start a fresh, restart-safe conversation; its first turn adds it to `/sessions` |
+| `/compact` | Compress the conversation context. Text after it (`/compact keep the API decisions`) is passed to the compaction; the KAS backend's compaction takes no instructions, so there the text is ignored |
 | `/model` | List the models this account can use, and pick one |
 | `/agent [name]` | Show the agent and the ones you can pick; `/agent <name>` switches, `/agent default` goes back |
 | `/sessions` | List this conversation's earlier sessions |
-| `/yolo on \| off \| renew` | Auto-approve every tool for a while |
+| `/yolo on \| off \| renew` | Auto-approve every tool for a while (owner only; anyone can read the status with `/yolo`) |
 | `/link` | Resume mirroring dashboard replies here (on by default) |
 | `/unlink` | Stop mirroring dashboard replies here |
 | `/stop` (or `/cancel`) | Stop the current reply and clear the queue |
-| `/kirocrew dashboard [2h]` | Get a dashboard login link (**DM only**) |
+| `/kirocrew dashboard [2h]` | Get a dashboard login link (**DM only**); it reaches your chats only when your email is `webex.owner_email` |
 | `/help` | Show available commands |
 
 `/help` is generated from the same table the parser uses, so it cannot go stale.
@@ -101,8 +109,8 @@ refused outside a direct message.
 
 ### While a reply is running
 
-A message sent mid-reply is folded into the running turn by default. Prefix it to
-choose:
+A message the owner sends mid-reply is folded into the running turn by default;
+anyone else's is queued. Prefix it to choose:
 
 | Prefix | What it does |
 |---|---|
@@ -134,14 +142,28 @@ is **denied** after five minutes.
 
 - **Deny-by-default** — an empty `allowed_emails` list rejects everyone.
   Anyone in an org can message a Webex bot, so add only your own email(s).
-- **`allowed_emails` IS the trust boundary — every entry is an operator.** There
-  is no second, narrower "owner" tier, here or on any other channel. Anyone on
-  that list can run every command, which includes `/yolo` (auto-approves tools
-  for the whole process, not just their own conversation, and the dashboard
-  toggle and CLI drive the same grant) and `/kirocrew dashboard` (mints a
-  presigned dashboard login for YOUR Kiro Crew, DM-only). So add a second address
-  only for a person you would hand your own dashboard to. Both commands write a
-  SEL record naming the sender, so who took a grant or a link is always
+- **`allowed_emails` lets people run their own turns; the owner holds the
+  switches.** Everyone on the list can chat, and their tool calls follow the
+  configured approval mode (`agent.approval_mode`; the default `auto` runs most
+  tools without asking). So add a second address only for someone you trust to
+  run tools on this machine. The owner is the address in `webex.owner_email`, or,
+  when that is unset, the one address on `allowed_emails`; with several and no
+  `owner_email`, nobody is. Only the owner can turn `/yolo` on, off or renew it
+  (it auto-approves tools for the whole process, and the dashboard toggle and CLI
+  drive the same grant), approve a tool (anyone else's Approve or `1` counts as a
+  deny), or steer a running reply (anyone else's message is queued as its own
+  turn). Under `interactive`, `/yolo` does not approve anyone else's tool calls,
+  and a prompt in someone else's direct message ends denied, since only they see
+  it. A sub-agent someone else's turn starts, continues or steers, and every run
+  under it, gets neither `/yolo` nor `hooks.auto_approve_subagent_spawn`: its
+  start asks, and only the owner answers. A Task Runner run their turn starts
+  gets no `/yolo` either.
+- **`/kirocrew dashboard` gives your own session only to `webex.owner_email`.**
+  Anyone on the list can ask for a link in a direct message, but only that
+  address gets your own dashboard session, chat included; anyone else's link
+  stays under their own address and cannot chat in your sessions. Being the only
+  address on the list is not enough here. `/yolo` and `/kirocrew dashboard` both
+  write a SEL record naming the sender, so who took a grant or a link is always
   reviewable in the audit log.
 - **Direct messages by default** — group spaces are off until you turn them on
   AND name the spaces, because a reply in a space is readable by every member,
@@ -155,7 +177,7 @@ is **denied** after five minutes.
   references a local file keeps printing the path in a space instead of shipping
   the bytes.
 - **Shared turn pipeline** — Webex turns run on the same TurnDriver as Slack:
-  credential/exfiltration redaction, the tool-approval ladder, and security
+  credential redaction, the tool-approval ladder, and security
   event logging all apply.
 - **Approvals fail closed** — a prompt nobody
   answers is denied, and a policy that denies this channel blocks an approve
@@ -169,7 +191,8 @@ is **denied** after five minutes.
 | Setting | Default | What it does |
 |---|---|---|
 | `enabled` | `false` | Turns the channel on |
-| `allowed_emails` | `[]` | Webex account emails allowed to chat (empty = nobody) |
+| `allowed_emails` | `[]` | Webex account emails allowed to use this Crew; they run your tools under `agent.approval_mode` (empty = nobody) |
+| `owner_email` | `""` | Your own Webex email, also on `allowed_emails`: the owner (see [Access control](#access-control)) |
 | `allow_group_rooms` | `false` | Answer in group spaces, not just DMs |
 | `allowed_room_ids` | `[]` | Spaces the bot may answer in (empty = none) |
 | `reply_in_thread` | `true` | Reply under the message's own thread |

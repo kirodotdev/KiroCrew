@@ -32,12 +32,18 @@ from dashboard_approval_helpers import (
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.transport_errors import AcpError, AcpProcessDied
 from kiro_crew.acp.types import STOP_REASON_STALE_RECOVER
+from kiro_crew.agent_sdk import background_settle
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard import gateway_notice as gn
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_turn import turn_ledgers
-from kiro_crew.dashboard.chat_utils import TRANSIENT_GIVE_UP_TEXT, TRANSIENT_RETRY_KIND
+from kiro_crew.dashboard.chat_utils import (
+    SYNTHETIC_RECOVERY_KIND,
+    TRANSIENT_GIVE_UP_TEXT,
+    TRANSIENT_RETRY_KIND,
+)
+from kiro_crew.essential_delivery import EssentialDelivery
 from kiro_crew.hooks import ToolHookResult
 from kiro_crew.providers import acp_turns
 from kiro_crew.providers.acp import AcpProvider
@@ -49,10 +55,11 @@ from kiro_crew.providers.base import (
 )
 from kiro_crew.recovery.ladder import InfraError
 from kiro_crew.shared_crew import turn_gate
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
 # A credential-shaped string the agent's own reply carries; it must be stored redacted.
-_SECRET = "Qh4Tm2Vx9KpRc" + "Z8Nw3HdJf1Lb5Gs0Ye9Ua2WkEQR"
+_SECRET = github_classic(seed=316)
 _ORIGIN = {"kind": "agent"}
 
 
@@ -300,6 +307,41 @@ async def test_a_declined_recovery_nobody_announced_posts_no_give_up_row(tmp_pat
     assert not any(m.get("content") == TRANSIENT_GIVE_UP_TEXT for m in slot.messages)
 
 
+@pytest.mark.asyncio
+async def test_a_failed_job_turn_is_gone_on_from_in_a_hidden_job_wake_turn(tmp_path, monkeypatch):
+    # KAS ends the turn with ``error`` and starts none again; the retry of the turn Kiro
+    # Crew starts instead is a job's wake too.
+    state, client = _make_state(tmp_path)
+    slot = _make_slot()
+    state._slots[slot.key] = slot
+    _agent_turn_client(state, client, [LLMEvent(kind=EVENT_COMPLETE, stop_reason="error")])
+    client.stream = MagicMock(
+        side_effect=lambda *a, **kw: _async_iter([_text("42"), _complete_event()])
+    )
+    monkeypatch.setattr(background_settle, "FAILED_WAKE_SETTLE_SECS", 0.0, raising=False)
+    turns: list[tuple[bool, bool]] = []
+
+    def _kas_wake(_state, _slot, turn, _client) -> None:
+        turn._kas_wake = True
+
+    def _hook(turn) -> None:
+        turns.append((turn._agent_started, turn._job_wake))
+        if len(turns) == 2:
+            assert turn_ledgers._queue_recovery(turn, 0, "go on", kind=SYNTHETIC_RECOVERY_KIND)
+
+    with (
+        _patch_stats(),
+        patch.object(chat_runner, "_note_kas_wake", new=_kas_wake),
+        patch.object(chat_runner, "_turn_stop_hook", new=AsyncMock(side_effect=_hook)),
+    ):
+        await _run_agent_turn(state, slot)
+        await async_wait_until(lambda: len(turns) == 3 and (slot.task is None or slot.task.done()))
+
+    assert turns == [(True, False), (False, True), (False, True)]
+    assert background_settle.FAILED_WAKE_PROMPT in str(client.stream.call_args_list[0].args[0])
+    assert [m["content"] for m in _rows(slot, "assistant")] == ["42", "42"]
+
+
 @pytest.mark.parametrize(
     ("promise_retries", "infra_error"),
     [
@@ -543,7 +585,11 @@ def _provider(backend: str) -> tuple[SimpleNamespace, AcpClient, asyncio.StreamR
     proc.stdin.drain = AsyncMock()
     proc.returncode = None
     client._process = proc
-    provider = SimpleNamespace(_client=client, _to_llm_event=acp_turns._to_llm_event)
+    provider = SimpleNamespace(
+        _client=client,
+        _to_llm_event=acp_turns._to_llm_event,
+        essential_delivery=EssentialDelivery(),
+    )
     return provider, client, reader
 
 
@@ -609,6 +655,64 @@ async def test_a_claude_session_hands_the_turn_and_its_permission_request_to_the
 
     assert acp_turns.watch_agent_turns(provider, None) is True
     assert client.on_agent_turn is None
+    await client._stop_idle_reader()
+
+
+@pytest.mark.asyncio
+async def test_a_request_wait_in_the_hand_off_window_does_not_leave_the_turn_empty(tmp_path):
+    """A live config push while the agent's turn waits to be read must not lose it.
+
+    The push's request wait holds the turn's frames until its answer arrives, so
+    the dashboard turn started meanwhile still opens, waits, then reads them.
+    """
+    state, session = _make_state(tmp_path)
+    slot = _make_slot()
+    provider, client, reader = _provider(ACP_BACKEND_CLAUDE)
+    client.on_agent_turn = lambda _client: None
+    client._maybe_start_idle_reader()
+    reader.feed_data(
+        _frame(
+            {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "The background build finished."},
+            }
+        )
+    )
+    await async_wait_until(client._agent_turn_pending)
+    push = asyncio.ensure_future(client._wait_for_response(9, timeout=default_timeout()))
+    await async_wait_until(lambda: client._agent_turn_held == [client._agent_turn_start])
+    _agent_turn_client(state, session, [])
+    session.agent_turn_pending = MagicMock(
+        side_effect=lambda: acp_turns.agent_turn_pending(provider)
+    )
+    session.stream_unsolicited = MagicMock(
+        side_effect=lambda *a, **kw: acp_turns.stream_unsolicited(provider, *a, **kw)
+    )
+
+    with _patch_stats(), patch.object(acp_turns, "record_live_children_after_turn", AsyncMock()):
+        turn = asyncio.ensure_future(_run_agent_turn(state, slot))
+        hold_end = client._agent_turn_hold_end
+        assert hold_end is not None
+        await async_wait_until(lambda: bool(hold_end._waiters) or turn.done())
+        assert not turn.done()
+        reader.feed_data((json.dumps({"jsonrpc": "2.0", "id": 9, "result": {}}) + "\n").encode())
+        await await_until(push, what="the config push's request wait")
+        reader.feed_data(
+            _frame(
+                {
+                    "sessionUpdate": "usage_update",
+                    "used": 10,
+                    "size": 100,
+                    "_meta": {"_claude/origin": {"kind": "task-notification"}},
+                }
+            )
+        )
+        await await_until(turn, what="the agent-started turn")
+
+    [reply] = _rows(slot, "assistant")
+    assert "The background build finished." in reply["content"]
+    assert reply["meta"]["origin"] == _ORIGIN
+    await async_wait_until(lambda: client._stdout_claims == 0)
     await client._stop_idle_reader()
 
 

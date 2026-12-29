@@ -445,7 +445,7 @@ def plan_teardown(
 class FargateSigninHandle:
     """The sign-in step, which for Fargate has nothing to wait for.
 
-    The evidence is in the image rather than in an argument: ``runtime/Dockerfile:130``
+    The evidence is in the image rather than in an argument: ``crew_image/runtime/Dockerfile``
     states the credential is "Supplied at run time, never baked in", the supervisor
     writes the delivered identity into the crew's vault and calls
     ``require_model_identity`` before serving, and a search of the whole runtime
@@ -507,7 +507,7 @@ class FargateSigninHandle:
 #: ``RunTask`` accepts. It correlates a task to the launcher that started it, which
 #: is what the ambiguous-teardown branch reads: a running unmarked task whose
 #: ``startedBy`` is this prefix plus the tag is the case that refuses rather than
-#: guessing. ``kirocrew-cloud-`` plus ``kc-`` plus six hex is 24 characters, inside
+#: guessing. ``kirocrew-cloud-`` plus ``kc-`` plus 16 hex is 34 characters, inside
 #: :data:`STARTED_BY_MAX`.
 _STARTED_BY_PREFIX = "kirocrew-cloud-"
 
@@ -676,7 +676,7 @@ def plan_bounds_sweep(
     """Decide which of *crew*'s sighted tasks are over their lifetime, and which are
     inside it.
 
-    Takes no launch tag: ``launch_job._new_tag`` mints a fresh tag per launch, so a
+    Takes no launch tag: ``launch_job.new_tag`` mints a fresh tag per launch, so a
     sweep scoped to the tag in hand would never reach the leftovers a TTL exists
     for. Each sighting supplies its own tag and ownership is decided per task.
 
@@ -1653,6 +1653,17 @@ class FargateLaunchEngine:
         if plan.warning:
             logger.warning("fargate bound sweep: %s", plan.warning)
         return plan
+
+    def resource_exists(self, *, tag: str, profile: str, region: str) -> bool:
+        """Whether any task this launch started is listed; raises when ECS cannot say."""
+        return bool(
+            self._sightings(
+                cluster=self._require_spec().placement.cluster,
+                profile=profile,
+                region=region,
+                started_by=_started_by_for(tag),
+            )
+        )
 
     def teardown(self, *, tag: str, profile: str, region: str) -> bool:
         """Stop the tasks this launch owns, and confirm only when nothing of ours

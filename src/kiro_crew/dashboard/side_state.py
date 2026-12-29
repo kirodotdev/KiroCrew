@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -102,6 +103,10 @@ class SideState:
     #: queue drain both honour it, so no successor is admitted until the stop
     #: handler clears it after recording and broadcasting the terminal row.
     is_stopping: bool = False
+    #: The running turn's keeper of what it has streamed (stores it once, ahead of
+    #: a notice row), so a stop whose cancel outlasts its wait still keeps the text.
+    #: Set when the turn starts, cleared in its ``finally``; ``None`` between turns.
+    keep_streamed: Callable[[], None] | None = None
 
     @property
     def turn_in_flight(self) -> bool:
@@ -129,13 +134,22 @@ class SideState:
         return str(entry["id"])
 
     def append_assistant(
-        self, content: str, ts: str = "", *, run_id: str = "", is_error: bool = False
+        self,
+        content: str,
+        ts: str = "",
+        *,
+        run_id: str = "",
+        is_error: bool = False,
+        redactions: list[dict[str, Any]] | None = None,
     ) -> str:
         """Append an assistant turn and return its id. ``is_error`` marks a row the
-        panel draws as a notice, the way the frame that announced it did."""
+        panel draws as a notice, the way the frame that announced it did;
+        ``redactions`` are the credential records its placeholders need."""
         entry = self._entry("assistant", content, ts, run_id)
         if is_error:
             entry["is_error"] = True
+        if redactions:
+            entry["redactions"] = redactions
         self.messages.append(entry)
         return str(entry["id"])
 

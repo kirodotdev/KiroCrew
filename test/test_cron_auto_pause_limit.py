@@ -28,6 +28,13 @@ from kiro_crew.cron_service.model import (
     validate_auto_pause_after_failures,
 )
 from kiro_crew.cron_service.schedule import compute_next_run_ts, is_due, next_wake_secs
+from kiro_crew.cron_service.store import _CRONS_FILE
+
+# ``add_job`` imports this module on first use, and it binds ``sel`` by name at import.
+# Imported here, before any test below replaces ``kiro_crew.sel.sel``, so that binding is
+# the real accessor; bound to a test's stand-in it outlives the test, and the next import
+# of the ``chat_folders`` facade in the process refuses a family that disagrees on ``sel``.
+from kiro_crew.dashboard import chat_folders_paths  # noqa: F401
 from kiro_crew.mcp_cron import _call_tool_inner, _call_tool_locally, _list_tools
 from kiro_crew.validation import MCP_CRON_SCHEMAS, ValidationError, validate_tool_args
 
@@ -167,8 +174,8 @@ class TestNeverPauseBackoff:
         assert nxt is not None and nxt >= job.failure_backoff_until()
 
     def _quarter_hourly_failing(self) -> CronJob:
-        # Last run 08:40 UTC; 7 failures put the backoff end on the 09:00 slot.
-        job = self._failing(7, last=datetime(2026, 10, 26, 8, 40, tzinfo=timezone.utc).timestamp())
+        # Last run 08:00 UTC; 9 failures put the backoff end on the 09:00 slot.
+        job = self._failing(9, last=datetime(2026, 10, 26, 8, 0, tzinfo=timezone.utc).timestamp())
         job.schedule = CronSchedule(kind="cron", cron_expr="*/15 * * * *")
         job.timezone = "UTC"
         return job
@@ -180,20 +187,23 @@ class TestNeverPauseBackoff:
         assert is_due(job, until)
         assert compute_next_run_ts(job, job.last_run_ts + 60) == until
 
-    def test_cron_display_keeps_the_minute_a_fractional_backoff_end_falls_in(self) -> None:
-        # A cron run's last_run_ts is its completion time, so the end is rarely whole.
+    @pytest.mark.parametrize("took", (0.5, 61, 14 * 60))
+    def test_a_cron_backoff_counts_from_the_slot_of_the_last_run(self, took: float) -> None:
+        # A cron run's last_run_ts is its completion time.
         job = self._quarter_hourly_failing()
-        job.last_run_ts += 0.5  # backoff now ends half a second into the 09:00 slot
-        until = job.failure_backoff_until()
-        nxt = compute_next_run_ts(job, job.last_run_ts + 60)
-        assert nxt == until and is_due(job, nxt)
+        job.last_run_ts += took
+        until = datetime(2026, 10, 26, 9, 0, tzinfo=timezone.utc).timestamp()
+        assert job.failure_backoff_until() == until
+        assert not is_due(job, until - 1) and is_due(job, until)
+        assert compute_next_run_ts(job, job.last_run_ts + 1) == until
+        # A tick that comes after that minute still runs it.
+        assert is_due(job, until + 70, until - 20)
 
     def test_a_late_backoff_end_in_a_matching_minute_is_woken_on_and_shown(self) -> None:
-        # Ends 45 s into the 09:00 slot: past both the boundary wake and the 30 s poll.
+        # A usage limit resets 45 s into 09:00: past both the boundary wake and the 30 s poll.
         job = self._quarter_hourly_failing()
-        job.last_run_ts += 45
-        until = job.failure_backoff_until()
-        assert until == datetime(2026, 10, 26, 9, 0, 45, tzinfo=timezone.utc).timestamp()
+        until = datetime(2026, 10, 26, 9, 0, 45, tzinfo=timezone.utc).timestamp()
+        job.limit_hold_until = until
         assert not is_due(job, until - 15) and is_due(job, until)
         assert compute_next_run_ts(job, job.last_run_ts + 60) == until
         assert next_wake_secs([job], set(), until - 15) == pytest.approx(15)
@@ -202,15 +212,15 @@ class TestNeverPauseBackoff:
 
     def test_a_backoff_end_between_slots_adds_no_wake(self) -> None:
         job = self._quarter_hourly_failing()
-        job.last_run_ts += 5 * 60  # ends 09:05; the 08:45 boundary wake stays first
-        now = datetime(2026, 10, 26, 8, 46, tzinfo=timezone.utc).timestamp()
+        job.consecutive_failures = 5  # ends 08:05; the 08:15 boundary wake stays first
+        now = datetime(2026, 10, 26, 8, 1, tzinfo=timezone.utc).timestamp()
         assert next_wake_secs([job], set(), now) == pytest.approx(14 * 60)
 
     def test_cron_display_moves_a_backoff_end_between_slots_to_the_next_slot(self) -> None:
         job = self._quarter_hourly_failing()
-        job.last_run_ts += 5 * 60  # backoff now ends at 09:05, between slots
+        job.consecutive_failures = 5  # backoff now ends at 08:05, between slots
         nxt = compute_next_run_ts(job, job.last_run_ts + 60)
-        assert nxt == datetime(2026, 10, 26, 9, 15, tzinfo=timezone.utc).timestamp()
+        assert nxt == datetime(2026, 10, 26, 8, 15, tzinfo=timezone.utc).timestamp()
 
     def test_cron_display_on_a_skipped_backoff_end_date_moves_to_the_next_allowed_date(
         self,
@@ -222,11 +232,12 @@ class TestNeverPauseBackoff:
         assert is_due(job, nxt)
 
     def test_cron_display_with_an_out_of_range_backoff_end_has_no_next_run(self) -> None:
-        # A millisecond last_run_ts puts the backoff end past the year datetime can hold.
+        # A last run at 23:40 on the last day datetime can hold puts the backoff end
+        # past it. (A millisecond last_run_ts lies ahead of now, so it counts no
+        # backoff: see test_cron_clock_step_back.)
         job = self._quarter_hourly_failing()
-        now = job.last_run_ts + 60
-        job.last_run_ts *= 1000
-        assert compute_next_run_ts(job, now) is None
+        job.last_run_ts = datetime(9999, 12, 31, 23, 40, tzinfo=timezone.utc).timestamp()
+        assert compute_next_run_ts(job, job.last_run_ts + 60) is None
 
     def test_cron_display_without_backoff_stays_strictly_future(self) -> None:
         job = self._quarter_hourly_failing()
@@ -381,7 +392,7 @@ class TestStore:
         again = CronService(base_dir=tmp_path)
         again._load()
         assert again.get_job(job.id).auto_pause_after_failures == _AUTO_PAUSE_THRESHOLD
-        assert "auto_pause_after_failures" not in (tmp_path / "crons.json").read_text(
+        assert "auto_pause_after_failures" not in (tmp_path / _CRONS_FILE).read_text(
             encoding="utf-8"
         )
 

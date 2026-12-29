@@ -28,6 +28,9 @@ if TYPE_CHECKING:
         ensure_channel_folder,
         is_direct_local_request,
         live,
+        load_channel_config,
+        logger,
+        run_channel_read,
         run_to_completion,
         stored_folder_name,
     )
@@ -35,29 +38,28 @@ if TYPE_CHECKING:
 
 async def api_teams_config_get(request: web.Request) -> web.Response:
     """GET /api/teams/config — read Teams channel status + config summary."""
+    # A channel's settings are the owner's: only the owner or a teammate reads them.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "teams.config.read")
+    if owner_denied is not None:
+        return owner_denied
     from kiro_crew.config.loader import (  # noqa: F811
         CRED_MICROSOFT_APP_ID,
         CRED_MICROSOFT_APP_PASSWORD,
         CRED_MICROSOFT_APP_TENANT_ID,
-        KiroCrewConfig,
     )
 
     # Deferred for the same reason as in api_teams_activity: importing the client
     # probes for the optional PyJWT, which must not happen on the boot path.
     from kiro_crew.teams.client import HAS_JWT  # noqa: F811
 
-    cfg = KiroCrewConfig.load()
-    # Off-loop: a secret:// reference is read and decrypted from the vault.
-    # propagate=False: a post-boot dashboard read must not re-seed os.environ,
-    # or a worker-thread setdefault could restore a credential the live watcher
-    # just popped. Boot owns the one propagation; the live applier owns mutations
-    # after it.
-    creds = await asyncio.to_thread(cfg.load_credentials, propagate=False)
+    cfg, creds = await load_channel_config()
     # Off-loop too: find_spec and the PEP 668 marker check touch the filesystem.
     # find_spec locates PyJWT without importing it, so this keeps the boot-path
     # rule above.
-    sdk_installed, sdk_supported, sdk_command = await asyncio.to_thread(
-        _channel_sdk_status, "teams"
+    sdk_installed, sdk_supported, sdk_command = await run_channel_read(
+        lambda: _channel_sdk_status("teams")
     )
     tc = cfg.teams
     # Credential resolution mirrors the boot path (``_hoist_teams`` in
@@ -136,6 +138,7 @@ async def _validate_teams_app_credentials(
     """
     import aiohttp  # noqa: F811
 
+    from kiro_crew.http_proxy import resolve_proxy  # noqa: F811
     from kiro_crew.teams.client import (  # noqa: F811
         _TOKEN_SCOPE,
         _TOKEN_URL_TMPL,
@@ -147,10 +150,12 @@ async def _validate_teams_app_credentials(
     # teams.client so the pre-store check and the running channel cannot disagree
     # about which authority a blank tenant means.
     authority = tenant_id.strip() or TEAMS_MULTITENANT_AUTHORITY
+    url = _TOKEN_URL_TMPL.format(tenant=authority)
     timeout = aiohttp.ClientTimeout(total=_TOKEN_VERIFY_TIMEOUT)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.post(
-            _TOKEN_URL_TMPL.format(tenant=authority),
+            url,
+            proxy=resolve_proxy(url),
             data={
                 "grant_type": "client_credentials",
                 "client_id": app_id,
@@ -211,9 +216,13 @@ async def _teams_config_save(request: web.Request) -> web.Response:
             error=msg,
         )
 
-    def _deny(msg: str, status: int = 400) -> web.Response:
+    def _deny(msg: str, status: int = 400, *, code: str = "") -> web.Response:
         _audit_denial(msg)
-        return web.json_response({"error": msg}, status=status)
+        # ``code`` is optional so the existing denials keep their exact bodies.
+        payload: dict[str, str] = {"error": msg}
+        if code:
+            payload["code"] = code
+        return web.json_response(payload, status=status)
 
     def _reject(code: str, msg: str) -> web.Response:
         """Reject with a machine-readable ``code``; ``msg`` is advisory prose.
@@ -225,6 +234,13 @@ async def _teams_config_save(request: web.Request) -> web.Response:
         """
         _audit_denial(msg)
         return web.json_response({"error": msg, "code": code}, status=400)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "teams.config.update")
+    if owner_denied is not None:
+        return owner_denied
 
     # Remote sessions are read-only: a remote/tunneled session cannot alter
     # channel access or plant the Azure Bot secret.
@@ -294,6 +310,21 @@ async def _teams_config_save(request: web.Request) -> web.Response:
             staged["session_folder"] = clean_session_folder(body.get("session_folder"))
         except ValueError as exc:
             return _deny(str(exc))
+
+    # 409, nothing verified or written, when config.local.json sets a key this
+    # save changes to another value: the overlay would keep its own in force.
+    # The credential and access fields are not checked here.
+    from kiro_crew.dashboard.channel_overlay import overlay_owned_key, overlay_owned_response
+
+    checked = ("enabled", "soft_threshold_pct", "hard_threshold_pct", "session_folder")
+    owned = await asyncio.to_thread(
+        overlay_owned_key,
+        "teams",
+        {key: staged[key] for key in checked if key in staged},
+    )
+    if owned:
+        _audit_denial(f"teams.{owned}=overlay_owned")
+        return overlay_owned_response(f"teams.{owned}")
 
     # ── Phase 1.5: verify the app credentials against Azure AD before storing.
     # Runs whenever any part of the credential triple changes: a mistyped App ID
@@ -566,6 +597,13 @@ async def _teams_config_save(request: web.Request) -> web.Response:
                     await _cfg_write.commit()
                 except ConfigReadError:
                     return _deny("config.json is corrupt", status=500)
+                except OSError:
+                    # Full disk, read-only storage: the atomic write left the file as
+                    # it was, so this is a refusal the caller can report and retry.
+                    logger.warning("teams config save: config.json write failed", exc_info=True)
+                    return _deny(
+                        "failed to write config file", status=500, code="config_write_failed"
+                    )
                 except _ThresholdPairInverted:
                     return _reject(
                         "threshold_pct_inverted",

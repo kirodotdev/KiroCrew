@@ -11,13 +11,17 @@ answered.
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from cron_gateway_integration_helpers import _make_gw_for_llm, _make_llm_job, _run_llm_callback
 
+from kiro_crew.cron_service.fields import cancelled_wait_raises
 from kiro_crew.llm_helpers import LLMEvent
 from kiro_crew.slack.handler import _build_approval_blocks, _PendingApproval
+from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory")
 
@@ -42,14 +46,15 @@ def _gateway():
     gw._cfg.hooks = MagicMock()
     gw._cfg.hooks.get = MagicMock(return_value=[])
     gw._approval_mode = None
+    gw._background_tasks = set()
     return gw
 
 
-def _event() -> LLMEvent:
+def _event(title: str = "Running: @notes-mcp/write_doc") -> LLMEvent:
     return LLMEvent(
         kind="permission_request",
         request_id="req1",
-        title="Running: @notes-mcp/write_doc",
+        title=title,
         tool_input='{"doc": "weekly.md"}',
     )
 
@@ -60,13 +65,17 @@ def _answered(outcome: str) -> _PendingApproval:
     return pending
 
 
-async def _ask(gw, outcome: str = "approved", requester: str = REQUESTER) -> bool:
+async def _ask(
+    gw, outcome: str = "approved", requester: str = REQUESTER, *, event: LLMEvent | None = None
+) -> bool:
     with (
         patch("kiro_crew.slack.handler.is_yolo_mode", return_value=False),
         patch("kiro_crew.slack.handler._PendingApproval", return_value=_answered(outcome)),
     ):
         approve = gw._interactive_approval("cron", requester=requester)
-        return await approve(_event(), "")
+        said = await approve(event or _event(), "")
+        await asyncio.gather(*gw._background_tasks)  # the card's own update
+        return said
 
 
 def _texts(blocks: list[dict]) -> list[str]:
@@ -76,6 +85,16 @@ def _texts(blocks: list[dict]) -> list[str]:
         if block["type"] == "context"
         for element in block["elements"]
     ]
+
+
+@pytest.mark.asyncio
+async def test_notification_and_answer_show_title_mentions_literally():
+    gw = _gateway()
+    await _ask(gw, event=_event("Ask <@U123> & <!here>"))
+    fallback = gw.slack.post_blocks.await_args.args[2]
+    resolved = gw.slack.update_message.await_args.kwargs["text"]
+    for text in (fallback, resolved):
+        assert "Ask &lt;@U123&gt; &amp; &lt;!here&gt;" in text
 
 
 @pytest.mark.asyncio
@@ -107,6 +126,53 @@ async def test_the_answered_card_keeps_the_requester(outcome: str, status: str) 
 
 
 @pytest.mark.asyncio
+async def test_a_slow_slack_does_not_hold_the_answer_up() -> None:
+    gw = _gateway()
+    slack_answers = asyncio.Event()
+    gw.slack.update_message = AsyncMock(side_effect=lambda *_a, **_k: slack_answers.wait())
+    with (
+        patch("kiro_crew.slack.handler.is_yolo_mode", return_value=False),
+        patch("kiro_crew.slack.handler._PendingApproval", return_value=_answered("approved")),
+    ):
+        assert await gw._interactive_approval("cron")(_event(), "") is True
+    (update,) = gw._background_tasks
+    assert not update.done()
+    slack_answers.set()
+    await update
+    assert not gw._background_tasks
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_wait_closes_the_slack_card() -> None:
+    gw = _gateway()
+    dashboard = gw.dashboard_state = MagicMock()
+    dashboard_ends = asyncio.Event()
+
+    async def on_the_dashboard(*_args, **_kw):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            dashboard_ends.set()
+
+    dashboard.request_approval = on_the_dashboard
+    pending = _PendingApproval(provider=None, request_id="req1")  # type: ignore[arg-type]
+    with (
+        patch("kiro_crew.slack.handler.is_yolo_mode", return_value=False),
+        patch("kiro_crew.slack.handler._PendingApproval", return_value=pending),
+    ):
+        asking = asyncio.ensure_future(gw._interactive_approval("subagent")(_event(), ""))
+        await async_wait_until(lambda: gw.slack.post_blocks.await_count == 1)
+        asking.cancel()
+        await asyncio.wait({asking})
+    assert asking.cancelled()
+    await asyncio.gather(*gw._background_tasks)
+    text = gw.slack.update_message.await_args.kwargs["text"]
+    assert text == "🔐 *Running: @notes-mcp/write_doc* — Closed"
+    await await_until(dashboard_ends)
+    dashboard.resolve_approval.assert_not_called()  # nobody decided
+
+
+@pytest.mark.asyncio
 async def test_no_requester_leaves_the_card_as_it_was() -> None:
     gw = _gateway()
 
@@ -124,7 +190,7 @@ async def test_a_job_name_cannot_inject_slack_markup_or_leak_a_secret() -> None:
     """A job name is user-authored: Slack would parse ``<!channel>`` as a mention,
     and a token pasted into a name must not be posted."""
     gw = _gateway()
-    token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    token = github_classic(seed=74)
 
     await _ask(gw, requester=f"cron job <!channel> {token} (j1)")
 
@@ -177,7 +243,10 @@ async def test_a_single_agent_cron_passes_its_name_id_and_agent() -> None:
     await _run_llm_callback(gw, job)
 
     gw._interactive_approval.assert_any_call(
-        "cron", requester="cron job de322632, agent doc-writer: backfill-weekly-doc"
+        "cron",
+        requester="cron job de322632, agent doc-writer: backfill-weekly-doc",
+        # A wait its deadline cancels raises, rather than answering as a refusal.
+        on_host_decision=cancelled_wait_raises,
     )
 
 
@@ -190,3 +259,5 @@ async def test_each_step_of_a_sequence_names_its_own_agent() -> None:
 
     requested = [c.kwargs.get("requester") for c in gw._interactive_approval.call_args_list]
     assert requested == ["cron job s1, agent seq-a: relay", "cron job s1, agent seq-b: relay"]
+    hosts = [c.kwargs.get("on_host_decision") for c in gw._interactive_approval.call_args_list]
+    assert hosts == [cancelled_wait_raises, cancelled_wait_raises]

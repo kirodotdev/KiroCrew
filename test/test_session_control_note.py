@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
+from session_once_helpers import without_once_fields
 
 from kiro_crew.context_assembly.markers import neutralize_background_context_frame
 from kiro_crew.dashboard import chat_runner
@@ -299,7 +300,7 @@ async def test_a_note_held_across_a_restart_is_read_unless_its_session_left_reac
         persisted[0]["context"]["admission"][sc.QUEUED_CONTAINMENT_META_KEY].pop("workspace")
     child.task = None
     child._deferred_notes = sanitize_restored_deferred_notes(persisted)
-    child.flush_deferred_notes()
+    child.flush_deferred_notes(markers_only=False)
     if change == "workspace":
         child.workspace = "other-workspace"
     if change in ("forged_mirror", "workspace_lost"):
@@ -366,7 +367,6 @@ async def test_an_app_note_under_the_set_note_label_is_plain_context(tmp_path):
 
     state = _make_state(tmp_path)
     slot = state.get_or_create_slot("chat-2")
-    state.sessions.set_mirror_link(slot_history_key(slot), ChannelLink("discord", channel_id="123"))
     app = web.Application()
     app["state"] = state
     app.router.add_post("/api/chat/slots/{slot}/note", api_chat_slot_note)
@@ -379,6 +379,8 @@ async def test_an_app_note_under_the_set_note_label_is_plain_context(tmp_path):
         assert resp.status == 200, await resp.text()
 
     assert [("admission" in entry) for entry in slot._pending_context] == [False]
+    # Linked after the POST: a note to an already-linked session seats no context half.
+    state.sessions.set_mirror_link(slot_history_key(slot), ChannelLink("discord", channel_id="123"))
     chat_runner.drop_session_notes_out_of_reach(state, slot)
 
     assert "Nightly build passed." in chat_runner.drain_pending_context(slot)
@@ -412,6 +414,6 @@ def test_the_tool_sends_the_verified_key_and_reports_the_outcome(resp, expected)
     out, (sent,) = _tool_call(resp)
 
     assert sent.path == "/api/session-control/set-note"
-    assert sent.body == {"target": "chat-2", "note": "The build is green."}
+    assert without_once_fields(sent.body) == {"target": "chat-2", "note": "The build is green."}
     assert sent.session_key == _VERIFIED
     assert expected in out

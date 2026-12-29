@@ -26,6 +26,7 @@ from kiro_crew.dashboard.chat_utils import (
     SLASH_COMMAND_DESCRIPTIONS,
 )
 from kiro_crew.providers.acp import AcpProvider
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 @pytest.fixture(autouse=True)
@@ -295,7 +296,7 @@ class TestSessionAdvertisedCommands:
 
     @pytest.mark.asyncio
     async def test_an_advertised_description_reaches_the_menu_scrubbed(self):
-        token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+        token = github_classic(seed=408)
         frame = copy.deepcopy(_ADVERTISED)
         frame["params"]["update"]["availableCommands"][1]["description"] = f"Post with {token}"
         payload, _ = await _get_for_slot(await _provider_after_frame(frame=frame))
@@ -305,9 +306,10 @@ class TestSessionAdvertisedCommands:
         assert description.startswith("Post with ")
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("case", ["no slot", "replaced session", "foreign app", "kiro"])
+    @pytest.mark.parametrize("case", ["no slot", "replaced session", "foreign app", "kiro", "kas"])
     async def test_the_list_stays_with_its_own_session(self, case):
-        provider = await _provider_after_frame("" if case == "kiro" else "claude")
+        """A KAS session keeps its list for the slash gate only, never for the menu."""
+        provider = await _provider_after_frame({"kiro": "", "kas": "kas"}.get(case, "claude"))
         if case == "replaced session":
             provider._client._session_id = "claude-session-2"
         payload, _ = await _get_for_slot(

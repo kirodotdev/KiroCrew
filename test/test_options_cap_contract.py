@@ -41,7 +41,6 @@ import time
 from typing import Any, Callable
 
 import pytest
-from redaction_structured_cases import aws_secret
 
 from kiro_crew.messaging.renderer import (
     apply_options_cap,
@@ -50,10 +49,12 @@ from kiro_crew.messaging.renderer import (
     split_options_trailer,
 )
 from kiro_crew.messaging.transport import TransportCapabilities
+from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 
-# A 40-character AWS secret the credential plan redacts, and its two halves for the
-# split-on-screen cases.
-_KEY = aws_secret(seed=35)
+# A Slack bot token the credential plan redacts, and its two halves for the
+# split-on-screen cases. Not a bare 40-character run (visible by design), and no
+# ``_`` in it, which the display form drops as markup.
+_KEY = SAMPLE_SLACK_BOT_TOKEN
 _HEAD, _TAIL = _KEY[:12], _KEY[12:]
 
 #: channel_type -> the test class below that pins its enforcement.
@@ -479,26 +480,24 @@ class TestOnlyOneTrailerParseExists:
             f"hide_partial= to messaging.renderer.split_options_trailer: {sorted(offenders)}"
         )
 
-    def test_only_the_shared_helper_and_slack_split_the_choice_group(self) -> None:
-        # Slack and the dashboard keep their own because their GRAMMAR differs
-        # (OPTIONS_RE_LINE, end-of-line). The dashboard's ``_parse_options``
-        # always re-derived this split; the named-``labels`` spelling merely
-        # makes it visible to this needle.
-        allowed = {
-            "messaging/renderer.py",
-            "slack/format.py",
-            "dashboard/state_parts/slot_transcript.py",
-        }
-        offenders = self._hits('group("labels").split("|")') - allowed
+    def test_no_reader_splits_the_choice_group_itself(self) -> None:
+        # Every reader, whatever its grammar, splits through ``option_labels`` so
+        # the pipe-else-comma rule cannot drift from the web's ``optionsOf``.
+        offenders = self._hits('group("labels").split(')
         assert not offenders, (
             "these re-derive the choice split instead of calling "
-            f"messaging.renderer.split_options_trailer: {sorted(offenders)}"
+            f"option_marker_scan.option_labels: {sorted(offenders)}"
         )
 
     def test_the_ratchet_is_not_vacuous(self) -> None:
         """A grep that matches nothing would make both checks pass forever."""
         assert "messaging/renderer.py" in self._hits('rfind("[OPTIONS")')
-        assert "messaging/renderer.py" in self._hits('group("labels").split("|")')
+        assert self._hits("option_labels(") >= {
+            "messaging/renderer.py",
+            "slack/format.py",
+            "dashboard/state_parts/slot_transcript.py",
+            "constants.py",
+        }
 
 
 class TestRenderOptionsAsText:
@@ -668,7 +667,7 @@ class TestZeroWidgetChannelEnforcement:
         assert rendered != self.EXPECTED
 
     #: WeCom keeps a LOCAL variant of the helper and hides an unfinished marker
-    #: instead of keeping it. That is a defensible choice for the one zero-widget
+    #: until its sealed frame keeps it. That is a defensible choice for the one zero-widget
     #: channel that STREAMS — its next frame replaces the bubble, so a partial
     #: marker is a transient flash rather than the permanent loss it would be for
     #: a channel that only ever sends the sealed answer. The shared helper keeps
@@ -689,7 +688,7 @@ class TestSlackEnforcement:
         return [f"Choice {i}" for i in range(1, n + 1)]
 
     def test_widget_caps_at_declared_and_overflow_is_visible(self) -> None:
-        from kiro_crew.slack.format import build_options_blocks
+        from kiro_crew.slack.format import OPTIONS_ACTION_PREFIX, build_options_blocks
         from kiro_crew.slack.transport import SLACK_CAPABILITIES
 
         n = SLACK_CAPABILITIES.max_buttons
@@ -699,7 +698,7 @@ class TestSlackEnforcement:
             for b in blocks
             if b["type"] == "actions"
             for el in b["elements"]
-            if el["type"] == "button"
+            if el["action_id"].startswith(OPTIONS_ACTION_PREFIX)
         ]
         assert len(buttons) == n
         overflow = next(b for b in blocks if b["type"] == "context")
@@ -741,8 +740,9 @@ class TestSlackEnforcement:
         blocks = build_options_blocks(huge)
         ctx = [b for b in blocks if b["type"] == "context"]
         assert len(ctx) <= 4, "block budget must be bounded"
-        # Two rows of buttons (the cap is ten, five to a row) plus the context.
-        assert len(blocks) <= 6
+        # Two rows of choices (the cap is ten, five to a row), the Choose several
+        # row, plus the context.
+        assert len(blocks) <= 7
         marker = ctx[-1]["elements"][0]["text"]
         assert "omitted" in marker
         # The marker counts what was dropped — no silent loss.
@@ -847,7 +847,13 @@ class TestDiscordEnforcement:
 
         asyncio.run(_go())
         comps = cli.final_components()
-        labels = [b["label"] for row in comps for b in row["components"]]
+        # Past 20 choices Discord offers them as string selects, 25 to a menu.
+        labels = [
+            option["label"]
+            for row in comps
+            for c in row["components"]
+            for option in (c["options"] if c["type"] == 3 else [c])
+        ]
         assert len(labels) == n
         final = cli.final_text()
         assert f"{n + 1}. Choice {n + 1}" in final

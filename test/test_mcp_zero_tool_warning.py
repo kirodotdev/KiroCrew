@@ -266,7 +266,7 @@ class TestStartWarning:
             asyncio.run(_provider(client)._note_zero_tool_servers())
         assert client.calls == ["/mcp"]
         assert client.report.no_tools == ()
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == acp_provider.logger.name]
 
     def test_a_failing_command_never_fails_the_start(self, spec_all):
         client = _FakeClient({"/mcp": RuntimeError("backend gone")})
@@ -282,7 +282,7 @@ class TestStartWarning:
         with caplog.at_level(logging.WARNING, logger=acp_provider.logger.name):
             asyncio.run(_provider(client)._note_zero_tool_servers())
         assert client.report.no_tools == ()
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == acp_provider.logger.name]
 
     def test_under_deferral_a_zero_toolcount_server_is_recorded(self, spec_all):
         mcp = _mcp(("empty", "running", 0), ("dup-alpha", "running", 1))

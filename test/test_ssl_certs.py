@@ -11,6 +11,7 @@ import pytest
 from conftest import forget_env_at_teardown
 from kiro_crew import _ssl_compat
 from kiro_crew._ssl_compat import _CA_CANDIDATES, _ensure_ssl_certs
+from kiro_crew.testing.module_table import load_private_copy, patched_sys_modules
 
 # The provenance markers, one per exported variable. The names are a contract
 # (a successor reads them from an environment a predecessor wrote), so they
@@ -19,16 +20,86 @@ _SSL_MARKER = "KIROCREW_EXPORTED_SSL_CERT_FILE"
 _REQUESTS_MARKER = "KIROCREW_EXPORTED_REQUESTS_CA_BUNDLE"
 _MARKERS = (_SSL_MARKER, _REQUESTS_MARKER)
 
+#: Before the autouse fixture replaces it.
+_REAL_KEEPS_A_CONTEXT = _ssl_compat._requests_keeps_a_context
+
 
 @pytest.fixture(autouse=True)
 def _reset_ssl_bootstrap(monkeypatch):
     """Keep tests independent and file-bootstrap cases platform-neutral."""
     monkeypatch.setattr(_ssl_compat, "_TRUSTSTORE_INJECTED", False)
+    # truststore's own injection, whatever this worker has loaded: the shortcut writes
+    # ``ssl.SSLContext`` for the whole process (``TestInjectionWithoutTheHttpClients``).
+    monkeypatch.setattr(_ssl_compat, "_requests_keeps_a_context", lambda: True)
     monkeypatch.setattr(sys, "platform", "linux")
     # _ensure_ssl_certs() WRITES these three variables. A plain delenv(raising=False)
     # on a key that is absent records no undo, so the value the code exports would
     # outlive the test and pre-empt every later bootstrap on this worker.
     forget_env_at_teardown(monkeypatch, "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", *_MARKERS)
+
+
+class TestInjectionWithoutTheHttpClients:
+    """``_inject_into_ssl`` loads ``requests`` and ``urllib3`` for nobody.
+
+    truststore gives its class to ``ssl`` and then loads both to hand it to them too. A
+    copy loaded later takes it from ``ssl``, so neither is loaded only for that, unless the
+    installed ``requests`` keeps a context of its own that only the full injection replaces.
+    """
+
+    #: Stands in for ``requests/adapters.py``: with and without the kept context.
+    ADAPTERS = {True: "_preloaded_ssl_context = create_urllib3_context()\n", False: "x = 1\n"}
+
+    def _inject(
+        self, monkeypatch, tmp_path, *, keeps: bool, loaded: tuple[str, ...] = ()
+    ) -> tuple[MagicMock, object, object]:
+        import importlib.machinery
+        import importlib.util
+        import ssl
+
+        package = tmp_path / "requests"
+        package.mkdir()
+        (package / "adapters.py").write_text(self.ADAPTERS[keeps], encoding="utf-8")
+        spec = importlib.machinery.ModuleSpec("requests", None, origin=str(package / "__init__.py"))
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name: spec)
+        monkeypatch.setattr(_ssl_compat, "_requests_keeps_a_context", _REAL_KEEPS_A_CONTEXT)
+        for name in ("requests", "urllib3"):
+            if name in loaded:
+                monkeypatch.setitem(sys.modules, name, MagicMock())
+            else:
+                monkeypatch.delitem(sys.modules, name, raising=False)
+        full, context = MagicMock(), type("SSLContext", (), {})
+        trust = type("T", (), {"inject_into_ssl": staticmethod(full), "SSLContext": context})
+        monkeypatch.setattr(_ssl_compat, "truststore", trust)
+        monkeypatch.setattr(ssl, "SSLContext", ssl.SSLContext)  # put back at teardown
+        _ssl_compat._inject_into_ssl()
+        return full, context, ssl.SSLContext
+
+    def test_neither_is_loaded_only_to_be_patched(self, monkeypatch, tmp_path):
+        full, context, now = self._inject(monkeypatch, tmp_path, keeps=False)
+        full.assert_not_called()
+        assert now is context
+        assert not {"requests", "urllib3"} & sys.modules.keys()
+
+    @pytest.mark.parametrize("name", ["requests", "urllib3"])
+    def test_one_already_loaded_gets_the_full_injection(self, monkeypatch, tmp_path, name):
+        full, _context, _now = self._inject(monkeypatch, tmp_path, keeps=False, loaded=(name,))
+        full.assert_called_once_with()
+
+    def test_a_requests_that_keeps_a_context_gets_the_full_injection(self, monkeypatch, tmp_path):
+        full, _context, _now = self._inject(monkeypatch, tmp_path, keeps=True)
+        full.assert_called_once_with()
+
+    def test_a_requests_whose_source_cannot_be_read_gets_the_full_injection(
+        self, monkeypatch, tmp_path
+    ):
+        import importlib.machinery
+        import importlib.util
+
+        spec = importlib.machinery.ModuleSpec("requests", None, origin=str(tmp_path / "gone.pyc"))
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name: spec)
+        assert _REAL_KEEPS_A_CONTEXT() is True
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+        assert _REAL_KEEPS_A_CONTEXT() is False
 
 
 class TestEnsureSslCerts:
@@ -124,7 +195,7 @@ class TestEnsureSslCerts:
         with (
             patch("ssl.get_default_verify_paths", return_value=mock_paths),
             patch("kiro_crew._ssl_compat._CA_CANDIDATES", candidates),
-            patch.dict("sys.modules", {"certifi": None}),
+            patched_sys_modules({"certifi": None}),
         ):
             _ensure_ssl_certs()
 
@@ -148,7 +219,7 @@ class TestEnsureSslCerts:
         with (
             patch("ssl.get_default_verify_paths", return_value=mock_paths),
             patch("kiro_crew._ssl_compat._CA_CANDIDATES", candidates),
-            patch.dict("sys.modules", {"certifi": mock_certifi}),
+            patched_sys_modules({"certifi": mock_certifi}),
         ):
             _ensure_ssl_certs()
 
@@ -179,6 +250,8 @@ class TestEnsureSslCerts:
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.delenv("SSL_CERT_FILE", raising=False)
         monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+        inject = MagicMock()
+        monkeypatch.setattr(_ssl_compat, "truststore", type("T", (), {"inject_into_ssl": inject})())
 
         mock_paths = type("P", (), {"cafile": None, "capath": None})()
 
@@ -192,12 +265,35 @@ class TestEnsureSslCerts:
         with (
             patch("ssl.get_default_verify_paths", return_value=mock_paths),
             patch("kiro_crew._ssl_compat._CA_CANDIDATES", (str(existing_candidate),)),
-            patch.dict("sys.modules", {"certifi": mock_certifi}),
+            patched_sys_modules({"certifi": mock_certifi}),
         ):
             _ensure_ssl_certs()
 
         import os
 
+        assert os.environ.get("SSL_CERT_FILE") is None
+        assert os.environ.get("REQUESTS_CA_BUNDLE") is None
+
+    def test_win32_injects_system_trust_for_this_process(self, monkeypatch):
+        """In-process clients on win32 verify through the Windows certificate store.
+
+        ``requests`` and botocore load certifi's bundle, so without the injection
+        a root only the Windows ROOT store holds (a TLS-inspecting proxy's) fails
+        in them while CPython's default context in the same process trusts it.
+        The injection is process-local: children still see no export.
+        """
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+        monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+        inject = MagicMock()
+        monkeypatch.setattr(_ssl_compat, "truststore", type("T", (), {"inject_into_ssl": inject})())
+
+        _ensure_ssl_certs()
+
+        import os
+
+        inject.assert_called_once_with()
+        assert _ssl_compat._TRUSTSTORE_INJECTED is True
         assert os.environ.get("SSL_CERT_FILE") is None
         assert os.environ.get("REQUESTS_CA_BUNDLE") is None
 
@@ -213,6 +309,8 @@ class TestEnsureSslCerts:
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setenv("SSL_CERT_FILE", r"C:\corp\ca-bundle.pem")
         monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+        inject = MagicMock()
+        monkeypatch.setattr(_ssl_compat, "truststore", type("T", (), {"inject_into_ssl": inject})())
 
         _ensure_ssl_certs()
 
@@ -220,6 +318,7 @@ class TestEnsureSslCerts:
 
         assert os.environ["SSL_CERT_FILE"] == r"C:\corp\ca-bundle.pem"
         assert os.environ.get("REQUESTS_CA_BUNDLE") is None
+        inject.assert_not_called()
 
     def test_cafile_missing_on_disk_falls_through(self, monkeypatch, tmp_path):
         """If cafile is set but the file doesn't exist, should fall through to candidates."""
@@ -249,9 +348,8 @@ class TestEnsureSslCerts:
         assert "/etc/pki/tls/certs/ca-bundle.crt" in _CA_CANDIDATES
         assert "/etc/ssl/certs/ca-certificates.crt" in _CA_CANDIDATES
 
-    def test_cli_invokes_ensure_ssl_certs(self):
-        """Reloading cli.py must trigger _ensure_ssl_certs()."""
-        import importlib
+    def test_cli_invokes_ensure_ssl_certs(self, monkeypatch):
+        """Importing cli.py must trigger _ensure_ssl_certs()."""
         from unittest.mock import MagicMock
         from unittest.mock import patch as _patch
 
@@ -261,9 +359,7 @@ class TestEnsureSslCerts:
             _patch("kiro_crew._ssl_compat._ensure_ssl_certs", mock_fn),
             _patch("kiro_crew._llama_lib_path.drop_inherited_lib_path", mock_drop),
         ):
-            import kiro_crew.cli
-
-            importlib.reload(kiro_crew.cli)
+            load_private_copy("kiro_crew.cli", "_ssl_certs_probe_cli", monkeypatch)
         mock_fn.assert_called()
 
     def test_macos_injects_system_trust(self, monkeypatch, tmp_path):
@@ -338,7 +434,7 @@ class TestEnsureSslCerts:
 
         with (
             patch.object(_ssl_compat, "truststore", mock_truststore),
-            patch.dict(sys.modules, {"certifi": mock_certifi}),
+            patched_sys_modules({"certifi": mock_certifi}),
             patch("ssl.get_default_verify_paths", return_value=mock_paths),
             patch("kiro_crew._ssl_compat._CA_CANDIDATES", ("/nonexistent/a.pem",)),
         ):
@@ -393,15 +489,13 @@ class TestEnsureSslCerts:
         assert _ssl_compat._TRUSTSTORE_INJECTED is False
         assert "falling back" in caplog.text
 
-    def test_gatewayd_invokes_ensure_ssl_certs(self):
+    def test_gatewayd_invokes_ensure_ssl_certs(self, monkeypatch):
         """The separate gateway process must install process-local trust."""
-        import importlib
-
         mock_fn = MagicMock()
         with patch("kiro_crew._ssl_compat._ensure_ssl_certs", mock_fn):
-            import kiro_crew.mcp_gateway.gatewayd
-
-            importlib.reload(kiro_crew.mcp_gateway.gatewayd)
+            load_private_copy(
+                "kiro_crew.mcp_gateway.gatewayd", "_ssl_certs_probe_gatewayd", monkeypatch
+            )
         mock_fn.assert_called()
 
     def test_context_trust_uses_openssl_ca_count(self, monkeypatch):
@@ -511,7 +605,7 @@ class TestInheritedInstallPinnedBundle:
         with (
             no_cafile,
             no_candidates,
-            patch.dict("sys.modules", {"certifi": _certifi_at(old_bundle)}),
+            patched_sys_modules({"certifi": _certifi_at(old_bundle)}),
         ):
             _ensure_ssl_certs()
 
@@ -525,7 +619,7 @@ class TestInheritedInstallPinnedBundle:
         with (
             no_cafile,
             no_candidates,
-            patch.dict("sys.modules", {"certifi": _certifi_at(new_bundle)}),
+            patched_sys_modules({"certifi": _certifi_at(new_bundle)}),
             caplog.at_level("INFO", logger="kiro_crew._ssl_compat"),
         ):
             _ensure_ssl_certs()
@@ -562,7 +656,7 @@ class TestInheritedInstallPinnedBundle:
         with (
             no_cafile,
             no_candidates,
-            patch.dict("sys.modules", {"certifi": _certifi_at(new_bundle)}),
+            patched_sys_modules({"certifi": _certifi_at(new_bundle)}),
         ):
             _ensure_ssl_certs()
 
@@ -608,7 +702,7 @@ class TestInheritedInstallPinnedBundle:
         with (
             no_cafile,
             no_candidates,
-            patch.dict("sys.modules", {"certifi": _certifi_at(new_bundle)}),
+            patched_sys_modules({"certifi": _certifi_at(new_bundle)}),
             caplog.at_level("INFO", logger="kiro_crew._ssl_compat"),
         ):
             _ensure_ssl_certs()
@@ -618,7 +712,11 @@ class TestInheritedInstallPinnedBundle:
         assert os.environ["SSL_CERT_FILE"] == str(dead_pin)
         assert os.environ.get("REQUESTS_CA_BUNDLE") is None
         assert [os.environ.get(m) for m in _MARKERS] == [None, None]
-        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew._ssl_compat" and r.levelname == "WARNING"
+        ]
         assert len(warnings) == 1, caplog.text
         assert str(dead_pin) in warnings[0].getMessage()
         assert "start it from a clean environment" in warnings[0].getMessage()
@@ -721,7 +819,7 @@ class TestInheritedInstallPinnedBundle:
             patch.object(_ssl_compat, "truststore", mock_truststore),
             no_cafile,
             no_candidates,
-            patch.dict("sys.modules", {"certifi": _certifi_at(own_bundle)}),
+            patched_sys_modules({"certifi": _certifi_at(own_bundle)}),
             caplog.at_level("INFO", logger="kiro_crew._ssl_compat"),
         ):
             _ensure_ssl_certs()
@@ -732,7 +830,7 @@ class TestInheritedInstallPinnedBundle:
         assert os.environ["SSL_CERT_FILE"] == str(pinned)
         assert os.environ.get("REQUESTS_CA_BUNDLE") is None
         assert [os.environ.get(m) for m in _MARKERS] == [None, None]
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == "kiro_crew._ssl_compat"] == []
 
     def test_operator_bundle_not_install_shaped_is_untouched(self, monkeypatch, tmp_path, caplog):
         """An operator's own bundle keeps its highest-precedence behaviour, byte for byte.
@@ -754,7 +852,7 @@ class TestInheritedInstallPinnedBundle:
         with (
             no_cafile,
             no_candidates,
-            patch.dict("sys.modules", {"certifi": _certifi_at(new_bundle)}),
+            patched_sys_modules({"certifi": _certifi_at(new_bundle)}),
             caplog.at_level("INFO", logger="kiro_crew._ssl_compat"),
         ):
             _ensure_ssl_certs()
@@ -763,7 +861,7 @@ class TestInheritedInstallPinnedBundle:
 
         assert os.environ["SSL_CERT_FILE"] == str(corp_bundle)
         assert os.environ.get("REQUESTS_CA_BUNDLE") is None
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == "kiro_crew._ssl_compat"] == []
 
     def test_operator_bundle_that_is_missing_is_respected_with_one_warning(
         self, monkeypatch, tmp_path, caplog
@@ -780,7 +878,11 @@ class TestInheritedInstallPinnedBundle:
 
         assert os.environ["SSL_CERT_FILE"] == str(missing)
         assert os.environ.get("REQUESTS_CA_BUNDLE") is None
-        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew._ssl_compat" and r.levelname == "WARNING"
+        ]
         assert len(warnings) == 1, caplog.text
         assert str(missing) in warnings[0].getMessage()
         assert _inherited_lines(caplog) == []
@@ -844,7 +946,7 @@ class TestInheritedInstallPinnedBundle:
         with (
             no_cafile,
             no_candidates,
-            patch.dict("sys.modules", {"certifi": _certifi_at(operators)}),
+            patched_sys_modules({"certifi": _certifi_at(operators)}),
         ):
             _ensure_ssl_certs()
 
@@ -858,7 +960,7 @@ class TestInheritedInstallPinnedBundle:
         with (
             no_cafile,
             no_candidates,
-            patch.dict("sys.modules", {"certifi": _certifi_at(new_bundle)}),
+            patched_sys_modules({"certifi": _certifi_at(new_bundle)}),
             caplog.at_level("INFO", logger="kiro_crew._ssl_compat"),
         ):
             _ensure_ssl_certs()
@@ -891,7 +993,7 @@ class TestInheritedInstallPinnedBundle:
         with (
             no_cafile,
             no_candidates,
-            patch.dict("sys.modules", {"certifi": _certifi_at(bundle)}),
+            patched_sys_modules({"certifi": _certifi_at(bundle)}),
             caplog.at_level("INFO", logger="kiro_crew._ssl_compat"),
         ):
             _ensure_ssl_certs()
@@ -902,7 +1004,7 @@ class TestInheritedInstallPinnedBundle:
         assert os.environ["SSL_CERT_FILE"] == str(bundle)
         assert os.environ["REQUESTS_CA_BUNDLE"] == str(bundle)
         assert [os.environ[m] for m in _MARKERS] == [str(bundle)] * 2
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == "kiro_crew._ssl_compat"] == []
 
     def test_win32_leaves_an_inherited_or_operator_value_alone(self, monkeypatch, tmp_path):
         """On win32 the derivation exports nothing, so nothing there can be the runtime's.
@@ -918,6 +1020,8 @@ class TestInheritedInstallPinnedBundle:
         monkeypatch.setenv("SSL_CERT_FILE", str(bundle))
         monkeypatch.setenv(_SSL_MARKER, str(bundle))
         monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+        inject = MagicMock()
+        monkeypatch.setattr(_ssl_compat, "truststore", type("T", (), {"inject_into_ssl": inject})())
 
         _ensure_ssl_certs()
 
@@ -926,3 +1030,4 @@ class TestInheritedInstallPinnedBundle:
         assert os.environ["SSL_CERT_FILE"] == str(bundle)
         assert os.environ[_SSL_MARKER] == str(bundle)
         assert os.environ.get("REQUESTS_CA_BUNDLE") is None
+        inject.assert_not_called()

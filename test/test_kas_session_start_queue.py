@@ -29,6 +29,7 @@ import json
 import sys
 
 import pytest
+from kas_stub_engine_helpers import run_stub_as_kas_engine
 
 from kiro_crew.acp import runtime_session_load, session_handle_mcp
 from kiro_crew.acp.runtime import AcpRuntime
@@ -186,23 +187,20 @@ for line in sys.stdin:
 
 @pytest.fixture
 def queue_stub(tmp_path, monkeypatch):
-    """The queue-modelling KAS stub, started in place of kiro-cli; returns its record file."""
+    """The queue-modelling KAS stub, started as Kiro Crew's engine; returns its record file."""
     script = tmp_path / "kas_queue_stub.py"
     script.write_text(_QUEUE_STUB, encoding="utf-8")
     record = tmp_path / "stub-record.json"
-    launcher = tmp_path / "kiro-cli-stub"
+    launcher = tmp_path / "kas-engine-stub"
     launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}"\n', encoding="utf-8")
     launcher.chmod(0o755)
-
-    async def fake_bin(*, environ=None, home=None) -> str:
-        return str(launcher)
 
     async def budget(self) -> float:
         # A start stuck behind the queue fails by name at the lost-run bound,
         # not at the 90 s production budget.
         return FALLBACK_TIMEOUT_SECS
 
-    monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin_for_spawn", fake_bin)
+    run_stub_as_kas_engine(monkeypatch, launcher, tmp_path / "kas-engine")
     monkeypatch.setattr(AcpRuntime, "_session_start_budget", budget)
     monkeypatch.setenv("KAS_STUB_RECORD", str(record))
     # The bounded wait for the agent's own servers has run: its cap is spent.
@@ -274,10 +272,11 @@ class TestSessionStartBehindSlowServers:
             await runtime.kill()
         seen = json.loads(queue_stub.read_text(encoding="utf-8"))
         assert seen["queue"] == [_CORE, *names]
-        # The session started in the entry registered after its own agent, one
-        # that declares no server, and then switched: no prompt runs there.
-        assert seen["batch"][0] == "kirocrew"
-        assert seen["start_mode"] == seen["batch"][-1] != "kirocrew"
+        # Kiro Crew's engine takes the agent's servers on the session, behind Kiro
+        # Crew's own, so the agent's block declares none and the session starts in
+        # it: no start agent is registered.
+        assert seen["batch"] == ["kirocrew"]
+        assert seen["start_mode"] == "kirocrew"
         assert seen["start_block"] == []
         assert seen["set_mode"] == "kirocrew"
         assert seen["current"] == "kirocrew"
@@ -478,7 +477,9 @@ class TestOneServerThatHangs:
         finally:
             await runtime.kill()
         seen = json.loads(hung_session.read_text(encoding="utf-8"))
-        assert seen["queue"] == [_CORE, _HUNG, *_FAST]
+        # Kiro Crew's server first; the agent's own follow on the session array.
+        assert seen["queue"][0] == _CORE
+        assert sorted(seen["queue"][1:]) == sorted((_HUNG, *_FAST))
 
     @pytest.mark.asyncio
     async def test_the_hung_server_is_reported_failed_when_its_timeout_runs_out(

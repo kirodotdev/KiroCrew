@@ -23,6 +23,7 @@ from contextlib import AbstractContextManager, ExitStack, nullcontext
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import history_turn_state
 from kiro_crew.chat_attachments import attachments_dir
 from kiro_crew.config.paths import data_home
 from kiro_crew.history import ConversationLog
@@ -60,6 +61,7 @@ from kiro_crew.session_storage_parts.store_inventory import (
     reclaim_block_reason,
 )
 from kiro_crew.session_storage_parts.store_layout import (
+    _TRANSCRIPT_SUFFIX,
     MANIFEST_NAME,
     MIN_RECLAIM_AGE_DAYS,
     SessionIndex,
@@ -84,9 +86,19 @@ def _purge_search_index(stems: list[str]) -> bool:
     file moves; the background indexer takes the same lock, so it cannot write the row
     back in between. A missing index is not created (no copy to remove); one that
     exists but will not open is a refusal, since unprovable removal is not removal.
+
+    The chat history search cache keeps the same text, redacted, by stem. Its drop
+    runs before the files move and marks *stems* trashed, so no cache build starts
+    on them between this call and the move; that stays until restore
+    (``trash_restore``) or until the caller finds the session left in place, which
+    each clears with ``chat_search_cache.untrash``.
     """
     if not stems:
         return True
+    from kiro_crew import chat_search_cache
+
+    if not chat_search_cache.drop(_crew_sessions_dir(), stems, trashed=True):
+        return False
     db_path = _crew_sessions_dir() / ".index" / INDEX_FILENAME
     if not db_path.exists():
         return True
@@ -281,10 +293,13 @@ def _move_to_trash_locked(
 
     moved_bytes = 0
     moved_sessions = 0
+    moved: list[str] = []
     revived: list[str] = []
     # Sessions left in place because the search index kept its copy of their text;
     # reported like ``revived``, since doing less than asked silently is a defect.
     refused_index: list[str] = []
+    # ``(uid, stems)`` of each session whose search cache drop marked it trashed.
+    purged: list[tuple[str, tuple[str, ...]]] = []
     refresh_failed = False
     staged_dirs: set[Path] = set()
     source_dirs: set[Path] = set()
@@ -332,6 +347,7 @@ def _move_to_trash_locked(
             with ExitStack() as unit_locks:
                 for stem in sorted(unit.stems):
                     unit_locks.enter_context(log._locked(stem))
+                purged.append((uid, unit.stems))
                 if not _purge_search_index(list(unit.stems)):
                     logger.warning(
                         "could not remove the search index copy for %r; not moving it", uid
@@ -510,16 +526,23 @@ def _move_to_trash_locked(
                         raise _crew_logs_left_staged(uid, target)
                     continue
                 moved_sessions += 1
+                moved.append(uid)
                 moved_bytes += sum(int(record["bytes"]) for record in files) + crew_bytes
                 # Remove the drained, empty attachments dirs (restore recreates them)
                 # under the transcript locks: a resumed writer creates the dir and its
                 # first image under that lock, so an unlocked ``rmdir`` could cost it
                 # the image. ``rmdir`` refuses a non-empty dir. Best effort.
+                # The turn state goes too, and is not staged: an earlier release
+                # refuses to restore a session whose entry lists a file it does not
+                # know, and a restored chat only loses a newer time without it.
                 try:
                     with ExitStack() as shell_locks:
                         for stem in sorted(unit.stems):
                             shell_locks.enter_context(log._locked(stem))
                         for stem in unit.stems:
+                            transcript = _crew_sessions_dir() / f"{stem}{_TRANSCRIPT_SUFFIX}"
+                            if not transcript.exists():
+                                history_turn_state.forget(transcript)
                             try:
                                 os.rmdir(attachments_dir(_crew_sessions_dir(), stem))
                             except OSError:
@@ -538,10 +561,24 @@ def _move_to_trash_locked(
                         raise _crew_logs_left_staged(uid, target)
                     continue
                 moved_sessions += 1
+                moved.append(uid)
                 moved_bytes += crew_bytes
         # Inside the handle's scope, so the manifest can still be synced through the
         # descriptor that wrote it. Closing only flushes to the OS.
         _sync_batch(target, staged_dirs, manifest, source_dirs)
+
+    # A session left in place keeps its transcript in the sessions directory, so
+    # its chat may be cached again. One that raised out of the loop stays marked,
+    # which only keeps its search on the paged scan until a restart.
+    from kiro_crew import chat_search_cache, history_listing_store
+
+    kept = [stem for uid, stems in purged if uid not in moved for stem in stems]
+    if kept:
+        chat_search_cache.untrash(_crew_sessions_dir(), kept)
+    # The moved ones leave the saved listing rows too, now that no save can take one.
+    gone = [stem for uid, stems in purged if uid in moved for stem in stems]
+    if gone:
+        history_listing_store.forget(_crew_sessions_dir(), gone)
 
     if revived:
         # Reported, not just skipped: the endpoint's own rule is that doing less
@@ -590,4 +627,5 @@ def _move_to_trash_locked(
         sessions=moved_sessions,
         bytes=moved_bytes,
         revived=tuple(revived),
+        moved=tuple(moved),
     )

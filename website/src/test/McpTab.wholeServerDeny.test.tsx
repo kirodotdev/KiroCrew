@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { screen, within, waitFor } from '@testing-library/react'
+import type { QueryClient } from '@tanstack/react-query'
 import type { McpServer } from '../types'
 import type { AcpBackendProbe } from '../api/client'
 import { ApiError } from '../api/apiError'
@@ -9,7 +8,6 @@ import { ApiError } from '../api/apiError'
 /* ── Mocks: must run before importing the component ── */
 const mockApi = vi.hoisted(() => ({
   mcpServers: vi.fn(),
-  mcpDiscover: vi.fn(),
   mcpProbe: vi.fn(),
   mcpApply: vi.fn(),
   mcpGlobalScopes: vi.fn(),
@@ -18,15 +16,10 @@ const mockApi = vi.hoisted(() => ({
   acpBackends: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mockApi }))
-vi.mock('../providers', () => ({
-  useProvider: () => ({ displayName: 'kiro', labels: { pluginRegistryName: 'Packages' } }),
-}))
-// The modal fires its own queries and has its own suite; not under test here.
-vi.mock('../components/McpBrowserModal', () => ({ default: () => null }))
 
-import McpTab from '../pages/overview/McpTab'
+import { chooseToolRule, findRow, openDetails, renderMcpTab, stagedBar, toolRule } from './McpTabTestUtils'
 
-// Every assertion waits on the mocked queries resolving and the table rendering.
+// Every assertion waits on the mocked queries resolving and the list rendering.
 const ROW_WAIT = { timeout: 5000 }
 
 const RULE = /stops every tool on the same server/
@@ -77,12 +70,7 @@ const BACKENDS = {
 let qc: QueryClient
 
 function renderTab() {
-  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <MemoryRouter>
-      <QueryClientProvider client={qc}><McpTab /></QueryClientProvider>
-    </MemoryRouter>,
-  )
+  qc = renderMcpTab().qc
 }
 
 const thirdParty: McpServer = {
@@ -94,12 +82,11 @@ const thirdParty: McpServer = {
   tools: ['create_issue', 'list_issues'],
 }
 
-/** Open the server's tool list and return the row it sits in. */
+/** Open the server's details and return its tool list. */
 async function openTools(name = 'kirocrew-core', first = 'send_message'): Promise<HTMLElement> {
-  const row = (await screen.findByText(name, { selector: 'code' }, ROW_WAIT)).closest('tr')!
-  fireEvent.click(within(row).getByRole('button', { name: /2\s+tools/i }))
-  await within(row).findByRole('button', { name: first }, ROW_WAIT)
-  return row
+  const panel = within(await openDetails(name)).getByTestId('mcp-tools-panel')
+  expect(within(panel).getByText(first, { selector: 'code' })).toBeInTheDocument()
+  return panel
 }
 
 /**
@@ -121,26 +108,25 @@ beforeEach(() => {
 })
 
 describe('McpTab: what turning one tool off costs on the harness in use (#11969)', () => {
-  it('states the rule above the tools on a whole-server harness, before any click', async () => {
+  it('states the rule above the tools on a whole-server harness, before any choice', async () => {
     mockApi.kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'goose' } })
     renderTab()
-    const row = await openTools()
-    const reach = await within(row).findByTestId('mcp-deny-reach', undefined, ROW_WAIT)
+    const panel = await openTools()
+    const reach = await within(panel).findByTestId('mcp-deny-reach', undefined, ROW_WAIT)
     const rule = within(reach).getByText(RULE)
     expect(rule.textContent).toContain('goose')
     expect(rule).toHaveClass('text-text-strong')
     // A whole-server reach has no exception.
     expect(within(reach).queryByText(EXCEPTION)).toBeNull()
-    // Above the list, so it is read before a tool is clicked.
-    const firstTool = within(row).getByRole('button', { name: 'send_message' })
-    expect(reach.compareDocumentPosition(firstTool) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Above the list, so it is read before a rule is chosen.
+    expect(reach.compareDocumentPosition(toolRule('send_message')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('on a per-call harness, Crew\'s own server shows only the tool-by-tool fact (#21334)', async () => {
     mockApi.kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'codex' } })
     renderTab()
-    const row = await openTools()
-    const reach = await within(row).findByTestId('mcp-deny-reach', undefined, ROW_WAIT)
+    const panel = await openTools()
+    const reach = await within(panel).findByTestId('mcp-deny-reach', undefined, ROW_WAIT)
     const spared = within(reach).getByText(SPARED)
     expect(spared.textContent).toContain('Codex')
     expect(spared).toHaveClass('text-muted')
@@ -152,8 +138,8 @@ describe('McpTab: what turning one tool off costs on the harness in use (#11969)
     mockApi.kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'codex' } })
     mockApi.mcpServers.mockResolvedValue([server, thirdParty])
     renderTab()
-    const row = await openTools('github', 'create_issue')
-    const reach = await within(row).findByTestId('mcp-deny-reach', undefined, ROW_WAIT)
+    const panel = await openTools('github', 'create_issue')
+    const reach = await within(panel).findByTestId('mcp-deny-reach', undefined, ROW_WAIT)
     expect(within(reach).getByText(RULE).textContent).toContain('Codex')
     expect(within(reach).queryByText(EXCEPTION)).toBeNull()
     expect(within(reach).queryByText(SPARED)).toBeNull()
@@ -162,8 +148,8 @@ describe('McpTab: what turning one tool off costs on the harness in use (#11969)
   it('keeps the rule and its exception on a gateway that sends no spared list', async () => {
     mockApi.kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'codex-old' } })
     renderTab()
-    const row = await openTools()
-    const reach = await within(row).findByTestId('mcp-deny-reach', undefined, ROW_WAIT)
+    const panel = await openTools()
+    const reach = await within(panel).findByTestId('mcp-deny-reach', undefined, ROW_WAIT)
     const rule = within(reach).getByText(RULE)
     const exception = within(reach).getByText(EXCEPTION)
     expect(rule.textContent).toContain('Codex')
@@ -175,9 +161,9 @@ describe('McpTab: what turning one tool off costs on the harness in use (#11969)
   it('says nothing on a harness whose tool-off stops only that tool', async () => {
     mockApi.kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'claude' } })
     renderTab()
-    const row = await openTools()
+    await openTools()
     await settled()
-    expect(within(row).queryByTestId('mcp-deny-reach')).toBeNull()
+    expect(screen.queryByTestId('mcp-deny-reach')).toBeNull()
     expect(screen.queryByText(RULE)).toBeNull()
   })
 
@@ -185,24 +171,24 @@ describe('McpTab: what turning one tool off costs on the harness in use (#11969)
     mockApi.kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'goose' } })
     mockApi.acpBackends.mockRejectedValue(new ApiError(403, 'forbidden', '{}'))
     renderTab()
-    const row = await openTools()
+    await openTools()
     await settled()
-    expect(within(row).queryByTestId('mcp-deny-reach')).toBeNull()
+    expect(screen.queryByTestId('mcp-deny-reach')).toBeNull()
   })
 
   it('says nothing while the config is still loading', async () => {
     // The probe has answered; without the config there is no harness to name.
     mockApi.kirocrewConfig.mockReturnValue(new Promise(() => {}))
     renderTab()
-    const row = await openTools()
+    await openTools()
     await settled(['acpBackends'])
-    expect(within(row).queryByTestId('mcp-deny-reach')).toBeNull()
+    expect(screen.queryByTestId('mcp-deny-reach')).toBeNull()
   })
 
-  it('stays inside the tool list: a closed list shows nothing', async () => {
+  it('stays inside the tool list: with no details open the page shows nothing', async () => {
     mockApi.kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'goose' } })
     renderTab()
-    await screen.findByText('kirocrew-core', { selector: 'code' }, ROW_WAIT)
+    await findRow('kirocrew-core')
     await settled()
     expect(screen.queryByTestId('mcp-deny-reach')).toBeNull()
   })
@@ -210,11 +196,12 @@ describe('McpTab: what turning one tool off costs on the harness in use (#11969)
   it('only declares: the tool still turns off on a whole-server harness', async () => {
     mockApi.kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'goose' } })
     renderTab()
-    const row = await openTools()
-    await within(row).findByTestId('mcp-deny-reach', undefined, ROW_WAIT)
-    const tool = within(row).getByRole('button', { name: 'send_message' })
-    expect(tool).toBeEnabled()
-    fireEvent.click(tool)
-    await waitFor(() => expect(tool).toHaveClass('line-through'))
+    const panel = await openTools()
+    await within(panel).findByTestId('mcp-deny-reach', undefined, ROW_WAIT)
+    expect(toolRule('send_message')).toBeEnabled()
+    chooseToolRule('send_message', 'off')
+    await waitFor(() => expect(toolRule('send_message')).toHaveValue('off'))
+    // Staged like every other switch, so Apply is what turns it off.
+    expect(stagedBar()).toHaveTextContent('1 change not applied yet')
   })
 })

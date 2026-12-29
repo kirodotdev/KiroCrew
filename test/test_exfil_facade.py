@@ -15,7 +15,8 @@ corpus counts patches spelled through the facade's own name only. These tests pi
 particular to this facade: every name the test trees patch through either spelling reaches every
 module holding it; the owners are exactly the modules the facade lists, loaded lowest layer
 first, none importing the facade by any spelling; every member that logs holds the facade's
-logger; and each project name served from outside the family stays visible to type checkers.
+logger; each project name served from outside the family stays visible to type checkers; and
+no module outside the family imports an owner directly.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -63,15 +65,14 @@ _SPELLS_THE_FACADE = re.compile(
     rf"security\.{LEAF}\b|security import[^\n]*\b{LEAF}\b|security import \("
 )
 
-#: Names the test trees are known to patch, by the spelling they use: the SEL writer the OAuth
-#: audit events use, the discovered endpoint set, the exempt-host lookups, the operator file
-#: loader, the endpoint approval lookup, the extension memo and audit set, the extension audit
-#: emitter, the Slack manifest memo and the URL redactor. The scan must find all of them, so a
-#: scanner that stops matching goes red instead of passing over nothing.
+#: Names the test trees are known to patch, by the spelling they use: the discovered endpoint
+#: set, the exempt-host lookups, the operator file loader, the endpoint approval lookup, the
+#: extension memo and audit set, the extension audit emitter, the Slack manifest memo and the
+#: URL redactor. The scan must find all of them, so a scanner that stops matching goes red
+#: instead of passing over nothing.
 _KNOWN_SEAMS: dict[str, frozenset[str]] = {
     FACADE: frozenset(
         {
-            "SecurityEventLog",
             "_OAUTH_DISCOVERED_ENDPOINTS",
             "_exempt_exact_hosts",
             "_exfil_exempt_hosts",
@@ -107,9 +108,7 @@ def _family_sources() -> dict[str, str]:
     return {name: path.read_text(encoding="utf-8") for name, path in files.items()}
 
 
-# --------------------------------------------------------------------------- #
 # The patch scan
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:
@@ -124,7 +123,7 @@ def _test_tree_files() -> list[Path]:
         name = path.name
         if rel == "conftest.py" or path.is_relative_to(test_root):
             out.append(path)
-        elif rel.startswith("src/kiro_crew/apps/builtins/") and (
+        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
             "/tests/" in rel
             or name.startswith("test_")
             or name.endswith("_test.py")
@@ -208,6 +207,7 @@ def _family_defined_names() -> frozenset[str]:
 
 
 @functools.lru_cache(maxsize=1)
+@source_corpus.untraced()
 def _corpus_patched_names() -> dict[str, frozenset[str]]:
     """Target -> every name the test trees patch through it, scanned once per worker."""
     found: dict[str, set[str]] = {FACADE: set(), PACKAGE: set()}
@@ -273,9 +273,7 @@ _SPELLING_CASES = {
 }
 
 
-# --------------------------------------------------------------------------- #
 # Reach
-# --------------------------------------------------------------------------- #
 
 
 def reach_problems(
@@ -349,9 +347,7 @@ def test_a_patch_of_every_scanned_function_reaches_every_holder_and_undoes(
     assert _index().divergent() == ()
 
 
-# --------------------------------------------------------------------------- #
 # The family
-# --------------------------------------------------------------------------- #
 
 
 def _relative_owner_imports(tree: ast.Module) -> set[str]:
@@ -400,6 +396,24 @@ def test_the_layer_rule_flags_a_relative_import_of_the_facade() -> None:
     assert _relative_owner_imports(ast.parse("from .exfil_url_rules import x\n")) == {
         f"{PACKAGE}.exfil_url_rules"
     }
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(_index().owners)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # The facade importing its owners proves the scan reads real imports.
+    assert "security/exfil.py" in importers
+    assert importers - family == set()
 
 
 def test_every_member_logs_under_the_facade_name() -> None:

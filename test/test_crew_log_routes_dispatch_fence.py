@@ -43,9 +43,7 @@ from kiro_crew import crew_log as lg
 from kiro_crew.crew_log import CrewLog
 from kiro_crew.dashboard.handlers import crew_log as routes
 
-# --------------------------------------------------------------------------- #
 # The agent's door: the unit-keyed routes and who may walk through them
-# --------------------------------------------------------------------------- #
 
 
 def test_the_caller_name_is_pinned_to_the_mcp_servers_own(monkeypatch):

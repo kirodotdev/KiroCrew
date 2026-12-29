@@ -116,17 +116,3 @@ async def test_cron_script_vetting_stall_is_worded_as_a_stall_on_the_loop(
     _match(monkeypatch)
     out = _vet_script_file(str(script))
     assert out is not None and "resolves to a sensitive credential path" in out
-
-
-def test_mochi_pin_file_stall_is_worded_as_a_stall(tmp_path: Path, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.mochi import mcp_server
-
-    monkeypatch.setattr(mcp_server, "_data_dir", lambda: tmp_path)
-    target = tmp_path / "notes.md"
-    target.write_text("hello", encoding="utf-8")
-    _stall(monkeypatch)
-    out = mcp_server._tool_pin_file({"path": str(target)})
-    assert out.startswith("Error: pin_file failed: ")
-    assert security.is_unverifiable_path_refusal(out.removeprefix("Error: pin_file failed: "))
-    _assert_stall(out)
-    assert not (tmp_path / "pinned-files.json").exists()

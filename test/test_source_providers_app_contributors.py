@@ -14,6 +14,8 @@ from source_providers_helpers import _no_visibility_refresh_side_task  # noqa: F
 from source_providers_helpers import _app
 
 from kiro_crew.dashboard.handlers import source_providers as source
+from kiro_crew.dashboard.source_providers import runner
+from kiro_crew.dashboard.source_providers.contract import SourceProviderError
 
 
 def test_parse_repo_url_accepts_github_repo() -> None:
@@ -211,3 +213,63 @@ async def test_app_contributors_endpoint_maps_bad_url_to_400(monkeypatch) -> Non
         response = await client.post("/api/source/contributors", json={"url": "nope"})
         assert response.status == 400
         assert (await response.json())["error"] == "bad url"
+
+
+@pytest.mark.parametrize(
+    ("platform", "install", "absent"),
+    [
+        ("linux", "sudo apt install gh", "brew install"),
+        ("darwin", "brew install gh", "apt install"),
+        ("win32", "winget install --id GitHub.cli", "brew install"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_fetch_app_contributors_missing_gh_names_contributors(
+    monkeypatch, platform: str, install: str, absent: str
+) -> None:
+    source._contributors_cache.clear()
+    source._contributors_inflight.clear()
+    monkeypatch.setattr(source, "ensure_gitlab_hosts_loaded", AsyncMock(return_value=frozenset()))
+    monkeypatch.setattr(runner.sys, "platform", platform)
+    monkeypatch.delenv("KIROCREW_PROVIDER_BIN_STRICT", raising=False)
+    missing = SourceProviderError("Can't load pull requests: ...", reason="executable_not_found")
+    monkeypatch.setattr(source, "_run_json", AsyncMock(side_effect=missing))
+
+    with pytest.raises(SourceProviderError) as caught:
+        await source.fetch_app_contributors("https://github.com/acme/repo")
+
+    message = str(caught.value)
+    assert caught.value.reason == "executable_not_found"
+    assert message.startswith("Showing contributors needs the GitHub CLI (gh).")
+    assert "click Retry" in message
+    assert install in message and absent not in message
+    assert "pull requests" not in message and "KIROCREW_GH_BIN" not in message
+
+
+@pytest.mark.asyncio
+async def test_fetch_app_contributors_missing_gh_keeps_strict_guidance(monkeypatch) -> None:
+    source._contributors_cache.clear()
+    source._contributors_inflight.clear()
+    monkeypatch.setattr(source, "ensure_gitlab_hosts_loaded", AsyncMock(return_value=frozenset()))
+    monkeypatch.setenv("KIROCREW_PROVIDER_BIN_STRICT", "1")
+    missing = SourceProviderError("Can't load pull requests: ...", reason="executable_not_found")
+    monkeypatch.setattr(source, "_run_json", AsyncMock(side_effect=missing))
+
+    with pytest.raises(SourceProviderError) as caught:
+        await source.fetch_app_contributors("https://github.com/acme/repo")
+
+    assert caught.value is missing
+
+
+@pytest.mark.asyncio
+async def test_fetch_app_contributors_keeps_other_provider_errors(monkeypatch) -> None:
+    source._contributors_cache.clear()
+    source._contributors_inflight.clear()
+    monkeypatch.setattr(source, "ensure_gitlab_hosts_loaded", AsyncMock(return_value=frozenset()))
+    refused = SourceProviderError("gh is world-writable", reason="executable_untrusted")
+    monkeypatch.setattr(source, "_run_json", AsyncMock(side_effect=refused))
+
+    with pytest.raises(SourceProviderError) as caught:
+        await source.fetch_app_contributors("https://github.com/acme/repo")
+
+    assert caught.value is refused

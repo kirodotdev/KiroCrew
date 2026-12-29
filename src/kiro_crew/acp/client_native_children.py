@@ -18,6 +18,12 @@ text never becomes the parent's text; a child's tool frames still continue to th
 ordinary tool path after their activity prefix, which is how a kiro-cli child's tool
 calls render too.
 
+opencode sends no child frames: its ``task`` tool runs the subagent and reports it
+only as the parent's own tool row (``_opencode_task_events``). That row still names
+the task, the agent and the end, so it feeds the same roster, keyed by the row's
+``toolCallId``, and the ``<task_result>`` the row completes with is the card's text.
+The row itself still renders as the parent's tool call.
+
 A child the adapter announced with ``capabilities.cancel`` can be stopped alone:
 ``cancel_native_child`` sends ``session/cancel`` naming it, the request a Stop on its
 card makes (``ACP_BACKENDS_NATIVE_CHILD_CANCEL``). The permission and elicitation
@@ -35,11 +41,14 @@ Each function here whose first parameter is ``self`` is an ``AcpClient`` method:
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_native_child_by_tool_use``, ``_native_child_cancellable``,
-``_native_child_overflow``, ``_native_child_requests``, ``_native_child_rows``,
-``_native_child_turn``, ``_prompt_or_tool_seen``.
+Instance fields written: ``_native_child_by_tool_use``, ``_native_child_overflow``,
+``_native_child_rows``, ``_native_child_turn``, ``_prompt_or_tool_seen``.
 
-Instance fields read: ``_native_child_sids``, ``_process``, ``_session_id``.
+Instance fields read: ``_native_child_requests``, ``_native_child_sids``, ``_process``,
+``_session_id``.
+
+``note_cancel_grant`` writes ``_native_child_cancellable`` on the reader it is given, a
+client or a shared runtime's handle.
 """
 
 from __future__ import annotations
@@ -66,6 +75,7 @@ from kiro_crew.acp.transport_framing import write_notification_best_effort
 from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
+    ACP_BACKEND_OPENCODE,
     ACP_CLIENT_CAPABILITIES,
     EVENT_SUBAGENT_ACTIVITY,
     EVENT_SUBAGENT_LIST,
@@ -81,6 +91,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_HARNESS_NOTICES,
     ACP_BACKENDS_NATIVE_CHILD_CANCEL,
+    ACP_BACKENDS_RAW_SDK_TASKS,
 )
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
@@ -92,8 +103,9 @@ logger = logging.getLogger("kiro_crew.acp.client")
 
 
 #: The ACP subagents form claude-agent-acp sends a client that declares
-#: ``subagents`` (measured on 0.94.0): the child's lifecycle, on the session that
-#: started it.
+#: ``subagents`` (measured on 0.94.0, 0.107.0, 0.113.0 and 0.115.0): the child's
+#: lifecycle, on the session that started it. From 0.113.0 the turn that starts a child does not
+#: wait for it: the prompt's answer comes first, and the child's frames follow.
 UPDATE_SUBAGENT_UPDATE = "subagent_update"
 #: The prompt a child was handed, on the child's own session. Its ``messageId`` is
 #: the parent's Agent ``toolCallId`` for the first delegation.
@@ -132,6 +144,12 @@ _IDLE_FINISHED = frozenset({"end_turn", "max_tokens", "max_turn_requests", ""})
 
 #: The run of non-space characters a cut string ends with.
 _TRAILING_TOKEN = re.compile(r"\S+\Z")
+
+#: opencode's subagent tool, the title of its first ``tool_call`` frame
+#: (``harness_tool_names.OPENCODE_TOOL_IDS_BY_KIRO_TOOL``; measured on 1.19.1).
+_OPENCODE_TASK_TOOL = "task"
+#: The child's answer inside the text a completed ``task`` row carries.
+_OPENCODE_TASK_RESULT = re.compile(r"<task_result>(.*)</task_result>", re.DOTALL)
 
 
 def client_capabilities_for(backend: str) -> dict:
@@ -199,23 +217,40 @@ def _reset_native_child_turn(self: AcpClient) -> None:
     The ids, rows and Agent-call links outlive the turn, because a background child
     keeps running after the turn that started it and its frames are read by a later
     one. What the bounds refused last turn is said once here and then cleared, as the
-    open tool-call set's evictions are. A session that declares nothing keeps no child
-    state, so there is nothing to reset.
+    open tool-call set's evictions are. An opencode session keeps its ``task`` rows'
+    children without declaring anything (``_opencode_task_events``); any other session
+    that declares nothing keeps no child state, so there is nothing to reset.
     """
-    if not self._native_children_declared():
+    if not (self._native_children_declared() or self.backend == ACP_BACKEND_OPENCODE):
         return
-    self._native_child_turn.clear()
+    _start_native_child_turn(self)
+
+
+def _start_native_child_turn(client: Any) -> None:
+    """The turn-start reset of :func:`_reset_native_child_turn`, for a session that
+    reads children; the shared runtime's session handle runs the same one."""
+    client._native_child_turn.clear()
     # A request is read and answered within the turn that reads it.
-    self._native_child_requests.clear()
-    if self._native_child_overflow:
+    client._native_child_requests.clear()
+    if client._native_child_overflow:
         logger.warning(
             "native child store made %d refusal(s) at its bound of %d last turn; "
             "those children got no card, their text was dropped and their tool calls "
             "rendered as ordinary rows",
-            self._native_child_overflow,
+            client._native_child_overflow,
             NATIVE_CHILD_ROSTER_CAP,
         )
-        self._native_child_overflow = 0
+        client._native_child_overflow = 0
+
+
+def roster_row(client: Any, child_sid: str) -> dict[str, Any]:
+    """The row of *child_sid* as a roster lists it, on ``AcpClient`` and the handle alike."""
+    from kiro_crew.acp.raw_sdk_workflow_cards import AgentCardRow
+
+    row = client._native_child_rows[child_sid]
+    if client.backend not in ACP_BACKENDS_RAW_SDK_TASKS:
+        return dict(row)
+    return AgentCardRow(row, works_now=native_child_cancellable(client, child_sid))
 
 
 def _native_child_roster(self: AcpClient) -> list[AcpEvent]:
@@ -226,14 +261,53 @@ def _native_child_roster(self: AcpClient) -> list[AcpEvent]:
     never listed before then, so its absence closes no card.
     """
     rows = [
-        self._native_child_rows[sid]
+        roster_row(self, sid)
         for sid in self._native_child_turn
         if self._native_child_rows[sid]["initialQuery"]
     ]
     if not rows:
         return []
     self._prompt_or_tool_seen = True
-    return [AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=[dict(row) for row in rows])]
+    return [AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=rows)]
+
+
+#: The oldest claude-agent-acp whose ``subagent_update`` sends the child's task as
+#: its ``title`` and its agent type as its ``description``. claude-agent-acp 0.99.1
+#: changed ``rfdLabels`` (its published ``dist/native-subagents.js``): from there
+#: ``title`` is the child's name, else its task, else its role, and ``description``
+#: is the role only when it differs from the title, so a title alone is the role
+#: (the live announce skips a child with no role). 0.99.0 and older (0.94.0's
+#: ``agent-task-0.94.0.jsonl``) send the agent type as the ``title`` and the task as
+#: the ``description``. Below the floor, or with no reported version, that older
+#: order is read.
+CLAUDE_ACP_SUBAGENT_TITLE_IS_TASK_MIN_VERSION = (0, 99, 1)
+
+
+def _subagent_title_is_task(reader: Any) -> bool:
+    """Whether *reader*'s adapter sends a child's task as the ``subagent_update`` title."""
+    # Imported here: client_claude_session imports a module that imports this one.
+    from kiro_crew.acp.client_claude_session import _adapter_version_at_least
+
+    version = getattr(reader, "agent_version", "")
+    return _adapter_version_at_least(
+        version if isinstance(version, str) else "",
+        CLAUDE_ACP_SUBAGENT_TITLE_IS_TASK_MIN_VERSION,
+    )
+
+
+def note_cancel_grant(client: Any, child_sid: str, update: dict[str, Any]) -> None:
+    """Take in the cancel right a ``subagent_update`` on *child_sid* gives or withdraws.
+
+    ``capabilities`` is the child's whole grant: a report that names none keeps the last
+    one, and ``null`` (a child the adapter has lost track of) withdraws it.
+    """
+    if "capabilities" not in update:
+        return
+    granted = update["capabilities"]
+    if isinstance(granted, dict) and isinstance(granted.get("cancel"), dict):
+        client._native_child_cancellable.add(child_sid)
+    else:
+        client._native_child_cancellable.discard(child_sid)
 
 
 def _note_subagent_update(self: AcpClient, update: dict[str, Any]) -> list[AcpEvent]:
@@ -259,18 +333,22 @@ def _note_subagent_update(self: AcpClient, update: dict[str, Any]) -> list[AcpEv
             "status": {"type": "working", "message": ""},
         },
     )
-    if "capabilities" in update:
-        # The child's whole grant: a report that names none keeps the last one, and
-        # ``null`` (a child the adapter has lost track of) withdraws it.
-        granted = update["capabilities"]
-        if isinstance(granted, dict) and isinstance(granted.get("cancel"), dict):
-            self._native_child_cancellable.add(child_sid)
-        else:
-            self._native_child_cancellable.discard(child_sid)
-    if update.get("title"):
-        row["agentName"] = _label(update["title"])
-    if update.get("description"):
-        row["sessionName"] = row["initialQuery"] = _label(update["description"])
+    note_cancel_grant(self, child_sid, update)
+    title, description = update.get("title"), update.get("description")
+    if not _subagent_title_is_task(self):
+        agent, task = title, description
+    elif description:
+        agent, task = description, title
+    else:
+        # A lone title is the role, which the live announce always has; the
+        # child's ``session_message`` prompt fills the task. shortcut: a replayed
+        # child with no role sends its task as a lone title, read as the agent
+        # as below the floor; telling them apart needs a field the adapter lacks.
+        agent, task = title, None
+    if agent:
+        row["agentName"] = _label(agent)
+    if task:
+        row["sessionName"] = row["initialQuery"] = _label(task)
     status = _standard_state_status(update.get("state"))
     if status is not None:
         row["status"] = status
@@ -332,7 +410,8 @@ def _untracked_child_call(child_key: str, update: dict[str, Any]) -> list[AcpEve
     the parent's own, and its directive would act on the parent's chat. The event
     carries no title and nothing is stored, so the bounds still hold. *child_key* is
     the child's sessionId, or the Agent call it serves when the frame names the
-    parent's session.
+    parent's session. The same call may be marked again on each later frame; every
+    consumer of the event is idempotent, so a repeat costs nothing.
     """
     tool_call_id = str(update.get("toolCallId") or "")
     if not child_key or not tool_call_id:
@@ -342,6 +421,21 @@ def _untracked_child_call(child_key: str, update: dict[str, Any]) -> list[AcpEve
     ]
 
 
+def _late_child_mark(child_key: str, update: dict[str, Any]) -> list[AcpEvent]:
+    """Mark a child's call first named a child's on a ``tool_call_update``.
+
+    claude-agent-acp emits a call eagerly, naming no parent, when Claude Code asks
+    permission for it before the Agent call that spawned its subagent has streamed.
+    The streamed ``tool_use`` then names the parent on a ``tool_call_update``, or the
+    adapter routes that update to the child's own session. The call is the child's
+    from then on, so it is marked there, ahead of the frame's own events: a result on
+    the same frame must find the mark, or the call's session directive would act on
+    the parent's chat. Every such update is marked, so a call already marked is
+    marked again, which is harmless (:func:`_untracked_child_call`).
+    """
+    return _untracked_child_call(child_key, update)
+
+
 def _native_child_events(self: AcpClient, msg: JsonRpcMessage) -> tuple[list[AcpEvent], bool]:
     """The native-child reading of one ``session/update``.
 
@@ -349,6 +443,8 @@ def _native_child_events(self: AcpClient, msg: JsonRpcMessage) -> tuple[list[Acp
     every reader skips its ordinary handling. A child's tool frame is not consumed,
     so after its activity prefix it reaches the tool path like any other call.
     """
+    if self.backend == ACP_BACKEND_OPENCODE:
+        return _opencode_task_events(self, msg), False
     if not self._native_children_declared():
         return [], False
     params = msg.params if isinstance(msg.params, dict) else {}
@@ -367,17 +463,20 @@ def _native_child_events(self: AcpClient, msg: JsonRpcMessage) -> tuple[list[Acp
         # declaration: the provenance caches its permission requests are judged by
         # fill from them. A tool call is still marked as a child's, and so is one on
         # the parent's session stamped with an Agent call this session has no link
-        # for. Its text and side frames are dropped, never the parent's.
+        # for, on each frame that says so (``_late_child_mark``). Its text and side
+        # frames are dropped, never the parent's.
         foreign = (
             isinstance(session_id, str)
             and bool(session_id)
             and bool(self._session_id)
             and session_id != self._session_id
         )
-        if kind == UPDATE_TOOL_CALL:
-            child_key = session_id if foreign else _parent_tool_use(update)
-            return _untracked_child_call(str(child_key), update), False
-        return [], foreign and kind != UPDATE_TOOL_CALL_UPDATE
+        if kind in (UPDATE_TOOL_CALL, UPDATE_TOOL_CALL_UPDATE):
+            child_key = str((session_id if foreign else _parent_tool_use(update)) or "")
+            if kind == UPDATE_TOOL_CALL:
+                return _untracked_child_call(child_key, update), False
+            return _late_child_mark(child_key, update), False
+        return [], foreign
     events: list[AcpEvent] = []
     if child_sid not in self._native_child_turn and child_sid in self._native_child_rows:
         # A background child started in an earlier turn: list it again here.
@@ -399,7 +498,7 @@ def _native_child_events(self: AcpClient, msg: JsonRpcMessage) -> tuple[list[Acp
             )
         return events, False
     if kind == UPDATE_TOOL_CALL_UPDATE:
-        return events, False
+        return events + _late_child_mark(child_sid, update), False
     text = _child_text(self.backend, kind, update)
     if text:
         self._prompt_or_tool_seen = True
@@ -427,6 +526,103 @@ def _child_text(backend: str, kind: object, update: dict[str, Any]) -> str:
     return ""
 
 
+def _tool_content_text(content: object) -> str:
+    """The first text of a tool row's ``content`` list (``{"type": "content", ...}``)."""
+    if not isinstance(content, list):
+        return ""
+    for block in content:
+        inner = block.get("content") if isinstance(block, dict) else None
+        if isinstance(inner, dict) and isinstance(inner.get("text"), str):
+            return inner["text"]
+    return ""
+
+
+def _opencode_task_events(client: AcpClient, msg: JsonRpcMessage) -> list[AcpEvent]:
+    """Read an opencode ``task`` tool row as its subagent's card, in the claude shape.
+
+    The row's ``tool_call`` (titled ``task``) opens the card, keyed by its
+    ``toolCallId`` and admitted by the handle's ``_note_native_child``, so the same
+    cap holds. Each frame of that row then sets the agent (``subagent_type``), the
+    task (``description``, else ``prompt``) and the end: ``completed`` puts the
+    ``<task_result>`` text on the card and closes it, ``failed`` closes it failed. The
+    frames are never consumed: the row still renders as the parent's own call.
+    """
+    params = msg.params if isinstance(msg.params, dict) else {}
+    update = params.get("update")
+    if not isinstance(update, dict):
+        return []
+    kind = update.get("sessionUpdate")
+    call = update.get("toolCallId")
+    if kind not in (UPDATE_TOOL_CALL, UPDATE_TOOL_CALL_UPDATE) or not isinstance(call, str):
+        return []
+    if kind == UPDATE_TOOL_CALL:
+        if update.get("title") != _OPENCODE_TASK_TOOL or not _note_native_child(client, call):
+            return []
+        client._native_child_rows[call] = {
+            "sessionId": call,
+            "sessionName": "",
+            "agentName": "",
+            "initialQuery": "",
+            "status": {"type": "working", "message": ""},
+        }
+    row = client._native_child_rows.get(call)
+    if row is None:
+        return []
+    raw = update.get("rawInput")
+    if isinstance(raw, dict):
+        if raw.get("subagent_type"):
+            row["agentName"] = _label(raw["subagent_type"])
+        task = raw.get("description") or raw.get("prompt")
+        if task:
+            row["sessionName"] = row["initialQuery"] = _label(task)
+    events: list[AcpEvent] = []
+    status = update.get("status")
+    if status == "completed":
+        found = _OPENCODE_TASK_RESULT.search(_tool_content_text(update.get("content")))
+        answer = found.group(1).strip() if found else ""
+        # A row with no task never reaches the roster, so it has no card to draw on.
+        if answer and row["initialQuery"]:
+            events.append(AcpEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id=call, text=answer))
+        row["status"] = {"type": "completed", "message": ""}
+    elif status == "failed":
+        row["status"] = {
+            "type": "failed",
+            "message": _label(_tool_content_text(update.get("content"))),
+        }
+    client._native_child_turn[call] = None
+    return events + client._native_child_roster()
+
+
+def native_child_cancellable(client: Any, child_sid: str) -> bool:
+    """Whether a Stop may name *child_sid*: the gate :func:`cancel_native_child` asks.
+
+    A backend in ``ACP_BACKENDS_NATIVE_CHILD_CANCEL``, a child this session tracks
+    whose last report granted ``capabilities.cancel`` and left it running
+    (``working``), and never this session's own id, which would cancel the parent's
+    turn. The shared runtime's session handle asks the same gate.
+    """
+    row = client._native_child_rows.get(child_sid)
+    return not (
+        client.backend not in ACP_BACKENDS_NATIVE_CHILD_CANCEL
+        or not child_sid
+        or child_sid == client._session_id
+        or child_sid not in client._native_child_cancellable
+        or row is None
+        or row["status"].get("type") != "working"
+    )
+
+
+def running_native_children(client: Any) -> frozenset[str]:
+    """The Agents of *client* that still run and can be stopped by their own id.
+
+    One the adapter lost track of (state ``unknown``, its cancel withdrawn) reads
+    ``working`` for good and never reports an end, so nothing may wait for it.
+    """
+    return frozenset(
+        child for child in client._native_child_rows if native_child_cancellable(client, child)
+    )
+
+
 async def cancel_native_child(self: AcpClient, child_sid: str) -> bool:
     """Ask the harness to stop the native child *child_sid*; whether it was asked.
 
@@ -440,15 +636,7 @@ async def cancel_native_child(self: AcpClient, child_sid: str) -> bool:
     turn's own cancel is; a failed write answers False, so the caller closes the
     card itself.
     """
-    row = self._native_child_rows.get(child_sid)
-    if (
-        self.backend not in ACP_BACKENDS_NATIVE_CHILD_CANCEL
-        or not child_sid
-        or child_sid == self._session_id
-        or child_sid not in self._native_child_cancellable
-        or row is None
-        or row["status"].get("type") != "working"
-    ):
+    if not native_child_cancellable(self, child_sid):
         return False
     process = self._process
     if process is None or process.stdin is None or process.returncode is not None:

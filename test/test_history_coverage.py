@@ -11,6 +11,7 @@ import contextlib
 import json
 import logging
 import os
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -375,9 +376,13 @@ class TestReadFileChangeMessages:
 
         real_loads = H.json.loads
         parsed_sizes: list[int] = []
+        # ``H.json`` is the stdlib module, so both patches below reach every
+        # thread: count, and refuse, only this test's calls.
+        own_thread = threading.get_ident()
 
         def tracking_loads(value, *args, **kwargs):
-            parsed_sizes.append(len(value))
+            if threading.get_ident() == own_thread:
+                parsed_sizes.append(len(value))
             return real_loads(value, *args, **kwargs)
 
         monkeypatch.setattr(H.json, "loads", tracking_loads)
@@ -394,8 +399,10 @@ class TestReadFileChangeMessages:
         assert parsed_sizes[0] < 1_000
         assert len(log._msg_cache) == 0
 
-        def unexpected_parse(*_args, **_kwargs):
-            pytest.fail("unchanged projection should come from its lightweight cache")
+        def unexpected_parse(*args, **kwargs):
+            if threading.get_ident() == own_thread:
+                pytest.fail("unchanged projection should come from its lightweight cache")
+            return real_loads(*args, **kwargs)
 
         monkeypatch.setattr(H.json, "loads", unexpected_parse)
         assert log.read_file_change_messages("large") is rows
@@ -523,7 +530,7 @@ class TestListSessions:
             _jsonl(
                 {
                     "_type": "metadata",
-                    "created_at": "2026-01-01T00:00:00",
+                    "created_at": "2026-01-01T00:00:00+00:00",
                     "title": "Titled",
                     "agent": "kirocrew",
                     "memory_mode": "ephemeral",
@@ -537,7 +544,7 @@ class TestListSessions:
         assert row["agent"] == "kirocrew"
         assert row["memory_mode"] == "ephemeral"
         assert row["folder_id"] == "f1"
-        assert row["created"] == "2026-01-01T00:00:00"
+        assert row["created"] == "2026-01-01T00:00:00+00:00"
 
     def test_metadata_cache_hit_is_used(self, tmp_path: Path) -> None:
         log = _log(tmp_path)
@@ -922,10 +929,10 @@ class TestWriteStructuredMemory:
         assert all(call["retirement_value_json"] is None for call in calls)
         vs.embed_semantic_retirement.assert_not_called()
         # A non-lesson key ("stale") is never tier-guarded, so it still deletes --
-        # now with expect_value_json=None, since only a lesson.* key carries a
-        # body to compare-and-delete against.
+        # with expect_value_json=None and refuse_source=None, since only a lesson.*
+        # key carries a body to compare against and a writer to re-check.
         vs.delete_semantic.assert_called_once_with(
-            "stale", "consolidation:sess", expect_value_json=None
+            "stale", "consolidation:sess", expect_value_json=None, refuse_source=None
         )
         assert "2 written, 1 deleted" in caplog.text
 

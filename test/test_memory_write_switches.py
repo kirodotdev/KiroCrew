@@ -10,6 +10,7 @@ a config that sets neither behaves exactly as one that predates them.
 from __future__ import annotations
 
 import argparse
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -140,7 +141,9 @@ class TestLessonExtractionSwitch:
         from kiro_crew.context import ContextBuilder
         from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 
-        _write_config({} if enabled else {"lesson_extraction_enabled": False})
+        # Kind routing off: its default label call and stamp are not what this pins.
+        routing = {"kind_routing": "off"}
+        _write_config(routing if enabled else {**routing, "lesson_extraction_enabled": False})
         cons, vector_store = _lesson_consolidator()
         vector_store.algorithm_version = "v2"
         vector_store.consolidation_receipt.return_value = None
@@ -194,12 +197,17 @@ class TestWritesSwitch:
         cons = _make_consolidator(_seed_log(tmp_path))
         assert await cons._consolidate(KEY) is _CONSOLIDATION_REFUSED
 
-    def test_automatic_consolidation_schedules_nothing(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_automatic_consolidation_starts_nothing(self, tmp_path):
         _write_config({"writes_enabled": False})
         cons = _make_consolidator(_seed_log(tmp_path))
-        with patch.object(HistoryConsolidator, "_consolidate", new=AsyncMock()) as run:
+        with (
+            patch.object(HistoryConsolidator, "_consolidate", new=AsyncMock()) as run,
+            patch.object(HistoryConsolidator, "_count_rows") as count,
+        ):
             cons.maybe_consolidate(KEY)
-            assert not cons._tasks, "a consolidation was scheduled with writes off"
+            await asyncio.gather(*cons._tasks)
+            count.assert_not_called()
             run.assert_not_called()
 
     @pytest.mark.asyncio

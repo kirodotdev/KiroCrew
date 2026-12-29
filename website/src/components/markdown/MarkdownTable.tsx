@@ -1,15 +1,17 @@
-import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Check, Copy, FileSpreadsheet, FoldHorizontal, UnfoldHorizontal } from 'lucide-react'
 import type { Element as HastElement } from 'hast'
 import { copyToClipboard } from '../../utils/clipboard'
 import { hastTableToCsv, hastTableToMarkdown } from '../../utils/tableClipboard'
 import { HOVER_NONE_ACTIONS_ROW_CLS } from '../../utils/touchActions'
 import { useScrollEdges } from '../../hooks/useScrollEdges'
+import { FOCUSABLE } from '../../hooks/useDialogFocusTrap'
 import ErrorNotice from '../ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import { loadChatConfig, saveChatConfig } from '../../pages/chat/ChatSettings'
 import { sp } from './elements'
 import { useMarkdownTableColumns } from './useMarkdownTableColumns'
+import { hastLayoutText, offscreenKeyOf, useOffscreenSkip } from '../offscreenSkip'
 
 /** 5u above the table (one step past a paragraph, so the grid reads as its own
  *  block) and nothing below: under the table sits the action row, and the
@@ -80,12 +82,39 @@ export function MarkdownTable({ node, children }: { node?: HastElement; children
     attachTable(el)
   }, [attachTable])
   const columns = useMarkdownTableColumns(tableRef)
+  // A table wider than its column hides columns past the edge. A mouse or a
+  // finger scrolls it; a keyboard needs something to focus first. On a desktop
+  // the column grips are that stop (moving along them brings each column into
+  // view), and a link in a cell is one too. With neither -- a touch screen
+  // has no grips -- the scroller itself becomes the stop, with a name, so the
+  // arrow keys scroll it. Never both: a second stop would cost every reader a
+  // Tab press per wide table.
+  const scrollerRef = useRef<HTMLDivElement | null>(null)
+  const setScroller = useCallback((el: HTMLDivElement | null) => {
+    scrollerRef.current = el
+    attachScroller(el)
+  }, [attachScroller])
+  const clipped = edges.left || edges.right
+  const [keyboardStop, setKeyboardStop] = useState(false)
+  // Re-read whenever what sits inside the scroller can change: the streamed
+  // rows (`children`) and the grips, which arrive after layout.
+  useEffect(() => {
+    setKeyboardStop(clipped && scrollerRef.current?.querySelector(FOCUSABLE) == null)
+  }, [clipped, children, columns.grips])
   // Off by default: a transcript table sits in the reading column like the
   // prose around it, and widens into the pane only when the reader asks. The
   // choice is one chat setting every table follows. A press the storage
   // refused changes nothing and says so, as every chat setting does: showing
   // the width would promise a choice a reload discards.
   const expanded = useSyncExternalStore(subscribeChatConfig, readWidenTables)
+  // Off screen, a table whose laid-out size is known is skipped by the
+  // browser's style and layout until it nears the viewport (offscreenSkip).
+  // A resized column changes the height, so a table the reader resized opts out.
+  const offscreenKey = useMemo(
+    () => (node && !columns.resized ? offscreenKeyOf(`tbl:${expanded ? 'wide' : ''}`, hastLayoutText(node)) : undefined),
+    [node, columns.resized, expanded],
+  )
+  const offscreen = useOffscreenSkip(offscreenKey)
   const [widthSaveFailed, setWidthSaveFailed] = useState(false)
   const toggleExpanded = () => {
     setWidthSaveFailed(!saveChatConfig({ ...loadChatConfig(), widenTables: !expanded }))
@@ -123,8 +152,10 @@ export function MarkdownTable({ node, children }: { node?: HastElement; children
     ? <Check size={13} className="text-ok" aria-hidden="true" />
     : <Icon size={13} aria-hidden="true" />
 
+  // Keep the default column order inside RTL prose. The native table still
+  // takes an authored direction from sp(node).
   return (
-    <div className={`markdown-table ${TABLE_WRAPPER_CLS} group/table`} data-testid="markdown-table" data-expanded={expanded ? '' : undefined}>
+    <div ref={offscreen.ref} style={offscreen.style} dir="ltr" className={`markdown-table ${TABLE_WRAPPER_CLS} group/table`} data-testid="markdown-table" data-expanded={expanded ? '' : undefined}>
       {/* A hidden scrollbar leaves no sign that columns sit past an edge, so
           fade whichever edge still clips. The fade is a `mask-image` on the
           scroller itself (the proven edge-fade pattern — ThinkingBlock,
@@ -140,8 +171,8 @@ export function MarkdownTable({ node, children }: { node?: HastElement; children
           accessibility tree are all untouched — no overlay, no extra node.
 
           The scroller stays `.markdown-table`'s DIRECT child with
-          `relative overflow-x-auto` and keeps the sr-only copy-status region,
-          so the breakout containing-block contract holds unchanged.
+          `relative overflow-x-auto`, so any absolute descendant keeps a local
+          containing block and the breakout contract holds unchanged.
 
           `data-overflow` ('', 'left', 'right', 'both') drives the mask-image
           fade from the stylesheet (index.css, `.markdown-table
@@ -150,10 +181,14 @@ export function MarkdownTable({ node, children }: { node?: HastElement; children
           unit test, exactly as ThinkingBlock mirrors its fade with
           `data-clipped`. */}
       <div
-        ref={attachScroller}
+        ref={setScroller}
         data-testid="table-scroller"
         data-overflow={edges.left && edges.right ? 'both' : edges.left ? 'left' : edges.right ? 'right' : ''}
         className="relative overflow-x-auto"
+        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the tab stop IS the fix (see `keyboardStop` above): a scroller that hides columns and holds nothing focusable cannot be reached by keyboard outside Chromium, and axe's scrollable-region-focusable asks for the explicit stop.
+        tabIndex={keyboardStop ? 0 : undefined}
+        role={keyboardStop ? 'region' : undefined}
+        aria-label={keyboardStop ? i18nT('components.markdownRenderer.table_region') : undefined}
       ><table {...sp(node)} ref={setTable} style={columns.tableStyle} className={columns.resized
         // A narrowed fixed-layout column clips its content instead of painting
         // it over the neighbour; a header label ellipsizes (it never wraps).

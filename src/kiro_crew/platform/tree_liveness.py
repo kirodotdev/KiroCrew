@@ -73,6 +73,21 @@ def hold_running_tree_lock() -> None:
         os.close(fd)
 
 
+def held_lock_fd() -> int | None:
+    """The descriptor of this process's hold, or ``None`` when it holds none."""
+    return _HELD_FD
+
+
+def adopt_held_lock(fd: int) -> None:
+    """Keep *fd*, a hold this process kept across an ``exec``, as its hold.
+
+    Made close-on-exec again, as :func:`hold_running_tree_lock` opens it.
+    """
+    global _HELD_FD
+    os.set_inheritable(fd, False)
+    _HELD_FD = fd
+
+
 def through_stable_link(path: str) -> str:
     """*path*, rewritten through ``crew-venv-current`` when it lies in an engine tree.
 

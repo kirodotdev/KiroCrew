@@ -7,22 +7,19 @@
 import { api } from '../api/client'
 
 /**
- * Call `/api/chat/slots/{slot}/rewind` and invoke `rollback` if the request
- * rejects. Logs a warning on failure (debug only).
+ * Call `/api/chat/slots/{slot}/rewind` and invoke `rollback` with the error if
+ * the request rejects, so the caller can show the server's reason.
  */
 export async function rewindWithRollback(
   slot: string,
   ts: string,
   content: string,
-  rollback: () => void,
+  rollback: (e: unknown) => void,
+  messageId?: string,
 ): Promise<void> {
   try {
-    await api.rewind(slot, ts, content)
+    await api.rewind(slot, ts, content, messageId)
   } catch (e) {
-    // Intentional diagnostic: a rewind failure is silent to the user (the
-    // optimistic edit is rolled back), so surface it in the console.
-    // eslint-disable-next-line no-console
-    console.warn('rewind failed', e)
-    rollback()
+    rollback(e)
   }
 }

@@ -1,0 +1,92 @@
+"""What a ``PostToolUse`` hook is handed: the bound on its ``tool_response.output``,
+and the call's ``tool_input``, kept from the call's PreToolUse side.
+
+Callers pass the redacted full output; the hook is told whether it was cut.
+"""
+
+from __future__ import annotations
+
+#: The longest ``tool_response.output`` a Hooks-page hook is handed.
+HOOK_OUTPUT_CHAR_CAP = 2000
+
+#: The longest ``tool_response.output`` a hook Kiro Crew runs in kiro-cli's place is
+#: handed, the figure kiro-cli is reported to hand such a hook of an MCP result.
+SPEC_HOOK_OUTPUT_CHAR_CAP = 30000
+
+#: KAS's skill tool: the id a skill load's permission request states.
+KAS_SKILL_TOOL = "disclose_context"
+_SKILL_RESOURCE_PREFIX = "skill::"
+
+
+def bounded_hook_output(text: str) -> dict[str, object]:
+    """``text`` cut to the cap, with ``truncated`` and the uncut ``output_length``."""
+    return {
+        "output": text[:HOOK_OUTPUT_CHAR_CAP],
+        "truncated": len(text) > HOOK_OUTPUT_CHAR_CAP,
+        "output_length": len(text),
+    }
+
+
+def spec_hook_output(text: str, cut: bool) -> dict[str, object]:
+    """``text`` as given, for a hook Kiro Crew runs in kiro-cli's place: kiro-cli hands it all.
+
+    *cut* says *text* holds only part of the redacted result.
+    """
+    return {"output": text, "truncated": cut, "output_length": len(text)}
+
+
+def keep_post_tool_input(
+    inputs: dict[str, dict | None], event: object, *, permission_request: bool = False
+) -> None:
+    """Keep in *inputs*, by its call id, the ``tool_input`` *event*'s PreToolUse gets.
+
+    *event* is a call's ``tool_call`` frame or, with *permission_request*, its
+    permission request, and the turn loop hands what is kept to that call's
+    ``PostToolUse``. It is built as the PreToolUse payload's is
+    (:func:`kiro_crew.hooks.hook_tool_input`, from the same event, given the call's
+    MCP server and tool name only on a permission request, as those fires are), so a
+    PostToolUse hook is never shown more of a call than its PreToolUse, and a call
+    that raised no PreToolUse gets what one would have. A later event of the call
+    (its permission request after its frame) replaces it.
+    """
+    call_id = getattr(event, "tool_call_id", "") or ""
+    if not call_id:
+        return
+    # deferred: kiro_crew.hooks loads the ACP layer, which imports this module.
+    from kiro_crew.hooks import hook_tool_input
+
+    server = tool = ""
+    if permission_request:
+        server = str(getattr(event, "mcp_server_name", "") or "")
+        tool = str(getattr(event, "tool_name", "") or "")
+    tool_input = hook_tool_input(
+        getattr(event, "raw_tool_params", None),
+        getattr(event, "tool_input", None),
+        mcp_server=server,
+        tool_identity=tool,
+    )
+    if permission_request and getattr(event, "harness_tool_id", "") == KAS_SKILL_TOOL:
+        tool_input = skill_load_input(tool_input)
+    inputs[call_id] = tool_input
+
+
+def skill_load_input(tool_input: dict | None) -> dict | None:
+    """A KAS skill load's *tool_input*, plus the ``name`` the engine's own hooks get.
+
+    The model asks for a skill as ``{"id": "skill::<name>"}``, which is what the call
+    carries, while the engine hands its hooks ``{"name": "<name>"}``. So a skill-usage
+    hook written for ``kiro-cli chat --agent-engine v3`` finds the key it reads. The
+    name is read from the already-masked input, so the hook is shown nothing new. Only a
+    plain ``skill::<name>`` id maps; any other id (``tool::``, ``steering::``, a
+    plugin's qualified handle) keeps its input as it is. The call's own keys stay, and a
+    ``name`` the input already has is never overwritten.
+    """
+    if not isinstance(tool_input, dict) or "name" in tool_input:
+        return tool_input
+    resource = tool_input.get("id")
+    if not isinstance(resource, str) or not resource.startswith(_SKILL_RESOURCE_PREFIX):
+        return tool_input
+    name = resource[len(_SKILL_RESOURCE_PREFIX) :]
+    if not name or "::" in name:
+        return tool_input
+    return {**tool_input, "name": name}

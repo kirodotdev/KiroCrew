@@ -15,6 +15,14 @@ function isGoogleRegistrySlug(slug: string): boolean {
   return slug === 'gmail' || slug.startsWith('google-')
 }
 
+/** Rows whose label changed and whose id did not: the id the new label would give, to the
+ *  one links, the user guide and the UI index already hold. */
+export const KEPT_SETTING_IDS: ReadonlyMap<string, string> = new Map([
+  ['developer.who-decides-whether-to-wake', 'developer.which-judge-answers'],
+  ['developer.model-at-your-model-provider', 'developer.model-for-the-small-model-judge'],
+  ['connections.remember-sign-ins-across-sessions', 'connections.remember-mcp-sign-ins-across-sessions'],
+])
+
 /**
  * Hand-curated settings-registry entries (Search Everywhere — Settings
  * provider) for settings the regex extractor cannot see.
@@ -96,6 +104,18 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     occurrence: 1,
   },
   {
+    // `settingId` is what finds the row, whichever judge is set.
+    id: 'developer.also-send-what-a-watching-loop-has-found',
+    labelKey: 'pages.developer.featurePreviewsTab.decisions_nudge_evidence',
+    // Its own sentence, true for every judge: the row's description follows the judge.
+    descriptionKey: 'pages.developer.featurePreviewsTab.decisions_nudge_evidence_search',
+    tab: 'developer',
+    params: { sub: 'feature-previews' },
+    type: 'toggle',
+    occurrence: 1,
+    settingId: 'developer.also-send-what-a-watching-loop-has-found',
+  },
+  {
     // Override of the one primitive the extractor DOES see in SecurityPanel:
     // without `section=apps` the deep link lands on the security rail with the
     // toggle's section unmounted, so the highlight silently no-ops.
@@ -121,7 +141,7 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     // Same shape as the third-party-apps override above: the toggle lives in
     // the `redaction` rail section, so without `section=redaction` the deep
     // link lands on the security rail with the card unmounted.
-    id: 'security.redact-credentials-in-files-the-dashboard-opens-for-you',
+    id: 'security.redact-credentials',
     labelKey: 'pages.settings.securityPanel.credential_redaction_toggle',
     descriptionKey: 'pages.settings.securityPanel.credential_redaction_toggle_help',
     tab: 'security',
@@ -143,7 +163,7 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     configKey: 'mcp.protect_kiro_permission_rules',
   },
   {
-    id: 'security.ask-me-before-running-tools-an-mcp-server-pre-approves',
+    id: 'security.ask-me-before-running-tools-set-to-auto-approve-in-a-tool-server-s-settings',
     labelKey: 'pages.settings.securityPanel.safetySwitches.ask_label',
     descriptionKey: 'pages.settings.securityPanel.safetySwitches.ask_desc',
     tab: 'security',
@@ -151,6 +171,18 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     occurrence: 1,
     params: { section: 'safety' },
     configKey: 'mcp.honour_auto_approve',
+  },
+  // The local-network switch (SecurityPanelBrowser.tsx) lives in the `browser`
+  // rail section; without `section=browser` the deep link mounts nothing.
+  {
+    id: 'security.let-the-agent-s-browser-reach-your-local-network',
+    labelKey: 'pages.settings.securityPanel.browserSection.local_network_label',
+    descriptionKey: 'pages.settings.securityPanel.browserSection.local_network_desc',
+    tab: 'security',
+    type: 'toggle',
+    occurrence: 1,
+    params: { section: 'browser' },
+    configKey: 'browser.local_network_access',
   },
   // The review cards for settings files edited outside the dashboard
   // (SecurityPanelConfigPending.tsx). They render in the Security sub-nav's banner,
@@ -168,28 +200,17 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     params: { section: 'posture' },
     settingId: 'security.config-pending',
   },
+  // The card for Bots that went missing (SecurityPanelBotsMissing.tsx), in the same
+  // banner and with the same wait as the cards above.
   {
-    // The second switch in the same Redaction section (AI model and server logs).
-    // The id is the one the extractor derives from the label, so this entry
-    // replaces the extracted one instead of listing the toggle twice.
-    id: 'security.hide-credentials-from-the-ai-model-and-server-logs',
-    labelKey: 'pages.settings.securityPanel.credential_redaction_seams_toggle',
-    descriptionKey: 'pages.settings.securityPanel.credential_redaction_seams_toggle_help_summary',
+    id: 'security.bots-missing',
+    labelKey: 'components.notifications.systemNote.bots_missing_title',
+    descriptionKey: 'pages.settings.securityPanel.botsMissing.search_description',
     tab: 'security',
-    type: 'toggle',
+    type: 'buttonGroup',
     occurrence: 1,
-    params: { section: 'redaction' },
-  },
-  {
-    // The engine selector, last in the same Redaction section. Same id as the
-    // extracted entry, so it replaces it and adds the section deep link.
-    id: 'security.keep-ids-readable',
-    labelKey: 'pages.settings.securityPanel.credential_redaction_engine_toggle',
-    descriptionKey: 'pages.settings.securityPanel.credential_redaction_engine_toggle_help_summary',
-    tab: 'security',
-    type: 'toggle',
-    occurrence: 1,
-    params: { section: 'redaction' },
+    params: { section: 'posture' },
+    settingId: 'security.bots-missing',
   },
   {
     id: 'security.trust-this-machine-s-tailnet-name',
@@ -399,10 +420,21 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   {
     // Color-dot swatch row — circular color buttons don't fit
     // SettingsButtonGroup's text-button pattern (comment at the render site).
-    id: 'display.default-for-new-sessions',
-    params: { sub: 'sidebar' },
+    id: 'chat.default-for-new-sessions',
+    params: { sub: 'sessions' },
     labelKey: 'pages.settings.displayPanel.default_for_new_sessions',
     descriptionKey: 'pages.settings.displayPanel.none_auto_cycle_or_pick_a_fixed_color',
+    tab: 'chat',
+    type: 'buttonGroup',
+    occurrence: 1,
+  },
+  {
+    // The color theme chips on Display > Appearance -- a grid of radio chips,
+    // the same picker as the first-run look step, so no Settings primitive fits.
+    id: 'display.theme',
+    params: { sub: 'appearance' },
+    labelKey: 'pages.settings.displayPanel.theme',
+    descriptionKey: 'pages.settings.displayPanel.select_a_theme_for_the_dashboard',
     tab: 'display',
     type: 'buttonGroup',
     occurrence: 1,
@@ -416,6 +448,28 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     type: 'toggle',
     occurrence: 1,
     configKey: 'instances.enabled',
+  },
+  {
+    // RemoteControlCard draws its on/off state from raw markup (no Settings
+    // primitive), so the extractor never sees it.
+    id: 'instances.remote-control',
+    labelKey: 'pages.settings.remoteControlCard.title',
+    tab: 'instances',
+    type: 'toggle',
+    occurrence: 1,
+    settingId: 'instances.remote-control',
+  },
+  {
+    // The phone card is raw markup too; both of its forms carry this id.
+    // find_ui names it in every build, on purpose: its index is one file shipped to
+    // all of them. Where suppressOverviewBuiltin removes the card, its link opens
+    // Remote Crew without it; the dashboard's own searches withhold the entry there.
+    id: 'instances.phone-access',
+    labelKey: 'components.tailnetMobile.card_title',
+    tab: 'instances',
+    type: 'buttonGroup',
+    occurrence: 1,
+    settingId: 'instances.phone-access',
   },
   // BotChannelPanel's SecretFields take their labels from each channel's spec, so the
   // extractor never sees them; each spec passes a literal catalog key, indexed here.
@@ -459,23 +513,13 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     // Managed credential slots are server-provided, so the shared SecretField
     // label is dynamic at extraction time. These entries index the two fixed
     // integration labels and highlight the matching runtime SecretField.
-    // With the Secrets vault redesign preview on, SecretsPanel opens the slot's
+    // SecretsPanel opens the slot's
     // pane for these ids itself (SEARCH_PANE_KINDS): the vault's names are not
     // a fixed sub-page list the UI index could carry.
     id: 'secrets.wakatime-api-key',
     labelKey: 'settings.secrets.wakatime_api_key_label',
     descriptionKey: 'settings.secrets.wakatime_api_key_description',
     tab: 'secrets',
-    type: 'input',
-    occurrence: 1,
-  },
-  {
-    // Settings > Advanced lists every config key from the gateway's schema at
-    // run time, so no row has a literal label to extract; one entry finds the page.
-    id: 'advanced.all-settings',
-    labelKey: 'settings.advanced.title',
-    descriptionKey: 'settings.advanced.intro',
-    tab: 'advanced',
     type: 'input',
     occurrence: 1,
   },
@@ -507,21 +551,73 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     occurrence: 1,
     params: { channel: 'feishu' },
   },
-  // The Kiro sign-in card on Agent Harness, where Sign out and Switch account
-  // live. It is built from raw markup inside the KAS row's detail, so the
-  // extractor never sees it. `settingId` is the card's `data-setting-id`: the
-  // highlight waits for it while AgentBackendTab opens the KAS row for this id
-  // (`KIRO_SIGN_IN_SETTING_ID` in pages/developer/kiroSignInLink.ts).
+  // The Kiro sign-in card on Kiro account, where Sign out and Switch account
+  // live. It is built from raw markup the extractor never sees. `settingId` is
+  // the card's `data-setting-id`: the highlight waits for it while the card's
+  // lazy chunk loads (`KIRO_SIGN_IN_SETTING_ID` in pages/developer/kiroSignInLink.ts).
   {
-    id: 'agent.kiro-sign-in',
+    id: 'kiro-account.kiro-sign-in',
     labelKey: 'pages.developer.kiroSignInCard.search_label',
     descriptionKey: 'pages.developer.kiroSignInCard.search_description',
-    tab: 'agent',
+    tab: 'kiro-account',
     type: 'buttonGroup',
     occurrence: 1,
     settingId: 'kiro-sign-in',
   },
-  // Settings → Connections opens one OAuth app part per PRE-REGISTERED registry
+  // Settings → Memory's Pinned memory switch sits on the Memory page's inner
+  // Settings tab, built from a bare Toggle the extractor never sees. `focus`
+  // opens that tab (MEMORY_FOCUS_SETTINGS in pages/overview/MemoryTab.tsx), and
+  // the row's `data-setting-key` is the highlight's anchor.
+  {
+    id: 'memory.pinned-memory',
+    labelKey: 'pages.overview.memoryTab.pinned_memory',
+    descriptionKey: 'pages.overview.memoryTab.pinned_memory_help',
+    tab: 'memory',
+    params: { focus: 'settings' },
+    type: 'toggle',
+    occurrence: 1,
+    configKey: 'memory.pinned_memory',
+  },
+  // Settings → General's two import sections (ImportPanel.tsx): the agent import
+  // button and the Back up & restore configuration card PortabilityTab draws.
+  // Buttons, no setting, so the extractor never sees them. ImportPanel carries
+  // both `data-setting-label` anchors.
+  {
+    id: 'general.import-from-another-agent',
+    labelKey: 'pages.settings.importPanel.import_from_another_agent',
+    tab: 'general',
+    type: 'buttonGroup',
+    occurrence: 1,
+  },
+  {
+    id: 'general.back-up-restore-configuration',
+    labelKey: 'pages.settings.importPanel.back_up_restore_configuration',
+    tab: 'general',
+    type: 'buttonGroup',
+    occurrence: 1,
+  },
+  // Settings → Connections & MCP's two pages, so a search for the page itself
+  // finds it. Each `settingId` is the page's heading (ConnectionsMcpPanel.tsx).
+  {
+    id: 'connections.connections',
+    labelKey: 'pages.connectionsPage.connections',
+    tab: 'connections',
+    params: { sub: 'connections' },
+    type: 'buttonGroup',
+    occurrence: 1,
+    settingId: 'connections.connections',
+  },
+  {
+    id: 'connections.mcp-servers',
+    labelKey: 'nav.mcp_servers',
+    descriptionKey: 'pages.capabilitiesPage.mcp_servers_description',
+    tab: 'connections',
+    params: { sub: 'mcp-servers' },
+    type: 'buttonGroup',
+    occurrence: 1,
+    settingId: 'connections.mcp-servers',
+  },
+  // Its Connections page opens one OAuth app part per PRE-REGISTERED registry
   // provider, so the parts are data, not JSX the extractor can see. Derive an
   // entry per provider from the registry itself. A hit opens that card's part
   // (ConnectionsPage reads the highlight), and `settingId` is what lets the
@@ -537,6 +633,7 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
       labelSuffix: provider.name,
       descriptionKey: 'pages.settings.connectionsPanel.oauth_app_search_description',
       tab: 'connections',
+      params: { sub: 'connections' },
       type: 'input',
       occurrence: 1,
       settingId: `connections-oauth-client-${provider.slug}`,
@@ -547,8 +644,53 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     labelSuffix: 'Google',
     descriptionKey: 'pages.settings.connectionsPanel.oauth_app_google',
     tab: 'connections',
+    params: { sub: 'connections' },
     type: 'input',
     occurrence: 1,
     settingId: 'connections-oauth-client-google',
+  },
+  // Settings → Agent's Subagent Settings and Pre-started Sessions cards
+  // (AgentRunSettings in pages/overview/KiroCrewCfgTab.tsx). They are drawn from
+  // raw inputs and the tab's own CfgNumber and CfgSelect rows, not the Settings*
+  // primitives the extractor reads. The cards mount after a lazy import and the
+  // config read, so `settingId` makes the highlight wait for each row's anchor.
+  {
+    id: 'agent.max-concurrent-subagents',
+    labelKey: 'pages.overview.kiroCrewCfgTab.max_concurrent_subagents',
+    tab: 'agent',
+    type: 'input',
+    occurrence: 1,
+    configKey: 'agent.max_subagents',
+    settingId: 'agent.max-concurrent-subagents',
+  },
+  {
+    id: 'agent.kept-ready',
+    labelKey: 'pages.overview.kiroCrewCfgTab.pool_size',
+    descriptionKey: 'pages.overview.kiroCrewCfgTab.number_of_pre_spawned_processes_0_disables',
+    tab: 'agent',
+    type: 'input',
+    occurrence: 1,
+    configKey: 'session.pool_size',
+    settingId: 'agent.kept-ready',
+  },
+  {
+    id: 'agent.uses-bot',
+    labelKey: 'pages.overview.kiroCrewCfgTab.pool_agent',
+    descriptionKey: 'pages.overview.kiroCrewCfgTab.agent_for_pool_processes_empty_uses_default_agent',
+    tab: 'agent',
+    type: 'select',
+    occurrence: 1,
+    configKey: 'session.pool_agent',
+    settingId: 'agent.uses-bot',
+  },
+  {
+    id: 'agent.retire-after',
+    labelKey: 'pages.overview.kiroCrewCfgTab.pool_ttl',
+    descriptionKey: 'pages.overview.kiroCrewCfgTab.max_age_for_pooled_processes_0_disables_expiry',
+    tab: 'agent',
+    type: 'input',
+    occurrence: 1,
+    configKey: 'session.pool_ttl_secs',
+    settingId: 'agent.retire-after',
   },
 ]

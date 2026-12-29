@@ -1,13 +1,18 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useContext, useRef } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Cpu, CheckCircle, Loader2 } from 'lucide-react'
 import { api } from '../../api/client'
 import { Card, CardTitle, Btn, Input, Badge } from '../../components/ui'
+import InfoTip from '../../components/InfoTip'
+import EmbeddingSetupStatus from './EmbeddingSetupStatus'
 import Modal from '../../components/Modal'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import { embeddingRepairMessage, isModelPathErrorCode, EMBED_MODEL_PATH_ID, type EmbeddingSetupFields } from './embeddingStatusText'
 import { SettingRef } from '../../components/settingRef/SettingRef'
+import { MemoryStoreOpenContext } from './memoryPage/MemoryCopyTo'
+import { GroupScroll } from './memoryPage/MemoryListParts'
+import { StoreNameSentence, useMemoryStores } from './MemoryStoreCard'
 
 /** Live re-embed progress, mirrored from the backend's ReembedProgress. */
 export interface ReembedState {
@@ -150,6 +155,20 @@ export function embedModelErrorCode(err: unknown): string {
 
 const POLL_MS = 2000
 
+/** One Open button per store that waits; a restart during a rebuild can leave many.
+ *  Opening a store is what rebuilds it, or shows why it cannot be read. */
+function OpenWaitingStores({ names }: { names: string[] }) {
+  const openStore = useContext(MemoryStoreOpenContext)
+  const rows = useMemoryStores().data?.stores.filter(row => names.includes(row.name) && !row.is_default)
+  if (!openStore || !rows?.length) return null
+  // The padding keeps the buttons' focus ring inside the box.
+  return <div className="-mx-1 mt-1"><GroupScroll capped fade="from-card"><div className="flex flex-col items-start gap-2 p-1">
+    {rows.map(row => <Btn key={row.name} className="min-h-9 max-w-full" onClick={() => openStore(row.name)}>
+      <span className="min-w-0 text-left [overflow-wrap:anywhere]"><StoreNameSentence summary={row} render={slot => i18nT('memoryPage.copy_open', { store: slot })} /></span>
+    </Btn>)}
+  </div></GroupScroll></div>
+}
+
 /** `onDirtyChange` is true while the path field holds an edit not yet applied. */
 export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void } = {}) {
   const queryClient = useQueryClient()
@@ -178,6 +197,9 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
   // was SENT; a keystroke typed while the response is pending would otherwise be
   // overwritten by the configured path when it arrives.
   const touchedRef = useRef(false)
+  // Which blur check may still write: each check takes a number, and an edit
+  // takes the next one, so an answer for text the field no longer holds is dropped.
+  const checkSeq = useRef(0)
 
   const load = useCallback(async () => {
     try {
@@ -270,16 +292,19 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
 
   const check = useCallback(async () => {
     const p = path.trim()
+    const seq = ++checkSeq.current
     setChecked(null)
-    if (!p) { setChecked({ ok: true, msg: i18nT('pages.overview.embedModel.will_revert') }); return }
+    if (!p) { setChecking(false); setChecked({ ok: true, msg: i18nT('pages.overview.embedModel.will_revert') }); return }
     setChecking(true)
     try {
       const r = await api.vectorValidateEmbedModel(p) as { ok?: boolean; size_bytes?: number }
+      if (seq !== checkSeq.current) return
       const mb = Math.round((r.size_bytes ?? 0) / (1024 * 1024))
       setChecked({ ok: true, msg: i18nT('pages.overview.embedModel.check_ok', { mb }) })
     } catch (e) {
+      if (seq !== checkSeq.current) return
       setChecked({ ok: false, msg: embedModelErrorMessage(e), code: embedModelErrorCode(e) })
-    } finally { setChecking(false) }
+    } finally { if (seq === checkSeq.current) setChecking(false) }
   }, [path])
 
   const apply = useCallback(async () => {
@@ -299,8 +324,8 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
   return (
     <>
       <Card data-testid="embed-model-card">
-        <CardTitle><Cpu className="lucide-inline" /> {i18nT('pages.overview.embedModel.title')}</CardTitle>
-        <div className="text-[13px] text-muted mb-3">{i18nT('pages.overview.embedModel.subtitle')}</div>
+        <CardTitle><Cpu className="lucide-inline" /> {i18nT('pages.overview.embedModel.title')} <InfoTip text={i18nT('pages.overview.embedModel.subtitle')} /></CardTitle>
+        <EmbeddingSetupStatus />
 
         {/* Active model */}
         <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-bg-elevated border border-border rounded mb-3">
@@ -317,9 +342,12 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
         </div>
 
         {/* Path field */}
-        <label className="block text-[11px] text-muted mb-1" htmlFor={EMBED_MODEL_PATH_ID}>
-          {i18nT('pages.overview.embedModel.path_label')}
-        </label>
+        <div className="flex items-center gap-1 mb-1">
+          <label className="block text-[11px] text-muted" htmlFor={EMBED_MODEL_PATH_ID}>
+            {i18nT('pages.overview.embedModel.path_label')}
+          </label>
+          <InfoTip text={i18nT('pages.overview.embedModel.path_hint')} />
+        </div>
         <Input
           id={EMBED_MODEL_PATH_ID}
           aria-invalid={statusPathError ? true : undefined}
@@ -328,10 +356,9 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
           value={path}
           placeholder={i18nT('pages.overview.embedModel.path_placeholder')}
           disabled={busy || applying}
-          onChange={(e: React.ChangeEvent<HTMLInputElement>) => { touchedRef.current = true; setTouched(true); setPath(e.target.value); setChecked(null) }}
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => { touchedRef.current = true; checkSeq.current++; setChecking(false); setTouched(true); setPath(e.target.value); setChecked(null) }}
           onBlur={check}
         />
-        <div className="text-[11px] text-muted mt-1">{i18nT('pages.overview.embedModel.path_hint')}</div>
 
         {/* No hand-off: navigating away would discard unsaved memory edits elsewhere on this tab. */}
         <ErrorNotice
@@ -412,7 +439,7 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
                 </span>
               )}
             </div>
-            {/* role/aria per the in-repo convention (DevFleetPage, TaskProgressBar):
+            {/* role/aria per the in-repo convention (TaskProgressBar):
               * without it a screen reader gets no re-embed progress at all. */}
             {reembed.step !== 'deferred' && <div
               className="w-full bg-bg-elevated rounded-full h-2 border border-border overflow-hidden"
@@ -430,6 +457,7 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
                 }}
               />
             </div>}
+            {(reembed.step === 'deferred' || reembed.step === 'failed') && status?.repair?.deferred_names && <OpenWaitingStores names={status.repair.deferred_names} />}
             {/* `reembed.error` is backend English prose. It arrives on the 200
               * status endpoint, so the error-code contract test does not cover
               * it — rendering it as the message would put untranslated text on

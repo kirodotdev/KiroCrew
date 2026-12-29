@@ -5,6 +5,7 @@
  * If the useEffect cleanup (refs + unmount persist) is removed from ChatPage.tsx,
  * this test FAILS.
  */
+import type { ComponentProps } from 'react'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -101,6 +102,7 @@ function renderChatPage(
   chatOverrides: Partial<RootState['chat']> = {},
   connected = false,
   entry = '/chat',
+  surface: Partial<ComponentProps<typeof ChatPage>> = {},
 ) {
   const store = createTestStore({
     dashboard: {
@@ -125,7 +127,7 @@ function renderChatPage(
       <Provider store={store}>
         <ThemeProvider>
           <MemoryRouter initialEntries={[entry]}>
-            <ChatPage mode={mode} />
+            <ChatPage mode={mode} {...surface} />
           </MemoryRouter>
         </ThemeProvider>
       </Provider>
@@ -168,6 +170,23 @@ describe('ChatPage unmount slot persistence (real component)', () => {
     localStorage.removeItem('mc-active-slot-dashboard')
     await act(() => { u2() })
     expect(localStorage.getItem('mc-active-slot-dashboard')).toBe('chat-1')
+    expect(localStorage.getItem('mc-active-slot-chat')).toBe('chat-2')
+  })
+
+  it.each([
+    ['a popout', { embedded: true, embedMode: 'chat', popout: true }],
+    ['the artifact panel', { embedded: true, embedMode: 'chat', noUrlSync: true }],
+    ["an app's panel", { embedded: true }],
+  ] as const)('%s, given its chat, leaves the stored one alone', async (_name, surface) => {
+    localStorage.setItem('mc-active-slot-chat', 'chat-1')
+    const { unmount } = renderChatPage(undefined, 'chat-2', allSlots, {}, false, '/chat', surface)
+    await act(() => { unmount() })
+    expect(localStorage.getItem('mc-active-slot-chat')).toBe('chat-1')
+  })
+
+  it('an embedded chat page that picks its chat still stores it', async () => {
+    const { unmount } = renderChatPage(undefined, 'chat-2', allSlots, {}, false, '/embed/chat', { embedded: true, embedMode: 'chat' })
+    await act(() => { unmount() })
     expect(localStorage.getItem('mc-active-slot-chat')).toBe('chat-2')
   })
 
@@ -297,6 +316,14 @@ describe('ChatPage last-chat hint from the hub (#16009)', () => {
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-2'))
     // The gone key is never switched to, not even briefly.
     expect(vi.mocked(api.chatSlotDetail).mock.calls.map(c => c[0])).not.toContain('chat-gone')
+  })
+
+  it('does not open a hinted Slack conversation the Slack list setting leaves out', async () => {
+    vi.mocked(api.chatSlotDetail).mockClear()
+    const slots = [slot('chat-1'), { ...slot('slack_1.1'), slack_list_hidden: true }]
+    const { store } = renderChatPage(undefined, null, slots, {}, false, '/chat?lastSid=slack_1.1')
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-1'))
+    expect(vi.mocked(api.chatSlotDetail).mock.calls.map(c => c[0])).not.toContain('slack_1.1')
   })
 
   it('tells the hub which chat the pane shows, at the hub origin only', async () => {

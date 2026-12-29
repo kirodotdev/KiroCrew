@@ -125,12 +125,14 @@ _generated_turn: ContextVar[Optional["_GeneratedTurn"]] = ContextVar(
 
 
 class _GeneratedTurn:
-    """One generated turn's unspent exemption."""
+    """One generated turn's unspent exemption, and whether a busy session refused it."""
 
-    __slots__ = ("unspent",)
+    __slots__ = ("unspent", "unclaimed", "refused")
 
     def __init__(self) -> None:
         self.unspent = True
+        self.unclaimed = True
+        self.refused = False
 
 
 @contextmanager
@@ -149,6 +151,46 @@ def generated_turn() -> Iterator[None]:
         yield
     finally:
         _generated_turn.reset(token)
+
+
+def claim_generated_turn() -> bool:
+    """Whether this is the first admitted turn of a generated span, claiming it.
+
+    Kept apart from the ceiling exemption: a monitor wake never enters the
+    ceiling gate, and a turn can end before it, so a queue drain's replayed
+    messages after either must still read as a person's.
+    """
+    marker = _generated_turn.get()
+    if marker is None or not marker.unclaimed:
+        return False
+    marker.unclaimed = False
+    return True
+
+
+def refuse_generated_turn() -> bool:
+    """Refuse this dispatch when it is a generated span's turn no admitted turn has
+    claimed yet, reporting whether it did.
+
+    A dispatcher calls it where it finds the session held and would steer the
+    message into that turn or queue it behind it. A generated turn is neither: a
+    drain would replay it with a person's queued messages as theirs. The refusal
+    spends the span's turn and is recorded for the code that opened the span
+    (:func:`generated_turn_refused`). A message a drain replays later in the span
+    follows the claim, so it is never refused.
+    """
+    marker = _generated_turn.get()
+    if marker is None or not marker.unclaimed:
+        return False
+    marker.unclaimed = False
+    marker.refused = True
+    return True
+
+
+def generated_turn_refused() -> bool:
+    """Whether a held session refused this span's generated turn
+    (:func:`refuse_generated_turn`), read inside the span after its dispatch."""
+    marker = _generated_turn.get()
+    return marker is not None and marker.refused
 
 
 def _spend_generated_turn() -> bool:
@@ -473,10 +515,10 @@ def shared_ceiling() -> ConversationTurnCeiling:
 
 #: Set once, by whoever owns a notification feed. Module-level rather than
 #: per-channel, so a channel that forgets to wire it cannot hide its pauses.
-_notification_sink: Optional[Callable[[str, str], None]] = None
+_notification_sink: Optional[Callable[[str, str], object]] = None
 
 
-def set_notification_sink(sink: Optional[Callable[[str, str], None]]) -> None:
+def set_notification_sink(sink: Optional[Callable[[str, str], object]]) -> None:
     """Register the ``(session_key, surface) -> None`` observer for a pause.
 
     Called by the process that owns a notification feed. Passing ``None``
@@ -565,4 +607,6 @@ def gate(
             return
         (ceiling or _SHARED).check(session_key)
 
+    # For a turn that sends its message again (``retry_refused_model``): it is counted already.
+    setattr(_gate, "again", inner)
     return _gate

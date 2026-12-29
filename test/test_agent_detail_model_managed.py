@@ -359,12 +359,10 @@ async def test_a_resource_change_over_a_malformed_fresh_value_does_not_split_it(
     ), f"a malformed value was split into characters: {landed!r}"
 
 
-# --------------------------------------------------------------------------- #
 # Security: the dashboard PATCH re-records the
 # dashboard-author ownership digest only for a PRE-confirmed managed spec, so a
 # routine edit does not freeze it against a tightened ceiling, and a user file
 # at the stem is never stamped managed.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio

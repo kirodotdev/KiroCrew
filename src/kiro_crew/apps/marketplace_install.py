@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Protocol
 
+from kiro_crew.apps.builtin_adoption_fetch import _reserved_component
 from kiro_crew.apps.manager import (
     AppResult,
     install_app,
@@ -224,6 +225,13 @@ def _entry_segments(name: str) -> list[str]:
     segments = name.rstrip(ZIP_SEP).split(ZIP_SEP)
     if any(s in ("", ".", "..") for s in segments):
         raise _refuse("entry name has an empty, '.' or '..' segment")
+    # Windows drops a trailing dot or space and maps a device stem to the
+    # device, so such a segment would land as a different file there.
+    if any(_reserved_component(s) for s in segments):
+        raise _refuse(
+            "entry name is not portable: a segment ends in a dot or a space,"
+            " or is a Windows device name such as NUL"
+        )
     if len(segments) > MAX_DEPTH:
         raise _refuse("entry path is too deep")
     return segments
@@ -261,6 +269,14 @@ def _plan_entries(zf: zipfile.ZipFile) -> list[tuple[zipfile.ZipInfo, list[str],
     for info in infos:
         if info.volume:
             raise _refuse("spanned archives are not allowed")
+        # ``zipfile`` rewrites ``filename``: it cuts the name at a NUL and, on
+        # Windows, turns a backslash into ``/``. Test the name as the zip
+        # stores it. The path still comes from ``filename``, which is the
+        # entry's Unicode Path name when the zip carries one.
+        if "\x00" in info.orig_filename:
+            raise _refuse("entry name has a control character")
+        if "\\" in info.orig_filename:
+            raise _refuse("entry name contains a backslash")
         segments = _entry_segments(info.filename)
         kind = _entry_kind(info)
         key = unicodedata.normalize("NFC", ZIP_SEP.join(segments)).casefold()

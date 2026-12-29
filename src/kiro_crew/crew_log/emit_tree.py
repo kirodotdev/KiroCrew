@@ -306,6 +306,11 @@ def _record_session_tree_decision(
             record_adopted(session_id, slot, at, parent_slot, seq)
         else:
             record_released(session_id, slot, at, seq)
+        # The move can leave a shared work directory's owners in two trees, and it
+        # writes no scratch row: a spawn admitted to one weighs its owners again.
+        from kiro_crew import agent_scratch_trees
+
+        agent_scratch_trees.lineage_moved()
     except Exception:  # pragma: no cover -- defensive; both doors guard themselves
         # Rendered text, never ``exc_info``, for the reason
         # :func:`_record_session_tree_edge` spells out: this frame names no handle, but

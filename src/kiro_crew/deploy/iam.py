@@ -202,7 +202,7 @@ def boundary_policy_document() -> dict[str, Any]:
 
 
 def _drive_statements() -> list[dict[str, Any]]:
-    """The AWS Control drive's own least-privilege statement set.
+    """The least-privilege statement set of an app's S3 drive (``ctx.aws_profiles.drive_policy``).
 
     Scope discipline mirrors the deploy tiers: bucket + object grants are
     pinned to the ``kirocrew-drive-*`` naming scheme the engine creates and
@@ -285,7 +285,7 @@ def policy_document(*, include_custom_domain: bool = False, tier: str = "static"
       - static (default): S3, CloudFront, CloudFormation on the base stack.
       - fullstack: adds scoped Lambda, API Gateway, DynamoDB, IAM PassRole
         for kirocrew-deploy-app-* stacks, and CloudFront invalidation.
-      - drive: a SELF-CONTAINED statement set for the AWS Control drive —
+      - drive: a SELF-CONTAINED statement set for an app's S3 drive —
         S3 on kirocrew-drive-* buckets only, tag discovery, identity, and
         Cost Explorer reads. Returned alone (no deploy-web statements): a
         drive user who never publishes a site should paste nothing wider.
@@ -418,7 +418,10 @@ def policy_document(*, include_custom_domain: bool = False, tier: str = "static"
                 "cloudfront:GetOriginAccessControl",
                 "cloudfront:CreateOriginAccessControl",
             ],
-            "Resource": "arn:aws:cloudfront::${aws:PrincipalAccount}:origin-access-control/*",
+            # IAM takes a policy variable only after an ARN's fifth colon, so
+            # the caller's own account is matched by condition, not in the ARN.
+            "Resource": "arn:aws:cloudfront::*:origin-access-control/*",
+            "Condition": {"StringEquals": {"aws:ResourceAccount": "${aws:PrincipalAccount}"}},
         },
         {
             "Sid": "CloudFormationBaseStack",
@@ -601,11 +604,13 @@ def policy_document(*, include_custom_domain: bool = False, tier: str = "static"
                 # calls iam:GetPolicy, so the generated policy must grant it or
                 # a principal using the documented policy gets AccessDenied that
                 # the preflight misreports as "boundary absent". Read-only,
-                # scoped to the single boundary policy ARN.
+                # scoped to the single boundary policy name in the caller's own
+                # account (by condition: see CloudFrontOACManage).
                 "Sid": "BoundaryPreflightRead",
                 "Effect": "Allow",
                 "Action": ["iam:GetPolicy"],
-                "Resource": ("arn:aws:iam::${aws:PrincipalAccount}:policy/" + BOUNDARY_POLICY_NAME),
+                "Resource": f"arn:aws:iam::*:policy/{BOUNDARY_POLICY_NAME}",
+                "Condition": {"StringEquals": {"aws:ResourceAccount": "${aws:PrincipalAccount}"}},
             },
             {
                 "Sid": "IAMCreateRoleWithBoundaryOnly",
@@ -769,8 +774,8 @@ def policy_document(*, include_custom_domain: bool = False, tier: str = "static"
             },
             {
                 # OAC Update/Delete only needed by the reaper for quota cleanup.
-                # Scoped to the caller's own account via aws:PrincipalAccount
-                # policy variable (OAC cannot be tagged — see CloudFrontOACManage).
+                # Scoped to the caller's own account by the aws:ResourceAccount
+                # condition (OAC cannot be tagged — see CloudFrontOACManage).
                 "Sid": "ReaperOACCleanup",
                 "Effect": "Allow",
                 "Action": [
@@ -778,7 +783,8 @@ def policy_document(*, include_custom_domain: bool = False, tier: str = "static"
                     "cloudfront:DeleteOriginAccessControl",
                     "cloudfront:GetOriginAccessControl",
                 ],
-                "Resource": "arn:aws:cloudfront::${aws:PrincipalAccount}:origin-access-control/*",
+                "Resource": "arn:aws:cloudfront::*:origin-access-control/*",
+                "Condition": {"StringEquals": {"aws:ResourceAccount": "${aws:PrincipalAccount}"}},
             },
         ]
     if include_custom_domain:

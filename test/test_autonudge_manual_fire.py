@@ -86,9 +86,7 @@ async def _run_armed_cycle(svc: AutoNudgeService, loop_id: str) -> None:
     await asyncio.gather(task, return_exceptions=True)
 
 
-# --------------------------------------------------------------------------- #
 # AutoNudgeService.fire_now
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -310,9 +308,7 @@ async def test_fire_now_refuses_a_loop_the_service_does_not_hold(svc_base_dir) -
     svc.stop()
 
 
-# --------------------------------------------------------------------------- #
 # POST /api/autonudge/{loop_id}/fire
-# --------------------------------------------------------------------------- #
 
 
 class _FakeSvc:

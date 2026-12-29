@@ -213,7 +213,7 @@ class TestAFailedDatabaseCopyIsNotSilentlyDowngraded:
         # The source is opened read-only, and this is asserted
         # structurally as well as behaviourally, because a read-write open still passes
         # every functional test on a database with no unreplayed log.
-        assert "?mode=ro" in probe_src, (
+        assert "read_only_uri(" in probe_src, (
             "the staging connection must be read-only; a read-write open recovers an "
             "unreplayed -wal into the live main file and unlinks the log"
         )

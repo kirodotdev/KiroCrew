@@ -1,0 +1,854 @@
+{
+  "linux/desktop/checked": {
+    "capabilities": {
+      "background_input": true,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [
+      "key presses, and typing into controls that cannot take text directly, go to the focused window, so they move keyboard focus into the app first and leave it there; a click or drag with the global method, which the agent has to name, moves the real pointer"
+    ],
+    "platform": "linux",
+    "problem": null,
+    "session": {
+      "cause": "",
+      "detail": "X11 display :97 (Fake X Server)",
+      "kind": "x11"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "done"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "linux/desktop/clean": {
+    "capabilities": {
+      "background_input": true,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [
+      "key presses, and typing into controls that cannot take text directly, go to the focused window, so they move keyboard focus into the app first and leave it there; a click or drag with the global method, which the agent has to name, moves the real pointer"
+    ],
+    "platform": "linux",
+    "problem": null,
+    "session": {
+      "cause": "",
+      "detail": "X11 display :97 (Fake X Server)",
+      "kind": "x11"
+    },
+    "state": "not_configured",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "current"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "Run the desktop check."
+  },
+  "linux/desktop/leftover": {
+    "capabilities": {
+      "background_input": true,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [
+      "key presses, and typing into controls that cannot take text directly, go to the focused window, so they move keyboard focus into the app first and leave it there; a click or drag with the global method, which the agent has to name, moves the real pointer"
+    ],
+    "platform": "linux",
+    "problem": null,
+    "session": {
+      "cause": "",
+      "detail": "X11 display :97 (Fake X Server)",
+      "kind": "x11"
+    },
+    "state": "not_configured",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "current"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "Run the desktop check."
+  },
+  "linux/none/checked": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "linux",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "no X11 display was found: DISPLAY is not set. Start Kiro Crew from inside your graphical session, so it sees DISPLAY.",
+      "recoverable": true
+    },
+    "session": {
+      "cause": "",
+      "detail": "no X11 display",
+      "kind": "none"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "pending"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "no X11 display was found: DISPLAY is not set. Start Kiro Crew from inside your graphical session, so it sees DISPLAY."
+  },
+  "linux/none/clean": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "linux",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "no X11 display was found: DISPLAY is not set. Start Kiro Crew from inside your graphical session, so it sees DISPLAY.",
+      "recoverable": true
+    },
+    "session": {
+      "cause": "",
+      "detail": "no X11 display",
+      "kind": "none"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "pending"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "no X11 display was found: DISPLAY is not set. Start Kiro Crew from inside your graphical session, so it sees DISPLAY."
+  },
+  "linux/none/leftover": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "linux",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "no X11 display was found: DISPLAY is not set. Start Kiro Crew from inside your graphical session, so it sees DISPLAY.",
+      "recoverable": true
+    },
+    "session": {
+      "cause": "",
+      "detail": "no X11 display",
+      "kind": "none"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "pending"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "no X11 display was found: DISPLAY is not set. Start Kiro Crew from inside your graphical session, so it sees DISPLAY."
+  },
+  "linux/wayland/checked": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": true,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [
+      "On a Wayland desktop Kiro Crew's built-in Linux driver never sends keystrokes or clicks at a point and never captures a window. If DISPLAY :0 is not Xwayland, start Kiro Crew without WAYLAND_DISPLAY and XDG_SESSION_TYPE=wayland for input."
+    ],
+    "platform": "linux",
+    "problem": null,
+    "session": {
+      "cause": "",
+      "detail": "Wayland session (DISPLAY :0)",
+      "kind": "wayland"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "done"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "linux/wayland/clean": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": true,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [
+      "On a Wayland desktop Kiro Crew's built-in Linux driver never sends keystrokes or clicks at a point and never captures a window. If DISPLAY :0 is not Xwayland, start Kiro Crew without WAYLAND_DISPLAY and XDG_SESSION_TYPE=wayland for input."
+    ],
+    "platform": "linux",
+    "problem": null,
+    "session": {
+      "cause": "",
+      "detail": "Wayland session (DISPLAY :0)",
+      "kind": "wayland"
+    },
+    "state": "not_configured",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "current"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "Run the desktop check."
+  },
+  "linux/wayland/leftover": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": true,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [
+      "On a Wayland desktop Kiro Crew's built-in Linux driver never sends keystrokes or clicks at a point and never captures a window. If DISPLAY :0 is not Xwayland, start Kiro Crew without WAYLAND_DISPLAY and XDG_SESSION_TYPE=wayland for input."
+    ],
+    "platform": "linux",
+    "problem": null,
+    "session": {
+      "cause": "",
+      "detail": "Wayland session (DISPLAY :0)",
+      "kind": "wayland"
+    },
+    "state": "not_configured",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "current"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "Run the desktop check."
+  },
+  "macos/desktop/checked": {
+    "capabilities": {
+      "background_input": true,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "macos",
+    "problem": null,
+    "session": {
+      "cause": "",
+      "detail": "macOS desktop session",
+      "kind": "aqua"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "done"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "macos/desktop/clean": {
+    "capabilities": {
+      "background_input": true,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "macos",
+    "problem": null,
+    "session": {
+      "cause": "",
+      "detail": "macOS desktop session",
+      "kind": "aqua"
+    },
+    "state": "not_configured",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "current"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "Run the desktop check."
+  },
+  "macos/desktop/leftover": {
+    "capabilities": {
+      "background_input": true,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "macos",
+    "problem": null,
+    "session": {
+      "cause": "",
+      "detail": "macOS desktop session",
+      "kind": "aqua"
+    },
+    "state": "not_configured",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "current"
+      },
+      {
+        "id": "ready",
+        "status": "pending"
+      }
+    ],
+    "user_action": "Run the desktop check."
+  },
+  "macos/none/checked": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "macos",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "sign in at the Mac's login window, then start Kiro Crew there",
+      "recoverable": true
+    },
+    "session": {
+      "cause": "nobody_signed_in",
+      "detail": "no logged-in macOS desktop session for this user",
+      "kind": "none"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "pending"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "sign in at the Mac's login window, then start Kiro Crew there"
+  },
+  "macos/none/clean": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "macos",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "sign in at the Mac's login window, then start Kiro Crew there",
+      "recoverable": true
+    },
+    "session": {
+      "cause": "nobody_signed_in",
+      "detail": "no logged-in macOS desktop session for this user",
+      "kind": "none"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "pending"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "sign in at the Mac's login window, then start Kiro Crew there"
+  },
+  "macos/none/leftover": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "macos",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "sign in at the Mac's login window, then start Kiro Crew there",
+      "recoverable": true
+    },
+    "session": {
+      "cause": "nobody_signed_in",
+      "detail": "no logged-in macOS desktop session for this user",
+      "kind": "none"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "pending"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "sign in at the Mac's login window, then start Kiro Crew there"
+  },
+  "unknown/none/checked": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "driver": {
+      "installed": false,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "unknown",
+    "problem": {
+      "code": "no_native_driver",
+      "message": "This operating system has no built-in driver.",
+      "recoverable": false
+    },
+    "session": {
+      "cause": "",
+      "detail": "unsupported operating system",
+      "kind": "none"
+    },
+    "state": "unsupported",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "This operating system has no built-in driver."
+  },
+  "unknown/none/clean": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "driver": {
+      "installed": false,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "unknown",
+    "problem": {
+      "code": "no_native_driver",
+      "message": "This operating system has no built-in driver.",
+      "recoverable": false
+    },
+    "session": {
+      "cause": "",
+      "detail": "unsupported operating system",
+      "kind": "none"
+    },
+    "state": "unsupported",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "This operating system has no built-in driver."
+  },
+  "unknown/none/leftover": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "driver": {
+      "installed": false,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "unknown",
+    "problem": {
+      "code": "no_native_driver",
+      "message": "This operating system has no built-in driver.",
+      "recoverable": false
+    },
+    "session": {
+      "cause": "",
+      "detail": "unsupported operating system",
+      "kind": "none"
+    },
+    "state": "unsupported",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "This operating system has no built-in driver."
+  },
+  "windows/desktop/checked": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "windows",
+    "problem": null,
+    "session": {
+      "cause": "",
+      "detail": "interactive Windows session 1",
+      "kind": "windows_interactive"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "windows/desktop/clean": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "windows",
+    "problem": null,
+    "session": {
+      "cause": "",
+      "detail": "interactive Windows session 1",
+      "kind": "windows_interactive"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "windows/desktop/leftover": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": true,
+      "observe_tree": true,
+      "screenshot": true,
+      "window_capture": true
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "windows",
+    "problem": null,
+    "session": {
+      "cause": "",
+      "detail": "interactive Windows session 1",
+      "kind": "windows_interactive"
+    },
+    "state": "ready",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "done"
+      }
+    ],
+    "user_action": ""
+  },
+  "windows/none/checked": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "windows",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "Kiro Crew is running in Windows Session 0, which has no desktop; start it from a signed-in desktop session (not as a service or over SSH)",
+      "recoverable": true
+    },
+    "session": {
+      "cause": "",
+      "detail": "Windows Session 0 (a service or a remote shell)",
+      "kind": "session0"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "Kiro Crew is running in Windows Session 0, which has no desktop; start it from a signed-in desktop session (not as a service or over SSH)"
+  },
+  "windows/none/clean": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "windows",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "Kiro Crew is running in Windows Session 0, which has no desktop; start it from a signed-in desktop session (not as a service or over SSH)",
+      "recoverable": true
+    },
+    "session": {
+      "cause": "",
+      "detail": "Windows Session 0 (a service or a remote shell)",
+      "kind": "session0"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "Kiro Crew is running in Windows Session 0, which has no desktop; start it from a signed-in desktop session (not as a service or over SSH)"
+  },
+  "windows/none/leftover": {
+    "capabilities": {
+      "background_input": false,
+      "foreground_input": false,
+      "observe_tree": false,
+      "screenshot": false,
+      "window_capture": false
+    },
+    "driver": {
+      "installed": true,
+      "kind": "native"
+    },
+    "limitations": [],
+    "platform": "windows",
+    "problem": {
+      "code": "no_desktop_session",
+      "message": "Kiro Crew is running in Windows Session 0, which has no desktop; start it from a signed-in desktop session (not as a service or over SSH)",
+      "recoverable": true
+    },
+    "session": {
+      "cause": "",
+      "detail": "Windows Session 0 (a service or a remote shell)",
+      "kind": "session0"
+    },
+    "state": "temporarily_unavailable",
+    "steps": [
+      {
+        "id": "verify",
+        "status": "not_applicable"
+      },
+      {
+        "id": "ready",
+        "status": "failed"
+      }
+    ],
+    "user_action": "Kiro Crew is running in Windows Session 0, which has no desktop; start it from a signed-in desktop session (not as a service or over SSH)"
+  }
+}

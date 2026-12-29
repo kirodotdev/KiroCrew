@@ -5,10 +5,11 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type ErrorReport, findReport } from '../../utils/errorReport'
 import { isStaleProjectDirError, resolveFolderAgent, resolveFolderProjectDir } from '../../utils/folderAgent'
 import { unwrapResult } from '@reduxjs/toolkit'
-import { captureForkOrigin, createSlot, forkMayOpen, type ForkOrigin, requestSlotFolderOpen } from '../../store/chatSlice'
+import { captureForkOrigin, createSlot, forkMayOpen, forkOpenSettled, forkOpenStarted, type ForkOrigin, requestSlotFolderOpen, switchSlot } from '../../store/chatSlice'
 import { focusComposer } from '../chat/composerFocus'
 import { i18nT } from '../../i18n/t'
 import type { Slot } from './types'
+import type { SessionFavorite } from '../../lib/sessionFavoritesWire'
 import type { AppDispatch } from '../../store'
 import type { ChatFolder } from '../../types'
 import type { FolderMutations } from './folders'
@@ -16,11 +17,13 @@ import type { BoardColumnMutations } from './board'
 import { errMessage } from '../../utils/thunkError'
 import { useRemoteCrewChat } from '../../hooks/usePreviewFlag'
 import { api } from '../../api/client'
+import { prepareAppSession, type SessionCreateItem } from '../../apps/sessionCreateContributions'
 import { resolveDefaultMemoryMode } from '../../api/queryClient'
 import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
-import { crewVersionMismatchText, currentCrewWindow, openCrewWindow } from '../chat/crew-window/crewWindowStore'
+import { crewVersionMismatchText, crewWindowCalls, currentCrewWindow, openCrewWindow } from '../chat/crew-window/crewWindowStore'
 import { useStore } from 'react-redux'
 import type { RootState } from '../../store'
+import { runsConductor } from '../../lib/crewMode'
 
 /**
  * How a create opens into the tab strip. `foreground` (Cmd/Ctrl+Shift-click)
@@ -137,7 +140,7 @@ export function useFolderChatCreate({ folders, mode, dispatch, dropSlotMutation,
       // The tab gestures register the slot without activating it, so the
       // tab strip does not replace the current tab -- same `activate: false`
       // contract as the header New button's gestures.
-      return createSlotWithOrigin(dispatch, { agent, mode: mode || '', folder_id: folderId, project, activate: !inNewTab, crewModeDefault: true, ...(memoryMode ? { memory_mode: memoryMode } : {}), ...(prefill ? { prefill } : {}) })
+      return createSlotWithOrigin(dispatch, { agent, mode: mode || '', folder_id: folderId, project, activate: !inNewTab, crewModeDefault: true, previousProject: true, ...(memoryMode ? { memory_mode: memoryMode } : {}), ...(prefill ? { prefill } : {}) })
     },
     onSuccess: ({ slot, origin }: { slot: Slot; origin: ForkOrigin }, { folderId, columnId, focus, attempt, inNewTab: requested }: CreateChatInFolderVars) => {
       const inNewTab = settledTabMode(store, requested ?? false, origin)
@@ -273,11 +276,16 @@ export function useFolderChatCreate({ folders, mode, dispatch, dropSlotMutation,
   return { folderCreateError, setFolderCreateError, createChatInFolder, refuseCreateOffline }
 }
 
+/** The notice above the session list for a chat that opened as another type than
+ *  its New menu row named, with the chat it is about, so its button acts on it. */
+export interface NewChatNotice { text: string; slot: string }
+
 /** The New chat variants and the Crew Members door. */
-export function useSessionCreate({ setNewChatError, dispatch, mode, onOpenSlotInNewTab, onSelectSlot, setRemoteCrewError, setNewChatMenuOpen, onOpenPeerSession }: {
+export function useSessionCreate({ setNewChatError, setNewChatNotice, dispatch, mode, onOpenSlotInNewTab, onSelectSlot, setRemoteCrewError, setNewChatMenuOpen, onOpenPeerSession }: {
   /** Where a crew window opens on a host with no chat pane (see ChatSidebar). */
   onOpenPeerSession?: (instanceId: string, key: string) => void
   setNewChatError: Dispatch<SetStateAction<string>>
+  setNewChatNotice: Dispatch<SetStateAction<NewChatNotice | null>>
   dispatch: AppDispatch
   mode: string | undefined
   onOpenSlotInNewTab: ((key: string, opts?: { background?: boolean | undefined; requestSeq?: number } | undefined) => void) | undefined
@@ -306,6 +314,32 @@ export function useSessionCreate({ setNewChatError, dispatch, mode, onOpenSlotIn
   const queryClient = useQueryClient()
   const store = useStore<RootState>()
 
+  // What a person's own New does once the chat exists: open it where the
+  // gesture asked (this tab, or a background or foreground tab) and hand it the
+  // composer. Shared by the plain New and a favorite's New.
+  const openCreatedChat = ({ slot, origin }: { slot: Slot; origin: ForkOrigin }, requested: NewTabMode) => {
+    const inNewTab = settledTabMode(store, requested, origin)
+    if (inNewTab && onOpenSlotInNewTab) {
+      onOpenSlotInNewTab(slot.key, { background: inNewTab === 'background', ...(inNewTab === 'foreground' ? { requestSeq: origin.seq } : {}) })
+      // Background: the user stays on their transcript, so its composer keeps
+      // whatever focus it had — no `focusComposer`, same as the row gesture.
+      if (inNewTab === 'background') return
+      // Foreground: the new chat is now in view, but its create ran with
+      // `activate: false`, so createSlot asked the sidebar for nothing. Open
+      // the default folder's path here, or its row stays hidden in a
+      // collapsed folder, as for a plain New.
+      dispatch(requestSlotFolderOpen({ key: slot.key, folder_id: slot.folder_id }))
+    }
+    // Plain create activated the new slot: leave Split View so it shows,
+    // the same answer a row click gets (#21935). Guard on the live
+    // activeSlot — see useFolderChatCreate's onSuccess: a user who switched
+    // away during a slow create leaves activeSlot on the old session, and
+    // firing the callback then would strand them on a session they did not
+    // open (#21959 review).
+    if (slot?.key && store.getState().chat.activeSlot === slot.key) onSelectSlot?.(slot.key)
+    focusComposer()
+  }
+
   // Create default chat session mutation.
   //
   // `inNewTab` is the New button's tab gesture. A plain create activates the
@@ -319,32 +353,31 @@ export function useSessionCreate({ setNewChatError, dispatch, mode, onOpenSlotIn
   // tab exists is what keeps the old tab: activating first would replace it.
   // The click site only sets `inNewTab` when that callback exists (embedded
   // hosts have no tab strip), so a modifier click there stays a plain create.
+  //
+  // `conductor` names the chat type outright, for the New menu's row that makes
+  // the type New does not: `true` asks for conductor mode the way a
+  // `?new=1&conductor=1` link does, `false` makes a plain chat whatever
+  // `dashboard.new_chat_crew_mode` says. Unset, the create follows that setting.
   const createChatMutation = useMutation({
-    mutationFn: ({ inNewTab }: { inNewTab: NewTabMode }) => {
+    mutationFn: ({ inNewTab, conductor }: { inNewTab: NewTabMode; conductor?: boolean }) => {
       setNewChatError('')
-      return createSlotWithOrigin(dispatch, { mode: mode || '', activate: !inNewTab, defaultFolder: true, crewModeDefault: true })
+      setNewChatNotice(null)
+      const type = conductor === undefined ? { crewModeDefault: true } : conductor ? { conductor: true, startModeDefault: true } : { startModeDefault: true }
+      return createSlotWithOrigin(dispatch, { mode: mode || '', activate: !inNewTab, defaultFolder: true, previousProject: true, ...type })
     },
-    onSuccess: ({ slot, origin }, { inNewTab: requested }) => {
-      const inNewTab = settledTabMode(store, requested, origin)
-      if (inNewTab && onOpenSlotInNewTab) {
-        onOpenSlotInNewTab(slot.key, { background: inNewTab === 'background', ...(inNewTab === 'foreground' ? { requestSeq: origin.seq } : {}) })
-        // Background: the user stays on their transcript, so its composer keeps
-        // whatever focus it had — no `focusComposer`, same as the row gesture.
-        if (inNewTab === 'background') return
-        // Foreground: the new chat is now in view, but its create ran with
-        // `activate: false`, so createSlot asked the sidebar for nothing. Open
-        // the default folder's path here, or its row stays hidden in a
-        // collapsed folder, as for a plain New.
-        dispatch(requestSlotFolderOpen({ key: slot.key, folder_id: slot.folder_id }))
+    onSuccess: (created, { inNewTab: requested, conductor }) => {
+      const { slot } = created
+      // The chat is not the type the row named. Asked for conductor mode and it is
+      // plain: the switch was refused or the chat could not take it (another agent
+      // pinned, a private memory mode), an error. Asked for a plain chat and it
+      // runs a conductor: the default folder's agent pin named one, and a pin wins
+      // over a create that names no agent. Nothing failed there and the person can
+      // still turn conductor mode off, so it is a notice, not an error.
+      if (conductor !== undefined && conductor !== runsConductor(slot.agent, slot.agent_kind)) {
+        if (conductor) setNewChatError(i18nT('pages.chatPage.conductor_link_not_started'))
+        else setNewChatNotice({ text: i18nT('pages.chatSidebar.new_plain_chat_not_started'), slot: slot.key })
       }
-      // Plain create activated the new slot: leave Split View so it shows,
-      // the same answer a row click gets (#21935). Guard on the live
-      // activeSlot — see useFolderChatCreate's onSuccess: a user who switched
-      // away during a slow create leaves activeSlot on the old session, and
-      // firing the callback then would strand them on a session they did not
-      // open (#21959 review).
-      if (slot?.key && store.getState().chat.activeSlot === slot.key) onSelectSlot?.(slot.key)
-      focusComposer()
+      openCreatedChat(created, requested)
     },
     onError: onNewChatError,
   })
@@ -398,7 +431,7 @@ export function useSessionCreate({ setNewChatError, dispatch, mode, onOpenSlotIn
   const createEphemeralChatMutation = useMutation({
     mutationFn: (memoryMode: 'incognito' | 'temporary') => {
       setNewChatError('')
-      return dispatch(createSlot({ mode: mode || '', memory_mode: memoryMode, defaultFolder: true })).unwrap()
+      return dispatch(createSlot({ mode: mode || '', memory_mode: memoryMode, defaultFolder: true, startModeDefault: true, previousProject: true })).unwrap()
     },
     // Incognito/temporary always activate the new slot, so always leave Split
     // View and show it, then focus the composer (#21935). Guard on the live
@@ -411,8 +444,75 @@ export function useSessionCreate({ setNewChatError, dispatch, mode, onOpenSlotIn
     },
     onError: onNewChatError,
   })
+  // Create a chat from a saved favorite (`dashboard.session_favorites`): the
+  // person's own New, so it keeps every plain-New default (folder, start mode,
+  // previous project), and the favorite's own fields ride the create itself, so
+  // the first turn already runs on them. A favorite with a project starts in it
+  // (`projectAtCreate`, which skips the folder and previous-project defaults):
+  // its agent template may be one that project's own spec defines. The create route
+  // checks each field as it checks a hand-picked chat; a refusal reports through
+  // `newChatError`.
+  const createFavoriteChatMutation = useMutation({
+    mutationFn: ({ favorite, inNewTab }: { favorite: SessionFavorite; inNewTab: NewTabMode }) => {
+      setNewChatError('')
+      setNewChatNotice(null)
+      return createSlotWithOrigin(dispatch, {
+        mode: mode || '',
+        ...(favorite.agent ? { agent: favorite.agent } : {}),
+        ...(favorite.agent && favorite.agent_kind ? { agent_kind: favorite.agent_kind } : {}),
+        ...(favorite.model ? { model: favorite.model } : {}),
+        ...(favorite.reasoning_effort ? { reasoning_effort: favorite.reasoning_effort } : {}),
+        // Only an explicit Incognito or Temporary rides the create; with none,
+        // createSlot resolves the Default Memory Mode exactly as a plain New does.
+        ...(favorite.memory_mode ? { memory_mode: favorite.memory_mode } : {}),
+        ...(favorite.project ? { project: favorite.project, projectAtCreate: true } : {}),
+        activate: !inNewTab,
+        defaultFolder: true,
+        startModeDefault: true,
+        previousProject: true,
+      })
+    },
+    onSuccess: (created, { inNewTab: requested }) => { openCreatedChat(created, requested) },
+    onError: onNewChatError,
+  })
+  // A Sessions New row an app contributed: the app prepares the project first, then
+  // the create carries it (`projectAtCreate`), so the server binds it before the
+  // session is first published and a refused directory makes no session. Any failure
+  // reports through `newChatError`, like every other local create here. The create
+  // never activates by itself: once it settles, the session opens only if the person
+  // is still where they clicked, crew windows included (they live outside the Redux
+  // origin), so a session opened meanwhile keeps the view.
+  const createAppSessionMutation = useMutation({
+    mutationFn: async (item: SessionCreateItem) => {
+      setNewChatError('')
+      // Numbered at the pick, like a fork that may open its child, and held until
+      // it opened or failed: a request clicked later still opens over it.
+      let released = false
+      const release = () => { if (!released) { released = true; dispatch(forkOpenSettled()) } }
+      dispatch(forkOpenStarted())
+      const origin = captureForkOrigin(store.getState())
+      // Counted, not compared: opening a crew session and closing it again is a move too.
+      const originWindowCalls = crewWindowCalls()
+      try {
+        const prepared = await prepareAppSession(queryClient, item)
+        const slot = await dispatch(createSlot({ mode: mode || '', project: prepared.project, projectAtCreate: true, activate: false, sessionCreateItem: { app: item.app, id: item.id }, ...(prepared.title ? { title: prepared.title } : {}) })).unwrap()
+        if (slot?.key && forkMayOpen(store.getState(), origin) && crewWindowCalls() === originWindowCalls) {
+          const switching = dispatch(switchSlot({ key: slot.key, announceOnMissing: true, gesture: true, requestSeq: origin.seq }))
+          release()
+          onSelectSlot?.(slot.key)
+          focusComposer()
+          await switching
+        }
+        return slot
+      } finally {
+        release()
+      }
+    },
+    onError: onNewChatError,
+  })
   return {
     remoteCrewChatPreview,
-    createChatMutation, createRemoteChatMutation, createEphemeralChatMutation,
+    createChatMutation, createRemoteChatMutation, createEphemeralChatMutation, createAppSessionMutation,
+    createFavoriteChatMutation,
   }
 }

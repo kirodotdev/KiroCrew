@@ -71,7 +71,7 @@ describe('SchedulePage next run', () => {
   it('keeps the number for a run a day or more away, never "tomorrow"', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({
-      jobs: [mkJob({ next_run_ts: NOW_MS / 1000 + 47 * 3600 })],
+      jobs: [mkJob({ next_run_ts: NOW_MS / 1000 + 30 * 3600 })],
     })
 
     renderWithProviders(<SchedulePage />)
@@ -92,5 +92,39 @@ describe('SchedulePage next run', () => {
     await waitFor(() => expect(screen.getByText('Nightly report')).toBeInTheDocument())
     expect(screen.queryByText('in 5m')).toBeNull()
     expect(screen.getByText('in 5 m')).toBeInTheDocument()
+  })
+})
+
+describe('SchedulePage last run', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW_MS)
+  })
+
+  afterEach(async () => {
+    vi.useRealTimers()
+    if (i18next.language !== 'en') await i18next.changeLanguage('en')
+  })
+
+  it('words a run more than a year ago in years, not hundreds of days', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob({ last_run_ts: NOW_MS / 1000 - 400 * 86400 })] })
+
+    renderWithProviders(<SchedulePage />)
+
+    await waitFor(() => expect(screen.getByText('Last run 1y ago')).toBeInTheDocument())
+    expect(screen.queryByText(/400d ago/)).toBeNull()
+  })
+
+  it('words the last run in German', async () => {
+    await i18next.changeLanguage('de')
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob({ last_run_ts: NOW_MS / 1000 - 3 * 3600 })] })
+
+    renderWithProviders(<SchedulePage />)
+
+    const want = new Intl.RelativeTimeFormat('de', { numeric: 'always', style: 'narrow' }).format(-3, 'hour')
+    await waitFor(() => expect(screen.getByText(`Zuletzt gelaufen ${want}`)).toBeInTheDocument())
   })
 })

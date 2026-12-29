@@ -156,6 +156,17 @@ describe('ru register (style/ru.md §4)', () => {
     expect(bad, `${report(bad)}\n\nThere is no ceiling to raise for these — the value is yours.`)
       .toEqual([])
   })
+
+  // Blocks converted to ты whole, so they are held to it catalog-wide.
+  it.each(['updateModal'])('addresses the reader as ты throughout components.%s', (block) => {
+    const entries = Object.entries(ru).filter(([key]) => key.startsWith(`components.${block}.`))
+    // A block that matches no key would pass without checking anything.
+    expect(entries.length, `components.${block} has no keys in ru.json`).toBeGreaterThan(0)
+    const bad = entries
+      .filter(([, value]) => FORMAL_PRONOUN.test(value) || FORMAL_VERB.test(value))
+      .map(([key, value]) => `${key}: ${JSON.stringify(value.slice(0, 60))}`)
+    expect(bad, report(bad)).toEqual([])
+  })
 })
 
 describe('ru DNT (style/ru.md §3)', () => {

@@ -43,6 +43,7 @@ from typing import Any
 
 from kiro_crew.dashboard import directive_queue
 from kiro_crew.session_directive import call_input_digest
+from kiro_crew.validation import sanitize_string
 
 logger = logging.getLogger(__name__)
 
@@ -58,8 +59,9 @@ META_KEY = "sessionSend"
 RECEIPT_FIELD = "receipt"
 
 #: The outcomes a receipt can name: the target started a turn on the message,
-#: took it into the turn it was running, or queued it behind that turn.
-OUTCOMES = frozenset({"delivered", "steered", "queued"})
+#: took it into the turn it was running, queued it behind that turn, or holds it
+#: as a pending steer for the turn's next tool boundary.
+OUTCOMES = frozenset({"delivered", "steered", "queued", "pending-steer"})
 
 #: The receipts' own store. A conductor may send to many workers in one turn,
 #: hence more room per session than a directive needs; and a send the gateway
@@ -77,19 +79,30 @@ _RUNNING_PREFIX = "Running: "
 
 #: The tool as each backend's wire title spells it when the call carries no
 #: ``_meta`` identity: KAS (``@<server>/<tool>``), claude-agent-acp
-#: (``mcp__<server>__<tool>``) and opencode (``<server>_<tool>``).
+#: (``mcp__<server>__<tool>``), pi (the same with the server's ``-`` written as
+#: ``_``) and opencode (``<server>_<tool>``).
 _WIRE_TITLES = frozenset(
     {
         f"@{SESSION_SEND_SERVER}/{SESSION_SEND_TOOL}",
         f"mcp__{SESSION_SEND_SERVER}__{SESSION_SEND_TOOL}",
+        f"mcp__{SESSION_SEND_SERVER.replace('-', '_')}__{SESSION_SEND_TOOL}",
         f"{SESSION_SEND_SERVER}_{SESSION_SEND_TOOL}",
     }
 )
 
 
 def selector(target: Any, message: Any) -> str | None:
-    """The digest a receipt is parked and claimed under, or None for a malformed pair."""
-    if not isinstance(target, str) or not target or not isinstance(message, str):
+    """The digest a receipt is parked and claimed under, or None for a malformed pair.
+
+    Both strings are digested as the tool's schema cleans them (``sanitize_string``,
+    which ``SESSION_SEND_SCHEMA`` runs on each): the route is posted the cleaned
+    pair, while the turn reads the call's raw ``rawInput``. Cleaning is idempotent,
+    so the two sides agree for a message the model ended with a newline too.
+    """
+    if not isinstance(target, str) or not isinstance(message, str):
+        return None
+    target, message = sanitize_string(target), sanitize_string(message)
+    if not target:
         return None
     return call_input_digest(SESSION_SEND_TOOL, {"target": target, "message": message})
 
@@ -156,11 +169,22 @@ def _carries_identity(event: Any) -> bool:
 
 
 def outcome_of(result: dict[str, Any]) -> str:
-    """The receipt outcome of a ``send_to_target`` result."""
+    """The receipt outcome of a ``send_to_target`` result.
+
+    A re-send of a steer still on its way into the running turn
+    (``deferred_steer.same_steer_reply``: a ``steer_id`` and ``steer_state``, not
+    pending) sent nothing this time, so it is ``"already-sent"``: outside
+    :data:`OUTCOMES`, :func:`park` refuses it and the row draws the ordinary tool
+    line rather than a card saying queued.
+    """
     if result.get("steered"):
         return "steered"
     if result.get("started"):
         return "delivered"
+    if result.get("pending_steer"):
+        return "pending-steer"
+    if result.get("steer_id") and result.get("steer_state"):
+        return "already-sent"
     return "queued"
 
 

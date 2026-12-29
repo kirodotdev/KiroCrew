@@ -7,6 +7,7 @@ Both startup restore paths read the line, and each case runs through both.
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -144,7 +145,7 @@ async def test_the_async_restore_reads_app_claims_for_the_slots_own_session(
         chat_persistence, "_read_mcp_app_claims", lambda key: read_for.append(key) or []
     )
     state = _make_state(tmp_path)
-    _persist_with_link(state, FOREIGN_KEY)
+    await asyncio.to_thread(_persist_with_link, state, FOREIGN_KEY)
 
     restored = await chat_persistence.rehydrate_slot_from_history_async(state, "s1")
 

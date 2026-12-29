@@ -58,6 +58,7 @@ def boot_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         "dereg_skills": [],
         "register": [],
         "reconcile_skills": [],
+        "scrub_legacy": [],
     }
 
     def _start(name: str) -> AppProcess | None:
@@ -69,19 +70,19 @@ def boot_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     # re-read is pinned in test_app_backend_spawn_env.py.
     monkeypatch.setattr(bmod, "_app_enabled_state", lambda _name: True)
     monkeypatch.setattr(bmod, "get_app_manifest", lambda _name: None)
-    monkeypatch.setattr(bmod, "shipped_builtin_app_root", lambda _name: None)
-    monkeypatch.setattr(bmod, "app_admission_denied", lambda _name, **_kw: None)
-    monkeypatch.setattr(bmod, "app_execution_denied", lambda _name, **_kw: None)
+    monkeypatch.setattr("kiro_crew.apps.execution.shipped_builtin_app_root", lambda _name: None)
+    monkeypatch.setattr("kiro_crew.apps.admission.app_admission_denied", lambda _name, **_kw: None)
+    monkeypatch.setattr("kiro_crew.apps.execution.app_execution_denied", lambda _name, **_kw: None)
     monkeypatch.setattr(bmod, "start_app_backend", _start)
     monkeypatch.setattr(
-        "kiro_crew.apps.backend._app_activation_denied", lambda _name, **_kwargs: None
+        "kiro_crew.apps.manager._app_activation_denied", lambda _name, **_kwargs: None
     )
 
     def _dereg_mcp(name: str) -> int:
         calls["dereg_mcp"].append(name)
         return 1
 
-    def _dereg_agents(name: str) -> int:
+    def _dereg_agents(name: str, *, copy_edits: bool = False) -> int:
         calls["dereg_agents"].append(name)
         return 1
 
@@ -93,14 +94,19 @@ def boot_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         calls["register"].append(name)
         return SimpleNamespace(errors=[])
 
-    def _reconcile(name: str) -> None:
-        calls["reconcile_skills"].append(name)
+    def _reconcile(name: str, *, relink: bool) -> None:
+        calls["reconcile_skills"].append((name, relink))
+
+    def _scrub_legacy(name: str) -> int:
+        calls["scrub_legacy"].append(name)
+        return 0
 
     monkeypatch.setattr("kiro_crew.apps.bridges._deregister_mcp_servers", _dereg_mcp)
     monkeypatch.setattr("kiro_crew.apps.bridges._deregister_agents", _dereg_agents)
     monkeypatch.setattr("kiro_crew.apps.bridges._deregister_skills", _dereg_skills)
-    monkeypatch.setattr("kiro_crew.apps.bridges.register_app", _register)
+    monkeypatch.setattr("kiro_crew.apps.bridges.reconcile_enabled_app_resources", _register)
     monkeypatch.setattr("kiro_crew.apps.bridges.reconcile_app_skills", _reconcile)
+    monkeypatch.setattr("kiro_crew.apps.bridges._scrub_legacy_shared_mcp", _scrub_legacy)
     return calls
 
 
@@ -113,16 +119,18 @@ class TestBootMcpReconcile:
         monkeypatch.setattr(
             bmod,
             "list_apps",
-            lambda: [_app("off", enabled=False, manifest={"mcpServers": {"x": {}}})],
+            lambda **_kw: [_app("off", enabled=False, manifest={"mcpServers": {"x": {}}})],
         )
-        assert bmod.start_enabled_app_backends() == []
+        assert bmod.start_enabled_app_backends(bmod.vet_enabled_apps()) == []
         assert boot_env["dereg_mcp"] == ["off"]
 
     def test_a_disabled_app_without_mcp_servers_is_left_alone(
         self, boot_env: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(bmod, "list_apps", lambda: [_app("off", enabled=False, manifest={})])
-        bmod.start_enabled_app_backends()
+        monkeypatch.setattr(
+            bmod, "list_apps", lambda **_kw: [_app("off", enabled=False, manifest={})]
+        )
+        bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert boot_env["dereg_mcp"] == []
 
     def test_a_failing_scrub_does_not_crash_boot(
@@ -138,10 +146,10 @@ class TestBootMcpReconcile:
         monkeypatch.setattr(
             bmod,
             "list_apps",
-            lambda: [_app("off", enabled=False, manifest={"mcpServers": {"x": {}}})],
+            lambda **_kw: [_app("off", enabled=False, manifest={"mcpServers": {"x": {}}})],
         )
         with caplog.at_level(logging.WARNING):
-            bmod.start_enabled_app_backends()
+            bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert any("Boot MCP reconcile failed" in r.message for r in caplog.records)
 
 
@@ -149,11 +157,60 @@ class TestBootResourceReconcile:
     def test_an_admitted_app_is_re_registered_and_its_skills_reconciled(
         self, boot_env: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(bmod, "list_apps", lambda: [_app("good")])
-        bmod.start_enabled_app_backends()
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: [_app("good")])
+        bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert boot_env["register"] == ["good"]
-        assert boot_env["reconcile_skills"] == ["good"]
+        # The registration just linked the declared skills, so they are not linked twice.
+        assert boot_env["reconcile_skills"] == [("good", False)]
         assert boot_env["started"] == ["good"]
+
+    @pytest.mark.parametrize(
+        ("writer", "result"),
+        [
+            ("kiro_crew.apps.bridges.reconcile_enabled_app_resources", SimpleNamespace(errors=[])),
+            ("kiro_crew.apps.backend.start_app_backend", None),
+        ],
+        ids=["reconcile", "start-wave"],
+    )
+    def test_the_worker_spec_takes_a_launch_line_a_boot_write_moved(
+        self,
+        boot_env: dict[str, list[Any]],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Any,
+        writer: str,
+        result: Any,
+    ) -> None:
+        """The boot rebuild derives ``kirocrew-worker.json`` before the reconcile or the
+        backend start wave moves an app's server, and the MCP broker builds the worker's
+        overlay from that file after the bind. A boot that moves nothing leaves the file
+        alone."""
+        from kiro_crew import agent
+        from kiro_crew.agent_files import AGENT_FILENAME, WORKER_AGENT_FILENAME
+
+        monkeypatch.setattr(agent, "kiro_agents_dir_path", lambda: tmp_path)
+        default, worker = tmp_path / AGENT_FILENAME, tmp_path / WORKER_AGENT_FILENAME
+        server = {"command": "/previous/install/bin/python", "args": ["-m", "srv"]}
+        spec = {"name": "kirocrew", "tools": ["@app:srv"], "mcpServers": {"app:srv": server}}
+        default.write_text(json.dumps(spec), encoding="utf-8")
+        agent._install_worker_agent()
+
+        def _move(_name: str) -> Any:
+            server["command"] = "/running/interpreter/bin/python3"
+            default.write_text(json.dumps(spec), encoding="utf-8")
+            return result
+
+        monkeypatch.setattr(writer, _move)
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: [_app("app")])
+        bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
+        launch = json.loads(worker.read_text(encoding="utf-8"))["mcpServers"]["app:srv"]
+        assert launch["command"] == "/running/interpreter/bin/python3"
+
+        derived = worker.stat()
+        bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
+        assert (worker.stat().st_ino, worker.stat().st_mtime_ns) == (
+            derived.st_ino,
+            derived.st_mtime_ns,
+        )
 
     def test_registration_errors_are_surfaced_not_swallowed(
         self,
@@ -162,13 +219,14 @@ class TestBootResourceReconcile:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         monkeypatch.setattr(
-            "kiro_crew.apps.bridges.register_app",
+            "kiro_crew.apps.bridges.reconcile_enabled_app_resources",
             lambda _n: SimpleNamespace(errors=["skill clash"]),
         )
-        monkeypatch.setattr(bmod, "list_apps", lambda: [_app("noisy")])
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: [_app("noisy")])
         with caplog.at_level(logging.WARNING):
-            bmod.start_enabled_app_backends()
+            bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert any("completed with errors" in r.message for r in caplog.records)
+        assert boot_env["reconcile_skills"] == [("noisy", True)]
 
     def test_a_failing_reconcile_does_not_crash_boot(
         self,
@@ -179,10 +237,10 @@ class TestBootResourceReconcile:
         def _boom(_name: str) -> Any:
             raise RuntimeError("registry corrupt")
 
-        monkeypatch.setattr("kiro_crew.apps.bridges.register_app", _boom)
-        monkeypatch.setattr(bmod, "list_apps", lambda: [_app("broken")])
+        monkeypatch.setattr("kiro_crew.apps.bridges.reconcile_enabled_app_resources", _boom)
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: [_app("broken")])
         with caplog.at_level(logging.WARNING):
-            bmod.start_enabled_app_backends()
+            bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert any("Boot resource reconcile failed" in r.message for r in caplog.records)
         # The backend spawn loop is independent of the reconcile outcome.
         assert boot_env["started"] == ["broken"]
@@ -193,14 +251,15 @@ class TestBootResourceReconcile:
         """A policy tightened after enable must revoke, not merely decline to start."""
 
         monkeypatch.setattr(
-            "kiro_crew.apps.backend._app_activation_denied",
+            "kiro_crew.apps.manager._app_activation_denied",
             lambda _n, **_kwargs: "not in allowlist",
         )
-        monkeypatch.setattr(bmod, "list_apps", lambda: [_app("banned")])
-        assert bmod.start_enabled_app_backends() == []
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: [_app("banned")])
+        assert bmod.start_enabled_app_backends(bmod.vet_enabled_apps()) == []
         assert boot_env["dereg_agents"] == ["banned"]
         assert boot_env["dereg_skills"] == ["banned"]
         assert boot_env["dereg_mcp"] == ["banned"]
+        assert boot_env["scrub_legacy"] == ["banned"]
         assert boot_env["register"] == []
         assert boot_env["started"] == []
 
@@ -215,11 +274,11 @@ class TestBootResourceReconcile:
 
         monkeypatch.setattr("kiro_crew.apps.bridges._deregister_agents", _boom)
         monkeypatch.setattr(
-            "kiro_crew.apps.backend._app_activation_denied", lambda _n, **_kwargs: "banned"
+            "kiro_crew.apps.manager._app_activation_denied", lambda _n, **_kwargs: "banned"
         )
-        monkeypatch.setattr(bmod, "list_apps", lambda: [_app("banned")])
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: [_app("banned")])
         with caplog.at_level(logging.ERROR):
-            bmod.start_enabled_app_backends()
+            bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert any("FAILED to revoke resources" in r.message for r in caplog.records)
 
     def test_a_vetting_error_is_treated_as_a_denial(
@@ -230,9 +289,9 @@ class TestBootResourceReconcile:
         def _boom(_name: str, **_kw: Any) -> str:
             raise RuntimeError("provenance store unreadable")
 
-        monkeypatch.setattr(bmod, "app_execution_denied", _boom)
-        monkeypatch.setattr(bmod, "list_apps", lambda: [_app("unknowable")])
-        bmod.start_enabled_app_backends()
+        monkeypatch.setattr("kiro_crew.apps.execution.app_execution_denied", _boom)
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: [_app("unknowable")])
+        bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert boot_env["dereg_agents"] == ["unknowable"]
         assert boot_env["register"] == []
 
@@ -245,9 +304,9 @@ class TestBootResourceReconcile:
         """Boot must still start admitted backends when the reconcile cannot load."""
 
         monkeypatch.setitem(sys.modules, "kiro_crew.apps.bridges", SimpleNamespace())
-        monkeypatch.setattr(bmod, "list_apps", lambda: [_app("a"), _app("b")])
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: [_app("a"), _app("b")])
         with caplog.at_level(logging.WARNING):
-            bmod.start_enabled_app_backends()
+            bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert any("Boot resource reconcile unavailable" in r.message for r in caplog.records)
         assert sorted(boot_env["started"]) == ["a", "b"]
 
@@ -257,17 +316,17 @@ class TestBootSpawnGating:
         self, boot_env: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
-            "kiro_crew.apps.backend._app_activation_denied", lambda _n, **_kwargs: "not allowed"
+            "kiro_crew.apps.manager._app_activation_denied", lambda _n, **_kwargs: "not allowed"
         )
-        monkeypatch.setattr(bmod, "list_apps", lambda: [_app("blocked")])
-        assert bmod.start_enabled_app_backends() == []
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: [_app("blocked")])
+        assert bmod.start_enabled_app_backends(bmod.vet_enabled_apps()) == []
         assert boot_env["started"] == []
 
     def test_an_enabled_app_without_a_backend_is_skipped(
         self, boot_env: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(bmod, "list_apps", lambda: [_app("uionly", manifest={})])
-        assert bmod.start_enabled_app_backends() == []
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: [_app("uionly", manifest={})])
+        assert bmod.start_enabled_app_backends(bmod.vet_enabled_apps()) == []
         assert boot_env["started"] == []
 
     def test_an_admission_revet_error_fails_closed(
@@ -281,10 +340,10 @@ class TestBootSpawnGating:
         def _boom(_name: str, **_kw: Any) -> str:
             raise RuntimeError("signature store unreadable")
 
-        monkeypatch.setattr(bmod, "app_admission_denied", _boom)
-        monkeypatch.setattr(bmod, "list_apps", lambda: [_app("shady", origin="registry")])
+        monkeypatch.setattr("kiro_crew.apps.admission.app_admission_denied", _boom)
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: [_app("shady", origin="registry")])
         with caplog.at_level(logging.ERROR):
-            assert bmod.start_enabled_app_backends() == []
+            assert bmod.start_enabled_app_backends(bmod.vet_enabled_apps()) == []
         assert any("treating as denied" in r.message for r in caplog.records)
         assert boot_env["started"] == []
 
@@ -302,8 +361,8 @@ class TestBootSpawnGating:
 
         monkeypatch.setattr(bmod, "start_app_backend", _start)
         monkeypatch.setattr(bmod, "sel", _no_sel)
-        monkeypatch.setattr(bmod, "list_apps", lambda: [_app("bad"), _app("ok")])
-        assert bmod.start_enabled_app_backends() == []
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: [_app("bad"), _app("ok")])
+        assert bmod.start_enabled_app_backends(bmod.vet_enabled_apps()) == []
         assert boot_env["started"] == ["ok"]
 
 
@@ -321,9 +380,6 @@ class TestPreclaimFixedPorts:
             bmod._preclaim_fixed_ports(["first", "second"])
         assert bmod._allocated_ports == {"first": port}
         assert any("fixed-port pre-claim" in r.message for r in caplog.records)
-
-    def test_an_empty_boot_set_short_circuits(self) -> None:
-        assert bmod._start_backends_concurrently([]) == []
 
 
 # Remaining defensive branches
@@ -471,9 +527,11 @@ class TestDefensiveBranches:
             raise RuntimeError("sel unavailable")
 
         monkeypatch.setattr(bmod, "sel", _no_sel)
-        monkeypatch.setattr(bmod, "app_admission_denied", lambda _n, **_kw: "unsigned")
-        monkeypatch.setattr(bmod, "list_apps", lambda: [_app("shady", origin="registry")])
-        assert bmod.start_enabled_app_backends() == []
+        monkeypatch.setattr(
+            "kiro_crew.apps.admission.app_admission_denied", lambda _n, **_kw: "unsigned"
+        )
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: [_app("shady", origin="registry")])
+        assert bmod.start_enabled_app_backends(bmod.vet_enabled_apps()) == []
         assert boot_env["started"] == []
 
 

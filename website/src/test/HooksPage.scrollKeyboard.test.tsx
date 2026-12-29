@@ -2,14 +2,15 @@
  * The two horizontally-scrolling tables on the Hooks page get deliberately
  * different keyboard treatment, and this pins both halves.
  *
- * The provider-hooks table is READ-ONLY: every cell is plain text, and its
+ * The provider-hooks table is READ-ONLY: no cell holds a control (a command
+ * line is a tab stop only so its tip can show the full command), and its
  * columns reserve 700px, so at phone width ~412px of the Command column is
  * only reachable by scrolling. Measured in Chromium 145: a scroller with no
  * focusable children is ALREADY the first tab stop without any tabindex
  * (keyboard-focusable scrollers, Chromium >=130), so the explicit stop is
- * belt-and-braces for engines that have not shipped that — while role and
- * aria-label are load-bearing everywhere, since the auto-focused scroller would
- * otherwise land focus on an anonymous <div>.
+ * belt-and-braces for engines that have not shipped that, and for a table whose
+ * rows have no command — while role and aria-label are load-bearing everywhere,
+ * since the auto-focused scroller would otherwise land focus on an anonymous <div>.
  *
  * The editable hooks table above it is the case Chromium excludes: its rows hold
  * tabbable controls, so focus arrives via the control and the scroller is
@@ -92,14 +93,13 @@ describe('Hooks page scroll containers — keyboard reach', () => {
     expect(region.querySelector('table')).not.toBeNull()
   })
 
-  it('contains nothing else focusable, which is why the container needs the stop', async () => {
+  it('holds no control, only the command lines that open their tips', async () => {
     renderPage()
     const region = await screen.findByRole('region', { name: 'Provider hooks' })
-    const focusable = region.querySelectorAll(
-      'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])',
-    )
-    // Only the container itself carries a tabindex; nothing within it does.
-    expect([...focusable].filter(el => el !== region)).toHaveLength(0)
+    await screen.findByText('echo before-tool-use')
+    expect(region.querySelectorAll('a[href], button, input, select, textarea')).toHaveLength(0)
+    const stops = [...region.querySelectorAll('[tabindex]:not([tabindex="-1"])')].filter(el => el !== region)
+    expect(stops.map(el => el.textContent)).toEqual(['echo before-tool-use'])
   })
 
   it('leaves the editable hooks table container without a redundant tab stop', async () => {

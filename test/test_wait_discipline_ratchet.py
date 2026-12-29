@@ -89,7 +89,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from source_corpus import untraced
 from test_ratchet_scope import _drop_ambient_git_location, _fixture_git_env
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # ratchet_scope is a standalone script; load it the same way
 # test_flake_pattern_ratchet.py does.
@@ -432,8 +435,12 @@ def scan(root: Path = TEST_ROOT) -> dict[str, list[Site]]:
 
 @functools.lru_cache(maxsize=1)
 def _tree_scan() -> dict[str, list[Site]]:
-    """The real tree, read once per process: the tests below share one scan."""
-    return scan()
+    """The real tree, read once per process: the tests below share one scan.
+
+    The scan only parses test source, so it runs with the coverage tracer paused.
+    """
+    with untraced():
+        return scan()
 
 
 def _counts(found: dict[str, list[Site]]) -> Counter[str]:
@@ -1050,6 +1057,7 @@ def _git_in(repo: Path, *args: str) -> str:
         encoding="utf-8",
         check=True,
         env=_fixture_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return proc.stdout.strip()
 
@@ -1094,7 +1102,6 @@ def test_pr_mode_reds_touched_and_ignores_untouched(
         encoding="utf-8",
     )
 
-    # Call the real production function.
     risen = _pr_mode_violations(base_sha, cwd=repo, root=test_dir)
 
     assert (

@@ -580,8 +580,8 @@ class TestFilingOnSurface:
         """Meta tags are hardened like every other restore path.
 
         The metadata line is on-disk state: a non-string entry must not crash
-        the surface, and an id deleted from the vocabulary since the filing
-        must be dropped, not resurrected.
+        the surface, and an id the vocabulary does not list is hidden, not
+        shown, and kept for the next save to write back.
         """
         dashboard_state._tags = [{"id": "t1", "name": "alpha", "color": "#123456"}]
         dashboard_state._tags_authoritative = True
@@ -593,6 +593,7 @@ class TestFilingOnSurface:
         )
         assert slot is not None
         assert slot.tags == ["t1"]
+        assert slot._hidden_tag_ids == ["ghost"]
 
     def test_restore_fails_open_when_the_vocabulary_is_not_authoritative(
         self, dashboard_state: Any

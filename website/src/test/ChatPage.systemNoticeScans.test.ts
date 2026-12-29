@@ -11,7 +11,7 @@ import { replyShowsFooter } from '../pages/chat/replyFooter'
  * rows (`kind` live, `meta.kind` reloaded). A trailing notice used to (a) make
  * the `showFooter` walks return false for the real reply — hiding its
  * Copy/footer — and (b) become `lastTextIdx`, anchoring Regenerate/variant
- * switching on the notice card (issue #10115). `CompactionCard.tsx` exports
+ * switching on the notice card (issue #10115). The chat describes
  * `isSystemNoticeRow` as "one predicate shared with the last-real-message
  * scans", and `completedTurns.ts` already follows that convention; these scans
  * must too. Pinned by source scan where the predicate is inline (a `useMemo`
@@ -37,8 +37,9 @@ describe('last-assistant scans skip system-notice rows', () => {
     expect(i).toBeGreaterThan(-1)
     const body = CHAT_PAGE.slice(i, CHAT_PAGE.indexOf('}, [messages])', i))
     expect(body).toContain('!isSystemNoticeRow(messages[i])')
-    // The invisible-row skip must survive alongside the new one.
-    expect(body).toContain('!isHiddenInvisibleAssistantRow(messages[i])')
+    // The hidden-reply skip (invisible-only rows, and a steering-note-only
+    // reply in a policy-block turn) must survive alongside the new one.
+    expect(body).toContain('!isHiddenReplyAt(messages[i], messages, i)')
   })
 
   it('showFooter walk passes over notice rows', () => {
@@ -69,7 +70,7 @@ describe('last-assistant scans skip system-notice rows', () => {
     expect(body).toContain('if (isSystemNoticeRow(messages[i])) continue')
   })
 
-  it('the shared predicate is imported from CompactionCard', () => {
-    expect(CHAT_PAGE).toContain("import { isSystemNoticeRow } from '../CompactionCard'")
+  it('the shared predicate is imported from lib/systemNotice', () => {
+    expect(CHAT_PAGE).toContain("import { isSystemNoticeRow } from '../../../lib/systemNotice'")
   })
 })

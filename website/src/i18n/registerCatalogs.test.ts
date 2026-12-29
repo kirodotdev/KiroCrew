@@ -15,6 +15,15 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 
+// At module scope, not in the test that reads it: the first load of `./all` pulls
+// every catalog through Vite's transform, which takes seconds and grows with load.
+// Here it is paid while the file is collected rather than inside one test's
+// timeout. It registers onto the instance the setup file initialized, the same
+// post-init branch a re-import after `vi.resetModules()` reaches, because i18next
+// resolves from node_modules and survives the reset.
+import * as allLanguages from './all'
+import { SUPPORTED_CODES } from './languages'
+
 /** A catalog shaped like the real ones, small enough to assert on exactly. */
 const GERMAN = { translation: { 'settings.display.view': 'Ansicht' } }
 
@@ -108,13 +117,10 @@ describe('the all-languages entry registers every declared language', () => {
    * split `init({ resources: CATALOGS })` made the mismatch impossible by
    * construction; this is what replaces that guarantee.
    */
-  it('has a resource bundle for every code the picker offers', async () => {
-    vi.resetModules()
-    const { SUPPORTED_CODES } = await import('./languages')
-    const { i18next, initI18n } = await import('./all')
-    initI18n('en')
+  it('has a resource bundle for every code the picker offers', () => {
+    allLanguages.initI18n('en')
 
-    const missing = SUPPORTED_CODES.filter((code) => !i18next.hasResourceBundle(code, 'translation'))
+    const missing = SUPPORTED_CODES.filter((code) => !allLanguages.i18next.hasResourceBundle(code, 'translation'))
 
     expect(
       missing,

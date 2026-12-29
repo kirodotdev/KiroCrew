@@ -116,6 +116,9 @@ describe('the behind band', () => {
     // Announced politely and in plain words.
     expect(getByTestId('crew-dashboard-behind').getAttribute('role')).toBe('status')
     expect(getByTestId('crew-dashboard-behind').textContent).toMatch(/may be behind/)
+    // One quiet line in the muted text colour: no warning box, no warning colour.
+    expect(band.className).toMatch(/\btext-muted\b/)
+    expect(band.outerHTML).not.toMatch(/warn/)
 
     // Socket back, re-read not landed yet: still behind. Nothing moved the page.
     let release: (v: unknown) => void = () => {}

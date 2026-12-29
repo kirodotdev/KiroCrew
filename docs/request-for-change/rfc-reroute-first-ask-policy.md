@@ -1,11 +1,11 @@
 ---
 title: One reroute-first ask policy for every crew kind
-status: accepted
+status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-15
-last-audited: 2026-11-15
-audited-at: 0fc6bc69d6
-doc-pr: null
+last-audited: 2026-11-19
+audited-at: fc89562d69
+doc-pr: 37623
 implementation-prs: [37609]
 tracking-issues: [37606]
 supersedes: []
@@ -14,9 +14,9 @@ superseded-by: []
 
 # RFC: One reroute-first ask policy for every crew kind
 
-Status: accepted. Asked for 2026-11-15 by the repository owner in the conductor
-chat; takes effect when this document merges. The code ships in
-[#37609](https://github.com/kirodotdev/KiroCrew/pull/37609). Every citation was
+Status: implemented. Asked for 2026-11-15 by the repository owner in the conductor
+chat; the code shipped in
+[#37609](https://github.com/kirodotdev/KiroCrew/pull/37609) (`88dc33ccd6`). Every citation was
 read on `origin/main` at `0fc6bc69d6`; the plan-gate lines in section 5.7 are
 on that PR's head `27ae3b155efe`.
 
@@ -119,7 +119,8 @@ state, two batches per host, no Bot lessons). The rule-text causes were:
 
 1. **Reroute first.** When a step is blocked or fails, take another allowed
    path. Example in the text: a refused push to a protected branch goes to a
-   feature branch and a pull request.
+   feature branch and a pull request, or to the repository's own review tool
+   where it uses one instead.
 2. **Act on a clear best option** and report what you did.
 3. **The five ask cases**, stated once: (a) credentials, a sign-in or a
    permission only the person can grant; (b) spending money or credits past
@@ -142,13 +143,15 @@ allowed path before `blocked` or `question`, and set `needs_human` only for
 
 ### 5.2 Where it is read
 
-Every CRITICAL RULES variant carries `ASK_CORE`. The four kinds carry it again
-at agent rank, so neither a lesson nor a session line can outrank it:
+Every CRITICAL RULES variant carries `ASK_CORE`, or points at the copy in the
+session's own agent prompt when the same build sends it there or the harness's
+record holds it. The four kinds carry it at agent rank, so neither a lesson nor
+a session line can outrank it:
 
 | kind | seam | text |
 |---|---|---|
 | Bot conductor | `context_assembly/agent_spec.py`, appended to the agent system prompt, also under a user `prompt.md` | core + conductor tail |
-| Bot worker | `mate_worker.py` `MATE_WORKER_PROMPT` | core + worker tail |
+| Bot worker | `mate_worker.py` `mate_worker_prompt()` | core + worker tail |
 | Conductor-mode lead and conductors | `SP` `_ASK_ONLY_WHEN_NEEDED_RULE` | core + conductor tail |
 | Conductor-mode worker | `agent_materialization/worker_agent.py` `worker_prompt()` | core + worker tail |
 

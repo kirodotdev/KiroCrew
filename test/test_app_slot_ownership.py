@@ -18,6 +18,7 @@ would discard every conversation's context on every sync.
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import json
 import logging
@@ -157,7 +158,7 @@ async def test_a_conversation_the_app_s_page_embed_began_is_found(tmp_path, monk
             slot = state.get_slot(slot_key)
             await slot.task
             assert slot._app == ""
-            assert _save_slot_to_history(state, slot, force=True)
+            assert await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
     assert bridges.app_conversation_keys(APP, mapped_keys={OWNED, MINE}) == [OWNED]
 
@@ -185,7 +186,7 @@ async def test_an_embed_send_that_could_not_record_its_app_is_refused_and_retrie
         assert resp.status == 200, await resp.text()
         slot = state.get_slot(send["slot"])
         await slot.task
-        assert _save_slot_to_history(state, slot, force=True)
+        assert await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
     assert bridges.app_conversation_keys(APP, mapped_keys={OWNED}) == [OWNED]
 
@@ -217,7 +218,7 @@ async def test_a_conversation_an_app_page_created_is_found(tmp_path, monkeypatch
             slot = state.get_slot(slot_key)
             await slot.task
             assert slot._app == ""
-            assert _save_slot_to_history(state, slot, force=True)
+            assert await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
     assert bridges.app_conversation_keys(APP, mapped_keys={OWNED, MINE}) == [OWNED]
 
@@ -445,7 +446,7 @@ def test_the_in_gateway_path_clears_inside_the_lock_via_the_live_map(tmp_path):
         "would decline; the in-gateway path must use the live map"
     )
 
-    lock_open = handler.index("async with app_lifecycle_lock(name):")
+    lock_open = handler.index("app_lifecycle_lock(name):")
     # The lock body is indented past its ``async with``; the first line back at that
     # statement's own indent ends the block.
     lock_end = handler.index("\n    if not result.ok:", lock_open)
@@ -878,7 +879,7 @@ async def test_a_flush_that_fails_does_not_abandon_the_rest_of_the_uninstall(
             return_value=MagicMock(ok=True, to_dict=lambda: {"ok": True}),
         ),
         patch("kiro_crew.apps.routes.stop_app_backend", return_value=None),
-        patch("kiro_crew.apps.routes.deregister_app", return_value=None),
+        patch("kiro_crew.apps.routes.deregister_app", return_value=bridges.RegistrationResult()),
         patch(
             "kiro_crew.apps.teardown.on_app_disable",
             new_callable=AsyncMock,
@@ -999,7 +1000,7 @@ async def test_a_teardown_that_raises_still_leaves_the_suppression_durable(tmp_p
             return_value=MagicMock(ok=True, to_dict=lambda: {"ok": True}),
         ),
         patch("kiro_crew.apps.routes.stop_app_backend", return_value=None),
-        patch("kiro_crew.apps.routes.deregister_app", return_value=None),
+        patch("kiro_crew.apps.routes.deregister_app", return_value=bridges.RegistrationResult()),
         patch(
             "kiro_crew.apps.teardown.on_app_disable",
             new_callable=AsyncMock,

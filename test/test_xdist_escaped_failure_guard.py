@@ -213,6 +213,12 @@ def _run_inner_pytest(tmp_path, env, *args):
     )
 
 
+# One worker for all three cases: each starts a whole xdist session (a controller and
+# a worker, each importing the root conftest). `--dist loadgroup` collects this file
+# near the end of `Backend Tests (Windows) (1)`, so ungrouped the three sessions started
+# in the same second on three workers at the shard's memory peak, and they died of
+# `MemoryError`, `WinError 1450` and `can't start new thread`.
+@pytest.mark.xdist_group("xdist_escape_guard_child")
 @pytest.mark.timeout(240)
 @pytest.mark.parametrize("escape_site", ["makereport", "logreport", "teardown_logreport"])
 def test_escaped_failed_is_reported_against_its_test_not_as_internalerror(tmp_path, escape_site):
@@ -235,6 +241,15 @@ def test_escaped_failed_is_reported_against_its_test_not_as_internalerror(tmp_pa
     env.pop("KIROCREW_WORKSPACE", None)
     env["ESCAPE_SITE"] = escape_site
     env["REPORTS_PATH"] = str(reports_path)
+    # The inner worker makes its own `kc-pytest-*` temp root under the inherited temp
+    # dir. Under `tmp_path` it goes with this test, even when the inner session dies
+    # before its teardown removes it; under the outer worker's temp root it would be
+    # reported against whatever test that worker ran last. On macOS the root conftest
+    # moves the child's temp base to `/tmp` anyway, for its short paths.
+    inner_tmp = tmp_path / "inner-tmp"
+    inner_tmp.mkdir()
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        env[name] = str(inner_tmp)
 
     proc = _run_inner_pytest(
         tmp_path,
@@ -245,8 +260,10 @@ def test_escaped_failed_is_reported_against_its_test_not_as_internalerror(tmp_pa
         "escape_plugin",
         "-p",
         "pytest_split",
+        # One worker: the inner module is one xdist group, so a second worker would
+        # only be one more idle interpreter.
         "-n",
-        "2",
+        "1",
         "--dist",
         "loadgroup",
         "-q",
@@ -434,6 +451,8 @@ def _drive_protocol(root, *, logged_phases, protocol_duration, teardown_duration
         ihook=ihook,
         location=("test_escape.py", 0, "test_victim"),
         config=SimpleNamespace(getoption=lambda name, default=None: default),
+        _request=object(),
+        funcargs={"tracked": object()},
     )
     outcome = SimpleNamespace(
         excinfo=_failed_escape_excinfo(),
@@ -476,6 +495,7 @@ def _drive_protocol(root, *, logged_phases, protocol_duration, teardown_duration
 
     return SimpleNamespace(
         nodeid=nodeid,
+        item=item,
         makereport_calls=makereport_calls,
         logged_reports=logged_reports,
         finishes=finishes,
@@ -551,6 +571,30 @@ def test_all_phases_already_logged_emits_no_extra_report():
     assert result.interacts == []
     assert result.force_results == [True]
     assert result.finishes == [result.nodeid]
+
+
+@pytest.mark.parametrize(
+    "logged_phases",
+    [
+        [("setup", 1.0)],
+        [("setup", 1.0), ("call", 1.0)],
+        [("setup", 1.0), ("call", 1.0), ("teardown", 1.0)],
+    ],
+    ids=["no-call", "no-teardown", "all-logged"],
+)
+def test_an_escape_drops_the_request_as_runtestprotocol_would(logged_phases):
+    """The escape skips runtestprotocol's last step, so the guard must take it.
+
+    Otherwise the item keeps its rebuilt request and fixture values for the rest of
+    the worker, and a later test checking that no other item holds one fails.
+    """
+    root = _load_root_conftest()
+    result = _drive_protocol(
+        root, logged_phases=logged_phases, protocol_duration=10.0, teardown_duration=0.0
+    )
+
+    assert result.item._request is False
+    assert result.item.funcargs is None
 
 
 def test_a_non_failed_outcome_is_left_untouched():

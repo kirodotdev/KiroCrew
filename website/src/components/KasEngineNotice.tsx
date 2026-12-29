@@ -1,3 +1,4 @@
+import { isRelayHostOffline } from '../utils/relayHostOffline'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
@@ -15,13 +16,10 @@ import { Btn } from './ui'
 /** Same cache entry the Agent Harness engine card reads (`KasBundleCard`). */
 const STATUS_QUERY_KEY = ['kas-bundle'] as const
 
-/** Poll cadence while the gateway is downloading the engine. */
-export const KAS_ENGINE_INSTALL_POLL_MS = 2_000
-/**
- * Poll cadence otherwise, so a download a chat started is noticed. The status
- * read is a config read and a directory stat in the gateway: no network.
- */
-export const KAS_ENGINE_IDLE_POLL_MS = 20_000
+// In their own module so the setup gate reads them without pulling this
+// lazily loaded notice into the first bundle.
+export { KAS_ENGINE_IDLE_POLL_MS, KAS_ENGINE_INSTALL_POLL_MS } from './kasEnginePoll'
+import { KAS_ENGINE_IDLE_POLL_MS, KAS_ENGINE_INSTALL_POLL_MS } from './kasEnginePoll'
 
 /**
  * App-level notice for Kiro Crew's own KAS engine, mounted beside the sign-in
@@ -29,7 +27,8 @@ export const KAS_ENGINE_IDLE_POLL_MS = 20_000
  * gateway downloads that engine the first time a chat needs it. The download
  * takes a while, and nothing else on screen says why the chat has not started,
  * so this says so while it runs; a failed download says why and how to retry
- * (the gateway's own text names `kirocrew kas install`), with a Retry button.
+ * (the gateway's own text names `kirocrew kas install`), with a Retry button,
+ * except on a host that cannot run the engine, where it says why and nothing more.
  *
  * Nothing while KAS is not the selected backend, with no install running, or
  * once the engine is installed.
@@ -53,7 +52,11 @@ export default function KasEngineNotice() {
   })
   const retryMut = useMutation({
     mutationFn: () => api.kasBundleInstall(),
-    onSuccess: data => qc.setQueryData(STATUS_QUERY_KEY, data),
+    // A poll still in flight would write the older answer over this one.
+    onSuccess: async data => {
+      await qc.cancelQueries({ queryKey: STATUS_QUERY_KEY })
+      qc.setQueryData(STATUS_QUERY_KEY, data)
+    },
   })
 
   const outageFailure = useOutageFailure(
@@ -66,7 +69,7 @@ export default function KasEngineNotice() {
   if (!kas) return null
   // A read that failed because the gateway was down (a restart): the offline
   // state already says so, and nothing about the engine is known to be wrong.
-  if (outageFailure) return null
+  if (outageFailure || isRelayHostOffline(statusQuery.error)) return null
   // A failed status read, with or without an earlier answer cached: the lines
   // below would be stale, so this says the read failed instead.
   if (statusQuery.isError) {
@@ -79,6 +82,7 @@ export default function KasEngineNotice() {
         className="mx-3 md:mx-6 mt-4 mb-2"
         message={i18nT('pages.developer.kasBundleCard.status_unavailable')}
         report={reportForError(statusQuery.error)}
+        read
         askAgent
         onDismiss={() => setDismissedError(key)}
         testId="kas-engine-status-error"
@@ -103,6 +107,9 @@ export default function KasEngineNotice() {
 
   const error = status.installed ? '' : status.error
   if (!error || dismissedError === error) return null
+  // On a host that cannot run the engine every retry is refused the same way,
+  // so the notice explains and offers no Retry.
+  const unsupported = Boolean(status.host_unsupported)
   // A Retry the gateway refused (another user's tab, an offline gateway) says so
   // under the install's own error rather than leaving the button looking dead.
   const retryError = retryMut.isError
@@ -117,7 +124,7 @@ export default function KasEngineNotice() {
       message={retryError ? `${error}\n${retryError}` : error}
       messagePlacement="below"
       actionPlacement="below"
-      footer={(
+      footer={unsupported ? undefined : (
         <div className="mt-1.5">
           <Btn type="button" primary onClick={() => retryMut.mutate()} data-testid="kas-engine-retry">
             {i18nT('components.kasEngineNotice.retry')}

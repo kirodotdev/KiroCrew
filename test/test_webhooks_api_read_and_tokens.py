@@ -22,6 +22,8 @@ from webhooks_api_helpers import _bearer, _payload, _req
 
 from kiro_crew import webhooks
 from kiro_crew.dashboard.handlers import hooks as H
+from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 class TestWebhooksRead:
@@ -62,7 +64,7 @@ class TestWebhooksRead:
         like the delivered result and the kiro-hooks command list, both of which
         already scrub, so it must scrub too.
         """
-        secret = "ghp_" + "a" * 36
+        secret = github_classic(seed=312)
         (wired / "hooks.json").write_text(
             json.dumps(
                 {
@@ -84,7 +86,7 @@ class TestWebhooksRead:
     @pytest.mark.asyncio
     async def test_redaction_runs_before_the_transport_slice(self, wired):
         """Slicing first would let a secret survive by straddling the cut."""
-        secret = "ghp_" + "b" * 36
+        secret = github_classic(seed=313)
         padding = "p" * (webhooks.CONTEXT_SUMMARY_TRANSPORT_MAX - 10)
         (wired / "hooks.json").write_text(
             json.dumps(
@@ -134,6 +136,30 @@ class TestWebhooksRead:
         assert by_id["old:job"]["freshness"] == "expired"
         # Newest registration first.
         assert data["contexts"][0]["hook_id"] == "review:pr-1"
+
+    @pytest.mark.asyncio
+    async def test_contexts_carry_the_store_each_registration_runs_on(self, wired):
+        # A V1 store's register_hook keeps the bare id, so only the recorded
+        # execution says which memory the hook runs on.
+        execution = ExecutionContext(None, MemoryStoreRef("radar"), "template", "kirocrew")
+        (wired / "hooks.json").write_text(
+            json.dumps(
+                {
+                    "review-pr": {
+                        "context_summary": "x",
+                        "execution_context": execution.to_record(),
+                    },
+                    "legacy": {"context_summary": "y"},
+                    "bad": {"context_summary": "z", "execution_context": "x"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        data = await _payload(await H.api_webhooks(_req("GET", "/api/webhooks")))
+        by_id = {c["hook_id"]: c for c in data["contexts"]}
+        assert by_id["review-pr"].get("store_id") == "radar"
+        assert by_id["legacy"].get("store_id") == ""
+        assert by_id["bad"].get("store_id") == ""
 
     @pytest.mark.asyncio
     async def test_runs_included_newest_first(self, wired):
@@ -541,7 +567,7 @@ class TestIdentifierRedaction:
 
     @pytest.mark.asyncio
     async def test_hook_id_and_session_key_are_redacted(self, wired):
-        secret = "ghp_" + "c" * 36
+        secret = github_classic(seed=314)
         (wired / "hooks.json").write_text(
             json.dumps(
                 {
@@ -563,7 +589,7 @@ class TestIdentifierRedaction:
     @pytest.mark.asyncio
     async def test_a_redacted_context_can_still_be_deleted(self, wired):
         """Redacting the id must not strand the context: delete still resolves it."""
-        secret = "ghp_" + "d" * 36
+        secret = github_classic(seed=315)
         raw_id = f"job-{secret}"
         (wired / "hooks.json").write_text(
             json.dumps({raw_id: {"context_summary": "x", "registered_at": time.time()}}),

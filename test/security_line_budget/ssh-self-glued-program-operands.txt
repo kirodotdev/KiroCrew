@@ -1,0 +1,8 @@
++50
+The ssh-to-self floor read the glob after a program glued behind a separator
+(`cd /tmp;ls s* l*`, `true|ls s* l*`) as a run verb, because the unsplit reading
+keeps `/tmp;ls` whole. argv_rules._glued_run_positions drops those operand
+positions for a lower-case frame of plain words whose every command starts with a bare
+listing program (`cd`, `ls`, `du`), so the glob verb test reads the line as its
+spaced twin. Run positions the glued-split reading finds are kept, so a glob that
+bash runs keeps its host check.

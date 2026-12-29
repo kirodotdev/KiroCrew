@@ -106,8 +106,14 @@ def refusal_response(request: web.Request, reason: str) -> web.Response:
 
     from aiohttp import web
 
+    from kiro_crew.dashboard.headless import HEADLESS_KEY
+
     message = _REFUSAL_TEXT.get(reason, _REFUSAL_TEXT[REFUSE_NOT_INVITED])
     if request.method in ("GET", "HEAD") and "text/html" in request.headers.get("Accept", ""):
+        if request.app.get(HEADLESS_KEY, False) is True:
+            return web.json_response(
+                {"error": message, "code": CODE_REFUSED, "reason": reason}, status=403
+            )
         body = (
             '<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -143,6 +149,11 @@ def cookie_name(request: web.Request) -> str:
             info = None
     own = info[1] if isinstance(info, (tuple, list)) and len(info) >= 2 else 0
     return f"{COOKIE_PREFIX}{_cookie_port_from_host(request, own)}"
+
+
+def _guest_for(credential: str) -> ssm_invites.SsmGuest | None:
+    """The guest a presented credential names, from the link or from the cookie."""
+    return ssm_invites.verify(credential) if _CREDENTIAL_SHAPE.fullmatch(credential) else None
 
 
 def _invite_redirect(request: web.Request, credential: str) -> web.Response:
@@ -217,7 +228,7 @@ async def admit(
         return refusal_response(request, REFUSE_INTERNAL)
     offered = request.query.get(INVITE_QUERY) or ""
     if offered:
-        opened = ssm_invites.verify(offered) if _CREDENTIAL_SHAPE.fullmatch(offered) else None
+        opened = _guest_for(offered)
         if opened is None:
             mark_audit_claimed(request)
             log_auth(request, "", "denied", "ssm: invite refused")
@@ -228,7 +239,7 @@ async def admit(
         await asyncio.to_thread(ssm_invites.mark_joined, opened.invite_id)
         return _invite_redirect(request, offered)
     credential = request.cookies.get(cookie_name(request), "")
-    guest = ssm_invites.verify(credential)
+    guest = _guest_for(credential)
     if guest is None:
         mark_audit_claimed(request)
         log_auth(request, "", "denied", "ssm: no valid invite")

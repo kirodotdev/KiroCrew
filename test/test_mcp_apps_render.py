@@ -18,6 +18,7 @@ from unittest import mock
 import pytest
 from mcp_apps_render_helpers import spool_fixture  # noqa: F401
 from mcp_apps_render_helpers import _FakeState, _hex, _write_spool
+from redaction_structured_cases import jwt
 
 from kiro_crew import mcp_apps_render
 from kiro_crew.testing.wait import await_until
@@ -28,7 +29,8 @@ from kiro_crew.testing.wait import await_until
 #: one in fragments to slip past that check would be hiding a credential pattern
 #: from a security control for a value that is not a credential at all. What the
 #: redaction tests need is only that the detector matches it, which they assert.
-FAKE_CREDENTIAL = "eyJhbGciOiJIUzI1NiJ9." + "a" * 30 + "." + "s" * 20
+#: A signed JWT: a three-segment run whose payload is no JSON is no JWT.
+FAKE_CREDENTIAL = jwt()
 
 # ── marker regex ─────────────────────────────────────────────────────────────
 
@@ -220,6 +222,29 @@ async def test_handle_tool_result_broadcasts_and_strips(spool):
         "tool_input": None,
         "result_content": None,
     }
+
+
+@pytest.mark.asyncio
+async def test_handle_tool_result_renders_a_named_record_without_a_marker(spool):
+    # A producer that writes no marker names its record; the render, the claim
+    # and the text it returns are those of a marker-found record.
+    sid = _hex()
+    _write_spool(spool, sid, {"server": "drawio", "tool": "create", "html": "<p>d</p>"})
+    st = _FakeState()
+    out, claimed = await mcp_apps_render.handle_tool_result(
+        st, slot_key="dashboard:7", tool_call_id="tc1", text="plain result", spool_id=sid
+    )
+    assert out == "plain result"
+    assert claimed is True
+    assert [(t, d["spool_id"], d["html"]) for t, d in st.calls] == [
+        ("mcp_app_render", sid, "<p>d</p>")
+    ]
+    # The record's one render is spent: naming it again renders nothing.
+    again, _ = await mcp_apps_render.handle_tool_result(
+        st, slot_key="dashboard:7", tool_call_id="tc2", text="plain result", spool_id=sid
+    )
+    assert again == "plain result"
+    assert len(st.calls) == 1
 
 
 @pytest.mark.asyncio

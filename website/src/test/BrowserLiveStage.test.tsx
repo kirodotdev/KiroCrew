@@ -249,6 +249,52 @@ describe('full screen', () => {
   })
 })
 
+describe('the hand-back note survives Expand and Bring back', () => {
+  it('typed in the card, shown in the stage, back in the card', async () => {
+    browserStageStore.registerHost(() => {})
+    act(() => { browserLiveStore.applyEvent(ev({ state: 'in_control' })); browserLiveStore.applyFrame(frame(1)) })
+    render(wrap(<>{card()}<PreviewTabBody sessionKey={S} active /></>))
+    fireEvent.change(screen.getByTestId('browser-live-handback-note'), { target: { value: 'half done' } })
+    openMenuAndExpand()
+    const stageNote = await screen.findByTestId('browser-live-handback-note', undefined, { timeout: LAZY_STAGE_TIMEOUT_MS })
+    expect(stageNote).toHaveValue('half done')
+    fireEvent.change(stageNote, { target: { value: 'half done, password box next' } })
+    fireEvent.click(screen.getByTestId('browser-live-bring-back'))
+    expect(browserStageStore.get(S)).toBeNull()
+    expect(screen.getByTestId('browser-live-live')).toBeInTheDocument()
+    expect(screen.getByTestId('browser-live-handback-note')).toHaveValue('half done, password box next')
+  })
+})
+
+describe('Open real window in the stage header', () => {
+  const openReal = () => i18next.t('pages.chat.browserLiveStage.open_real_window')
+  let originalLocation: Location
+  beforeEach(() => { originalLocation = window.location })
+  afterEach(() => { Object.defineProperty(window, 'location', { value: originalLocation, writable: true, configurable: true }) })
+  function dashboardOn(hostname: string) {
+    // happy-dom's location getters do not survive a spread, so each field is named.
+    Object.defineProperty(window, 'location', {
+      value: { protocol: 'http:', hostname, host: `${hostname}:6776`, origin: `http://${hostname}:6776`, pathname: '/chat', search: '', hash: '', href: `http://${hostname}:6776/chat` },
+      writable: true,
+      configurable: true,
+    })
+  }
+
+  it('shows on the gateway host and not from another device, like the card', async () => {
+    dashboardOn('127.0.0.1')
+    act(() => { browserLiveStore.applyEvent(ev()); browserLiveStore.applyFrame(frame(1)) })
+    const stage = browserStageStore.open(S, { turnId: null, mode: 'live' })
+    const first = render(wrap(<BrowserLiveStage sessionKey={S} stage={stage} active />))
+    await screen.findByTestId('browser-live-stage-fullscreen', undefined, { timeout: LAZY_STAGE_TIMEOUT_MS })
+    expect(screen.getByText(openReal())).toBeInTheDocument()
+    first.unmount()
+    dashboardOn('crew.tailnet.example')
+    render(wrap(<BrowserLiveStage sessionKey={S} stage={stage} active />))
+    await screen.findByTestId('browser-live-stage-fullscreen', undefined, { timeout: LAZY_STAGE_TIMEOUT_MS })
+    expect(screen.queryByText(openReal())).toBeNull()
+  })
+})
+
 describe('the replay timeline', () => {
   async function doneCardReplay() {
     browserStageStore.registerHost(() => {})
@@ -419,5 +465,110 @@ describe('replay request errors', () => {
     await waitFor(() => expect(qc.isFetching()).toBe(0))
     expect(screen.queryByTestId('browser-live-stage-recording-error')).toBeNull()
     expect(screen.queryByTestId('browser-live-stage-recordings-error')).toBeNull()
+  })
+})
+
+describe('a Preview tab that follows more sessions (a Bot page and its workers)', () => {
+  const W = 'chat-worker'
+  const wev = (over: Record<string, unknown> = {}) => ev({ session_key: W, turn_id: 'w1', ...over })
+  const wframe = (seq: number): DecodedBrowserFrame => {
+    const f = frame(seq)
+    return { ...f, header: { ...f.header, session_key: W } }
+  }
+
+  it("shows a followed session's browser, live, though its own session never browsed", async () => {
+    browserStageStore.registerHost(() => {})
+    act(() => { browserLiveStore.applyEvent(wev()); browserLiveStore.applyFrame(wframe(1)) })
+    render(wrap(<PreviewTabBody sessionKey={S} active followKeys={[W]} />))
+    fireEvent.click(screen.getByTestId('preview-mode-agent'))
+    expect(browserStageStore.get(W)).toMatchObject({ turnId: null, mode: 'live', surface: 'panel' })
+    expect(browserStageStore.get(S)).toBeNull()
+    expect(screen.getByTestId('preview-tab-body')).toHaveAttribute('data-mode', 'agent')
+    expect(await screen.findByTestId('browser-live-stage', undefined, { timeout: LAZY_STAGE_TIMEOUT_MS })).toHaveAttribute('data-mode', 'live')
+    // The stream and the takeover are the followed session's.
+    expect(writes.visibility).toHaveBeenCalledWith(W, true)
+    fireEvent.click(screen.getByTestId('browser-live-stage-take-over'))
+    expect(writes.claim).toHaveBeenCalledWith(W)
+    await act(async () => { await Promise.resolve() })
+    fireEvent.click(screen.getByTestId('browser-live-stage-hand-back'))
+    expect(writes.release).toHaveBeenCalledWith(W)
+    await act(async () => { await Promise.resolve() })
+    fireEvent.click(screen.getByTestId('preview-mode-local'))
+    expect(browserStageStore.get(W)).toBeNull()
+    expect(screen.getByTestId('preview-tab-body')).toHaveAttribute('data-mode', 'local')
+  })
+
+  it('opens on the session browsing now; with none browsing, on the turn that started last', () => {
+    browserStageStore.registerHost(() => {})
+    act(() => {
+      browserLiveStore.applyEvent(wev({ started_at_ms: T0 }))
+      browserLiveStore.applyEvent(ev({ started_at_ms: T0 + 5000 }))
+      browserLiveStore.applyEvent(ev({ state: 'done' }))
+    })
+    render(wrap(<PreviewTabBody sessionKey={S} active followKeys={[W]} />))
+    // The worker is still browsing; the session's own turn, though later, is done.
+    fireEvent.click(screen.getByTestId('preview-mode-agent'))
+    expect(browserStageStore.get(W)).toMatchObject({ turnId: null, mode: 'live' })
+    expect(browserStageStore.get(S)).toBeNull()
+    fireEvent.click(screen.getByTestId('preview-mode-local'))
+    act(() => { browserLiveStore.applyEvent(wev({ state: 'done' })) })
+    fireEvent.click(screen.getByTestId('preview-mode-agent'))
+    expect(browserStageStore.get(S)).toMatchObject({ turnId: 't1', mode: 'replay' })
+    expect(browserStageStore.get(W)).toBeNull()
+  })
+
+  it("with none browsing, opens on a followed session whose turn started after the tab's own", () => {
+    browserStageStore.registerHost(() => {})
+    act(() => {
+      browserLiveStore.applyEvent(ev({ started_at_ms: T0 }))
+      browserLiveStore.applyEvent(ev({ state: 'done' }))
+      browserLiveStore.applyEvent(wev({ started_at_ms: T0 + 5000 }))
+      browserLiveStore.applyEvent(wev({ state: 'done' }))
+    })
+    render(wrap(<PreviewTabBody sessionKey={S} active followKeys={[W]} />))
+    // Both turns are over; the worker's started last, though its key comes second.
+    fireEvent.click(screen.getByTestId('preview-mode-agent'))
+    expect(browserStageStore.get(W)).toMatchObject({ turnId: 'w1', mode: 'replay' })
+    expect(browserStageStore.get(S)).toBeNull()
+  })
+
+  it("names a followed session in the big view's header, and not the tab's own session", async () => {
+    browserStageStore.registerHost(() => {})
+    act(() => { browserLiveStore.applyEvent(wev()); browserLiveStore.applyEvent(ev()) })
+    render(wrap(<PreviewTabBody sessionKey={S} active followKeys={[W]} followTitles={{ [W]: 'Read the docs' }} />))
+    act(() => { browserStageStore.open(W, { turnId: null, mode: 'live' }) })
+    expect(await screen.findByTestId('browser-live-stage-session', undefined, { timeout: LAZY_STAGE_TIMEOUT_MS })).toHaveTextContent('Read the docs')
+    // The tab's own session's big view replaces it, with no name in its header.
+    act(() => { browserStageStore.open(S, { turnId: null, mode: 'live' }) })
+    await waitFor(() => expect(browserStageStore.get(W)).toBeNull())
+    expect(screen.getByTestId('browser-live-stage')).toHaveAttribute('data-mode', 'live')
+    expect(screen.queryByTestId('browser-live-stage-session')).toBeNull()
+  })
+
+  it("shows a stage a followed session's card opened, never another session's, and leaving the tab closes it", () => {
+    browserStageStore.registerHost(() => {})
+    act(() => { browserLiveStore.applyEvent(wev()); browserLiveStore.applyEvent(ev({ session_key: 'chat-other', turn_id: 'o1' })) })
+    const { rerender } = render(wrap(<PreviewTabBody sessionKey={S} active followKeys={[W]} />))
+    act(() => { browserStageStore.open('chat-other', { turnId: null, mode: 'live' }) })
+    expect(screen.getByTestId('preview-tab-body')).toHaveAttribute('data-mode', 'local')
+    act(() => { browserStageStore.open(W, { turnId: null, mode: 'live' }) })
+    expect(screen.getByTestId('preview-tab-body')).toHaveAttribute('data-mode', 'agent')
+    rerender(wrap(<PreviewTabBody sessionKey={S} active={false} followKeys={[W]} />))
+    expect(browserStageStore.get(W)).toBeNull()
+    expect(browserStageStore.get('chat-other')).not.toBeNull()
+  })
+
+  it("a stage opened for another of its sessions replaces the shown one, so Local preview shows the local preview", () => {
+    browserStageStore.registerHost(() => {})
+    act(() => { browserLiveStore.applyEvent(wev()); browserLiveStore.applyEvent(ev()) })
+    render(wrap(<PreviewTabBody sessionKey={S} active followKeys={[W]} />))
+    act(() => { browserStageStore.open(W, { turnId: null, mode: 'live' }) })
+    // The session's own card opens the big view while the worker's shows.
+    act(() => { browserStageStore.open(S, { turnId: null, mode: 'live' }) })
+    expect(browserStageStore.get(S)?.surface).toBe('panel')
+    expect(browserStageStore.get(W)).toBeNull()
+    fireEvent.click(screen.getByTestId('preview-mode-local'))
+    expect(browserStageStore.get(S)).toBeNull()
+    expect(screen.getByTestId('preview-tab-body')).toHaveAttribute('data-mode', 'local')
   })
 })

@@ -84,9 +84,16 @@ _MANAGED_AGENT_MARKERS: tuple[str, ...] = tuple(
 #: Neither is a kill (the report says so in as many words), and both are wrong.
 #:
 #: ``kiro-cli-chat`` belongs here and not above: as an exact basename it is not
-#: covered by ``kiro-cli``.
+#: covered by ``kiro-cli``. ``agy_acp_server.par`` is the POSIX file name of the Antigravity
+#: runtime; the registry holds only its stem.
 _MANAGED_AGENT_BASENAMES: frozenset[bytes] = frozenset(
-    name.encode() for name in {*agent_process_markers(), "claude", "kiro-cli-chat"}
+    name.encode()
+    for name in {
+        *agent_process_markers(),
+        "claude",
+        "kiro-cli-chat",
+        "agy_acp_server.par",
+    }
 )
 
 
@@ -174,20 +181,105 @@ def _argv_tokens(cmdline: bytes) -> list[bytes]:
     Same two-step as :func:`_work_orphan_basename`.
     """
     if b"\x00" in cmdline:
-        return [token for token in cmdline.split(b"\x00") if token]
+        tokens = cmdline.split(b"\x00")
+        if tokens[-1] == b"":
+            tokens.pop()
+        # A dynamic loader's command line keeps an empty argument: it can be the value
+        # of one of the loader's options (``--library-path ''``), and dropping it would
+        # shift the program into that value's slot (:func:`_without_dynamic_loader`).
+        if _is_dynamic_loader_token(tokens):
+            return tokens
+        return [token for token in tokens if token]
     return cmdline.split()
 
 
 # The CPython executable, as ``sandbox.namespace_argv`` spells it in argv0 of the
-# launcher it builds: ``sys.executable``, so whatever interpreter the GATEWAY itself
-# runs under -- ``python``, ``python3`` or ``python3.<minor>``. Matched as a PREFIX of
-# the lowercased basename because the minor version is open-ended, and the direction of
-# that looseness is the safe one: it cannot admit a command line on its own, since the
-# launcher flags and the generated script name still have to be in their exact
-# positions, and a host whose interpreter is named something else entirely (a renamed or
-# embedded build) costs a MISSED reclaim rather than a signal to a process Crew never
-# spawned.
+# launcher it builds: ``supervised_tree.running_interpreter_path()``, the program the
+# GATEWAY itself runs by its own path on Linux (``python3.<minor>`` for a CPython
+# install) and ``sys.executable`` elsewhere (``python``, ``python3`` or
+# ``python3.<minor>``). Matched as a PREFIX of the lowercased basename because the
+# minor version is open-ended, and the direction of that looseness is the safe one: it
+# cannot admit a command line on its own, since the launcher flags and the generated
+# script name still have to be in their exact positions, and a host whose interpreter
+# is named something else entirely (a renamed or embedded build) costs a MISSED reclaim
+# rather than a signal to a process Crew never spawned. The one other spelling, once
+# that path names another file, is :func:`_names_a_running_program_by_pid`.
 _LAUNCHER_INTERPRETER_NAME_PREFIX = b"python"
+
+#: Around the pid in ``/proc/<pid>/exe``, the gateway's own program as
+#: ``supervised_tree.running_interpreter_path()`` names it once the path the kernel gives
+#: for it names another file (the runtime was replaced while the gateway runs).
+_RUNNING_PROGRAM_BY_PID = (b"/proc/", b"/exe")
+
+
+def _names_a_running_program_by_pid(token: bytes) -> bool:
+    """Whether *token* is exactly ``/proc/<pid>/exe``, the launcher's other ``argv[0]``.
+
+    Its basename is ``exe``, which names no interpreter, so the whole token is matched,
+    in the one spelling the writer produces (``str(os.getpid())``): ``/proc/``, decimal
+    digits with no leading zero, ``/exe``. ``/proc/self/exe``, another ``/proc`` entry, a
+    longer or relative path and a ``proc`` folder anywhere else all fail. It names a
+    program only; the launcher flags and the generated script still decide.
+    """
+    head, tail = _RUNNING_PROGRAM_BY_PID
+    if not token.startswith(head) or not token.endswith(tail):
+        return False
+    pid = token[len(head) : len(token) - len(tail)]
+    return pid.isdigit() and not pid.startswith(b"0")
+
+
+def _is_dynamic_loader_token(tokens: list[bytes]) -> bool:
+    """Whether ``tokens[0]`` is a Linux dynamic loader that runs the program after it.
+
+    Its basename is a loader's file name, or it is ``/proc/<pid>/exe``
+    (:func:`_names_a_running_program_by_pid`) before a loader option (``--``) or an
+    absolute program: the gateway's loader by its pid, which is how the launcher and the
+    probe start under a loader start (``supervised_tree.running_interpreter_prefix``).
+    Off a loader that ``argv[0]`` is Python, and a Python option (``-I``) follows it.
+    """
+    if not tokens:
+        return False
+    if _names_a_running_program_by_pid(tokens[0]):
+        return len(tokens) > 1 and tokens[1].startswith((b"--", b"/"))
+    # Imported in the call: every name this module binds at import is mirrored on the
+    # ``session_pid`` facade, which serves names of its own family only.
+    from kiro_crew.supervised_tree import is_dynamic_loader_name
+
+    return is_dynamic_loader_name(os.fsdecode(_basename_of(tokens[0])))
+
+
+def _without_dynamic_loader(tokens: list[bytes]) -> list[bytes]:
+    """*tokens* from the program the dynamic loader runs, when ``argv[0]`` is the loader.
+
+    A runtime that starts Python as ``ld-linux-x86-64.so.2 --library-path <dir> python``
+    puts the loader in ``argv[0]`` of every process it starts, the sandbox launcher and
+    the MCP servers included (``supervised_tree.running_interpreter_prefix``), by its name or
+    by ``/proc/<pid>/exe`` (:func:`_is_dynamic_loader_token`). The program is the first
+    token after the loader's own options. An option this does not know
+    gives ``[]``, so the command line is not recognised: a missed reclaim, never a
+    signal to a process Crew did not start. An exact ``--`` ends the options. An option
+    value may be empty (``--library-path ''``), which :func:`_argv_tokens` keeps for a
+    loader's command line. Any other ``argv[0]`` keeps *tokens* as they are.
+    """
+    if not _is_dynamic_loader_token(tokens):
+        return tokens
+    # The loader's option table is ``supervised_tree``'s, which also reads this
+    # process's own loader start with it; imported in the call, as above.
+    from kiro_crew.supervised_tree import _LOADER_FLAG_OPTIONS, _LOADER_VALUE_OPTIONS
+
+    index = 1
+    while index < len(tokens) and tokens[index].startswith(b"--"):
+        option = os.fsdecode(tokens[index])
+        if option == "--":
+            index += 1
+            break
+        if option in _LOADER_FLAG_OPTIONS:
+            index += 1
+        elif option in _LOADER_VALUE_OPTIONS:
+            index += 2
+        else:
+            return []
+    return tokens[index:]
 
 
 def _sandbox_launcher_wrapped_argv(tokens: list[bytes]) -> list[bytes] | None:
@@ -221,8 +313,11 @@ def _sandbox_launcher_wrapped_argv(tokens: list[bytes]) -> list[bytes] | None:
     Five things must all hold, and the first four are what keep an arbitrary Python
     process out of a KILL path:
 
-    * ``argv[0]``'s basename is a CPython spelling
-      (:data:`_LAUNCHER_INTERPRETER_NAME_PREFIX`);
+    * after a leading dynamic loader, by its name or by ``/proc/<pid>/exe``
+      (:func:`_is_dynamic_loader_token`), and its options, if any
+      (:func:`_without_dynamic_loader`), ``argv[0]``'s basename is a CPython spelling
+      (:data:`_LAUNCHER_INTERPRETER_NAME_PREFIX`), or ``argv[0]`` is exactly
+      ``/proc/<pid>/exe`` (:func:`_names_a_running_program_by_pid`);
     * the launcher's interpreter flags occupy the next positions EXACTLY, in order;
     * that token's basename carries the prefix AND the suffix ``sandbox_argv.py`` generates
       its launcher tempfile with -- the suffix because the ``.sb`` seatbelt profile is
@@ -270,9 +365,13 @@ def _sandbox_launcher_wrapped_argv(tokens: list[bytes]) -> list[bytes] | None:
     above that. Accepting the nested shape would therefore be authority granted for one
     the OS already makes impossible.
     """
+    tokens = _without_dynamic_loader(tokens)
     if len(tokens) < 3:
         return None
-    if not _basename_of(tokens[0]).lower().startswith(_LAUNCHER_INTERPRETER_NAME_PREFIX):
+    if not (
+        _basename_of(tokens[0]).lower().startswith(_LAUNCHER_INTERPRETER_NAME_PREFIX)
+        or _names_a_running_program_by_pid(tokens[0])
+    ):
         return None
     try:
         flags, script_prefix, script_suffix = _namespace_launcher_shape()

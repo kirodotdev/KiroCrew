@@ -56,7 +56,7 @@ class TestBrowseFiles:
         (tmp_path / "readme.md").write_text("hello")
         (tmp_path / "code.py").write_text("pass")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-files?path={tmp_path}")
+            resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
             data = await resp.json()
             file_names = {f["name"] for f in data["files"]}
             dir_names = {d["name"] for d in data["dirs"]}
@@ -70,7 +70,7 @@ class TestBrowseFiles:
         (tmp_path / "mango").mkdir()
         (tmp_path / "apple_file.txt").write_text("x")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-files?path={tmp_path}")
+            resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
             data = await resp.json()
             # dirs listed first, then files; each group sorted case-insensitively.
             dir_names = [d["name"] for d in data["dirs"]]
@@ -87,7 +87,7 @@ class TestBrowseFiles:
         (tmp_path / ".hidden.txt").write_text("x")
         (tmp_path / "visible.txt").write_text("y")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-files?path={tmp_path}")
+            resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
             data = await resp.json()
             file_names = {f["name"] for f in data["files"]}
             dir_names = {d["name"] for d in data["dirs"]}
@@ -102,7 +102,9 @@ class TestBrowseFiles:
         (tmp_path / ".env").write_text("K=v")
         (tmp_path / "visible.txt").write_text("y")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-files?path={tmp_path}&hidden=1")
+            resp = await client.get(
+                "/api/browse-files", params={"path": str(tmp_path), "hidden": "1"}
+            )
             data = await resp.json()
             assert {f["name"] for f in data["files"]} == {".env", "visible.txt"}
             assert {d["name"] for d in data["dirs"]} == set()
@@ -124,7 +126,9 @@ class TestBrowseFiles:
             side_effect=is_sens,
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}&hidden=1")
+                resp = await client.get(
+                    "/api/browse-files", params={"path": str(tmp_path), "hidden": "1"}
+                )
                 data = await resp.json()
                 assert {f["name"] for f in data["files"]} == {".env"}
 
@@ -142,7 +146,7 @@ class TestBrowseFiles:
             "kiro_crew.dashboard.handlers.files.is_sensitive_canonical_path", side_effect=is_sens
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 data = await resp.json()
         assert {d["name"] for d in data["dirs"]} == set()
 
@@ -152,7 +156,7 @@ class TestBrowseFiles:
             (tmp_path / d).mkdir()
         (tmp_path / "src").mkdir()
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-files?path={tmp_path}")
+            resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
             data = await resp.json()
             assert {d["name"] for d in data["dirs"]} == {"src"}
 
@@ -188,7 +192,7 @@ class TestBrowseFiles:
         child = tmp_path / "child"
         child.mkdir()
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-files?path={child}")
+            resp = await client.get("/api/browse-files", params={"path": str(child)})
             data = await resp.json()
             assert data["parent"] == str(tmp_path)
 
@@ -198,7 +202,7 @@ class TestBrowseFiles:
         (tmp_path / "secret.txt").write_text("AKIA...")
         with patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 assert resp.status == 403
 
     @pytest.mark.asyncio
@@ -207,7 +211,7 @@ class TestBrowseFiles:
         # refusal degraded to the generic retryable copy — the defect on the listing arm.
         with patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 assert (await resp.json())["code"] == "access_denied"
 
     @pytest.mark.asyncio
@@ -242,7 +246,7 @@ class TestBrowseFiles:
             side_effect=is_sens,
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 data = await resp.json()
                 names = {f["name"] for f in data["files"]} | {d["name"] for d in data["dirs"]}
                 assert "credentials_link" not in names
@@ -255,7 +259,7 @@ class TestBrowseFiles:
         restricted.chmod(0o000)
         try:
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={restricted}")
+                resp = await client.get("/api/browse-files", params={"path": str(restricted)})
                 data = await resp.json()
                 assert data["dirs"] == []
                 assert data["files"] == []
@@ -269,7 +273,7 @@ class TestBrowseFiles:
         (tmp_path / "alpha").mkdir()
         (tmp_path / "readme.md").write_text("hello")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-files?path={tmp_path}")
+            resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
             data = await resp.json()
             for entry in data["dirs"] + data["files"]:
                 assert "mtime" in entry, entry
@@ -305,7 +309,7 @@ class TestBrowseFiles:
             return_value=[_OSErrorEntry()],
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 # The unstattable entry must not break the whole listing.
                 assert resp.status == 200
                 data = await resp.json()
@@ -346,7 +350,7 @@ class TestBrowseFiles:
             return_value=entries,
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 assert resp.status == 200
                 data = await resp.json()
                 assert {d["name"] for d in data["dirs"]} == {"alpha"}
@@ -383,7 +387,7 @@ class TestBrowseFiles:
             return_value=entries,
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 assert resp.status == 200
                 data = await resp.json()
                 assert {d["name"] for d in data["dirs"]} == {"alpha"}
@@ -403,10 +407,127 @@ class TestBrowseFiles:
 
         with patch("kiro_crew.dashboard.handlers.files._browse_files_sync", spy):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 assert resp.status == 200
                 data = await resp.json()
                 assert {d["name"] for d in data["dirs"]} == {"alpha"}
                 assert {f["name"] for f in data["files"]} == {"readme.md"}
         assert ran_on, "the scan helper was never called"
         assert ran_on[0] != loop_thread
+
+
+def _clock(monkeypatch, *reads: float, step: float | None = None) -> None:
+    """Drive the listing's clock: the given reads in order, or *step* apart.
+
+    Past the given reads the clock stays at the last one, so a test that gave too
+    few never sees the clock run back.
+    """
+    from kiro_crew.dashboard.handlers import files
+
+    queue = list(reads)
+    now = {"t": reads[-1] if reads else 0.0}
+
+    def monotonic() -> float:
+        if queue:
+            return queue.pop(0)
+        value = now["t"]
+        now["t"] += step if step is not None else 0.0
+        return value
+
+    monkeypatch.setattr(files, "_walk_monotonic", monotonic)
+
+
+class TestTheListingDeadline:
+    """A listing stops at its deadline instead of holding a transfer worker to the end."""
+
+    def test_files_listing_stops_at_the_deadline(self, tmp_path, monkeypatch):
+        for name in ("a.txt", "b.txt", "c.txt"):
+            (tmp_path / name).write_text("x")
+        # Deadline set at 0, three entries read by 3 s, the first one kept at 4 s,
+        # the second reached at 11 s, past the 10 s deadline.
+        _clock(monkeypatch, 0, 1, 2, 3, 4, 11, 12)
+
+        dirs, files = _browse_files_sync(str(tmp_path), set(), bounded=True)
+
+        assert [f["name"] for f in files] == ["a.txt"]
+        assert getattr(files, "truncated", False) and getattr(dirs, "truncated", False)
+
+    def test_a_listing_still_reading_the_folder_at_the_deadline_stops_there(
+        self, tmp_path, monkeypatch
+    ):
+        for name in ("a.txt", "b.txt", "c.txt"):
+            (tmp_path / name).write_text("x")
+        # The second entry is read at 11 s: nothing more is read, sorted or kept.
+        _clock(monkeypatch, 0, 1, 11)
+
+        dirs, files = _browse_files_sync(str(tmp_path), set(), bounded=True)
+
+        assert files == [] and dirs == []
+        assert getattr(files, "truncated", False) and getattr(dirs, "truncated", False)
+
+    def test_dirs_listing_stops_at_the_deadline(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard.handlers.files import _browse_dirs_sync
+
+        for name in ("a", "b", "c"):
+            (tmp_path / name).mkdir()
+        _clock(monkeypatch, 0, 1, 2, 3, 4, 11, 12)
+
+        dirs = _browse_dirs_sync(str(tmp_path), set(), bounded=True)
+
+        assert [d["name"] for d in dirs] == ["a"]
+        assert getattr(dirs, "truncated", False)
+
+    def test_a_listing_inside_the_deadline_is_whole(self, tmp_path, monkeypatch):
+        for name in ("a.txt", "b.txt"):
+            (tmp_path / name).write_text("x")
+        _clock(monkeypatch, step=0.001)
+
+        dirs, files = _browse_files_sync(str(tmp_path), set(), bounded=True)
+
+        assert [f["name"] for f in files] == ["a.txt", "b.txt"]
+        assert not getattr(files, "truncated", False)
+
+    @pytest.mark.asyncio
+    async def test_the_reply_says_it_stopped_early(self, tmp_path, mock_sel, monkeypatch):
+        for name in ("a.txt", "b.txt"):
+            (tmp_path / name).write_text("x")
+        _clock(monkeypatch, 0, 1, 2, 3, 11)
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get(
+                "/api/browse-files", params={"path": str(tmp_path), "deadline": "1"}
+            )
+            data = await resp.json()
+        assert data["truncated"] is True
+        assert [f["name"] for f in data["files"]] == ["a.txt"]
+
+    def test_a_caller_that_did_not_ask_gets_the_whole_listing(self, tmp_path, monkeypatch):
+        """An app or API caller may wait longer than the dashboard: no deadline for it."""
+        for name in ("a.txt", "b.txt", "c.txt"):
+            (tmp_path / name).write_text("x")
+        _clock(monkeypatch, step=6.0)
+
+        dirs, files = _browse_files_sync(str(tmp_path), set())
+
+        assert [f["name"] for f in files] == ["a.txt", "b.txt", "c.txt"]
+        assert not getattr(files, "truncated", False)
+
+    @pytest.mark.asyncio
+    async def test_the_route_without_deadline_lists_everything(
+        self, tmp_path, mock_sel, monkeypatch
+    ):
+        for name in ("a.txt", "b.txt"):
+            (tmp_path / name).write_text("x")
+        _clock(monkeypatch, step=6.0)
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
+            data = await resp.json()
+        assert "truncated" not in data
+        assert [f["name"] for f in data["files"]] == ["a.txt", "b.txt"]
+
+    @pytest.mark.asyncio
+    async def test_a_whole_reply_has_no_truncated_key(self, tmp_path, mock_sel):
+        (tmp_path / "a.txt").write_text("x")
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
+            data = await resp.json()
+        assert "truncated" not in data

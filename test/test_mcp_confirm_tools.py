@@ -334,7 +334,7 @@ def test_confirm_tool_patterns_unreadable_bytes_are_unknown(tmp_path, monkeypatc
 
     _home(tmp_path, monkeypatch, base="{}")
 
-    def _unreadable(_path):
+    def _unreadable(_path, **_how):
         raise OSError("permission denied")
 
     monkeypatch.setattr(loader, "read_config_text", _unreadable)
@@ -533,34 +533,24 @@ def _rebuild(
     return json.loads((kiro_dir / "kirocrew.json").read_text(encoding="utf-8"))
 
 
-def test_rebuild_on_a_torn_config_without_the_key_keeps_crew_grants(tmp_path, monkeypatch) -> None:
-    """Broken config.json, key unset: the template's ``@kirocrew-*`` grants are kept."""
-    from kiro_crew.config import live
-
-    _home(tmp_path, monkeypatch, base=_TORN_WITHOUT_KEY)
-    monkeypatch.setattr(live, "snapshot", lambda: None)
-    template = {"name": "kirocrew", "allowedTools": list(_CREW_GRANTS)}
-    data = _rebuild(
-        tmp_path, monkeypatch, {"atlassian": {"command": "atl"}}, _LIVE, template=template
-    )
-    for ref in (*_CREW_GRANTS, "@atlassian"):
-        assert ref in data["allowedTools"], ref
-
-
-def test_rebuild_on_a_torn_config_naming_the_key_withholds_crew_grants(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("base", [_TORN_WITHOUT_KEY, _TORN_WITH_KEY], ids=["no-key", "key"])
+def test_rebuild_on_a_torn_config_writes_no_spec_and_grants_nothing(
+    tmp_path, monkeypatch, base
 ) -> None:
-    """The key in a file that does not parse: the list is unknown, so nothing is granted."""
+    """A config.json that does not parse is never read as no settings: no spec is built.
+
+    Built from defaults, the spec would carry the template's grants with the operator's
+    ``hooks.confirm_tools`` unknown; the build raises instead and nothing is written.
+    """
+    from kiro_crew.agent import CrewConfigUnreadable
     from kiro_crew.config import live
 
-    _home(tmp_path, monkeypatch, base=_TORN_WITH_KEY)
+    _home(tmp_path, monkeypatch, base=base)
     monkeypatch.setattr(live, "snapshot", lambda: None)
     template = {"name": "kirocrew", "allowedTools": list(_CREW_GRANTS)}
-    data = _rebuild(
-        tmp_path, monkeypatch, {"atlassian": {"command": "atl"}}, _LIVE, template=template
-    )
-    assert "@kirocrew-core" in data["tools"]
-    assert not [ref for ref in data["allowedTools"] if ref.startswith("@")]
+    with pytest.raises(CrewConfigUnreadable):
+        _rebuild(tmp_path, monkeypatch, {"atlassian": {"command": "atl"}}, _LIVE, template=template)
+    assert not (tmp_path / ".kiro" / "agents" / "kirocrew.json").exists()
 
 
 def test_rebuild_without_confirm_tools_keeps_the_grant(tmp_path, monkeypatch) -> None:
@@ -722,6 +712,15 @@ def test_gate_confirm_does_not_override_a_deny() -> None:
         HooksConfig(auto_deny_tools=["@atlassian/delete*"], confirm_tools=["@atlassian"])
     )
     assert _mcp_call(mgr, "atlassian", "deleteJiraIssue") == TOOL_DENY
+
+
+def test_gate_confirm_on_the_mcp_name_asks_when_the_title_does_not_carry_it() -> None:
+    """claude-agent-acp titles an MCP call ``<server>: <tool>``; the pattern was
+    written on the ``mcp__`` name, which the ``tool_call`` frame still states."""
+    mgr = HookManager(HooksConfig(auto_approve_tools=["*"], confirm_tools=["mcp__probe__*"]))
+    stated = mgr.on_tool_call("probe: echo", stated_mcp_name="mcp__probe__echo")
+    assert stated.action == TOOL_ALLOW
+    assert mgr.on_tool_call("probe: echo").action == TOOL_AUTO_APPROVE
 
 
 def test_gate_withholds_operator_grants_while_the_list_is_unknown() -> None:

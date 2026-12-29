@@ -38,7 +38,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import crewmate_stage
+from kiro_crew import crewmate_stage, platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.owner_only_files import mkdirs_owner_only
 
@@ -212,7 +212,7 @@ def _write_files(slug: str, member: str, sha: str) -> dict[str, Any]:
             root.mkdir(parents=True, exist_ok=True)
             for name, folder in sorted(files.skills.items()):
                 skill_dir = root / name
-                skill_dir.mkdir(mode=0o700)
+                platform_compat.mkdir_with_user_entry(skill_dir)
                 digests: dict[str, str] = {}
                 record["skills"].append({"dir": str(skill_dir), "files": digests})
                 for path, blob in sorted(folder.items()):
@@ -263,9 +263,12 @@ async def _add_script_crons(
     """
     from kiro_crew.change_card_catalog import DEFAULT_CREWMATE_TEMPLATE
     from kiro_crew.cron_script import resolve_script_path
+    from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 
     for job in jobs:
-        resolve_script_path(job["script"])  # refuses a path outside crons/
+        # Refuses a path outside crons/. Off the loop, where the path gate answers
+        # inline, so a resolver stall cooldown does not read as a refusal.
+        await drained_to_thread(resolve_script_path, job["script"])
         made = await state.crons.add_job_async(
             job["name"],
             job.get("message", ""),

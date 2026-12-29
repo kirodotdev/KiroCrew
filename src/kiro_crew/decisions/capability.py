@@ -36,8 +36,12 @@ ANY layer withdraws it — there is no "only a policy counts" carve-out, because
 is a per-request question, not a process-wide startup one.
 
 **Every decision is audited.** The evaluation runs through ``vet_and_audit``, so
-each answer acted on leaves a ``governance_decision`` SEL row, and a ceiling that
-cannot be evaluated is recorded as the denial it produces.
+each answer acted on is on record in a ``governance_decision`` SEL row, and a ceiling
+that cannot be evaluated is recorded as the denial it produces. A check that asks
+about several items at once (:func:`is_decisions_denied` with a provider,
+:func:`targets_denied`) writes them together before it returns
+(:mod:`kiro_crew.decisions.audit_batch`): one row when every item permits, one row
+per item otherwise.
 
 Nothing here imports the config loader, ``aiohttp`` or the session layer at module
 scope, so the package's lazy-import discipline (see ``decisions/__init__.py``)
@@ -47,7 +51,11 @@ still holds.
 from __future__ import annotations
 
 import logging
+import re
+from typing import Callable
 
+from kiro_crew import edition
+from kiro_crew.decisions import audit_batch
 from kiro_crew.platform.governance_profiles import (
     governance_answer_generation,
     governance_permits,
@@ -74,20 +82,37 @@ DECISIONS_LOCAL_SCOPE = "capabilities.decisions_local"
 #: entry per decision model the picker offers, asked as ``providers:<id>``. The ids
 #: are the picker's own and are stable policy ids (a policy names them, so a rename
 #: would turn an allow or deny into a no-op): :data:`PROVIDER_HOSTED` for the hosted
-#: provider, each local preset id (``local_models.LOCAL_MODELS``) and
-#: :data:`PROVIDER_SAGEMAKER`. A ceiling that does not name the list permits every one,
+#: provider, each local preset id (``local_models.LOCAL_MODELS``),
+#: :data:`PROVIDER_SAGEMAKER` and the id of each entry an edition registered
+#: (``kiro_crew.decision_models``). A ceiling that does not name the list permits every one,
 #: so the standalone default is unchanged. "No model" (:data:`PROVIDER_NONE`) is never
 #: asked: it sends and runs nothing, so it is the way out under any ceiling. An
-#: endpoint the owner wrote by hand has no id and is never asked either.
+#: endpoint the owner wrote by hand has no id and is never asked either; an LTS
+#: build refuses it, and hosted Jev, whatever the list says (:func:`edition_refuses`).
 PROVIDERS_LIST = "providers"
 #: Allow-list id of the hosted provider; the stored preset id, so it never moves.
 PROVIDER_HOSTED = "jev"
 #: Allow-list id of any ``sagemaker://`` address, valid or not.
 PROVIDER_SAGEMAKER = "sagemaker"
 #: What ``local_models.active_id`` answers for a hand-written address: not a list id.
+#: An LTS build's :func:`provider_id` answers it too, and refuses it
+#: (:func:`edition_refuses`).
 _UNGOVERNED = "custom"
 #: "No model": never asked about, never refused.
 PROVIDER_NONE = "none"
+#: Allow-list id of Cloudflare's Clef model on Workers AI, in an LTS build only
+#: (:func:`provider_id`). In ``oss`` a Clef address is a hand-written endpoint.
+PROVIDER_CLEF = "clef"
+
+#: The exact Clef address ``docs/decisions.md`` documents, model name and all. Matched
+#: whole, so no other host or path can borrow the id.
+_CLEF_ENDPOINT = re.compile(
+    r"https://api\.cloudflare\.com/client/v4/accounts/[0-9a-fA-F]{32}"
+    r"/ai/run/@cf/cloudflare/(clef|clef-flash)"
+)
+#: Jev's registrable domain. An LTS build refuses every endpoint host under it
+#: (:func:`targets_denied`), whatever a policy's lists say.
+_JEV_DOMAIN = "typesafe.ai"
 
 #: Tool name the SEL ``governance_decision`` row carries, so an operator reading
 #: the trail can tell this decision apart from the consent rows beside it.
@@ -121,29 +146,77 @@ def provider_id(endpoint: object, model: object) -> str | None:
     ``None`` for any other address: an endpoint the owner wrote by hand is theirs to
     point anywhere, so the list does not govern it. The row's ``enabled`` (the full
     off switch) and the ``endpoints`` list still do, on every path that asks them.
+    An LTS build answers :data:`PROVIDER_CLEF` for Clef's documented address and
+    ``custom``, which it refuses, for any other.
 
     A preset is read from the address's shape. That is enough for an allow list: a
     preset-shaped address is sent to only while the runtime attests that preset's
     server on it (``gate._consented_for``), so the entry it answers to is the model
     that answers. Every check is an exact comparison; nothing here parses a host.
     """
+    from kiro_crew import decision_models
     from kiro_crew.decisions import local_models
     from kiro_crew.decisions.impl_sagemaker import is_sagemaker_endpoint
 
+    # An edition's registered entry answers to its own id. An ``edition://`` address
+    # that names no registered entry falls through and reads as hand-written; the
+    # gate never sends to it (``decision_models.blocks``).
+    entry = decision_models.for_endpoint(endpoint)
+    if entry is not None:
+        return entry.id
     if is_sagemaker_endpoint(endpoint):
         return PROVIDER_SAGEMAKER
     named = local_models.active_id(endpoint, model)
-    return None if named == _UNGOVERNED else named
+    if named != _UNGOVERNED:
+        return named
+    if not edition.is_lts():
+        return None
+    # LTS: a hand-written address may point at Jev's host, so it gets an id the
+    # build refuses (:func:`edition_refuses`). Only Clef's exact documented address
+    # is told apart, and only when the model names the one in its path.
+    clef = _CLEF_ENDPOINT.fullmatch(endpoint.strip()) if isinstance(endpoint, str) else None
+    if clef is not None and model == clef.group(1):
+        return PROVIDER_CLEF
+    return _UNGOVERNED
+
+
+def edition_refuses(provider: str | None) -> bool:
+    """Whether this build refuses decision model *provider* whatever any tier says.
+
+    An LTS build locks hosted Jev off (:data:`PROVIDER_HOSTED`) and every
+    hand-written address (``custom``), because one can point at Jev's
+    host. No policy, profile or local config widens it. ``False`` in ``oss``.
+    """
+    return edition.is_lts() and provider in (PROVIDER_HOSTED, _UNGOVERNED)
 
 
 def provider_ids() -> tuple[str, ...]:
-    """Every allow-list id a decision model can have, in the picker's order."""
+    """Every allow-list id a decision model can have: the built-in models in the
+    picker's order, then each entry an edition registered."""
+    from kiro_crew import decision_models
     from kiro_crew.decisions import local_models
 
     return (
         PROVIDER_HOSTED,
         *(m.id for m in local_models.LOCAL_MODELS),
         PROVIDER_SAGEMAKER,
+        *(entry.id for entry in decision_models.registered()),
+    )
+
+
+def reserved_provider_ids() -> tuple[str, ...]:
+    """Every id an edition's registered entry may not take: the built-in models'
+    allow-list ids and the words the provider read answers for no model, a
+    hand-written address and Clef."""
+    from kiro_crew.decisions import local_models
+
+    return (
+        PROVIDER_HOSTED,
+        *(m.id for m in local_models.LOCAL_MODELS),
+        PROVIDER_SAGEMAKER,
+        PROVIDER_NONE,
+        PROVIDER_CLEF,
+        _UNGOVERNED,
     )
 
 
@@ -197,6 +270,10 @@ def is_decisions_denied(
 ) -> bool:
     """Return whether the ceiling withdraws the decision seam for *surface_key*.
 
+    On the send path (``gate``, inside ``audit_batch.coalescing``) the rows and the
+    item are written as one SEL row when all permit; every other caller writes one
+    row per item.
+
     *local* adds :data:`DECISIONS_LOCAL_SCOPE` on top of :data:`DECISIONS_SCOPE`
     when a local preset answers; without it only the hosted row is read. Callers derive it from the
     configured provider with :func:`is_local_preset` -- the runtime's attestation --
@@ -242,25 +319,40 @@ def is_decisions_denied(
     without ``enabled``, so a denial on it is an admin's (or a config's) explicit
     pin, or the fail-closed degrade: before ``capabilities.decisions_local`` existed
     that pin withdrew the whole seam, local models included, and an upgrade must not
-    widen it. Both rows are evaluated, never short-circuited: each writes its own
-    ``governance_decision`` row, and which rows appear must not depend on the
-    other row's answer.
+    widen it. Both rows are evaluated, never short-circuited: each is on record in
+    a ``governance_decision`` row (one row for all of this call's items when every
+    one permits), and which items are on record must not depend on the other
+    row's answer.
     """
     if provider is None or provider == PROVIDER_NONE:
         if local:
             return any(denied_sides(surface_key))
         return _row_denied(surface_key, DECISIONS_SCOPE)
+    if edition_refuses(provider):
+        from kiro_crew.edition_locks import LOCKED_REASON
+
+        _audit_row(surface_key, DECISIONS_SCOPE, "denied", LOCKED_REASON)
+        return True
     _prime_profiles()
     before = _answer_generation()
-    denied = [_row_denied(surface_key, DECISIONS_SCOPE)]
-    if local:
-        denied.append(_row_denied(surface_key, DECISIONS_LOCAL_SCOPE))
-    denied.append(_row_denied(surface_key, DECISIONS_SCOPE, f"{PROVIDERS_LIST}:{provider}"))
-    if not any(denied) and (before is None or _answer_generation() != before):
-        logger.debug("decisions governance answer moved mid-evaluation; denying the model")
-        _audit_unevaluable(surface_key, DECISIONS_SCOPE)
-        return True
-    return any(denied)
+
+    def _evaluate() -> list[bool]:
+        denied = [_row_denied(surface_key, DECISIONS_SCOPE)]
+        if local:
+            denied.append(_row_denied(surface_key, DECISIONS_LOCAL_SCOPE))
+        denied.append(_row_denied(surface_key, DECISIONS_SCOPE, f"{PROVIDERS_LIST}:{provider}"))
+        return denied
+
+    return _bracketed(surface_key, before, _evaluate, coalesce=audit_batch.enabled(), audit=True)
+
+
+def row_offered(surface_key: str = DASHBOARD_SURFACE_KEY) -> bool:
+    """Whether the :data:`DECISIONS_SCOPE` row itself permits, asked without an SEL row.
+
+    An offer, like :func:`permitted_providers`: for a settings read that decides
+    what to ask or draw before any request acts on an answer. Fail-closed. Blocking.
+    """
+    return not _row_denied(surface_key, DECISIONS_SCOPE, audit=False)
 
 
 def permitted_providers(surface_key: str = DASHBOARD_SURFACE_KEY) -> dict[str, bool]:
@@ -279,13 +371,80 @@ def permitted_providers(surface_key: str = DASHBOARD_SURFACE_KEY) -> dict[str, b
     _prime_profiles()
     before = _answer_generation()
     answers = {
-        pid: not _row_denied(surface_key, DECISIONS_SCOPE, f"{PROVIDERS_LIST}:{pid}", audit=False)
+        pid: not edition_refuses(pid)
+        and not _row_denied(surface_key, DECISIONS_SCOPE, f"{PROVIDERS_LIST}:{pid}", audit=False)
         for pid in ids
     }
     if before is None or _answer_generation() != before:
         logger.debug("decisions governance answer moved mid-read; offering no model")
         return dict.fromkeys(ids, False)
     return answers
+
+
+#: A session key ``sel._infer_source`` files under each surface a turn can send from,
+#: so a display read can ask the ceiling as a turn on that surface would.
+SURFACE_KEYS: dict[str, str] = {
+    "cli": "cli_chat",
+    "cron": "cron:",
+    "subagent": "subagent:",
+    "taskrunner": "taskrunner",
+    "background": "_bg",
+    "heartbeat": "_hb",
+    **{
+        ns: f"{ns}:"
+        for ns in (
+            "discord",
+            "telegram",
+            "wecom",
+            "weixin",
+            "whatsapp",
+            "feishu",
+            "webex",
+            "teams",
+            "imessage",
+            "slack",
+        )
+    },
+}
+
+
+def still_sending(*, local: bool, provider: str | None, model: str, endpoint: str) -> dict | None:
+    """Which other surfaces still send when the dashboard surface refuses this model.
+
+    ``None`` when the dashboard surface sends (or the answer moved mid-read), else
+    ``{"surfaces": [bound surface ids that send], "unbound": <a surface with no
+    profile of its own sends>}``. Each surface is asked the send path's rows, list
+    entry and targets (``gate._consented_for`` and ``gate._targets_denied``, minus
+    ``points``) with ``audit=False``: a display read, not a request. The caller has
+    already held consent and the local-preset attestation. Blocking.
+    """
+    from kiro_crew.platform.governance_profiles import bound_surfaces
+
+    def sends(key: str) -> bool:
+        rows = [(DECISIONS_SCOPE, "")]
+        if local:
+            rows.append((DECISIONS_LOCAL_SCOPE, ""))
+        if provider not in (None, PROVIDER_NONE):
+            rows.append((DECISIONS_SCOPE, f"{PROVIDERS_LIST}:{provider}"))
+        return not any(_row_denied(key, s, i, audit=False) for s, i in rows) and not (
+            targets_denied(key, point=None, model=model, endpoint=endpoint, audit=False)
+        )
+
+    _prime_profiles()
+    before = _answer_generation()
+    if sends(DASHBOARD_SURFACE_KEY):
+        return None
+    bound = set(bound_surfaces())
+    surfaces = sorted(s for s in bound if s in SURFACE_KEYS and sends(SURFACE_KEYS[s]))
+    free = [
+        k
+        for s, k in SURFACE_KEYS.items()
+        if s not in bound and s not in ("background", "heartbeat")
+    ]
+    unbound = bool(free) and sends(free[0])
+    if before is None or _answer_generation() != before:
+        return None
+    return {"surfaces": surfaces, "unbound": unbound}
 
 
 def denied_sides(surface_key: str = DASHBOARD_SURFACE_KEY) -> tuple[bool, bool]:
@@ -344,27 +503,26 @@ def _row_denied(surface_key: str, scope: str, item: str = "", *, audit: bool = T
     it, for a reader that asks about many items to decide what to offer rather than
     to act on an answer.
     """
-    from kiro_crew.edition_locks import UNNAMED_REASON, follows_policy, locked_off
-
     try:
-        if scope == DECISIONS_SCOPE and not item and locked_off():
-            # LTS: content sent to a decision provider follows this hosted
-            # row and is off by default (RFC LTS edition, Red "Content sent
-            # to external decisions"). Evaluated without the seam's own audit, so
-            # the one row written records the final answer.
-            decision = governance_permits(
-                scope, "", session_key=surface_key, log_warning=False, fail_closed=True
-            )
-            permitted = bool(getattr(decision, "permitted", False))
-            denied = not permitted or not follows_policy(decision)
-            reason = UNNAMED_REASON if permitted and denied else getattr(decision, "reason", "")
-            if audit:
-                _audit_row(surface_key, scope, "denied" if denied else "allowed", reason)
-            return denied
-        if not audit:
+        batch = audit_batch.current() if audit else None
+        if not audit or batch is not None:
             decision = governance_permits(
                 scope, item, session_key=surface_key, log_warning=False, fail_closed=True
             )
+            if batch is not None:
+                # The row ``vet_and_audit`` writes, held so a check whose every
+                # item permits writes one row (``decisions.audit_batch``).
+                batch.add(
+                    session_key=surface_key,
+                    agent="kirocrew",
+                    tool_name=AUDIT_TOOL,
+                    scope=scope,
+                    item=item,
+                    outcome="allowed" if getattr(decision, "permitted", False) else "denied",
+                    rule=getattr(decision, "rule", ""),
+                    layer=getattr(decision, "layer", ""),
+                    reason=getattr(decision, "reason", "") or "",
+                )
             return not getattr(decision, "permitted", False)
         decision = vet_and_audit(
             scope,
@@ -396,13 +554,19 @@ def targets_denied(
 ) -> bool:
     """Whether the ceiling's lists refuse this request's point, model or endpoint.
 
+    On the send path (``gate``, inside ``audit_batch.coalescing``) the items are
+    written as one SEL row when all permit; every other caller writes one row per
+    item.
+
     Asks :data:`DECISIONS_SCOPE` for ``points:<point>`` and, when the lane sends a
     *model* to a decision provider at an *endpoint*, ``models:<model>`` and
     ``endpoints:<host>`` for every reading of its host. A ruleset the
     policy does not name permits, so a ceiling without these lists answers exactly
     as before. Every item is evaluated and audited, never short-circuited, so which
-    rows appear does not depend on another item's answer. Fail-closed, like
-    :func:`is_decisions_denied`. Blocking: call off the event loop.
+    items are on record does not depend on another item's answer (all-permitted
+    items share one row, :mod:`kiro_crew.decisions.audit_batch`). The one exception is an
+    LTS build's lock on Jev's host, refused first with one row of its own.
+    Fail-closed, like :func:`is_decisions_denied`. Blocking: call off the event loop.
 
     ``audit=False`` gives the same answer, with the same policy-generation bracket,
     without writing a ``governance_decision`` row for any item: the settings read that
@@ -415,22 +579,66 @@ def targets_denied(
     items = [f"points:{point}"] if point is not None else []
     if model is not None:
         items.append(f"models:{model}")
+    hosts: tuple[str, ...] = ()
     if endpoint is not None:
         # Every host a client could read the endpoint as, so a parser
         # disagreement or a root-dot spelling cannot reach a refused host.
         from kiro_crew.platform.governance_parts.matching import url_policy_hosts
 
-        items.extend(f"endpoints:{host}" for host in url_policy_hosts(endpoint))
+        hosts = url_policy_hosts(endpoint)
+        items.extend(f"endpoints:{host}" for host in hosts)
+    if edition.is_lts() and any(h == _JEV_DOMAIN or h.endswith("." + _JEV_DOMAIN) for h in hosts):
+        # LTS locks Jev off by its host too, whatever the ``endpoints`` list says. The
+        # backstop for an address :func:`edition_refuses` does not see: a hand-written
+        # one already is ``custom``, so this catches a preset-shaped one on Jev's host.
+        if audit:
+            from kiro_crew.edition_locks import LOCKED_REASON
+
+            _audit_row(surface_key, DECISIONS_SCOPE, "denied", LOCKED_REASON)
+        return True
     # One request's items must be answered by ONE policy: a swap between two of
     # them could pair one policy's permit for the model with another's permit for
     # the endpoint. Bracketed as in :func:`denied_sides`, failing closed if it moved.
     _prime_profiles()
     before = _answer_generation()
-    denied = [_row_denied(surface_key, DECISIONS_SCOPE, item, audit=audit) for item in items]
-    if not any(denied) and (before is None or _answer_generation() != before):
-        logger.debug("decisions governance answer moved mid-evaluation; denying the request")
-        if audit:
-            _audit_unevaluable(surface_key, DECISIONS_SCOPE)
+    return _bracketed(
+        surface_key,
+        before,
+        lambda: [_row_denied(surface_key, DECISIONS_SCOPE, item, audit=audit) for item in items],
+        coalesce=audit_batch.enabled() and audit,
+        audit=audit,
+    )
+
+
+def _bracketed(
+    surface_key: str,
+    before: int | None,
+    evaluate: "Callable[[], list[bool]]",
+    *,
+    coalesce: bool,
+    audit: bool,
+) -> bool:
+    """Run *evaluate* inside one policy-generation bracket; ``True`` when it denies.
+
+    Fails closed when the governance answer moved between *before* and the
+    closing read. With *coalesce* the rows are collected (``audit_batch``): the
+    closing read runs before they are written, so a moved bracket's denial joins
+    them and every row is written by itself; the generation is read once more
+    after the write, so the write cannot carry a permit past a policy swap.
+    Without it each row is written at once, before the closing read, as
+    ``vet_and_audit`` writes it.
+    """
+    with audit_batch.collect(coalesce):
+        denied = evaluate()
+        moved = not any(denied) and (before is None or _answer_generation() != before)
+        if moved:
+            logger.debug("decisions governance answer moved mid-evaluation; denying")
+            if audit:
+                _audit_unevaluable(surface_key, DECISIONS_SCOPE)
+            return True
+    if coalesce and not any(denied) and _answer_generation() != before:
+        logger.debug("decisions governance answer moved during the audit write; denying")
+        _audit_unevaluable(surface_key, DECISIONS_SCOPE)
         return True
     return any(denied)
 
@@ -442,6 +650,18 @@ def _audit_unevaluable(surface_key: str, scope: str = DECISIONS_SCOPE) -> None:
 
 def _audit_row(surface_key: str, scope: str, outcome: str, reason: str) -> None:
     """Best-effort SEL ``governance_decision`` row this module writes itself. Never raises."""
+    batch = audit_batch.current()
+    if batch is not None:
+        # Held in order with the check's other rows; a denial writes them all.
+        batch.add(
+            session_key=surface_key,
+            tool_name=AUDIT_TOOL,
+            scope=scope,
+            item="",
+            outcome=outcome,
+            reason=reason,
+        )
+        return
     try:
         # Local import is DELIBERATE (matches the other SEL sites): the test suite
         # patches ``kiro_crew.sel.sel``, which a load-time binding would bypass.

@@ -26,11 +26,12 @@ from __future__ import annotations
 import asyncio
 import builtins
 import json
+import logging
 import os
 import sys
 from pathlib import Path
-from typing import Any, Optional, cast
-from unittest.mock import AsyncMock, MagicMock, patch
+from typing import Any, Iterator, Optional, cast
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from mcp_gatewayd_coverage_helpers import (  # noqa: F401 -- the autouse fixture registers by import
@@ -43,17 +44,18 @@ from mcp_gatewayd_coverage_helpers import (  # noqa: F401 -- the autouse fixture
 )
 from named_cases_helpers import named_cases
 
-from kiro_crew.config.loader_locations import workspace_root
 from kiro_crew.mcp_caller import CallerContext
+from kiro_crew.mcp_gateway import backend as backend_mod
 from kiro_crew.mcp_gateway import gatewayd as gw
+from kiro_crew.mcp_gateway.daemon import identity as _daemon_identity
 from kiro_crew.mcp_gateway.hashing import hash_effective_env
-from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
+from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey, _safe_shutdown
 from kiro_crew.mcp_gateway.rewriter import (
     env_sidecar_dir,
     env_sidecar_name,
     resolve_overlay_dir,
 )
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
 pytestmark = pytest.mark.xdist_group("mcp_gateway")
 
@@ -232,11 +234,9 @@ class _SweeperPool:
     def __init__(
         self,
         entries: list[tuple[PoolKey, Any]],
-        pids: Optional[list[int]] = None,
         reap: Optional[list[Any]] = None,
     ):
         self._entries = entries
-        self._pids = pids or []
         self.deaths: list[str] = []
         self.healthy: list[str] = []
         self.evicted: list[PoolKey] = []
@@ -256,28 +256,21 @@ class _SweeperPool:
         self.evicted.append(key)
         return expected
 
+    def spawn_shutdown(self, backend: Any) -> asyncio.Task[None]:
+        # The pool's own reap, so the fake carries no shutdown budget of its own.
+        return asyncio.create_task(_safe_shutdown(backend))
+
     async def reap_draining(self) -> list[Any]:
         out = self._reap_payload
         self._reap_payload = []
         self.reaped.extend(out)
         return out
 
-    def live_backend_identities(self) -> list[tuple[int, Optional[str]]]:
-        return [(pid, f"start-{pid}") for pid in self._pids]
 
-
-async def _run_one_heartbeat_sweep(pool: Any, pidfile: Optional[Path] = None) -> None:
+async def _run_one_heartbeat_sweep(pool: Any) -> None:
     stop = asyncio.Event()
-    task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 0.01, stop, pidfile))
-    await async_wait_until(
-        lambda: bool(
-            pool.deaths
-            or pool.healthy
-            or pool.evicted
-            or pool.reaped
-            or (pidfile is not None and pidfile.exists())
-        )
-    )
+    task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 0.01, stop))
+    await async_wait_until(lambda: bool(pool.deaths or pool.healthy or pool.evicted or pool.reaped))
     stop.set()
     await await_until(task)
 
@@ -347,10 +340,9 @@ class TestHeartbeatSweeper:
         key = _pool_key(server="idle-mcp")
         backend = _fake_backend(key)
         backend._heartbeat_once = AsyncMock(return_value="idle")  # type: ignore[method-assign]
-        pool = _SweeperPool([(key, backend)], pids=[11, 12])
-        pidfile = None
+        pool = _SweeperPool([(key, backend)])
         stop = asyncio.Event()
-        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 0.01, stop, pidfile))
+        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 0.01, stop))
         await async_wait_until(lambda: bool(backend._heartbeat_once.await_count))  # type: ignore[attr-defined]
         stop.set()
         await await_until(task)
@@ -360,26 +352,10 @@ class TestHeartbeatSweeper:
         assert pool.evicted == []
 
     @pytest.mark.asyncio
-    async def test_live_backend_identities_are_persisted_out_of_band(self, tmp_path):
-        """The supervising manager and the next daemon read this file to reap a
-        dead generation, so each pid carries the start id its backend captured
-        at spawn -- never one re-read now, which could name a recycled pid."""
-        pool = _SweeperPool([], pids=[101, 202])
-        pidfile = tmp_path / "backends.pid"
-
-        with patch(
-            "kiro_crew.platform_compat.get_process_start_id",
-            side_effect=AssertionError("the heartbeat must not re-read identities"),
-        ):
-            await _run_one_heartbeat_sweep(pool, pidfile)
-
-        assert pidfile.read_text().splitlines() == ["101 start-101", "202 start-202"]
-
-    @pytest.mark.asyncio
     async def test_cancellation_is_swallowed(self):
         pool = _SweeperPool([])
         stop = asyncio.Event()
-        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop, None))
+        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop))
         await asyncio.sleep(0)
         task.cancel()
         await await_until(task)
@@ -405,7 +381,7 @@ class TestHeartbeatSweeper:
 
             pool = _SweeperPool([])
             stop = asyncio.Event()
-            task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop, None))
+            task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop))
             await asyncio.sleep(0)
             task.cancel()
             await await_until(task)
@@ -433,7 +409,7 @@ class TestHeartbeatSweeper:
         backend._heartbeat_once = AsyncMock(return_value="alive")  # type: ignore[method-assign]
         pool = _SweeperPool([(key, backend)])
         stop = asyncio.Event()
-        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop, None))
+        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop))
         await asyncio.sleep(0.05)
         stop.set()
         await await_until(task)
@@ -548,6 +524,35 @@ class TestApplyAbort:
 
         assert out == {"type": "aborted", "cancelled": 2, "stubs": 1}
         backend.cancel_in_flight_for_stub.assert_awaited_once_with("stub-a")
+
+    @pytest.mark.asyncio
+    async def test_a_session_token_spares_another_session_on_the_runtime(self, monkeypatch):
+        """Two chats share one runtime: a hard Stop of chat A names A's token, so
+        chat B's stub, claimed for this runtime, is not cancelled. A tokenless stub,
+        and a stub whose token belongs to another runtime, keep the PID-wide abort."""
+        monkeypatch.setattr(gw, "_audit_abort_applied", lambda *a, **k: None)
+        for stub, token in (
+            ("stub-a", "tok-a"),
+            ("stub-b", "tok-b"),
+            ("stub-n", ""),
+            ("stub-x", "tok-x"),
+        ):
+            gw._conn_index_add(gw._StubConn(stub, [919], "demo", None, stub_session_token=token))
+        # B is a co-tenant claimed for this runtime; X is a nested run's stub, whose
+        # token a claim bound to another runtime's pid.
+        monkeypatch.setitem(_daemon_identity._TOKEN_BINDINGS, "tok-b", (MagicMock(), 919, None))
+        monkeypatch.setitem(_daemon_identity._TOKEN_BINDINGS, "tok-x", (MagicMock(), 5151, None))
+        backend = MagicMock()
+        backend.cancel_in_flight_for_stub = AsyncMock(return_value=["1"])
+
+        out = await gw._apply_abort(
+            {"pids": [919], "reason": "hard-stop", "stub_session_tokens": ["tok-a"]},
+            cast(Any, _AbortPool([backend])),
+        )
+
+        cancelled = {c.args[0] for c in backend.cancel_in_flight_for_stub.await_args_list}
+        assert cancelled == {"stub-a", "stub-n", "stub-x"}
+        assert out == {"type": "aborted", "cancelled": 3, "stubs": 3}
 
     @pytest.mark.asyncio
     async def test_unknown_pid_cancels_nothing_but_still_succeeds(self, monkeypatch):
@@ -929,7 +934,7 @@ class TestEnvTargetResolver:
         assert (command, args) == ("legacy-bin", ["--stdio"])
         assert isinstance(env, dict)
         # The daemon's own default work dir, never the register frame's.
-        assert work_dir == str(workspace_root(create=False) / "_default")
+        assert work_dir == str(backend_mod._default_work_dir())
 
     def test_python_namespace_is_stripped_from_managed_spawn_env(self, monkeypatch):
         """Control-plane resolution and the token fence share a closed namespace rule.
@@ -1132,7 +1137,9 @@ class TestZombieDiagnostic:
         task = asyncio.create_task(
             gw._zombie_diagnostic(cast(Any, server), BackendPool(max_backends=1), set(), stop)
         )
-        await async_wait_until(lambda: diag.exists(), off_loop=True)
+        await async_wait_until(
+            diag.read_text, off_loop=True, ignoring=(FileNotFoundError, PermissionError)
+        )
         stop.set()
         await await_until(task)
 
@@ -1368,8 +1375,67 @@ class TestAmain:
         handler(loop, {"message": "with exc", "exception": RuntimeError("x")})
         handler(loop, {"message": "no exc"})
 
+    @pytest.mark.asyncio
+    async def test_loop_exception_handler_names_the_task_and_its_async_generator(
+        self, _quiet_amain, monkeypatch, caplog
+    ):
+        """The finalizer's ``aclose()`` on a generator suspended in an ``await`` fails
+        frameless from C, so only the task and generator lines can name it."""
+        monkeypatch.setattr(gw, "run_gatewayd", AsyncMock())
+        loop = asyncio.get_running_loop()
+        previous = loop.get_exception_handler()
+        suspended = asyncio.Event()
+
+        async def suspended_ticker():
+            while True:
+                suspended.set()
+                await loop.create_future()  # never resolved
+                yield 1
+
+        async def consume(agen):
+            async for _ in agen:
+                pass
+
+        async def drop_bare_generator_task():
+            agen = suspended_ticker()
+            holder = loop.create_task(consume(agen))
+            await suspended.wait()  # the generator is suspended in its await
+            task = loop.create_task(agen.aclose())
+            await asyncio.wait({task})  # raises at once: the generator is running
+            del task  # dropped unretrieved: the handler logs it
+            holder.cancel()
+            await asyncio.wait({holder})
+
+        try:
+            assert await gw._amain(_quiet_amain) == 0  # leaves the daemon's handler set
+            with caplog.at_level(logging.ERROR, logger=gw.logger.name):
+                await finished(drop_bare_generator_task(), "the bare aclose() task")
+        finally:
+            loop.set_exception_handler(previous)
+
+        (message,) = [
+            r.getMessage()
+            for r in caplog.records
+            if r.exc_info and "already running" in str(r.exc_info[1])
+        ]
+        code = suspended_ticker.__code__
+        assert message.startswith("gatewayd event-loop exception: ")
+        assert "\nTask: <Task finished" in message
+        assert (
+            f"\nAsync generator: {suspended_ticker.__qualname__} "
+            f"({code.co_filename}:{code.co_firstlineno})"
+        ) in message
+
 
 class TestMain:
+    @pytest.fixture(autouse=True)
+    def _forget_primed_config_keys(self) -> Iterator[None]:
+        from kiro_crew.config import validation
+
+        yield
+        for source in ("apps", "plugins"):
+            validation.replace_extension_config_keys(source, ())
+
     def test_exits_with_the_amain_return_code(self, monkeypatch):
         async def _rc() -> int:
             return 3
@@ -1387,6 +1453,30 @@ class TestMain:
         with pytest.raises(SystemExit) as excinfo:
             gw.main()
         assert excinfo.value.code == 0
+
+    def test_a_plugin_owned_section_is_known_before_the_first_config_load(
+        self, monkeypatch, caplog: pytest.LogCaptureFixture
+    ):
+        from kiro_crew.config import validation
+        from kiro_crew.platform import discovery
+        from kiro_crew.platform.admission import PluginManifest
+
+        monkeypatch.setattr(
+            discovery,
+            "refresh_installed_plugin_config_keys",
+            lambda: discovery.refresh_plugin_config_keys(
+                [PluginManifest(name="companion", config_keys=["companion-owned"])]
+            ),
+        )
+
+        async def _validate() -> int:
+            validation.validate_config_data({"companion-owned": {"enabled": True}})
+            return 0
+
+        monkeypatch.setattr(gw, "_amain", _validate)
+        with caplog.at_level(logging.WARNING), pytest.raises(SystemExit):
+            gw.main()
+        assert "unrecognized top-level keys" not in caplog.text
 
 
 # --- metric emitters ---------------------------------------------------------

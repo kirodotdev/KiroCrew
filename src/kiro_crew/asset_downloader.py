@@ -81,7 +81,6 @@ import io
 import logging
 import os
 import socket
-import ssl
 import stat
 import time
 import urllib.error
@@ -92,7 +91,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from kiro_crew import pinned_fs, platform_compat
-from kiro_crew._ssl_compat import _ssl_context_has_ca_trust
+from kiro_crew._ssl_compat import _ssl_context_has_ca_trust, ssl
 from kiro_crew.atomic_write import atomic_write, atomic_write_at, replace_with_retry
 
 logger = logging.getLogger(__name__)
@@ -126,6 +125,12 @@ PART_SUFFIX = ".part"
 #: end-of-stream digest gets to reject it. A caller that knows its payload passes a
 #: real bound and gets a far tighter guarantee.
 DEFAULT_MAX_BYTES = 8 * 1024 * 1024 * 1024
+
+#: How long a staging file goes without a write before :func:`sweep_stale_staging` may
+#: delete it. A transfer holds no lock on its file between its create and its lock, or
+#: between its close and its rename, so a suspend or a clock jump of this length landing
+#: inside one of those moments can let a sweep delete the file.
+_STALE_STAGING_SECS = 6 * 60 * 60
 
 _SSL_CA_PATHS = (
     "/etc/pki/tls/certs/ca-bundle.crt",  # AL2, RHEL, CentOS
@@ -299,13 +304,12 @@ def build_opener(
     """An opener that verifies TLS and pins redirects.
 
     The one way the callers of THIS module — the embedding-model transfer, the
-    feature-video manifest and clip transfers, the Papyrus (Tectonic) and PPTX
-    Maker (engine archive) app installs, the whisper model and ffmpeg decoder
-    fetches (``stt.models.stream_pinned_payload``) and the update engine's
-    manifest and wheel fetch (``wheel_engine_transfer._read_bounded``) — make an
-    outbound request. A caller reaching for ``urllib.request.urlopen`` directly
-    gets urllib's default redirect handler back, which is the SSRF this exists to
-    close.
+    feature-video manifest and clip transfers, the whisper model and ffmpeg decoder
+    fetches (``stt.models.stream_pinned_payload``), the update engine's
+    manifest and wheel fetch (``wheel_engine_transfer._read_bounded``) and the App
+    Kit verified download (``apps.download_sdk``) — make an outbound request. A
+    caller reaching for ``urllib.request.urlopen`` directly gets urllib's default
+    redirect handler back, which is the SSRF this exists to close.
 
     *allow_cross_host_redirects* selects :class:`_HttpsOnlyRedirectHandler` in
     place of :class:`_SameHostRedirectHandler`. It is for a url the operator set
@@ -342,6 +346,8 @@ def redact_url(url: str) -> str:
     try:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
         if parts.port:
             host = f"{host}:{parts.port}"
         return urllib.parse.urlunsplit((parts.scheme, host, "", "", ""))
@@ -349,11 +355,21 @@ def redact_url(url: str) -> str:
         return "<unparseable-url>"
 
 
+#: On Windows these names hold the Winsock numbers a socket error carries (10054 for
+#: a reset), so one table serves every platform.
+_ERRNO_CAUSES = {
+    errno.ECONNRESET: "the connection was reset",
+    errno.ECONNABORTED: "the connection was closed",
+    errno.EHOSTUNREACH: "the host is unreachable",
+    errno.ENETUNREACH: "the network is unreachable",
+}
+
+
 def network_failure_cause(exc: BaseException) -> str:
     """Why a connection failed, in a user's words, or ``""`` for any other failure.
 
-    Read from the exception types, never their text: urllib carries the socket
-    error in ``URLError.reason``, aiohttp in ``ClientConnectorError.os_error``.
+    Read from the exception types and errno, never their text: urllib carries the
+    socket error in ``URLError.reason``, aiohttp in ``ClientConnectorError.os_error``.
     """
     for err in (exc, getattr(exc, "reason", None), getattr(exc, "os_error", None)):
         if isinstance(err, socket.gaierror):
@@ -362,13 +378,16 @@ def network_failure_cause(exc: BaseException) -> str:
             return "connection refused"
         if isinstance(err, TimeoutError):
             return "timed out"
+        if isinstance(err, OSError) and err.errno in _ERRNO_CAUSES:
+            return _ERRNO_CAUSES[err.errno]
     return ""
 
 
 #: ``O_BINARY`` exists only on Windows (where a text-mode descriptor translates
-#: bytes); ``O_NOFOLLOW`` only on POSIX. Both read as 0 where absent.
+#: bytes); ``O_NOFOLLOW`` and ``O_NONBLOCK`` only on POSIX. Each reads as 0 where absent.
 _O_BINARY = getattr(os, "O_BINARY", 0)
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 
 
 def _resume_partial(
@@ -818,6 +837,53 @@ def _discard(target_dir: TargetDir, name: str) -> None:
         )
 
 
+def sweep_stale_staging(folder: Path, is_staging: Callable[[str], object]) -> None:
+    """Delete what transfers that ended mid-way (killed, stopped past their budget,
+    restarted) left staged in *folder*, which their own cleanup never removed.
+
+    *is_staging* says whether a name is one the caller's transfers stage under, a shape
+    no target has. A name goes only when the check finds a regular file there older than
+    `_STALE_STAGING_SECS` and this call can then take its lock, which a live transfer holds,
+    where it can, from just after its create until its close; a filesystem that cannot lock
+    keeps every file, and over NFS on Linux a lock is the process's, so there this process's
+    own transfers rest on the age alone. A symlink or a directory is left alone, a name changed
+    after the check may go in its place, and a removal unlinks only that name.
+    """
+    cutoff = time.time() - _STALE_STAGING_SECS
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        logger.debug("Could not list %s for stale staging files", folder, exc_info=True)
+        return
+    for entry in entries:
+        if not is_staging(entry.name):
+            continue
+        try:
+            info = entry.stat(follow_symlinks=False)
+        except OSError:
+            logger.debug("Could not stat staging file %s", entry.path, exc_info=True)
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_mtime >= cutoff:
+            continue
+        try:
+            # Opened for writing, which an exclusive lock over NFS needs; non-blocking,
+            # so a FIFO swapped in after the stat cannot hang the open.
+            fd = os.open(entry.path, os.O_RDWR | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY)
+            try:
+                held = not platform_compat.try_acquire_lock(fd, exclusive=True)
+            finally:
+                os.close(fd)  # closing releases the probe's own lock
+            if held:
+                continue
+            os.unlink(entry.path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            logger.warning("Could not remove stale staging file %s: %s", entry.path, exc)
+            continue
+        logger.info("Removed stale staging file %s (%d bytes)", entry.path, info.st_size)
+
+
 def download_to(
     path: Path,
     url: str,
@@ -915,6 +981,7 @@ def download_to(
     out: "io.BufferedWriter | None" = None
     offset = 0
     digest = hashlib.sha256()
+    installing = False
     try:
         if resume:
             resumed = _resume_partial(where, staging_name, size=size)
@@ -951,6 +1018,8 @@ def download_to(
             overflow = 0
             if out is None:
                 out = open_staging_nofollow(where, staging_name)
+                # The lock `sweep_stale_staging` probes for; see its docstring.
+                platform_compat.try_acquire_lock(out.fileno(), exclusive=True)
             staging_file = out
             # The inode every hashed byte lands in. The install compares the
             # final name against THIS, not against whatever the staging name
@@ -1000,6 +1069,7 @@ def download_to(
         if min_bytes and downloaded < min_bytes:
             where.unlink(staging_name)
             return False, f"downloaded file too small ({downloaded} bytes)"
+        installing = True
         install_verified(
             where, staging_name, path.name, verified=verified, restrict_to_owner=restrict_to_owner
         )
@@ -1036,12 +1106,28 @@ def download_to(
             # unsatisfiable range on every later attempt, so the next one starts
             # from zero.
             _discard(where, staging_name)
-        # TYPE and a redacted url, never `exc`. This string is RETURNED, and the
-        # feature-video caller puts it in the cache's failure state, which /status
-        # serves to the dashboard — so an unredacted url here is a wider leak than a
-        # log line. `http.client.InvalidURL` carries the url verbatim in its message
-        # ("nonnumeric port: 'secretpw@…'"), which is how a credentialed override
-        # reaches a reader. The type is the diagnostic that matters anyway.
+        # The plain cause or the TYPE, and a redacted url, never `exc`. This string is
+        # RETURNED, and the feature-video caller puts it in the cache's failure state,
+        # which /status serves to the dashboard — so an unredacted url here is a wider
+        # leak than a log line. `http.client.InvalidURL` carries the url verbatim in
+        # its message ("nonnumeric port: 'secretpw@…'"), which is how a credentialed
+        # override reaches a reader.
+        cause = network_failure_cause(exc)
+        if cause:
+            return False, f"{_ERROR_PREFIX} from {redact_url(url)}: {cause}"
+        # The returned type cannot tell a refused install rename (a Windows hold
+        # outlasting the retry, a directory at the name) from a refused transfer (a
+        # PermissionError from the body read), so the log names the step. The type,
+        # errno and winerror carry no exception text.
+        logger.warning(
+            "%s %s failed (errno=%s winerror=%s type=%s) for %s",
+            label,
+            "install rename" if installing else "transfer",
+            getattr(exc, "errno", None),
+            getattr(exc, "winerror", None),
+            type(exc).__name__,
+            redact_url(url),
+        )
         return False, f"{_ERROR_PREFIX}: {type(exc).__name__} from {redact_url(url)}"
     except Exception as exc:
         # A resumable partial is KEPT on a transport failure — that is the whole
@@ -1077,4 +1163,5 @@ __all__ = [
     "network_failure_cause",
     "open_staging_nofollow",
     "redact_url",
+    "sweep_stale_staging",
 ]

@@ -121,7 +121,6 @@ _ANSWERS: dict[str, str] = {
         "One workstream's goal, phase and next step, what was tried and rejected, and "
         "its artifacts"
     ),
-    "radar": "An issue crew's items, counts, phase lines and recorded skips",
     "work": "A conductor's board: the header, every work item, and what the fold dropped",
     "panel": "The publisher's own record, in the shape the crew drawer consumes",
     "agentic": (

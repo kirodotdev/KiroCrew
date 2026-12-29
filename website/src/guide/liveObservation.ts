@@ -14,7 +14,7 @@
  */
 import { guideApi, type GuideObservationReply } from '../api/guide'
 import { TAB_ID } from '../api/tabId'
-import { GUIDE_BUILD_DIGEST, GUIDE_REVEAL_SCOPES } from '../uiLocations/guidePlans.gen'
+import { GUIDE_BUILD_DIGEST, GUIDE_REVEAL_SCOPES } from '../uiLocations/guideIndex.gen'
 import { predicateState } from './guidePredicates'
 import { liveTarget, scopeOpen } from './liveRegistry'
 

@@ -270,6 +270,27 @@
       "backend_stripped": "```\n- ```\n```",
       "frontend_stripped": "```\n- ```\n```",
       "exempt": true
+    },
+    {
+      "name": "note and close tags stacked after [OPTIONS:]: backend strips both, frontend keeps",
+      "input": "Waiting on CI.\n[OPTIONS: Show the log]\n<!-- option-action:note=Wait for CI -->\n<!-- option-action:close=Done -->",
+      "backend_stripped": "Waiting on CI.\n[OPTIONS: Show the log]",
+      "frontend_stripped": "Waiting on CI.\n[OPTIONS: Show the log]\n<!-- option-action:note=Wait for CI -->\n<!-- option-action:close=Done -->",
+      "exempt": false
+    },
+    {
+      "name": "three note tags under a keep-visible marker: backend strips the whole block, exemption fires",
+      "input": "Report.\n<!-- option-action:note=Wait a -->\n<!-- option-action:note=Wait b -->\n<!-- option-action:note=Wait c -->\n<!-- keep-visible -->",
+      "backend_stripped": "Report.",
+      "frontend_stripped": "Report.\n<!-- option-action:note=Wait a -->\n<!-- option-action:note=Wait b -->\n<!-- option-action:note=Wait c -->",
+      "exempt": true
+    },
+    {
+      "name": "note tag inside an unclosed fence: literal code, nothing stripped",
+      "input": "```\n<!-- option-action:note=Wait for CI -->",
+      "backend_stripped": "```\n<!-- option-action:note=Wait for CI -->",
+      "frontend_stripped": "```\n<!-- option-action:note=Wait for CI -->",
+      "exempt": false
     }
   ]
 }

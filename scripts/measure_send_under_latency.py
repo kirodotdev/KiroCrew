@@ -305,10 +305,10 @@ def main() -> None:
     if not (Path(args.website_dir) / "node_modules" / "@playwright" / "test").is_dir():
         sys.exit(f"--website-dir {args.website_dir} has no node_modules/@playwright/test")
 
-    from kiro_crew.testing import fake_acp_backend
     from kiro_crew.testing.harness import spawn_feature_gateway
 
-    os.environ["KIROCREW_KIRO_BIN"] = str(fake_acp_backend.__file__)
+    # spawn_feature_gateway hands the gateway a fake KAS engine root that runs
+    # the packaged fake ACP backend (``testing.fake_kas_engine``).
     with spawn_feature_gateway(fixture="minimal", approval="reads") as gw:
         prepare_gateway(gw, args.mb)
         gw = gw.restart()

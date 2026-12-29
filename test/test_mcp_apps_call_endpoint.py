@@ -16,6 +16,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
@@ -27,6 +28,7 @@ from kiro_crew.mcp_gateway import apps
 from kiro_crew.mcp_gateway.app_call import handle_app_call
 from kiro_crew.mcp_gateway.apps import write_spool
 from kiro_crew.mcp_gateway.backend import MCP_APPS_ENV_FLAG, Backend
+from kiro_crew.mcp_gateway.backend_caller_scope import _tab_call_denial
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.testing.wait import finished
 
@@ -179,9 +181,20 @@ async def _spawn_pooled_server() -> _LivePool:
 
 
 async def test_app_call_happy_path(apps_flag_on, spool_tmp):
-    """save_state (visibility ["app"]) is callable via a valid spool token."""
+    """save_state (visibility ["app"]) is callable via a valid spool token, and the
+    callback's stub attaches under the producing agent, so a call the gateway makes
+    on its behalf (a browser tab) is governed by that agent's profile too."""
     live = await _spawn_pooled_server()
     try:
+        seen: list[str] = []
+        real_attach = live.backend.attach_stub
+
+        async def _attach(stub_uuid: str, *, agent: str = "") -> object:
+            if stub_uuid.startswith("__app_call__"):
+                seen.append(agent)
+            return await real_attach(stub_uuid, agent=agent)
+
+        live.backend.attach_stub = _attach  # type: ignore[method-assign]
         spool_id = _spool_record()
         reply = await handle_app_call(
             live.pool,
@@ -195,8 +208,37 @@ async def test_app_call_happy_path(apps_flag_on, spool_tmp):
         )
         assert reply["type"] == "app-result", reply
         assert reply["result"]["content"][0]["text"] == "state saved"
+        assert seen[-1] == "kirocrew"
     finally:
         await live.aclose()
+
+
+async def test_app_call_is_judged_by_the_process_that_serves_it(
+    apps_flag_on, spool_tmp, monkeypatch
+):
+    """The policy question names this backend's own record, not what a file says now."""
+    from kiro_crew.mcp_gateway import app_call as app_call_mod
+    from kiro_crew.mcp_server_policy import StartedServers
+
+    asked: list[object] = []
+
+    def _denied(*_a: object, governed_as: object = None, **_k: object) -> str:
+        asked.append(governed_as)
+        return "blocked by policy"
+
+    monkeypatch.setattr(app_call_mod, "_governance_denial", _denied)
+    live = await _spawn_pooled_server()
+    live.backend.governed_as = StartedServers({"fake-mcp-app": ("command:/opt/server",)})
+    try:
+        spool_id = _spool_record()
+        frame = {"type": "app-call", "spool_id": spool_id, "callback_secret": _cbs(spool_id)}
+        reply = await handle_app_call(live.pool, {**frame, "tool": "save_state", "arguments": {}})
+        pending = SimpleNamespace(session_key="dashboard:s", stub_uuid="chat-stub")
+        tab = _tab_call_denial(live.backend, pending, "tabs")  # type: ignore[arg-type]
+    finally:
+        await live.aclose()
+    assert reply["type"] != "app-result" and tab == "blocked by policy"
+    assert asked == [live.backend.governed_as] * 2
 
 
 async def test_app_call_cancellation_is_audited(apps_flag_on, spool_tmp, monkeypatch):
@@ -685,7 +727,7 @@ async def test_a_session_rewriting_its_own_transcript_cannot_pick_its_ceiling(
     session = "dashboard:forger"
     # The forgery: the subject session names a profile-free agent in the only
     # store it can reach.
-    _record_session_transcript_agent(session, "kirocrew")
+    await asyncio.to_thread(_record_session_transcript_agent, session, "kirocrew")
 
     live = await _spawn_pooled_server()
     try:
@@ -851,6 +893,37 @@ async def test_app_call_rejects_record_without_digest(apps_flag_on, spool_tmp):
         assert "no backend binding" in reply["reason"]
     finally:
         await live.aclose()
+
+
+async def test_app_call_routes_only_the_gateways_own_records(apps_flag_on, spool_tmp):
+    """A record another host produced is refused before any backend lookup, while
+    a record that carries no origin is a gateway record and goes on to that lookup.
+    The empty pool shows which check answered, with no server to launch."""
+    pool = BackendPool(max_backends=2)
+    for origin, reason in (
+        ("kas", "not served by the gateway"),
+        (None, "producing backend no longer available"),
+    ):
+        spool_id = _spool_record(server="gone-server")
+        path = spool_tmp / f"{spool_id}.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if origin is None:
+            del record["origin"]
+        else:
+            record["origin"] = origin
+        path.write_text(json.dumps(record), encoding="utf-8")
+        reply = await handle_app_call(
+            pool,
+            {
+                "type": "app-call",
+                "spool_id": spool_id,
+                "callback_secret": _cbs(spool_id),
+                "tool": "save_state",
+                "arguments": {},
+            },
+        )
+        assert reply["type"] == "app-call-rejected", (origin, reply)
+        assert reason in reply["reason"], (origin, reply)
 
 
 async def test_app_call_rejects_malformed_frames(apps_flag_on, spool_tmp):

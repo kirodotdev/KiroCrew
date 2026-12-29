@@ -218,6 +218,7 @@ from kiro_crew.acp.session_handle import (
     AcpRuntimeError,
     AcpRuntimeOverloaded,
     AcpRuntimeProtocol,
+    AcpScopeAdmissionTimeout,
     AcpSessionHandle,
     _load_watchdog_settings,
     advertised_models_from_session,
@@ -348,6 +349,7 @@ from kiro_crew.session_pid import (
     _untrack_session_pid,
     group_vouching_available,
     register_protected_pid,
+    signal_orphaned_spawn_group,
     unregister_protected_pid,
 )
 from kiro_crew.session_token_sig import publish_session_token
@@ -371,6 +373,7 @@ __all__ = [
     "AcpRuntimeDead",
     "AcpRequestTimeout",
     "AcpRuntimeOverloaded",
+    "AcpScopeAdmissionTimeout",
     "SessionStartGate",
     "StartCollector",
     "AcpRuntimeProtocol",

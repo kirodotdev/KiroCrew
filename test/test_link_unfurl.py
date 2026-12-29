@@ -20,9 +20,11 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 import pytest
 from link_unfurl_helpers import _isolate  # noqa: F401
 from link_unfurl_helpers import _public, _set_enabled
+from unread_future_helpers import unread_failures
 
 from kiro_crew import link_unfurl as lu
 from kiro_crew.dashboard.handlers import link_meta as lm
+from kiro_crew.testing.wait import await_until
 
 
 def _run(coro):
@@ -219,6 +221,37 @@ def test_malformed_url_returns_coded_400_not_500(monkeypatch, url: str) -> None:
     assert (status, body) == (400, {"code": "invalid_url"})
     assert transport.fetch_count == 0
     assert list(lm._CACHE) == [] and list(lm._INFLIGHT) == []
+
+
+@pytest.mark.asyncio
+async def test_an_unfurl_cancelled_with_no_one_joined_leaves_no_unread_failure(monkeypatch) -> None:
+    """The owner of an in-flight unfurl hands its failure to the shared future.
+
+    That is how a caller joined on the fetch hears it, but with no caller joined
+    nobody awaits the future. The owner is cancelled mid-fetch, and the failure it
+    set must have been read, or asyncio reports it as never retrieved once the
+    future is collected.
+    """
+    fetching = asyncio.Event()
+
+    async def _fetch_until_cancelled(url: str) -> Dict[str, Any]:
+        del url
+        fetching.set()
+        await asyncio.Event().wait()
+        raise AssertionError("the parked fetch was resumed")
+
+    monkeypatch.setattr(lm, "_build_payload", _fetch_until_cancelled)
+    key = "https://example.com/parked"
+    with unread_failures() as unread:
+        owner = asyncio.ensure_future(lm._resolve_entry(key, key))
+        await await_until(fetching, what="the unfurl to start its fetch")
+        unread.watch(lm._INFLIGHT[key])
+        owner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await await_until(owner, what="the cancelled unfurl to unwind")
+        del owner
+        assert unread.collect() == []
+    assert key not in lm._INFLIGHT
 
 
 def test_missing_url_returns_400(monkeypatch) -> None:
@@ -1544,17 +1577,14 @@ def test_endpoint_decodes_html_entities_once(monkeypatch, title_source):
     assert transport.fetch_count == 2
 
 
-def test_a_url_the_redactors_would_change_is_never_previewed(monkeypatch) -> None:
-    """A preview is a fetch nobody clicked, so a link whose query the exfil check
-    blocks is refused even when a reader allowed its host for opening: it is
-    neither fetched nor cached."""
-    from kiro_crew.security.exfil import scoped_exempt_hosts
-
+def test_a_url_the_exfil_scan_flags_is_never_previewed(monkeypatch) -> None:
+    """A preview is a fetch nobody clicked, so a link whose query the exfil scan
+    flags is refused, though no redactor replaces it on display: it is neither
+    fetched nor cached."""
     _set_enabled(monkeypatch, True)
     transport = _install(monkeypatch, {})
     long_query = "https://reviews.corp.example/r?filter=" + "a" * 260
-    with scoped_exempt_hosts(frozenset({"reviews.corp.example"})):
-        status, body = _run(_call(long_query))
+    status, body = _run(_call(long_query))
     assert status == 400
     assert body == {"code": "blocked_url"}
     assert transport.fetch_count == 0

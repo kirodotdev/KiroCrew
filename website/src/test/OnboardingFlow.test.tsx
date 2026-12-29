@@ -1,10 +1,14 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { useQuery } from '@tanstack/react-query'
 import { renderWithProviders } from './helpers'
 import OnboardingFlow from '../components/OnboardingFlow'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { api } from '../api/client'
+import { ApiError, CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL, filePendingReviewMessage } from '../api/apiError'
 import { LIQUID_GLASS_SEEDED_KEY, LIQUID_GLASS_STORAGE_KEY } from '../utils/liquidGlass'
 import { lookPreviewSrc } from '../utils/lookPreview'
+import { i18nT } from '../i18n/t'
 
 // Partial api mock: profile read/write + theme boot. Everything else keeps its
 // real implementation (ThemeProvider's ancillary fetches no-op in jsdom).
@@ -18,6 +22,7 @@ vi.mock('../api/client', async importOriginal => {
         dashboard: { user_role: '', user_technical_level: '' },
       }),
       patchConfig: vi.fn().mockResolvedValue({}),
+      kasBundleStatus: vi.fn().mockResolvedValue({ chat_needs_sign_in: false }),
       themeBoot: vi.fn().mockResolvedValue({ mode: '', color: '', onboarded: false }),
       beaconStatus: vi.fn().mockResolvedValue({
         enabled: true,
@@ -35,9 +40,17 @@ const patchConfig = vi.mocked(api.patchConfig)
 const kirocrewConfig = vi.mocked(api.kirocrewConfig)
 
 // The flow saves its first-run step in localStorage so a reload resumes it;
-// the store outlives a test, so start each one from step 1.
+// the store outlives a test, so start each one from step 1. Every first-run
+// mount seeds the Translucent panels default, which writes localStorage and
+// the <html> attribute, so clear those too: a test reads them whatever ran
+// before it.
 beforeEach(() => {
   localStorage.removeItem('mc-onboarding-step')
+  sessionStorage.removeItem('mc-onboarding-step')
+  sessionStorage.removeItem('mc-onboarding-profile')
+  localStorage.removeItem(LIQUID_GLASS_STORAGE_KEY)
+  localStorage.removeItem(LIQUID_GLASS_SEEDED_KEY)
+  document.documentElement.removeAttribute('data-reduce-transparency')
 })
 
 const advanceToStep2 = () => {
@@ -129,6 +142,268 @@ describe('OnboardingFlow — About You step', () => {
     expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
   })
 
+  it('a reload on About You keeps the unsaved answers, and Continue then saves them', async () => {
+    const first = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('radio', { name: 'Other' }))
+    fireEvent.change(screen.getByLabelText('Describe your role'), { target: { value: 'founder' } })
+    fireEvent.click(screen.getByRole('radio', { name: 'I write code' }))
+    first.unmount()
+    // An older saved answer must neither replace the picks nor hide them from the save.
+    kirocrewConfig.mockResolvedValue({ dashboard: { user_role: 'designer', user_technical_level: '' } })
+    const { queryClient } = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    await waitFor(() => expect(queryClient.getQueryData(['kirocrewConfig'])).toBeDefined())
+    expect(screen.getByRole('radio', { name: 'Other' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByLabelText('Describe your role')).toHaveValue('founder')
+    expect(screen.getByRole('radio', { name: 'I write code' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    expect(patchConfig).toHaveBeenCalledWith('dashboard.user_role', 'other')
+    expect(patchConfig).toHaveBeenCalledWith('dashboard.user_role_other', 'founder')
+    expect(patchConfig).toHaveBeenCalledWith('dashboard.user_technical_level', 'codes')
+    expect(sessionStorage.getItem('mc-onboarding-profile')).toBeNull()
+  })
+
+  it('a reload brings the answers back even when the config cannot be read, with no notice', async () => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'developer', tech: 'codes' }))
+    kirocrewConfig.mockRejectedValue(new Error('gateway down'))
+    const { queryClient } = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    await waitFor(() => expect(queryClient.getQueryState(['kirocrewConfig'])?.status).toBe('error'))
+    await act(async () => {})
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Developer' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('radio', { name: 'I write code' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('button', { name: /Skip/ })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    expect(patchConfig.mock.calls).toEqual([['dashboard.user_role', 'developer'], ['dashboard.user_technical_level', 'codes']])
+  })
+
+  it.each([
+    [{}, 'Pick your role again. Pick your technical level again.'],
+    [{ tech: 'codes' }, 'Pick your role again.'],
+    [{ role: 'other', tech: 'codes' }, 'Describe your role again.'],
+    [{ role: 'other', other: '' }, 'Pick your technical level again.'],
+    [{ role: 'developer' }, 'Pick your technical level again.'],
+  ])('a failed config read with only %j kept names what is missing', async (draft, notice) => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify(draft))
+    kirocrewConfig.mockRejectedValue(new Error('gateway down'))
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    expect((await screen.findByRole('alert')).textContent).toBe(notice)
+    expect(screen.getByRole('button', { name: /Skip/ })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
+  })
+
+  it('a failed config refresh says so and keeps the saved answers visible', async () => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    kirocrewConfig.mockResolvedValueOnce({ dashboard: { user_role: 'developer' } }).mockRejectedValue(new Error('gateway down'))
+    const { queryClient } = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    const saved = await screen.findByRole('radio', { name: 'Developer', checked: true })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await act(() => queryClient.invalidateQueries({ queryKey: ['kirocrewConfig'] }))
+    expect((await screen.findByRole('alert')).textContent).toBe('We could not check for newer answers.')
+    expect(saved).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it.each(['replay', 'first run'])('discarded answers stay gone when the flow reopens as a %s with no config read', async how => {
+    sessionStorage.setItem('mc-onboarding-step', '2')
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'other', other: 'founder', tech: 'codes' }))
+    kirocrewConfig.mockRejectedValue(new Error('gateway down'))
+    patchConfig.mockRejectedValue(new Error('gateway down'))
+    const onComplete = vi.fn()
+    const { rerender } = renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
+    expect(await screen.findByText(/Skip all to continue without saving/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
+    await waitFor(() => expect(onComplete).toHaveBeenCalled())
+    rerender(<OnboardingFlow initialOpen={false} onComplete={onComplete} />)
+    if (how === 'replay') act(() => { window.dispatchEvent(new Event('mc-start-onboarding')) })
+    else rerender(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    advanceToStep2()
+    expect(screen.queryByRole('radio', { checked: true })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('radio', { name: 'Other' }))
+    expect(screen.getByLabelText('Describe your role')).toHaveValue('')
+  })
+
+  it.each([['1', /Skip/], ['3', 'Skip'], ['5', 'Done']])('a double click that ends the tour on step %s saves and reports once', async (from, name) => {
+    sessionStorage.setItem('mc-onboarding-step', from)
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'developer' }))
+    let release: (v: unknown) => void = () => {}
+    patchConfig.mockReturnValue(new Promise(res => { release = res }))
+    const onComplete = vi.fn()
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    const button = screen.getByRole('button', { name })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    await act(async () => { release({}) })
+    await waitFor(() => expect(onComplete).toHaveBeenCalled())
+    expect(onComplete).toHaveBeenCalledTimes(1)
+    expect(patchConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([['Continue', false], [/Skip/, false], ['Continue', true], [/Skip/, true]])('%s saves a cleared "Other" text and keeps it until saved (config read as empty before: %s)', async (button, configRead) => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'other', other: '' }))
+    kirocrewConfig.mockReturnValue(configRead ? Promise.resolve({ dashboard: { user_role: 'other', user_role_other: '', user_technical_level: 'codes' } }) : new Promise(() => {}))
+    patchConfig.mockRejectedValue(new Error('gateway hiccup'))
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    if (configRead) await screen.findByRole('radio', { name: 'I write code', checked: true })
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(patchConfig).toHaveBeenCalledWith('dashboard.user_role_other', '')
+    expect(sessionStorage.getItem('mc-onboarding-profile')).toContain('"other":""')
+    patchConfig.mockReset().mockResolvedValue({})
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(sessionStorage.getItem('mc-onboarding-profile')).toBeNull())
+    expect(patchConfig).toHaveBeenCalledWith('dashboard.user_role_other', '')
+  })
+
+  it('a failed save keeps the "Other" text as typed for a reload', async () => {
+    sessionStorage.setItem('mc-onboarding-step', '2')
+    patchConfig.mockRejectedValue(new Error('gateway hiccup'))
+    const first = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    fireEvent.click(screen.getByRole('radio', { name: 'Other' }))
+    fireEvent.change(screen.getByLabelText('Describe your role'), { target: { value: 'solutions ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(patchConfig).toHaveBeenCalledWith('dashboard.user_role_other', 'solutions')
+    first.unmount()
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    expect(screen.getByLabelText('Describe your role')).toHaveValue('solutions ')
+  })
+
+  it('a field the user did not change before the reload still shows its saved answer', async () => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'developer' }))
+    kirocrewConfig.mockResolvedValue({ dashboard: { user_role: 'designer', user_technical_level: 'codes' } })
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    expect(await screen.findByRole('radio', { name: 'I write code', checked: true })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Developer' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('Continue saves the confirmed answer after another tab saved a different one', async () => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    kirocrewConfig.mockResolvedValue({ dashboard: { user_role: 'designer', user_role_other: 'founder', user_technical_level: 'codes' } })
+    const { queryClient } = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('radio', { name: 'I write code', checked: true }))
+    act(() => { queryClient.setQueryData(['kirocrewConfig'], { dashboard: { user_role: 'developer', user_technical_level: 'somewhat-technical' } }) })
+    // The untouched role shows that the newer config was read.
+    expect(await screen.findByRole('radio', { name: 'Developer', checked: true })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    expect(patchConfig.mock.calls).toEqual([['dashboard.user_technical_level', 'codes']])
+  })
+
+  it('Skip after a Continue with nothing to save keeps the answers another tab saved since', async () => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    kirocrewConfig.mockResolvedValue({ dashboard: { user_role: 'developer', user_technical_level: 'codes' } })
+    const onComplete = vi.fn()
+    // The tour steps show no answer, so this says when the newer config was read.
+    const SavedRole = () => <p>saved: {useQuery({ queryKey: ['kirocrewConfig'], queryFn: () => api.kirocrewConfig(), staleTime: 60_000 }).data?.dashboard?.user_role}</p>
+    const { queryClient } = renderWithProviders(<><OnboardingFlow initialOpen onComplete={onComplete} /><SavedRole /></>)
+    fireEvent.click(await screen.findByRole('radio', { name: 'Developer', checked: true }))
+    fireEvent.click(screen.getByRole('radio', { name: 'I write code' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    act(() => { queryClient.setQueryData(['kirocrewConfig'], { dashboard: { user_role: 'designer', user_technical_level: 'somewhat-technical' } }) })
+    expect(await screen.findByText('saved: designer')).toBeInTheDocument()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(onComplete).toHaveBeenCalled())
+    expect(patchConfig).not.toHaveBeenCalled()
+  })
+
+  it('changing one answer before the config is read still lets the saved others appear', async () => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'developer' }))
+    let release: (v: unknown) => void = () => {}
+    kirocrewConfig.mockReturnValue(new Promise(res => { release = res }))
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    fireEvent.click(screen.getByRole('radio', { name: 'Product Manager' }))
+    release({ dashboard: { user_role: 'designer', user_role_other: 'founder', user_technical_level: 'codes' } })
+    expect(await screen.findByRole('radio', { name: 'I write code', checked: true })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Product Manager' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    expect(patchConfig.mock.calls).toEqual([['dashboard.user_role', 'product-manager']])
+  })
+
+  it.each(['1', '5'])('unsaved answers stay in this tab and resume on About You when another tab moved to step %s', async otherTabStep => {
+    const first = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('radio', { name: 'Developer' }))
+    first.unmount()
+    // Tabs share localStorage: the answers must not be there, a step is.
+    expect(localStorage.getItem('mc-onboarding-profile')).toBeNull()
+    localStorage.setItem('mc-onboarding-step', otherTabStep)
+    patchConfig.mockRejectedValueOnce(new Error('gateway hiccup'))
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    expect(screen.getByRole('radio', { name: 'Developer' })).toHaveAttribute('aria-checked', 'true')
+    // A failed save is shown here and keeps the answers.
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(sessionStorage.getItem('mc-onboarding-profile')).toBe('{"role":"developer"}')
+  })
+
+  it.each([['Continue', true], ['Continue', false], [/Skip/, true]])('a partly failed %s keeps only the failed answer, now and for a reload (config read before: %s)', async (button, configRead) => {
+    const designer = { dashboard: { user_role: 'designer', user_technical_level: '' } }
+    kirocrewConfig.mockReturnValue(configRead ? Promise.resolve(designer) : new Promise(() => {}))
+    const first = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    if (configRead) await screen.findByRole('radio', { name: 'UX Designer', checked: true })
+    fireEvent.click(screen.getByRole('radio', { name: 'Developer' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'I write code' }))
+    patchConfig.mockImplementation(async path => {
+      if (path === 'dashboard.user_technical_level') throw new Error('gateway hiccup')
+      return {}
+    })
+    // Another tab saves a newer role before this one reads the config again.
+    kirocrewConfig.mockResolvedValue(designer)
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(await screen.findByRole('radio', { name: 'UX Designer', checked: true })).toBeInTheDocument()
+    first.unmount()
+    patchConfig.mockReset().mockResolvedValue({})
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    expect(await screen.findByRole('radio', { name: 'UX Designer', checked: true })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    expect(patchConfig.mock.calls).toEqual([['dashboard.user_technical_level', 'codes']])
+  })
+
+  it.each(['{not json', 'null', '{"role":"wizard","tech":7,"other":[]}'])('ignores an unusable answers draft: %s', draft => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    sessionStorage.setItem('mc-onboarding-profile', draft)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    expect(screen.getByText('Tell Kiro about you')).toBeInTheDocument()
+    expect(screen.queryByRole('radio', { checked: true })).not.toBeInTheDocument()
+  })
+
+  it('skipping forgets the answers draft', async () => {
+    const onComplete = vi.fn()
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('radio', { name: 'Developer' }))
+    expect(sessionStorage.getItem('mc-onboarding-profile')).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
+    await waitFor(() => expect(onComplete).toHaveBeenCalled())
+    expect(sessionStorage.getItem('mc-onboarding-profile')).toBeNull()
+  })
+
+  it('a /onboarding replay ignores a leftover answers draft', async () => {
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'developer' }))
+    localStorage.setItem('mc-onboarded', '1')
+    try {
+      kirocrewConfig.mockResolvedValue({ dashboard: { user_role: 'designer', user_technical_level: '' } })
+      renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+      advanceToStep2()
+      expect(await screen.findByRole('radio', { name: 'UX Designer', checked: true })).toBeInTheDocument()
+    } finally {
+      localStorage.removeItem('mc-onboarded')
+    }
+  })
+
   it('finishing the flow forgets the saved step', async () => {
     const onComplete = vi.fn()
     renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
@@ -136,6 +411,7 @@ describe('OnboardingFlow — About You step', () => {
     fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
     await waitFor(() => expect(onComplete).toHaveBeenCalled())
     expect(localStorage.getItem('mc-onboarding-step')).toBeNull()
+    expect(sessionStorage.getItem('mc-onboarding-step')).toBeNull()
   })
 
   it('forgets a saved step once the user is onboarded without finishing the tour', async () => {
@@ -180,12 +456,75 @@ describe('OnboardingFlow — About You step', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'UX Designer' }))
     // First Skip: save fails → informed, NOT dismissed
     fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Skip again/)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Skip all to continue without saving/)
     expect(onComplete).not.toHaveBeenCalled()
     expect(screen.getByText('Tell Kiro about you')).toBeInTheDocument()
     // Second Skip: explicit discard → dismissed
     fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
     await waitFor(() => expect(onComplete).toHaveBeenCalled())
+  })
+
+  it.each([
+    { from: '1', how: 'Skip', press: () => fireEvent.click(screen.getByRole('button', { name: /Skip/ })) },
+    { from: '1', how: 'Escape', press: () => fireEvent.keyDown(document.body, { key: 'Escape' }) },
+    { from: '5', how: 'Escape', press: () => fireEvent.keyDown(document.body, { key: 'Escape' }) },
+  ])('$how on step $from with a failing save of restored answers shows the error before a second press discards', async ({ from, press }) => {
+    const onComplete = vi.fn()
+    sessionStorage.setItem('mc-onboarding-step', from)
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'developer' }))
+    patchConfig.mockRejectedValue(new Error('gateway down'))
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    expect(screen.queryByText('Tell Kiro about you')).not.toBeInTheDocument()
+    press()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Skip all to continue without saving/)
+    expect(screen.getByRole('radio', { name: 'Developer' })).toHaveAttribute('aria-checked', 'true')
+    // The same key still held down is not a second press.
+    fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+    await waitFor(() => expect(screen.getByRole('button', { name: /Skip/ })).toHaveFocus())
+    expect(fireEvent.keyDown(screen.getByRole('button', { name: /Skip/ }), { key: 'Enter', repeat: true })).toBe(false)
+    await act(async () => {})
+    expect(onComplete).not.toHaveBeenCalled()
+    press()
+    await waitFor(() => expect(onComplete).toHaveBeenCalled())
+  })
+
+  it('a newer answer read while Continue saves another one is not undone by a later Escape', async () => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    kirocrewConfig.mockResolvedValueOnce({ dashboard: { user_role: 'developer' } }).mockReturnValue(new Promise(() => {}))
+    let release: (v: unknown) => void = () => {}
+    patchConfig.mockReturnValueOnce(new Promise(res => { release = res }))
+    const onComplete = vi.fn()
+    const SavedRole = () => <p>saved: {useQuery({ queryKey: ['kirocrewConfig'], queryFn: () => api.kirocrewConfig(), staleTime: 60_000 }).data?.dashboard?.user_role}</p>
+    const { queryClient } = renderWithProviders(<><OnboardingFlow initialOpen onComplete={onComplete} /><SavedRole /></>)
+    fireEvent.click(await screen.findByRole('radio', { name: 'Developer', checked: true }))
+    fireEvent.click(screen.getByRole('radio', { name: 'I write code' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    act(() => { queryClient.setQueryData(['kirocrewConfig'], { dashboard: { user_role: 'designer' } }) })
+    expect(await screen.findByText('saved: designer')).toBeInTheDocument()
+    await act(async () => { release({}) })
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(onComplete).toHaveBeenCalled())
+    expect(patchConfig.mock.calls).toEqual([['dashboard.user_technical_level', 'codes']])
+  })
+
+  it.each([
+    { name: 'flyout', priority: ESCAPE_PRIORITY.flyout },
+    { name: 'list menu', priority: ESCAPE_PRIORITY.menu },
+  ])('one Escape on the About You step dismisses the flow and leaves the $name under it alone', async ({ priority }) => {
+    // A lower layer open before the flow, as the sidebar flyout or a list menu
+    // registers one (#25202).
+    const log: string[] = []
+    const onComplete = vi.fn()
+    function Below() {
+      useEscapeLayer(true, () => { log.push('below'); return 'take' }, priority)
+      return null
+    }
+    renderWithProviders(<><Below /><OnboardingFlow initialOpen onComplete={onComplete} /></>)
+    advanceToStep2()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(onComplete).toHaveBeenCalled())
+    expect(log).toEqual([])
   })
 
   it('Escape on the About You step dismisses the flow (modal a11y)', async () => {
@@ -225,9 +564,88 @@ describe('OnboardingFlow — About You step', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'UX Designer' }))
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     // Error surfaces, still on step 2, tour NOT shown
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Couldn't save/)
+    const notice = await screen.findByTestId('onboarding-profile-save-error')
+    expect(notice.querySelector('span.whitespace-pre-wrap')?.textContent).toBe(
+      "Couldn't save your answers — press Continue to retry, or Skip all to continue without saving.",
+    )
     expect(screen.getByText('Tell Kiro about you')).toBeInTheDocument()
     expect(screen.queryByText('Work that runs on time')).not.toBeInTheDocument()
+  })
+
+  it('after a failed Continue, the buttons the notice names are on the step and one Skip all leaves unsaved', async () => {
+    patchConfig.mockRejectedValueOnce(new Error('gateway down'))
+    const onComplete = vi.fn()
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('radio', { name: 'UX Designer' }))
+    fireEvent.click(screen.getByRole('button', { name: i18nT('components.onboardingFlow.continue') }))
+    const notice = await screen.findByTestId('onboarding-profile-save-error')
+    // The labels come from the keys the buttons render, not typed strings.
+    const continueLabel = i18nT('components.onboardingFlow.continue')
+    const skipAllLabel = i18nT('components.onboardingChapterShell.skip_all')
+    expect(notice).toHaveTextContent(continueLabel)
+    expect(notice).toHaveTextContent(skipAllLabel)
+    expect(screen.getByRole('button', { name: continueLabel })).toBeEnabled()
+    const skip = screen.getByText(skipAllLabel).closest('button') as HTMLButtonElement
+    await waitFor(() => expect(skip).toBeEnabled())
+    fireEvent.click(skip)
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
+    expect(patchConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('a config.json that does not parse says so, links the note, and Skip still leaves', async () => {
+    const unreadable = () => new ApiError(
+      500, 'failed to read config file',
+      JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }),
+    )
+    // Continue is refused, as on a broken file.
+    patchConfig.mockRejectedValueOnce(unreadable())
+    const onComplete = vi.fn()
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('radio', { name: 'UX Designer' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    const notice = await screen.findByTestId('onboarding-profile-save-error')
+    expect(notice.querySelector('span.whitespace-pre-wrap')?.textContent).toBe(
+      "config.json can't be read, so your answers weren't saved. Press Continue to retry, or Skip all to continue without saving. Open the note in Notifications",
+    )
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('href', CONFIG_UNREADABLE_URL)
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('target', '_blank')
+    expect(screen.getByText('Tell Kiro about you')).toBeInTheDocument()
+
+    // The way out the notice names: Skip all stays beside it, enabled, and one
+    // press leaves without trying the save again.
+    const skip = screen.getByRole('button', { name: 'Skip all setup and onboarding' })
+    expect(skip).toBeVisible()
+    expect(skip).toBeEnabled()
+    expect(onComplete).not.toHaveBeenCalled()
+    fireEvent.click(skip)
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
+    expect(patchConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('a pending config edit shows its reason and a new-tab review link while keeping answers and Skip', async () => {
+    patchConfig.mockRejectedValueOnce(new ApiError(
+      409, 'settings file changed outside Kiro Crew',
+      JSON.stringify({ error: 'settings file changed outside Kiro Crew', code: 'file_pending_review' }),
+    ))
+    const onComplete = vi.fn()
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('radio', { name: 'UX Designer' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+
+    const notice = await screen.findByTestId('onboarding-profile-save-error')
+    expect(notice).toHaveTextContent(filePendingReviewMessage())
+    const link = screen.getByRole('link', { name: 'Review the change' })
+    expect(link).toHaveAttribute('href', FILE_PENDING_REVIEW_URL)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(screen.getByText('Tell Kiro about you')).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'UX Designer' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByText('Work that runs on time')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Skip all setup and onboarding' })).toBeEnabled())
+    expect(onComplete).not.toHaveBeenCalled()
   })
 
   it('Next retries a failed write and advances once it succeeds', async () => {
@@ -445,11 +863,69 @@ describe('OnboardingFlow — About You step', () => {
     expect(document.activeElement).not.toBe(first)
   })
 
+  it('a Tab from the page behind the scrim re-enters the dialog, either direction', () => {
+    // The chat composer behind the scrim focuses itself when its session
+    // loads; neither first nor last, so without the re-entry Tab walks the page behind.
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    const dialog = screen.getByRole('dialog')
+    const focusable = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter(el => !el.hasAttribute('disabled') && el.tabIndex >= 0)
+    const behind = document.createElement('textarea')
+    document.body.appendChild(behind)
+    try {
+      behind.focus()
+      fireEvent.keyDown(document, { key: 'Tab' })
+      expect(document.activeElement).toBe(focusable[0])
+      behind.focus()
+      fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })
+      expect(document.activeElement).toBe(focusable[focusable.length - 1])
+    } finally {
+      behind.remove()
+    }
+  })
+
+  it('leaves a Tab from the click-focusable step heading to the browser, either direction', () => {
+    // The heading is inside the dialog but not a Tab stop, so it is neither
+    // first nor last: the browser moves focus on, the trap does not claim it.
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    const heading = screen.getByRole('heading', { level: 1, name: 'Pick your look' })
+    expect(heading.tabIndex).toBe(-1)
+    heading.focus()
+    expect(fireEvent.keyDown(document, { key: 'Tab' })).toBe(true)
+    expect(document.activeElement).toBe(heading)
+    expect(fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })).toBe(true)
+    expect(document.activeElement).toBe(heading)
+  })
+
+  it('leaves a Tab inside another modal over the step to that modal, either direction', () => {
+    // A theme pack's consent dialog opens over the Customize step with its
+    // own trap; pulling its focus back to "Skip all" would strand its buttons.
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    const other = document.createElement('div')
+    other.setAttribute('role', 'dialog')
+    other.setAttribute('aria-modal', 'true')
+    const button = document.createElement('button')
+    other.appendChild(button)
+    document.body.appendChild(other)
+    try {
+      button.focus()
+      expect(fireEvent.keyDown(document, { key: 'Tab' })).toBe(true)
+      expect(document.activeElement).toBe(button)
+      expect(fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })).toBe(true)
+      expect(document.activeElement).toBe(button)
+    } finally {
+      other.remove()
+    }
+  })
+
   it('re-seats focus inside the dialog when the save freeze lifts', async () => {
     // Every step-2 control is disabled during the save, so the browser drops
     // focus to <body>. On the failed-save path the modal stays open, and
-    // without re-seating focus the Tab trap's first/last comparisons stop
-    // matching and Tab escapes the aria-modal dialog.
+    // without re-seating focus it would sit on <body>, outside the aria-modal
+    // dialog with no visible ring, until the next Tab re-enters it.
     patchConfig.mockRejectedValueOnce(new Error('gateway down'))
     renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
     advanceToStep2()
@@ -479,12 +955,6 @@ describe('OnboardingFlow — About You step', () => {
 })
 
 describe('OnboardingFlow — Pick your look offers the Translucent panels switch', () => {
-  afterEach(() => {
-    localStorage.removeItem(LIQUID_GLASS_STORAGE_KEY)
-    localStorage.removeItem(LIQUID_GLASS_SEEDED_KEY)
-    document.documentElement.removeAttribute('data-reduce-transparency')
-  })
-
   it('shows the Settings switch between the mode row and the theme grid', () => {
     renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
     const sw = screen.getByRole('switch', { name: 'Translucent panels' })
@@ -605,8 +1075,7 @@ describe('OnboardingFlow — end of the tour', () => {
   })
 
   // Walk 2 → 3 → 4 → 5. Popovers 3-4 advance with "Next"; popover 5 is the last
-  // step of first run and finishes with "Done". Privacy is NOT part of this flow
-  // — it is its own chapter before Customize (see PrivacyChapter.test.tsx).
+  // step of first run and finishes with "Done".
   const advanceToLastPopover = async () => {
     advanceToStep2()
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -635,6 +1104,33 @@ describe('OnboardingFlow — end of the tour', () => {
     expect(screen.queryByRole('button', { name: 'Skip' })).not.toBeInTheDocument()
   })
 
+  // The gateway's `chat_needs_sign_in` (`GET /api/kas-bundle`, the field the chat's
+  // sign-in prompt reads) decides the last card: "your agent is ready" only when
+  // no Kiro sign-in is missing.
+  it.each([
+    [true, /Settings → Kiro account/, /your agent is ready/],
+    [false, /your agent is ready/, /Settings → Kiro account/],
+  ])('words the last card from chat_needs_sign_in=%s', async (needed, shown, absent) => {
+    vi.mocked(api.kasBundleStatus).mockResolvedValueOnce({ chat_needs_sign_in: needed } as never)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    await advanceToLastPopover()
+    await waitFor(() => expect(api.kasBundleStatus).toHaveBeenCalled())
+    expect(await screen.findByText(shown)).toBeInTheDocument()
+    expect(screen.queryByText(absent)).not.toBeInTheDocument()
+  })
+
+  it('names the policy refusal on the last card, never "ready", where a policy denies every harness', async () => {
+    vi.mocked(api.kasBundleStatus).mockResolvedValueOnce({
+      chat_needs_sign_in: false,
+      policy_denies_every_harness: true,
+      policy_refusal: 'policy_denies_every_harness: ask the administrator.',
+    } as never)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    await advanceToLastPopover()
+    expect(await screen.findByText('policy_denies_every_harness: ask the administrator.')).toBeInTheDocument()
+    expect(screen.queryByText(/your agent is ready/)).not.toBeInTheDocument()
+  })
+
   it('Done on the last popover finishes onboarding', async () => {
     const onComplete = vi.fn()
     const onSkipAll = vi.fn()
@@ -645,13 +1141,12 @@ describe('OnboardingFlow — end of the tour', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Done' }))
     await waitFor(() => expect(onComplete).toHaveBeenCalled())
-    // Finishing is NOT a skip — Privacy is already behind the user here.
+    // Finishing is NOT a skip.
     expect(onSkipAll).not.toHaveBeenCalled()
   })
 
-  // Privacy is mandatory, so every early exit has to be distinguishable from a
-  // completion: the host routes a skip back through the Privacy chapter when the
-  // user has not passed it yet (shell/boot/firstRun.tsx).
+  // Every early exit has to be distinguishable from a completion, so a host
+  // can route the two differently (shell/boot/firstRun.tsx).
   describe('abandoning the tour reports a SKIP, not a completion', () => {
     const cases: Array<[string, () => void]> = [
       ['"Skip all" on the Customize modal', () => {
@@ -711,6 +1206,48 @@ describe('OnboardingFlow — end of the tour', () => {
       expect(onComplete).not.toHaveBeenCalled()
     })
 
+    it('one Escape on a tour popover skips all and leaves a flyout open under it alone', async () => {
+      const log: string[] = []
+      const onSkipAll = vi.fn()
+      function Below() {
+        useEscapeLayer(true, () => { log.push('below'); return 'take' }, ESCAPE_PRIORITY.flyout)
+        return null
+      }
+      renderWithProviders(<><Below /><OnboardingFlow initialOpen onComplete={vi.fn()} onSkipAll={onSkipAll} /></>)
+      advanceToStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      await waitFor(() => expect(onSkipAll).toHaveBeenCalledTimes(1))
+      expect(log).toEqual([])
+    })
+
+    it('leaves Escape on a tour popover to a modal the user opened from the page', async () => {
+      const onSkipAll = vi.fn()
+      renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} onSkipAll={onSkipAll} />)
+      advanceToStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+      // A modal the way Modal.tsx renders one, which answers Escape on window bubble.
+      const modal = document.createElement('div')
+      modal.setAttribute('role', 'dialog')
+      modal.setAttribute('aria-modal', 'true')
+      document.body.append(modal)
+      const heard = vi.fn()
+      window.addEventListener('keydown', heard)
+      try {
+        // A layer that takes the press calls preventDefault, so `true` means
+        // the tour yielded it and started no skip.
+        expect(fireEvent.keyDown(modal, { key: 'Escape' })).toBe(true)
+        expect(heard).toHaveBeenCalledTimes(1)
+        expect(onSkipAll).not.toHaveBeenCalled()
+      } finally {
+        window.removeEventListener('keydown', heard)
+        modal.remove()
+      }
+    })
+
     it('falls back to onComplete when the host passes no skip handler', async () => {
       const onComplete = vi.fn()
       renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
@@ -721,7 +1258,7 @@ describe('OnboardingFlow — end of the tour', () => {
     })
   })
 
-  it('does not render the privacy disclosure — it is its own chapter now', async () => {
+  it('does not render the privacy disclosure', async () => {
     renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
     await advanceToLastPopover()
 

@@ -12,7 +12,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, relative, sep } from 'node:path'
 
 import { clearSlotWriteFailure, reportSlotWriteFailure } from '../components/slotWriteFailure'
 import { setAgentSwitchNotice } from '../store/chatSlice'
@@ -77,7 +77,7 @@ describe('nothing sets a silenced in-place error except through the helper', () 
     // file, so a `.ts` match is prose about the prop rather than a render.
     const found = sources
       .filter(p => p.endsWith('.tsx') && readFileSync(p, 'utf8').includes('announce={false}'))
-      .map(p => relative(SRC, p))
+      .map(p => relative(SRC, p).split(sep).join('/'))
       .sort()
     // A new consumer must be added here deliberately, and must report through
     // reportSlotWriteFailure. Silencing a notice with no floating twin would
@@ -129,8 +129,8 @@ describe('a switch clears the stale toast before reporting a new failure', () =>
 
   const reporters = bodies.filter(b => b.body.includes('reportSlotWriteFailure('))
 
-  it('finds both switch actions, so neither can be renamed out of this pin', () => {
-    expect(reporters.map(r => r.name).sort()).toEqual(['switchAgent', 'switchModel'])
+  it('finds every switch action, so none can be renamed out of this pin', () => {
+    expect(reporters.map(r => r.name).sort()).toEqual(['switchAgent', 'switchModel', 'switchProject'])
   })
 
   for (const { name, body } of reporters) {
@@ -154,9 +154,10 @@ describe('an auto-compact retry clears the stale toast before it writes again', 
 })
 
 describe('the banner renders in every layout', () => {
-  it('mounts once for the popout and embed frames and once for the dashboard', () => {
+  it('mounts once for the popout and embed frames, once for the dashboard and once for the fullscreen hint over a Remote Crew tab', () => {
     const app = readFileSync(join(SRC, 'App.tsx'), 'utf8')
-    expect(app.match(/<AgentSwitchNoticeBanner\b/g)).toHaveLength(2)
+    expect(app.match(/<AgentSwitchNoticeBanner\b/g)).toHaveLength(3)
     expect(app).toMatch(/\{\(isPopout \|\| isEmbed\) && agentSwitchNotice && <AgentSwitchNoticeBanner\b/)
+    expect(app).toMatch(/\{activeInstanceId !== null && isFullScreenExitHint\(agentSwitchNotice\) && <AgentSwitchNoticeBanner\b/)
   })
 })

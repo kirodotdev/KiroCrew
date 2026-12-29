@@ -37,6 +37,8 @@ def _agent_facing_files() -> list[Path]:
     """Every file whose text or config reaches a live agent."""
     files: list[Path] = [SRC / "config" / "prompt.md"]
     files += sorted((SRC / "builtin_skills").rglob("SKILL.md"))
+    # A skill's detail split out of its core reaches the agent the same way.
+    files += sorted((SRC / "builtin_skills").glob("**/references/*.md"))
     files += sorted((SRC / "apps" / "builtins").glob("*/skills/**/SKILL.md"))
     files += sorted((SRC / "apps" / "builtins").glob("*/agents/*.json"))
     files += sorted((ROOT / "skills").rglob("SKILL.md"))
@@ -49,10 +51,7 @@ def test_scan_covers_the_surfaces_it_claims_to() -> None:
     assert len(files) > 20, f"expected the full skill/agent corpus, got {len(files)}"
     names = {p.name for p in files}
     assert "prompt.md" in names
-    assert "advisor.json" in names, "app agent specs must be in scope"
-    # The two app skill trees the migration left behind live here.
-    assert any("personal-shopper" in str(p) for p in files)
-    assert any("feature-demo-recording" in str(p) for p in files)
+    # No built-in app ships an agent or a skill; the two globs above pick one up if it does.
 
 
 def test_no_agent_facing_file_names_a_removed_browser_tool() -> None:
@@ -87,7 +86,9 @@ def test_every_spelled_out_op_list_is_the_tools_own() -> None:
     """A list that lags the tool's enum tells the agent an op does not exist.
 
     The prompt's list once stopped at ``tabs``, and an agent refused to call
-    ``ask`` because of it, while the tool's own schema offered it.
+    ``ask`` because of it, while the tool's own schema offered it. The prompt now
+    carries an op index with arguments instead, held to the same enum by
+    ``test_prompt_compact_contract.py``.
     """
     from kiro_crew.browser_harness.ops import OPS
 
@@ -96,4 +97,4 @@ def test_every_spelled_out_op_list_is_the_tools_own() -> None:
         for match in _OP_LIST.finditer(path.read_text(encoding="utf-8")):
             seen += 1
             assert tuple(match.group(1).split("|")) == OPS, path.relative_to(ROOT)
-    assert seen >= 2, "the prompt and the kirocrew-commands skill both spell the list"
+    assert seen >= 1, "the kirocrew-commands skill spells the list"

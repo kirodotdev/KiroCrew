@@ -12,6 +12,7 @@ import logging
 import multiprocessing
 import os
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -199,6 +200,17 @@ def test_the_supervisor_rejects_a_relative_sessions_dir(tmp_path, monkeypatch):
     assert _own_children() == []
 
 
+def test_a_gateway_whose_python_an_update_removed_starts_no_child(tmp_path, monkeypatch):
+    """Nothing it runs from is there any more: a try could only fail, and so could the next."""
+    (tmp_path / "sessions").mkdir()
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "gone" / "python"))
+    supervisor = SessionIndexWorkerSupervisor(tmp_path / "sessions")
+
+    assert supervisor.start() is False
+    assert supervisor.gave_up is True
+    assert _own_children() == []
+
+
 def test_a_spawn_that_keeps_failing_gives_up_after_a_healthy_child_dies(tmp_path, monkeypatch):
     """Repeated spawn failures must exhaust the restart budget, not retry forever.
 
@@ -300,12 +312,20 @@ def test_the_wait_returns_false_when_the_parent_has_gone(monkeypatch):
     """
     monkeypatch.setattr(history_index_worker, "_PARENT_CHECK_SECS", 0.01)
     monkeypatch.setattr(history_index_worker, "_parent_is_gone", lambda: True)
-    stopping = threading.Event()
+    waits: list[float | None] = []
 
-    started = time.monotonic()
+    class _RecordedStopping:
+        """Never set; records each slice the pause asks it to wait, and returns at once."""
+
+        def wait(self, timeout: float | None = None) -> bool:
+            waits.append(timeout)
+            return False
+
+    stopping = cast(threading.Event, _RecordedStopping())
     assert history_index_worker._wait_or_retire(stopping, 30.0) is False
-    # Returned on the first slice, not after the 30-second pause.
-    assert time.monotonic() - started < 5.0
+    # One slice of _PARENT_CHECK_SECS, then the parent check ends it: the pause is
+    # never asked to wait out its 30 seconds.
+    assert waits == [0.01], f"the pause waited {waits}, not one parent-check slice"
 
 
 def test_the_parent_check_says_present_when_asked_from_the_parent():
@@ -430,8 +450,8 @@ def test_a_killed_child_is_replaced(tmp_path):
     supervisor = _supervisor(sessions)
     assert supervisor.start() is True
     try:
-        first_pid = supervisor.pid
-        assert first_pid is not None
+        first_child = supervisor._process
+        assert supervisor.pid is not None
 
         # Kill it the way multiprocessing does, not with a signal number:
         # ``Process.kill`` is SIGKILL on POSIX and TerminateProcess on Windows,
@@ -446,7 +466,8 @@ def test_a_killed_child_is_replaced(tmp_path):
 
         second_pid = _wait_until(lambda: (supervisor.poll(), supervisor.pid)[1])
         assert second_pid is not None
-        assert second_pid != first_pid
+        # A new child, told apart by its object: the OS may hand it the old pid.
+        assert supervisor._process is not first_child
         assert supervisor.gave_up is False
     finally:
         _stop(supervisor)

@@ -25,6 +25,7 @@ below builds a fresh one, so neither touches that cache.
 """
 
 import http.server
+import socketserver
 import threading
 import urllib.error
 import urllib.request
@@ -34,6 +35,8 @@ import pytest
 from loopback_servers import LoopbackHTTPServer
 
 from kiro_crew.loopback_http import build_loopback_opener, loopback_urlopen
+from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 CANARY = "canary-not-a-real-secret"
 SECRET_HEADER = "X-Internal-Secret"
@@ -399,3 +402,165 @@ class TestTcpVerifiedUrlopen:
         assert result.code == 200
         assert isinstance(captured["conn"], _TCPVerifyHTTPConnection)
         assert seen["sock"] is fake_sock
+
+    def test_without_a_deadline_the_connection_is_the_stdlib_one(self) -> None:
+        import socket
+
+        from kiro_crew.loopback_http import _TCPVerifyHTTPConnection
+
+        conn = _TCPVerifyHTTPConnection("127.0.0.1:5476", verify_peer=None)
+        assert conn._create_connection is socket.create_connection
+
+    def test_a_deadline_ends_the_exchange_however_the_peer_paces_its_bytes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A peer that sends a byte every 29 s keeps a 30 s wait alive forever; the
+        deadline still ends the exchange, in the head as anywhere else. On the test's
+        clock, which only the peer moves."""
+        from kiro_crew import loopback_http
+
+        clock = ManualClock()
+        clock.install(monkeypatch, loopback_http)
+
+        class _Dribble(socketserver.StreamRequestHandler):
+            def handle(self) -> None:
+                while self.rfile.readline() not in (b"\r\n", b""):
+                    pass
+                try:
+                    for byte in b"HTTP/1.1 200 OK\r\nX-Paced: " + b"a" * 2_000:
+                        self.wfile.write(bytes([byte]))
+                        clock.advance(29)
+                except OSError:
+                    return  # the client hung up at its deadline
+
+        server = socketserver.TCPServer(("127.0.0.1", 0), _Dribble)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}/api/token/local"
+            with pytest.raises(TimeoutError, match="ran past its deadline"):
+                loopback_http.tcp_verified_urlopen(
+                    urllib.request.Request(url),
+                    30,
+                    deadline=clock.monotonic() + 60,  # flake-ok: a manual-clock instant
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(FALLBACK_TIMEOUT_SECS)
+        assert not thread.is_alive()
+
+
+def _loopback_senders(socket_path):
+    """Each secret-bearing opener, as ``(name, open(url))``."""
+    import socket as _socket
+
+    from kiro_crew.loopback_http import tcp_verified_urlopen, unix_socket_urlopen
+
+    # FALLBACK_TIMEOUT_SECS is a ceiling only: a refused send never opens a socket.
+    senders = [
+        (
+            "loopback_urlopen",
+            lambda url: loopback_urlopen(_post(url), timeout=FALLBACK_TIMEOUT_SECS),
+        ),
+        (
+            "tcp_verified_urlopen",
+            lambda url: tcp_verified_urlopen(_post(url), FALLBACK_TIMEOUT_SECS),
+        ),
+    ]
+    if hasattr(_socket, "AF_UNIX"):
+        senders.append(
+            (
+                "unix_socket_urlopen",
+                lambda url: unix_socket_urlopen(
+                    _post(url), FALLBACK_TIMEOUT_SECS, socket_path=socket_path
+                ),
+            )
+        )
+    return senders
+
+
+class TestOnlyPlainLoopbackIsSent:
+    """An ``https://`` URL or a non-loopback host is refused before any connect.
+
+    The openers carry ``X-Internal-Secret``. ``_LoopbackOnly`` displaces urllib's
+    default ``HTTPSHandler`` (whose SSL context costs ~1.7 MB RSS per process), so
+    these pin that the displacement refuses rather than sends.
+    """
+
+    def test_https_url_is_refused_and_nothing_connects(self, tmp_path):
+        import socket as _socket
+
+        listener = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(4)
+        # Non-blocking: a connect() that had run would already sit in the backlog,
+        # since each send returns synchronously, so no wait is needed to see it.
+        listener.setblocking(False)
+        port = listener.getsockname()[1]
+        try:
+            for name, send in _loopback_senders(str(tmp_path / "gw.sock")):
+                with pytest.raises(urllib.error.URLError) as excinfo:
+                    send(f"https://127.0.0.1:{port}/api/lessons")
+                assert "https" in str(excinfo.value.reason), name
+            with pytest.raises(BlockingIOError):
+                listener.accept()  # no opener dialled the port
+        finally:
+            listener.close()
+
+    @pytest.mark.parametrize(
+        "host", ["10.0.0.1", "192.168.1.10", "example.com", "[2001:db8::1]", "127.0.0.1.nip.io"]
+    )
+    def test_non_loopback_host_is_refused_and_never_sent(self, monkeypatch, tmp_path, host):
+        import http.client
+
+        from kiro_crew import loopback_http
+
+        dialled: list[str] = []
+        monkeypatch.setattr(
+            http.client.HTTPConnection, "connect", lambda self: dialled.append(self.host)
+        )
+        monkeypatch.setattr(
+            loopback_http._UnixHTTPConnection, "connect", lambda self: dialled.append(self.host)
+        )
+        for name, send in _loopback_senders(str(tmp_path / "gw.sock")):
+            with pytest.raises(urllib.error.URLError) as excinfo:
+                send(f"http://{host}:8080/api/lessons")
+            assert "non-loopback" in str(excinfo.value.reason), name
+        assert dialled == []
+
+    @pytest.mark.parametrize(
+        ("host", "expected"),
+        [
+            ("127.0.0.1", True),
+            ("127.1.2.3", True),
+            ("localhost", True),
+            ("LOCALHOST", True),
+            ("::1", True),
+            ("0.0.0.0", False),
+            ("10.0.0.1", False),
+            ("localhost.example.com", False),
+            ("", False),
+            (None, False),
+        ],
+    )
+    def test_is_loopback_host(self, host, expected):
+        from kiro_crew.loopback_http import _is_loopback_host
+
+        assert _is_loopback_host(host) is expected
+
+    def test_opener_builds_no_ssl_context(self):
+        """The default ``HTTPSHandler`` (and its SSL context) is displaced."""
+        handlers = build_loopback_opener().handlers
+        assert not [h for h in handlers if getattr(h, "_context", None) is not None]
+        assert "https" in build_loopback_opener().handle_open  # refused, not unknown
+
+    def test_localhost_spelling_still_reaches_the_gateway(self, monkeypatch, listeners):
+        for key in _PROXY_ENV_KEYS:
+            monkeypatch.delenv(key, raising=False)
+        with loopback_urlopen(
+            _post(f"http://localhost:{listeners['gateway_port']}/api/lessons"),
+            timeout=FALLBACK_TIMEOUT_SECS,
+        ) as resp:
+            assert resp.status == 200
+        assert [h["secret"] for h in listeners["gateway_hits"]] == [CANARY]

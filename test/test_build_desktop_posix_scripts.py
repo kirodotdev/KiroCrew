@@ -54,9 +54,9 @@ def _write_script(path: Path, header: str, body: str = _BODY) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX bundle layout")
-def test_rewrites_only_scripts_naming_the_bundle_interpreter(tmp_path: Path) -> None:
+def test_rewrites_only_scripts_naming_the_bundle_interpreter(interpreter_root: Path) -> None:
     relocate = _load_relocate()
-    root = tmp_path / "kirocrew-backend"
+    root = interpreter_root / "kirocrew-backend"
     bin_dir = root / "bin"
     bin_dir.mkdir(parents=True)
     frozen = bin_dir / "python3.12"
@@ -97,17 +97,17 @@ def test_rewrites_only_scripts_naming_the_bundle_interpreter(tmp_path: Path) -> 
     ids=["simple", "long"],
 )
 def test_rewritten_script_runs_after_the_bundle_moves(
-    tmp_path: Path, header, build_dir: str
+    tmp_path: Path, interpreter_root: Path, header, build_dir: str
 ) -> None:
     relocate = _load_relocate()
-    build = tmp_path / build_dir / "kirocrew-backend"
+    build = interpreter_root / build_dir / "kirocrew-backend"
     bin_dir = build / "bin"
     bin_dir.mkdir(parents=True)
     (bin_dir / "python3.12").symlink_to(sys.executable)
     _write_script(bin_dir / "demo", header(bin_dir / "python3.12"))
 
     assert relocate.relocate_scripts(build) == ["demo"]
-    installed = tmp_path / "Installed App" / "kirocrew-backend"
+    installed = interpreter_root / "Installed App" / "kirocrew-backend"
     installed.parent.mkdir()
     build.rename(installed)
 

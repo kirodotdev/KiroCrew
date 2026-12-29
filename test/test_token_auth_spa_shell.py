@@ -16,7 +16,10 @@ siblings are ``test_token_auth_signing_secret.py``,
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import os
+import re
 
 import pytest
 from aiohttp import web
@@ -57,7 +60,7 @@ async def test_non_api_path_gets_html_403() -> None:
     resp = await mw(req, _ok_handler)
     assert resp.status == 403
     assert resp.content_type == "text/html"
-    assert b"Settings \xe2\x86\x92 Security \xe2\x86\x92 Sign in on mobile" in resp.body
+    assert b"<strong>Connect your phone</strong> in the left rail" in resp.body
     assert b"kirocrew token" in resp.body
 
 
@@ -78,6 +81,46 @@ async def test_signin_recovery_preserves_destination_path() -> None:
     assert "searchParams.set('token'" in body
     # The old path-discarding redirect (protocol//host?token=) is gone.
     assert "window.location.host+'?token='" not in body
+
+
+@pytest.mark.asyncio
+async def test_signin_page_policy_allows_only_its_own_script(monkeypatch) -> None:
+    # The sign-in page carries its own policy instead of the shell's, which still
+    # allows inline script: the one script it serves, by hash, and nothing else.
+    from kiro_crew.dashboard import server
+
+    parent = "http://127.0.0.1:5999"
+    monkeypatch.setattr(server, "_extra_frame_ancestors", lambda request, app=None: [parent])
+    mw = token_auth_middleware()
+    req = _make_request(path="/dashboard", method="POST", remote="10.0.0.1")  # No token
+    resp = await mw(req, _ok_handler)
+    assert resp.status == 403
+    body = resp.body.decode()
+    assert len(re.findall(r"<script\b", body, re.I)) == 1
+    (script,) = re.findall(r"<script\b[^>]*>(.*?)</script[^>]*>", body, re.S | re.I)
+    # Hashed as the browser sees the text: the HTML parser turns CRLF into LF and NUL
+    # into U+FFFD before a policy is checked.
+    text = script.replace("\r\n", "\n").replace("\r", "\n").replace("\0", "\ufffd")
+    digest = base64.b64encode(hashlib.sha256(text.encode()).digest()).decode()
+    policy = {
+        d.split()[0]: d.split()[1:]
+        for d in resp.headers["Content-Security-Policy"].split(";")
+        if d.strip()
+    }
+    assert policy["script-src"] == [f"'sha256-{digest}'"]
+    assert policy["default-src"] == ["'none'"]
+    # The Instances embed frames this page inside a parent on another port.
+    assert policy["frame-ancestors"] == ["'self'", parent]
+
+
+@pytest.mark.asyncio
+async def test_signin_page_has_no_inline_event_handler() -> None:
+    # A hash cannot allow an on* attribute, so the page's button must not use one.
+    mw = token_auth_middleware()
+    req = _make_request(path="/dashboard", method="POST", remote="10.0.0.1")  # No token
+    resp = await mw(req, _ok_handler)
+    assert resp.status == 403
+    assert not re.search(r"<[^>]*\son[a-z]+\s*=", resp.body.decode(), re.I)
 
 
 # -- Property 12b: SPA shell is public so the app can cold-start refresh --
@@ -210,18 +253,15 @@ def test_no_get_route_outside_shell_exclusions() -> None:
 
     # The one sanctioned non-literal registration: app window entries, where
     # add_get(route_path, ...) is fed by startup filesystem discovery. Those
-    # routes are excluded from the shell fallback BY CONSTRUCTION — the same
-    # loop that registers each route appends it to register_app_window_paths()
-    # (see test_app_window_entries_register_route_and_exclusion). Assert the
-    # coupling is still in place, then assert discovery is the ONLY dynamic
-    # add_get so a future one cannot ride in under this exemption.
+    # routes all start with /app-windows/, a prefix the shell fallback leaves alone
+    # (see test_app_window_entries_are_never_answered_with_the_shell). Discovery
+    # must stay the ONLY dynamic add_get, so a future one cannot ride in under
+    # this exemption.
     dynamic_gets = _re.findall(r"add_get\((?!\s*[\"'])\s*(\w+)", source)
     assert dynamic_gets == ["route_path"], (
         f"non-literal add_get registrations in server.py: {dynamic_gets}. Only "
-        f"the app-window-entry discovery loop may register dynamic GET routes, "
-        f"and it must pair every route with register_app_window_paths()."
+        f"the app-window-entry discovery loop may register dynamic GET routes."
     )
-    assert "register_app_window_paths(window_paths)" in source
 
     nonshell = tuple(ta.SPA_FALLBACK_EXCLUDED_PREFIXES)
     bypass_exact = ta._BYPASS_EXACT
@@ -238,6 +278,10 @@ def test_no_get_route_outside_shell_exclusions() -> None:
             # matches concrete /apps/{lower-name}/<sub-path> from the live router;
             # pattern-literal routes (with { placeholders) are always real handlers.
             or (p.startswith("/apps/") and (ta._APPS_SPA_EXCLUDED_RE.match(p) or "{" in p))
+            # The guide link route answers only with the shell itself or a
+            # redirect to a route from packaged data (``guide_link.go_page``),
+            # so the shell bypass can serve it nothing that is not public.
+            or p == "/go/{kind}/{target}"
         )
 
     offenders = [p for p in get_paths if not shell_safe(p)]
@@ -459,7 +503,8 @@ async def test_index_caches_html_and_rerereads_only_on_rebuild(tmp_path, monkeyp
     # Simulate a rebuild: new content AND a strictly newer mtime.
     stale = fake_index.stat().st_mtime_ns
     fake_index.write_text("<html>spa-shell-v2</html>", encoding="utf-8")
-    os.utime(fake_index, ns=(stale + 1_000_000_000, stale + 1_000_000_000))
+    # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+    os.utime(fake_index, ns=(stale + 2_000_000_000, stale + 2_000_000_000))
 
     resp3 = await core.index(_make_request(path="/", remote="127.0.0.1"))
     assert (
@@ -539,19 +584,19 @@ def test_ambiguous_app_and_window_names_cannot_collide(tmp_path) -> None:
         assert route == f"/app-windows/{path.parent.name}/{path.name}"
 
 
-def test_app_window_entries_register_route_and_exclusion(tmp_path) -> None:
-    """App window entries: discovery must couple route and shell exclusion.
-
-    server.py enumerates dist/src/apps/<app>/<name>.html at startup and, in one
-    loop, registers GET /<app>-<name>.html AND excludes that exact path from
-    the unauthenticated SPA-shell fallback. This test drives the real
-    registration function against a fixture dist tree and asserts both halves,
-    plus path-shape safety (the route comes from the enumerated file, never
-    from the request).
+def test_app_window_entries_are_never_answered_with_the_shell(tmp_path) -> None:
+    """Discovery registers each window page and nothing else, and the shell fallback
+    leaves their namespace alone: a page that is there needs a session, and one that is
+    not is a 404, never the dashboard in an app's window.
     """
     from aiohttp import web
 
     import kiro_crew.dashboard.token_auth as ta
+    from kiro_crew.dashboard.server import (
+        APP_WINDOW_URL_PREFIX,
+        _window_entry_handler,
+        discover_app_window_entries,
+    )
 
     # Fixture dist: one app with two windows, one unrelated non-html file.
     win = tmp_path / "src" / "apps" / "someapp"
@@ -560,40 +605,18 @@ def test_app_window_entries_register_route_and_exclusion(tmp_path) -> None:
     (win / "panel.html").write_text("<html></html>")
     (win / "notes.txt").write_text("not a window")
 
-    # Drive the REAL discovery helper rather than restating the route
-    # construction: the previous form duplicated it, and duplicated it in the
-    # OLD flat shape, so it kept passing after the scheme changed and asserted
-    # nothing about what the gateway actually registers.
-    from kiro_crew.dashboard.server import (
-        _window_entry_handler,
-        discover_app_window_entries,
-    )
-
     app = web.Application()
-    window_paths: list[str] = []
     for route_path, entry in discover_app_window_entries(tmp_path / "src" / "apps"):
         # Same handler factory the gateway uses — see server._window_entry_handler
         # for why the path is a closure cell and not a handler parameter.
         app.router.add_get(
             route_path, _window_entry_handler(tmp_path, f"{entry.parent.name}/{entry.name}")
         )
-        window_paths.append(route_path)
+    registered = {r.resource.canonical for r in app.router.routes() if r.method == "GET"}
+    assert registered == {"/app-windows/someapp/panel.html", "/app-windows/someapp/pet.html"}
 
-    prior = ta._APP_WINDOW_EXCLUDED_PATHS
-    try:
-        ta.register_app_window_paths(window_paths)
-
-        registered = {r.resource.canonical for r in app.router.routes() if r.method == "GET"}
-        assert {
-            "/app-windows/someapp/panel.html",
-            "/app-windows/someapp/pet.html",
-        } <= registered
-        assert "/app-windows/someapp/notes.html" not in registered  # only .html
-
-        # Both routes are excluded from the shell fallback; a sibling path that
-        # was NOT discovered is not (exact-path matching, no prefix bleed).
-        assert "/app-windows/someapp/pet.html" in ta._APP_WINDOW_EXCLUDED_PATHS
-        assert "/app-windows/someapp/panel.html" in ta._APP_WINDOW_EXCLUDED_PATHS
-        assert "/app-windows/someapp/other.html" not in ta._APP_WINDOW_EXCLUDED_PATHS
-    finally:
-        ta._APP_WINDOW_EXCLUDED_PATHS = prior
+    assert f"/{APP_WINDOW_URL_PREFIX}/" in ta.SPA_FALLBACK_EXCLUDED_PREFIXES
+    for path in (*registered, "/app-windows/someapp/gone.html", "/app-windows/gone/pet.html"):
+        for method in ("GET", "HEAD"):
+            assert not ta.is_spa_shell_path(method, path), path
+    assert ta.is_spa_shell_path("GET", "/app-windows"), "only the pages' own namespace"

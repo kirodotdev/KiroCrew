@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.shared_crew import decisions as shared_decisions
 from kiro_crew.shared_crew.collab import DecisionKind, DecisionState
 from kiro_crew.shared_crew.contracts import (
@@ -110,6 +111,105 @@ async def test_slot_permission_prompt_opens_its_decision_through_the_real_turn(t
     assert final.state is DecisionState.RESOLVED
     assert final.responder.id == BOB.id and final.outcome == "approved"
     assert any(call.args[0] == "shared_crew.decision" for call in state.broadcast_ws.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_a_row_queued_behind_the_running_turn_does_not_take_its_attribution(tmp_path):
+    """Alice's turn is running when Bob's queued send writes its row; the turn's asks stay Alice's."""
+    from test_dashboard_approval import (
+        _complete_event,
+        _context_builder,
+        _make_slot,
+        _make_state,
+        _patch_stats,
+        _permission_event,
+    )
+
+    from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.dashboard.interaction_coordinator import _question_initiator
+    from kiro_crew.shared_crew.memory_changes import writer_principal
+
+    state, client = _make_state(tmp_path, context_builder=_context_builder())
+    slot = _make_slot("chat-queued-row")
+    slot.append("user", "go", "msg msg-u", meta={"author": ALICE.to_public_dict()})
+    state._slots[slot.key] = slot
+    seen: dict[str, object] = {}
+
+    async def stream():
+        # A send queued behind the turn writes its row at send time
+        # (``responsive_chat.write_row_at_send``), before the turn asks anything.
+        slot.append("user", "next", "msg msg-u", meta={"author": BOB.to_public_dict()})
+        seen["writer"] = writer_principal({"internal_auth": True}, state, slot.key)
+        seen["question"] = _question_initiator(state, slot.key)
+        yield _permission_event()
+        # A reply, so the turn does not end empty and start a recovery replay.
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="done")
+        yield _complete_event()
+
+    client.stream = MagicMock(side_effect=lambda *a, **kw: stream())
+    decision_id = shared_decisions.approval_decision_id(slot.key, "req-1")
+
+    async def answer():
+        await async_wait_until(lambda: "req-1" in slot._approval_futures)
+        seen["approval"] = shared_decisions.decisions_for(state).get(decision_id)
+        slot._approval_futures["req-1"].set_result("approved")
+
+    answering = asyncio.create_task(answer())
+    with _patch_stats():
+        await asyncio.wait_for(_run_chat(state, slot, "go"), 30)
+    await asyncio.wait_for(answering, 30)
+    assert seen["approval"].initiator.id == ALICE.id
+    assert seen["question"].id == ALICE.id
+    assert seen["writer"].id == ALICE.id
+    assert slot._turn_row is None
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_replay_turn_keeps_naming_the_person_it_replays(tmp_path):
+    """A turn the drain opens from a replay of Alice's words (an ``inject`` row) still names Alice."""
+    from test_dashboard_approval import (
+        _complete_event,
+        _context_builder,
+        _make_slot,
+        _make_state,
+        _patch_stats,
+        _permission_event,
+    )
+
+    from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.dashboard.interaction_coordinator import _question_initiator
+    from kiro_crew.shared_crew.memory_changes import writer_principal
+
+    state, client = _make_state(tmp_path, context_builder=_context_builder())
+    slot = _make_slot("chat-replay-row")
+    slot.append("user", "go", "msg msg-u", meta={"author": ALICE.to_public_dict()})
+    replay = slot.append("inject", "go", "msg", meta={"injectKind": "user_replay"})
+    state._slots[slot.key] = slot
+    seen: dict[str, object] = {}
+
+    async def stream():
+        seen["writer"] = writer_principal({"internal_auth": True}, state, slot.key)
+        seen["question"] = _question_initiator(state, slot.key)
+        yield _permission_event()
+        # A reply, so the turn does not end empty and start a recovery replay.
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="done")
+        yield _complete_event()
+
+    client.stream = MagicMock(side_effect=lambda *a, **kw: stream())
+    decision_id = shared_decisions.approval_decision_id(slot.key, "req-1")
+
+    async def answer():
+        await async_wait_until(lambda: "req-1" in slot._approval_futures)
+        seen["approval"] = shared_decisions.decisions_for(state).get(decision_id)
+        slot._approval_futures["req-1"].set_result("approved")
+
+    answering = asyncio.create_task(answer())
+    with _patch_stats():
+        await asyncio.wait_for(_run_chat(state, slot, "go", _current_message=replay), 30)
+    await asyncio.wait_for(answering, 30)
+    assert seen["approval"].initiator.id == ALICE.id
+    assert seen["question"].id == ALICE.id
+    assert seen["writer"].id == ALICE.id
 
 
 def test_unanswered_slot_approval_closes_expired_or_withdrawn(dash_state):

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import kiro_crew.acp.client as acp_client
+from kiro_crew import platform_compat
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID
 from kiro_crew.acp.liveness import EVIDENCE_SAMPLING, VERDICT_UNKNOWN, VERDICT_WORKING
@@ -26,6 +27,7 @@ ENTRY_POINTS = (
 def _client(tmp_path, monkeypatch, entry="stream_events", backend="copilot"):
     clock = ManualClock()
     clock.install(monkeypatch, acp_client)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     client = AcpClient(work_dir=tmp_path, acp_backend=backend)
     client._session_id = "s"
     client.ensure_ready = AsyncMock()

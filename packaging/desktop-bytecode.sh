@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Bytecode steps for the POSIX backend trees packaging/build-desktop.sh builds.
+# Bytecode steps for the backend trees packaging/build-desktop.sh builds.
 # Sourced by that script, which owns the globals these read: ROOT, OS and log.
 
 # Coverage gate: every .py under a tree must ship with a bytecode cache, so a
@@ -73,11 +73,8 @@ COVERAGE
 # every spawn. kiro_crew itself is compiled whole because a trace of an import
 # misses what runs later: a measured gateway boot lazily imports about 450 of
 # its modules, which cost about 0.7 s per start when compiled in memory.
-# lark_oapi, which Windows also traces, is left out: its ~10.9k modules are
-# more than the rest of the backend's caches together. The cost lands only on
-# a gateway with the Feishu channel on, which compiles it at every start
-# (measured on a Linux x86_64 host: 5.4 s to import without caches against
-# 2.5 s with them).
+# The Feishu SDK is not bundled; its on-demand install compiles its own caches
+# (src/kiro_crew/sdk_extras.py).
 precompile_macos_backend() {
   local out="$1" py sp module servers entry
   local -a trace=() whole=()
@@ -123,4 +120,17 @@ precompile_macos_backend() {
   env -u PYTHONDONTWRITEBYTECODE PYTHONNOUSERSITE=1 PYTHONPATH= "$py" -s -c \
     'import sys; raise SystemExit(0 if sys.dont_write_bytecode else 1)' \
     || { echo "ERROR: the bundled interpreter would write bytecode into the signed bundle" >&2; exit 1; }
+}
+
+# Every desktop backend: the gateway's boot image (kiro_crew.boot_image), one file with
+# the modules a start loads. The builder starts the tree's own gateway once, offline, so it
+# comes after every prune and stamp of the tree, and before signing: an installed app
+# cannot write this file itself.
+#   $1 = the tree's python   $2... = options for packaging/build_boot_image.py
+build_boot_image() {
+  local py="$1"
+  shift
+  log "Building the gateway's boot image…"
+  env PYTHONNOUSERSITE=1 PYTHONPATH= "$py" -s -P "$ROOT/packaging/build_boot_image.py" "$@" \
+    || { echo "ERROR: the boot image was not built" >&2; exit 1; }
 }

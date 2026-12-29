@@ -7,8 +7,9 @@ tests drive the real install, enable, disable and uninstall paths and pin that:
 
 * a file the app writes in its own tree, or a rewrite of its ``installed.json``,
   approves nothing and does not turn a disabled app back on;
-* the one-time import carries each app's existing set over, keeps a legacy record's
-  "approve what is declared", and never reads the app tree again;
+* the one-time import carries each app's existing set over, but never an unattended
+  grant, keeps a legacy record's "approve what is declared", and never reads the app
+  tree again;
 * the owner's enable ends the disable, and an uninstall removes both records.
 """
 
@@ -21,8 +22,9 @@ import os
 import pytest
 
 from kiro_crew import member_records, sandbox_leaves
+from kiro_crew.apps import bot_grant_store, flag_grant, hosts_grant
 from kiro_crew.apps import manager as manager_mod
-from kiro_crew.apps import protected_app_state
+from kiro_crew.apps import protected_app_state, unattended_grant
 from kiro_crew.apps.manager import (
     APP_MANIFEST_FILENAME,
     APPROVED_GRANTS_FILENAME,
@@ -37,6 +39,7 @@ from kiro_crew.apps.manager import (
     uninstall_app,
     update_app,
 )
+from kiro_crew.testing.links import make_dir_link
 
 APP = "guarded-app"
 OLD_API = "/api/sessions"
@@ -160,6 +163,27 @@ def test_the_import_carries_an_existing_set_over_once(tmp_path, app_home):
     assert _granted() == [OLD_API]
 
 
+@pytest.mark.parametrize("grant", [unattended_grant, hosts_grant], ids=["unattended", "hosts"])
+def test_the_import_never_carries_an_owner_only_flag_grant(tmp_path, app_home, grant):
+    """No build wrote these families into an app's tree, so an entry found there was planted."""
+    family, entry = grant.GRANT_FAMILY, grant.GRANT_ENTRY
+    legacy = {"api": [OLD_API], "events": ["notification"], family: [entry]}
+    _legacy_home(tmp_path, stored=True, legacy=legacy)
+    # The app's own code can declare the flag in its installed manifest.
+    path = app_dir(APP) / APP_MANIFEST_FILENAME
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["permissions"][family] = True
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    # The file's other entries are still carried over: only the family is cleared.
+    assert _granted() == [OLD_API]
+    stored = json.loads(protected_app_state.grants_path(APP).read_text(encoding="utf-8"))
+    assert (stored["api"], stored["events"]) == ([OLD_API], ["notification"])
+    assert stored[family] == []
+    flag = unattended_grant.UNATTENDED if grant is unattended_grant else hosts_grant.HOSTS
+    assert flag.refusal(APP) == flag_grant.NOT_APPROVED
+
+
 def test_the_import_keeps_a_legacy_record_approving_what_it_declares(tmp_path, app_home):
     _legacy_home(tmp_path, stored=False, legacy=None)
     _declare([OLD_API, NEW_API])
@@ -271,7 +295,7 @@ def test_a_failed_uninstall_keeps_the_approvals_and_the_disable(tmp_path, app_ho
         data.rmdir()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    data.symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(data, elsewhere)
 
     assert not uninstall_app(APP, keep_data=True).ok
 
@@ -357,7 +381,7 @@ def test_a_disable_during_a_failed_uninstall_keeps_its_record(tmp_path, app_home
         data.rmdir()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    data.symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(data, elsewhere)
 
     reached = threading.Event()
     real_hold = manager_records.hold_app_record_lock
@@ -516,3 +540,106 @@ def test_an_uninstall_with_an_unreadable_set_keeps_every_grant(tmp_path, app_hom
     assert not result.ok and "approved permissions" in result.error
     assert dropped == []  # the execution grant was never withdrawn
     assert (app_dir(APP) / INSTALLED_META_FILENAME).is_file()
+
+
+def test_the_import_carries_no_bot_scope_over(tmp_path, app_home):
+    _legacy_home(
+        tmp_path,
+        stored=True,
+        legacy={"api": [OLD_API], "events": [], "bots": ["read", "wake"]},
+    )
+
+    grants = manager_mod._read_approved_grants(APP)
+
+    assert grants["bots"] == [] and grants["api"] == [OLD_API]
+
+
+def _leave_ticked_bots():
+    """A ticked list under APP's name that no uninstall removed."""
+    bot_grant_store.write_granted_bots(APP, "2026-11-08T00:00:00Z", ["demo-scribe"])
+    assert bot_grant_store.grants_path(APP).is_file()
+
+
+def _unlink_fails(monkeypatch):
+    def _refuse(_path):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(bot_grant_store, "_unlink", _refuse)
+
+
+def test_an_install_removes_the_ticked_bots_an_earlier_install_left(
+    tmp_path, app_home, monkeypatch
+):
+    _leave_ticked_bots()
+
+    assert install_app(_source(tmp_path, "v1", [OLD_API])).ok
+    assert not bot_grant_store.grants_path(APP).exists()
+
+    assert uninstall_app(APP, keep_data=False).ok
+    _leave_ticked_bots()
+    with monkeypatch.context() as patched:
+        _unlink_fails(patched)
+        result = install_app(_source(tmp_path, "v2", [OLD_API]))
+    assert not result.ok and "Bot access" in result.error
+    assert not (app_dir(APP) / INSTALLED_META_FILENAME).exists()
+
+
+def test_a_failed_install_write_leaves_no_app_and_no_earlier_ticked_bots(
+    tmp_path, app_home, monkeypatch
+):
+    import kiro_crew.dashboard.token_auth as token_auth
+    from kiro_crew.apps import bot_grants
+
+    def _disk_full(*_a, **_kw):
+        raise OSError("No space left on device")
+
+    _leave_ticked_bots()
+    with monkeypatch.context() as patched:
+        patched.setattr(token_auth, "write_app_secret", _disk_full)
+        result = install_app(_source(tmp_path, "v1", [OLD_API]))
+    assert not result.ok and "failed to record the install" in result.error
+    assert not (app_dir(APP) / INSTALLED_META_FILENAME).exists()
+    # Undoing the failed install does not bring the earlier list back.
+    assert not bot_grant_store.grants_path(APP).exists()
+
+    assert install_app(_source(tmp_path, "v2", [OLD_API])).ok
+    assert bot_grants.app_granted_bots(APP) == ()
+
+
+def test_a_first_registration_removes_the_ticked_bots_an_earlier_install_left(
+    app_home, monkeypatch
+):
+    from kiro_crew.apps.manager import register_external_app
+
+    _leave_ticked_bots()
+    with monkeypatch.context() as patched:
+        _unlink_fails(patched)
+        result = register_external_app(APP, version="1.0.0", display_name="Guarded")
+    assert not result.ok and "Bot access" in result.error
+    assert not app_dir(APP).exists()
+
+    assert register_external_app(APP, version="1.0.0", display_name="Guarded").ok
+    assert not bot_grant_store.grants_path(APP).exists()
+
+
+def test_an_install_and_a_first_registration_approve_no_declared_bot_scope(tmp_path, app_home):
+    from kiro_crew.apps.manager import register_external_app
+
+    assert install_app(_source(tmp_path, "v1", [OLD_API], bots=["read", "wake"])).ok
+    grants = manager_mod._read_approved_grants(APP)
+    assert grants["api"] == [OLD_API] and grants["bots"] == []
+
+    other = "guarded-registration"
+    manifest = {
+        "name": other,
+        "version": "1.0.0",
+        "displayName": "Guarded",
+        "description": "protected app state",
+        "author": "tester",
+        "permissions": {"api": [OLD_API], "bots": ["read", "wake"]},
+    }
+    assert register_external_app(
+        other, version="1.0.0", display_name="Guarded", manifest_data=manifest
+    ).ok
+    grants = manager_mod._read_approved_grants(other)
+    assert grants["api"] == [OLD_API] and grants["bots"] == []

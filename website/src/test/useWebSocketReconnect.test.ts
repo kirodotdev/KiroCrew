@@ -138,6 +138,28 @@ describe('useWebSocket reconnect unread suppression', () => {
     vi.useRealTimers()
   })
 
+  it('stores what the replay left out of a slot, and the next connection clears it', () => {
+    vi.useFakeTimers()
+    testStore = createTestStore({
+      chat: { ...chatReducer(undefined, { type: '@@INIT' }), activeSlot: 'chat-active' },
+    })
+    const first = renderHook(() => useWebSocket(), { wrapper })
+    const ws1 = WS_INSTANCES[0]
+    act(() => { ws1.simulateOpen() })
+    act(() => {
+      ws1.simulateMessage({ type: 'subagent_replay_truncated', data: { slots: { 'chat-active': { n: 14, at_least: false } } } })
+    })
+    expect(testStore.getState().chat.subagentReplayCut).toEqual({ 'chat-active': { n: 14, atLeast: false } })
+    first.unmount()
+
+    // A new connection subscribes again, and its replay says again what it cuts.
+    const second = renderHook(() => useWebSocket(), { wrapper })
+    act(() => { WS_INSTANCES[1].simulateOpen() })
+    expect(testStore.getState().chat.subagentReplayCut).toEqual({})
+    second.unmount()
+    vi.useRealTimers()
+  })
+
   it('preserves pending spawn-approval cards through the reconnect clear', () => {
     vi.useFakeTimers()
     testStore = createTestStore({
@@ -325,6 +347,47 @@ describe('useWebSocket reconnect unread suppression', () => {
     expect(api.chatSlots).not.toHaveBeenCalled()
     act(() => { vi.advanceTimersByTime(1) })
     expect(api.chatSlots).toHaveBeenCalledTimes(1)
+    unmount()
+  })
+
+  it('a first connect with no list asks the socket for one', () => {
+    vi.useFakeTimers()
+    const { unmount } = renderHook(() => useWebSocket(), { wrapper })
+    const ws = WS_INSTANCES[0]
+    act(() => { ws.simulateOpen() })
+    const resyncs = () => ws.send.mock.calls.filter(([m]) => JSON.parse(m as string).type === 'slots_resync').length
+    act(() => { vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS - 1) })
+    expect(resyncs()).toBe(0)
+    act(() => { vi.advanceTimersByTime(1) })
+    expect(resyncs()).toBe(1)
+    unmount()
+  })
+
+  it('a reconnect with no connect snapshot asks the socket once for a list, which drops a chat closed meanwhile', async () => {
+    vi.useFakeTimers()
+    testStore = createTestStore({ chat: { ...chatReducer(undefined, { type: '@@INIT' }), activeSlot: 'chat-active' } })
+    const { unmount } = renderHook(() => useWebSocket(), { wrapper })
+    const [active, other] = [{ key: 'chat-active' }, { key: 'chat-other' }]
+    act(() => { WS_INSTANCES[0].simulateMessage({ type: 'slots', data: [active, other] }) })
+    const ws2 = reconnect()
+    const resyncs = () => ws2.send.mock.calls.filter(([m]) => JSON.parse(m as string).type === 'slots_resync').length
+    const listed = () => testStore.getState().dashboard.slots.map(s => s.key)
+    const reply = Promise.resolve([active])
+    vi.mocked(api.chatSlots).mockReturnValueOnce(reply as never)
+    act(() => { vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS - 1) })
+    expect(resyncs()).toBe(0)
+    act(() => { vi.advanceTimersByTime(1) })
+    expect(resyncs()).toBe(1)
+    await act(async () => { await vi.waitFor(() => { expect(testStore.getState().dashboard.slotsLoaded).toBe(true) }) })
+    // The reply carries no label, so the chat it leaves out may still be on its way.
+    expect(listed().sort()).toEqual(['chat-active', 'chat-other'])
+    expect(testStore.getState().dashboard.slotsAwaitSocketList).toBe(true)
+
+    act(() => { ws2.simulateMessage({ type: 'slots', data: [active], slotsSeq: 1 }) })
+    expect(testStore.getState().dashboard.slotsAwaitSocketList).toBe(false)
+    expect(listed()).toEqual(['chat-active'])
+    act(() => { vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS) })
+    expect(resyncs()).toBe(1)
     unmount()
   })
 })

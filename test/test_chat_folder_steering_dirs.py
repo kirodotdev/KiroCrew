@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -60,7 +61,7 @@ def _slot(mode: str = "chat", agent: str = "") -> Any:
     "context_is_new,provider_has_history,needs_reinjection,expected",
     [
         (True, False, False, True),  # fresh provider session
-        (True, True, False, False),  # resumed: original injection already held
+        (True, True, False, True),  # resumed: a compacted history lost it
         (False, False, True, True),  # reinjection after compaction
         (False, False, False, False),  # warm template turn
     ],
@@ -73,7 +74,6 @@ def test_template_chat_resolves_only_on_session_start_turns(
             _slot(),
             _Exec(None),
             context_is_new=context_is_new,
-            provider_has_history=provider_has_history,
             needs_reinjection=needs_reinjection,
         )
         is expected
@@ -89,7 +89,6 @@ def test_warm_v2_member_turn_still_resolves_folder_steering():
             _slot("member", "eng-crew"),
             _Exec("m-123"),
             context_is_new=False,
-            provider_has_history=True,
             needs_reinjection=False,
         )
         is True
@@ -111,7 +110,6 @@ def test_warm_turn_without_a_v2_member_envelope_does_not_resolve(slot, execution
             slot,
             execution,
             context_is_new=False,
-            provider_has_history=True,
             needs_reinjection=False,
         )
         is False
@@ -394,12 +392,21 @@ def test_validate_refuses_a_unc_path_before_resolving_it(monkeypatch, unc):
     import kiro_crew.dashboard.chat_folders as cf
 
     touched = MagicMock()
+    monkeypatch.setattr(cf, "os", SimpleNamespace(name="nt", path=os.path))
     monkeypatch.setattr(cf, "validate_file_path", touched)
     monkeypatch.setattr(cf, "unc_probe_allowed", lambda raw: False)
     resolved, err = _validate_steering_dirs([unc])
     assert resolved == []
     assert err and "UNC" in err
     touched.assert_not_called()
+
+
+@_needs_pinned_walk
+@pytest.mark.skipif(os.name == "nt", reason="a doubled leading slash names a host on Windows")
+def test_validate_accepts_a_local_dir_spelled_with_a_doubled_leading_slash(tmp_path):
+    """Off Windows ``//home/x`` is the local ``/home/x`` and names no host."""
+    resolved, err = _validate_steering_dirs(["/" + str(tmp_path)])
+    assert (resolved, err) == ([str(tmp_path.resolve())], None)
 
 
 @_needs_pinned_walk
@@ -705,12 +712,16 @@ def _state(folders: list[dict[str, Any]]) -> DashboardState:
 
 
 def _make_app(state: DashboardState) -> web.Application:
+    # The owner's own dashboard session: only the owner or a teammate may
+    # declare steering (a non-owner session is refused by the owner gate).
+    state.owner_id = "U0OWNER"
     app = web.Application()
     app["state"] = state
 
     @web.middleware
     async def _publish_app(request: web.Request, handler: Any) -> Any:
         request["app"] = ""
+        request["user"] = "U0OWNER"
         return await handler(request)
 
     app.middlewares.append(_publish_app)
@@ -850,6 +861,8 @@ def test_walk_refuses_where_descriptor_relative_opens_are_unavailable(
     A by-name walk has a check-then-open race an agent can win with a junction, so the
     walk yields nothing and warns once. Kept here because it must run on Windows too.
     """
+    from pathlib import Path
+
     root = tmp_path / "standards"
     root.mkdir()
     (root / "own.md").write_text("Prefer small diffs.", encoding="utf-8")
@@ -857,13 +870,23 @@ def test_walk_refuses_where_descriptor_relative_opens_are_unavailable(
     listed: list[object] = []
     real_scandir = os.scandir
 
-    def _spy(arg, *a, **kw):
+    def _spy(arg=".", *a, **kw):
         listed.append(arg)
         return real_scandir(arg, *a, **kw)
 
-    monkeypatch.setattr(folder_steering.os, "scandir", _spy)
-    with caplog.at_level(logging.WARNING, logger="kiro_crew.folder_steering"):
-        docs = collect_folder_steering([str(root)], project=None, home=tmp_path / "home")
+    # The worker's stdlib os, so a by-name listing through any route that reaches
+    # os.scandir is seen; other modules' and threads' scans land here too, so only
+    # this tree's are checked, after the spy is removed and the list stops growing.
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", _spy)
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.folder_steering"):
+            docs = collect_folder_steering([str(root)], project=None, home=tmp_path / "home")
     assert docs == []
-    assert listed == []  # nothing was listed by name
+    named = [
+        a
+        for a in listed
+        if not isinstance(a, int)
+        and Path(os.path.realpath(os.fsdecode(a))).is_relative_to(root.resolve())
+    ]
+    assert named == []  # nothing was listed by name
     assert any("relative to a descriptor" in r.getMessage() for r in caplog.records)

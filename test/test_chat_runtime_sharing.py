@@ -10,6 +10,7 @@ places where a JOINING session must behave differently from a founding one.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_CODEX,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
+    ACP_BACKEND_OPENCODE,
     ACP_BACKENDS_CHAT_RUNTIME_SHARING,
     ACP_BACKENDS_SESSION_SHARING,
 )
@@ -75,7 +77,6 @@ def a_key(**overrides) -> ChatRuntimeKey:
         acp_backend="kiro",
         tool_search=None,
         memory_mode="persistent",
-        shared_scratch=None,
         mcp_gateway_overlay=None,
         mcp_gateway_socket=None,
     )
@@ -89,18 +90,16 @@ def a_key(**overrides) -> ChatRuntimeKey:
 class TestChatSharingEligibility:
     """Only a dashboard chat slot in persistent memory mode may share."""
 
-    def test_dashboard_chat_slot_is_eligible(self):
+    @pytest.mark.parametrize(
+        "session_key",
+        [
+            pytest.param("dashboard:chat-12-1790000000", id="dashboard_chat_slot"),
+            pytest.param("chat-12-1790000000", id="bare_chat_slot_key"),
+        ],
+    )
+    def test_chat_slot_is_eligible(self, session_key):
         assert eligible_for_chat_sharing(
-            session_key="dashboard:chat-12-1790000000",
-            memory_mode="persistent",
-            sharing_enabled=True,
-            **_SHAREABLE,
-            member_context=False,
-        )
-
-    def test_bare_chat_slot_key_is_eligible(self):
-        assert eligible_for_chat_sharing(
-            session_key="chat-12-1790000000",
+            session_key=session_key,
             memory_mode="persistent",
             sharing_enabled=True,
             **_SHAREABLE,
@@ -194,12 +193,99 @@ class TestChatSharingEligibility:
                 session_key="dashboard:chat-12-1790000000",
                 memory_mode="persistent",
                 sharing_enabled=True,
-                backend=ACP_BACKEND_CLAUDE,
+                backend=ACP_BACKEND_OPENCODE,
                 member_context=False,
                 kas_engine_ready=True,
                 harness_enabled=True,
             )
             == "backend_not_chat_shareable"
+        )
+
+    def test_a_goose_chat_shares_only_from_the_dashboard_with_its_switch_on(self):
+        """goose shares only for a dashboard chat whose switch is on, and is served by
+        the shared runtime only for such a chat; a Side Chat (``side:`` origin), a
+        channel or a switched-off chat keeps its own process."""
+        from kiro_crew.agent_sdk.backends import (
+            ACP_BACKEND_GOOSE,
+            ACP_BACKENDS_ACP_RUNTIME,
+            ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS,
+        )
+
+        args = dict(
+            session_key="dashboard:chat-12-1790000000",
+            memory_mode="persistent",
+            sharing_enabled=True,
+            backend=ACP_BACKEND_GOOSE,
+            member_context=False,
+            harness_enabled=True,
+        )
+        assert ACP_BACKEND_GOOSE in ACP_BACKENDS_CHAT_RUNTIME_SHARING
+        assert ACP_BACKEND_GOOSE in ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS
+        assert ACP_BACKEND_GOOSE not in ACP_BACKENDS_ACP_RUNTIME
+        assert chat_sharing_ineligible_reason(**args) == ""
+        assert (
+            chat_sharing_ineligible_reason(**{**args, "harness_enabled": False})
+            == "harness_switched_off"
+        )
+        assert (
+            chat_sharing_ineligible_reason(**{**args, "session_key": "side:dashboard:chat-12:1"})
+            == "origin_not_dashboard"
+        )
+
+    def test_a_deepseek_chat_shares_only_from_the_dashboard_with_its_switch_on(self):
+        """deepseek shares only for a dashboard chat whose switch is on, and is served by
+        the shared runtime only for such a chat; a Side Chat (``side:`` origin), a
+        channel or a switched-off chat keeps its own process."""
+        from kiro_crew.agent_sdk.backends import (
+            ACP_BACKEND_DEEPSEEK,
+            ACP_BACKENDS_ACP_RUNTIME,
+            ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS,
+        )
+
+        args = dict(
+            session_key="dashboard:chat-12-1790000000",
+            memory_mode="persistent",
+            sharing_enabled=True,
+            backend=ACP_BACKEND_DEEPSEEK,
+            member_context=False,
+            harness_enabled=True,
+        )
+        assert ACP_BACKEND_DEEPSEEK in ACP_BACKENDS_CHAT_RUNTIME_SHARING
+        assert ACP_BACKEND_DEEPSEEK in ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS
+        assert ACP_BACKEND_DEEPSEEK not in ACP_BACKENDS_ACP_RUNTIME
+        assert chat_sharing_ineligible_reason(**args) == ""
+        assert (
+            chat_sharing_ineligible_reason(**{**args, "harness_enabled": False})
+            == "harness_switched_off"
+        )
+        assert (
+            chat_sharing_ineligible_reason(**{**args, "session_key": "side:dashboard:chat-12:1"})
+            == "origin_not_dashboard"
+        )
+
+    def test_a_claude_chat_shares_only_from_the_dashboard_with_its_switch_on(self):
+        """claude shares only for a dashboard chat whose switch is on; a channel,
+        a member or a switched-off chat keeps its own process."""
+        args = dict(
+            session_key="dashboard:chat-12-1790000000",
+            memory_mode="persistent",
+            sharing_enabled=True,
+            backend=ACP_BACKEND_CLAUDE,
+            member_context=False,
+            harness_enabled=True,
+        )
+        assert ACP_BACKEND_CLAUDE in ACP_BACKENDS_CHAT_RUNTIME_SHARING
+        assert chat_sharing_ineligible_reason(**args) == ""
+        assert (
+            chat_sharing_ineligible_reason(**{**args, "harness_enabled": False})
+            == "harness_switched_off"
+        )
+        assert (
+            chat_sharing_ineligible_reason(**{**args, "session_key": "slack:C1:1790000000.1"})
+            == "origin_not_dashboard"
+        )
+        assert (
+            chat_sharing_ineligible_reason(**{**args, "member_context": True}) == "member_session"
         )
 
     def test_a_kiro_cli_chat_keeps_its_own_process_with_the_preview_on(self):
@@ -343,9 +429,26 @@ class TestPerHarnessSwitches:
     def test_a_stored_true_cannot_switch_on_a_harness_outside_the_table(self):
         from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_harness_enabled
 
-        cfg = self._cfg({ACP_BACKEND_CLAUDE: True, ACP_BACKEND_KIRO: True})
-        assert chat_runtime_sharing_harness_enabled(cfg, ACP_BACKEND_CLAUDE) is False
+        cfg = self._cfg({ACP_BACKEND_OPENCODE: True, ACP_BACKEND_KIRO: True})
+        assert chat_runtime_sharing_harness_enabled(cfg, ACP_BACKEND_OPENCODE) is False
         assert chat_runtime_sharing_harness_enabled(cfg, ACP_BACKEND_KIRO) is False
+
+    def test_claude_is_off_until_its_switch_is_stored_true(self):
+        from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_harness_enabled
+
+        assert chat_runtime_sharing_harness_enabled(self._cfg({}), ACP_BACKEND_CLAUDE) is False
+        assert chat_runtime_sharing_harness_enabled(self._cfg(None), ACP_BACKEND_CLAUDE) is False
+        on = self._cfg({ACP_BACKEND_CLAUDE: True})
+        assert chat_runtime_sharing_harness_enabled(on, ACP_BACKEND_CLAUDE) is True
+
+    def test_goose_is_off_until_its_switch_is_stored_true(self):
+        from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_harness_enabled
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_GOOSE
+
+        assert chat_runtime_sharing_harness_enabled(self._cfg({}), ACP_BACKEND_GOOSE) is False
+        assert chat_runtime_sharing_harness_enabled(self._cfg(None), ACP_BACKEND_GOOSE) is False
+        on = self._cfg({ACP_BACKEND_GOOSE: True})
+        assert chat_runtime_sharing_harness_enabled(on, ACP_BACKEND_GOOSE) is True
 
     def test_codex_is_off_until_its_switch_is_stored_true(self):
         from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_harness_enabled
@@ -359,13 +462,23 @@ class TestPerHarnessSwitches:
         from kiro_crew.config.loader_builders import _chat_runtime_sharing_harnesses
         from kiro_crew.config.sections import AgentConfig
 
-        assert AgentConfig().chat_runtime_sharing_harnesses == {"kas": True, "codex": False}
+        defaults = {
+            "kas": True,
+            "codex": False,
+            "claude": False,
+            "goose": False,
+            "deepseek": False,
+        }
+        assert AgentConfig().chat_runtime_sharing_harnesses == defaults
         assert _chat_runtime_sharing_harnesses({"kas": False, "codex": True, "kiro": True}) == {
             "kas": False,
             "codex": True,
+            "claude": False,
+            "goose": False,
+            "deepseek": False,
         }
-        assert _chat_runtime_sharing_harnesses({"kas": 0}) == {"kas": True, "codex": False}
-        assert _chat_runtime_sharing_harnesses("x") == {"kas": True, "codex": False}
+        assert _chat_runtime_sharing_harnesses({"kas": 0}) == defaults
+        assert _chat_runtime_sharing_harnesses("x") == defaults
 
     def test_only_table_harnesses_are_writable_from_the_dashboard(self):
         from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG
@@ -455,6 +568,16 @@ class TestTheRefusalNamesItsBranch:
     )
     def test_each_refusal_names_its_own_branch(self, overrides, reason):
         assert self._ask(**overrides) == reason
+
+    def test_a_desktop_agent_chat_is_refused(self, monkeypatch):
+        """Its KAS process keeps the desktop tools loaded for every session on it."""
+        from kiro_crew.computer_use.desktop_agent import identity
+
+        monkeypatch.setattr(identity, "is_desktop_chat_key", lambda key: key == "dashboard:orb")
+        kas = {"backend": ACP_BACKEND_KAS}
+        assert self._ask(session_key="dashboard:orb", **kas) == "desktop_agent_chat"
+        assert self._ask(**kas) == ""
+        assert self._ask(session_key="dashboard:orb", backend=ACP_BACKEND_CLAUDE) == ""
 
     def test_a_member_session_is_refused(self):
         """A crew-member session keeps its own process: member memory and
@@ -585,7 +708,6 @@ class TestChatRuntimeKey:
             ("extra_env", {"A": "9"}),
             ("acp_backend", "kas"),
             ("memory_mode", "incognito"),
-            ("shared_scratch", Path("/scratch/tree-a")),
             ("mcp_gateway_overlay", "/overlay/a.json"),
             ("mcp_gateway_socket", "/run/gw.sock"),
             ("model", "some-model-id"),
@@ -1157,13 +1279,15 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
         start_src = Path(start_mod.__file__).read_text(encoding="utf-8")
         # BOTH placements go through the one confirming body: the cold start and
         # the rebuild after the runtime died during resume.
-        assert "await share.place(_found_shared_runtime)" in start_src
-        assert "await share.replace_dead(_found_shared_runtime)" in start_src
+        assert "await share.place(_found_shared_runtime, self._shared_scratch)" in start_src
+        assert "await share.replace_dead(_found_shared_runtime, self._shared_scratch)" in start_src
         source = Path(share_mod.__file__).read_text(encoding="utf-8")
         replace = source[
             source.index("async def replace_dead(") : source.index("async def abandon(")
         ]
-        assert "await self.place(spawn)" in replace, "the rebuild skips the confirmation"
+        assert (
+            "await self.place(spawn, recorded_scratch)" in replace
+        ), "the rebuild skips the confirmation"
         read = source[
             source.index("async def _read_confirmation(") : source.index("async def _admit_joiner(")
         ]
@@ -1172,6 +1296,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
             "pre_spawn_identity(self._identity_reader)",
             "_forward_ssh_auth_sock, self._sandbox_mode",
             "effective_sandbox_mode, self._sandbox_mode",
+            "asyncio.to_thread(self._read_backend_settings)",
         ):
             assert reread in read, f"the placement no longer re-reads {reread!r} after acquiring"
         # The comparison and its fail-closed era rule live in ``place``; their
@@ -1188,8 +1313,9 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
         import ast
 
         tree = ast.parse(source)
+        # The confirming loop is ``_place``, which ``place`` wraps.
         placement = next(
-            n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "place"
+            n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_place"
         )
         for node in ast.walk(placement):
             if not isinstance(node, ast.If):
@@ -1281,7 +1407,7 @@ class TestAJoinerPassesForkGovernance:
     """A session that JOINS a live shared runtime must pass the same fork-governance
     admission gate the spawn path runs.
 
-    ``_spawn_chat_runtime`` runs ``require_fork_governance`` inside ``spawn()`` (the
+    The spawn path runs ``require_fork_governance`` inside ``spawn()`` (the
     harness spawn path), so a FOUNDER is already admitted. A JOINER lands on an
     existing runtime WITHOUT spawning, so without an explicit check it never passes
     the gate. The hole is reachable in ordinary operation: a fork whose governance
@@ -1768,10 +1894,13 @@ class TestTheCodexSpawnEnvIsCoveredByTheKey:
     """codex adds env at spawn that ``extra_env`` does not carry; none of it varies
     between two chats that share a key.
 
-    ``DISABLE_MCP_CONFIG_FILTERING`` and ``CODEX_ACP_EXTERNAL_SANDBOX`` are constants.
-    ``CODEX_CONFIG`` (every configured MCP server disabled) is set only for the
-    background agent, and ``agent`` is a key field, so a background spawn and a chat
-    spawn can never be one process. ``CODEX_HOME`` reaches the child from the
+    ``DISABLE_MCP_CONFIG_FILTERING`` is a constant. ``CODEX_ACP_EXTERNAL_SANDBOX``, with
+    the terminal switch in ``CODEX_CONFIG``, follows a setting that is a field of the key.
+    ``CODEX_CONFIG`` turns Codex's ``update_plan`` tool on for every spawn; its
+    ``mcp_servers`` table (every configured MCP server disabled) is added only for the
+    background agent and for a spec that mounts nothing. ``agent`` and
+    ``spec_generation`` are key fields on codex, so neither spawn can be one process
+    with a chat. ``CODEX_HOME`` reaches the child from the
     gateway's environment or ``agent.env``, which the key already holds.
     """
 
@@ -1784,7 +1913,7 @@ class TestTheCodexSpawnEnvIsCoveredByTheKey:
         CodexHarness().apply_spawn_env(second)
         assert first == second
         assert first["DISABLE_MCP_CONFIG_FILTERING"] == "true"
-        assert "CODEX_CONFIG" not in first
+        assert json.loads(first["CODEX_CONFIG"]) == {"tools": {"update_plan": {"enabled": True}}}
 
     def test_the_background_override_cannot_reach_a_chat_key(self):
         from kiro_crew.session_parts.policy import BACKGROUND_AGENT
@@ -1826,7 +1955,7 @@ class FakeHandle:
     async def destroy(self) -> None:
         self.destroyed += 1
 
-    async def cancel(self) -> None:
+    async def cancel(self, *, recovery: bool = False) -> None:
         self.cancelled += 1
 
 

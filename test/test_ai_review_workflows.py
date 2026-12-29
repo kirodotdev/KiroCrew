@@ -218,11 +218,12 @@ _READINESS_ADMISSION_CASES = [
     # A re-run is the only monitored start no other event covers.
     ("workflow_run", "pull_request", "CI", 2, True),
     ("workflow_run", "pull_request", "Internal Content Scan Gate", 3, True),
-    # The two lanes that start on `labeled`/`unlabeled`, which
+    # The three lanes that start on `labeled`/`unlabeled`, which
     # `pull_request_target` does not subscribe to, are exempt on a first
     # attempt as well.
     ("workflow_run", "pull_request", "Issue Gate", 1, True),
     ("workflow_run", "pull_request", "Security Scope Review", 1, True),
+    ("workflow_run", "pull_request", "PR Policy", 1, True),
     # `dynamic` and the Sensitive Change Review approval run are admitted on a
     # FIRST attempt, so the concurrency suffix has to call them `hold` too.
     ("workflow_run", "dynamic", "CodeQL", 1, True),
@@ -278,8 +279,8 @@ class TestPrReadiness:
         # authoritative FALSIFICATION pass whose primary job is to KILL
         # candidates, not extend them. The two passes are separate STEPS so a
         # fresh Bedrock session can be minted between them.
-        assert "- name: GPT 6.1 review (discovery pass)" in workflow
-        assert "- name: GPT 6.1 review (falsification pass)" in workflow
+        assert "- name: GPT 6.2 review (discovery pass)" in workflow
+        assert "- name: GPT 6.2 review (falsification pass)" in workflow
         assert workflow.index("(discovery pass)") < workflow.index("(falsification pass)")
         assert "for pass in 1 2; do" not in workflow
         assert "for pass in 1 2 3; do" not in workflow
@@ -375,12 +376,12 @@ class TestPrReadiness:
     def test_gpt_review_uses_only_falsification_pass_for_comment_and_gate(self) -> None:
         workflow = _workflow("codex-review.yml")
         discovery_step = workflow[
-            workflow.index("- name: GPT 6.1 review (discovery pass)") : workflow.index(
-                "- name: GPT 6.1 review (falsification pass)"
+            workflow.index("- name: GPT 6.2 review (discovery pass)") : workflow.index(
+                "- name: GPT 6.2 review (falsification pass)"
             )
         ]
         review_step = workflow[
-            workflow.index("- name: GPT 6.1 review (falsification pass)") : workflow.index(
+            workflow.index("- name: GPT 6.2 review (falsification pass)") : workflow.index(
                 "- name: Redact credential shapes from review output"
             )
         ]
@@ -408,10 +409,11 @@ class TestPrReadiness:
         """
         lanes = {
             "codex-review.yml": 3,
-            "claude-review.yml": 2,
+            # Discovery, its resume when it ends without a marker, validation.
+            "claude-review.yml": 3,
             "fork-gpt-review.yml": 3,
-            # Discovery, validation, and validation's rate-limit retry.
-            "fork-opus-review.yml": 3,
+            # Discovery, its resume, validation, and validation's rate-limit retry.
+            "fork-opus-review.yml": 4,
             "security-scope-review.yml": 1,
             "fork-security-scope-review.yml": 1,
         }
@@ -422,7 +424,7 @@ class TestPrReadiness:
                 uses, run = step.get("uses") or "", step.get("run") or ""
                 if "configure-aws-credentials" in uses:
                     creds.append(i)
-                elif "claude-code-action" in uses or 'timeout "$PASS_WALL"' in run:
+                elif "claude-code-action" in uses or 'gpt_call "pass ' in run:
                     calls.append((i, step.get("name")))
             return creds, calls
 
@@ -467,7 +469,7 @@ class TestPrReadiness:
         for name in ("codex-review.yml", "fork-gpt-review.yml"):
             workflow = _workflow(name)
             assert "PASS_WALL: 55m" in workflow
-            assert workflow.count('timeout "$PASS_WALL" \\') == 2
+            assert workflow.count('"$PASS_WALL" \\') == 2
 
     def test_no_workspace_write_can_follow_a_pr_planted_symlink(self) -> None:
         """`: > name` follows a symlink and truncates its TARGET. These lanes
@@ -521,7 +523,7 @@ class TestPrReadiness:
         source = tmp_path / "source.md"
         source.write_bytes("AéB".encode())
 
-        for step_name in ("GPT 6.1 review (falsification pass)",):
+        for step_name in ("GPT 6.2 review (falsification pass)",):
             script = _step_script(workflow, step_name)
             function = _shell_function(script, "truncate_utf8")
             result = subprocess.run(
@@ -635,7 +637,7 @@ class TestPrReadiness:
             "issue-gate.yml|Issue Gate",
             "dynamic/github-code-scanning/codeql|CodeQL",
             "claude-review.yml|Opus 5.5 Review",
-            "codex-review.yml|GPT 6.1 Review",
+            "codex-review.yml|GPT 6.2 Review",
             "design-review.yml|Design Review",
         ):
             assert workflow_name in workflow
@@ -657,7 +659,6 @@ class TestPrReadiness:
         assert "edited" not in types("code-review.yml")
         assert "pull_request.title" not in code_review
         assert "pull_request.body" not in code_review
-        # fix_loop_metrics reads code-review.yml runs as proof PR Hygiene ran.
         assert types("code-review.yml") <= types("pr-hygiene.yml")
         assert "edited" in types("pr-hygiene.yml")
 
@@ -694,7 +695,7 @@ class TestPrReadiness:
         # the fourth is the triggering workflow (Fast Gate) whose newest run +
         # attempt defines "current".
         assert '"checkrun:Opus 5.5 Review|Opus 5.5 Review|opus-pr-|fast-gate.yml"' in workflow
-        assert '"checkrun:GPT 6.1 Review|GPT 6.1 Review|gpt-pr-|fast-gate.yml"' in workflow
+        assert '"checkrun:GPT 6.2 Review|GPT 6.2 Review|gpt-pr-|fast-gate.yml"' in workflow
         assert '"checkrun:Design Review|Design Review|design-pr-|fast-gate.yml"' in workflow
         assert '"checkrun:UX Review|UX Review|ux-pr-|fast-gate.yml"' in workflow
         # One read of the head's check-runs serves all seven lanes; the
@@ -702,7 +703,7 @@ class TestPrReadiness:
         assert "commits/$SHA/check-runs?per_page=100" in workflow
         assert "check-runs?check_name=$enc" not in workflow
         # No blanket fork skip and no maintainer-review verdict.
-        assert '"GPT 6.1 Review (fork PR)"' not in workflow
+        assert '"GPT 6.2 Review (fork PR)"' not in workflow
         assert 'state="maintainer_review"' not in workflow
         assert "AI reviews could not run" not in workflow
         # The Stage-2 fork reviewers are not in the trigger allowlist: a
@@ -710,7 +711,7 @@ class TestPrReadiness:
         # never resolves to a pull request. Their verdict lands through Fast Gate
         # and the 15-minute sweep, which re-fires by PR number.
         assert "      - Fork Opus 5.5 Review" not in workflow
-        assert "      - Fork GPT 6.1 Review" not in workflow
+        assert "      - Fork GPT 6.2 Review" not in workflow
         assert "      - Fork Internal Content Scan" not in workflow
         assert "github.event.workflow_run.event == 'workflow_run'\n" not in workflow
         # The check-run specs above are what read a fork lane's verdict, and
@@ -817,6 +818,16 @@ class TestPrReadiness:
         # silently dropping the trigger.
         approval = yaml.safe_load(_workflow("sensitive-change-review-approval.yml"))
         required.add(approval["name"])
+        # The GPT lane's name before it was renamed: a re-run of an older run
+        # keeps it, and that run's start must still hold readiness.
+        required.add("GPT 6.1 Review")
+        # The one lane deliberately not subscribed: Sensitive Change Review
+        # runs on `pull_request_target`, whose events readiness already hears,
+        # and the re-run a comment or review requests is made with
+        # GITHUB_TOKEN, which starts no `workflow_run` (see pr-readiness.yml).
+        sensitive = yaml.safe_load(_workflow("sensitive-change-review.yml"))
+        assert "pull_request_target" in (sensitive.get("on") or sensitive[True])
+        required.discard(sensitive["name"])
 
         readiness = yaml.safe_load(_workflow("pr-readiness.yml"))
         readiness_on = readiness.get("on") or readiness[True]
@@ -946,12 +957,12 @@ class TestPrReadiness:
     def test_the_exempt_lanes_are_the_only_ones_pull_request_target_cannot_hear(
         self,
     ) -> None:
-        # Why the exemption list is two lanes and not three. A monitored lane
-        # needs an attempt-1 exemption only when its first attempt starts on a
+        # Why the exemption list is these three lanes. A monitored lane needs
+        # an attempt-1 exemption only when its first attempt starts on a
         # pull-request activity type this workflow's own `pull_request_target`
         # trigger does not subscribe to. Enumerate that from the workflow files
-        # rather than trusting the two names, so adding `labeled` to a third
-        # lane fails here instead of silently losing its first hold.
+        # rather than trusting the names, so adding `labeled` to a fourth lane
+        # fails here instead of silently losing its first hold.
         readiness = yaml.safe_load(_workflow("pr-readiness.yml"))
         readiness_on = readiness.get("on") or readiness[True]
         heard = set(readiness_on["pull_request_target"]["types"])
@@ -973,7 +984,7 @@ class TestPrReadiness:
             if types - heard:
                 unheard.add(str(doc["name"]))
 
-        assert unheard == {"Issue Gate", "Security Scope Review"}, (
+        assert unheard == {"Issue Gate", "Security Scope Review", "PR Policy"}, (
             "the attempt-1 exemption list in the job gate and the concurrency "
             f"key must name exactly these lanes: {sorted(unheard)}"
         )

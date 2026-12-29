@@ -122,8 +122,11 @@ class TestCommandSpec:
             "compact",
             "model",
             "agent",
+            "temporary",
+            "incognito",
             "status",
             "sessions",
+            "bot",
             "link",
             "unlink",
             "stop",
@@ -144,15 +147,22 @@ def _rows_by_name() -> dict[str, dict]:
     return {row["name"]: row for row in application_command_payload()}
 
 
+def _slash_rows() -> list[dict]:
+    """The payload's slash rows; the message command follows them."""
+    return [row for row in application_command_payload() if row.get("type") == _CHAT_INPUT]
+
+
 class TestApplicationCommandPayload:
-    def test_one_row_per_spec_row_in_order(self) -> None:
+    def test_one_slash_row_per_spec_row_in_order_then_the_message_command(self) -> None:
         assert [row["name"] for row in application_command_payload()] == [
-            name for name, _ in COMMAND_SPEC
+            *(name for name, _ in COMMAND_SPEC),
+            dc.MESSAGE_COMMAND_NAME,
         ]
 
-    def test_every_row_is_a_chat_input_command_in_both_contexts(self) -> None:
-        for row in application_command_payload():
-            assert row.get("type") == _CHAT_INPUT, row["name"]
+    def test_every_slash_row_is_a_chat_input_command_in_both_contexts(self) -> None:
+        rows = application_command_payload()
+        assert [row["name"] for row in _slash_rows()] == [row["name"] for row in rows[:-1]]
+        for row in rows:
             assert row.get("contexts") == _CONTEXTS, row["name"]
 
     def test_deprecated_dm_permission_is_never_emitted(self) -> None:
@@ -162,20 +172,31 @@ class TestApplicationCommandPayload:
     def test_every_row_is_locally_valid(self) -> None:
         # Discord rejects the whole array on one bad row, so validity is a
         # per-row property, not a property of the array as a whole.
-        for row in application_command_payload():
+        for row in _slash_rows():
             assert _APP_COMMAND_NAME_RE.match(row["name"])
             assert 1 <= len(row["description"]) <= _APP_COMMAND_DESC_LIMIT
 
     def test_options_only_where_an_argument_is_taken(self) -> None:
         rows = _rows_by_name()
-        assert {name for name, row in rows.items() if row.get("options")} == {"sessions", "agent"}
+        assert {name for name, row in rows.items() if row.get("options")} == {
+            "sessions",
+            "agent",
+            "bot",
+            "model",
+        }
 
-    @pytest.mark.parametrize("name,option", [("sessions", "query"), ("agent", "name")])
-    def test_free_text_options(self, name: str, option: str) -> None:
+    @pytest.mark.parametrize(
+        "name,option",
+        [("sessions", "query"), ("agent", "name"), ("bot", "name"), ("model", "name")],
+    )
+    def test_free_text_options_with_type_ahead(self, name: str, option: str) -> None:
+        # Discord refuses a row carrying both a fixed choice list and
+        # autocomplete, so the matches come only from the autocomplete answer.
         (opt,) = _rows_by_name()[name]["options"]
         assert opt["name"] == option
         assert opt["type"] == _OPTION_STRING
         assert opt["required"] is False
+        assert opt["autocomplete"] is True
         assert "choices" not in opt
 
     def test_every_option_is_locally_valid(self) -> None:
@@ -202,11 +223,11 @@ class TestApplicationCommandPayload:
             "COMMAND_SPEC",
             (("new", "Start a fresh conversation"), ("Bad Name", "x"), ("empty", "")),
         )
-        assert [row["name"] for row in application_command_payload()] == ["new"]
+        assert [row["name"] for row in _slash_rows()] == ["new"]
 
     def test_overlong_description_is_truncated(self, monkeypatch) -> None:
         monkeypatch.setattr(dc, "COMMAND_SPEC", (("new", "x" * 140),))
-        (row,) = application_command_payload()
+        (row,) = _slash_rows()
         assert len(row["description"]) == _APP_COMMAND_DESC_LIMIT
 
     def test_payload_rows_are_copies(self) -> None:

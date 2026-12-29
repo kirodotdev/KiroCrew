@@ -6,7 +6,7 @@
  * with its own flags (`g` is implied), and an optional id the app uses to switch the
  * pattern off (`ctx.setTextPatternsOff`). The core wraps each match in a hoverable
  * `<span data-link-preview-text>` (never a link); on hover the provider gets the
- * matched `text`.
+ * matched `text`, and on a touch screen a tap does the same.
  *
  * Safe by construction rather than by inspection. No static check can prove an
  * arbitrary regex cheap, so the patterns never run on the dashboard's thread:
@@ -30,6 +30,7 @@
 import textPatternWorkerUrl from './textPatternWorker.ts?worker&url'
 import { workerUrlWithBuildKey } from '../utils/workerCacheKey'
 import { MAX_SCAN_SUBJECT, type FromWorker, type ScanHit, type ScanPattern, type ToWorker } from './textPatternScan'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Mirrors `MAX_LINK_PREVIEW_TEXT_PATTERNS` / `_LEN` in `apps/manifest_contributes.py`. */
 export const MAX_TEXT_PATTERNS = 16
@@ -38,7 +39,9 @@ export const MAX_TEXT_PATTERN_LEN = 200
 export const SCAN_BUDGET_MS = 250
 /** A worker that has not started a batch by then never will (it failed to load). */
 export const WORKER_START_TIMEOUT_MS = 5000
-/** Flags an entry may carry, besides the implied `g`. Mirrors `_TEXT_PATTERN_FLAGS_RE`. */
+/** Flags an entry may carry, besides the implied `g`. Mirrors `_TEXT_PATTERN_FLAGS_RE`.
+ *  Three distinct letters at most, so `usable` refuses a longer value before this
+ *  runs: its no-repeat lookahead is quadratic in the value's length. */
 const FLAGS_RE = /^(?!.*(.).*\1)[giu]*$/
 const STORE_PREFIX = 'kirocrew:link-preview-text-off:'
 /** Answers kept. Past this no new text is scanned (it stays plain): clearing the
@@ -153,7 +156,7 @@ function recompute(): void {
  *  it matches the empty string is the worker's to find out (`scanTexts`), since
  *  that test runs the pattern. */
 function usable(source: string, flags: string): boolean {
-  if (!source || source.length > MAX_TEXT_PATTERN_LEN || !FLAGS_RE.test(flags)) return false
+  if (!source || source.length > MAX_TEXT_PATTERN_LEN || flags.length > 3 || !FLAGS_RE.test(flags)) return false
   try {
     void new RegExp(source, flags)
     return true
@@ -187,7 +190,7 @@ export function setLinkPreviewTextPatterns(
 /**
  * The app's own switch (`ctx.setTextPatternsOff`): which of its pattern ids are off
  * now. Remembered across page loads, so the first paint after a reload already
- * matches the app's settings although its module only loads on the first hover.
+ * matches the app's settings although its module only loads on the first hover or tap.
  */
 export function setTextPatternsOff(appName: string, ids: readonly string[]): void {
   const clean = [...new Set(ids.filter((x) => typeof x === 'string'))].sort()
@@ -334,9 +337,11 @@ export function setTextPatternWorkerFactoryForTest(factory?: WorkerFactory): voi
   makeWorker = factory ?? defaultWorker
 }
 
-/** Test-only. */
-export function resetTextPatternsForTest(): void {
+/** Test seam: the state at load. Storage is kept, so an app's saved off list is
+ *  read again; the generation and batch numbers only move forward, as on every change. */
+export function __resetTextPatternsForTests(): void {
   stopWorker()
+  makeWorker = defaultWorker
   declared = []
   active = []
   appliedKey = ''
@@ -348,6 +353,13 @@ export function resetTextPatternsForTest(): void {
   overrunLogged = false
   workerUnavailable = false
   reportedOff.clear()
+  generation += 1
+}
+registerModuleStateReset(__resetTextPatternsForTests)
+
+/** Test-only: the state at load, with every app's saved off list removed from storage. */
+export function resetTextPatternsForTest(): void {
+  __resetTextPatternsForTests()
   try {
     for (let i = window.localStorage.length - 1; i >= 0; i--) {
       const k = window.localStorage.key(i)
@@ -356,5 +368,4 @@ export function resetTextPatternsForTest(): void {
   } catch {
     // no storage in this environment
   }
-  generation += 1
 }

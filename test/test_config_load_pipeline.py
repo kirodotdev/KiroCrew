@@ -12,6 +12,8 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import math
+import sys
 import types
 from pathlib import Path
 
@@ -21,6 +23,8 @@ from kiro_crew.config import loader, sections
 
 _LOGGER = "kiro_crew.config.loader"
 _REAL_CONFIG = loader.KiroCrewConfig
+#: The largest ``slack.observe_ttl_hours`` whose value in seconds is still a float.
+_LARGEST_OBSERVE_TTL_HOURS = sys.float_info.max / 3600
 
 #: Section fields whose empty-section build differs from the bare dataclass ON
 #: PURPOSE, although both start from the field default. Each value is the reason;
@@ -177,15 +181,14 @@ class TestBuildConfig:
             (section, f.name) for section, dto in _section_fields() for f in dataclasses.fields(dto)
         }
 
-    @pytest.mark.parametrize(
-        ("stamp", "expected"), [("nightly", True), ("stable", False), ("", False)]
-    )
-    def test_kas_bundle_takes_the_build_default(self, tmp_path, monkeypatch, stamp, expected):
+    @pytest.mark.parametrize("stamp", ["nightly", "stable", ""])
+    def test_kas_bundle_loads_off_when_unset_on_every_build(self, tmp_path, monkeypatch, stamp):
+        # Unset loads off on every build: the setting is never a build preference.
         from kiro_crew import build_channel
 
         monkeypatch.setattr(build_channel, "_BAKED_BUILD_CHANNEL", stamp)
         agent = loader.build_config(_document(tmp_path, {"agent": {}})).agent
-        assert agent.kas_bundle is expected
+        assert agent.kas_bundle is False
 
     def test_it_performs_no_config_file_io(self, tmp_path, monkeypatch):
         def refuse(*_args, **_kwargs):
@@ -295,6 +298,30 @@ class TestBuildConfig:
             loader.ExternalRegistryConfig(repo="fixture/repo", branch="mainline")
         ]
 
+    def test_a_jira_auth_entry_keeps_its_custom_field_list_even_when_empty(self, tmp_path, caplog):
+        rows = [
+            {
+                "host": "a.example",
+                "custom_fields": [
+                    " customfield_1 ",
+                    "customfield_1",
+                    "customfield_2,-comment",
+                    "customfield_x",
+                    "customfield_\u00b2",
+                    "Acceptance Criteria",
+                    "-comment",
+                    7,
+                    "",
+                ],
+            },
+            {"host": "b.example", "custom_fields": []},
+            {"host": "c.example", "custom_fields": None},
+        ]
+        caplog.set_level(logging.WARNING, logger=_LOGGER)
+        cfg = loader.build_config(_document(tmp_path, {"dashboard": {"jira_auth": rows}}))
+        assert [e.custom_fields for e in cfg.dashboard.jira_auth] == [["customfield_1"], [], None]
+        assert "'Acceptance Criteria'" in caplog.text
+
     def test_an_omitted_pool_size_reads_the_constant_at_call_time(self, tmp_path, monkeypatch):
         monkeypatch.setattr(loader, "DEFAULT_POOL_SIZE", 3)
         assert loader.build_config(_document(tmp_path, {"session": {}})).session.pool_size == 3
@@ -400,7 +427,7 @@ class TestReadConfigDocument:
         assert doc.base_shadow == {"agent": {"model": "base", "streaming": False}}
 
     def test_only_a_disk_read_finds_an_adoptable_default(self, config_home, monkeypatch):
-        _write(config_home / "config.json", {"agent": {"subagent_timeout_secs": 1800}})
+        _write(config_home / "config.json", {"agent": {"chat_turn_timeout_secs": 7200}})
         stats: list[tuple] = []
         real = loader._config_fingerprint
 
@@ -411,7 +438,7 @@ class TestReadConfigDocument:
         monkeypatch.setattr(loader, "_config_fingerprint", counting)
         first = loader.read_config_document()
         second = loader.read_config_document()
-        assert [e.dotted_key for e in first.adoptable] == ["agent.subagent_timeout_secs"]
+        assert [e.dotted_key for e in first.adoptable] == ["agent.chat_turn_timeout_secs"]
         assert second.adoptable == []
         assert second.data == first.data
         assert second.content_digest == first.content_digest
@@ -470,8 +497,54 @@ class TestReadConfigDocument:
                 {"agent": {"max_channels": 9}},
                 "AgentConfig.max_channels = 9 is outside its allowed range; using 5",
             ),
+            (
+                {"messaging": {"idle_reset_minutes": -5}},
+                "MessagingConfig.idle_reset_minutes = -5 is outside its allowed range; using 0",
+            ),
+            # Out of 0..23 is "off", not the nearest hour.
+            (
+                {"messaging": {"daily_reset_hour": 30}},
+                "MessagingConfig.daily_reset_hour = 30 is outside its allowed range; using -1",
+            ),
+            (
+                {"agent": {"session_start_concurrency": 500}},
+                "AgentConfig.session_start_concurrency = 500 is outside its allowed range;"
+                " using 64",
+            ),
+            (
+                {"agent": {"cold_start_concurrency": 40}},
+                "AgentConfig.cold_start_concurrency = 40 is outside its allowed range; using 32",
+            ),
+            (
+                {"discord": {"soft_threshold_pct": 150}},
+                "DiscordConfig.soft_threshold_pct = 150 is outside its allowed range; using 100",
+            ),
+            # A soft threshold above the hard one is pulled down to it; hard is in range.
+            (
+                {"wecom": {"soft_threshold_pct": 150, "hard_threshold_pct": 10}},
+                "WeComConfig.soft_threshold_pct = 150 is outside its allowed range; using 10",
+            ),
+            # A list entry, keyed by its position rather than its group id.
+            (
+                {"whatsapp": {"groups": [{"jid": "g1@g.us", "cooldown_s": -3}]}},
+                "WhatsAppConfig.groups[0].cooldown_s = -3 is outside its allowed range; using 0",
+            ),
         ],
-        ids=["own-coercer", "crew-record", "map-values", "own-fallback", "floor", "post-init"],
+        ids=[
+            "own-coercer",
+            "crew-record",
+            "map-values",
+            "own-fallback",
+            "floor",
+            "post-init",
+            "idle-reset-floor",
+            "daily-reset-off",
+            "start-width",
+            "cold-start-width",
+            "soft-threshold-range",
+            "threshold-pair",
+            "whatsapp-group-cooldown",
+        ],
     )
     def test_a_value_clamped_outside_a_bounded_read_is_reported(
         self, config_home, caplog, document, line
@@ -482,6 +555,77 @@ class TestReadConfigDocument:
         assert [r.getMessage() for r in caplog.records if "allowed range" in r.getMessage()] == [
             f"Config: {line}"
         ]
+
+    def test_in_range_values_of_those_keys_load_as_written_and_log_nothing(
+        self, config_home, caplog
+    ):
+        caplog.set_level(logging.WARNING, logger=_LOGGER)
+        _write(
+            config_home / "config.json",
+            {
+                "messaging": {"idle_reset_minutes": 30, "daily_reset_hour": -1},
+                "agent": {"session_start_concurrency": "auto", "cold_start_concurrency": 8},
+                "wecom": {"soft_threshold_pct": 70, "hard_threshold_pct": 90},
+                "whatsapp": {"groups": [{"jid": "g1@g.us", "cooldown_s": 60}]},
+            },
+        )
+        cfg = loader.build_config(loader.read_config_document())
+        assert (cfg.messaging.idle_reset_minutes, cfg.messaging.daily_reset_hour) == (30, -1)
+        assert (cfg.agent.session_start_concurrency, cfg.agent.cold_start_concurrency) == (
+            "auto",
+            8,
+        )
+        assert (cfg.wecom.soft_threshold_pct, cfg.wecom.hard_threshold_pct) == (70, 90)
+        assert [g["cooldown_s"] for g in cfg.whatsapp.groups] == [60]
+        assert not [r for r in caplog.records if "allowed range" in r.getMessage()]
+
+    @pytest.mark.parametrize(
+        "stored",
+        [1e305, math.nextafter(_LARGEST_OBSERVE_TTL_HOURS, math.inf)],
+        ids=["1e305", "one-step-past-the-largest"],
+    )
+    def test_an_observe_ttl_too_large_for_seconds_loads_the_default(
+        self, config_home, caplog, stored
+    ):
+        """Gateway setup and the live apply read ``int(hours * 3600)``, which raises
+        once the product passes the largest float: such a value loads as the default."""
+        caplog.set_level(logging.WARNING, logger=_LOGGER)
+        _write(config_home / "config.json", {"slack": {"observe_ttl_hours": stored}})
+        cfg = loader.build_config(loader.read_config_document())
+        default = loader.KiroCrewConfig().observe_ttl_hours
+        assert cfg.observe_ttl_hours == default
+        assert int(cfg.observe_ttl_hours * 3600) == int(default * 3600)
+        assert [r.getMessage() for r in caplog.records if "allowed range" in r.getMessage()] == [
+            f"Config: KiroCrewConfig.observe_ttl_hours = {stored!r} is outside its allowed range;"
+            f" using {default!r}"
+        ]
+
+    @pytest.mark.parametrize(
+        ("stored", "loaded", "warns"),
+        [
+            (24, 24.0, False),
+            (0, 0.0, False),
+            (4.9e304, 4.9e304, False),
+            (_LARGEST_OBSERVE_TTL_HOURS, _LARGEST_OBSERVE_TTL_HOURS, False),
+            (-5, 0.0, True),
+            (float("nan"), None, False),
+            (float("inf"), None, False),
+            (10**400, None, False),
+        ],
+        ids=["day", "zero", "4.9e304", "largest", "negative", "nan", "infinity", "huge-int"],
+    )
+    def test_observe_ttl_values_that_convert_to_seconds_load_as_before(
+        self, config_home, caplog, stored, loaded, warns
+    ):
+        """``None`` is the default: what NaN, Infinity and an int no float holds load as."""
+        caplog.set_level(logging.WARNING, logger=_LOGGER)
+        _write(config_home / "config.json", {"slack": {"observe_ttl_hours": stored}})
+        cfg = loader.build_config(loader.read_config_document())
+        expected = loader.KiroCrewConfig().observe_ttl_hours if loaded is None else loaded
+        assert cfg.observe_ttl_hours == expected
+        int(cfg.observe_ttl_hours * 3600)
+        clamped = [r for r in caplog.records if "observe_ttl_hours" in r.getMessage()]
+        assert bool(clamped) is warns
 
 
 # persist_write_back and the whole load.
@@ -528,6 +672,42 @@ class TestPersistWriteBack:
         cfg = loader.build_config(doc)
         loader.persist_write_back(cfg, doc)
         assert list(config_home.iterdir()) == []
+
+    def test_an_overlay_only_home_keeps_its_seeded_crew_and_writes_nothing(
+        self, config_home, caplog, monkeypatch
+    ):
+        """``kirocrew config set --local`` on a fresh home writes the overlay alone.
+
+        As for a home with no file at all, a plain read creates no ``config.json``,
+        so no write-back is attempted: one would fail to back up the absent file and
+        warn on every load.
+        """
+        caplog.set_level(logging.WARNING, logger=_LOGGER)
+        _write(config_home / "config.local.json", {"timezone": "UTC"})
+        write = loader._persist_config_migration
+        attempts: list[frozenset] = []
+
+        def recording(path, pending, **kwargs):
+            attempts.append(frozenset(pending))
+            return write(path, pending, **kwargs)
+
+        monkeypatch.setattr(loader, "_persist_config_migration", recording)
+
+        loaded = [loader.KiroCrewConfig.load() for _ in range(3)]
+
+        assert attempts == [], f"{len(attempts)} write-back attempts in 3 loads"
+        # Only the write-back's own warning counts: the loader may also warn about
+        # the overlay's file mode, which reads as 666 on Windows.
+        failed = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == _LOGGER and r.getMessage().startswith("Config write-back failed")
+        ]
+        assert failed == [], f"{len(failed)} write-back warnings in 3 loads: {failed[:1]}"
+        for cfg in loaded:
+            assert (cfg.timezone, cfg.default_agent) == ("UTC", "default")
+            assert cfg.agents["default"].kiro_agent == "kirocrew"
+        assert [p.name for p in config_home.iterdir()] == ["config.local.json"]
 
     def test_a_subclass_load_reads_the_base_config_top_level_defaults(
         self, config_home, monkeypatch

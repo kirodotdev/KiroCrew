@@ -17,8 +17,8 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
-import signal
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -33,7 +33,7 @@ from kiro_crew.env import (
     saved_command_casing,
     spec_path_key,
 )
-from kiro_crew.executors import mcp_probe_executor
+from kiro_crew.executors import mcp_probe_executor, subprocess_executor
 from kiro_crew.mcp_discovery_managed import (
     _MANAGED_SERVER_SUBCOMMANDS,
     _is_first_party_managed_argv,
@@ -44,7 +44,7 @@ from kiro_crew.mcp_discovery_probe_state import (
     MCP_CLIENT_PROTOCOL_VERSION,
     _cache_probe,
     _clear_unresolvable,
-    _get_probe_timeout,
+    _get_local_probe_timeout,
     _probe_cache,
     _sanitize_probe_error,
     _unresolved_error,
@@ -52,14 +52,22 @@ from kiro_crew.mcp_discovery_probe_state import (
     _warn_probe_sandbox_unavailable_once,
     _warn_unresolvable_once,
     downgrade_protocol_version,
+    list_every_page,
+    listed_tool_names,
 )
 from kiro_crew.mcp_discovery_remote import _probe_remote
 from kiro_crew.mcp_discovery_server_info import McpServerInfo
 from kiro_crew.mcp_entry import lists_before_handlers
+from kiro_crew.mcp_gateway.apps import strip_model_hidden_tools
+from kiro_crew.mcp_gateway.backend_mcp_apps import _inject_client_extensions
 from kiro_crew.mcp_gateway.read_limits import resolve_read_buffer_limit
+from kiro_crew.mcp_npm_sign_in import npm_sign_in_hint
+from kiro_crew.mcp_server_policy import policy_refuses
+from kiro_crew.pre_exec_stops import register_force_exit_stop, register_pre_exec_stop
 from kiro_crew.sandbox import (
     CANONICAL_TEMP_KEYS,
     SandboxUnavailableError,
+    app_backend_secret_mask_targets,
     classify_declared_temp_env,
     classify_declared_temp_path,
     create_subprocess_limited,
@@ -115,6 +123,8 @@ _STDERR_READS = 8
 #: How many characters of the redacted text's end an error message carries: a server
 #: prints its start-up warnings first and the reason it stopped last.
 _STDERR_SHOWN_CHARS = 500
+#: A line that opens by naming an error, such as ``Error: no target specified``.
+_ERROR_LINE = re.compile(r"^(?:error|fatal|panic)\b.*", re.IGNORECASE | re.MULTILINE)
 
 
 async def _stderr_text(stream: Any) -> str:
@@ -147,6 +157,18 @@ def _last_lines(text: str, limit: int) -> str:
     shown = text[-limit:]
     _cut, newline, whole = shown.partition("\n")
     return whole if newline else shown
+
+
+def _end_and_cause(text: str, limit: int) -> str:
+    """The end of *text* in *limit* characters, led by its first line that starts as an
+    error when the end leaves that line out: a program that refuses its arguments or its
+    setup says why first and prints its whole usage text after it."""
+    end = _last_lines(text, limit)
+    cause = _ERROR_LINE.search(text)
+    if cause is None or cause.start() >= len(text) - len(end):
+        return end
+    line = cause.group()[: limit // 2]
+    return f"{line}\n…\n{_last_lines(text, limit - len(line) - 3)}"
 
 
 async def _read_stdio_jsonrpc_response(
@@ -239,6 +261,30 @@ async def _read_stdio_jsonrpc_response(
             return parsed
 
 
+#: How long a probe left without an answer waits for the server's process to exit,
+#: so its error can say the server stopped and give the exit code.
+_EXIT_CODE_WAIT_SECS = 1.0
+
+
+async def _stopped_or(proc: Any, still_running: str) -> str:
+    """Why *proc* gave no answer: that it stopped, with its exit code, or *still_running*.
+
+    A server that crashed and one that hangs both leave the probe without a reply;
+    the exit code is what tells a person which one they have. The process gets
+    ``_EXIT_CODE_WAIT_SECS`` to exit; one still running then (a banner flood, or a
+    server that closed its output and went on) keeps *still_running*.
+    """
+    try:
+        code = await asyncio.wait_for(proc.wait(), timeout=_EXIT_CODE_WAIT_SECS)
+    except asyncio.TimeoutError:
+        # ``wait`` also waits for every pipe to close, which a grandchild can hold
+        # open after the process itself has exited.
+        code = proc.returncode
+    if not isinstance(code, int):
+        return still_running
+    return f"the server stopped before it answered (exit code {code})"
+
+
 #: The probe error for a server that listed its tools and then stopped before it
 #: could run one. Its handlers failed to load after the list was written; the
 #: child's stderr tail, appended to this, carries the reason.
@@ -273,7 +319,7 @@ async def _handlers_answer(proc: Any, name: str, skipped: list[str]) -> bool:
     except (BrokenPipeError, ConnectionResetError):
         return False  # the server has already closed its end
     answer = await _read_stdio_jsonrpc_response(
-        proc.stdout, _get_probe_timeout(), name=name, skipped=skipped
+        proc.stdout, _get_local_probe_timeout(), name=name, skipped=skipped
     )
     return answer is not None
 
@@ -371,6 +417,125 @@ def _temp_refusal_records(refused: dict[str, tuple[str, str]]) -> list[dict[str,
     ]
 
 
+def _with_post_scrub_markers(argv: list[str], managed_env: Mapping[str, str]) -> list[str]:
+    """Prefix *argv* with a trusted ``env`` that sets the scrub-listed *managed_env* keys.
+
+    A ``sandbox.min_level`` floor can raise the probe to a tier whose launcher scrubs
+    these keys from the environment it is handed; set as ``env`` assignments they are
+    applied after that scrub, and ``env`` execs the server in place. Returns *argv*
+    unchanged when no trusted ``env`` exists or the server path would read as an
+    assignment.
+    """
+    from kiro_crew.sandbox_argv import _resolve_agent_executable, _unset_env_argv
+    from kiro_crew.sandbox_tiers import _AGENT_DENIED_ENV_KEYS
+
+    env_argv = _unset_env_argv(())
+    server = _resolve_agent_executable(argv[0])
+    if env_argv is None or "=" in server:
+        return argv
+    denied = tuple(_AGENT_DENIED_ENV_KEYS)
+    assignments = [f"{key}={value}" for key, value in managed_env.items() if key.startswith(denied)]
+    return [*env_argv, *assignments, server, *argv[1:]]
+
+
+#: The local server each running check started: its pid and the server's name.
+_RUNNING_CHECKS: dict[int, str] = {}
+#: Holds an entry once the gateway is ending: a check that starts a server then ends it.
+_CHECKS_CLOSED: set[str] = set()
+
+
+def _reap_posix_group(probe_pid: Any, name: str) -> None:
+    """SIGKILL the check's whole process group. Never raises.
+
+    The child was spawned with ``start_new_session=True``, so its pgid is *probe_pid*
+    and the group holds any grandchildren the launcher forked (``npx`` / ``node`` shim ->
+    real MCP server). A leader-only kill, and even a graceful leader exit, leaves those
+    alive: one leaked tree per failed probe per discovery cycle. Race-free even after
+    the leader was reaped: a PID in use as a pgid cannot be recycled while any group
+    member lives, so the signal hits only our group or finds an empty one.
+    ``kill_process_group`` refuses a mock stand-in pid, which must never reach
+    ``killpg(1)`` == init.
+    """
+    try:
+        platform_compat.kill_process_group(probe_pid, platform_compat.SIGKILL)
+    except ProcessLookupError:
+        pass  # group already empty — nothing leaked
+    except (OSError, ValueError):
+        logger.debug("Probe group reap failed for %s (%s)", name, probe_pid, exc_info=True)
+
+
+def _stop_running_checks() -> None:
+    """End every local server a check is still waiting on. Blocking; safe to repeat.
+
+    A check ends its server in its own ``finally``. The gateway's exit and its in-place
+    restart come first when the server is slow to answer, and the server would keep
+    running with nobody left to end it.
+    """
+    _CHECKS_CLOSED.add("stopping")
+    for pid, name in list(_RUNNING_CHECKS.items()):
+        _end_running_check(pid, name)
+
+
+def _end_running_check(pid: int, name: str) -> None:
+    if platform_compat.IS_POSIX:
+        _reap_posix_group(pid, name)
+        return
+    try:
+        platform_compat.kill_process_tree(pid, platform_compat.SIGKILL)
+    except OSError:
+        logger.debug("Probe tree reap failed for %s (pid %s)", name, pid, exc_info=True)
+
+
+async def _stop_running_checks_off_loop() -> None:
+    """:func:`_stop_running_checks` for the event loop, every server at the same time.
+
+    On the teardown pool, not ``asyncio.to_thread``: the default pool may be full, and
+    the exit does not wait past its deadline for a stop that never got a thread.
+    """
+    _CHECKS_CLOSED.add("stopping")
+    loop, pool = asyncio.get_running_loop(), subprocess_executor()
+    running = list(_RUNNING_CHECKS.items())
+    await asyncio.gather(
+        *(loop.run_in_executor(pool, _end_running_check, pid, name) for pid, name in running)
+    )
+
+
+register_pre_exec_stop("MCP server checks", _stop_running_checks_off_loop)
+register_force_exit_stop("MCP server checks", _stop_running_checks)
+
+
+async def _reap_windows_tree(probe_pid: Any, name: str) -> None:
+    """``taskkill /T /F`` the probe's tree rooted at *probe_pid*.
+
+    Never raises. Skipped when *probe_pid* is not a real pid (a mock stand-in must
+    never reach taskkill); a root already gone or a failed reap is logged at debug.
+    """
+    if not (isinstance(probe_pid, int) and probe_pid > 1):
+        return
+    try:
+        # OFF the event loop: on Windows kill_process_tree shells out to
+        # ``taskkill /T /F`` via a blocking ``subprocess.run``. Awaited inline it
+        # stalls the loop for the whole spawn+kill of taskkill -- once per failed
+        # probe, and ``probe_all`` fans out across every configured server, so a
+        # discovery pass with several unreachable servers serializes that many
+        # process spawns onto the loop and the dashboard's health check starts
+        # dropping. The POSIX reap is a bare ``killpg`` syscall and needs no offload.
+        await asyncio.to_thread(
+            platform_compat.kill_process_tree, probe_pid, platform_compat.SIGKILL
+        )
+    except ProcessLookupError:
+        # ``taskkill /T /F`` returned rc=128 and kill_process_tree mapped it to
+        # ProcessLookupError (the Windows analog of POSIX ESRCH): the root had
+        # already exited. taskkill cannot walk a tree whose root is gone, so this
+        # is not proof nothing survived -- but a traceback here would make a routine
+        # cleanup race look identical to a genuine reap failure, so log none.
+        logger.debug("Probe tree already gone for %s (pid %s)", name, probe_pid)
+    except OSError:
+        # A genuine cleanup failure (taskkill access-denied, spawn error, etc.)
+        # keeps its traceback-bearing diagnostic.
+        logger.debug("Probe tree reap failed for %s (pid %s)", name, probe_pid, exc_info=True)
+
+
 async def probe_server(
     server: McpServerInfo,
     *,
@@ -419,15 +584,23 @@ async def probe_server(
         server.error = ""
         return server
 
+    if await asyncio.to_thread(policy_refuses, server):
+        # Not started, so no verdict and nothing cached, like the row above. The page
+        # says why from ``policyBlocked`` (``mcp_server_policy.annotate_rows``).
+        _drop_temp_refusals(server)
+        server.status = "outdated"
+        server.error = ""
+        return server
+
     if server.is_remote:
         return await _probe_remote(server)
 
     if server.registry_pointer and not server.command:
-        # Nothing local to spawn: kiro-cli resolves this pointer from the admin's
+        # Nothing local to spawn: the engine resolves this pointer from the admin's
         # catalog, which Kiro Crew never reads. Reported as ``registry`` -- no
         # verdict, so not cached (a stored tool list survives) and not counted
         # toward quarantine -- instead of an "Error / no command" the user cannot
-        # act on. ``kiro-cli mcp list`` is where it is verified.
+        # act on. A Kiro Agent chat that uses one of its tools is where it is verified.
         _drop_temp_refusals(server)
         server.status = "registry"
         server.error = ""
@@ -483,6 +656,10 @@ async def probe_server(
         return await _probe_on_private_loop(server, client_info)
 
     server.status = "probing"
+    # ``list_servers`` hands in the row with the cached result's error, so a
+    # probe that succeeds would otherwise answer ``ok`` beside an earlier
+    # failure's text. Every failing path below writes its own error.
+    server.error = ""
     # The PATH the spawn will actually search, bound before the try so the
     # FileNotFoundError handler can name the searched directories regardless of
     # how far the attempt got.
@@ -498,11 +675,15 @@ async def probe_server(
     proc = None
     sandbox_cleanup: str | None = None
     probe_tmp: "Path | None" = None
+    # The child-facing half of ``probe_tmp``; the finally block reads its length.
+    probe_scratch: "Path | None" = None
     # The non-JSON stdout lines both handshake reads skip, for a failed probe's error.
     stdout_skipped: list[str] = []
-    # A tools/list failure returns from inside the try; its cache write waits for the
+    # A handshake failure returns from inside the try; its cache write waits for the
     # finally block, so the cached error carries the stdout and stderr tails too.
     cache_on_exit = False
+    # A failed probe's whole redacted stderr, read for an npm sign-in refusal last.
+    redacted_stderr = ""
     try:
         env = dict(os.environ)
         # The same expression backs command resolution and the PATH emitted into
@@ -533,8 +714,24 @@ async def probe_server(
         # the SANDBOX LAUNCHER starts under, so loader/interpreter injection
         # keys must not pass through — they would execute before confinement
         # exists. See env.sanitize_spec_env; _note_denied_env explains a
-        # resulting failure to the dashboard reader.
-        env.update(sanitize_spec_env((k, v) for k, v in _declared_env.items() if k != _path_key))
+        # resulting failure to the dashboard reader. A managed entry's own pins
+        # (``agent._managed_mcp_env``) are dropped without a warning.
+        from kiro_crew import agent as _agent
+
+        env.update(
+            sanitize_spec_env(
+                ((k, v) for k, v in _declared_env.items() if k != _path_key),
+                pinned=_agent._managed_mcp_env(),
+            )
+        )
+        # A server whose list its gateway relayed answers ``ping`` itself and loads its
+        # handlers only on its next request (``mcp_listing_relay.wait_for_a_request``),
+        # so that server's answer to the ping ``_handlers_answer`` sends would not show
+        # they load. With no session token a server never relays, and builds its own
+        # list as it boots.
+        from kiro_crew.mcp_listing_relay import SESSION_TOKEN_ENV
+
+        env.pop(SESSION_TOKEN_ENV, None)
 
         # Resolve command to absolute path using the merged env PATH
         effective_path = env.get("PATH") or ""
@@ -552,13 +749,20 @@ async def probe_server(
         # ``saved_command_casing`` heals; a PATH-resolved one gets the casing
         # repair, since a PATHEXT-synthesized ``.EXE`` reaching an
         # ``argv[0]``-dispatching shim would fail (or pass) the probe for a
-        # reason the session does not share.
+        # reason the session does not share. On Windows the session's launchers
+        # start an absolute command's PATHEXT match (CreateProcess adds no
+        # extension to a path), so the probe starts it too.
         if (
             os.path.isabs(_command)
             and await asyncio.to_thread(os.path.isfile, _command)
-            and os.access(_command, os.X_OK)
+            and await asyncio.to_thread(os.access, _command, os.X_OK)
         ):
-            resolved = saved_command_casing(_command)
+            started = _command
+            if platform_compat.IS_WINDOWS:
+                from kiro_crew.kas_env_shim import windows_child_command
+
+                started = await asyncio.to_thread(windows_child_command, _command, env) or _command
+            resolved = saved_command_casing(started)
         else:
             resolved = resolved_command_casing(shutil.which(_command, path=effective_path))
         if not resolved:
@@ -566,6 +770,12 @@ async def probe_server(
             server.error = _unresolved_error(server.command, reported_path)
             _warn_unresolvable_once(server.name, server.command, reported_path)
             return server
+        if not os.path.isabs(resolved):
+            # A command with a directory part (``./bin/srv``), or one found through
+            # a relative PATH entry, comes back as spelled: ``which`` checked it
+            # against this process's cwd, so pin it there. The child starts in
+            # its own scratch below and would not find the relative name.
+            resolved = os.path.abspath(resolved)
 
         # The command resolved, so forget any prior "not found" report — keyed on
         # resolvability, NOT on handshake health. Clearing this at the end of the
@@ -664,7 +874,6 @@ async def probe_server(
                         )
                     ),
                 )
-        probe_scratch: "Path | None" = None
         if not _declared_temp_upper:
             try:
                 from kiro_crew.mcp_gateway.backend_tmp import (
@@ -699,19 +908,32 @@ async def probe_server(
         )
         # The wrap shows a centrally governed host's policy cache read-only
         # (``sandbox_tiers.enterprise_policy_cache_view``); the cache-only marker
-        # that makes the child read it is re-derived after the wrap below.
+        # that makes the child read it is re-derived after the wrap below, and
+        # carried on the argv too for a tier whose launcher scrubs it.
         managed_env: dict[str, str] = {}
+        _spawn_argv = [resolved, *_spawn_args]
         if first_party_fixed_argv:
             from kiro_crew.agent import policy_cache_only_env
+            from kiro_crew.platform.policy_distribution import POLICY_CACHE_ONLY_ENV
 
             managed_env = policy_cache_only_env()
+            if POLICY_CACHE_ONLY_ENV in managed_env:
+                _spawn_argv = await asyncio.to_thread(
+                    _with_post_scrub_markers, _spawn_argv, managed_env
+                )
+        # A third-party server is code the gateway does not control; only the
+        # package's own managed server (fixed argv) may be left unmasked.
+        secret_mask: tuple[str, ...] = ()
+        if not first_party_fixed_argv:
+            secret_mask = await asyncio.to_thread(app_backend_secret_mask_targets)
         wrapped_argv, env, sandbox_cleanup = await sandboxed_spawn_argv_async(
-            [resolved, *_spawn_args],
+            _spawn_argv,
             mode="standard",
             env=env,
             strip_python_env=True,
             extra_writable_dirs=((str(probe_scratch),) if probe_scratch is not None else ()),
             first_party_fixed_argv=first_party_fixed_argv,
+            extra_hidden_dirs=secret_mask,
             _prepare=sandboxed_spawn_argv,
         )
         if first_party_fixed_argv:
@@ -788,12 +1010,26 @@ async def probe_server(
         except Exception:
             logger.debug("probe temp containment unavailable", exc_info=True)
         try:
-            proc = await create_subprocess_limited(
-                *wrapped_argv,
+            # Imported here, like the Windows resolution above.
+            from kiro_crew.deploy.engine import aws_spawn_command
+            from kiro_crew.shell_quoting import WindowsCommandLine
+
+            # Off the loop: finding the system cmd.exe can walk PATH.
+            command = await asyncio.to_thread(aws_spawn_command, wrapped_argv)
+            spawn_kwargs: dict[str, Any] = dict(
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
+                # The child starts in its own scratch, never in the gateway's
+                # working directory (usually the home): a server that walks
+                # its cwd on start would otherwise pay for the whole home tree
+                # on every probe and drift toward the timeout. The scratch is
+                # already carved writable out of the sandbox seal and lives
+                # until the outer ``finally`` sweeps it. With no managed
+                # scratch (declared temp, or allocation failed) the spawn
+                # inherits the gateway's cwd as before.
+                cwd=str(probe_scratch) if probe_scratch is not None else None,
                 # The gateway's per-line ceiling, so a server it can serve
                 # does not probe as an error on a large ``tools/list``.
                 limit=resolve_read_buffer_limit(),
@@ -803,6 +1039,18 @@ async def probe_server(
                 # ignored (mirrors AcpRuntime / AcpClient._spawn).
                 start_new_session=platform_compat.IS_POSIX,
             )
+            if isinstance(command, WindowsCommandLine):
+                from kiro_crew.platform_compat_offloop_spawn import create_subprocess_command_line
+
+                # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
+                proc = await create_subprocess_command_line(
+                    command, program=wrapped_argv[0], **spawn_kwargs
+                )
+            else:
+                proc = await create_subprocess_limited(*command, **spawn_kwargs)
+            _RUNNING_CHECKS[proc.pid] = server.name
+            if _CHECKS_CLOSED:
+                _stop_running_checks()
         except BaseException:
             # Spawn failed: the probe never existed, so reclaim its fresh dir
             # here and now -- ownerless-or-provisional dirs are deliberately
@@ -832,26 +1080,27 @@ async def probe_server(
         # gets one retry on the same pipe with the newest older one it lists,
         # the step-down the HTTP probe takes (``mcp_discovery_remote``).
         protocol_version = MCP_CLIENT_PROTOCOL_VERSION
+        # Sessions reach a gateway-served server through a stub whose backend declares
+        # the MCP Apps UI extension and withholds app-only tools; probe it the same way.
+        gateway_served = await asyncio.to_thread(_served_by_gateway, server.name)
         while True:
-            init_req = (
-                json.dumps(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "initialize",
-                        "params": {
-                            "protocolVersion": protocol_version,
-                            "capabilities": {},
-                            "clientInfo": (
-                                dict(client_info)
-                                if client_info
-                                else {"name": "kirocrew-probe", "version": "1.0.0"}
-                            ),
-                        },
-                    }
-                )
-                + "\n"
-            )
+            init_frame: dict[str, Any] = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": protocol_version,
+                    "capabilities": {},
+                    "clientInfo": (
+                        dict(client_info)
+                        if client_info
+                        else {"name": "kirocrew-probe", "version": "1.0.0"}
+                    ),
+                },
+            }
+            if gateway_served:
+                init_frame = _inject_client_extensions(init_frame)
+            init_req = json.dumps(init_frame) + "\n"
             proc.stdin.write(init_req.encode())
             await proc.stdin.drain()
 
@@ -861,7 +1110,7 @@ async def probe_server(
             # stray line makes json.loads() raise and a healthy server is wrongly
             # marked errored.
             resp = await _read_stdio_jsonrpc_response(
-                proc.stdout, _get_probe_timeout(), name=server.name, skipped=stdout_skipped
+                proc.stdout, _get_local_probe_timeout(), name=server.name, skipped=stdout_skipped
             )
             fallback = downgrade_protocol_version(resp, protocol_version)
             if not fallback:
@@ -869,15 +1118,23 @@ async def probe_server(
             protocol_version = fallback
         if resp is None:
             server.status = "error"
-            server.error = "no response"
+            server.error = await _stopped_or(proc, "no response")
+            logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
+            # Cached by the finally block, as a tools/list failure is: an uncached
+            # failure leaves the earlier "ok" in force for the cache's lifetime.
+            cache_on_exit = client_info is None
             return server
 
         if isinstance(resp, dict) and resp.get("error"):
             server.status = "error"
+            # The server started and answered: it is refusing, not wedging, so
+            # the probe quarantine does not count it (see _quarantine_verdicts).
+            server.probe_mode = "refused"
             err = resp["error"]
             server.error = (
                 err.get("message", "unknown error") if isinstance(err, dict) else str(err)
             )
+            cache_on_exit = client_info is None
             return server
 
         # Keep the handshake metadata the probe already paid for. Read from the
@@ -909,23 +1166,16 @@ async def probe_server(
         await proc.stdin.drain()
 
         # Request tool list
-        list_req = (
-            json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/list",
-                    "params": {},
-                }
-            )
-            + "\n"
-        )
-        proc.stdin.write(list_req.encode())
-        await proc.stdin.drain()
+        stdin, stdout, list_wait = proc.stdin, proc.stdout, _get_local_probe_timeout()
 
-        resp2 = await _read_stdio_jsonrpc_response(
-            proc.stdout, _get_probe_timeout(), name=server.name, skipped=stdout_skipped
-        )
+        async def ask(request: dict[str, Any]) -> dict | None:
+            stdin.write((json.dumps(request) + "\n").encode())
+            await stdin.drain()
+            return await _read_stdio_jsonrpc_response(
+                stdout, list_wait, name=server.name, skipped=stdout_skipped
+            )
+
+        resp2 = await list_every_page(ask, list_wait)
         if resp2 is None:
             # initialize succeeded but tools/list yielded no response (banner
             # flood or EOF on this read). "ok" here would certify a server no
@@ -935,12 +1185,10 @@ async def probe_server(
             # the same failure the direct probe reports, instead of serving a
             # stale prior "ok" for up to the TTL.
             server.status = "error"
-            server.error = "tools/list: no response after a successful initialize"
-            logger.warning(
-                "MCP probe failed [%s]: tools/list returned no response after "
-                "a successful initialize",
-                server.name,
+            server.error = "tools/list: " + await _stopped_or(
+                proc, "no response after a successful initialize"
             )
+            logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
             # Same synthetic-identity rule as the trailing cache write: a
             # pre-flight's second-identity run is a diagnostic, not the
             # canonical observation the dashboard renders.
@@ -949,12 +1197,17 @@ async def probe_server(
         if isinstance(resp2, dict) and resp2.get("error"):
             err2 = resp2["error"]
             server.status = "error"
+            server.probe_mode = "refused"
             server.error = "tools/list: " + (
                 err2.get("message", "unknown error") if isinstance(err2, dict) else str(err2)
             )
             cache_on_exit = client_info is None
             return server
         result = resp2.get("result", {}) if isinstance(resp2, dict) else {}
+        if gateway_served and isinstance(result, dict):
+            # The gateway withholds an app-only tool from every session's listing,
+            # so the probe does not report it as one of the server's tools.
+            strip_model_hidden_tools(result)
         tools_data = result.get("tools") if isinstance(result, dict) else None
         if not isinstance(tools_data, list):
             # A response without a tools LIST is malformed, not "no tools":
@@ -977,18 +1230,17 @@ async def probe_server(
             logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
             cache_on_exit = client_info is None
             return server
-        server.tools = [
-            name for t in tools_data if isinstance(t, dict) and (name := t.get("name", ""))
-        ]
+        server.tools = listed_tool_names(tools_data)
         # ``annotations`` (MCP's March 2025 revision on) is the only spec-native hint
         # about whether a tool mutates anything. Collected as positive
         # evidence only — a server on an older protocol version sends none,
         # and that must never read as "this tool writes".
-        server.tool_annotations = [
-            ann
+        by_tool = {  # a tool on two pages counts once, as its name does
+            json.dumps([t.get("name"), ann], sort_keys=True): ann
             for t in tools_data
             if isinstance(t, dict) and isinstance(ann := t.get("annotations"), dict)
-        ]
+        }
+        server.tool_annotations = list(by_tool.values())
 
         server.status = "ok"
 
@@ -996,7 +1248,7 @@ async def probe_server(
         server.status = "error"
         server.error = "timeout"
         logger.warning(
-            "MCP probe failed [%s]: timeout after %ds", server.name, _get_probe_timeout()
+            "MCP probe failed [%s]: timeout after %ds", server.name, _get_local_probe_timeout()
         )
     except FileNotFoundError:
         server.status = "error"
@@ -1083,134 +1335,113 @@ async def probe_server(
             f"({_sanitize_probe_error(exc)})"
         )
         _warn_probe_sandbox_unavailable_once(server.name)
+    except (BrokenPipeError, ConnectionResetError) as exc:
+        # A request could not be written: the server closed its input, which it
+        # does when it exits before it reads one.
+        server.status = "error"
+        server.error = _sanitize_probe_error(exc)
+        if proc is not None:
+            server.error = await _stopped_or(proc, server.error)
+        logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
     except Exception as exc:
         server.status = "error"
         server.error = _sanitize_probe_error(exc)
         logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
     finally:
-        # When the probe failed, append a redacted tail of the non-JSON stdout
-        # lines the reader skipped. A launcher fronting the server prints why it
-        # could not start it (a missing tool, a refused install step) on stdout
-        # and exits, and without these lines the error reads only "no response"
-        # or "timeout". The same two redactors as stderr below run on every
-        # skipped line, before the tail is taken or any line is cut to its shown
-        # width, so a multi-line key keeps the first line its redactor matches.
-        # A redaction failure leaves the error as it is, so the teardown below
-        # always runs.
-        if server.status == "error" and stdout_skipped:
-            try:
-                if any(len(line) >= _STDOUT_LINE_HELD_CHARS for line in stdout_skipped):
-                    shown = _STDOUT_WITHHELD
-                else:
-                    clean, _ = redact_exfiltration_urls("\n".join(stdout_skipped))
-                    clean, _ = redact_credentials(clean)
-                    tail = clean.splitlines()[-_STDOUT_TAIL_LINES:]
-                    shown = "\n".join(line[:_STDOUT_TAIL_LINE_CHARS] for line in tail)
-                server.error = f"{server.error}\nstdout: {shown[-500:]}"
-            except Exception:
-                logger.debug("MCP probe [%s]: stdout tail unavailable", server.name, exc_info=True)
-        # When the probe failed, drain any stderr the child wrote and append
-        # the redacted END of it to the error message. Most MCP servers print a
-        # useful diagnostic (Python traceback, ModuleNotFoundError,
-        # a build-tool exception, etc.) on startup failure, and they print it
-        # LAST, after whatever they warn about as they start; without this,
-        # callers only see opaque strings like "timeout" or
-        # "no response" with no hint of the underlying cause.
-        #
-        # stderr is untrusted process output that could contain leaked
-        # credentials or exfiltration URLs, so scrub it with the security
-        # redactors before it reaches doctor output / dashboard / Slack. The
-        # redactors get the text from its first byte and it is cut to the shown
-        # width only afterwards: a private key is known by its first line.
-        if proc is not None and proc.stderr is not None and server.status == "error":
-            try:
-                stderr_text = await _stderr_text(proc.stderr)
-                if stderr_text:
-                    clean, _ = redact_exfiltration_urls(stderr_text)
-                    clean, _ = redact_credentials(clean)
-                    shown = _last_lines(clean, _STDERR_SHOWN_CHARS)
-                    server.error = f"{server.error}\nstderr: {shown}"
-            except (asyncio.TimeoutError, Exception):
-                pass
-        if cache_on_exit:
-            _cache_probe(server)
-        if proc is not None and proc.returncode is None:
-            try:
-                if proc.stdin:
-                    proc.stdin.close()
-                await asyncio.wait_for(proc.wait(), timeout=_PROBE_TEARDOWN_WAIT_SECS)
-            except (asyncio.TimeoutError, Exception):
+        # Set once the Windows tree walk ran while its root was still alive, whatever
+        # it found, so the reap below does not walk again from a root that is gone.
+        tree_walked = False
+        try:
+            # When the probe failed, append a redacted tail of the non-JSON stdout
+            # lines the reader skipped. A launcher fronting the server prints why it
+            # could not start it (a missing tool, a refused install step) on stdout
+            # and exits, and without these lines the error reads only "no response"
+            # or "timeout". The same two redactors as stderr below run on every
+            # skipped line, before the tail is taken or any line is cut to its shown
+            # width, so a multi-line key keeps the first line its redactor matches.
+            # A redaction failure leaves the error as it is, so the teardown below
+            # always runs.
+            if server.status == "error" and stdout_skipped:
                 try:
-                    proc.kill()
-                    await asyncio.wait_for(proc.wait(), timeout=_PROBE_TEARDOWN_WAIT_SECS)
+                    if any(len(line) >= _STDOUT_LINE_HELD_CHARS for line in stdout_skipped):
+                        shown = _STDOUT_WITHHELD
+                    else:
+                        clean, _ = redact_exfiltration_urls("\n".join(stdout_skipped))
+                        clean, _ = redact_credentials(clean)
+                        tail = clean.splitlines()[-_STDOUT_TAIL_LINES:]
+                        shown = "\n".join(line[:_STDOUT_TAIL_LINE_CHARS] for line in tail)
+                    server.error = f"{server.error}\nstdout: {shown[-500:]}"
                 except Exception:
-                    # The kill is best effort; the process-tree reap below still runs.
+                    logger.debug(
+                        "MCP probe [%s]: stdout tail unavailable", server.name, exc_info=True
+                    )
+            # When the probe failed, drain any stderr the child wrote and append
+            # the redacted END of it to the error message. Most MCP servers print a
+            # useful diagnostic (Python traceback, ModuleNotFoundError,
+            # a build-tool exception, etc.) on startup failure, and they print it
+            # LAST, after whatever they warn about as they start; without this,
+            # callers only see opaque strings like "timeout" or
+            # "no response" with no hint of the underlying cause.
+            #
+            # stderr is untrusted process output that could contain leaked
+            # credentials or exfiltration URLs, so scrub it with the security
+            # redactors before it reaches doctor output / dashboard / Slack. The
+            # redactors get the text from its first byte and it is cut to the shown
+            # width only afterwards: a private key is known by its first line.
+            #
+            # npm prints its error code first and public-registry advice last, so a
+            # registry that refused npm's sign-in is explained from the whole
+            # redacted text, after the teardown below (naming the registry can mean
+            # asking npm, a second spawn).
+            if proc is not None and proc.stderr is not None and server.status == "error":
+                try:
+                    stderr_text = await _stderr_text(proc.stderr)
+                    if stderr_text:
+                        clean, _ = redact_exfiltration_urls(stderr_text)
+                        clean, _ = redact_credentials(clean)
+                        shown = _end_and_cause(clean, _STDERR_SHOWN_CHARS)
+                        server.error = f"{server.error}\nstderr: {shown}"
+                        redacted_stderr = clean
+                except (asyncio.TimeoutError, Exception):
                     pass
-        if proc is not None and platform_compat.IS_POSIX:
-            # Reap the probe's ENTIRE process group. The child was spawned with
-            # start_new_session=True, so pgid == proc.pid and the group holds
-            # any grandchildren the launcher forked (``npx`` / ``node`` shim ->
-            # real MCP server). A leader-only kill — and even a graceful leader
-            # exit — leaves those grandchildren alive, accumulating one leaked
-            # tree per failed probe per discovery cycle. Race-free even after
-            # the leader was reaped: a PID in use as a pgid cannot be recycled
-            # while any group member lives, so killpg hits only our group or
-            # raises ESRCH on an empty one. The int/>1 guard mirrors
-            # _sync_kill_provider: a mock stand-in pid must never coerce this
-            # into killpg(1) == init.
-            probe_pid = proc.pid
-            if isinstance(probe_pid, int) and probe_pid > 1:
+            if proc is not None and proc.returncode is None:
                 try:
-                    os.killpg(probe_pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass  # group already empty — nothing leaked
-                except OSError:
-                    logger.debug(
-                        "Probe group reap failed for %s (pgid %s)",
-                        server.name,
-                        probe_pid,
-                        exc_info=True,
-                    )
-        elif proc is not None and platform_compat.IS_WINDOWS:
-            # Windows has no process groups; reap the probe's whole tree via
-            # taskkill /T so the launcher's grandchildren (npx/node -> real MCP
-            # server) don't leak one tree per failed probe per discovery cycle.
-            probe_pid = proc.pid
-            if isinstance(probe_pid, int) and probe_pid > 1:
+                    if proc.stdin:
+                        proc.stdin.close()
+                    await asyncio.wait_for(proc.wait(), timeout=_PROBE_TEARDOWN_WAIT_SECS)
+                except (asyncio.TimeoutError, Exception):
+                    if platform_compat.IS_WINDOWS:
+                        # ``proc.kill()`` ends only the root on Windows, and ``taskkill /T``
+                        # finds a tree by walking down from a live root: once the root is
+                        # gone its children (``npx.cmd`` / ``cmd.exe`` -> the real server)
+                        # cannot be found. So walk the tree first, while the root
+                        # lives. shortcut: a child whose launcher already exited on its
+                        # own is still missed; a job object around the spawn would catch it.
+                        await _reap_windows_tree(proc.pid, server.name)
+                        tree_walked = True
+                    try:
+                        proc.kill()
+                        await asyncio.wait_for(proc.wait(), timeout=_PROBE_TEARDOWN_WAIT_SECS)
+                    except Exception:
+                        # The kill is best effort; the process-tree reap below still runs.
+                        pass
+        finally:
+            # In its own ``finally``: a cancel that lands on a wait above must neither
+            # leave the server running nor leave its pid on the exit's list, where the
+            # number could later belong to another process.
+            if proc is not None:
                 try:
-                    # OFF the event loop: on Windows kill_process_tree shells
-                    # out to ``taskkill /T /F`` via a blocking
-                    # ``subprocess.run``. Awaited inline it stalls the loop for
-                    # the whole spawn+kill of taskkill — once per failed probe,
-                    # and ``probe_all`` fans out across every configured server,
-                    # so a discovery pass with several unreachable servers
-                    # serializes that many process spawns onto the loop and the
-                    # dashboard's health check starts dropping. The POSIX branch
-                    # above is a bare ``killpg`` syscall and needs no offload.
-                    await asyncio.to_thread(
-                        platform_compat.kill_process_tree, probe_pid, platform_compat.SIGKILL
-                    )
-                except ProcessLookupError:
-                    # The probe already exited before this post-probe reap, so
-                    # ``taskkill /T /F`` returned rc=128 and kill_process_tree
-                    # mapped it to ProcessLookupError (the Windows analog of the
-                    # POSIX ESRCH silently absorbed above). Nothing leaked — a
-                    # traceback here makes a routine cleanup race look identical
-                    # to a genuine reap failure, so log it without one.
-                    logger.debug(
-                        "Probe tree already gone for %s (pid %s)",
-                        server.name,
-                        probe_pid,
-                    )
-                except OSError:
-                    # A genuine cleanup failure (taskkill access-denied,
-                    # spawn error, etc.) keeps its traceback-bearing diagnostic.
-                    logger.debug(
-                        "Probe tree reap failed for %s (pid %s)",
-                        server.name,
-                        probe_pid,
-                        exc_info=True,
-                    )
+                    if platform_compat.IS_POSIX:
+                        # The whole group, on every outcome: a launcher's grandchildren
+                        # outlive it.
+                        _reap_posix_group(proc.pid, server.name)
+                    elif platform_compat.IS_WINDOWS and not tree_walked:
+                        # Windows has no process groups; reap the probe's whole tree via
+                        # taskkill /T so the launcher's grandchildren (npx/node -> real MCP
+                        # server) don't leak one tree per failed probe per discovery cycle.
+                        await _reap_windows_tree(proc.pid, server.name)
+                finally:
+                    _RUNNING_CHECKS.pop(proc.pid, None)
         if sandbox_cleanup:
             Path(sandbox_cleanup).unlink(missing_ok=True)
         if probe_tmp is not None:
@@ -1244,6 +1475,15 @@ async def probe_server(
                     await asyncio.to_thread(sweep_all_backend_tmp)
                 except Exception:
                     logger.debug("probe-side backend-tmp sweep failed", exc_info=True)
+        if server.status == "error" and probe_scratch is not None:
+            from kiro_crew.mcp_gateway.backend_tmp import socket_room_hint
+
+            if room_hint := socket_room_hint(probe_scratch):
+                server.error = f"{server.error}\nhint: {room_hint}"
+        if redacted_stderr and (hint := await npm_sign_in_hint(redacted_stderr, env, _spawn_args)):
+            server.error = f"{hint}\n{server.error}"
+        if cache_on_exit:
+            _cache_probe(server)
 
     # A probe run under a SYNTHETIC identity must not become the cached truth:
     # the per-name cache is what ``GET /api/mcp`` renders, and a pre-flight's

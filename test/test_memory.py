@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
+import sys
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import source_corpus
 from source_corpus import iter_source_texts
 
 from conftest import make_dir_link, plant_day_link
@@ -512,6 +515,102 @@ class TestNonUtf8Tolerance:
         # The clean entry is still indexed and searchable.
         assert store.search("CLEAN_ENTRY")
 
+    @staticmethod
+    def _list_unencodable_name(store, monkeypatch, *, first: bool, name="notes-caf\udce9.md"):
+        """Make the history listing carry one lone-surrogate name, readable as on Linux.
+
+        A real non-UTF-8 name cannot be created on APFS or Windows, so the listing
+        and the two reads are substituted; everything after them is the real code.
+        """
+        bad = store._history_dir / name
+        files = store._files
+        glob, read_text, read_entry = files.glob, files.read_text, files.read_entry
+
+        def listing(directory, pattern):
+            real = glob(directory, pattern)
+            return [bad, *real] if first else [*real, bad]
+
+        monkeypatch.setattr(files, "glob", listing)
+        monkeypatch.setattr(
+            files, "read_text", lambda p: "BADNAME_ENTRY" if p == bad else read_text(p)
+        )
+        monkeypatch.setattr(
+            files,
+            "read_entry",
+            lambda p, **kw: (
+                SimpleNamespace(content="BADNAME_ENTRY") if p == bad else read_entry(p, **kw)
+            ),
+        )
+
+    def test_rebuild_index_skips_unencodable_name(self, tmp_path, monkeypatch, caplog):
+        """One history file whose name is not UTF-8 is skipped, not the whole rebuild."""
+        store = MemoryStore(workspace=tmp_path)
+        store.init()
+        store.append_history("CLEAN_ENTRY")
+        with monkeypatch.context() as patch, caplog.at_level("WARNING", logger="kiro_crew.memory"):
+            self._list_unencodable_name(store, patch, first=False)
+            count = store.rebuild_index()
+        assert count >= 1
+        assert store.index_row_count() == count
+        assert store.search("CLEAN_ENTRY")
+        assert store.search("BADNAME_ENTRY") == []
+        # The name is logged escaped: a raw surrogate breaks the log handler.
+        assert "notes-caf\\udce9.md" in caplog.text
+        assert "\udce9" not in caplog.text
+
+    def test_unencodable_name_cannot_forge_a_log_line(self, tmp_path, monkeypatch, caplog):
+        """A name with a surrogate AND a newline logs as one escaped line.
+
+        The directory is agent-writable, so a hand-made name must not start a
+        second record in the gateway log.
+        """
+        store = MemoryStore(workspace=tmp_path)
+        store.init()
+        store.append_history("CLEAN_ENTRY")
+        name = "notes-caf\udce9\nERROR forged line.md"
+        with monkeypatch.context() as patch, caplog.at_level("WARNING", logger="kiro_crew.memory"):
+            self._list_unencodable_name(store, patch, first=False, name=name)
+            assert store.rebuild_index() >= 1
+        skipped = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.memory" and "forged line.md" in r.getMessage()
+        ]
+        assert len(skipped) == 1
+        assert "non-UTF-8 name" in skipped[0]
+        assert "\n" not in skipped[0]
+        assert "\udce9" not in skipped[0]
+        assert "\\udce9" in skipped[0]
+        assert "\\nERROR forged line.md" in skipped[0]
+
+    def test_drift_scan_survives_unencodable_name(self, tmp_path, monkeypatch):
+        """An out-of-band edit listed after a non-UTF-8 name is still found by search."""
+        store = MemoryStore(workspace=tmp_path)
+        store.init()
+        store.append_history("CLEAN_ENTRY")
+        assert store.rebuild_index() >= 1
+        day = next(store._history_dir.glob("*.md"))
+        day.write_text(day.read_text(encoding="utf-8") + "\nEDITED_OOB\n", encoding="utf-8")
+        self._list_unencodable_name(store, monkeypatch, first=True)
+        assert store.search("EDITED_OOB")
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="Windows file names are UTF-16, not raw bytes"
+    )
+    def test_rebuild_index_skips_non_utf8_name_on_disk(self, tmp_path):
+        """The same, with a real file named ``notes-caf<0xe9>.md`` where the OS allows it."""
+        store = MemoryStore(workspace=tmp_path)
+        store.init()
+        store.append_history("CLEAN_ENTRY")
+        try:
+            with open(os.fsencode(store._history_dir) + b"/notes-caf\xe9.md", "wb") as fh:
+                fh.write(b"BADNAME_ENTRY\n")
+        except OSError:
+            pytest.skip("this file system refuses non-UTF-8 file names (APFS)")
+        assert store.rebuild_index() >= 1
+        assert store.search("CLEAN_ENTRY")
+        assert store.search("BADNAME_ENTRY") == []
+
     def test_append_history_does_not_rewrite_corrupt_file_lossily(self, tmp_path):
         """A corrupt today-file must not be rewritten from a lossy decode.
 
@@ -838,15 +937,16 @@ class TestHistoryDecayWording:
         documents = {repo / "src" / "kiro_crew" / "docs" / "configuration.md"}
         documents.update((repo / "docs").rglob("*.md"))
 
-        copies = [
-            (path.relative_to(repo).as_posix(), copy)
-            for path, copy in _source_decay_copies(iter_source_texts(), len(self.PHRASE))
-        ]
-        copies.extend(
-            (path.relative_to(repo).as_posix(), copy)
-            for path in sorted(documents)
-            for copy in _decay_copies(path.read_text(encoding="utf-8"), len(self.PHRASE))
-        )
+        with source_corpus.untraced():
+            copies = [
+                (path.relative_to(repo).as_posix(), copy)
+                for path, copy in _source_decay_copies(iter_source_texts(), len(self.PHRASE))
+            ]
+            copies.extend(
+                (path.relative_to(repo).as_posix(), copy)
+                for path in sorted(documents)
+                for copy in _decay_copies(path.read_text(encoding="utf-8"), len(self.PHRASE))
+            )
 
         assert copies, "no history decay descriptions found"
         assert all(copy == self.PHRASE for _, copy in copies), copies

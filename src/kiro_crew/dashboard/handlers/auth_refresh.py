@@ -23,14 +23,17 @@ from aiohttp import web
 from kiro_crew.dashboard.origin import check_origin, is_https_request
 from kiro_crew.dashboard.refresh_tokens import (
     MAX_REFRESH_TTL_SECS,
-    REFRESH_COOKIE_PATH,
     _get_state,
-    cookie_jar_needs_pruning,
-    foreign_port_cookies,
     generate_refresh_token,
+    grace_clock_now,
+    prunable_foreign_port_cookies,
     refresh_cookie_name,
+    refresh_cookie_path,
+    refresh_token_ancestors,
     refresh_token_boot,
+    refresh_token_embed_forward_port,
     refresh_token_embed_parent_port,
+    refresh_token_family,
     refresh_token_owner_minted,
     refresh_token_peer_key,
     refresh_token_requires_peer,
@@ -44,23 +47,28 @@ from kiro_crew.dashboard.tailnet import (
     resolve_forwarded_peer,
 )
 from kiro_crew.dashboard.token_auth import (
+    FAMILY_STATE_UNAVAILABLE,
     MAX_SESSION_TTL_SECS,
     _cookie_port_from_host,
     bind_token_ip,
     bind_token_peer,
+    credential_family_refusal,
     extract_numeric_claim,
     generate_token,
     revoke_access_cookie,
 )
 from kiro_crew.sel import sel as _sel_fn
 from kiro_crew.shared_crew.identity import viewer_principal
+from kiro_crew.shared_crew.teammate_rules import owner_only_actions
 
 logger = logging.getLogger(__name__)
 
 
 # --- Rate limiter ------------------------------------------------------------
 
-# Per-source-IP token bucket on POST /api/auth/refresh. Defense-in-depth
+# Sliding-window bucket on POST /api/auth/refresh, keyed by refresh chain for a
+# call that hands out a credential and by peer address for a refused call (see
+# ``api_auth_refresh``). Defense-in-depth
 # against an attacker holding one valid refresh cookie pumping rotations
 # to balloon the on-disk state file. 60 calls/min is generous for a real
 # user (1 every 5s during a flaky network) but caps an automated pump.
@@ -198,17 +206,62 @@ def _rate_limited(client_ip: str, now: float | None = None) -> bool:
 
 
 def _client_ip(request: web.Request) -> str:
-    """Best-effort client IP extraction.
+    """Return the transport peer address (``request.remote``), or ``""``.
 
-    Uses ``request.remote`` (aiohttp's normalised peer) which already
-    consults ``X-Forwarded-For`` when the app is configured to trust it
-    and falls back to the transport peer otherwise. This matches the
-    pattern used elsewhere in ``token_auth.py`` (search "request.remote")
-    and means tunneled / reverse-proxied deployments report the
-    upstream client IP rather than ``127.0.0.1`` for everyone — the
-    grace-window IP lock would be a no-op otherwise.
+    The gateway installs no forwarded-header middleware, so this is the
+    address of whatever opened the socket. Behind a same-host tunnel or
+    reverse proxy (``tailscale serve``, cloudflared, nginx) that is the proxy,
+    so every client presents the same address (often ``127.0.0.1``), and a
+    limit keyed on it is shared by all of them.
     """
     return request.remote or ""
+
+
+def _rate_limited_response(user_id: str, subject: str) -> web.Response:
+    """Audit and build the 429 a refresh caller gets once its bucket is spent."""
+    _audit(user_id, "refresh_token_use", "rate_limited", subject)
+    return web.json_response(
+        {"error": "rate_limited"},
+        status=429,
+        headers={"Retry-After": str(int(_REFRESH_RATE_WINDOW_SECS))},
+    )
+
+
+def _chain_rate_limited(chain_id: str) -> bool:
+    """Charge one refresh that is about to hand out a credential to its chain.
+
+    Called only after the peer binding and reuse checks pass, so a refused
+    call never spends the chain's allowance. The clock is read here, after
+    the handler's awaits, so stamps enter the bucket in order. An empty
+    chain id fails closed in ``_rate_limited``.
+    """
+    return _rate_limited(f"chain:{chain_id}" if chain_id else "")
+
+
+# Refresh calls holding a shared-executor job at once, before any bucket is
+# charged: the tailnet identity check and the wait for a duplicate's pending
+# rotation. A valid call is charged only to its chain, after these, so this
+# cap is what keeps retries from queuing work there.
+# shortcut: one process-wide number, not per caller; make it per peer if a
+# real deployment ever needs more than this many refreshes waiting at once.
+_REFRESH_WORKER_SLOTS_MAX = 8
+_refresh_worker_slots = 0
+
+
+def _take_worker_slot() -> bool:
+    """Reserve one worker slot; False when all are in use."""
+    global _refresh_worker_slots
+    with _refresh_rate_lock:
+        if _refresh_worker_slots >= _REFRESH_WORKER_SLOTS_MAX:
+            return False
+        _refresh_worker_slots += 1
+        return True
+
+
+def _release_worker_slot() -> None:
+    global _refresh_worker_slots
+    with _refresh_rate_lock:
+        _refresh_worker_slots -= 1
 
 
 def _set_access_cookie(
@@ -254,7 +307,7 @@ def _set_refresh_cookie(
     token: str,
     session_exp: float,
 ) -> None:
-    """Set the per-port refresh cookie, path-restricted to /api/auth/.
+    """Set the per-port refresh cookie at ``refresh_cookie_path`` (``<prefix>/api/auth``).
 
     Path scope covers BOTH /api/auth/refresh and /api/auth/logout so
     the cookie is sent to the logout endpoint (otherwise logout cannot
@@ -276,7 +329,7 @@ def _set_refresh_cookie(
         samesite="Lax",
         # See _set_access_cookie for the conditional-Secure rationale.
         secure=is_https_request(request),
-        path=REFRESH_COOKIE_PATH,
+        path=refresh_cookie_path(request),
         max_age=max_age,
     )
 
@@ -287,7 +340,7 @@ def _clear_refresh_cookie(
 ) -> None:
     port = request.app.get("port", 7777)
     cookie_name = refresh_cookie_name(_cookie_port_from_host(request, port))
-    resp.set_cookie(cookie_name, "", max_age=0, path=REFRESH_COOKIE_PATH)
+    resp.set_cookie(cookie_name, "", max_age=0, path=refresh_cookie_path(request))
 
 
 def _expire_foreign_port_cookies(
@@ -302,15 +355,15 @@ def _expire_foreign_port_cookies(
     because ``/api/auth/refresh`` matches the access (``/``) and refresh
     (``/api/auth``) cookie paths, so one refresh cycle trims the whole jar.
 
-    No-op unless the jar is actually approaching the limit
-    (``cookie_jar_needs_pruning``) so co-existing live gateways in one browser
-    keep their sessions until accumulation genuinely threatens overflow.
+    Only cookies ``prunable_foreign_port_cookies`` picks (none on a small jar,
+    the longest-unissued ports first on a large one), so co-existing live
+    gateways in one browser keep their sessions.
     """
-    if not cookie_jar_needs_pruning(request.cookies):
-        return
     port = request.app.get("port", 7777)
     current = _cookie_port_from_host(request, port)
-    for name, path in foreign_port_cookies(request.cookies, current):
+    for name, path in prunable_foreign_port_cookies(
+        request.cookies, current, refresh_cookie_path(request)
+    ):
         resp.set_cookie(name, "", max_age=0, path=path)
 
 
@@ -337,6 +390,16 @@ def _audit(
 # --- Public handlers ---------------------------------------------------------
 
 
+def _admitted_teammate(request: web.Request) -> bool:
+    """``teammate_access.is_shared_crew_teammate``; False when it cannot answer."""
+    try:
+        from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
+
+        return bool(is_shared_crew_teammate(request))
+    except Exception:  # noqa: BLE001 -- unknown is not admitted
+        return False
+
+
 async def api_auth_me(request: web.Request) -> web.Response:
     """Return the authenticated user's identity and cookie expiry timestamps.
 
@@ -350,10 +413,12 @@ async def api_auth_me(request: web.Request) -> web.Response:
     query token is silently replaced by that cookie; a caller exchanging a
     pasted token needs the difference, and 200 does not carry it.
 
-    ``owner_ok`` reports whether that caller also clears the owner gate. A token
+    ``owner_ok`` reports whether that caller is this machine's owner. A token
     minted before the owner was configured is perfectly valid, so it can be
     accepted and still be denied everywhere the gate fronts; the two fields
-    answer different questions and a caller recovering a session needs both.
+    answer different questions and a caller recovering a session needs both. A
+    Shared Crew teammate clears the owner gate too, yet reads ``False`` here: the
+    host's own first-run state is not theirs to answer.
     """
     user_id = request.get("user", "")
     if not user_id:
@@ -399,25 +464,25 @@ async def api_auth_me(request: web.Request) -> web.Response:
         if valid:
             refresh_exp = exp
 
-    # Whether this caller clears the owner gate, from the predicate the
-    # owner-gated routes themselves use -- not a second copy of the rule. A
-    # pre-owner token is a VALID token (validity is signature, expiry and nonce;
-    # the owner decision happens later), so ``token_accepted`` alone says a
-    # pasted token authenticated while the owner gate keeps denying it. Imported
+    # Whether this caller is the machine owner, from the predicate the owner gate
+    # itself is built on -- not a second copy of the rule. A pre-owner token is a
+    # VALID token (validity is signature, expiry and nonce; the owner decision
+    # happens later), so ``token_accepted`` alone says a pasted token
+    # authenticated while the owner gate keeps denying it. Imported
     # inside the function because this module sits on the auth path and its
-    # owner is a 7900-line handler module; the name is the one
-    # ``aws_control`` and ``meetings`` already gate on.
+    # owner is a 7900-line handler module.
     owner_ok = False
     try:
-        from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+        from kiro_crew.dashboard.handlers.source_providers import (
+            is_host_owner_dashboard_request,
+        )
 
-        owner_ok = bool(is_owner_dashboard_request(request))
+        owner_ok = bool(is_host_owner_dashboard_request(request))
     except Exception:  # pragma: no cover - defensive
         # The predicate reads ``request.app["state"]``; an app without it cannot
         # answer, and unknown must read as not-authorized so a caller waiting on
         # this keeps its prompt rather than dropping one on no evidence.
         owner_ok = False
-
     return web.json_response(
         {
             "user_id": user_id,
@@ -432,10 +497,18 @@ async def api_auth_me(request: web.Request) -> web.Response:
             # session still answers 200 on its cookie. A bare boolean about a
             # credential the caller itself supplied, so it discloses nothing.
             "token_accepted": bool(request.get("auth_from_query_token", False)),
-            # Whether that caller also clears the owner gate. Neither field
+            # Whether that caller is the machine owner. Neither field
             # carries a token, a subject or an expiry -- both are one bit about
             # the request the caller just made.
             "owner_ok": owner_ok,
+            # What this caller may not do because only the owner may
+            # (``shared_crew.teammate_rules``), so the dashboard offers no control
+            # the gateway would refuse. Empty for the machine owner.
+            "owner_only_actions": [] if owner_ok else owner_only_actions(),
+            # Whether the gateway admits this caller as a Shared Crew teammate now, the
+            # owner gate's own test (``teammate_access.is_shared_crew_teammate``): a
+            # chat's own YOLO row is offered to one in a session.
+            "teammate_admitted": not owner_ok and _admitted_teammate(request),
             # The viewer's Shared Crew principal, as the auth middleware derived
             # it (``shared_crew.identity``): id, kind and display label only.
             # Unknown when no verified evidence named a person.
@@ -476,26 +549,33 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
 
     client_ip = _client_ip(request)
     now = time.time()
+    mono_now = grace_clock_now()
+    if not client_ip:
+        # Fail closed, as on every path: an unattributable peer cannot be
+        # limited, and the grace replay's same-source check needs an address.
+        return _rate_limited_response("", "")
 
-    # Per-IP rate limit. Defense-in-depth against an attacker pumping
-    # rotations with a stolen refresh cookie.
-    if _rate_limited(client_ip, now=now):
-        _audit("", "refresh_token_use", "rate_limited", client_ip)
-        return web.json_response(
-            {"error": "rate_limited"},
-            status=429,
-            headers={"Retry-After": str(int(_REFRESH_RATE_WINDOW_SECS))},
-        )
-
+    # Rate limit. Defense-in-depth against an attacker pumping rotations with
+    # a stolen refresh cookie. A call that will hand out a credential is
+    # charged to its refresh chain (``_chain_rate_limited``, at the grace replay
+    # and the mint below), not to the peer address: behind a proxy every client
+    # shares one address, so a per-address bucket let anyone's cookie-less calls
+    # 429 a real session's refresh. A refused call (no cookie, an invalid token,
+    # a peer-binding refusal) is charged to the peer address instead, so a
+    # flood of them only limits other refused calls.
     port = request.app.get("port", 7777)
     cookie_name = refresh_cookie_name(_cookie_port_from_host(request, port))
     refresh_token = request.cookies.get(cookie_name, "")
 
     if not refresh_token:
+        if _rate_limited(client_ip, now=now):
+            return _rate_limited_response("", client_ip)
         _audit("", "refresh_token_use", "no_cookie")
         return web.json_response({"error": "no_refresh_cookie"}, status=401)
 
     valid, user_id, reason, chain_id, jti, _exp = validate_refresh_token(refresh_token)
+    if not valid and _rate_limited(client_ip, now=now):
+        return _rate_limited_response(user_id, client_ip)
     if not valid:
         if reason == "chain revoked":
             _audit(user_id, "refresh_token_use", "chain_revoked", reason)
@@ -551,11 +631,16 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
     # DISAGREE that is our own state contradicting itself, so neither is trusted
     # over the other: the request must satisfy both, and a mismatch is refused.
     expected_peer_keys = {key for key in (carried_peer_key, recorded_peer_key) if key}
-    verified_peer_key = (
-        await _verified_peer_key(request, carried_peer_key or recorded_peer_key)
-        if require_peer
-        else ""
-    )
+    verified_peer_key = ""
+    if require_peer:
+        if not _take_worker_slot():
+            return _rate_limited_response(user_id, chain_id)
+        try:
+            verified_peer_key = await _verified_peer_key(
+                request, carried_peer_key or recorded_peer_key
+            )
+        finally:
+            _release_worker_slot()
     if require_peer and (
         not verified_peer_key
         or not expected_peer_keys
@@ -579,6 +664,8 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
             outcome = "peer_mismatch"
             code = "peer_identity_mismatch"
             message = "This session belongs to a different tailnet device and cannot be renewed."
+        if _rate_limited(client_ip):
+            return _rate_limited_response(user_id, client_ip)
         _audit(user_id, "refresh_token_use", outcome, chain_id)
         # Prose in ``error``, machine id in ``code``, per the error-code contract:
         # the dashboard renders ``error`` verbatim into a localized UI, so an
@@ -594,17 +681,26 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
     # Reuse detection: if this jti is already consumed AND it is NOT
     # within the multi-tab grace window, treat as theft and revoke.
     if state.is_consumed(jti):
-        cached = state.grace_replacement(chain_id, jti, client_ip, now=now)
+        cached = state.grace_replacement(chain_id, jti, client_ip, now=now, mono_now=mono_now)
         if not cached:
             # A duplicate that lands while this jti's own rotation is still being written
             # is the benign race, not reuse: the replacement is installed only once the
             # write lands. Wait for that write on a worker, then read the grace entry
             # again. A rotation that failed or outlasted the wait leaves none, and the
             # duplicate is told to retry instead of revoking a chain nobody stole.
-            pending = await asyncio.to_thread(
-                state.await_pending_rotation, chain_id, jti, client_ip
-            )
-            cached = state.grace_replacement(chain_id, jti, client_ip, now=now)
+            # With every worker slot taken, the duplicate is told to retry the same
+            # way, so a burst of them cannot queue waits on the shared executor.
+            # ``timeout=0`` only asks whether a matching rotation is pending, without
+            # waiting, so a token with none still reaches revocation below.
+            pending = state.await_pending_rotation(chain_id, jti, client_ip, timeout=0)
+            if pending and _take_worker_slot():
+                try:
+                    pending = await asyncio.to_thread(
+                        state.await_pending_rotation, chain_id, jti, client_ip
+                    )
+                finally:
+                    _release_worker_slot()
+            cached = state.grace_replacement(chain_id, jti, client_ip, now=now, mono_now=mono_now)
             if not cached and (pending or not state.is_consumed(jti)):
                 _audit(user_id, "refresh_token_use", "rotation_in_flight", chain_id)
                 return web.json_response(
@@ -621,6 +717,8 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
             except json.JSONDecodeError:
                 payload = None
             if payload:
+                if _chain_rate_limited(chain_id):
+                    return _rate_limited_response(user_id, chain_id)
                 # SECURITY: filter out the "_"-prefixed private keys
                 # (raw tokens) before JSON serialization. Tokens belong
                 # ONLY in Set-Cookie headers, never in the response body
@@ -698,11 +796,36 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
     carried_owner_mint = refresh_token_owner_minted(refresh_token)
     if carried_owner_mint:
         _carried_claims["owner_mint"] = "1"
+    # The link this chain descends from, and the families that link descends from, onto
+    # both halves, so the owner's revocation of any of them still reaches every session
+    # this rotation mints.
+    carried_family = refresh_token_family(refresh_token)
+    carried_ancestors = refresh_token_ancestors(refresh_token)
+    if carried_family or carried_ancestors:
+        # Checked again here, after the peer-resolution await above: the owner may have
+        # ended the family since validation, and nothing between this check and the mint
+        # below awaits, so no pair this rotation mints can outlive the family record.
+        family_refusal = credential_family_refusal(carried_family, carried_ancestors)
+        if family_refusal:
+            if _rate_limited(client_ip):
+                return _rate_limited_response(user_id, client_ip)
+            _audit(user_id, "refresh_token_use", "invalid", family_refusal)
+            return web.json_response(
+                {"error": "invalid_refresh", "code": "invalid_refresh"}, status=401
+            )
+    if carried_family:
+        _carried_claims["family"] = carried_family
+    if carried_ancestors:
+        _carried_claims["ancestors"] = carried_ancestors
     # The embedding parent's port, for the CSP frame-ancestors of a framed remote
     # pane. Dropped here, the pane went blank on its first load after a refresh.
     carried_embed_parent_port = refresh_token_embed_parent_port(refresh_token)
     if carried_embed_parent_port:
         _carried_claims["embed_parent_port"] = carried_embed_parent_port
+    # The pane's own forward port, which binds its app web origin record.
+    carried_embed_forward_port = refresh_token_embed_forward_port(refresh_token)
+    if carried_embed_forward_port:
+        _carried_claims["embed_forward_port"] = carried_embed_forward_port
     # The key the checks above proved this request satisfies. Taken from the
     # presented credential rather than re-derived from the resolved peer, for the
     # same reason ``carried_boot`` is: the rotated pair then says what the
@@ -717,6 +840,10 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
         # session to an ordinary one — the same defect this check prevents,
         # arriving one rotation later.
         _carried_claims["require_peer"] = "1"
+    # Charged here, after every refusal above, so only a call that mints spends
+    # the chain's allowance.
+    if _chain_rate_limited(chain_id):
+        return _rate_limited_response(user_id, chain_id)
     new_access_token = generate_token(
         user_id,
         ttl_seconds=MAX_SESSION_TTL_SECS,
@@ -733,7 +860,10 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
         require_peer=require_peer,
         peer_key=bound_peer_key,
         owner_mint=carried_owner_mint,
+        family=carried_family,
+        ancestors=carried_ancestors,
         embed_parent_port=carried_embed_parent_port,
+        embed_forward_port=carried_embed_forward_port,
     )
 
     public_payload = {
@@ -939,7 +1069,12 @@ async def api_auth_logout(request: web.Request) -> web.Response:
             # is authentic and revoking it cannot be driven by a forged token.
             # Decided from the validation's own answer, not a second read of the store: an
             # unreadable file can read again in between, and that must not skip the revoke.
-            degraded = _reason.startswith("refresh state unavailable")
+            # An unreadable family denylist is the same case one store over: the family check
+            # runs last, after every other claim passed, so the chain is authentic and must
+            # still be revoked, or it renews once the denylist reads again.
+            degraded = _reason.startswith("refresh state unavailable") or (
+                _reason == FAMILY_STATE_UNAVAILABLE
+            )
             if degraded and chain_id:
                 revocation_persisted = await asyncio.to_thread(
                     _get_state().revoke_chain,

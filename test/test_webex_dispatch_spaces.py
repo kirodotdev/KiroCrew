@@ -27,9 +27,7 @@ from kiro_crew.acp.types import EVENT_COMPLETE, AcpEvent
 from kiro_crew.testing.wait import await_until
 from kiro_crew.webex import transport_dispatch as webex_dispatch
 
-# ------------------------------------------------------------------
 # Tests: group spaces
-# ------------------------------------------------------------------
 
 
 class TestGroupSpaceRouting:
@@ -152,20 +150,23 @@ class TestGroupSpaceRouting:
         The operator's memory, lessons, skills and history are injected into the
         PROMPT before any tool runs, so a full-context turn could quote the
         operator's private notes into a room they do not control. A space turn is
-        built with ``minimal_context``; a direct DM keeps the full context.
+        built with ``minimal_context``; a direct DM keeps the full context. The
+        dashboard tab of either reads the same answer from the session key.
         """
+        from kiro_crew.messaging.dispatch import is_shared_session_key
+
         provider = FakeProvider([AcpEvent(kind=EVENT_COMPLETE)])
         d = _dispatcher(FakeSessions(provider), FakeCtx(), FakeClient(), cfg=_cfg_group())
         seen: list = []
 
         async def _capture(turn, *, sessions, ctx_builder):
-            seen.append(turn.minimal_context)
+            seen.append((turn.minimal_context, is_shared_session_key(turn.session_key)))
 
         with mock.patch("kiro_crew.webex.transport_dispatch.drive_turn", _capture):
             await d.handle_message(_space("hi"))
             await d.handle_message(_inbound("hi"))
 
-        assert seen == [True, False]
+        assert seen == [(True, True), (False, False)]
 
 
 class TestAPartialDrainInASharedSpace:
@@ -210,7 +211,9 @@ class TestAPartialDrainInASharedSpace:
         sessions._busy = False
         seen: list[tuple[str, str]] = []
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             seen.append((inbound.person_email, inbound.text))
 
         with mock.patch.object(type(d), "handle_message", _replay):
@@ -245,7 +248,9 @@ class TestAPartialDrainInASharedSpace:
         await d._enqueue_with_receipt(key, "other asked", _space("other asked", email=self.OTHER))
         sessions._busy = False
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             return None
 
         with mock.patch.object(type(d), "handle_message", _replay):
@@ -279,7 +284,9 @@ class TestAPartialDrainInASharedSpace:
         await d._enqueue_with_receipt(key, "other asked", sibling)
         sessions._busy = False
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             return None
 
         with mock.patch.object(type(d), "handle_message", _replay):

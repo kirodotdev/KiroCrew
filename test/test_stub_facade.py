@@ -16,7 +16,9 @@ defines it (``kiro_crew._facade_mirror``). This file pins:
 * the read ceiling, which ``_adopt_read_ceiling`` rebinds at run time, is bound in
   ``stub_link`` alone, beside every reader of it;
 * every name an owner imports from the rest of ``kiro_crew`` and the facade serves is
-  named in the facade's ``TYPE_CHECKING`` block, where type checkers read it.
+  named in the facade's ``TYPE_CHECKING`` block, where type checkers read it;
+* no module outside the family imports an owner directly, since a patch through the
+  facade would miss that module's bindings.
 """
 
 from __future__ import annotations
@@ -32,7 +34,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import owner_import_scan
 import pytest
+import source_corpus
 
 from kiro_crew import _facade_mirror
 from kiro_crew.mcp_gateway import stub, stub_link
@@ -58,6 +62,10 @@ class _Run:
         #: What each ``run_bridge`` call leaves on the session, in call order.
         self.bridges: list[dict[str, Any]] = [{"reason": "stdin_eof"}]
         self.reattach: list[Any] = []
+        #: Session attributes the fake reconnect sets before it returns.
+        self.reconnect_marks: dict[str, Any] = {}
+        #: Each ``_emit_error_frames`` call's ids and message, in call order.
+        self.error_messages: list[tuple[list[Any], str]] = []
         self.payload_error: BaseException | None = None
         self.recaller_started = asyncio.Event()
         self.reconnect_payloads: list[dict[str, Any]] = []
@@ -135,16 +143,28 @@ class _Run:
 
         async def emit_error_frames(ids, message, *, pool_label):
             events.append(("errors", list(ids)))
+            self.error_messages.append((list(ids), message))
+
+        async def serve_terminal_error(session, stop, *, message, pool_label):
+            events.append(("serve", message))
+            return 5
 
         async def reconnect_while_draining(
             socket_path, payload, session, stop, *, poolable, pool_label
         ):
             events.append(("reconnect", session.reason))
             self.reconnect_payloads.append(payload)
+            for name, value in self.reconnect_marks.items():
+                setattr(session, name, value)
             return self.reattach.pop(0)
 
-        async def recaller_loop(writer, channel_id, stop):
+        def recaller_loop(writer, channel_id, stop):
+            # Recorded when _amain arms the task, not when it first runs: a task
+            # cancelled before its first step never runs its body.
             events.append(("recaller", writer))
+            return parked_recaller()
+
+        async def parked_recaller():
             self.recaller_started.set()
             try:
                 # Parked until _amain cancels it once the bridge returns; bounded all the same.
@@ -164,6 +184,7 @@ class _Run:
             "_keep_socket_across_exec": keep_socket,
             "run_bridge": run_bridge,
             "_emit_error_frames": emit_error_frames,
+            "_serve_terminal_error": serve_terminal_error,
             "_reconnect_while_draining": reconnect_while_draining,
             "_recaller_loop": recaller_loop,
         }.items():
@@ -184,12 +205,17 @@ class _Run:
 def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Run:
     monkeypatch.delenv("KIROCREW_MCP_LOG", raising=False)
     monkeypatch.delenv("MC_MCP_LOG", raising=False)
+    monkeypatch.delenv(stub._KIRO_CLI_CLIENT_APPLICATION_ENV, raising=False)
     return _Run(monkeypatch, tmp_path)
 
 
-# --------------------------------------------------------------------------- #
+@pytest.fixture
+def kiro_cli(run: _Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stub runs under a kiro-cli the Kiro CLI harness started (after ``run`` clears it)."""
+    monkeypatch.setenv(stub._KIRO_CLI_CLIENT_APPLICATION_ENV, stub._KIRO_CLI_CLIENT_APPLICATION)
+
+
 # _amain: the ways out before any bridge runs
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -308,9 +334,7 @@ async def test_an_unrecognised_log_level_falls_back_to_warning(
     assert levels == ["WARNING"]
 
 
-# --------------------------------------------------------------------------- #
 # _amain: the bridge loop and its exits
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -342,6 +366,47 @@ async def test_a_reconnect_that_cannot_reattach_ends_the_stub_with_an_error(run:
     run.reattach = [None]
     assert await run() == 1
     assert run.events[-1] == ("alog", "bridge_dead_peer_dead", "uuid-1", False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("kiro_cli")
+async def test_under_kiro_cli_a_reconnect_that_cannot_reattach_keeps_answering(
+    run: _Run,
+) -> None:
+    run.bridges = [{"reason": "peer_dead", "init": b'{"id": 1}\n'}]
+    run.reattach = [None]
+    assert await run() == 5
+    assert run.events[-2] == ("alog", "bridge_dead_peer_dead", "uuid-1", False)
+    assert run.events[-1][0] == "serve"
+    assert "could not be reached again" in run.events[-1][1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("kiro_cli")
+@pytest.mark.parametrize(
+    ("marks", "words"),
+    [
+        ({"server_replaced": True}, "was replaced by one that answers differently"),
+        ({"target_withdrawn": True}, "stopped being shared"),
+        ({}, "could not be reached again"),
+    ],
+)
+async def test_each_terminal_ending_answers_held_and_later_calls_with_its_own_error(
+    run: _Run, marks: dict[str, bool], words: str
+) -> None:
+    run.bridges = [
+        {
+            "reason": "socket_eof",
+            "init": b'{"id": 1}\n',
+            "held": [b'{"jsonrpc": "2.0", "id": 9, "method": "tools/call"}\n'],
+        }
+    ]
+    run.reattach = [None]
+    run.reconnect_marks = marks
+    assert await run() == 5
+    held = [message for ids, message in run.error_messages if ids == [9]]
+    assert len(held) == 1 and words in held[0], run.error_messages
+    assert run.events[-1] == ("serve", held[0])
 
 
 @pytest.mark.asyncio
@@ -390,9 +455,16 @@ async def test_a_warm_pool_stub_runs_its_recaller_beside_the_bridge(run: _Run) -
     assert kinds.index("recaller") < kinds.index("bridge") < kinds.index("recaller_cancelled")
 
 
-# --------------------------------------------------------------------------- #
+@pytest.mark.asyncio
+async def test_a_token_carrying_warm_pool_stub_runs_no_recaller(run: _Run) -> None:
+    # gatewayd refuses every recaller on a token-carrying connection.
+    run.payload = {"stub_uuid": "uuid-1", "session_key": "", "stub_session_token": "tok-1"}
+    assert await run() == 0
+    assert "bridge" in run.kinds()
+    assert "recaller" not in run.kinds()
+
+
 # main and the signal handlers
-# --------------------------------------------------------------------------- #
 
 
 def test_main_exits_through_hard_exit_with_the_amain_code(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -446,9 +518,7 @@ def test_a_loop_without_signal_support_is_left_alone(refusal: type[BaseException
     assert not stop.is_set()
 
 
-# --------------------------------------------------------------------------- #
 # The facade's contract
-# --------------------------------------------------------------------------- #
 
 
 def _probe(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -574,3 +644,22 @@ def test_the_mirror_holds_the_stub_family() -> None:
     index = vars(stub)[_facade_mirror.INDEX_ATTRIBUTE]
     assert index.owners == stub._STUB_OWNERS
     assert index.excluded == ()
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(stub._STUB_OWNERS)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py"
+        for name in (stub.__name__, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # The facade importing its owners proves the scan reads real imports.
+    assert "mcp_gateway/stub.py" in importers
+    assert importers - family == set()

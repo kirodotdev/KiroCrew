@@ -17,6 +17,7 @@ import base64
 import os
 import pathlib
 import threading
+import urllib.request
 from typing import Any
 
 import pytest
@@ -48,6 +49,7 @@ from kiro_crew.weixin.transport import WEIXIN_CAPABILITIES, WeixinTransport
 
 KEY = bytes(range(16))
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_PROXY = "http://proxy.invalid:3128"
 
 
 def _encrypt(plaintext: bytes, key: bytes = KEY) -> bytes:
@@ -91,9 +93,11 @@ class _FakeSession:
         self._body = body
         self._status = status
         self.urls: list[str] = []
+        self.proxies: list[str | None] = []
 
-    def get(self, url: str, timeout=None):
+    def get(self, url: str, timeout=None, proxy=None):
         self.urls.append(url)
+        self.proxies.append(proxy)
         return _FakeResponse(self._body, self._status)
 
 
@@ -246,6 +250,28 @@ class TestCdnDownload:
             asyncio.run(
                 download_media(session, encrypt_query_param="param", aes_key_b64="")
             )
+
+    @pytest.mark.parametrize(("bypassed", "expected"), [(False, _PROXY), (True, None)])
+    def test_download_goes_through_the_configured_proxy(
+        self, monkeypatch: pytest.MonkeyPatch, bypassed: bool, expected: str | None
+    ) -> None:
+        """On a proxy-only host the CDN is unreachable directly; a bypassed host stays direct."""
+        # The resolver reads the OS settings through its own seam, not getproxies().
+        monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", lambda: {"https": _PROXY})
+        monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: bypassed)
+        session = _FakeSession(PNG_MAGIC)
+        asyncio.run(download_media(session, encrypt_query_param="param", aes_key_b64=""))
+        assert session.proxies == [expected]
+
+    @pytest.mark.parametrize("proxy", [_PROXY, "https://proxy.invalid:8443"])
+    def test_an_http_or_https_environment_proxy_reaches_the_download(
+        self, monkeypatch: pytest.MonkeyPatch, proxy: str
+    ) -> None:
+        monkeypatch.setenv("HTTPS_PROXY", proxy)
+        monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)
+        session = _FakeSession(PNG_MAGIC)
+        asyncio.run(download_media(session, encrypt_query_param="param", aes_key_b64=""))
+        assert session.proxies == [proxy]
 
     def test_missing_query_param_is_refused_before_any_request(self) -> None:
         session = _FakeSession(b"never")
@@ -493,8 +519,8 @@ class TestAttachmentIngestion:
 class TestInboundMediaRouting:
     def test_capabilities_declare_inbound_files(self) -> None:
         assert WEIXIN_CAPABILITIES.files_inbound is True
-        # Outbound is still unimplemented; the contract must not claim it.
-        assert WEIXIN_CAPABILITIES.files_outbound is False
+        # Outbound pictures ride the renderer's inline-image upload.
+        assert WEIXIN_CAPABILITIES.files_outbound is True
 
     def test_media_only_message_is_dispatched_not_dropped(self, tmp_path) -> None:
         """A screenshot with no caption must not vanish.

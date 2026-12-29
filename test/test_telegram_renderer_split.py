@@ -13,7 +13,6 @@ import re
 from typing import Any
 
 import pytest
-from redaction_structured_cases import ALNUM, synth
 from telegram_helpers import _drop_live_config_snapshot  # noqa: F401
 from telegram_helpers import FakeClient
 
@@ -37,6 +36,7 @@ from kiro_crew.telegram.renderer import (
     safe_split_offset,
 )
 from kiro_crew.telegram.transport import TELEGRAM_CAPABILITIES
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 class TestTableAwareSplitting:
@@ -369,8 +369,9 @@ class TestRotationSeamCredentialSafety:
     """
 
     _CAP = 400
-    # A synthetic 40-char AWS secret: the plan redacts it, and it has no `/` or `+`.
-    _KEY = synth(40, ALNUM, seed=11)
+    # A GitHub token the plan redacts (a bare 40-character run is no credential by
+    # itself), with no `/` or `+`.
+    _KEY = github_classic(seed=11)
 
     def _renderer(self, monkeypatch: pytest.MonkeyPatch) -> tuple[TelegramRenderer, FakeClient]:
         cli = FakeClient()
@@ -386,13 +387,21 @@ class TestRotationSeamCredentialSafety:
         cuts on the budget. The placement is corrected against the boundary the
         splitter actually chooses, which differs from the source offset by each
         shape's own escape and link inflation.
+
+        A key the redactor replaces whole is a ``[REDACTED: credential]`` placeholder
+        by the time the splitter cuts, and a hard cut keeps a bracketed run whole
+        (it may be a link). The boundary then falls just before the placeholder:
+        no key is left to straddle, and the source is returned as it stands.
         """
         key = head + tail
         at = self._CAP - len(head)
         for _ in range(6):
             src = filler * at + key + filler * (self._CAP // 2)
-            boundary = len(_split_markdown_bounded(src, self._CAP)[0])
+            chunks = _split_markdown_bounded(src, self._CAP)
+            boundary = len(chunks[0])
             if at < boundary < at + len(key):
+                return src
+            if boundary == at and chunks[1:2] and chunks[1].startswith("[REDACTED"):
                 return src
             at -= boundary - at - len(head)
             assert at > 0, "the boundary cannot be placed inside this shape"

@@ -31,6 +31,18 @@ _SKILL_NAME_ENDS = frozenset(string.ascii_lowercase + string.digits)
 _SKILL_NAME_CHARS = _SKILL_NAME_ENDS | frozenset("-")
 _MAX_SKILL_NAME_CHARS = 64
 _FENCE = "---"
+# What reading one frontmatter block can raise: the loader's own refusals, the
+# ValueError of a malformed scalar, RecursionError, and the KeyError, IndexError,
+# AttributeError or OverflowError PyYAML's constructors raise for a bad explicit
+# tag such as ``!!bool maybe`` or ``!!int ""`` and for an oversized base-60 float.
+_FRONTMATTER_ERRORS = (
+    yaml.YAMLError,
+    ValueError,
+    RecursionError,
+    LookupError,
+    AttributeError,
+    ArithmeticError,
+)
 
 
 class _SkillError(Exception):
@@ -83,7 +95,7 @@ def frontmatter_name(text: str) -> str | None:
         return None
     try:
         meta = _load_yaml(block)
-    except (yaml.YAMLError, ValueError, RecursionError):
+    except _FRONTMATTER_ERRORS:
         return None
     name = meta.get("name") if isinstance(meta, dict) else None
     return name if isinstance(name, str) else None
@@ -157,9 +169,9 @@ def _load_skill(folder: str, skill_file: str, root_real: str) -> Skill:
         raise _SkillError("SKILL.md has no frontmatter")
     try:
         meta = _load_yaml(block)
-    except (yaml.YAMLError, ValueError, RecursionError) as exc:
+    except _FRONTMATTER_ERRORS as exc:
         # The constructors raise a bare ValueError for a malformed scalar such as
-        # an impossible timestamp, and deep nesting exhausts the parser's stack.
+        # an impossible timestamp; the loader refuses deep nesting as a YAMLError.
         raise _SkillError("SKILL.md frontmatter is not valid YAML") from exc
     if not isinstance(meta, dict):
         raise _SkillError("SKILL.md frontmatter is not a mapping")
@@ -170,7 +182,12 @@ def _load_skill(folder: str, skill_file: str, root_real: str) -> Skill:
     if name != folder:
         raise _SkillError(f"name {name!r} does not match its folder")
     description = meta.get("description")
-    if not isinstance(description, str) or not description.strip():
+    if description is not None and not isinstance(description, str):
+        # YAML reads an unquoted number, yes/no word or date, and a list or
+        # mapping, as a value that is not text: the description is there, so it
+        # is not "missing".
+        raise _SkillError("description must be a string")
+    if description is None or not description.strip():
         raise _SkillError("description is missing")
     if len(description) > MAX_DESCRIPTION_CHARS:
         raise _SkillError("description is longer than 1024 characters")

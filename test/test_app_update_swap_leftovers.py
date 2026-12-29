@@ -1,7 +1,7 @@
 """What a hard-killed ``update_app`` leaves beside the app directory, and the sweep.
 
 ``update_app`` writes the new ``installed.json`` and only then removes the retired
-tree (``.<name>-update-old-<pid>-<hex>``) and its token in
+tree (``.<name>-update-old-<pid>-<hex>`` in ``apps/.kirocrew-update/``) and its token in
 ``.<name>-update-inflight``. A kill in either gap leaves those behind. Every walk of
 ``apps_dir()`` skips them, and ``manager.sweep_completed_swap_leftovers`` removes
 them once nothing can still need them. The two crash points are driven in a real
@@ -21,6 +21,8 @@ import pytest
 from app_manager_helpers import _make_app_source, app_home_fixture  # noqa: F401 - fixture
 
 from kiro_crew.apps import manager, manager_adopt
+from kiro_crew.apps.manager_tree import ensure_update_staging_dir
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.ids import unallocatable_pids
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -33,20 +35,24 @@ PID, OTHER_PID = unallocatable_pids(2)
 
 #: Runs ``update_app`` and exits hard at the named gap. ``retired`` is the call that
 #: removes the retired tree (the record is durable); ``marker`` is the update
-#: marker's exit (the retired tree is already gone).
+#: marker's exit (the retired tree is already gone). It first prints its own pid,
+#: the one that names the retired tree and the marker's token: on Windows a venv's
+#: ``python.exe`` is a launcher that runs the interpreter as a child of its own, so
+#: the pid ``Popen`` returns is not that one.
 _KILLED_UPDATE = """
 import os, sys
+print(os.getpid(), flush=True)
 from pathlib import Path
-from kiro_crew.apps import manager, manager_install, manager_records
+from kiro_crew.apps import manager, manager_records
 
 source, gap = Path(sys.argv[1]), sys.argv[2]
 if gap == "retired":
-    real = manager_install._remove_any_shape
-    def remove(path):
-        if "-update-old-" in Path(path).name:
+    real = manager._remove_tree
+    def remove(pin):
+        if "-update-old-" in pin.path.name:
             os._exit(0)
-        return real(path)
-    manager_install._remove_any_shape = remove
+        return real(pin)
+    manager._remove_tree = remove
 else:
     manager_records._UpdateMarker.__exit__ = lambda *_a: os._exit(0)
 manager.update_app(source, expected_name="test-app")
@@ -62,7 +68,7 @@ def _install(tmp_path: Path) -> None:
 
 
 def _killed_update(tmp_path: Path, gap: str) -> int:
-    """Update to 1.0.0 in a child that exits hard at *gap*; return the child's pid."""
+    """Update to 1.0.0 in a child that exits hard at *gap*; return the pid that ran it."""
     source = _make_app_source(tmp_path / "v2", version="1.0.0")
     child = subprocess.Popen(  # noqa: S603 - this interpreter, a literal script
         [sys.executable, "-c", _KILLED_UPDATE, str(source), gap],
@@ -72,13 +78,16 @@ def _killed_update(tmp_path: Path, gap: str) -> int:
         stderr=subprocess.PIPE,
         **UTF8_TEXT,
     )
-    _out, err = child.communicate(timeout=FALLBACK_TIMEOUT_SECS)
+    out, err = child.communicate(timeout=FALLBACK_TIMEOUT_SECS)
     assert child.returncode == 0, err
-    return child.pid
+    return int(out.splitlines()[0])
 
 
 def _sidecars() -> list[str]:
-    return sorted(p.name for p in manager.apps_dir().iterdir() if p.name.startswith("."))
+    """The dot-names beside the app folders and the trees in the staging folder."""
+    stage = ensure_update_staging_dir()
+    beside = [p for p in manager.apps_dir().iterdir() if p.name.startswith(".") and p != stage]
+    return sorted(p.name for p in (*beside, *stage.iterdir()))
 
 
 @pytest.fixture
@@ -114,7 +123,7 @@ def test_a_kill_after_the_record_leaves_one_row_and_the_sweep_clears_the_rest(
 
 def _leftovers(pid: int, *, record: str = "0.9.0") -> tuple[Path, Path]:
     """A retired tree holding an older record, and a token, both owned by *pid*."""
-    root = manager.apps_dir()
+    root = ensure_update_staging_dir()
     retired = root / f"{manager._update_retired_tree_prefix(NAME)}{pid}-ab12cd34"
     retired.mkdir()
     (retired / "installed.json").write_text(
@@ -182,6 +191,56 @@ def test_without_a_record_a_killed_swap_is_left_to_recovery(app_home, tmp_path, 
     assert retired.is_dir() and token.exists()
 
 
+def test_a_pre_upgrade_tree_beside_the_app_keeps_the_marker_and_is_not_restored(
+    app_home, tmp_path, dead, caplog
+):
+    """A kill before the staging folder existed left the old tree in ``apps/``."""
+    import logging
+
+    _install(tmp_path)
+    dest = manager.app_dir(NAME)
+    dead.add(PID)
+    staged, token = _leftovers(PID)
+    legacy = manager.apps_dir() / staged.name
+    rename_with_retry(staged, legacy)
+    (dest / "installed.json").unlink()
+    assert manager.sweep_completed_swap_leftovers(NAME) is False
+    assert token.exists(), "the marker is what keeps the adoption from being skipped"
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.apps.manager"):
+        assert manager.recover_interrupted_adoption(NAME) is False
+    assert "recovery_needs_operator" in caplog.text
+    assert (legacy / "installed.json").is_file() and token.exists()
+    assert not (dest / "installed.json").exists(), "a tree from a writable place is not trusted"
+
+
+def test_a_pre_upgrade_tree_beside_a_live_record_is_swept(app_home, tmp_path, dead):
+    """A kill after the record was written, before the staging folder existed."""
+    _install(tmp_path)
+    dead.add(PID)
+    staged, token = _leftovers(PID)
+    legacy = manager.apps_dir() / staged.name
+    rename_with_retry(staged, legacy)
+    assert manager.sweep_completed_swap_leftovers(NAME) is True
+    assert not legacy.exists() and not token.exists()
+    assert manager._read_installed(NAME).version == "0.9.0"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_linked_staging_folder_is_not_listed_or_swept(app_home, tmp_path, dead):
+    """Another installation's tree behind a link at the staging name is left alone."""
+    _install(tmp_path)
+    dead.add(PID)
+    staged, _token = _leftovers(PID)
+    elsewhere = tmp_path / "other-install-staging"
+    staging = staged.parent
+    rename_with_retry(staging, elsewhere)
+    staging.symlink_to(elsewhere, target_is_directory=True)
+    outside = elsewhere / staged.name
+    assert manager_adopt._retired_trees(NAME) == []
+    manager.sweep_completed_swap_leftovers(NAME)
+    assert (outside / "installed.json").is_file(), "a tree behind a link is not ours"
+
+
 @pytest.mark.parametrize("aside", ["data-tmp", "secret-tmp"])
 def test_without_a_record_the_marker_stays_while_anything_is_set_aside(
     app_home, tmp_path, dead, aside
@@ -192,6 +251,24 @@ def test_without_a_record_the_marker_stays_while_anything_is_set_aside(
     manager._remove_any_shape(retired)
     (manager.app_dir(NAME) / "installed.json").unlink()
     (manager.apps_dir() / f".{NAME}-{aside}").write_text("x", encoding="utf-8")
+    assert manager.sweep_completed_swap_leftovers(NAME) is False
+    assert token.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_without_a_record_a_staging_folder_that_cannot_be_inspected_keeps_the_marker(
+    app_home, tmp_path, dead
+):
+    """A staging folder read as empty must not let the sweep drop the recovery marker."""
+    _install(tmp_path)
+    dead.add(PID)
+    retired, token = _leftovers(PID)
+    staging = retired.parent
+    (manager.app_dir(NAME) / "installed.json").unlink()
+    elsewhere = tmp_path / "empty-staging"
+    elsewhere.mkdir()
+    manager._remove_any_shape(staging)
+    staging.symlink_to(elsewhere, target_is_directory=True)
     assert manager.sweep_completed_swap_leftovers(NAME) is False
     assert token.exists()
 
@@ -244,7 +321,7 @@ def test_another_apps_sidecars_are_never_read_as_this_apps_leftovers(app_home, t
 def test_a_stem_update_app_never_writes_counts_as_alive(app_home, tmp_path, dead, stem):
     _install(tmp_path)
     dead.add(PID)
-    odd = manager.apps_dir() / f"{manager._update_retired_tree_prefix(NAME)}{stem}"
+    odd = ensure_update_staging_dir() / f"{manager._update_retired_tree_prefix(NAME)}{stem}"
     odd.mkdir()
     assert manager._retired_trees(NAME) == []
     assert manager.swap_leftover_names() == []
@@ -299,8 +376,7 @@ async def test_the_boot_leaves_the_sweep_to_a_task_after_the_listener(
             return {}
 
         boot.setattr(builtin_adoption, "apply_builtin_adoptions", apply)
-        boot.setattr(builtin_adoption, "released_builtin_packages", lambda _names: frozenset())
-        await app_platform._apply_builtin_adoptions({})
+        await app_platform._apply_builtin_adoptions()
     assert retired.is_dir() and token.exists()
 
     state = SimpleNamespace(_background_tasks=set())

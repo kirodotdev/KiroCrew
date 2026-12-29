@@ -18,8 +18,10 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.config.loader import config_dir
+from kiro_crew.cron import CronStoreUnreadable
 from kiro_crew.cron_script import resolve_script_path
 from kiro_crew.dashboard.handlers.cron_shared import (
+    _cron_unreadable_response,
     _invalid_path_id_response,
     _refuse_foreign_app_job,
     _sel,
@@ -183,6 +185,12 @@ async def api_cron_script_source(request: web.Request) -> web.Response:
     # have been minted by another process and not yet be in the cache snapshot.
     job = await state.crons.get_job_async(job_id)
     if not job:
+        # The lookup above refreshed the unreadable-store latch: an unreadable store loads
+        # as an empty list, so a missing job there is not a job that never existed.
+        try:
+            state.crons.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            return _cron_unreadable_response(exc)
         return web.json_response({"error": "job not found", "code": "job_not_found"}, status=404)
     if not job.script:
         return web.json_response({"error": "job has no script", "code": "no_script"}, status=404)
@@ -208,6 +216,32 @@ async def api_cron_script_source(request: web.Request) -> web.Response:
         return web.json_response({"error": message, "code": code}, status=422)
     # _read_script_source_sync returns exactly one of (payload, err) non-None.
     assert payload is not None
+    from kiro_crew.dashboard import page_refresh
+
+    expected = page_refresh.expected_digest(job)
+    if expected and payload["sha256"] != expected:
+        # A Dashboard refresh job runs only the bytes its file name hashes. Bytes
+        # that differ are never shown as its source: Resume would then turn on the
+        # job for code the owner reviewed but that will never run, or that a page
+        # sync later replaces with code they never saw.
+        _sel().log_api_access(
+            caller="dashboard",
+            operation="cron.script_source",
+            outcome="denied",
+            source="api_cron_script_source",
+            resources=f"job_id={job_id} code=refresh_script_changed",
+        )
+        return web.json_response(
+            {
+                "error": (
+                    "this Dashboard refresh script's file was changed after it was "
+                    "written; ask the Bot to apply its page again to restore it, then "
+                    "review it and turn it on again"
+                ),
+                "code": "refresh_script_changed",
+            },
+            status=409,
+        )
     _sel().log_api_access(
         caller="dashboard",
         operation="cron.script_source",
@@ -219,5 +253,6 @@ async def api_cron_script_source(request: web.Request) -> web.Response:
 
 
 # Every api_* handler in this module is an owner surface, so a private member's
-# internal call is refused before it runs.
-guard_owner_surface_routes(globals(), member_scoped=frozenset())
+# internal call is refused before it runs, and so is a dashboard session that is
+# neither the owner nor a teammate; an app token keeps its own job confinement.
+guard_owner_surface_routes(globals(), member_scoped=frozenset(), dashboard_owner_only=True)

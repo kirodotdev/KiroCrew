@@ -102,15 +102,23 @@ def _exclude_from_git(work_dir: Path) -> None:
     lines. Does nothing unless *work_dir* is a git work-tree top.
     """
     common = _git_common_dir(work_dir)
+    if common is not None:
+        from kiro_crew.session_mounts import gateway_may_write
+
+        # A linked worktree's git dir can sit outside a conversation's folders.
+        if not gateway_may_write(str(work_dir), str(common)):
+            return
     # The work dir is agent-writable, so a planted ``.git`` file can name any
     # directory. Only write where a real git dir already keeps its ``info/``
-    # (``git init`` creates it): never create directories on that path.
+    # (``git init`` creates it): never create directories on that path, and
+    # never write through a linked ``info`` (a Windows junction is not a symlink
+    # to ``pathlib``, so the platform predicate is the one that sees it).
     if (
         common is None
         or not (common / "HEAD").is_file()
         or not (common / "objects").is_dir()
         or not (common / "info").is_dir()
-        or (common / "info").is_symlink()
+        or platform_compat.is_link_or_junction(common / "info")
     ):
         return
     info = common / "info"
@@ -125,16 +133,26 @@ def _exclude_from_git(work_dir: Path) -> None:
         return
     lead = "\n" if existing and not existing.endswith("\n") else ""
     text = lead + "\n".join([_EXCLUDE_COMMENT, *missing]) + "\n"
-    fd = os.open(
-        exclude,
-        os.O_WRONLY
-        | os.O_APPEND
-        | os.O_CREAT
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0),
-        0o644,
-    )
+    # Both opens keep append positioning in the kernel: POSIX uses ``O_APPEND``
+    # and Windows uses append-only access, so a line another writer appends
+    # between this process's open and write is never overwritten. Neither open
+    # follows a link at the name. A hardlink is a second name for the same file,
+    # which no open flag refuses, so a file with another name is left alone
+    # rather than carrying the lines to it.
+    if platform_compat.IS_POSIX:
+        fd = platform_compat.open_create_or_existing(
+            exclude,
+            os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+            0o644,
+        )
+    else:
+        fd = platform_compat.win_open_no_reparse(
+            exclude, directory=False, links_only=True, append=True
+        )
     with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as handle:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+            return
         handle.write(text)
 
 
@@ -176,7 +194,15 @@ def workspace_cli_settings_lock(
         settings_dir = work_dir / ".kiro" / "settings"
         if _links_into_kiro_home(settings_dir):
             raise OSError(_INTO_KIRO_HOME)
+        from kiro_crew.session_mounts import gateway_may_write
+
+        # A link at ``.kiro`` or ``.kiro/settings`` can lead out of a conversation's
+        # folders; checked before anything is made and again once it exists.
+        if not gateway_may_write(str(work_dir), str(settings_dir)):
+            raise OSError("workspace CLI settings folder is outside the conversation's folders")
         settings_dir.mkdir(parents=True, exist_ok=True)
+        if not gateway_may_write(str(work_dir), str(settings_dir)):
+            raise OSError("workspace CLI settings folder is outside the conversation's folders")
         lock_path = settings_dir / CLI_SETTINGS_LOCK_NAME
         if platform_compat.is_link_or_junction(lock_path):
             raise OSError("workspace CLI settings lock is a symlink or junction")

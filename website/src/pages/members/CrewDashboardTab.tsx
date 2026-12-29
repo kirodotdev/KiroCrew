@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import CrewDashboardLoading from './CrewDashboardLoading'
+import DashboardRefreshBar from './DashboardRefreshBar'
 import DashboardPreviewLabel from '../chat/DashboardPreviewLabel'
 import DashboardPreviewActions, { DashboardPreviewOutcomeNote, usePreviewHandover } from '../chat/DashboardPreviewActions'
 import { MEMBER_DASHBOARD_QUERY_PREFIX } from '../../hooks/useWebSocket'
@@ -18,7 +19,7 @@ const CrewDynamicDashboard = lazy(() => import('./CrewDynamicDashboard'))
  * The tab holds the dashboard alone and offers no view switch. The raw crew-log
  * record is a diagnostics surface, reached from the chat panel's own Crew log
  * view, so the thread's slot is not part of this tab's input. */
-export default function CrewDashboardTab({ slug, member, displayName, avatar, onAct, onActKeep, onSend, onOpenProfileTab, preview = false, onLeavePreview }: {
+export default function CrewDashboardTab({ slug, member, displayName, avatar, onAct, onActKeep, onSend, running, onOpenProfileTab, onOpenLink, preview = false, onLeavePreview }: {
   slug: string
   member: string
   displayName: string
@@ -30,9 +31,13 @@ export default function CrewDashboardTab({ slug, member, displayName, avatar, on
   onActKeep?: (text: string) => void
   /** Send a reply the page offered into this crewmate's own thread (see `CrewDynamicDashboard`). */
   onSend?: (text: string) => Promise<'sent' | 'off' | 'refused' | 'failed' | 'unknown'>
+  /** The crewmate's own thread is running a turn (see `CrewDynamicDashboard`). */
+  running?: boolean
   /** Called when the person clicks the one-click-send badge to go straight to
    *  the Profile tab where its switch lives. */
   onOpenProfileTab?: () => void
+  /** Claim a link the page asked for (see `CrewDynamicDashboard`). */
+  onOpenLink?: (url: string) => boolean
   /** Show the STAGED page under the shared preview label instead of the live one. */
   preview?: boolean
   /** The staged page is no longer staged (kept, discarded, applied by the agent or
@@ -40,7 +45,7 @@ export default function CrewDashboardTab({ slug, member, displayName, avatar, on
   onLeavePreview?: () => void
 }) {
   const name = displayName || member
-  const { outcome, leave, reset } = usePreviewHandover([MEMBER_DASHBOARD_QUERY_PREFIX, slug], onLeavePreview)
+  const { outcome, refreshFailed, leave, reset } = usePreviewHandover([MEMBER_DASHBOARD_QUERY_PREFIX, slug], onLeavePreview)
   const [stagedMs, setStagedMs] = useState(0)
   // A later preview link starts on that page again, with no note from the last one.
   useEffect(() => {
@@ -56,7 +61,8 @@ export default function CrewDashboardTab({ slug, member, displayName, avatar, on
       {showPreview && (
         <DashboardPreviewActions slug={slug} member={member} stagedMs={stagedMs} onDone={leave} />
       )}
-      {!showPreview && outcome && <DashboardPreviewOutcomeNote outcome={outcome} name={name} />}
+      {!showPreview && outcome && <DashboardPreviewOutcomeNote outcome={outcome} name={name} refreshFailed={refreshFailed} />}
+      {!showPreview && <DashboardRefreshBar slug={slug} member={member} onStage={onAct} />}
       <ErrorBoundary>
         {/* The same loading treatment the dashboard draws for its read and mint
             steps (CrewDashboardLoading): the chunk download is the first of the
@@ -78,7 +84,9 @@ export default function CrewDashboardTab({ slug, member, displayName, avatar, on
             onAct={onAct}
             onActKeep={onActKeep}
             onSend={onSend}
+            running={running}
             onOpenProfileTab={onOpenProfileTab}
+            onOpenLink={onOpenLink}
             preview={showPreview}
             onPreviewGone={showPreview ? onPreviewGone : undefined}
             onPreviewLoaded={showPreview ? setStagedMs : undefined}

@@ -120,6 +120,12 @@ class TestCaseExactPhrase:
         assert [name for name, _ in rank_triggered("fix it in Excel", roster)] == ["office crew"]
 
 
+_LATEX_ERROR_TRIGGERS = (
+    "pdflatex error, tectonic error, bibtex, biber, latex compile, undefined control sequence,"
+    " missing $ inserted, stale pdf, .tex will not compile"
+)
+
+
 def _shipped_triggers(skill_md: Path) -> str:
     return parse_frontmatter(skill_md.read_text(encoding="utf-8"), SKILL_LOADER).get("triggers", "")
 
@@ -128,8 +134,10 @@ class TestPunctuationInAPhrase:
     """The matcher scores ``\\w+`` words, so a phrase token with none in it vanishes."""
 
     def test_the_word_in_prose_does_not_fire_the_latex_error_skill(self) -> None:
-        skill_md = _BUILTIN_SKILLS_DIR / "papyrus-diagnose-compilation" / "SKILL.md"
-        triggers = _shipped_triggers(skill_md)
+        # The trigger list of the Papyrus app's ``papyrus-diagnose-compilation`` skill,
+        # which ships from the app's repository: ``missing $ inserted`` is the phrase
+        # whose ``$`` is no word.
+        triggers = _LATEX_ERROR_TRIGGERS
         prose = words_of("the warning is missing from the run report")
         assert trigger_score(triggers, prose)[0] < MIN_TRIGGER_OVERLAP
         assert trigger_score(triggers, words_of("! Missing $ inserted.")) == (1.0, False)

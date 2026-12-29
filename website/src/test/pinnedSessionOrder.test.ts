@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import {
   LEGACY_PINNED_SESSION_ORDER_KEY,
   clearLegacyPinnedSessionOrder,
+  insertPinnedSession,
   movePinnedSession,
   rankedPinnedKeys,
   readLegacyPinnedSessionOrder,
@@ -32,6 +33,14 @@ describe('pinnedSessionOrder', () => {
     expect(movePinnedSession(['a', 'b', 'c'], 'a', 'c')).toEqual(['b', 'c', 'a'])
     expect(movePinnedSession(['a', 'b', 'c'], 'c', 'a')).toEqual(['c', 'a', 'b'])
     expect(movePinnedSession(['a', 'b'], 'missing', 'a')).toEqual(['a', 'b'])
+  })
+
+  it('seats a newly pinned session before or after a pinned one, and only once', () => {
+    expect(insertPinnedSession(['a', 'b'], 'n', 'a', 'before')).toEqual(['n', 'a', 'b'])
+    expect(insertPinnedSession(['a', 'b'], 'n', 'a', 'after')).toEqual(['a', 'n', 'b'])
+    expect(insertPinnedSession(['a', 'b'], 'n', 'b', 'after')).toEqual(['a', 'b', 'n'])
+    expect(insertPinnedSession(['a', 'b'], 'n', 'missing', 'after')).toEqual(['a', 'b'])
+    expect(insertPinnedSession(['a', 'b'], 'b', 'a', 'before')).toEqual(['a', 'b'])
   })
 
   it('reads the legacy browser order once and clears it', () => {

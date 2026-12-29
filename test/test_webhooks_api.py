@@ -18,11 +18,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
+from real_session_manager import real_sessions
 from webhooks_api_helpers import wired_fixture  # noqa: F401
 from webhooks_api_helpers import _bearer, _payload, _req
 
 from kiro_crew import webhooks
 from kiro_crew.dashboard.handlers import hooks as H
+from kiro_crew.taskq import TaskStoreUnavailable
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 class TestEveryStoreTouchingHandlerIsGuarded:
@@ -95,6 +98,95 @@ class TestEveryStoreTouchingHandlerIsGuarded:
         assert (
             not unguarded
         ), "these handlers touch a store but lack @_store_failure_guard: " + ", ".join(unguarded)
+
+
+class TestARefusedSignedCallCanBeRetried:
+    """A signed call refused 409 or 429 started nothing, so its unchanged retry runs
+    once the reason is gone; a signed call that did start a run is still a replay."""
+
+    @staticmethod
+    def _signed(raw: str, secret: str, session_key: str, stamp: int):
+        return _req(
+            "POST",
+            "/api/hooks/agent",
+            {"message": "go", "sessionKey": session_key},
+            headers={"Authorization": f"Bearer {raw}"},
+            sign_with=secret,
+            timestamp=stamp,
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_retry_of_a_session_busy_call_is_accepted(self, wired, monkeypatch):
+        # The mocked run never returns its permit, so each test gets its own pool.
+        monkeypatch.setattr(H, "_hook_semaphore", asyncio.Semaphore(H._HOOK_MAX_CONCURRENT))
+        monkeypatch.setattr(H, "_run_hook_agent", AsyncMock(return_value=None))
+        raw, secret, _entry = webhooks.token_store().create("Review Bot")
+        session_key = f"{H._HOOK_SESSION_PREFIX}busy-retry"
+        stamp = int(time.time())
+        H._hook_inflight_sessions.add(session_key)
+        try:
+            refused = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        finally:
+            H._hook_inflight_sessions.discard(session_key)
+        assert refused.status == 409, "premise: the first call was refused session_busy"
+
+        retry = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        assert retry.status == 200
+
+    @pytest.mark.asyncio
+    async def test_the_retry_of_a_capacity_reached_call_is_accepted(self, wired, monkeypatch):
+        # The mocked run never returns its permit, so each test gets its own pool.
+        monkeypatch.setattr(H, "_hook_semaphore", asyncio.Semaphore(H._HOOK_MAX_CONCURRENT))
+        monkeypatch.setattr(H, "_run_hook_agent", AsyncMock(return_value=None))
+        raw, secret, _entry = webhooks.token_store().create("Review Bot")
+        session_key = f"{H._HOOK_SESSION_PREFIX}full-retry"
+        stamp = int(time.time())
+        full = MagicMock()
+        full.locked.return_value = True
+        with patch.object(H, "_hook_semaphore", full):
+            refused = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        assert refused.status == 429, "premise: the first call was refused capacity_reached"
+
+        retry = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        assert retry.status == 200
+
+    @pytest.mark.asyncio
+    async def test_the_retry_of_a_memory_unavailable_call_is_accepted(self, wired, monkeypatch):
+        # The mocked run never returns its permit, so each test gets its own pool.
+        monkeypatch.setattr(H, "_hook_semaphore", asyncio.Semaphore(H._HOOK_MAX_CONCURRENT))
+        monkeypatch.setattr(H, "_run_hook_agent", AsyncMock(return_value=None))
+        raw, secret, _entry = webhooks.token_store().create("Review Bot")
+        session_key = f"{H._HOOK_SESSION_PREFIX}memory-retry"
+        stamp = int(time.time())
+        real_load = H._load_hook_execution
+        calls = []
+
+        def load_once_failing(key):
+            calls.append(key)
+            if len(calls) == 1:
+                raise OSError("store busy")
+            return real_load(key)
+
+        monkeypatch.setattr(H, "_load_hook_execution", load_once_failing)
+        refused = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        assert refused.status == 503, "premise: the first call was refused memory_unavailable"
+
+        retry = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        assert retry.status == 200
+
+    @pytest.mark.asyncio
+    async def test_the_replay_of_a_call_that_started_a_run_is_refused(self, wired, monkeypatch):
+        # The mocked run never returns its permit, so each test gets its own pool.
+        monkeypatch.setattr(H, "_hook_semaphore", asyncio.Semaphore(H._HOOK_MAX_CONCURRENT))
+        monkeypatch.setattr(H, "_run_hook_agent", AsyncMock(return_value=None))
+        raw, secret, _entry = webhooks.token_store().create("Review Bot")
+        session_key = f"{H._HOOK_SESSION_PREFIX}ran-once"
+        stamp = int(time.time())
+        accepted = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        assert accepted.status == 200, "premise: the first call started a run"
+
+        replay = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        assert (replay.status, (await _payload(replay))["code"]) == (401, "signature_rejected")
 
 
 class TestOneTurnPerSessionKey:
@@ -283,7 +375,9 @@ class TestOneTurnPerSessionKey:
             store=MemoryStoreRef("hook-store", "id-hook"),
             template_id="kirocrew",
         )
-        bind_session_execution(session_key, execution, replace_existing=True, vouch=True)
+        await asyncio.to_thread(
+            bind_session_execution, session_key, execution, replace_existing=True, vouch=True
+        )
         assert read_vouched_session_execution(session_key) == execution, "bind vouched nothing"
 
         H._hook_inflight_sessions.add(session_key)
@@ -320,6 +414,98 @@ class TestOneTurnPerSessionKey:
         )
 
         assert session_key not in H._hook_inflight_sessions, "crashed turn wedged the key"
+
+
+class TestAReusedSessionKeyStartsFresh:
+    """A hook session is one-shot: the next call on its ``sessionKey`` has nothing to resume."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("with_manager", [False, True])
+    @pytest.mark.parametrize("crashed", [False, True])
+    async def test_the_turn_leaves_no_resume_sid_for_its_key(
+        self, wired, monkeypatch, crashed, with_manager
+    ):
+        monkeypatch.setattr(
+            H,
+            "_run_hook_inner",
+            AsyncMock(side_effect=RuntimeError("boom") if crashed else None, return_value="done"),
+        )
+        state = _state_with_a_mapped_hook_key()
+        if with_manager:
+            state.subagents = _subagents_owing_nothing()
+
+        await _run_turn(state)
+
+        assert state.sessions.resumable_sid(_KEY) is None, "next call would resume"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "owed",
+        [
+            "has_unfinished_report_for",
+            "has_in_memory_pending_work_for",
+            "has_live_or_queued_children",
+            "has_pending_work_for_async",
+            # A child accepted while the dispatch window was full: only the store holds it.
+            "has_pending_store_children",
+        ],
+    )
+    async def test_a_sub_agent_still_owing_a_report_keeps_the_conversation(
+        self, wired, monkeypatch, owed
+    ):
+        """The report is injected into this conversation, so its resume sid stays."""
+        monkeypatch.setattr(H, "_run_hook_inner", AsyncMock(return_value="done"))
+        state = _state_with_a_mapped_hook_key()
+        state.subagents = _subagents_owing_nothing()
+        getattr(state.subagents, owed).return_value = True
+
+        await _run_turn(state)
+
+        assert state.sessions.resumable_sid(_KEY) == "sid-first-call"
+
+    @pytest.mark.asyncio
+    async def test_a_store_read_that_fails_keeps_the_conversation(self, wired, monkeypatch):
+        """A child the failed read could not see may still owe a report."""
+        monkeypatch.setattr(H, "_run_hook_inner", AsyncMock(return_value="done"))
+        state = _state_with_a_mapped_hook_key()
+        state.subagents = _subagents_owing_nothing()
+        state.subagents.has_pending_store_children.side_effect = TaskStoreUnavailable("locked")
+
+        await _run_turn(state)
+
+        assert state.sessions.resumable_sid(_KEY) == "sid-first-call"
+
+
+_KEY = f"{H._HOOK_SESSION_PREFIX}review:pr-123"
+
+
+def _state_with_a_mapped_hook_key():
+    state = MagicMock(memory_startup_task=None, subagents=None)
+    state.sessions = real_sessions()
+    state.owner_id = None
+    state.slack_client = None
+    state.notify = MagicMock()
+    # What the turn's session start leaves in the map.
+    state.sessions.seed_conversation(_KEY, "sid-first-call", provider="claude_code")
+    assert state.sessions.resumable_sid(_KEY) == "sid-first-call"
+    return state
+
+
+def _subagents_owing_nothing() -> MagicMock:
+    """A sub-agent manager whose every owed-work probe answers False."""
+    return MagicMock(
+        has_unfinished_report_for=MagicMock(return_value=False),
+        has_in_memory_pending_work_for=MagicMock(return_value=False),
+        has_live_or_queued_children=MagicMock(return_value=False),
+        has_pending_work_for_async=AsyncMock(return_value=False),
+        has_pending_store_children=AsyncMock(return_value=False),
+    )
+
+
+async def _run_turn(state) -> None:
+    H._hook_inflight_sessions.add(_KEY)
+    await H._hook_semaphore.acquire()
+    await H._run_hook_agent(state, _KEY, "hi", "Bot", None, False, 30)
 
 
 class TestDeliveryIsRecordedAfterItHappens:
@@ -448,7 +634,7 @@ class TestStoreFailuresDoNotCrashMutations:
         """
 
         class _RefusingStore:
-            def create(self, _validated):
+            def create(self, _validated, **_kw):
                 raise webhooks.WebhookStoreUnreadable("hooks.json is unreadable")
 
         monkeypatch.setattr(H, "_get_hook_store", lambda _state: _RefusingStore())
@@ -473,7 +659,7 @@ class TestRunHistoryRedaction:
 
     @pytest.mark.asyncio
     async def test_every_caller_supplied_run_field_is_redacted(self, wired):
-        secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+        secret = github_classic(seed=93)
         runs = webhooks.run_store()
         runs.record(
             outcome=webhooks.OUTCOME_COMPLETED,

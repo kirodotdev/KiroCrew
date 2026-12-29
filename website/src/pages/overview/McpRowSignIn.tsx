@@ -1,33 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { KeyRound, ExternalLink, Loader2 } from 'lucide-react'
 
+import { acpBackendName } from '../../api/acpBackend'
 import { api, type ConnectionMintState } from '../../api/client'
-import { queryClient } from '../../api/queryClient'
 import { i18nT } from '../../i18n/t'
-import type { McpKasChatSignIn, McpServer } from '../../types'
+import type { McpHarnessSignInUnused, McpKasChatSignIn } from '../../types'
 import ErrorNotice from '../../components/ErrorNotice'
-import OAuthRelayAffordance, { isSafeOAuthUrl, type RelayStrings } from '../../components/OAuthRelayAffordance'
+import ShownLink from '../../components/ShownLink'
+import { CrewSignInSettingLink } from '../../components/CrewSignInSettingLink'
+import OAuthRelayAffordance, { isSafeOAuthUrl, probeShowsSignedIn, type RelayStrings } from '../../components/OAuthRelayAffordance'
 import { OAUTH_ENDPOINT_ALLOWLIST_GUIDE_URL } from '../../utils/docsLink'
 import { useMcpHandoffHint, useMcpHandoffWouldLoseEdits } from '../connections/mcpStagedEditsContext'
-
-/** Take a FRESH probe and repaint the table with it, returning whether the
- *  named server was observed signed in. GET /api/mcp replays the last probe's
- *  cached observation, so after a grant lands elsewhere (a concurrent flow, or
- *  the gateway finishing a relayed exchange) invalidating ['mcp-servers'] alone
- *  would keep painting the pre-consent "sign-in required" — the same staleness
- *  ConnectionsPage's granted path solves with an explicit probe. */
-async function probeShowsSignedIn(serverName: string): Promise<boolean> {
-  try {
-    const probed = (await api.mcpProbe()) as McpServer[]
-    if (!Array.isArray(probed)) return false
-    queryClient.setQueryData<McpServer[]>(['mcp-servers'], probed)
-    const row = probed.find(s => s.name === serverName)
-    // Only an explicit true is success — an absent observation must not claim it.
-    return row?.authGrantPresent === true
-  } catch {
-    return false
-  }
-}
+import { mintFailureText } from '../connections/mintFailureText'
 
 /** How long a mint may sit in minting/waiting without producing an approval URL
  *  before the flow gives up and offers a retry. 30 polls at 2s. */
@@ -101,20 +85,36 @@ type McpRowSignInProps = {
   /** The row's `kasChatSignIn`: chats run on KAS and do not use the sign-in this
    *  row holds or offers (#24693), so the row says where theirs comes from. */
   kasChatNote?: McpKasChatSignIn
+  /** The row's `harnessSignInUnused`: chats run on a harness that does not use
+   *  the sign-in this row holds or offers, so the row says so. */
+  harnessNote?: McpHarnessSignInUnused
+  /** Start the sign-in as soon as the control appears: the press that opened it was
+   *  already the request. */
+  autoStart?: boolean
+  /** Called once `autoStart` was acted on, so a later mount does not start again. */
+  onStarted?: () => void
+  /** Told while a sign-in is under way or has failed here, so the page keeps this
+   *  control mounted when it shows something else. */
+  onLive?: (serverName: string, live: boolean) => void
 }
 
 /**
  * The row's sign-in control, plus one line when a KAS chat does not use its
- * sign-in. `chat`: the sign-in lands in kiro-cli's cache, which a KAS chat never
- * reads, so the chat asks with its own Authorize card. `again`: a sign-in made here
+ * sign-in. `chat`: the sign-in is not saved where a KAS chat reads it (it lands in
+ * kiro-cli's cache, or stays in the memory of the engine that made it), so the
+ * chat asks with its own Authorize card. `again`: a sign-in made here
  * is saved for KAS chats, but the one the row holds is kiro-cli's only. The control
  * itself is unchanged; the line only says where the sign-in a KAS chat uses happens.
+ * A sign-in the engine did not save returns the control to Sign in with a line
+ * that says so.
  */
-export default function McpRowSignIn({ kasChatNote, ...props }: McpRowSignInProps) {
+export default function McpRowSignIn({ kasChatNote, harnessNote, ...props }: McpRowSignInProps) {
   // One wrapper, with the control always its first child, so a list refetch
-  // that flips the line never remounts the control mid-sign-in.
+  // that flips the line never remounts the control mid-sign-in. `max-w-full` here and
+  // on the authorize form: `items-start` would size both to the one-line approval
+  // address, which has to scroll inside the row instead.
   return (
-    <span className="flex flex-col items-start gap-1">
+    <span className="flex max-w-full flex-col items-start gap-1">
       <McpRowSignInControl {...props} />
       {kasChatNote && (
         <span className="text-warn text-[12px]" data-testid="mcp-sign-in-kas-chat-note">
@@ -122,6 +122,31 @@ export default function McpRowSignIn({ kasChatNote, ...props }: McpRowSignInProp
             ? i18nT('pages.overview.mcpTab.sign_in_kas_chat_again_note')
             : i18nT('pages.overview.mcpTab.sign_in_kas_chat_note')}
         </span>
+      )}
+      {harnessNote && <HarnessSignInNote note={harnessNote} />}
+    </span>
+  )
+}
+
+/**
+ * The line for a chat harness that does not use this row's sign-in: the row's
+ * Sign in runs on Kiro CLI and the grant it reads is Kiro CLI's or Kiro Agent's.
+ * It never says the chat has no tools: a sign-in made inside the harness itself
+ * may still work. Where the harness reaches MCP sign-in by Kiro Crew, the line
+ * also says turning it on gives those chats a sign-in that works, and links to it.
+ */
+export function HarnessSignInNote({ note }: { note: McpHarnessSignInUnused }) {
+  const harness = acpBackendName({ id: note.backend })
+  return (
+    <span className="text-warn text-[12px]" data-testid="mcp-sign-in-harness-note">
+      {note.crewSignIn
+        ? i18nT('pages.overview.mcpTab.sign_in_harness_crew_note', { harness })
+        : i18nT('pages.overview.mcpTab.sign_in_harness_note', { harness })}
+      {note.crewSignIn && (
+        <>
+          {' '}
+          <CrewSignInSettingLink />
+        </>
       )}
     </span>
   )
@@ -131,12 +156,17 @@ function McpRowSignInControl({
   target,
   serverName,
   again = false,
-}: Omit<McpRowSignInProps, 'kasChatNote'>) {
+  autoStart = false,
+  onStarted,
+  onLive,
+}: Omit<McpRowSignInProps, 'kasChatNote' | 'harnessNote'>) {
   const [phase, setPhase] = useState<Phase>('idle')
   const [oauthUrl, setOauthUrl] = useState('')
   const [error, setError] = useState('')
   // The refused endpoint the error names, so the row can show where to list it.
   const [rejectedEndpoint, setRejectedEndpoint] = useState('')
+  // The last sign-in was granted with "Remember MCP sign-ins across sessions" off.
+  const [notSaved, setNotSaved] = useState(false)
   // Guards a stale poll loop from a superseded attempt writing state after the
   // component started a new mint or unmounted.
   const attemptRef = useRef(0)
@@ -145,21 +175,30 @@ function McpRowSignInControl({
   const handoffHint = useMcpHandoffHint()
 
   useEffect(() => () => { attemptRef.current += 1 }, [])
+  const live = phase !== 'idle'
+  useEffect(() => {
+    if (!live) return
+    onLive?.(serverName, true)
+    return () => onLive?.(serverName, false)
+  }, [live, onLive, serverName])
 
-  /** A mint that ended `failed`/`expired`. A URL the credential gate refused
-   *  gets the Connections card's copy, naming the endpoint when the backend
-   *  could reduce it to one: retrying alone never clears that refusal, and the
-   *  endpoint is what the user lists in oauth_endpoints.json. */
-  const failMint = ({ reason, rejected_endpoint: endpoint = '' }: ConnectionMintState) => {
+  /** A mint that ended `failed`/`expired`, in the sentence the Connections card
+   *  says for the same reason. A URL the credential gate refused also names its
+   *  endpoint when the backend could reduce it to one: retrying alone never clears
+   *  that refusal, and the endpoint is what the user lists in oauth_endpoints.json. */
+  const failMint = ({ state, reason, rejected_endpoint: endpoint = '', port }: ConnectionMintState) => {
     setPhase('error')
-    if (reason !== 'mint_url_rejected') {
-      setError(i18nT('pages.overview.mcpTab.sign_in_mint_failed'))
-      return
-    }
-    setRejectedEndpoint(endpoint)
-    setError(endpoint
-      ? i18nT('pages.connectionsPage.mint_failure_url_rejected_endpoint', { endpoint })
-      : i18nT('pages.connectionsPage.mint_failure_url_rejected'))
+    setRejectedEndpoint(reason === 'mint_url_rejected' ? endpoint : '')
+    setError(mintFailureText(serverName, { reason: reason ?? state, endpoint, port })
+      ?? i18nT('pages.overview.mcpTab.sign_in_mint_failed'))
+  }
+
+  /** A mint that ended `granted`: a fresh probe repaints the row, then back to idle. */
+  const endGranted = async (state: ConnectionMintState, attempt: number) => {
+    await probeShowsSignedIn(serverName)
+    if (attemptRef.current !== attempt) return
+    setNotSaved(state.not_saved === true)
+    setPhase('idle')
   }
 
   const startSignIn = async () => {
@@ -168,6 +207,7 @@ function McpRowSignInControl({
     setError('')
     setRejectedEndpoint('')
     setOauthUrl('')
+    setNotSaved(false)
     try {
       await mintFor(target)
     } catch {
@@ -203,9 +243,7 @@ function McpRowSignInControl({
         // concurrent flow (another tab, a chat session) finished first. Probe
         // so the repainted row shows the grant; without it the loop would run
         // out and report a false timeout on an already-signed-in server.
-        await probeShowsSignedIn(serverName)
-        if (attemptRef.current !== attempt) return
-        setPhase('idle')
+        await endGranted(state, attempt)
         return
       }
       if (state.state === 'failed' || state.state === 'expired') {
@@ -233,9 +271,7 @@ function McpRowSignInControl({
       }
       if (attemptRef.current !== attempt) return
       if (state.state === 'granted') {
-        await probeShowsSignedIn(serverName)
-        if (attemptRef.current !== attempt) return
-        setPhase('idle')
+        await endGranted(state, attempt)
         return
       }
       if (state.state === 'failed' || state.state === 'expired') {
@@ -256,20 +292,38 @@ function McpRowSignInControl({
     setRejectedEndpoint('')
   }
 
+  // Once per request: the parent clears `autoStart` through `onStarted`. Deferred,
+  // so an effect that is torn down and run again starts one sign-in, not a dead one.
+  useEffect(() => {
+    if (!autoStart) return
+    const start = setTimeout(() => { onStarted?.(); void startSignIn() }, 0)
+    return () => clearTimeout(start)
+    // `startSignIn` and `onStarted` are fresh closures every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoStart])
+
   if (phase === 'idle') {
     return (
-      <button
-        type="button"
-        onClick={() => void startSignIn()}
-        className={
-          again
-            ? 'inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-[13px] leading-5 font-semibold border border-border bg-transparent text-text cursor-pointer hover:bg-bg-hover transition-colors'
-            : 'inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-[13px] leading-5 font-semibold bg-accent text-accent-fg cursor-pointer hover:opacity-90 transition-opacity'
-        }
-      >
-        <KeyRound className="lucide-inline" size={13} aria-hidden="true" />
-        {i18nT(again ? 'pages.overview.mcpTab.sign_in_again' : 'pages.overview.mcpTab.sign_in')}
-      </button>
+      <>
+        <button
+          type="button"
+          onClick={() => void startSignIn()}
+          className={
+            again
+              ? 'inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-[13px] leading-5 font-semibold border border-border bg-transparent text-text cursor-pointer hover:bg-bg-hover transition-colors'
+              : 'inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-[13px] leading-5 font-semibold bg-accent text-accent-fg cursor-pointer hover:opacity-90 transition-opacity'
+          }
+        >
+          <KeyRound className="lucide-inline" size={13} aria-hidden="true" />
+          {i18nT(again ? 'pages.overview.mcpTab.sign_in_again' : 'pages.overview.mcpTab.sign_in')}
+        </button>
+        {/* A warning, not an ErrorNotice: the mint row says `granted`. */}
+        {notSaved && (
+          <span role="status" className="text-warn text-[12px]" data-testid="mcp-row-sign-in-not-saved">
+            {i18nT('pages.connectionsPage.mint_granted_not_saved')}
+          </span>
+        )}
+      </>
     )
   }
 
@@ -285,7 +339,7 @@ function McpRowSignInControl({
   if (phase === 'error') {
     return (
       <div className="flex flex-col gap-1.5">
-        <ErrorNotice variant="inline" message={error} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
+        <ErrorNotice variant="inline" actionPlacement="below-on-phone" message={error} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
         {rejectedEndpoint && (
           <span className="text-[12px] leading-4 text-muted">
             {i18nT('pages.connectionsPage.mint_failure_url_rejected_endpoint_detail', { endpoint: rejectedEndpoint })}{' '}
@@ -306,7 +360,7 @@ function McpRowSignInControl({
           className="self-start inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-[13px] leading-5 font-semibold bg-accent text-accent-fg cursor-pointer hover:opacity-90 transition-opacity"
         >
           <KeyRound className="lucide-inline" size={13} aria-hidden="true" />
-          {i18nT('pages.overview.mcpTab.sign_in_retry')}
+          {i18nT('pages.overview.mcpTab.sign_in_again')}
         </button>
       </div>
     )
@@ -314,7 +368,7 @@ function McpRowSignInControl({
 
   // phase === 'authorize'
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex max-w-full flex-col gap-2">
       <a
         href={oauthUrl}
         target="_blank"
@@ -324,13 +378,14 @@ function McpRowSignInControl({
         {i18nT('pages.overview.mcpTab.sign_in_authorize', { name: serverName })}
         <ExternalLink className="lucide-inline" size={13} aria-hidden="true" />
       </a>
+      <ShownLink url={oauthUrl} testId="mcp-row-sign-in-url" />
       <OAuthRelayAffordance serverName={serverName} strings={relayStrings()} onDeadEnd={onDeadEnd} />
       {/* The row's badge is the source of truth for success, not this component:
           after the relay delivers the code (or a local authorize completes) the
           next probe repaints the row. Shown from the authorize phase onward so it
           only appears once there is a pending sign-in to reconcile. */}
       <span className="text-muted text-[12px]">
-        {i18nT('pages.overview.mcpTab.sign_in_row_updates_after_probe')}
+        {i18nT('pages.mcpServers.sign_in_after', { button: i18nT('pages.mcpServers.reconnect') })}
       </span>
     </div>
   )

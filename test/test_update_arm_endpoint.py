@@ -9,11 +9,13 @@ every installer, command and restart replaced by a spy that fails the test.
 from __future__ import annotations
 
 import json
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
 
+import kiro_crew
 from kiro_crew import update_next_start
 from kiro_crew.dashboard.handlers import updates
 from kiro_crew.dashboard.state import DashboardState
@@ -59,9 +61,31 @@ def _install_shape(monkeypatch, managed_by: str, provider: object | None = None)
 
     monkeypatch.setattr(
         "kiro_crew.platform.update_capability.derive_capability",
-        lambda **_kw: SimpleNamespace(managed_by=managed_by),
+        # The fields the route reads; an "electron" shape is the app-hosted one,
+        # which defers to the desktop app (as derive_capability reports it).
+        lambda **_kw: SimpleNamespace(
+            managed_by=managed_by, defers=managed_by == "electron", can_apply=False
+        ),
     )
     monkeypatch.setattr(update_provider, "resolve_provider", lambda: provider)
+
+
+@pytest.mark.asyncio
+async def test_a_headless_desktop_install_with_an_overridden_source_needs_the_host(
+    tmp_path, monkeypatch, spies
+) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        "kiro_crew.platform.update_capability.derive_capability",
+        lambda **_kw: SimpleNamespace(managed_by="electron", defers=False, can_apply=False),
+    )
+
+    resp, _state = await _post(tmp_path, monkeypatch, {"when": "next-start"})
+
+    assert resp.status == 409
+    assert json.loads(resp.body)["code"] == "host_approval_required"
+    assert not update_next_start.read().armed
 
 
 @pytest.fixture(autouse=True)
@@ -239,6 +263,35 @@ async def test_a_desktop_hosted_gateway_records_the_version_the_desktop_names(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("desktop", "body", "by"),
+    [
+        (False, {"when": "next-start"}, "dashboard"),
+        (True, {"when": "next-start", "version": "9.9.9"}, "desktop"),
+    ],
+    ids=["update-button", "desktop-app"],
+)
+async def test_the_arm_line_names_who_asked_and_the_version_it_leaves(
+    tmp_path, monkeypatch, spies, caplog, desktop, body, by
+) -> None:
+    if desktop:
+        monkeypatch.setenv("KIROCREW_DESKTOP_GATEWAY", "1")
+    else:
+        monkeypatch.delenv("KIROCREW_DESKTOP_GATEWAY", raising=False)
+
+    # The gateway log's default gate: ``kiro_crew`` at WARNING drops a plain INFO line.
+    caplog.set_level(logging.WARNING, logger="kiro_crew")
+    caplog.set_level(logging.INFO)
+    resp, _state = await _post(tmp_path, monkeypatch, body)
+
+    assert resp.status == 202
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Update armed")]
+    assert lines == [
+        f"Update armed for the next start: version=9.9.9 from={kiro_crew.__version__} by={by}"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_version_from_a_gateway_the_desktop_does_not_host_is_not_trusted(
     tmp_path, monkeypatch, spies
 ) -> None:
@@ -359,3 +412,44 @@ async def test_cancel_works_on_any_layout(tmp_path, monkeypatch, spies) -> None:
     resp, _state = await _post(tmp_path, monkeypatch, {"when": "cancel"})
 
     assert resp.status == 200 and not update_next_start.read().armed
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_with_the_record_held_past_the_read_retry_is_a_retryable_busy_answer(
+    tmp_path, monkeypatch, spies
+) -> None:
+    from kiro_crew import atomic_write
+
+    await _post(tmp_path, monkeypatch, {"when": "next-start"})
+    before = (tmp_path / update_next_start.STATE_FILE).read_text()
+
+    def held(path, **kwargs):
+        raise PermissionError("[WinError 32] the record is held open")
+
+    monkeypatch.setattr(atomic_write, "read_bytes_with_retry", held)
+    resp, _state = await _post(tmp_path, monkeypatch, {"when": "cancel"})
+
+    assert resp.status == 503
+    assert json.loads(resp.body)["code"] == "update_record_busy"
+    assert (tmp_path / update_next_start.STATE_FILE).read_text() == before
+
+
+@pytest.mark.asyncio
+async def test_an_arm_with_the_record_held_past_the_read_retry_still_arms(
+    tmp_path, monkeypatch, spies
+) -> None:
+    from kiro_crew import atomic_write
+
+    await _post(tmp_path, monkeypatch, {"when": "next-start"})
+    update_next_start.note_boot_attempt()
+
+    def held(path, **kwargs):
+        raise PermissionError("[WinError 32] the record is held open")
+
+    monkeypatch.setattr(atomic_write, "read_bytes_with_retry", held)
+    resp, _state = await _post(tmp_path, monkeypatch, {"when": "next-start"})
+
+    assert resp.status == 202
+    assert json.loads(resp.body) == {"ok": True, "armed": True, "version": "9.9.9"}
+    armed = update_next_start.read()
+    assert (armed.armed_version, armed.attempts) == ("9.9.9", 0)

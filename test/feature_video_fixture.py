@@ -98,15 +98,18 @@ def pin_fixture_key(monkeypatch: object, public_key: "Path | None" = None) -> st
     """Point ``feed_trust``'s pins at *public_key* (the fixture's by default).
 
     Returns the pinned key id. Also pins ``trusted_system_bin`` to the harness's own
-    absolute openssl: on a host whose openssl sits outside the fixed system
-    directories (Windows CI's Git-bundled copy), production resolution returns None
-    and every positive case would fail for a reason unrelated to what it tests.
+    absolute openssl, with no Git for Windows root to look in: production resolution
+    returns None on a host whose openssl sits outside the fixed directories, so every
+    positive case would fail, or Git for Windows' copy on a Windows host, so a
+    positive case would test a binary it did not choose.
     """
+    from kiro_crew import platform_compat
     from kiro_crew.platform import feed_trust
 
     path = public_key or PUBLIC_KEY_PATH
     openssl = openssl_or_skip()
     monkeypatch.setattr(feed_trust, "trusted_system_bin", lambda _n: openssl)  # type: ignore[attr-defined]
+    monkeypatch.setattr(platform_compat, "_WINDOWS_GIT_DIRS", ())  # type: ignore[attr-defined]
     monkeypatch.setattr(  # type: ignore[attr-defined]
         feed_trust,
         "PINNED_PUBLIC_KEY_B64",

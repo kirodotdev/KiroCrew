@@ -17,12 +17,14 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.notifications.bridge import BridgeTransportUnavailable
 from kiro_crew.notifications.bridge_actions import QUESTION_CHOICES, SLACK_ACTION_PREFIX
 from kiro_crew.notifications.bridge_approval_note import (
     ACTION_TOKEN_KEY,
     APPROVAL_DETAIL_KEY,
     SLACK_CARD_KEY,
+    approval_mcp_identity,
     is_pending_approval_note,
 )
 from kiro_crew.notifications.bridge_question_note import OPTIONS_KEY, is_pending_question_note
@@ -30,7 +32,7 @@ from kiro_crew.slack.format import SLACK_MAX_TEXT, escape_mrkdwn
 from kiro_crew.slack.retry import open_dm_with_retry
 
 #: The marker a critical note's first line carries.
-_CRITICAL_MARKER = ":rotating_light:"
+_CRITICAL_MARKER = "Critical:"
 
 #: Slack's limit on a section block's text. A longer last part is posted as its own
 #: message, ahead of the buttons.
@@ -46,27 +48,31 @@ def _redact(text: str) -> str:
     return text
 
 
-def _detail_blocks(detail: str) -> list[dict[str, Any]]:
+def _detail_blocks(detail: str, mcp_identity: tuple[str, str]) -> list[dict[str, Any]]:
     """What the call will run, drawn by the native approval card's own renderer.
 
     Redacted first (``redact_note`` covers only the title and body), then
     ``approval_card.approval_detail_blocks`` escapes it for Slack's mrkdwn parser,
     breaks backtick runs so nothing closes the code fence, and cuts it to the
-    section limit. Lazy: that module imports the Slack handler facade.
+    section limit. A *mcp_identity* that names a server is drawn above it as the
+    native card's ``MCP tool:`` line. Lazy: that module imports the Slack handler
+    facade.
     """
     from kiro_crew.slack.approval_card import approval_detail_blocks, bounded_scan
 
-    return approval_detail_blocks("", bounded_scan(detail, _redact))
+    return approval_detail_blocks("", bounded_scan(detail, _redact), mcp_identity)
 
 
-def action_blocks(text: str, token: str, detail: str) -> list[dict[str, Any]]:
+def action_blocks(
+    text: str, token: str, detail: str, mcp_identity: tuple[str, str] = ("", "")
+) -> list[dict[str, Any]]:
     """The Block Kit for a pending approval: its text, what will run, then Approve and Deny.
 
     *detail* is the call's input (or its title when it has none), redacted and
-    shown above the buttons so the owner sees what an Approve runs. Each button's
-    ``action_id`` names its answer and its ``value`` is the token, so the press
-    handler reads both from what Slack sends back. The token appears in no text
-    block.
+    shown above the buttons so the owner sees what an Approve runs, under the MCP
+    server and tool *mcp_identity* names, if any. Each button's ``action_id`` names
+    its answer and its ``value`` is the token, so the press handler reads both from
+    what Slack sends back. The token appears in no text block.
     """
     buttons = [
         {
@@ -84,7 +90,7 @@ def action_blocks(text: str, token: str, detail: str) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
     if text and len(text) <= _SECTION_MAX:
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": text}})
-    blocks += _detail_blocks(detail)
+    blocks += _detail_blocks(detail, mcp_identity)
     blocks.append({"type": "actions", "elements": buttons})
     return blocks
 
@@ -140,7 +146,8 @@ def _actions_for(
     if is_pending_approval_note(note):
         detail = note.get(APPROVAL_DETAIL_KEY)
         if isinstance(detail, str) and detail.strip():
-            return token, lambda last: action_blocks(last, token, detail)
+            identity = approval_mcp_identity(note)
+            return token, lambda last: action_blocks(last, token, detail, identity)
     elif is_pending_question_note(note):
         labels = note.get(OPTIONS_KEY)
         if (
@@ -176,8 +183,16 @@ def render_slack_parts(note: Mapping[str, Any]) -> list[str]:
     cuts an entity in half, and each message fits Slack's text limit however much
     the escaping grows it. The deep link is a dashboard-internal path (the bus
     validates it), shown as text after the body.
+
+    The title and the body are scanned as Slack draws them, not only as written,
+    the way the gateway's own Slack replies are (``slack.renderer._display_safe``):
+    Slack renders the markup of ``xoxb-*<rest>*`` away and shows the owner an intact
+    key that the dispatcher's literal scan read as none. Before the slice, so the
+    scan reads each field whole, and before the escape, so a redaction tag is
+    escaped like any other text.
     """
     title, body, url = (_text(note, field) for field in ("title", "body", "url"))
+    title, body = (redact_for_display(text, _redact)[0] for text in (title, body))
     head = f"*{escape_mrkdwn(title)}*" if title else ""
     if note.get("priority") == "critical":
         head = f"{_CRITICAL_MARKER} {head}".rstrip()

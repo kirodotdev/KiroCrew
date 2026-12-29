@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import urlencode
 
 import pytest
 from aiohttp import web
@@ -329,7 +330,7 @@ class TestFileSearchPruning:
                 patch.dict(os.environ, _home_env(tmp_path), clear=False),
             ):
                 async with TestClient(TestServer(app)) as client:
-                    url = f"/api/file-search?q=target&project={tmp_path}"
+                    url = "/api/file-search?" + urlencode({"q": "target", "project": str(tmp_path)})
                     first = await client.get(url)
                     assert first.status == 200
                     task = registry._indexes[home]._task
@@ -355,7 +356,9 @@ class TestFileSearchPruning:
             patch.dict(os.environ, _home_env(tmp_path), clear=False),
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/file-search?q=target&project={scoped}")
+                resp = await client.get(
+                    "/api/file-search", params={"q": "target", "project": str(scoped)}
+                )
                 names = {r["name"] for r in (await resp.json())["results"]}
         assert "target.txt" in names
 
@@ -373,6 +376,8 @@ class TestFileSearchPruning:
             patch.dict(os.environ, _home_env(tmp_path), clear=False),
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/file-search?q=target&project={tmp_path}")
+                resp = await client.get(
+                    "/api/file-search", params={"q": "target", "project": str(tmp_path)}
+                )
                 paths = [r["path"] for r in (await resp.json())["results"]]
         assert any(f"{os.sep}Downloads{os.sep}" in p for p in paths)

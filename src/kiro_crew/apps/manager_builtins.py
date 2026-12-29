@@ -35,6 +35,7 @@ from kiro_crew.apps.manager_records import (
     _declared_grant_entries,
     _is_sidecar_entry,
     _now_iso,
+    _read_approved_grants,
     _read_installed,
     _update_in_progress,
     _write_approved_grants,
@@ -48,7 +49,7 @@ from kiro_crew.apps.manager_records import (
 from kiro_crew.apps.manager_tree import _check_path_safety, gateway_data_dir_obstruction
 from kiro_crew.apps.manifest import app_name_error
 from kiro_crew.apps.point_grants import grant_source
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, replace_with_retry
 from kiro_crew.owner_only_files import ensure_directory
 from kiro_crew.pinned_fs import supports_pinned_walk
 from kiro_crew.platform import current_context, safe_context_call
@@ -219,21 +220,17 @@ def _audit_default_on_backfill(name: str) -> None:
         logger.warning("could not audit the default-on backfill for %r", name, exc_info=True)
 
 
-# EMPTY, and that is a finished migration rather than an oversight. Every builtin now
-# ships as a file-based manifest under ``builtins/<dir>/app.json`` and is picked up by
-# ``discover_builtin_apps()``. ``agent-worlds`` and ``channels`` were the last two
-# hardcoded entries; they moved to file manifests with every field byte-identical,
-# including the ``defaultEnabled: false`` / ``hidden: true`` flags, which survive
+# EMPTY on purpose. Every builtin ships as a file-based manifest under
+# ``builtins/<dir>/app.json`` and is picked up by ``discover_builtin_apps()``, every
+# field included: the ``defaultEnabled: false`` / ``hidden: true`` flags survive
 # because ``_manifest_to_builtin_dict`` copies ``AppManifest.extra`` verbatim.
-# ``hidden`` gates store visibility, nothing else. ``channels`` has since folded into
-# core as the ``dashboard.channels_enabled`` setting (``builtins._FOLDED_BUILTIN_SWITCHES``).
+# ``hidden`` gates store visibility, nothing else.
 #
-# Why it had to happen for i18n: the display copy of a builtin is localised by the
-# ``APP_MANIFEST_KEY`` table in ``website/src/components/appstore/appManifest.ts``, and
-# ``scripts/check-app-manifest-sync.mjs`` proves the English catalog value still equals
-# the manifest's own prose. A manifest that lives in a Python literal has no file for
-# that check to read, so these two apps would have been the only builtins whose copy
-# could drift silently.
+# A file manifest is also what i18n needs: the display copy of a builtin is localised
+# by the ``APP_MANIFEST_KEY`` table in ``website/src/components/appstore/appManifest.ts``,
+# and ``scripts/check-app-manifest-sync.mjs`` proves the English catalog value still
+# equals the manifest's own prose. A manifest that lives in a Python literal has no
+# file for that check to read, so its copy could drift silently.
 #
 # It stays a list rather than being deleted because it is still the ADD-only precedence
 # seam: ``register_builtin_apps`` and ``detect_orphaned_builtins`` union it with the
@@ -413,6 +410,8 @@ def resolve_mcp_backend_url(mcp_servers: Any) -> str | None:
     if not isinstance(mcp_servers, dict):
         return None
     gateway_port = int(os.environ.get("KIROCREW_PORT", "5476"))
+    # Where the gateway really listens, ``--port`` too (dashboard/server_runtime/listener.py).
+    bound_port = os.environ.get("KIROCREW_BOUND_PORT", "")
     for server_cfg in mcp_servers.values():
         if not isinstance(server_cfg, dict):
             continue
@@ -439,9 +438,11 @@ def resolve_mcp_backend_url(mcp_servers: Any) -> str | None:
             # Non-IP host, unparsable port, or any other malformed component.
             logger.warning("Refusing unusable backend URL %s: %s", url, exc)
             continue
-        if port_num == gateway_port:
+        if port_num == gateway_port or str(port_num) == bound_port:
             logger.warning("Refusing self-referential backend URL %s", url)
             continue
+        if ":" in host:
+            host = f"[{host}]"  # an IPv6 literal keeps its brackets
         return f"{parsed.scheme}://{host}:{port_num}"
     return None
 
@@ -473,8 +474,11 @@ def builtin_owns_installed(name: str) -> bool:
     ``False`` (fail-closed). Callers use this to confirm a shipped-manifest name
     is actually occupied by first-party code before granting it first-party
     trust; it can only REMOVE trust, never manufacture it.
+
+    Only ``source`` and ``origin`` are read, so the record is read without its
+    consent check, which would read the app's ``app.json``.
     """
-    existing = _read_installed(name)
+    existing = _read_installed(name, check_consent=False)
     return existing is not None and _builtin_owns_install(existing)
 
 
@@ -509,6 +513,64 @@ def _adoption_pin_names() -> frozenset[str]:
         return frozenset()
 
 
+def builtin_approved_grants(
+    grants: dict[str, list[str]] | None,
+    owner_approved: dict[str, list[str]] | None = None,
+    owner_held_api: frozenset[str] = frozenset(),
+) -> dict[str, list[str]]:
+    """The approved set a built-in stores at every start: everything its copy declares,
+    except a family only the owner approves (``OWNER_HELD_FAMILIES``), a ``hostData``
+    entry only the owner approves (``host_data_grants.OWNER_ONLY_ENTRIES``) and an ``api``
+    entry in *owner_held_api*.
+
+    *grants* is ``point_grants.grant_source`` of the wheel copy. A record adopted once
+    that copy is gone is carried from the same set of the copy its pin row froze
+    (``builtin_adoption_baseline``), so both paths end with the same grants.
+
+    ``permissions.unattended`` lets the app's own agents run tasks no one watches,
+    ``permissions.pods`` lets the app read a running pod's API and mint the owner's
+    sign-in to it, and ``permissions.hosts`` lets it launch machines that bill the owner's
+    AWS account, so a copy declaring any of them approves nothing of it: the family keeps
+    only the entries *owner_approved* (the record's stored set, which the owner's
+    approval on the app's page adds to) holds and the copy still declares. ``None``, or
+    a set without the entry, approves none, so a first record, an unreadable set and a
+    caller that passes no set all leave it held until the owner approves it.
+
+    A ``hostData`` entry only the owner approves follows the same rule inside its family:
+    the copy's other ``hostData`` entries are approved by shipping, and that one only
+    where *owner_approved* holds it and the copy still declares it. The tuple is read at
+    each call, so it has one owner. An ``api`` entry in *owner_held_api*, the entries the
+    pin row's frozen host grants hold for its owner
+    (``builtin_host_grants.frozen_owner_held_api_entries``), follows it too.
+    """
+    # Deferred, as ``manager_records`` defers it: the ``manager`` facade imports this
+    # module on the MCP servers' listing path.
+    from kiro_crew.apps import host_data_grants  # noqa: PLC0415
+    from kiro_crew.apps.builtin_adoption_checks import OWNER_HELD_FAMILIES  # noqa: PLC0415
+    from kiro_crew.apps.crew_api_grant import without_unshown_bot_entries  # noqa: PLC0415
+
+    def owner_entries(family: str) -> set[str]:
+        # The string entries the stored set holds for *family*; any other shape holds none.
+        held = (owner_approved or {}).get(family)
+        return {e for e in held if isinstance(e, str)} if isinstance(held, list) else set()
+
+    approved = _declared_grant_entries(grants)
+    for held_family in OWNER_HELD_FAMILIES:
+        if held_family in approved:
+            owners = owner_entries(held_family)
+            approved[held_family] = [e for e in approved[held_family] if e in owners]
+    approved = without_unshown_bot_entries(approved, owner_approved)
+    family = host_data_grants.GRANT_KEY
+    if family in approved:
+        only_owner = host_data_grants.OWNER_ONLY_ENTRIES
+        owners = owner_entries(family)
+        approved[family] = [e for e in approved[family] if e not in only_owner or e in owners]
+    if owner_held_api and "api" in approved:
+        owners = owner_entries("api")
+        approved["api"] = [e for e in approved["api"] if e not in owner_held_api or e in owners]
+    return approved
+
+
 def _app_declares_backend(app_data: dict[str, Any]) -> bool:
     """Whether a manifest declares a backend the gateway proxy can reach.
 
@@ -531,7 +593,10 @@ def register_builtin_apps() -> int:
     registered or updated.
 
     Each app definition is validated before registration.  Invalid definitions
-    are skipped with a warning log — they do not affect other apps.
+    are skipped with a warning log — they do not affect other apps.  So is an
+    app whose lock or record file cannot be opened (``OSError``): it is skipped
+    with an error log naming the file, and the remaining apps still register.
+    An ``installed.json`` that is JSON but not an object is skipped the same way.
 
     The ``defaultEnabled`` field (default: True) controls the initial enabled
     state for newly registered apps.  Existing apps preserve their user-set
@@ -755,145 +820,195 @@ def register_builtin_apps() -> int:
                     migrated_to_effective,
                 )
 
-        hold_app_record_lock(name)
-        existing = _read_installed(name)
-        if _wheel_copy_released(name) and (existing is None or _is_adopted_record(name, existing)):
-            # Adopted from its own repository, or uninstalled after that: no
-            # directory, record, snapshot or secret. A pinned name on a host that
-            # never had it is not released, so it registers here as today and adopts
-            # later. A user app shadowing the name is not released, and gets the
-            # stand-down warning below.
-            logger.debug("Built-in %r is released to its repository; not registering", name)
-            continue
-        if existing is None and name in _adoption_pin_names() and _update_in_progress(name):
-            # A hard-killed adoption swap that recovery could not settle: the record's
-            # tree, data and secret sit aside. A fresh record here would put a reset
-            # app over them, with its data then in two places, so nothing registers
-            # until the files are put back.
-            logger.warning(
-                "Not registering builtin %r: an interrupted switch to its repository "
-                "left its files beside %s; restore them before it can run again",
+        try:
+            hold_app_record_lock(name)
+            existing = _read_installed(name)
+            if _wheel_copy_released(name) and (
+                existing is None or _is_adopted_record(name, existing)
+            ):
+                # Adopted from its own repository, or uninstalled after that: no
+                # directory, record, snapshot or secret. A pinned name on a host that
+                # never had it is not released, so it registers here as today and adopts
+                # later. A user app shadowing the name is released too, but it keeps its
+                # own record and directory, so it falls to the user-install stand-down
+                # below rather than this cleanup branch.
+                logger.debug("Built-in %r is released to its repository; not registering", name)
+                continue
+            if existing is None and name in _adoption_pin_names() and _update_in_progress(name):
+                # A hard-killed adoption swap that recovery could not settle: the record's
+                # old files sit beside the app directory. A fresh record here would put a reset
+                # app over them, with its data then in two places, so nothing registers
+                # until the files are put back.
+                logger.warning(
+                    "Not registering builtin %r: an interrupted switch to its repository "
+                    "left its files beside %s; restore them before it can run again",
+                    name,
+                    app_dir(name),
+                )
+                continue
+
+            dest = app_dir(name)
+            ensure_directory(dest)  # apps/<name>/ is born 0700 in the data home
+
+            # A pre-existing entry this function did not write belongs to the USER:
+            # they installed an app that happens to share this builtin's name. Taking
+            # it over is unrecoverable -- see _builtin_owns_install() -- so stand down
+            # entirely and leave their install exactly as it is.
+            if existing and not _builtin_owns_install(existing):
+                logger.warning(
+                    "Not registering builtin %r: a user-installed app already occupies "
+                    "%s (source=%r, origin=%r). Leaving its manifest and metadata "
+                    "untouched; the builtin is not registered on this host.",
+                    name,
+                    app_dir(name),
+                    existing.source,
+                    existing.origin,
+                )
+                continue
+
+            if existing:
+                # Only update version + displayName, preserve user state
+                existing.version = app_data["version"]
+                existing.displayName = app_data["displayName"]
+                existing.updatedAt = _now_iso()
+                has_ui_bundle = bool(app_data.get("ui", {}).get("entry"))
+                existing.origin = "local" if has_ui_bundle else "builtin"
+                existing.resources = "gateway"
+                existing.lifecycle = "locked"
+                # Sync migratedTo from definition (overwrite stale values)
+                existing.migratedTo = _effective_migrated_to(app_data)
+                # A built-in approves what it SHIPS, stored here at every start so the set
+                # follows an upgrade: the app.json copy below is agent-writable and grants
+                # nothing it adds. An unattended or pods grant, and a hostData or api entry
+                # only the owner approves, is carried from the stored set, the owner's own
+                # approval, never from the copy (``builtin_approved_grants``).
+                _write_approved_grants(
+                    name,
+                    builtin_approved_grants(
+                        grant_source(app_data),
+                        _read_approved_grants(name),
+                    ),
+                )
+                _write_installed(name, existing)
+            else:
+                from kiro_crew.apps.manager_lookup import _record_absent
+
+                if not _record_absent(dest / INSTALLED_META_FILENAME):
+                    # The record is there and did not read. It may be the owner's own app
+                    # of this name, whose agents the built-in's manifest does not declare.
+                    from kiro_crew.apps.agent_copies import install_id
+                    from kiro_crew.apps.bridges import keep_agent_edits_over_repair
+
+                    try:
+                        keep_agent_edits_over_repair(
+                            name, earlier_install=install_id(name), source="builtin"
+                        )
+                    except Exception:  # noqa: BLE001 - it registers either way
+                        logger.warning("could not copy agent files of %r", name, exc_info=True)
+                # Use defaultEnabled from definition (defaults to True for backward compat)
+                default_enabled = app_data.get("defaultEnabled", True)
+                # Governance chokepoint. enable_app() normally enforces the ``apps``
+                # activation allowlist, but a *default-enabled* builtin is persisted
+                # here on first registration and never routes through enable_app() —
+                # which would let it bypass a host deny-by-default policy. Re-apply the
+                # same gate so a governance-denied app registers DISABLED. This is a
+                # no-op for default-disabled builtins (the historical case).
+                if default_enabled and _app_activation_denied(name):
+                    default_enabled = False
+                meta = InstalledApp(
+                    name=name,
+                    version=app_data["version"],
+                    displayName=app_data["displayName"],
+                    enabled=default_enabled,
+                    installedAt=_now_iso(),
+                    source="builtin",
+                    origin="builtin",
+                    resources="gateway",
+                    lifecycle="locked",
+                    migratedTo=_effective_migrated_to(app_data),
+                    # A first registration under the promoted default IS the promotion
+                    # being received, so nothing is owed and the backfill must never
+                    # touch this record. Without this the sequence "install, disable
+                    # the app in that same session, restart" would re-enable it: the
+                    # backfill would find a disabled record it had never flagged and
+                    # read the user's own choice as a promotion still owed.
+                    #
+                    # Gated on the POST-governance ``default_enabled``, matching the
+                    # rule the backfill itself applies: a governance-denied app
+                    # registers DISABLED, so it did NOT receive the promotion and is
+                    # still owed one. Flagging it here would strand it -- relaxing the
+                    # policy later could never deliver the launcher, because the
+                    # record would claim it already had.
+                    defaultOnBackfilled=default_enabled and name in _DEFAULT_ON_BACKFILL,
+                )
+                # A built-in approves what it ships (see the branch above). Stored with the
+                # first record, so one registered after the one-time import is not left
+                # approving nothing. No owner has approved anything yet, so an unattended or
+                # pods grant, and a hostData entry only the owner approves, starts held.
+                _write_approved_grants(
+                    name,
+                    builtin_approved_grants(grant_source(app_data)),
+                )
+                _write_installed(name, meta)
+
+            # Persist manifest so dashboard can show full info
+            atomic_write(
+                dest / APP_MANIFEST_FILENAME,
+                json.dumps(app_data, indent=2) + "\n",
+            )
+
+            # Built-in apps with a backend need an app secret so the gateway
+            # proxy can authenticate requests to them.  Generate once; preserve
+            # existing secret across restarts to keep live backends valid.  A
+            # backend is either a gateway-spawned entryPoint OR a resolvable
+            # loopback mcpServers URL (self-managed apps) — both go through the
+            # proxy, which 502s without a secret, so both must get one.
+            if _app_declares_backend(app_data):
+                # circular import: token_auth → app_secret_store → manager
+                # token_auth imports app_secret_store, which transitively
+                # imports the manager module's app-directory helpers.
+                # Importing at module scope here would create a cycle, so
+                # we defer to the function body.
+                from kiro_crew.dashboard.token_auth import (
+                    generate_app_secret,
+                    read_app_secret,
+                    write_app_secret,
+                )
+
+                if not read_app_secret(name):
+                    write_app_secret(name, generate_app_secret())
+                # Invalidate the proxy secret cache so the newly-written (or
+                # pre-existing) secret is picked up on the next request.
+                try:
+                    # circular import: routes → manager
+                    # kiro_crew.apps.routes imports from kiro_crew.apps.manager
+                    # at module load, so we cannot import routes at the top of
+                    # this file without creating a cycle.
+                    from kiro_crew.apps.routes import invalidate_app_secret_cache
+
+                    invalidate_app_secret_cache(name)
+                except Exception:
+                    pass  # routes module may not be importable during bootstrap
+        except InstalledRecordShapeError as exc:
+            # JSON, but not an object: skipped as the branch below skips. Nothing has
+            # been written yet, so the record stays on disk as it is.
+            logger.error(
+                "Skipping built-in app %r: its %s is damaged (%s); fix or remove it, then restart",
                 name,
-                app_dir(name),
+                INSTALLED_META_FILENAME,
+                exc,
             )
             continue
-
-        dest = app_dir(name)
-        ensure_directory(dest)  # apps/<name>/ is born 0700 in the data home
-
-        # A pre-existing entry this function did not write belongs to the USER:
-        # they installed an app that happens to share this builtin's name. Taking
-        # it over is unrecoverable -- see _builtin_owns_install() -- so stand down
-        # entirely and leave their install exactly as it is.
-        if existing and not _builtin_owns_install(existing):
-            logger.warning(
-                "Not registering builtin %r: a user-installed app already occupies "
-                "%s (source=%r, origin=%r). Leaving its manifest and metadata "
-                "untouched; the builtin is not registered on this host.",
+        except OSError as exc:
+            # One app's lock or record file that cannot be opened must not stop the
+            # gateway (or the other apps): the lock stays fail-closed for this app only.
+            logger.error(
+                "Skipping built-in app %r: cannot use %s (%s); fix or remove it, then restart",
                 name,
-                app_dir(name),
-                existing.source,
-                existing.origin,
+                exc.filename or "its record files",
+                exc,
             )
             continue
-
-        if existing:
-            # Only update version + displayName, preserve user state
-            existing.version = app_data["version"]
-            existing.displayName = app_data["displayName"]
-            existing.updatedAt = _now_iso()
-            has_ui_bundle = bool(app_data.get("ui", {}).get("entry"))
-            existing.origin = "local" if has_ui_bundle else "builtin"
-            existing.resources = "gateway"
-            existing.lifecycle = "locked"
-            # Sync migratedTo from definition (overwrite stale values)
-            existing.migratedTo = _effective_migrated_to(app_data)
-            # A built-in approves what it SHIPS, stored here at every start so the set
-            # follows an upgrade: the app.json copy below is agent-writable and grants
-            # nothing it adds.
-            _write_approved_grants(name, _declared_grant_entries(grant_source(app_data)))
-            _write_installed(name, existing)
-        else:
-            # Use defaultEnabled from definition (defaults to True for backward compat)
-            default_enabled = app_data.get("defaultEnabled", True)
-            # Governance chokepoint. enable_app() normally enforces the ``apps``
-            # activation allowlist, but a *default-enabled* builtin is persisted
-            # here on first registration and never routes through enable_app() —
-            # which would let it bypass a host deny-by-default policy. Re-apply the
-            # same gate so a governance-denied app registers DISABLED. This is a
-            # no-op for default-disabled builtins (the historical case).
-            if default_enabled and _app_activation_denied(name):
-                default_enabled = False
-            meta = InstalledApp(
-                name=name,
-                version=app_data["version"],
-                displayName=app_data["displayName"],
-                enabled=default_enabled,
-                installedAt=_now_iso(),
-                source="builtin",
-                origin="builtin",
-                resources="gateway",
-                lifecycle="locked",
-                migratedTo=_effective_migrated_to(app_data),
-                # A first registration under the promoted default IS the promotion
-                # being received, so nothing is owed and the backfill must never
-                # touch this record. Without this the sequence "install, disable
-                # the app in that same session, restart" would re-enable it: the
-                # backfill would find a disabled record it had never flagged and
-                # read the user's own choice as a promotion still owed.
-                #
-                # Gated on the POST-governance ``default_enabled``, matching the
-                # rule the backfill itself applies: a governance-denied app
-                # registers DISABLED, so it did NOT receive the promotion and is
-                # still owed one. Flagging it here would strand it -- relaxing the
-                # policy later could never deliver the launcher, because the
-                # record would claim it already had.
-                defaultOnBackfilled=default_enabled and name in _DEFAULT_ON_BACKFILL,
-            )
-            # A built-in approves what it ships (see the branch above). Stored with the
-            # first record, so one registered after the one-time import is not left
-            # approving nothing.
-            _write_approved_grants(name, _declared_grant_entries(grant_source(app_data)))
-            _write_installed(name, meta)
-
-        # Persist manifest so dashboard can show full info
-        atomic_write(
-            dest / APP_MANIFEST_FILENAME,
-            json.dumps(app_data, indent=2) + "\n",
-        )
-
-        # Built-in apps with a backend need an app secret so the gateway
-        # proxy can authenticate requests to them.  Generate once; preserve
-        # existing secret across restarts to keep live backends valid.  A
-        # backend is either a gateway-spawned entryPoint OR a resolvable
-        # loopback mcpServers URL (self-managed apps) — both go through the
-        # proxy, which 502s without a secret, so both must get one.
-        if _app_declares_backend(app_data):
-            # circular import: token_auth → app_secret_store → manager
-            # token_auth imports app_secret_store, which transitively
-            # imports the manager module's app-directory helpers.
-            # Importing at module scope here would create a cycle, so
-            # we defer to the function body.
-            from kiro_crew.dashboard.token_auth import (
-                generate_app_secret,
-                read_app_secret,
-                write_app_secret,
-            )
-
-            if not read_app_secret(name):
-                write_app_secret(name, generate_app_secret())
-            # Invalidate the proxy secret cache so the newly-written (or
-            # pre-existing) secret is picked up on the next request.
-            try:
-                # circular import: routes → manager
-                # kiro_crew.apps.routes imports from kiro_crew.apps.manager
-                # at module load, so we cannot import routes at the top of
-                # this file without creating a cycle.
-                from kiro_crew.apps.routes import invalidate_app_secret_cache
-
-                invalidate_app_secret_cache(name)
-            except Exception:
-                pass  # routes module may not be importable during bootstrap
 
         count += 1
 
@@ -954,23 +1069,26 @@ def detect_orphaned_builtins(*, force_refresh: bool = False) -> set[str]:
     # A pinned former built-in is never an orphan, even once its package is gone:
     # its record is pending adoption, and teardown would delete what moves.
     pinned = _adoption_pin_names()
-    for entry in root.iterdir():
-        if _is_sidecar_entry(entry.name) or not entry.is_dir():
-            continue
-        try:
-            meta = _read_installed(entry.name)
-        except InstalledRecordShapeError as exc:
-            # Never an orphan: an orphan is torn down, and a damaged record says
-            # nothing about whether this app is one.
-            logger.warning("Skipping app %s in the orphan scan: %s", entry.name, exc)
-            continue
-        if (
-            meta
-            and meta.origin == "builtin"
-            and entry.name not in builtin_names
-            and entry.name not in pinned
-        ):
-            orphaned.add(entry.name)
+    from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
+    with one_walk():
+        for entry in root.iterdir():
+            if _is_sidecar_entry(entry.name) or not entry.is_dir():
+                continue
+            try:
+                meta = _read_installed(entry.name, check_consent=False)
+            except InstalledRecordShapeError as exc:
+                # Never an orphan: an orphan is torn down, and a damaged record says
+                # nothing about whether this app is one.
+                logger.warning("Skipping app %s in the orphan scan: %s", entry.name, exc)
+                continue
+            if (
+                meta
+                and meta.origin == "builtin"
+                and entry.name not in builtin_names
+                and entry.name not in pinned
+            ):
+                orphaned.add(entry.name)
     _orphaned_builtins_cache = orphaned
     return orphaned
 
@@ -979,6 +1097,9 @@ def invalidate_orphan_cache() -> None:
     """Called when apps change (install/uninstall/cleanup)."""
     global _orphaned_builtins_cache
     _orphaned_builtins_cache = None
+    from kiro_crew.apps import execution  # module, not name: the facade serves names
+
+    execution.invalidate_shipped_builtin_apps()
 
 
 # ---------------------------------------------------------------------------
@@ -1096,7 +1217,7 @@ def cleanup_migrated_builtin(name: str) -> AppResult:
     try:
         for path in (manifest_path, installed_path):
             if path.is_file():
-                os.replace(path, path.with_name(path.name + RETIRED_RECORD_SUFFIX))
+                replace_with_retry(path, path.with_name(path.name + RETIRED_RECORD_SUFFIX))
     except OSError as exc:
         logger.error("cleanup_migrated_builtin: failed to clean up %s: %s", name, exc)
         return AppResult(
@@ -1109,6 +1230,11 @@ def cleanup_migrated_builtin(name: str) -> AppResult:
     # Refresh declarations and orphan state after removing installed metadata.
     refresh_app_config_keys()
     invalidate_orphan_cache()
+    # The record moved aside without ``_write_installed``: ask for the same refresh
+    # (hidden chats, the tool gate's own-server sets) an uninstall asks for.
+    from kiro_crew.apps.hidden_sessions import request_hiding_refresh
+
+    request_hiding_refresh()
 
     logger.info("Cleaned up migrated builtin %s (data and a record backup preserved)", name)
     return AppResult(

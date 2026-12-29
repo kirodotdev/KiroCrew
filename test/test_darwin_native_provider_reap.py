@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew import platform_compat as pc
 from kiro_crew import session, session_pid, session_pool
@@ -117,14 +118,15 @@ def _stopped(pid):
 @contextmanager
 def _tree(tmp_path):
     """Own the tree from spawn through teardown, including failed setup/mutants."""
-    root = subprocess.Popen(
-        [sys.executable, "-c", _ROOT, _CHILD],
-        start_new_session=True,
-        cwd=tmp_path,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
+    with unblocked_signals():
+        root = subprocess.Popen(
+            [sys.executable, "-c", _ROOT, _CHILD],
+            start_new_session=True,
+            cwd=tmp_path,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
     identities = {}
     # Keep the cleanup identity oracle independent of a scoped test mutation.
     identity = pc.get_process_start_id

@@ -28,7 +28,7 @@ from kiro_crew.platform_compat import file_lock, open_lock_file
 logger = logging.getLogger(__name__)
 
 _MAX_PENDING = 20
-_EXPIRY_SECONDS = 3600  # 1 hour
+_EXPIRY_SECONDS = 60 * 60
 
 
 def _store_path() -> Path:

@@ -24,6 +24,10 @@ class _FakeSlot:
         self._stop_generation = 0
         self._stop_event_id = None
         self._stop_escalated_card_id = None
+        #: A real slot carries these from birth (slot_ladder): a person's Stop holds
+        #: the sub-agent reports (stop_report_hold).
+        self._reports_held = False
+        self._held_reports: list[dict] = []
         self._queue: list[dict] = []
         self.running = True
         self.key = "test-slot"
@@ -71,6 +75,9 @@ class _FakeState:
 
     def push_slots_update(self):
         self._push_count += 1
+
+    def broadcast_ws(self, *_args):
+        """Frames to the tabs; no test here reads them."""
 
     def cancel_questions_for_slot(self, slot_key):
         """No pending ask_question cards in this fixture.

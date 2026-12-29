@@ -12,6 +12,7 @@ import json
 import pytest
 
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew import change_card_catalog_plans as catalog_plans
 from kiro_crew.dashboard.change_cards import CardStore
 from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
 
@@ -65,12 +66,10 @@ def test_ordered_values_are_values_the_route_accepts():
             assert set(order) <= set(spec["values"]), path
 
 
-def test_kiro_cloud_profiles_are_code_exec_and_the_default_keeps_mains_class():
-    """Only the new Kiro Cloud Sessions list is code-exec: it moves a chat's agent
-    and tools outside the tool gate. The default profile stays where main has it."""
-    assert [n for n, m in _CLASSES.items() if "session_environments.kiro_cloud_profiles" in m] == [
-        "_CODE_EXEC_SETTINGS"
-    ]
+def test_the_removed_kiro_cloud_list_has_no_class_and_the_default_keeps_mains_class():
+    """The removed Kiro Cloud Sessions list is in no class, so no card can set it.
+    The default profile stays where main has it."""
+    assert not [n for n, m in _CLASSES.items() if "session_environments.kiro_cloud_profiles" in m]
     assert [n for n, m in _CLASSES.items() if "session_environments.default_profile" in m] == [
         "_CANNOT_WIDEN_SETTINGS"
     ]
@@ -116,6 +115,25 @@ def test_session_environment_paths_keep_their_class(path, cls, before, after, ri
 def test_pin_scope_ranks_the_value_the_loader_applies(before, after, risk):
     p = {"path": "dashboard.tailscale.pin_scope", "value": after}
     assert catalog.build_preview("setting.change", p, {"value": before}, {})["risk"] == risk
+
+
+@pytest.mark.parametrize(
+    "before,after,risk",
+    [
+        (0, 8443, "widen"),
+        (None, 8443, "widen"),
+        (8443, 8444, "widen"),
+        (8443, 0, "tighten"),
+    ],
+)
+def test_the_direct_https_port_widens_when_it_turns_on_or_moves(before, after, risk):
+    """A tailnet ACL may let a person reach the HTTPS port and not the plain one."""
+    path = "dashboard.shared_crew.tailnet_direct_https_port"
+    assert [name for name, members in _CLASSES.items() if path in members] == ["_SETTING_ORDER"]
+    p = {"path": path, "value": after}
+    assert catalog.build_preview("setting.change", p, {"value": before}, {})["risk"] == risk
+    # A card for the value already set is refused before it is ranked; ranked, it is normal.
+    assert catalog_plans._listener_port_risk(8443, 8443) == "normal"
 
 
 def test_a_card_saved_under_an_older_risk_still_loads_with_the_new_one(tmp_path):

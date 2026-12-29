@@ -34,8 +34,13 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setattr(tips_mod, "_resolve_pool", lambda: None)
     monkeypatch.setattr(tips_mod, "_load_bundled_catalog", lambda: [])
     monkeypatch.setattr(tips_mod, "_load_curated_tips", lambda: [])
+    from kiro_crew.metrics.feature_usage import shipped_curated_tip_ids
+
     with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
         yield tmp_path
+    # Feedback in these tests labels tips against the EMPTY curated list patched in
+    # above; that answer must not outlive them in the process-wide cache.
+    shipped_curated_tip_ids.cache_clear()
 
 
 @contextmanager

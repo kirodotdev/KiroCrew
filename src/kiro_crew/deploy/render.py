@@ -58,6 +58,9 @@ def _render_markdown(md: str) -> str:
 
     Escapes HTML first (untrusted-by-default), then re-introduces a safe subset.
     """
+    # inline() marks a code span as NUL<index>NUL; WORD JOINER (U+2060) stands in for NUL so
+    # text cannot pose as one, and the scan still sees the text split where the NUL split it.
+    md = md.replace("\x00", "\u2060")
     lines = md.splitlines()
     out: list[str] = []
     in_code = False
@@ -80,8 +83,8 @@ def _render_markdown(md: str) -> str:
             return f"\x00{len(placeholders) - 1}\x00"
 
         s = re.sub(r"`([^`]+)`", _code_placeholder, s)
-        s = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
-        s = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<em>\1</em>", s)
+        s = re.sub(r"\*\*(?!\s)([^*]+?)(?<!\s)\*\*", r"<strong>\1</strong>", s)
+        s = re.sub(r"(?<!\*)\*(?![\s*])([^*]+?)(?<!\s)\*(?!\*)", r"<em>\1</em>", s)
         s = _LINK_RE.sub(
             lambda m: f'<a href="{_html.escape(_html.unescape(m.group(2)))}">{m.group(1)}</a>', s
         )

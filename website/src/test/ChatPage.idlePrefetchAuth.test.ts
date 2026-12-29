@@ -42,7 +42,14 @@ describe('real-gesture authorization', () => {
     // window would be self-renewing and the latch would be back under a new name.
     const i = SRC.indexOf('lastRealInputAtRef.current = Date.now()')
     expect(i).toBeGreaterThan(-1)
-    const setter = SRC.slice(SRC.lastIndexOf('const noteInput', i), SRC.indexOf('addEventListener', i) + 1600)
+    // The one setter is the paging hook's `noteReaderInput`. The scroller's own
+    // listeners bind it as `noteInput`; the pinned card calls it for a gesture it
+    // forwards. Neither path is a scroll event.
+    expect(SRC.slice(SRC.lastIndexOf('const noteReaderInput', i), i)).toMatch(/useCallback/)
+    expect(SRC).not.toMatch(/'scroll', noteReaderInput/)
+    const j = SRC.indexOf('const noteInput = noteReaderInput')
+    expect(j).toBeGreaterThan(-1)
+    const setter = SRC.slice(j, SRC.indexOf('addEventListener', j) + 1600)
     expect(setter).toMatch(/'wheel', noteInput/)
     expect(setter).toMatch(/'touchmove', noteInput/)
     // A pointer and a wheel are not the only human ways to reach the top. Gating on
@@ -50,17 +57,20 @@ describe('real-gesture authorization', () => {
     // (PgUp/Home/space) and scrollbar-drag readers, so the vocabulary covers them
     // too. This does not loosen the window's premise -- writing `scrollTop` fires
     // none of these four, so an automatic scroll still cannot authorize itself.
-    expect(setter).toMatch(/'keydown', noteInput/)
-    expect(setter).toMatch(/'pointerdown', noteInput/)
-    expect(setter).not.toMatch(/'scroll', noteInput/)
+    // A press of the earlier-messages bar is the one key/pointer input that is not
+    // climbing, so those two bind through `notePress`, which skips only that bar.
+    expect(setter).toMatch(/const notePress = \(e: Event\) => \{ if \(!inputOnEarlierBar\(e\)\) noteInput\(\) \}/)
+    expect(setter).toMatch(/'keydown', notePress/)
+    expect(setter).toMatch(/'pointerdown', notePress/)
+    expect(setter).not.toMatch(/'scroll', note(?:Input|Press)/)
   })
 
   it('binds the keyboard vocabulary to the SCROLLER, never the document', () => {
     // Scoping matters as much as the vocabulary: a document-level keydown would let
     // typing in the composer authorize a history fetch, which is the same category
     // of mistake as reading our own scroll write as consent.
-    expect(SRC).not.toMatch(/(?:document|window)\.addEventListener\(\s*'keydown', noteInput/)
-    expect(SRC).toMatch(/el\?\.addEventListener\('keydown', noteInput/)
+    expect(SRC).not.toMatch(/(?:document|window)\.addEventListener\(\s*'keydown', note(?:Input|Press)/)
+    expect(SRC).toMatch(/el\?\.addEventListener\('keydown', notePress/)
   })
 })
 

@@ -542,7 +542,7 @@ class TestBootReconcile:
         monkeypatch.setattr(
             backend_mod,
             "list_apps",
-            lambda: [
+            lambda **_kw: [
                 {
                     "name": "ai-app",
                     "enabled": False,
@@ -560,7 +560,7 @@ class TestBootReconcile:
             lambda *_a, **_k: pytest.fail("must not start disabled app"),
         )
 
-        backend_mod.start_enabled_app_backends()
+        backend_mod.start_enabled_app_backends(backend_mod.vet_enabled_apps())
 
         remaining = json.loads(mcp_path.read_text(encoding="utf-8"))["mcpServers"]
         assert "ai-app:backend" not in remaining  # stale dead entry scrubbed
@@ -631,7 +631,7 @@ class TestBootReconcile:
         monkeypatch.setattr(
             backend_mod,
             "list_apps",
-            lambda: [
+            lambda **_kw: [
                 {
                     "name": "ai-app",
                     "enabled": True,
@@ -652,7 +652,7 @@ class TestBootReconcile:
             lambda *_a, **_k: pytest.fail("must not register before health"),
         )
 
-        backend_mod.start_enabled_app_backends()
+        backend_mod.start_enabled_app_backends(backend_mod.vet_enabled_apps())
 
         # Nothing registered synchronously; the health loop owns it.
         assert json.loads(mcp_path.read_text(encoding="utf-8"))["mcpServers"] == {}
@@ -676,7 +676,7 @@ class TestRebuildPreservesTheLiveMcpSpec:
         import kiro_crew.apps.bridges as bridges
         import kiro_crew.apps.manager as manager
 
-        monkeypatch.setattr(manager, "list_apps", lambda: [{"name": "someapp"}])
+        monkeypatch.setattr(manager, "installed_app_names", lambda: ["someapp"])
         monkeypatch.setattr(manager, "is_app_enabled", lambda n: True)
         monkeypatch.setattr(manager, "get_app_manifest", lambda n: _M())
         monkeypatch.setattr(
@@ -698,7 +698,7 @@ class TestRebuildPreservesTheLiveMcpSpec:
         import kiro_crew.apps.bridges as bridges
         import kiro_crew.apps.manager as manager
 
-        monkeypatch.setattr(manager, "list_apps", lambda: [{"name": "someapp"}])
+        monkeypatch.setattr(manager, "installed_app_names", lambda: ["someapp"])
         monkeypatch.setattr(manager, "is_app_enabled", lambda n: True)
         monkeypatch.setattr(manager, "get_app_manifest", lambda n: _M())
         monkeypatch.setattr(bridges, "registered_app_mcp_servers", lambda: {})
@@ -715,7 +715,7 @@ class TestRebuildPreservesTheLiveMcpSpec:
         import kiro_crew.apps.bridges as bridges
         import kiro_crew.apps.manager as manager
 
-        monkeypatch.setattr(manager, "list_apps", lambda: [{"name": "someapp"}])
+        monkeypatch.setattr(manager, "installed_app_names", lambda: ["someapp"])
         monkeypatch.setattr(manager, "is_app_enabled", lambda n: True)
         monkeypatch.setattr(manager, "get_app_manifest", lambda n: _M())
         monkeypatch.setattr(bridges, "registered_app_mcp_servers", lambda: {})
@@ -902,7 +902,7 @@ class TestDemotionKeepsBackendIndependentServers:
 
         src = inspect.getsource(brmod._register_mcp_servers)
         assert "servers.pop(namespaced, None)" in src
-        assert "if is_http and not resolved_port and manifest.backend.entryPoint:" in src
+        assert "if on_backend and not resolved_port and manifest.backend.entryPoint:" in src
 
 
 class TestScrubFallsBackWhenTheManifestCannotSay:
@@ -981,7 +981,7 @@ class TestLifecycleWritersShareTheHealthSerialization:
             "_read_mcp_json_unlocked",
             lambda strict=False: (held.append(self._lock_held()), {"mcpServers": {}})[1],
         )
-        monkeypatch.setattr(brmod, "_write_mcp_json_unlocked", lambda data: None)
+        monkeypatch.setattr(brmod, "_write_mcp_json_unlocked", lambda data, *, removal=False: None)
 
         # A non-empty manifest: the function returns before the lock when there is
         # nothing to register, so an empty one would pass this test vacuously.

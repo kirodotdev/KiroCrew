@@ -19,7 +19,14 @@ from aiohttp import web
 from kiro_crew.shared_crew import access_set, ssm, ssm_invites
 from kiro_crew.shared_crew.identity import PROVIDER_SSM
 from kiro_crew.shared_crew.preview import preview_only
-from kiro_crew.shared_crew.routes_invites import WS_ACTOR_KEY, _actor, _error, _json, _owner_refusal
+from kiro_crew.shared_crew.routes_invites import (
+    WS_ACTOR_KEY,
+    _actor,
+    _error,
+    _json,
+    _owner_refusal,
+    drop_revoked_grants,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +36,7 @@ INVITE_PATH = "/api/shared-crew/ssm/invites/{invite_id}"
 
 CODE_NOT_ACTIVE = "ssm_not_active"
 CODE_LIMIT = "ssm_invite_limit"
+CODE_UNREADABLE = "ssm_invites_unreadable"
 
 
 def _audit(operation: str, outcome: str, actor: str, invite_id: str = "") -> None:
@@ -129,6 +137,10 @@ async def api_create(request: web.Request) -> web.Response:
     except ssm_invites.InviteLimitError:
         await asyncio.to_thread(_audit, "create", "denied", actor)
         return _error(409, CODE_LIMIT)
+    except ssm_invites.InvitesUnreadableError as exc:
+        logger.warning("ssm invite not made: %s", exc)
+        await asyncio.to_thread(_audit, "create", "error", actor)
+        return _error(503, CODE_UNREADABLE)
     await asyncio.to_thread(_audit, "create", "ok", actor, invite_id)
     # The command resolves the local AWS CLI (a PATH walk and a trust check), and the rows
     # read the store: neither belongs on the event loop.
@@ -149,12 +161,14 @@ async def close_revoked_sockets(app: web.Application, invite_id: str) -> int:
     """Close the open dashboard sockets of the person a revoke removed. Never raises."""
     from aiohttp import WSCloseCode
 
+    from kiro_crew.dashboard.ws_close_log import close_from_server
+
     closed = 0
     state = app.get("state")
     for ws in list(getattr(state, "_ws_clients", None) or ()):
         try:
             if not ws.closed and _revoked_socket(ws, invite_id):
-                await ws.close(code=WSCloseCode.POLICY_VIOLATION, message=b"access revoked")
+                await close_from_server(ws, WSCloseCode.POLICY_VIOLATION, b"access revoked")
                 closed += 1
         except Exception:  # noqa: BLE001 -- one socket never blocks the rest
             logger.debug("closing a revoked person's socket failed", exc_info=True)
@@ -173,6 +187,7 @@ async def api_revoke(request: web.Request) -> web.Response:
         return _error(404, "not_found")
     await asyncio.to_thread(_audit, "revoke", "ok", _actor(request), invite_id)
     closed = await close_revoked_sockets(request.app, invite_id)
+    drop_revoked_grants(request.app)
     return web.json_response({"revoked": True, "closed_connections": closed})
 
 

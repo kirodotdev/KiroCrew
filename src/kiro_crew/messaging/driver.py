@@ -26,27 +26,32 @@ import re
 import time
 from typing import Any, Awaitable, Callable
 
-from kiro_crew import name_grant
+from kiro_crew import name_grant, redaction_seams
 from kiro_crew.acp.types import (
+    EVENT_AGENT_SWITCHED,
     EVENT_COMPACTION_STATUS,
     EVENT_COMPLETE,
+    EVENT_MODEL_FALLBACK,
     EVENT_PERMISSION_REQUEST,
     EVENT_STEER_CONSUMED,
     EVENT_SUBAGENT_ACTIVITY,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_UPDATE,
     EVENT_TOOL_RESULT,
     STOP_CLASS_CANCELLED,
     STOP_CLASS_SUCCEEDED,
     STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
+    STOP_REASON_MAX_TURN_REQUESTS,
     STOP_REASON_REFUSAL,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TOOL_STALL,
     TERMINAL_TOOL_STATUSES,
     classify_stop_reason,
 )
+from kiro_crew.channel_spec_hooks import spec_agent
 from kiro_crew.constants import (
     _STEERING_TAIL_PREFIX_RE,
     DENY_CAUSE_APPROVAL_TIMEOUT,
@@ -55,8 +60,12 @@ from kiro_crew.constants import (
     DENY_CAUSE_SURFACE_POLICY,
     STEER_NOTICE_BOUND_SECS,
 )
-from kiro_crew.deny_notice import steer_refusal_notice
+from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
 from kiro_crew.executors import run_in_tool_gate_pool
+from kiro_crew.hooks import approver_present
+from kiro_crew.late_approvals import ApprovalDeferred
+from kiro_crew.messaging import late_cards, session_trust
+from kiro_crew.messaging.alternation_echo import could_be_echo, drop_echo, echo_prefix_len, is_echo
 from kiro_crew.messaging.directive_tracker import DirectiveTracker
 from kiro_crew.messaging.driver_quoted_markers import QuotedDirectiveFilter
 from kiro_crew.messaging.empty_turn_copy import (
@@ -67,23 +76,30 @@ from kiro_crew.messaging.empty_turn_copy import (
     EMPTY_TURN_NOTICE_REFUSAL,
     EMPTY_TURN_NOTICE_UNCLOSED,
     EMPTY_TURN_NOTICE_UNCLOSED_AFTER_WORK,
+    STEP_LIMIT_TURN_NOTICE,
     UNFINISHED_TURN_NOTICE,
 )
 from kiro_crew.messaging.link import CHANNEL_SESSION_NAMESPACES, channel_namespace_of
+from kiro_crew.messaging.person_holds import held_for_person, mode_approves
 from kiro_crew.messaging.renderer import (
     COMPACTION,
     DONE,
-    PROMPT_CHOICE,
+    REFUSAL_HOP,
+    REFUSAL_KEPT,
     STEER_CONSUMED,
     TEXT_CHUNK,
     THINKING,
     TOOL_CALL,
     TOOL_RESULT,
+    TOOL_TITLE,
     OutputEvent,
     Renderer,
-    trusted_mcp_identity,
 )
 from kiro_crew.messaging.script_hooks import ScriptHookTurn, with_hook_context
+from kiro_crew.messaging.steer_ack import STEER_MARKER_RE as _STEER_MARKER_RE
+from kiro_crew.messaging.steer_ack import STEER_PREFIX as _STEER_PREFIX
+from kiro_crew.messaging.steer_ack import balanced_close, strip_steering_acks
+from kiro_crew.messaging.switch_notice import SwitchNotice
 from kiro_crew.messaging.tool_hooks import ChannelTurnHooks
 from kiro_crew.monitoring.completion import (
     MonitorCompletionHook,
@@ -95,6 +111,7 @@ from kiro_crew.security import StreamRedactor, redact_credentials, redact_exfilt
 from kiro_crew.sel import sel
 from kiro_crew.tool_call_title import derive_tool_call_title
 from kiro_crew.tool_gate_busy import TOOL_GATE_BUSY_REASON
+from kiro_crew.tool_grant_launch_audit import follow_agent_switch
 from kiro_crew.tracing import steps as trace_steps
 from kiro_crew.tracing import surfaces as trace_surfaces
 
@@ -160,6 +177,8 @@ def directive_event_observer(tracker: DirectiveTracker) -> Callable[[Any], Await
         kind = getattr(event, "kind", "")
         if kind == EVENT_TOOL_CALL:
             tracker.record_tool_call(event)
+        elif kind == EVENT_TOOL_CALL_UPDATE:
+            tracker.record_tool_call_update(event)
         elif kind == EVENT_SUBAGENT_ACTIVITY:
             tracker.on_subagent_activity(event)
         elif kind == EVENT_TOOL_RESULT:
@@ -226,6 +245,17 @@ def _is_fault_terminal(stop_reason: str) -> bool:
     return stop_reason == STOP_REASON_REFUSAL or stop_reason.startswith(_ERROR_STOP_PREFIX)
 
 
+def _is_error_terminal(stop_reason: str) -> bool:
+    """The ``error:`` family the ACP layer synthesises, bar a failed compaction.
+
+    A failed compaction is left out because the ACP compaction-status path has
+    already told the user, so a second notice would repeat it.
+    """
+    return stop_reason.startswith(_ERROR_STOP_PREFIX) and stop_reason != (
+        STOP_REASON_COMPACTION_FAILED
+    )
+
+
 def empty_turn_notice(
     accumulated: str,
     *,
@@ -265,13 +295,9 @@ def empty_turn_notice(
     return EMPTY_TURN_NOTICE_AFTER_WORK if productive else EMPTY_TURN_NOTICE
 
 
-# kiro-cli embeds this protocol frame in ordinary agent_message_chunk text when
-# it folds a mid-turn steer. It is transport metadata, not assistant speech.
-_STEER_PREFIX = "[STEERING"
-_STEER_MARKER_RE = re.compile(
-    r"^\[STEERING\s+steer-[0-9a-f-]+(?:\s*:\s*(.*?))?\]$",
-    re.IGNORECASE | re.DOTALL,
-)
+# kiro-cli embeds the ``[STEERING steer-<id>: …]`` frame (``messaging.steer_ack``)
+# in ordinary agent_message_chunk text when it folds a mid-turn steer. It is
+# transport metadata, not assistant speech.
 _MAX_STEER_MARKER_CHARS = 16_384
 #: Prefix closure of the same grammar :data:`_STEER_MARKER_RE` completes, reused
 #: from ``constants`` rather than respelled: it answers "could this unterminated
@@ -294,12 +320,14 @@ _STEER_TAIL_PREFIX_RE = re.compile(_STEERING_TAIL_PREFIX_RE.pattern, re.IGNORECA
 # still knows the destination is external, so reserve the prefixes and replace
 # the internal summary with a terse user-safe status. The dashboard does not use
 # TurnDriver and retains its authoritative transcript/audit record.
+# Current writers lead with no glyph; the U+2705 forms are what saved
+# transcripts and older gateways carry, so both stay reserved.
 _COMPACTION_NOTICE_PREFIXES = (
-    "✅ Conversation compacted:",
+    "\u2705 Conversation compacted:",  # emoji-ok: old saved lead
     "Conversation compacted:",
-    "✅ Compacted:",
+    "\u2705 Compacted:",  # emoji-ok: old saved lead
 )
-_COMPACTION_NOTICE_REPLACEMENT = "✅ Context compacted."
+_COMPACTION_NOTICE_REPLACEMENT = "Context compacted."
 _COMPACTION_PROBE_MAX = max(map(len, _COMPACTION_NOTICE_PREFIXES)) + 64
 
 
@@ -440,6 +468,20 @@ class _SteeringMarkerFilter:
                     self._buffer = ""
                 break
 
+            balanced = balanced_close(self._buffer, 0)
+            if balanced >= 0:
+                close = balanced
+            elif (
+                not final
+                and len(self._buffer) <= _MAX_STEER_MARKER_CHARS
+                and _STEER_TAIL_PREFIX_RE.match(self._buffer) is not None
+            ):
+                # The first "]" can close a link inside the summary while the
+                # frame's own "]" is still to come. Hold, as for an unclosed
+                # frame. A frame that never balances ends at that first "]" at
+                # flush or past the bound, as strip_steering_markers ends it.
+                break
+
             candidate = self._buffer[: close + 1]
             match = _STEER_MARKER_RE.match(candidate)
             if match is None:
@@ -460,30 +502,13 @@ class _SteeringMarkerFilter:
         return 0
 
 
-_STEER_PREFIX_SEARCH = re.compile(re.escape(_STEER_PREFIX), re.IGNORECASE)
-
-
 def strip_steering_markers(text: str) -> str:
     """Remove every complete ``[STEERING steer-…]`` frame from a finished text.
 
     Unlike the stream filter, the text is whole: an unclosed ``[STEER…`` tail is
     never a frame cut by a later chunk, so it is the answer's own text and stays.
     """
-    out: list[str] = []
-    pos = 0
-    # A search, not ``text.upper().find``: upper-casing can change the length
-    # (``ß`` -> ``SS``), which would shift every index after it.
-    while (hit := _STEER_PREFIX_SEARCH.search(text, pos)) is not None:
-        start = hit.start()
-        close = text.find("]", start)
-        if close >= 0 and _STEER_MARKER_RE.match(text[start : close + 1]):
-            out.append(text[pos:start])
-            pos = close + 1
-        else:
-            out.append(text[pos : start + 1])
-            pos = start + 1
-    out.append(text[pos:])
-    return "".join(out)
+    return strip_steering_acks(text)
 
 
 def sanitize_channel_replay_text(text: str) -> str:
@@ -505,6 +530,24 @@ def _redact(text: str | None) -> str:
     out, _ = redact_exfiltration_urls(text or "")
     out, _ = redact_credentials(out)
     return out
+
+
+def _card_title(event: Any, kind: str, tool_name: str, mcp_server: str) -> tuple[str, str]:
+    """A tool event's card title, and the whole command behind a raw-fallback one.
+
+    The identity is passed in because a ``tool_call_update`` does not repeat the
+    identity of the call it refines.
+    """
+    derived = derive_tool_call_title(
+        title=event.title or "",
+        kind=kind,
+        raw_input=getattr(event, "tool_input", "") or "",
+        is_shell=bool(getattr(event, "is_shell", False)),
+        tool_name=tool_name,
+        mcp_server=mcp_server,
+    )
+    raw = "" if derived.derived or not derived.title else _redact(derived.raw_title)
+    return _redact(derived.title or event.title), raw
 
 
 class TurnDriver:
@@ -544,6 +587,14 @@ class TurnDriver:
         permission request in this turn is auto-approved immediately (no
         buttons, no wait). Injected by the caller to honor per-session Trust /
         global YOLO without the driver depending on any channel module.
+    auto_approve_sender:
+        Optional sync predicate ``(permission_event) -> bool``, asked after
+        ``auto_approve_session``. For a grant that covers the turn sender's own
+        calls only: it receives the EVENT so the caller can refuse a helper
+        agent's call, which arrives on the same stream.
+    owners_turn:
+        False when the sender is not the channel's owner: no mode then confirms an AWS
+        account and role on this turn (``person_holds.left_to_person``).
     directive_consumer:
         Optional async callback ``(kind, args) -> None``. When set, the driver
         decodes session-directive markers from genuine directive-tool results
@@ -567,18 +618,21 @@ class TurnDriver:
         whatever it raises ends the turn with nothing sent. Not passed when
         ``None``, so a provider without the keyword is called as before.
     event_tap:
-        Optional synchronous observer handed every RAW provider event, before
-        the driver acts on it. For a second surface that shows the turn as it
-        runs (the dashboard tab of a channel conversation) and needs fields an
-        ``OutputEvent`` does not carry -- a tool call's arguments and identity,
-        a tool's result. It only observes: its return value is ignored, and an
-        exception it raises is logged and swallowed, so a broken observer can
-        never change or end the turn.
+        Optional synchronous observer handed every provider event, after a
+        timed-out call's continuation has its opening alternation placeholder
+        dropped (``drop_echo``) and before the driver acts on it. For a second
+        surface that shows the turn as it runs (the dashboard tab of a channel
+        conversation) and needs fields an ``OutputEvent`` does not carry -- a
+        tool call's arguments and identity, a tool's result. It only observes:
+        its return value is ignored, and an exception it raises is logged and
+        swallowed, so a broken observer can never change or end the turn.
     hook_agent:
-        The agent the session runs, whose spec's own ``hooks`` Crew fires on a
-        backend whose harness never receives them
-        (:mod:`kiro_crew.messaging.tool_hooks`). ``""`` reads the agent the
-        session recorded.
+        The agent the channel resolved for this turn, whose spec's own ``hooks``
+        Crew fires on a backend whose harness never receives them
+        (:mod:`kiro_crew.messaging.tool_hooks`). The agent the provider's session
+        was started with wins when it names one, a Crew Bot's name read as its
+        template (``channel_spec_hooks.spec_agent``); a KAS batch's recorded
+        agent wins over both.
     is_new_session:
         This attempt opened a new session, so ``AgentSpawn`` hooks fire.
     """
@@ -592,6 +646,8 @@ class TurnDriver:
         decider: ApprovalDecider | None = None,
         auto_approve_tool: AutoApprovePredicate | None = None,
         auto_approve_session: Callable[[], bool] | None = None,
+        auto_approve_sender: AutoApprovePredicate | None = None,
+        owners_turn: bool = True,
         deny_all_tools: bool = False,
         tool_gate: Callable[[Any], str] | None = None,
         directive_consumer: DirectiveConsumer | None = None,
@@ -605,8 +661,16 @@ class TurnDriver:
         script_hooks: ScriptHookTurn | None = None,
         hook_agent: str = "",
         is_new_session: bool = False,
+        soft_confirm_yolo: Callable[[], bool] | None = None,
+        stopped: Callable[[], bool] | None = None,
+        turn_awaited: Callable[[], bool] | None = None,
     ) -> None:
         self.provider = provider
+        # A surface a person drives passes its own YOLO check: a cloud command
+        # that cannot be undone then waits for its decider unless that YOLO is on
+        # (``security.soft_confirm``). None (a background wake) runs it as before
+        # and audits it.
+        self.soft_confirm_yolo = soft_confirm_yolo
         # The turn the Hooks page's hooks that cannot refuse a call, and the user's
         # standalone hook files on those events, run for
         # (:mod:`kiro_crew.messaging.script_hooks`). None runs none of those; the
@@ -626,6 +690,8 @@ class TurnDriver:
         self.decider = decider
         self.auto_approve_tool = auto_approve_tool
         self.auto_approve_session = auto_approve_session
+        self.auto_approve_sender = auto_approve_sender
+        self.owners_turn = owners_turn
         self.deny_all_tools = deny_all_tools
         # Audit identity ONLY — injected by the caller (which owns the session
         # key and agent name) so the driver's security-decision audit rows are
@@ -651,9 +717,8 @@ class TurnDriver:
         # post-turn bookkeeping (e.g. COMPACTION_FAILED -> session reset).
         self.last_stop_reason: str = ""
         # Whether run() saw an EVENT_COMPLETE or settled a pre-stream user cancel.
-        # ``last_stop_reason`` is
-        # "" both before any completion and for a completion that carries no
-        # reason, and the two mean opposite things to the post-compaction
+        # ``last_stop_reason`` is "" both before any completion and for a completion
+        # that carries no reason, and the two mean opposite things to the post-compaction
         # re-injection bookkeeping (no completion: the prompt never landed; an
         # empty reason: a normal end of turn), so the presence is kept apart.
         self.completion_observed: bool = False
@@ -687,13 +752,29 @@ class TurnDriver:
         # and `run()` owns that line. Raising from it aborts the turn before any
         # prompt is registered. A driver built without one keeps the old ungated
         # behaviour, so a stand-in predating the parameter still works.
-        self.closing_gate = closing_gate
-        self.prompt_gate = prompt_gate
+        self.closing_gate, self.prompt_gate = closing_gate, prompt_gate
+        self.stopped = stopped  # a user Stop since the claim, read by ``retry_refused_model``
+        # Whether something waits for this turn to end; None: it waits each card out.
+        self.turn_awaited, self.cards = turn_awaited, late_cards.of_turn(None)
 
     async def run(self, message: str) -> str:
         """Drive one turn; return the accumulated channel-safe assistant text."""
-        with trace_surfaces.root(trace_surfaces.TRIGGER_CHANNEL, channel=self._trace_channel()):
-            return await self._drive(message)
+        with (
+            trace_surfaces.root(trace_surfaces.TRIGGER_CHANNEL, channel=self._trace_channel()),
+            redaction_seams.output_seam(redaction_seams.CHANNELS),
+        ):
+            self.cards = late_cards.of_turn(self)
+            try:
+                return await self._drive(message)
+            finally:
+                if self.cards is not None:
+                    self.cards.close()
+
+    def _soft_confirm_asks(self) -> bool:
+        """Whether a cloud command that cannot be undone waits for this turn's person."""
+        if self.decider is None or self.soft_confirm_yolo is None:
+            return False
+        return not self.soft_confirm_yolo()
 
     def _trace_channel(self) -> str:
         """The channel this turn's message arrived on, from a closed vocabulary.
@@ -709,7 +790,9 @@ class TurnDriver:
     async def _drive(self, message: str) -> str:
         # Bound here, not at module scope: ``kiro_crew.acp`` imports this package
         # while it initialises (``acp.prompt_blocks`` reads ``messaging.raster``).
+        from kiro_crew.agent_sdk.capabilities import capabilities_of
         from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls
+        from kiro_crew.llm_helpers import retry_refused_model
 
         accumulated = ""
         self.empty_turn_notice = ""
@@ -723,6 +806,11 @@ class TurnDriver:
         # or a reasoning chunk. Decides between the two end-of-turn notices; a
         # replayed message would re-run what these already did.
         productive = False
+        # True while every text chunk this turn was an adapter control notice
+        # (claude's "Compacting..."). The filters and the redactor below may
+        # hold text across chunks, so a released chunk is a notice only while
+        # nothing else was fed.
+        notices_only = True
         # Protocol framing runs BEFORE credential redaction. A steering marker
         # may split at any byte boundary; parsing it first ensures neither its
         # UUID nor its internal summary is ever committed to a renderer. The
@@ -731,6 +819,7 @@ class TurnDriver:
         quoted_marker_filter = QuotedDirectiveFilter()
         steering_filter = _SteeringMarkerFilter()
         stream_redactor = StreamRedactor(_redact)
+        switched = SwitchNotice()
         # Last character fed to the redactor this turn, and whether a tool call
         # ran since. Text either side of a tool call is one run to every
         # renderer that joins its chunks -- Slack lays a message's markdown
@@ -760,8 +849,14 @@ class TurnDriver:
         # How much raw text had been fed when ``segment_tail`` was taken: a
         # second call before any MORE text keeps the run the first one saw.
         tail_fed_at = 0
+        # ``RefusalHopText``'s state on ``accumulated``: where the text since the last call starts.
+        refused_start = 0
+        refusal_kept = ""
         pending_steer_events = 0
         unmatched_marker_events = 0
+        # The last compaction status this turn was ``started``, and its notice
+        # went out: the end that follows it is the same compaction.
+        compaction_started = False
         # Monotonic start of this turn, compared with the provider's stamp of
         # its last steer write (``last_steer_monotonic``, 0.0 when the provider
         # has none) to tell whether a steer entered THIS turn.
@@ -783,6 +878,11 @@ class TurnDriver:
         # accumulated — then reported once at turn end. Counts only, by
         # contract: no text in the log line.
         text_after_terminal = 0
+        # The turn's first text, held while it could still be the backend's
+        # alternation placeholder (``alternation_echo``): the model repeats it at
+        # the start of a turn after one that ended on a tool result. It is
+        # dropped when it is that text and released when it stops matching.
+        echo_held = ""
         # The turn's session-directive bookkeeping (forgery gate, sub-agent
         # isolation, single-consume). Only built when a directive consumer is
         # injected, so a consumer-less turn does no extra work.
@@ -804,6 +904,12 @@ class TurnDriver:
         # last purpose" can pair one tool's name with another's purpose. Turn-local
         # and bounded by the turn's tool-call count.
         tool_purposes: dict[str, str] = {}
+        # Each call's card title and the identity it was derived with, keyed by
+        # its tool_call_id, on a backend that sends a call's real title in a
+        # later ``tool_call_update`` (claude names a call "Read" or "Terminal"
+        # before its input has streamed). Turn-local, like ``tool_purposes``.
+        refines_titles = capabilities_of(self.provider).refines_tool_call_titles
+        card_titles: dict[str, tuple[str, str, str, str]] = {}
 
         def place_tool_break(safe: str) -> str:
             """Put the pending tool-call break into redacted output.
@@ -828,8 +934,10 @@ class TurnDriver:
             break_after = None
             return safe
 
-        async def emit_text(text: str) -> None:
+        async def emit_text(text: str, *, joined: bool = False) -> None:
             nonlocal accumulated, fed_raw, tool_gap, break_after
+            if not joined and not notices_only:
+                text = switched.join(text)
             if not text:
                 return
             if tool_gap:
@@ -866,7 +974,9 @@ class TurnDriver:
             the rest comes, so the run is handed over whole. ``final`` closes a
             pending tail even when nothing is left.
             """
-            nonlocal accumulated, segment_tail, tail_released
+            nonlocal accumulated, segment_tail, tail_released, refused_start, refusal_kept
+            if refusal_kept and safe.strip():
+                refusal_kept = ""  # a model answered after the hop
             if segment_tail is not None and (safe or final):
                 if safe.startswith(segment_tail):
                     cut = len(segment_tail)
@@ -884,14 +994,37 @@ class TurnDriver:
                 safe = safe[cut:]
                 segment_tail, tail_released = None, ""
                 accumulated += head
+                refused_start = len(accumulated)
                 self.partial_text = accumulated
                 await self.renderer.dispatch(
-                    OutputEvent(kind=TEXT_CHUNK, text=head, continues_segment=True)
+                    OutputEvent(
+                        kind=TEXT_CHUNK,
+                        text=head,
+                        continues_segment=True,
+                        control_notice=notices_only,
+                    )
                 )
             if safe:
                 accumulated += safe
                 self.partial_text = accumulated
-                await self.renderer.dispatch(OutputEvent(kind=TEXT_CHUNK, text=safe))
+                await self.renderer.dispatch(
+                    OutputEvent(kind=TEXT_CHUNK, text=safe, control_notice=notices_only)
+                )
+
+        async def settle_echo_hold() -> None:
+            """End the placeholder hold: drop the whole placeholder, emit anything else.
+
+            Called where the held segment ends: a tool call, a steer boundary,
+            the turn's end.
+            """
+            nonlocal echo_held
+            held, echo_held = echo_held, ""
+            if not is_echo(held):
+                # A placeholder and the start of another that never ended: the
+                # start is the text.
+                cut = echo_prefix_len(held)
+                await emit_text(held[cut:].lstrip() if cut else held)
+            await emit_text(switched.release(), joined=True)
 
         def steer_entered_turn() -> bool:
             try:
@@ -900,9 +1033,58 @@ class TurnDriver:
                 return False
             return stamp > turn_started
 
+        async def end_pre_steer_text() -> None:
+            """End the text before a steer boundary, ahead of its STEER_CONSUMED.
+
+            Flushing an unterminated credential tail directly would emit its
+            pre-steer half; join-based renderers could then concatenate the
+            post-steer half back into the full secret. Feeding and emitting a
+            newline first terminates that run (and keeps a separator where an
+            inline marker was removed), while the explicit flush keeps every
+            pre-steer byte ahead of the structured renderer boundary. With no
+            text yet there is nothing to end, and the turn's first text keeps
+            its placeholder hold.
+            """
+            await settle_echo_hold()
+            if fed_raw:
+                await emit_text("\n")
+                await flush_redactor()
+
+        async def drain_filters() -> None:
+            """Release what the compaction, quoted-marker and steering filters hold, in order."""
+            pending = quoted_marker_filter.feed(compaction_filter.flush())
+            pending += quoted_marker_filter.flush()
+            if pending:
+                await dispatch_frames(steering_filter.feed(pending))
+            await dispatch_frames(steering_filter.flush())
+
+        async def take_back_refused() -> None:
+            """Cut the refused text since the last tool call, here and on the renderer.
+
+            What the filters and the redactor hold is released first, ended as at a
+            steer boundary, so none of the run comes out later in front of the answer.
+            """
+            nonlocal accumulated, refusal_kept
+            await drain_filters()
+            await settle_echo_hold()
+            if stream_redactor.held or segment_tail is not None:
+                await emit_text("\n")
+                await flush_redactor()
+            run = accumulated[refused_start:]
+            if not run.strip():
+                return
+            # Its leading whitespace (the tool-call break) stays.
+            cut = refused_start + len(run) - len(run.lstrip())
+            refused = accumulated[cut:]
+            refusal_kept = refused
+            switched.taken_back(refused)
+            accumulated = accumulated[:cut]
+            self.partial_text = accumulated
+            await self.renderer.dispatch(OutputEvent(kind=REFUSAL_HOP, text=refused))
+
         async def dispatch_frames(frames: list[tuple[str, str]]) -> None:
             nonlocal pending_steer_events, unmatched_marker_events
-            nonlocal steered_this_turn, text_after_terminal
+            nonlocal steered_this_turn, text_after_terminal, echo_held
             for frame_kind, payload in frames:
                 if frame_kind == "text":
                     if self.terminal_directive_applied and not steered_this_turn:
@@ -918,23 +1100,36 @@ class TurnDriver:
                             # tool-result tail. Counted, never rendered.
                             text_after_terminal += 1
                             continue
+                    if not fed_raw:
+                        held = echo_held + payload
+                        # Whole placeholders before the last one are done with: the
+                        # hold stays at the size of one, however many it opens with.
+                        start, cut = 0, echo_prefix_len(held)
+                        while cut and (more := echo_prefix_len(held, start + cut)):
+                            start, cut = start + cut, more
+                        held = held[start:]
+                        if could_be_echo(held):
+                            echo_held = held
+                            continue
+                        # The placeholder, then the model's own words after it.
+                        payload = held[cut:].lstrip() if cut else held
+                        if cut and payload and could_be_echo(payload):
+                            # The placeholder, then the start of another one: held
+                            # until it ends or stops matching.
+                            echo_held = held
+                            continue
+                        echo_held = ""
                     await emit_text(payload)
                     continue
                 # An inline steer marker is a consumption echo: a steer is in
                 # this turn, so the text that follows it is kept.
                 steered_this_turn = True
-                # Preserve a lexical separator where the inline marker was removed.
-                # Flushing an unterminated credential tail directly would emit its
-                # pre-steer half; join-based renderers could then concatenate the
-                # post-steer half back into the full secret. Feeding and emitting a
-                # newline first terminates that run, while the explicit flush keeps
-                # every pre-steer byte ahead of the structured renderer boundary.
-                await emit_text("\n")
-                await flush_redactor()
+                await end_pre_steer_text()
                 if pending_steer_events:
+                    # The typed event came first and already sent the boundary.
                     pending_steer_events -= 1
-                else:
-                    unmatched_marker_events += 1
+                    continue
+                unmatched_marker_events += 1
                 await self.renderer.dispatch(
                     OutputEvent(kind=STEER_CONSUMED, text=_redact(payload))
                 )
@@ -945,10 +1140,12 @@ class TurnDriver:
         # check refuses, or a turn the closing gate refuses, has still fired it.
         hooks = await ChannelTurnHooks.prepare(
             self.provider,
-            self.hook_agent,
+            await spec_agent(self.provider, self.hook_agent),
             self.script_hooks or ScriptHookTurn(self.audit_session_key, message, store_hooks=False),
             admits_tools=not self.deny_all_tools,
         )
+        if self.is_new_session:
+            await self._notice_held_settings(hooks.spec.lost)
         message = await with_hook_context(
             message, await hooks.prompt_context(is_new=self.is_new_session)
         )
@@ -957,11 +1154,7 @@ class TurnDriver:
                 return accumulated
         # The closing gate remains yield-free with stream registration. Monitor
         # acceptance below is synchronous, so it cannot reopen that race.
-        if (
-            self.script_hooks is not None
-            and self.script_hooks.cancelled is not None
-            and self.script_hooks.cancelled()
-        ):
+        if (cancelled := getattr(self.script_hooks, "cancelled", None)) is not None and cancelled():
             # A Stop during the hook has no provider turn to cancel yet. Settle
             # it like a user-cancelled terminal, without registering a prompt.
             self.last_stop_reason = STOP_REASON_CANCELLED
@@ -973,10 +1166,24 @@ class TurnDriver:
         if self.monitor_completion is not None:
             self.monitor_completion.mark_accepted()
         gated = {} if self.prompt_gate is None else {"prompt_gate": self.prompt_gate}
-        # A call whose own silence timer ends the prompt is handed back to the
-        # model in this turn, on the same session (``acp.timed_out_continuation``).
-        async for event in continue_timed_out_calls(
-            lambda prompt: self.provider.stream(prompt, **gated), message
+        # ``drop_echo`` drops a continuation's opening placeholder; the first prompt's is held in
+        # ``dispatch_frames``, after ``text_after_terminal`` counts text past a terminal directive.
+        opened = 0
+
+        def open_prompt(prompt: str) -> Any:
+            nonlocal opened
+            opened += 1
+            stream = self.provider.stream(prompt, **gated)
+            return stream if opened == 1 else drop_echo(stream)
+
+        async for event in retry_refused_model(
+            lambda prompt: continue_timed_out_calls(open_prompt, prompt, late=self.cards),
+            self.provider,
+            message,
+            session_key=self.audit_session_key,
+            switched=switched,
+            stopped=self.stopped,
+            gate=getattr(self.closing_gate, "again", self.closing_gate),
         ):
             if self.event_tap is not None:
                 try:
@@ -985,6 +1192,10 @@ class TurnDriver:
                     logger.debug("driver: event tap failed; the turn goes on", exc_info=True)
             kind = event.kind
             if kind == EVENT_TEXT_CHUNK:
+                # Compared against True: an event type without the flag, or a
+                # stand-in that auto-creates it, is the model's text.
+                if event.text and getattr(event, "control_notice", False) is not True:
+                    notices_only = False
                 filtered = quoted_marker_filter.feed(compaction_filter.feed(event.text or ""))
                 if filtered:
                     await dispatch_frames(steering_filter.feed(filtered))
@@ -994,13 +1205,22 @@ class TurnDriver:
             elif kind == EVENT_STEER_CONSUMED:
                 steered_this_turn = True
                 # kiro-cli emits both a typed lifecycle event and an inline
-                # marker, in either order. Pair them so renderers receive one
-                # structured boundary, never two rotations. If an older backend
-                # omits the marker, dispatch the unmatched event at turn end.
+                # marker, in either order; KAS sends the typed event where the
+                # steer enters the turn and the model's marker (if any) only
+                # after the text that answers it. Whichever comes first sends
+                # the one structured boundary, there, so renderers can mark
+                # where the new message landed and never get two rotations.
                 if unmatched_marker_events:
                     unmatched_marker_events -= 1
                 else:
                     pending_steer_events += 1
+                    # The steer ends the line the quoted-marker filter holds, as
+                    # a tool call does, so that text stays ahead of the boundary.
+                    held_line = quoted_marker_filter.flush()
+                    if held_line:
+                        await dispatch_frames(steering_filter.feed(held_line))
+                    await end_pre_steer_text()
+                    await self.renderer.dispatch(OutputEvent(kind=STEER_CONSUMED))
             elif kind == EVENT_TOOL_CALL:
                 productive = True
                 if undelivered_watch is not None:
@@ -1025,19 +1245,16 @@ class TurnDriver:
                 # that way escapes the redactors that run on the finished
                 # title, so unredacted input would leak key-body bytes into a
                 # persisted channel status.
-                _derived = derive_tool_call_title(
-                    title=event.title or "",
-                    kind=getattr(event, "tool_kind", "") or "",
-                    raw_input=getattr(event, "tool_input", "") or "",
-                    is_shell=bool(getattr(event, "is_shell", False)),
-                    tool_name=getattr(event, "tool_name", "") or "",
-                    mcp_server=getattr(event, "mcp_server_name", "") or "",
-                )
+                _tool_kind = getattr(event, "tool_kind", "") or ""
+                _tool_name = getattr(event, "tool_name", "") or ""
+                _mcp_server = getattr(event, "mcp_server_name", "") or ""
+                _title, _raw_title = _card_title(event, _tool_kind, _tool_name, _mcp_server)
                 # The call ends the line the quoted-marker filter holds, so that
                 # text stays ahead of the card like the rest of the text before it.
                 held_line = quoted_marker_filter.flush()
                 if held_line:
                     await dispatch_frames(steering_filter.feed(held_line))
+                await settle_echo_hold()
                 tool_gap = True
                 if segment_tail is not None and len(fed_raw) != tail_fed_at:
                     # Text came since the pending run without ending it (it
@@ -1049,26 +1266,31 @@ class TurnDriver:
                 if segment_tail is None and stream_redactor.held:
                     segment_tail = stream_redactor.held
                     tail_fed_at = len(fed_raw)
+                if segment_tail is None:
+                    refused_start = len(accumulated)
+                if refines_titles and event.tool_call_id:
+                    card_titles[str(event.tool_call_id)] = (
+                        _title,
+                        _tool_kind,
+                        _tool_name,
+                        _mcp_server,
+                    )
                 await self.renderer.dispatch(
                     OutputEvent(
                         kind=TOOL_CALL,
                         tool_call_id=event.tool_call_id,
-                        title=_redact(_derived.title or event.title),
+                        title=_title,
                         # Programmatic identity travels beside the display title
                         # so a renderer's behaviour rules (Slack's `wait` stream
                         # rollover) key on the tool, not on derived copy.
-                        tool_name=getattr(event, "tool_name", "") or "",
+                        tool_name=_tool_name,
                         tool_kind=getattr(event, "tool_kind", ""),
                         tool_purpose=_purpose,
                         text_held=segment_tail is not None,
                         # The whole command behind a raw-fallback title, which
                         # the title cuts to a line; a renderer that rewrites
                         # the label for its audience starts from all of it.
-                        raw_title=(
-                            ""
-                            if _derived.derived or not _derived.title
-                            else _redact(_derived.raw_title)
-                        ),
+                        raw_title=_raw_title,
                     )
                 )
                 # Forgery gate: the directive-tool name is recorded ONLY from
@@ -1076,12 +1298,39 @@ class TurnDriver:
                 if directives is not None:
                     directives.record_tool_call(event)
                 await hooks.on_tool_call(event)
+            elif kind == EVENT_TOOL_CALL_UPDATE:
+                if directives is not None:
+                    directives.record_tool_call_update(event)
+                # The call's real title, for the card its tool_call opened: the
+                # same derivation as that call's, from the update's redacted
+                # ``tool_input`` (never ``raw_tool_params``), with the call's
+                # identity and, when the update names none, its kind. Only on a
+                # backend whose capabilities say its updates refine titles:
+                # kiro-cli's closing update names a failed call with the bare
+                # tool name, which would replace a better title.
+                card = card_titles.get(str(event.tool_call_id or ""))
+                if card is not None:
+                    shown, call_kind, tool_name, mcp_server = card
+                    _kind = getattr(event, "tool_kind", "") or call_kind
+                    _title, _raw_title = _card_title(event, _kind, tool_name, mcp_server)
+                    if _title and _title != shown:
+                        card_titles[str(event.tool_call_id)] = (_title, *card[1:])
+                        await self.renderer.dispatch(
+                            OutputEvent(
+                                kind=TOOL_TITLE,
+                                tool_call_id=event.tool_call_id,
+                                title=_title,
+                                raw_title=_raw_title,
+                            )
+                        )
             elif kind == EVENT_SUBAGENT_ACTIVITY:
                 # Native sub-agent lifecycle marker. Its only role in this
                 # driver is the isolation gate: remember which tool_call_ids
                 # belong to a child session so their directives are refused.
                 if directives is not None:
                     directives.on_subagent_activity(event)
+                # A native sub-agent's finished call: its PostToolUse, as for the turn's own.
+                await hooks.on_child_result(event)
             elif kind == EVENT_TOOL_RESULT:
                 if undelivered_watch is not None:
                     await undelivered_watch.on_result(event)
@@ -1114,6 +1363,9 @@ class TurnDriver:
                         )
                     )
                 await hooks.on_tool_result(event)
+            elif kind == EVENT_AGENT_SWITCHED:
+                self._end_sender_grants("agent_switched")  # sender grants named the old agent
+                follow_agent_switch(self.tool_gate, self.provider, event)
             elif kind == EVENT_PERMISSION_REQUEST:
                 # Untrusted sender: no tool runs, full stop. This precedes even
                 # the PreToolUse gate's auto_approve branch and the
@@ -1140,14 +1392,19 @@ class TurnDriver:
                     )
                     # The SURFACE refuses every tool for this sender; nothing
                     # about the call was judged, so no remediation is offered.
+                    _why = (
+                        "this channel denies every tool call for a sender other "
+                        "than its operator; no tool runs on this turn"
+                    )
+                    reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
                     await self._steer_host_deny(
                         event,
-                        "this channel denies every tool call for a sender other "
-                        "than its operator; no tool runs on this turn",
+                        _why,
                         cause=DENY_CAUSE_SURFACE_POLICY,
                         audited=True,
+                        reason_sent=bool(reject_kwargs),
                     )
-                    await self.provider.reject_tool(event.request_id)
+                    await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
                 # PreToolUse security gate — sensitive-path keystone +
                 # governance ceiling + deny-list. Runs FIRST, before the
@@ -1162,15 +1419,22 @@ class TurnDriver:
                     # ``mc-toolgate`` pool. Same verdict, and the gate's
                     # ``last_deny_reason`` is read only after it returns. A call
                     # no gate worker ran answers ``_GATE_UNJUDGED``: refused.
-                    _gate = await run_in_tool_gate_pool(
-                        self.tool_gate, event, on_queue_timeout=_gate_unjudged
-                    )
+                    _asks = self.approval_mode == APPROVAL_INTERACTIVE and self.decider is not None
+                    with approver_present(_asks):  # only the buttons below can answer
+                        _gate = await run_in_tool_gate_pool(
+                            self.tool_gate, event, on_queue_timeout=_gate_unjudged
+                        )
                     if _gate in ("deny", _GATE_UNJUDGED):
                         _audit_reason = (
                             "reason=gate_unjudged"
                             if _gate == _GATE_UNJUDGED
                             else "reason=hook_deny"
                         )
+                        # The gate rule that refused, as the other surfaces'
+                        # rows record it (``build_tool_gate``'s ``last_deny_rule``).
+                        _rule = getattr(self.tool_gate, "last_deny_rule", "")
+                        if _gate == "deny" and _rule:
+                            _audit_reason += f" rule_id={_rule}"
                         sel().log_api_access(
                             caller="turn_driver",
                             operation="tool_permission",
@@ -1193,13 +1457,15 @@ class TurnDriver:
                                 getattr(self.tool_gate, "last_deny_reason", "")
                                 or "blocked by the PreToolUse security gate"
                             )
+                        reject_kwargs = host_reject_kwargs(event, _deny_reason)
                         await self._steer_host_deny(
                             event,
                             _deny_reason,
                             cause=DENY_CAUSE_POLICY,
                             audited=True,
+                            reason_sent=bool(reject_kwargs),
                         )
-                        await self.provider.reject_tool(event.request_id)
+                        await self.provider.reject_tool(event.request_id, **reject_kwargs)
                         continue
                 # PreToolUse script hooks: the Hooks page's on every backend, with
                 # the agent spec's own where Crew runs them
@@ -1218,12 +1484,32 @@ class TurnDriver:
                             f"mode={self.approval_mode} reason=pre_tool_hook"
                         ),
                     )
+                    reject_kwargs = host_reject_kwargs(event, _hook_refusal)
                     await self._steer_host_deny(
-                        event, _hook_refusal, cause=DENY_CAUSE_POLICY, audited=True
+                        event,
+                        _hook_refusal,
+                        cause=DENY_CAUSE_POLICY,
+                        audited=True,
+                        reason_sent=bool(reject_kwargs),
                     )
-                    await self.provider.reject_tool(event.request_id)
+                    await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
-                if _gate == "auto_approve":
+                from kiro_crew.messaging.person_holds import auto_reason, holds_on
+
+                # A held Bot limit (``mate_held_rules``), or a call no rule may approve
+                # (``person_ask``): a person or a mode answers it (``person_holds``);
+                # with neither ``_approve`` refuses it.
+                _held = await holds_on(self, event)
+                if not self._soft_confirm_asks():
+                    from kiro_crew.security import soft_confirm
+
+                    await soft_confirm.audit_unattended(
+                        event,
+                        session_key=self.audit_session_key,
+                        agent=self.audit_agent,
+                        surface="channel",
+                    )
+                if _gate == "auto_approve" and not _held:
                     # The gate's hook granted this by NAME (the
                     # `auto_approve_tools` globs, or the read-only
                     # allowlist). Honour it only while each program name in
@@ -1238,6 +1524,7 @@ class TurnDriver:
                     # check's filesystem work.
                     _ng_refusal = await name_grant.refusal_for_event(event)
                     if _ng_refusal is None:
+                        late_cards.note_approved(self, event)
                         approval_sent = await self.provider.approve_tool(event.request_id)
                         sel().log_api_access(
                             caller="turn_driver",
@@ -1293,12 +1580,9 @@ class TurnDriver:
                 # no buttons, no decider wait.
                 #  - hook: auto_approve_subagent_spawn -> spawn_run
                 #  - per-session Trust / global YOLO (injected predicate)
-                _auto_reason = ""
-                if self.auto_approve_tool is not None and self.auto_approve_tool(event):
-                    _auto_reason = "hook_auto_approve"
-                elif self.auto_approve_session is not None and self.auto_approve_session():
-                    _auto_reason = "session_trust"
+                _auto_reason = auto_reason(self, event, _held)
                 if _auto_reason:
+                    late_cards.note_approved(self, event)
                     approval_sent = await self.provider.approve_tool(event.request_id)
                     sel().log_api_access(
                         caller="turn_driver",
@@ -1315,46 +1599,18 @@ class TurnDriver:
                         ),
                     )
                     continue
-                # Only render approve/deny buttons when there's a decider to
-                # await the click. Without one, _approve() denies by default,
-                # so posting buttons would leave the user with dead controls.
-                # The prompt is answerable from its dispatch: its wait starts here.
-                _asked = trace_steps.asked_now()
-                if self.approval_mode == APPROVAL_INTERACTIVE and self.decider is not None:
-                    # The prompt names the tool from the PERMISSION event's own
-                    # title, and its purpose from the tool_call that shares the
-                    # id. A renderer that instead remembers the last titled
-                    # tool_call names the PREVIOUS tool whenever a permission is
-                    # not immediately preceded by its own, informed consent on a
-                    # security prompt, so the correct name travels WITH the ask.
-                    _tool_call_id = str(getattr(event, "tool_call_id", "") or "")
-                    # WHICH server the call goes to, from the trusted identity
-                    # only: the title cannot say, and the model wrote it.
-                    _mcp_server, _mcp_tool = trusted_mcp_identity(event)
-                    await self.renderer.dispatch(
-                        OutputEvent(
-                            kind=PROMPT_CHOICE,
-                            options=[
-                                {k: _redact(v) if isinstance(v, str) else v for k, v in o.items()}
-                                for o in (event.options or [])
-                            ],
-                            request_id=event.request_id,
-                            title=_redact(getattr(event, "title", "") or ""),
-                            tool_purpose=tool_purposes.get(_tool_call_id, ""),
-                            # The tool's own arguments, so a renderer can show what
-                            # is being approved. Provider-authored text reaching a
-                            # channel, so it takes the same redaction as everything
-                            # else on this path.
-                            tool_input=_redact(getattr(event, "tool_input", "") or ""),
-                            mcp_server=_redact(_mcp_server),
-                            tool_name=_redact(_mcp_tool),
-                        )
-                    )
-                approved = await self._approve(event, asked=_asked)
-                if approved:
+                # The call_id's own purpose: the prompt names what it asks about.
+                _purpose = tool_purposes.get(str(getattr(event, "tool_call_id", "") or ""), "")
+                try:
+                    answer = await late_cards.answer(self, event, held=_held, purpose=_purpose)
+                except ApprovalDeferred:
+                    await late_cards.decline_for_now(self, event)
+                    continue
+                if answer:
+                    late_cards.note_approved(self, event)
                     approval_sent = await self.provider.approve_tool(event.request_id)
                     permission_outcome = (
-                        "approved"
+                        ("auto_approved" if answer.mode else "approved")
                         if approval_sent is not False
                         else OUTCOME_REJECTED_TRANSPORT_FLOOR
                     )
@@ -1364,22 +1620,33 @@ class TurnDriver:
                     # is unanswered the turn is provably in flight, so a
                     # host-caused denial (an expired prompt) can be explained
                     # to the model in-band instead of arriving as "User denied".
-                    await self._steer_deny_cause(event)
-                    await self.provider.reject_tool(event.request_id)
+                    reject_kwargs = await self._steer_deny_cause(event, answer.cause)
+                    await self.provider.reject_tool(event.request_id, **reject_kwargs)
                 sel().log_api_access(
                     caller="turn_driver",
                     operation="tool_permission",
                     outcome=permission_outcome,
                     source="messaging",
-                    resources=f"request_id={event.request_id} mode={self.approval_mode}",
+                    resources=f"request_id={event.request_id} mode={self.approval_mode}"
+                    + (f" reason={answer.mode}" if answer.mode else ""),
                 )
+            elif kind == EVENT_MODEL_FALLBACK:
+                notice = event.model_fallback
+                if notice is not None and not notice.promoted and notice.cause == "refused":
+                    await take_back_refused()
             elif kind == EVENT_COMPACTION_STATUS:
                 # Before the dispatch, so a renderer that raises cannot lose it.
                 if event.text == "completed":
                     self.compaction_completed = True
-                await self.renderer.dispatch(
-                    OutputEvent(kind=COMPACTION, context_usage_pct=event.context_usage_pct)
-                )
+                # One COMPACTION per compaction: a backend reports a start and
+                # then its end, and Telegram and Discord post a notice for each
+                # COMPACTION. An end with no start before it keeps its notice.
+                same_compaction = compaction_started and event.text in ("completed", "failed")
+                compaction_started = event.text == "started"
+                if not same_compaction:
+                    await self.renderer.dispatch(
+                        OutputEvent(kind=COMPACTION, context_usage_pct=event.context_usage_pct)
+                    )
             elif kind == EVENT_COMPLETE:
                 # Exposed for the dispatcher's post-turn bookkeeping: a
                 # COMPACTION_FAILED terminal is synthetic (the backend never
@@ -1387,6 +1654,7 @@ class TurnDriver:
                 # perform itself (it holds no session key).
                 self.last_stop_reason = event.stop_reason or ""
                 self.completion_observed = True
+                self.completion_usage = getattr(event, "usage", None)
                 if self.monitor_completion is not None and is_monitor_completion_evidence(
                     event.stop_reason,
                     synthetic=event.synthetic_completion,
@@ -1401,15 +1669,15 @@ class TurnDriver:
                             "monitor turn completion callback failed",
                             exc_info=True,
                         )
-                pending = quoted_marker_filter.feed(compaction_filter.flush())
-                pending += quoted_marker_filter.flush()
-                if pending:
-                    await dispatch_frames(steering_filter.feed(pending))
-                await dispatch_frames(steering_filter.flush())
+                await drain_filters()
+                await settle_echo_hold()
                 await flush_redactor()
-                for _ in range(pending_steer_events):
-                    await self.renderer.dispatch(OutputEvent(kind=STEER_CONSUMED))
-                pending_steer_events = 0
+                if refusal_kept and event.stop_reason == STOP_REASON_REFUSAL:
+                    # Nothing answered the hop: the refused text is the reply.
+                    accumulated += refusal_kept
+                    self.partial_text = accumulated
+                    await self.renderer.dispatch(OutputEvent(kind=REFUSAL_KEPT, text=refusal_kept))
+                    refusal_kept = ""
                 # After the flushes: ``accumulated`` is final only now, and the
                 # verdict must read the same text the renderer was handed. A
                 # turn that ended on a terminal directive AND closed cleanly
@@ -1439,6 +1707,35 @@ class TurnDriver:
                     await self.renderer.dispatch(
                         OutputEvent(kind=TEXT_CHUNK, text=separator + UNFINISHED_TURN_NOTICE)
                     )
+                elif (event.stop_reason or "") == STOP_REASON_MAX_TURN_REQUESTS:
+                    # The backend cut the turn at its request cap: the same
+                    # shape as above, with the continue remedy, since the
+                    # session is fine and the steps before the cap ran. The
+                    # sentence is part of the returned text too, so the
+                    # transcript records it and an undelivered one is judged.
+                    self.empty_turn_notice = ""
+                    separator = "\n\n" if accumulated.strip() else ""
+                    await self.renderer.dispatch(
+                        OutputEvent(kind=TEXT_CHUNK, text=separator + STEP_LIMIT_TURN_NOTICE)
+                    )
+                    accumulated += separator + STEP_LIMIT_TURN_NOTICE
+                elif _is_error_terminal(event.stop_reason or "") and accumulated.strip():
+                    # An ``error:`` terminal after text: what streamed is the start
+                    # of an answer the turn never finished, and the textless verdict
+                    # above is owed only when nothing streamed. It is the textless
+                    # verdict of a turn that did work, so it never says resend.
+                    # The renderer may word it for its users; the returned text
+                    # keeps the driver's sentence, as the textless verdict does.
+                    self.empty_turn_notice = ""
+                    notice = empty_turn_notice(
+                        "", completed=True, stop_reason=event.stop_reason or "", productive=True
+                    )
+                    await self.renderer.dispatch(
+                        OutputEvent(
+                            kind=TEXT_CHUNK, text="\n\n" + self.renderer.localize_notice(notice)
+                        )
+                    )
+                    accumulated += "\n\n" + notice
                 await self.renderer.dispatch(
                     OutputEvent(
                         kind=DONE, stop_reason=event.stop_reason, notice=self.empty_turn_notice
@@ -1462,19 +1759,12 @@ class TurnDriver:
             # in the same order here, or the verdict below reads a buffer and tells
             # the user the turn ended without a reply while the reply sits unflushed --
             # and the dispatcher, which reads ``accumulated`` for the transcript,
-            # files the same wrong story. The unmatched steer boundaries are
-            # dispatched as the terminal branch dispatches them. No DONE is
-            # dispatched: the dispatcher's ``finally`` (or its own synthetic DONE)
-            # closes the renderer; the verdict is still owed to the transcript.
-            pending = quoted_marker_filter.feed(compaction_filter.flush())
-            pending += quoted_marker_filter.flush()
-            if pending:
-                await dispatch_frames(steering_filter.feed(pending))
-            await dispatch_frames(steering_filter.flush())
+            # files the same wrong story. No DONE is dispatched: the dispatcher's
+            # ``finally`` (or its own synthetic DONE) closes the renderer; the
+            # verdict is still owed to the transcript.
+            await drain_filters()
+            await settle_echo_hold()
             await flush_redactor()
-            for _ in range(pending_steer_events):
-                await self.renderer.dispatch(OutputEvent(kind=STEER_CONSUMED))
-            pending_steer_events = 0
             self.empty_turn_notice = empty_turn_notice(
                 accumulated, completed=False, stop_reason="", productive=productive
             )
@@ -1484,10 +1774,40 @@ class TurnDriver:
             await hooks.stop(accumulated)
         return accumulated
 
-    async def _steer_deny_cause(self, event: Any) -> None:
+    async def _notice_held_settings(self, lost: tuple[str, ...]) -> None:
+        """Show, once per new session, the folders whose Claude settings this run holds.
+
+        Shown in the thread only, never in the reply the turn returns.
+        """
+        from kiro_crew.agent_sdk.claude_project_settings_gate import (
+            held_settings_notice,
+            split_held_settings,
+        )
+
+        held, _rest = split_held_settings(list(lost))
+        if held:
+            notice = _redact(held_settings_notice(held))
+            await self.renderer.dispatch(OutputEvent(kind=TEXT_CHUNK, text=f"{notice}\n\n"))
+
+    def _end_sender_grants(self, reason: str) -> None:
+        """Drop the grants senders made for their own turns on this session, audited."""
+        _lost = session_trust.trusted_senders(self.audit_session_key)
+        if session_trust.drop_trusted_senders(self.audit_session_key):
+            sel().log_api_access(
+                caller="turn_driver",
+                operation="sender_trust",
+                outcome="allowed",
+                source="messaging",
+                resources=(
+                    f"session={self.audit_session_key} senders={','.join(_lost)} "
+                    f"mode=normal reason={reason}"
+                ),
+            )
+
+    async def _steer_deny_cause(self, event: Any, cause: str) -> dict[str, str]:
         """Explain a host-caused denial to the model before the reject goes out.
 
-        Reads the decider's ``last_deny_cause`` (see :data:`ApprovalDecider`).
+        *cause* is the decider's ``last_deny_cause`` (see :data:`ApprovalDecider`).
         Steers :data:`DENY_CAUSE_APPROVAL_TIMEOUT` (prompt expired) and
         :data:`DENY_CAUSE_APPROVAL_UNDELIVERABLE` (prompt not delivered): a
         human's Deny is a real decision the generic tool result already describes
@@ -1495,6 +1815,11 @@ class TurnDriver:
         model cannot act on. Best-effort and bounded through
         :func:`kiro_crew.deny_notice.steer_refusal_notice`; a failure there
         never blocks the reject that follows.
+
+        Returns the ``reject_tool`` keyword arguments for that reject: Crew's own
+        reason (:func:`~kiro_crew.deny_notice.host_reject_kwargs`) for a host
+        cause on a request that takes one, else ``{}``, so a human's Deny stays
+        the bare reject.
 
         Cancellation mid-steer (turn teardown) must still answer the wire: a
         stranded ``session/request_permission`` blocks the subprocess forever and
@@ -1505,14 +1830,14 @@ class TurnDriver:
         rejection that reached the wire but not the SEL trail is a gap in a
         security control), and the cancellation re-raises.
         """
-        cause = getattr(self.decider, "last_deny_cause", "") if self.decider is not None else ""
         if cause not in (DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_APPROVAL_UNDELIVERABLE):
-            return
+            return {}
         reason = (
             "the tool-approval prompt went unanswered until its window closed"
             if cause == DENY_CAUSE_APPROVAL_TIMEOUT
             else "the tool-approval prompt could not be delivered to the channel"
         )
+        reject_kwargs = host_reject_kwargs(event, reason, cause=cause)
         await self._steer_host_deny(
             event,
             reason,
@@ -1521,9 +1846,13 @@ class TurnDriver:
             # cancellation here would skip that row, so the orphan reject
             # writes it.
             audited=False,
+            reason_sent=bool(reject_kwargs),
         )
+        return reject_kwargs
 
-    async def _steer_host_deny(self, event: Any, reason: str, *, cause: str, audited: bool) -> None:
+    async def _steer_host_deny(
+        self, event: Any, reason: str, *, cause: str, audited: bool, reason_sent: bool = False
+    ) -> None:
         """Tell the model, in-band, that the HOST denied this call -- not the person.
 
         The one steer spelling for every host deny in this driver, awaited
@@ -1555,7 +1884,9 @@ class TurnDriver:
         rejection that reached the wire but not the SEL trail is a gap in a
         security control. In the first case it must not: the ledger is
         append-only, and a decision already on it would gain a second row
-        nothing reconciles.
+        nothing reconciles. *reason_sent* is True when the caller's reject carries
+        :func:`~kiro_crew.deny_notice.host_reject_kwargs`'s reason (see
+        :func:`~kiro_crew.deny_notice.build_refusal_steer_notice`).
         """
         try:
             await steer_refusal_notice(
@@ -1564,6 +1895,7 @@ class TurnDriver:
                 _redact(reason),
                 cause=cause,
                 bound_secs=STEER_NOTICE_BOUND_SECS,
+                reason_sent=reason_sent,
             )
         except asyncio.CancelledError:
             reject = asyncio.ensure_future(self.provider.reject_tool(event.request_id))
@@ -1589,23 +1921,35 @@ class TurnDriver:
         except Exception:
             logger.debug("host-deny steer notice failed; rejecting anyway", exc_info=True)
 
-    async def _approve(self, event: Any, *, asked: trace_steps.Asked | None = None) -> bool:
+    async def _approve(
+        self,
+        event: Any,
+        *,
+        asked: trace_steps.Asked | None = None,
+        held: list[str] | None = None,
+    ) -> bool:
         """Apply the approval ladder to a permission-request event.
 
         *asked* is when the prompt became answerable, for its trace span's wait.
+        *held* names why only a person may approve the call (``person_holds``).
         """
         from kiro_crew.approval_mode_policy import session_mode_permitted
 
-        if self.approval_mode == APPROVAL_AUTO:
-            return True
+        if held_for_person(self, held):
+            if self.decider is None:
+                return False
+        elif self.approval_mode == APPROVAL_AUTO:
+            return mode_approves(self, event)
         # A session mode the ``permission_mode`` policy denies falls through to the
         # interactive ladder below rather than auto-approving.
-        if self.approval_mode == APPROVAL_TRUST and session_mode_permitted("trust"):
-            return True
-        if self.approval_mode == APPROVAL_TRUST_READS and session_mode_permitted("trust_reads"):
+        elif self.approval_mode == APPROVAL_TRUST and session_mode_permitted("trust"):
+            return mode_approves(self, event)
+        elif self.approval_mode == APPROVAL_TRUST_READS and session_mode_permitted("trust_reads"):
             return bool(getattr(event, "tool_kind", "") == "read")
         # interactive: deny-by-default unless a decider approves.
         if self.decider is not None:
+            from kiro_crew import mate_held_rules
+
             # The one wait a person can answer here: its span (tracing/steps.py).
             approval = trace_steps.approval_opened(
                 str(event.request_id) if getattr(event, "request_id", None) is not None else "",
@@ -1615,7 +1959,11 @@ class TurnDriver:
             approved = False
             answered = False
             try:
-                approved = bool(await self.decider(event))
+                # Marked held, so a decider that would answer on its own (YOLO, an
+                # ``auto_approve_sources`` entry, slot trust) asks a person instead.
+                marker = mate_held_rules.held_call(held) if held else contextlib.nullcontext()
+                with marker:
+                    approved = bool(await self.decider(event))
                 answered = True
             finally:
                 # A cancel or a raise out of the wait is no one's answer: the host's.

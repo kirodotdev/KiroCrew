@@ -1,7 +1,7 @@
 """The conductor context cap (``docs/request-for-change/rfc-conductor-context-cap.md``).
 
-Section 5 of the RFC asks for a test per rule and per hold, each failing first: Rule
-A, Rule B, the 300-s clock read from the previous turn's release rather than its
+Section 5 of the RFC asks for a test per rule and per hold, each failing first: the
+cold-only gate (a warm cache is never trimmed), the 300-s clock read from the previous turn's release rather than its
 acquire, the damping guard, an unknown reading, a slash command, a queued reset, a
 pending question, attached sub-agents, a refused teardown and the off switch; and
 for the seed, its budget, its note, its snapshot and the notice row its replay
@@ -25,6 +25,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from chat_runner_coverage_helpers import _slot, _state
+from member_essential_context_helpers import env  # noqa: F401  (fixture)
 from turn_harness import TurnScript, run_turn
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_END_TURN, AcpEvent
@@ -82,11 +83,15 @@ class _Sessions:
     """
 
     def __init__(
-        self, provider: _Provider | None, *, idle_secs: float = 0.0, sid: str = "sid-1"
+        self, provider: _Provider | None, *, idle_secs: float = 3_600.0, sid: str = "sid-1"
     ) -> None:
         self.provider = provider
         self.sid = sid
+        #: The backend the session map records for the mapped session.
+        self.backend = "kas"
         self.busy = False
+        #: A start is loading the saved conversation (a resume prefetch).
+        self.restoring = False
         self.history_owed = False
         self.suppressed = False
         self.discards: list[tuple[str, bool, bool]] = []
@@ -102,8 +107,17 @@ class _Sessions:
     def mapped_sid(self, key: str) -> str:
         return self.sid
 
+    def resumable_sid(self, key: str) -> str | None:
+        return self.sid or None
+
+    def conversation_provider(self, key: str) -> str:
+        return self.backend
+
     def first_turn_history_owed_pending(self, key: str) -> bool:
         return self.history_owed
+
+    def rotation_replay_owed(self, key: str) -> int:
+        return 0
 
     def consume_replay_suppression(self, key: str) -> bool:
         suppressed, self.suppressed = self.suppressed, False
@@ -113,6 +127,9 @@ class _Sessions:
         owed, self.history_owed = self.history_owed, False
         return owed
 
+    def restoring_start_in_flight(self, key: str) -> bool:
+        return self.restoring
+
     async def discard_conversation(
         self,
         key: str,
@@ -120,21 +137,24 @@ class _Sessions:
         replay: bool = True,
         skip_if_busy: bool = False,
         refuse_only_on_active_turn: bool = False,
+        refuse_if=None,
     ) -> bool:
         self.discards.append((key, replay, skip_if_busy))
+        if refuse_if is not None and refuse_if():
+            return False
         if skip_if_busy and self.busy:
             return False
         self.provider, self.sid = None, ""
         return True
 
-    def start_session(self, tokens: int, *, sid: str, idle_secs: float = 0.0) -> None:
+    def start_session(self, tokens: int, *, sid: str, idle_secs: float = 3_600.0) -> None:
         """The session the next turn's claim starts, as it reads at a later turn start."""
         self.provider, self.sid = _Provider(tokens), sid
         self.set_idle(idle_secs)
 
 
-def _cfg(on: bool = True) -> Any:
-    return SimpleNamespace(session=SimpleNamespace(context_cap=on))
+def _cfg(on: bool = True, *, worker: bool = False) -> Any:
+    return SimpleNamespace(session=SimpleNamespace(context_cap=on, worker_context_cap=worker))
 
 
 def _conductor(tmp_path, sessions: _Sessions) -> tuple[Any, Any]:
@@ -144,9 +164,14 @@ def _conductor(tmp_path, sessions: _Sessions) -> tuple[Any, Any]:
     return state, slot
 
 
-async def _check(state, slot, *, cfg: Any = None, is_slash: bool = False) -> str:
+async def _check(
+    state, slot, *, cfg: Any = None, is_slash: bool = False, kiro_agent: str | None = None
+) -> str:
+    """The turn-start check; *kiro_agent* is the agent the turn resolved for the slot."""
+    # Passed only when named, so the tests that do not need it run on a build without it.
+    resolved = {} if kiro_agent is None else {"kiro_agent": kiro_agent}
     return await chat_runner._cap_conductor_context(
-        state, slot, KEY, _cfg() if cfg is None else cfg, is_slash=is_slash
+        state, slot, KEY, _cfg() if cfg is None else cfg, is_slash=is_slash, **resolved
     )
 
 
@@ -160,24 +185,37 @@ def _notices(slot) -> list[dict]:
 @pytest.mark.parametrize(
     ("tokens", "idle", "rule"),
     [
-        (400_001, 0.0, "A"),
-        (400_000, 0.0, None),
-        (400_000, None, None),
+        (400_001, 0.0, None),
+        (900_000, 299.9, None),
+        (900_000, None, None),
         (200_001, 300.0, "B"),
         (200_000, 300.0, None),
         (200_001, 299.9, None),
         (200_001, None, None),
-        (900_000, None, "A"),
+        (900_000, 300.0, "B"),
     ],
 )
-def test_the_rules_fire_only_past_their_marks(tokens, idle, rule):
-    """Rule A past 400K whatever the cache; Rule B past 200K once 300 s have passed."""
+def test_only_a_cold_cache_over_the_line_trims(tokens, idle, rule):
+    """Past 200K once 300 s have passed; a warm or unknown cache never, at any size."""
     assert chat_runner._context_cap_rule(tokens, idle) == rule
 
 
+@pytest.mark.parametrize("tokens", [412_000, 900_000])
 @pytest.mark.asyncio
-async def test_rule_a_trims_a_session_over_400k_at_a_turn_start(tmp_path):
-    sessions = _Sessions(_Provider(412_000), idle_secs=0.0)
+async def test_a_warm_conductor_over_400k_is_never_trimmed(tmp_path, tokens):
+    """No warm-cache line: the window and KAS compaction carry a warm chat."""
+    sessions = _Sessions(_Provider(tokens), idle_secs=0.0)
+    state, slot = _conductor(tmp_path, sessions)
+
+    assert await _check(state, slot) == "below_marks"
+
+    assert sessions.discards == []
+    assert chat_runner._take_context_cap_seed(KEY) is False
+
+
+@pytest.mark.asyncio
+async def test_a_cold_conductor_over_400k_is_trimmed(tmp_path):
+    sessions = _Sessions(_Provider(412_000), idle_secs=300.0)
     state, slot = _conductor(tmp_path, sessions)
 
     assert await _check(state, slot) == "trimmed"
@@ -188,12 +226,26 @@ async def test_rule_a_trims_a_session_over_400k_at_a_turn_start(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_conductor_modes_default_agent_is_in_the_wake_reset_set(tmp_path):
+    """``autonudge_selfarm.WAKE_RESET_AGENTS`` holds conductor mode's default agent, so
+    its context cap and wake reset run for a conductor mode chat."""
+    from kiro_crew import crew_mode
+    from kiro_crew.autonudge_selfarm import WAKE_RESET_AGENTS
+
+    assert crew_mode.DEFAULT_CREW_MODE_AGENT in WAKE_RESET_AGENTS
+    sessions = _Sessions(_Provider(412_000), idle_secs=300.0)
+    state, slot = _conductor(tmp_path, sessions)
+    slot.agent = crew_mode.DEFAULT_CREW_MODE_AGENT
+    assert await _check(state, slot) == "trimmed"
+
+
+@pytest.mark.asyncio
 async def test_a_trim_appends_no_transcript_row(tmp_path):
     """The rows the reply scans read are the same before and after a trim."""
     from kiro_crew.dashboard.chat_backfill import _is_conversational
     from kiro_crew.dashboard.state_parts.transcript_rows import is_turn_interrupted
 
-    sessions = _Sessions(_Provider(412_000), idle_secs=0.0)
+    sessions = _Sessions(_Provider(412_000))
     state, slot = _conductor(tmp_path, sessions)
     slot.append("assistant", "done", "msg msg-a")
     slot.append("user", "next", "msg msg-u")
@@ -301,7 +353,8 @@ def _no_window(sessions, state, slot) -> None:
 
 
 def _no_session(sessions, state, slot) -> None:
-    sessions.provider = None
+    # Nothing live and nothing mapped: the claim starts fresh, with the plain replay.
+    sessions.provider, sessions.sid = None, ""
 
 
 def _not_kas(sessions, state, slot) -> None:
@@ -400,6 +453,18 @@ def test_the_cap_is_on_by_default_and_config_json_turns_it_off():
     assert getattr(KiroCrewConfig().session, "context_cap", None) is True
     assert _build_session_config({}).context_cap is True
     assert _build_session_config({"context_cap": False}).context_cap is False
+
+
+def test_the_worker_cap_is_off_by_default_and_config_json_turns_it_on():
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.config.loader_builders import _build_session_config
+
+    assert getattr(KiroCrewConfig().session, "worker_context_cap", None) is False
+    assert _build_session_config({}).worker_context_cap is False
+    assert _build_session_config({"worker_context_cap": True}).worker_context_cap is True
+    baseline = Path(__file__).resolve().parents[1] / "config-baseline.json"
+    entries = {e["path"]: e for e in json.loads(baseline.read_text(encoding="utf-8"))["entries"]}
+    assert entries["session.worker_context_cap"]["defaultValue"] is False
 
 
 def test_the_setting_is_published_with_its_default():
@@ -759,11 +824,13 @@ async def test_a_reset_that_forgets_drops_the_seed(tmp_path, snapshot_reads):
 @pytest.mark.asyncio
 async def test_a_dashboard_turn_checks_the_cap_before_it_claims_its_session(monkeypatch):
     seen: list[tuple[str, bool, bool, int]] = []
+    agents: list[str | None] = []
 
-    async def _record(state, slot, session_key, cfg, *, is_slash):
+    async def _record(state, slot, session_key, cfg, *, is_slash, kiro_agent=None):
         seen.append(
             (session_key, is_slash, cfg is not None, state.sessions.get_or_create.call_count)
         )
+        agents.append(kiro_agent)
         return "out_of_scope"
 
     monkeypatch.setattr(chat_runner, "_cap_conductor_context", _record, raising=False)
@@ -778,4 +845,594 @@ async def test_a_dashboard_turn_checks_the_cap_before_it_claims_its_session(monk
     )
 
     assert seen == [("dashboard:chat-1", False, True, 0)]
+    # The agent the claim then asks for, which names a Bot's chat with no session live.
+    assert agents == [record.allocations[0].kwargs["agent"]]
     assert record.stop_reason == STOP_REASON_END_TURN
+
+
+# ── the worker cap (session.worker_context_cap) ────────────────────────────
+
+WORKER = "kirocrew-worker"
+
+
+def _worker(tmp_path, sessions: _Sessions) -> tuple[Any, Any]:
+    state, slot = _conductor(tmp_path, sessions)
+    slot.agent = WORKER
+    return state, slot
+
+
+@pytest.mark.parametrize(
+    ("tokens", "idle", "result"),
+    [
+        (300_001, 300.0, "trimmed"),
+        (900_000, 0.0, "below_marks"),
+        (300_001, 299.9, "below_marks"),
+        (300_000, 3_600.0, "below_marks"),
+        (250_000, 3_600.0, "below_marks"),
+    ],
+    ids=["cold-over", "warm-over", "just-warm", "cold-at-line", "cold-under"],
+)
+@pytest.mark.asyncio
+async def test_a_worker_trims_only_on_a_cold_cache_over_300k(
+    tmp_path, monkeypatch, tokens, idle, result
+):
+    sessions = _Sessions(_Provider(tokens), idle_secs=idle)
+    state, slot = _worker(tmp_path, sessions)
+    # The gap is pinned, so a slow runner cannot push 299.9 s past the cache life.
+    # The clock itself is covered by test_the_clock_is_the_previous_turns_release_not_its_acquire.
+    monkeypatch.setattr(  # flake-ok: pins the idle-gap reading; nothing waits on it
+        chat_runner, "_context_cap_idle_secs", lambda _state, _key: idle
+    )
+
+    assert await _check(state, slot, cfg=_cfg(worker=True)) == result
+
+    assert len(sessions.discards) == (1 if result == "trimmed" else 0)
+
+
+@pytest.mark.asyncio
+async def test_the_worker_cap_is_its_own_switch(tmp_path):
+    """The conductor's switch does not reach workers, and the worker's not conductors."""
+    sessions = _Sessions(_Provider(900_000))
+    state, slot = _worker(tmp_path, sessions)
+    assert await _check(state, slot, cfg=_cfg(on=True, worker=False)) == "cap_off"
+
+    state, slot = _conductor(tmp_path, sessions)
+    assert await _check(state, slot, cfg=_cfg(on=False, worker=True)) == "cap_off"
+    assert sessions.discards == []
+
+
+# ── the tool pointers (D2) ──────────────────────────────────────────────────
+
+
+def _tool_row(state, call_id: str, label: str, command: str, output: str) -> None:
+    state.conversation_log.append(
+        KEY,
+        "tool",
+        "\U0001f527 " + label,
+        extra_meta={
+            "tool_call_id": call_id,
+            "input": json.dumps({"command": command}),
+            "output": output,
+            "done": True,
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_seed_names_no_tool_call_from_before_a_clear(tmp_path, monkeypatch):
+    """A call the person cleared away is not listed again in a seed's pointers."""
+    from kiro_crew import session_ledger
+    from kiro_crew.dashboard.chat_turn.context_cap import _context_cap_seed_head
+
+    monkeypatch.setattr(session_ledger, "render_snapshot", lambda key: "")
+    state = _state(tmp_path)
+    _tool_row(state, "toolu_old", "Read the secret plan", "cat plan.txt", "x" * 9)
+    state.conversation_log.append(KEY, "user", "/clear")
+    _tool_row(state, "toolu_new", "Run the tests", "pytest test/x.py", "3 passed")
+
+    head = await _context_cap_seed_head(KEY, state.conversation_log)
+
+    assert "toolu_new" in head
+    assert "toolu_old" not in head and "plan.txt" not in head
+
+
+@pytest.mark.asyncio
+async def test_the_trimmed_seed_lists_each_stored_tool_result(tmp_path, snapshot_reads):
+    sessions = _Sessions(_Provider(412_000))
+    state, slot = _conductor(tmp_path, sessions)
+    _transcript(state, rows=4, size=10)
+    _tool_row(state, "toolu_aaa", "Run the tests", "pytest test/x.py", "3 passed")
+    _tool_row(state, "toolu_bbb", "Check PR", "gh pr checks 1 | head", "y" * 1_234)
+    assert await _check(state, slot) == "trimmed"
+
+    seed = await _replay(state, slot)
+
+    head, _, tail = seed.partition("User: 0000")
+    assert head.startswith(chat_runner.CONTEXT_CAP_TRIM_NOTE + "\n\n" + SNAPSHOT + "\n\n")
+    assert f"session_key: {KEY}" in head
+    assert "toolu_aaa | Run the tests | pytest test/x.py | 8 chars" in head
+    # A "|" in the args cannot break the line's columns.
+    assert "toolu_bbb | Check PR | gh pr checks 1 / head | 1,234 chars" in head
+    assert head.index("toolu_aaa") < head.index("toolu_bbb")
+    assert "yyyy" not in seed
+
+
+@pytest.mark.asyncio
+async def test_the_pointer_list_keeps_the_newest_100(tmp_path, snapshot_reads):
+    sessions = _Sessions(_Provider(412_000))
+    state, slot = _conductor(tmp_path, sessions)
+    _transcript(state, rows=2, size=10)
+    for i in range(105):
+        _tool_row(state, f"toolu_{i:03d}", "Read", f"cat f{i}", "z")
+    assert await _check(state, slot) == "trimmed"
+
+    seed = await _replay(state, slot)
+
+    assert "toolu_004 |" not in seed and "toolu_005 |" in seed and "toolu_104 |" in seed
+    assert "(5 older results not listed.)" in seed
+
+
+def test_the_trim_note_names_the_tools_that_really_return_tool_output():
+    """D3: get_chat_session(tool_call_id) for output, a fresh read for a file."""
+    note = chat_runner.CONTEXT_CAP_TRIM_NOTE
+    assert "tool_call_id" in note and "get_chat_session" in note
+    assert "re-read a file" in note
+    assert "search_chat_history searches it and get_chat_session reads it" not in note
+
+
+# ── a Bot's own chat and a Bot's worker ─────────────────────────────────────
+# Owner ruling: the docs/decisions/ entry on a Bot's chat getting the conductor context cap.
+
+BOT = "writer"
+MATE_CONDUCTOR = "kirocrew-mate-conductor"
+MATE_WORKER = "kirocrew-mate-worker"
+
+
+def _bot(tmp_path, sessions: _Sessions, *, runs: str = MATE_CONDUCTOR) -> tuple[Any, Any]:
+    """A Bot's own chat: the slot names the Bot, the live session the agent it runs."""
+    state, slot = _conductor(tmp_path, sessions)
+    slot.agent, slot.mode = BOT, "member"
+    if sessions.provider is not None:
+        sessions.provider._agent = runs
+    return state, slot
+
+
+@pytest.mark.parametrize(
+    ("tokens", "idle", "result"),
+    [
+        (412_000, 300.0, "trimmed"),
+        (200_001, 3_600.0, "trimmed"),
+        (900_000, 0.0, "below_marks"),
+        (412_000, 299.9, "below_marks"),
+        (200_000, 3_600.0, "below_marks"),
+    ],
+    ids=["cold-over", "cold-just-over", "warm-over", "just-warm", "cold-at-line"],
+)
+@pytest.mark.asyncio
+async def test_a_bots_chat_has_the_conductors_line_and_cold_only_rule(
+    tmp_path, monkeypatch, tokens, idle, result
+):
+    sessions = _Sessions(_Provider(tokens), idle_secs=idle)
+    state, slot = _bot(tmp_path, sessions)
+    monkeypatch.setattr(  # flake-ok: pins the idle-gap reading; nothing waits on it
+        chat_runner, "_context_cap_idle_secs", lambda _state, _key: idle
+    )
+
+    assert await _check(state, slot) == result
+
+    assert sessions.discards == ([(KEY, True, True)] if result == "trimmed" else [])
+    assert chat_runner._take_context_cap_seed(KEY) is (result == "trimmed")
+
+
+@pytest.mark.asyncio
+async def test_a_bots_chat_follows_the_conductors_switch_not_the_workers(tmp_path):
+    sessions = _Sessions(_Provider(412_000), idle_secs=3_600.0)
+    state, slot = _bot(tmp_path, sessions)
+    assert await _check(state, slot, cfg=_cfg(on=False, worker=True)) == "cap_off"
+    assert sessions.discards == []
+    assert await _check(state, slot, cfg=_cfg(on=True, worker=False)) == "trimmed"
+
+
+@pytest.mark.asyncio
+async def test_a_bot_on_another_template_keeps_its_session(tmp_path):
+    """Only a Bot chat whose live session runs the Bot conductor is in scope."""
+    sessions = _Sessions(_Provider(900_000), idle_secs=3_600.0)
+    state, slot = _bot(tmp_path, sessions, runs="kirocrew")
+    assert await _check(state, slot) == "out_of_scope"
+    assert sessions.discards == []
+
+
+@pytest.mark.parametrize(
+    ("worker_on", "tokens", "result"),
+    [
+        (True, 300_001, "trimmed"),
+        (True, 250_000, "below_marks"),
+        (False, 900_000, "cap_off"),
+    ],
+    ids=["on-over", "on-under", "off"],
+)
+@pytest.mark.asyncio
+async def test_a_bots_worker_follows_the_worker_setting(tmp_path, worker_on, tokens, result):
+    sessions = _Sessions(_Provider(tokens), idle_secs=3_600.0)
+    state, slot = _conductor(tmp_path, sessions)
+    slot.agent = MATE_WORKER
+
+    assert await _check(state, slot, cfg=_cfg(on=True, worker=worker_on)) == result
+
+    assert len(sessions.discards) == (1 if result == "trimmed" else 0)
+
+
+@pytest.mark.asyncio
+async def test_a_trimmed_bot_keeps_its_identity_soul_and_rules(
+    tmp_path, env, snapshot_reads  # noqa: F811
+):
+    """The trim ends only the KAS conversation: the new session's first message is a
+    Bot cold start, so the member section (Soul, rules) is read again from disk, and
+    the trim's seed rides behind it as the history."""
+    from kiro_crew.members import write_member_soul
+
+    write_member_soul(env.member, member=BOT, text="WRITER_SOUL warm and brief", voice=False)
+    sessions = _Sessions(_Provider(412_000), idle_secs=3_600.0)
+    state, slot = _bot(tmp_path, sessions)
+    _transcript(state, rows=40)
+
+    assert await _check(state, slot) == "trimmed"
+    seed = await _replay(state, slot)
+    assert seed.startswith(chat_runner.CONTEXT_CAP_TRIM_NOTE)
+
+    message, _ = env.builder.build_message(
+        "hello",
+        True,
+        session_key=KEY,
+        memory_store=env.store,
+        member=env.member,
+        project=str(env.project),
+        compressed_history=seed,
+    )
+    assert "WRITER_SOUL warm and brief" in message
+    assert "Do not publish drafts." in message
+    assert "[Context trimmed:" in message
+
+
+# ── a chat with no live session: it expired, or a restart lost it ──────────
+
+
+@pytest.fixture
+def cap_clock(manual_clock, monkeypatch):
+    """The runner's wall and monotonic clocks, frozen: every idle gap a check reads is exact."""
+    manual_clock.install(monkeypatch, chat_runner)
+    return manual_clock
+
+
+def _stored(state, slot, tokens: int | None, clock: Any, *, ago: float | None = 3_600.0) -> None:
+    """The reading the chat's last turn stored (``context_snapshots.json``), *ago* s back.
+
+    ``tokens=None`` stores none. ``ago=None`` stores one with no time, as a reading
+    recorded before readings carried it.
+    """
+    with state._context_snapshots_lock:
+        state._context_snapshots_loaded = True
+        state._context_snapshots.pop(slot.key, None)
+        if tokens is None:
+            return
+        snapshot: dict[str, Any] = {
+            "pct": tokens * 100 / 1_000_000,
+            "model": "",
+            "window_tokens": 1_000_000,
+            "used_tokens": tokens,
+        }
+        if ago is not None:
+            snapshot["at"] = clock.time() - ago
+        state._context_snapshots[slot.key] = snapshot
+
+
+def _expired_bot(tmp_path, tokens: int | None, clock: Any, *, ago: float | None = 3_600.0):
+    """A Bot's chat whose session is gone, its KAS session still mapped."""
+    sessions = _Sessions(None)
+    state, slot = _bot(tmp_path, sessions)
+    _stored(state, slot, tokens, clock, ago=ago)
+    return sessions, state, slot
+
+
+@pytest.mark.parametrize(
+    ("tokens", "ago", "arrange", "result"),
+    [
+        (375_000, 3_600.0, None, "trimmed"),
+        (160_000, 3_600.0, None, "below_marks"),
+        (200_000, 3_600.0, None, "below_marks"),
+        (375_000, 360.0, None, "trimmed"),
+        (375_000, 60.0, None, "below_marks"),
+        (None, 3_600.0, None, "unknown_reading"),
+        (375_000, None, None, "below_marks"),
+        (375_000, 3_600.0, "nothing_mapped", "no_session"),
+        (375_000, 3_600.0, "kiro_cli_session", "out_of_scope"),
+        (375_000, 3_600.0, "pct_only", "unknown_reading"),
+    ],
+    ids=[
+        "expired-over",
+        "expired-under",
+        "expired-at-line",
+        "restart-cache-cold",
+        "restart-cache-warm",
+        "no-stored-reading",
+        "reading-without-time",
+        "nothing-mapped",
+        "not-kas",
+        "reading-without-window",
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_bot_with_no_live_session_is_decided_from_its_stored_reading(
+    tmp_path, cap_clock, tokens, ago, arrange, result
+):
+    """The claim would reload the mapped session; the cap reads what it last stored."""
+    sessions, state, slot = _expired_bot(tmp_path, tokens, cap_clock, ago=ago)
+    if arrange == "nothing_mapped":
+        sessions.sid = ""
+    elif arrange == "kiro_cli_session":
+        sessions.backend = "acp"
+    elif arrange == "pct_only":
+        # A frame with no token counts (a reset frame) stores the percentage alone.
+        state._context_snapshots[slot.key].pop("window_tokens")
+
+    assert await _check(state, slot, kiro_agent=MATE_CONDUCTOR) == result
+
+    trimmed = result == "trimmed"
+    assert sessions.discards == ([(KEY, True, True)] if trimmed else [])
+    assert chat_runner._take_context_cap_seed(KEY) is trimmed
+
+
+@pytest.mark.parametrize("kiro_agent", ["kirocrew", None], ids=["another-template", "unresolved"])
+@pytest.mark.asyncio
+async def test_a_bot_on_another_template_with_no_live_session_keeps_its_session(
+    tmp_path, cap_clock, kiro_agent
+):
+    """With nothing live, the agent the turn resolved names the Bot's chat, or does not."""
+    sessions, state, slot = _expired_bot(tmp_path, 900_000, cap_clock)
+
+    assert await _check(state, slot, kiro_agent=kiro_agent) == "out_of_scope"
+    assert sessions.discards == []
+
+
+@pytest.mark.asyncio
+async def test_a_goal_conductor_with_no_live_session_is_decided_the_same_way(tmp_path, cap_clock):
+    sessions = _Sessions(None)
+    state, slot = _conductor(tmp_path, sessions)
+    _stored(state, slot, 375_000, cap_clock)
+
+    assert await _check(state, slot, kiro_agent=CONDUCTOR) == "trimmed"
+    assert sessions.discards == [(KEY, True, True)]
+
+
+@pytest.mark.asyncio
+async def test_an_expired_bots_trim_starts_a_seeded_session(tmp_path, cap_clock, snapshot_reads):
+    """The trim drops the mapped sid, so the claim starts a session and replays the seed."""
+    sessions, state, slot = _expired_bot(tmp_path, 375_000, cap_clock)
+    _transcript(state, rows=40)
+
+    assert await _check(state, slot, kiro_agent=MATE_CONDUCTOR) == "trimmed"
+
+    assert sessions.sid == ""
+    assert (await _replay(state, slot)).startswith(chat_runner.CONTEXT_CAP_TRIM_NOTE)
+
+
+@pytest.mark.asyncio
+async def test_a_trim_waits_for_a_start_that_is_loading_the_saved_conversation(tmp_path, cap_clock):
+    """A resume prefetch would register the old conversation again after the discard."""
+    sessions, state, slot = _expired_bot(tmp_path, 375_000, cap_clock)
+    sessions.restoring = True
+
+    assert await _check(state, slot, kiro_agent=MATE_CONDUCTOR) == "busy"
+
+    assert sessions.sid == "sid-1"
+    assert chat_runner._take_context_cap_seed(KEY) is False
+
+
+@pytest.mark.asyncio
+async def test_the_reading_a_turn_stored_decides_once_its_session_is_gone(
+    tmp_path, cap_clock, monkeypatch
+):
+    """Through the real writer: the turn end's reading and its time are what the cap reads."""
+    from kiro_crew.dashboard.state import DashboardState
+    from kiro_crew.dashboard.state_parts.dashboard_services import _persistence_for
+
+    sessions = _Sessions(None)
+    state = _state(tmp_path)
+    state.sessions = sessions
+    slot = state.get_or_create_slot("chat-cap-bot")
+    slot.agent, slot.mode = BOT, "member"
+    with state._context_snapshots_lock:
+        state._context_snapshots_loaded = True
+    monkeypatch.setattr(_persistence_for(state), "_wall_time_provider", cap_clock.time)
+    DashboardState.broadcast_context_usage(
+        state,
+        slot.key,
+        {"slot": slot.key, "pct": 37.5, "used_tokens": 375_000, "window_tokens": 1_000_000},
+    )
+    # The cache is warm a moment after the turn ended.
+    assert await _check(state, slot, kiro_agent=MATE_CONDUCTOR) == "below_marks"
+    # An hour later, the session has expired.
+    cap_clock.advance(3_600.0)
+
+    assert await _check(state, slot, kiro_agent=MATE_CONDUCTOR) == "trimmed"
+
+
+@pytest.mark.asyncio
+async def test_a_stored_reading_from_before_a_trim_is_damped(tmp_path, cap_clock, snapshot_reads):
+    """The seeded session's first turn stored no reading, and that session is gone too."""
+    sessions, state, slot = _expired_bot(tmp_path, 375_000, cap_clock)
+    _transcript(state, rows=4, size=10)
+    assert await _check(state, slot, kiro_agent=MATE_CONDUCTOR) == "trimmed"
+    assert (await _replay(state, slot)).startswith(chat_runner.CONTEXT_CAP_TRIM_NOTE)
+    chat_runner._spend_context_cap_seed(KEY)
+    # The claim mapped the seeded session; it ended before any reading was stored.
+    sessions.sid = "sid-2"
+
+    assert await _check(state, slot, kiro_agent=MATE_CONDUCTOR) == "damped"
+    assert len(sessions.discards) == 1
+
+
+@pytest.mark.asyncio
+async def test_discarding_an_expired_conversation_clears_its_sid_and_keeps_replay(tmp_path):
+    """The real teardown the trim calls, with no session live: the claim cannot reload it."""
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.session import SessionManager
+
+    manager = SessionManager(KiroCrewConfig())
+    manager.seed_conversation(KEY, "sid-expired", provider="kas")
+    assert manager.get_provider(KEY) is None
+
+    assert manager.resumable_sid(KEY) == "sid-expired"
+
+    assert await manager.discard_conversation(KEY, replay=True, skip_if_busy=True) is True
+
+    assert not manager.resumable_sid(KEY)
+    assert manager.consume_replay_suppression(KEY) is False
+
+
+# ── every decision logs one line ───────────────────────────────────────────
+
+
+def _cap_lines(caplog, slot_key: str) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == chat_runner.logger.name
+        and r.getMessage().startswith(f"Context cap: slot {slot_key}:")
+    ]
+
+
+def _raise(*_a, **_kw):
+    raise RuntimeError("session map unreadable")
+
+
+@pytest.mark.parametrize(
+    ("arrange", "result", "detail"),
+    [
+        ("unreadable_config", "cap_off", ": cap_off"),
+        ("off", "cap_off", ": cap_off (agent kirocrew-conductor)"),
+        ("not_a_conductor", "out_of_scope", ": out_of_scope (agent kirocrew)"),
+        ("slash", "slash_command", ": slash_command (agent kirocrew-conductor)"),
+        ("nothing_mapped", "no_session", ": no_session (agent kirocrew-conductor)"),
+        ("no_stored_reading", "unknown_reading", "stored reading unknown, idle unknown"),
+        ("expired_under", "below_marks", "stored reading 160K, idle 3600 s)"),
+        ("live_warm", "below_marks", "live reading 412K, idle 0 s)"),
+        ("reset_queued", "reset_queued", "live reading 412K, idle 3600 s, rule B"),
+        ("busy", "busy", "live reading 412K, idle 3600 s, rule B"),
+        ("live_cold", "trimmed", "live reading 412K, idle 3600 s, rule B"),
+        ("expired_over", "trimmed", "stored reading 375K, idle 3600 s, rule B"),
+        ("raises", "error", ": error (the check failed; the turn keeps its session)"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_every_decision_logs_one_line(tmp_path, caplog, cap_clock, arrange, result, detail):
+    """Early returns included: one line naming the decision and, once read, its inputs."""
+    import logging
+
+    live = arrange in ("live_warm", "reset_queued", "busy", "live_cold")
+    idle = 0.0 if arrange == "live_warm" else 3_600.0
+    sessions = _Sessions(_Provider(412_000) if live else None)
+    sessions._sessions[KEY].last_used = cap_clock.monotonic() - idle
+    state, slot = _conductor(tmp_path, sessions)
+    slot.key = f"cap-decision-log-{arrange}"
+    stored = {"no_stored_reading": None, "expired_under": 160_000}.get(arrange, 375_000)
+    _stored(state, slot, stored, cap_clock)
+    cfg: Any = _cfg()
+    if arrange == "unreadable_config":
+        cfg = None
+    elif arrange == "off":
+        cfg = _cfg(on=False)
+    elif arrange == "not_a_conductor":
+        slot.agent = "kirocrew"
+    elif arrange == "nothing_mapped":
+        sessions.sid = ""
+    elif arrange == "reset_queued":
+        slot._pending_discard_conversation_key = KEY
+    elif arrange == "busy":
+        sessions.busy = True
+    elif arrange == "raises":
+        sessions.get_provider = _raise
+    caplog.set_level(logging.INFO)
+
+    got = await chat_runner._cap_conductor_context(
+        state, slot, KEY, cfg, is_slash=arrange == "slash"
+    )
+
+    assert got == result
+    lines = _cap_lines(caplog, slot.key)
+    assert len(lines) == 1, lines
+    assert lines[0].startswith(f"Context cap: slot {slot.key}:")
+    assert detail in lines[0]
+
+
+def _as_bot(monkeypatch) -> None:
+    """The conductor slot reads as a Bot's thread: only a Bot's keeps a job's session."""
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    monkeypatch.setattr(dash_bt, "is_bot_slot", lambda _slot: True)
+
+
+@pytest.mark.parametrize("held", ["wake_queued", "job_running"])
+@pytest.mark.asyncio
+async def test_a_session_holding_a_job_or_its_wake_is_not_trimmed(tmp_path, monkeypatch, held):
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    _as_bot(monkeypatch)
+    sessions = _Sessions(_Provider(412_000))
+    state, slot = _conductor(tmp_path, sessions)
+    if held == "wake_queued":
+        # A job's wake waits in the session, unread: the trim would throw it away.
+        sessions.provider.agent_turn_pending = lambda: True
+    else:
+        # A running job ends with its session.
+        monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-1", bt.BACKEND_KAS))
+        bt.STORE.upsert("sid-1", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+
+    assert await _check(state, slot) == "jobs_held"
+    assert sessions.discards == []
+
+
+@pytest.mark.asyncio
+async def test_a_conductor_that_is_no_bot_keeps_mains_cap_while_a_job_runs(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    sessions = _Sessions(_Provider(412_000))
+    state, slot = _conductor(tmp_path, sessions)
+    monkeypatch.setattr(dash_bt, "is_bot_slot", lambda _slot: False)  # a worker's conductor
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-1", bt.BACKEND_KAS))
+    bt.STORE.upsert("sid-1", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+
+    assert await _check(state, slot) == "trimmed"
+
+
+@pytest.mark.asyncio
+async def test_a_wake_that_queues_while_the_trim_waits_keeps_the_session(tmp_path, monkeypatch):
+    _as_bot(monkeypatch)
+    sessions = _Sessions(_Provider(412_000))
+    state, slot = _conductor(tmp_path, sessions)
+    reads = iter([False, True])
+    # Nothing is held at the check; the job's wake queues before the teardown's lock.
+    sessions.provider.agent_turn_pending = lambda: next(reads, True)
+
+    assert await _check(state, slot) == "busy"
+    assert sessions.provider is not None
+
+
+@pytest.mark.asyncio
+async def test_a_session_whose_job_just_ended_waits_for_its_wake(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    _as_bot(monkeypatch)
+    sessions = _Sessions(_Provider(412_000))
+    state, slot = _conductor(tmp_path, sessions)
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-1", bt.BACKEND_KAS))
+    bt.STORE.upsert("sid-1", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+    # The job ended; its wake turn has not reached the session yet.
+    bt.STORE.upsert("sid-1", bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+
+    assert await _check(state, slot) == "jobs_held"
+    assert sessions.discards == []
+    # A wake that never comes holds the session for the grace only.
+    bt.STORE._records["sid-1"].ended_awaiting_wake -= bt.WAKE_GRACE_SECS + 1
+    assert await _check(state, slot) == "trimmed"

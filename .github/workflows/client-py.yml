@@ -11,11 +11,16 @@ on:
   pull_request:
     paths:
       - "packages/kirocrew-client-py/**"
+      # The Crew API tests read the bundled spec and the operation names there.
+      - "packages/crew-sdk/spec/**"
+      - "packages/crew-sdk/tools/operation_names.json"
       - ".github/workflows/client-py.yml"
   push:
     branches: [main]
     paths:
       - "packages/kirocrew-client-py/**"
+      - "packages/crew-sdk/spec/**"
+      - "packages/crew-sdk/tools/operation_names.json"
       - ".github/workflows/client-py.yml"
   # The merge queue's required check waits on this run, so every merge group
   # gets one. `paths:` is not honoured on merge_group, and that is acceptable:
@@ -42,6 +47,9 @@ concurrency:
 jobs:
   test:
     name: kirocrew-client (py${{ matrix.python }})
+    # The CodeBuild fleet for an admitted actor's push, merge group or
+    # `opened`/`synchronize` same-repository pull request, on ci.yml's policy.
+    # Every other run keeps the destination below it: the
     # `kirocrew-runners` larger-runner group, reached by its runner LABEL rather
     # than by GROUP. A fork PR arrives on `pull_request`, which executes here,
     # so it takes the group too; the fallback is for a fork running its own copy
@@ -50,14 +58,21 @@ jobs:
     # carries would wait out GitHub's pending limit instead of running. See
     # "Larger runners for the review lanes and CodeQL" in
     # docs/ci/ci-and-reviews.md.
-    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || matrix.runner || (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest') }}
     timeout-minutes: 10
     strategy:
       max-parallel: 4
       fail-fast: false
       matrix:
         # The package's floor and the main package's current floor.
-        python: ["3.9", "3.12"]
+        python: ["3.10", "3.12"]
+        include:
+          # Off the fleet, the floor job runs on ubuntu-24.04, a hosted image
+          # that actions/setup-python publishes old Python builds for;
+          # ubuntu-26.04, the image the larger runner and ubuntu-latest boot,
+          # lacks some. The fleet's image is Ubuntu 22.04, which has them.
+          - python: "3.10"
+            runner: ubuntu-24.04
     defaults:
       run:
         working-directory: packages/kirocrew-client-py
@@ -65,6 +80,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/seed-python-tool-cache
+        with:
+          python-version: ${{ matrix.python }}
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ matrix.python }}
@@ -76,3 +94,8 @@ jobs:
           # the log into an annotation; drop it so only real failures annotate.
           echo "::remove-matcher owner=python::"
           python -m pytest -q
+      - name: Type-check the Crew API client
+        run: >-
+          python -m mypy --strict --follow-imports=silent kirocrew_client/__init__.py
+          kirocrew_client/_crew.py kirocrew_client/_transport.py kirocrew_client/_errors.py
+          kirocrew_client/streaming.py kirocrew_client/_generated

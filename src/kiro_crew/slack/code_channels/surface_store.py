@@ -1,10 +1,15 @@
 """What the agent surface remembers about each code channel.
 
 One small JSON document, ``routing/slack-code-channel-surface.json`` under the
-Kiro Crew data home, keyed by channel id. It holds pointers and
+Kiro Crew data home, keyed by channel id (a Conductor thread's board by :func:`room_key`). It holds pointers and
 digests only: the agent's own context-bar items, the plan canvas id, the digest of
-the command set last registered, and which message is the current wrap-up. The
-wrap-up and archive STAMPS live on the binding (``Binding.wrapped_up_at`` /
+the command set last registered, which message is the current wrap-up, the
+pinned work board's ts, digest and already-sent alert tokens, the view tabs this
+gateway opened, the plan-canvas comment ids already delivered, the message last
+recorded as the live summary and the refusals already told. An ordinary channel
+with Conductor threads has a record of its own, under the channel id, for the
+canvas of its Conductor work (its id, permalink, digest and the conductors shown).
+The wrap-up and archive STAMPS live on the binding (``Binding.wrapped_up_at`` /
 ``archived_at``), not here. Never message
 content beyond the agent's short context-bar labels.
 
@@ -73,16 +78,68 @@ class SurfaceRecord:
     #: goes first past MAX_RECORDS. Any later write (an unarchived channel's
     #: first) clears it.
     archived_at: float = 0.0
+    #: The pinned work-board message (``""`` before one), the digest of what it
+    #: last showed, whether it is pinned, and the needs-you alerts already sent
+    #: (``<item_id>:<report stamp>``, newest last, bounded).
+    board_ts: str = ""
+    board_digest: str = ""
+    board_pinned: bool = False
+    board_alerts: tuple[str, ...] = ()
+    #: The board message's permalink (``chat.getPermalink``) and the ts it was
+    #: read for: read once per board message, which the context bar links to.
+    board_link: str = ""
+    board_link_ts: str = ""
+    #: The view tabs this gateway opened (``key``/``view_id``/``type``/``at``):
+    #: the only views it may ever remove to make room (:mod:`.views`).
+    views: tuple[dict[str, str], ...] = ()
+    #: Plan-canvas comments and replies already handed to the session (or passed
+    #: over): ``<ts> <comment id>`` / ``<ts> <comment id>:<reply ts>``, bounded.
+    #: Never pruned from a listing (Slack's is capped and leaves out resolved
+    #: threads); past the bound the oldest by ts go and :attr:`canvas_floor`
+    #: rises over them.
+    canvas_seen: tuple[str, ...] = ()
+    #: Every comment or reply at or before this Slack ts counts as seen ("" for
+    #: none): it only rises, so an entry evicted from :attr:`canvas_seen` never
+    #: reads as new again.
+    canvas_floor: str = ""
+    #: The plan canvas whose comments are read from its first one (set when this
+    #: gateway creates it); a canvas from before comment read-back is baselined.
+    canvas_baseline: str = ""
+    #: The message last recorded as the channel's ``summary_message`` live.
+    summary_message_ts: str = ""
+    #: Channel-level Slack refusals the people were already told about (once each).
+    notices: tuple[str, ...] = ()
+    #: The canvas this gateway made for the channel's Conductor work (``""``
+    #: before one; :mod:`.board.canvas`), its permalink, the digest of the
+    #: document last written, and the conductor sessions that had a section in it.
+    work_canvas_id: str = ""
+    work_canvas_link: str = ""
+    work_canvas_digest: str = ""
+    work_canvas_sessions: tuple[str, ...] = ()
     updated_at: float = field(default=0.0)
 
 
 _FIELDS = {f.name for f in fields(SurfaceRecord)}
-#: The type each scalar field must have on disk (``context_bar`` is checked apart).
+_STRING_TUPLES = ("board_alerts", "canvas_seen", "notices", "work_canvas_sessions")
+#: Fields read apart from the scalar check: the lists, and the work board's one bool.
+_NON_SCALAR = frozenset({"context_bar", "views", "board_pinned", *_STRING_TUPLES})
+#: The type each scalar field must have on disk (the fields above are checked apart).
 _SCALAR_TYPES: dict[str, type | tuple[type, ...]] = {
     f.name: ((int, float) if f.type in ("float", float) else str)
     for f in fields(SurfaceRecord)
-    if f.name != "context_bar"
+    if f.name not in _NON_SCALAR
 }
+
+
+def room_key(binding: Any) -> str:
+    """The key a binding's board state is kept under: the channel id for a code
+    channel, ``"<channel_id>:<anchor_ts>"`` for a Conductor thread (one channel can
+    hold many, so the channel alone would make them share one board message)."""
+    if getattr(binding, "thread", False) is True:
+        from kiro_crew.slack.code_channels.store import thread_key
+
+        return thread_key(binding.channel_id, binding.anchor_ts)
+    return str(binding.channel_id)
 
 
 def _default_path() -> Path:
@@ -96,17 +153,29 @@ def _from_dict(raw: Any) -> SurfaceRecord | None:
     if not isinstance(raw, dict) or not isinstance(raw.get("channel_id"), str):
         return None
     data = {k: v for k, v in raw.items() if k in _FIELDS}
-    bar = data.get("context_bar", [])
-    # A bar this build can't read in full is an unreadable row, never a
-    # silently shortened one that the next write would make permanent.
-    if not isinstance(bar, list) or not all(
-        isinstance(item, dict) and all(isinstance(v, str) for v in item.values()) for item in bar
-    ):
+    for list_name in ("context_bar", "views"):
+        items = data.get(list_name, [])
+        # A list this build can't read in full is an unreadable row, never a
+        # silently shortened one that the next write would make permanent.
+        if not isinstance(items, list) or not all(
+            isinstance(item, dict) and all(isinstance(v, str) for v in item.values())
+            for item in items
+        ):
+            return None
+        data[list_name] = tuple({str(k): v for k, v in item.items()} for item in items)
+    # A view entry needs its key and view id (views.make_room reads both).
+    if not all(item.get("key") and item.get("view_id") for item in data["views"]):
         return None
-    data["context_bar"] = tuple({str(k): v for k, v in item.items()} for item in bar)
     for name, kinds in _SCALAR_TYPES.items():
         if name in data and (not isinstance(data[name], kinds) or isinstance(data[name], bool)):
             return None  # a wrong-typed value is an unreadable row, never written back
+    if not isinstance(data.get("board_pinned", False), bool):
+        return None  # a wrong-typed value is an unreadable row, never written back
+    for name in _STRING_TUPLES:
+        values = data.get(name, [])
+        if not isinstance(values, list) or not all(isinstance(a, str) for a in values):
+            return None  # an unreadable row, never silently shortened
+        data[name] = tuple(values)
     try:
         return SurfaceRecord(**data)
     except TypeError:
@@ -184,15 +253,16 @@ class SurfaceStore:
 
         Past :data:`MAX_RECORDS` the record just *written* always stays,
         archived channels' records go first, and among the rest records
-        pointing at something posted in Slack (the plan canvas, the wrap-up) go
-        last: losing one strands that canvas or button for good.
+        pointing at something posted in Slack (the plan canvas, the wrap-up, the
+        Conductor work canvas) go last: losing one strands that canvas or button
+        for good.
         """
         ordered = sorted(
             records.values(),
             key=lambda r: (
                 r.channel_id == written,
                 not r.archived_at,
-                bool(r.plan_canvas_id or r.summary_ts),
+                bool(r.plan_canvas_id or r.summary_ts or r.work_canvas_id),
                 r.updated_at,
             ),
             reverse=True,
@@ -220,19 +290,39 @@ class SurfaceStore:
                 raise SurfaceStoreUnavailable(str(self.path))
             return self._records.get(channel_id)
 
+    def loaded_get(self, channel_id: str) -> SurfaceRecord | None:
+        """The record from the snapshot already in memory, WITHOUT loading or locking.
+
+        For a synchronous gate that must never touch the disk or wait on a writer
+        (it may run inside a no-suspension window on the event loop): ``None``
+        before the store is loaded, which such a gate reads as "not ours" and
+        refuses. A commit replaces the snapshot dict whole, so the read is safe.
+        """
+        if not self._loaded:
+            return None
+        return self._records.get(channel_id)
+
     def update(self, channel_id: str, **changes: Any) -> SurfaceRecord:
         """Apply *changes* to the channel's record (made when missing); returns it."""
         unknown = set(changes) - _FIELDS
         if unknown:
             raise TypeError(f"unknown surface fields: {sorted(unknown)}")
-        if "context_bar" in changes:
-            changes["context_bar"] = tuple(dict(i) for i in changes["context_bar"])
+        for name in ("context_bar", "views"):
+            if name in changes:
+                changes[name] = tuple(dict(i) for i in changes[name])
         changes.setdefault("archived_at", 0.0)  # a channel written to is live
+        for name in _STRING_TUPLES:
+            if name in changes:
+                changes[name] = tuple(str(a) for a in changes[name])
         with self._lock:
             if not self._ensure_loaded():
                 raise SurfaceStoreUnavailable(str(self.path))
             current = self._records.get(channel_id) or SurfaceRecord(channel_id=channel_id)
             stored = replace(current, **changes, updated_at=time.time())
+            if _from_dict(json.loads(json.dumps(asdict(stored)))) is None:
+                # Never persist what the loader refuses: one such row leaves the
+                # whole file unreadable on the next start, for every channel.
+                raise ValueError(f"surface record for {channel_id} would not load back")
             self._commit({**self._records, channel_id: stored}, written=channel_id)
             return stored
 

@@ -23,6 +23,7 @@ mirroring test_pr_readiness_sweep.py.
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import os
@@ -94,6 +95,11 @@ case "$url" in
       printf '%s\n' "$state"
     fi
     exit 0 ;;
+  *"/actions/runs?event=pull_request_target"*)
+    # Sensitive Change Review's own runs on the head, the one lane read from
+    # this event. Matched ahead of the `event=pull_request` glob, which would
+    # answer it too. The Runner writes one green run of that file.
+    cat "$FIXTURES/pt_runs.json"; exit 0 ;;
   *"/actions/runs?event=pull_request"*)
     # The one consolidated read of every pull_request run on the head. The
     # URL used to name the lane (one request per workflow file); the fixture
@@ -126,6 +132,11 @@ case "$url" in
     ' "$FIXTURES/ci_runs.json" "$FIXTURES/green_runs.json" "$FIXTURES/codeql_pr_runs.json" "$cr"
     exit 0 ;;
   *"/actions/runs?event=dynamic"*)         cat "$FIXTURES/codeql_runs.json"; exit 0 ;;
+  *"/actions/runs/"*"/jobs"*)
+    # One run attempt's jobs, read for a red PR Policy run. No fixture is a
+    # job that never reached its Screenshot Evidence report step.
+    if [ -f "$FIXTURES/jobs.json" ]; then cat "$FIXTURES/jobs.json"; else echo '{"jobs":[]}'; fi
+    exit 0 ;;
   *"/actions/runs/"[0-9]*)
     # One run by id, read when the head_sha listing came back empty and the
     # head's check-runs name the run. run_<id>.json is the run object; no
@@ -184,9 +195,16 @@ exit 0
 """
 
 
+@functools.lru_cache(maxsize=1)
+def _readiness_job() -> dict:
+    """The parsed `readiness` job, read once per process: every Runner reads
+    it four times and nothing writes the workflow file mid-run. Callers only
+    read the result, so the shared dict is never mutated."""
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["readiness"]
+
+
 def _steps() -> list[dict]:
-    spec = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    return spec["jobs"]["readiness"]["steps"]
+    return _readiness_job()["steps"]
 
 
 def _helper_script() -> str:
@@ -204,14 +222,14 @@ def _evaluate_script() -> str:
 
 
 def _monitored_lanes() -> str:
-    spec = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    return spec["jobs"]["readiness"]["env"]["MONITORED_LANES"]
+    return _readiness_job()["env"]["MONITORED_LANES"]
 
 
 # The consolidated runs read (`actions/runs?event=pull_request&head_sha=`) is
-# the only request the step makes for its workflow-run lanes, so it is the
-# substring every transport-failure test targets.
-RUNS_READ = "actions/runs?event=pull_request"
+# the request the step makes for its workflow-run lanes, so it is the substring
+# every transport-failure test targets. The `&` keeps it off the one other
+# runs read, Sensitive Change Review's `event=pull_request_target`.
+RUNS_READ = "actions/runs?event=pull_request&"
 
 
 def _lane_files() -> list[str]:
@@ -346,6 +364,9 @@ class Runner:
         (self.fixtures / "green_runs.json").write_text(green)
         (self.fixtures / "ci_runs.json").write_text(
             _run_json("ci.yml", status="completed", conclusion="success")
+        )
+        (self.fixtures / "pt_runs.json").write_text(
+            _run_json("sensitive-change-review.yml", status="completed", conclusion="success")
         )
         (self.fixtures / "codeql_runs.json").write_text(
             _run_json("codeql", status="completed", conclusion="success")
@@ -771,7 +792,8 @@ class TestAnEditWaitsForTheLanesItRestarts:
         for name in _lane_files():
             spec = yaml.safe_load((WORKFLOW.parent / name).read_text(encoding="utf-8"))
             on = spec.get("on", spec.get(True)) or {}
-            types = (on.get("pull_request") or {}).get("types") or []
+            trigger = on.get("pull_request") or on.get("pull_request_target") or {}
+            types = trigger.get("types") or []
             if "edited" in types:
                 triggered.add(name)
         assert set(listed.group(1).split()) == triggered
@@ -1082,6 +1104,57 @@ class TestSameSecondRunCollapse:
                 "run_started_at": f"2026-08-11T{start}Z",
             }
             for run_id, conclusion, start in later
+        ]
+        (runner.fixtures / "ci_runs.json").write_text(_runs_json("ci.yml", runs))
+        proc, outputs = runner.evaluate()
+        assert proc.returncode == 0, proc.stderr
+        assert outputs["status_state"] == state
+
+    @pytest.mark.parametrize(
+        ("twins", "state"),
+        [
+            # The max-id run is cancelled while it waits for an earlier-started
+            # twin that runs on and decides the lane.
+            ([(400, "success", "00:01:55", "00:03:00", "a")], "success"),
+            ([(400, "failure", "00:01:55", "00:03:00", "a")], "failure"),
+            (
+                [
+                    (300, "success", "00:01:40", "00:01:45", "a"),
+                    (400, "failure", "00:01:55", "00:03:00", "a"),
+                ],
+                "failure",
+            ),
+            ([(400, "in_progress", "00:01:55", "00:03:00", "a")], "pending"),
+            # A twin that finished before the cancel: a cancelled re-run.
+            ([(400, "success", "00:01:50", "00:01:58", "a")], "failure"),
+            ([(400, "cancelled", "00:01:55", "00:03:00", "a")], "failure"),
+            # Another head's run never answers for this head.
+            ([(400, "success", "00:01:58", "00:03:00", "b")], "failure"),
+            ([(400, "success", "00:01:55", None, "a")], "failure"),
+        ],
+    )
+    def test_cancelled_max_id_yields_to_a_twin_in_flight_at_the_cancel(
+        self, runner: Runner, twins: list, state: str
+    ):
+        runs = [
+            {
+                "id": 500,
+                "head_sha": "a" * 40,
+                "status": "completed",
+                "conclusion": "cancelled",
+                "run_started_at": "2026-08-11T00:01:57Z",
+                "updated_at": "2026-08-11T00:01:59Z",
+            }
+        ] + [
+            {
+                "id": run_id,
+                "head_sha": sha * 40,
+                "status": "in_progress" if outcome == "in_progress" else "completed",
+                "conclusion": None if outcome == "in_progress" else outcome,
+                "run_started_at": f"2026-08-11T{start}Z",
+                "updated_at": updated and f"2026-08-11T{updated}Z",
+            }
+            for run_id, outcome, start, updated, sha in twins
         ]
         (runner.fixtures / "ci_runs.json").write_text(_runs_json("ci.yml", runs))
         proc, outputs = runner.evaluate()
@@ -1528,7 +1601,7 @@ class TestForkOpusVerdictIsBoundToItsPullRequest(_ForkLaneVerdictBinding):
 
 class TestForkGptVerdictIsBoundToItsPullRequest(_ForkLaneVerdictBinding):
     PREFIX = "gpt-pr-"
-    CHECK_NAME = "GPT 6.1 Review"
+    CHECK_NAME = "GPT 6.2 Review"
 
 
 class TestForkDesignVerdictIsBoundToItsPullRequest(_ForkLaneVerdictBinding):
@@ -1544,106 +1617,6 @@ class TestForkUxVerdictIsBoundToItsPullRequest(_ForkLaneVerdictBinding):
 class TestForkFirstPrinciplesVerdictIsBoundToItsPullRequest(_ForkLaneVerdictBinding):
     PREFIX = "first-principles-pr-"
     CHECK_NAME = "First Principles Review"
-
-
-class TestAwaitingApprovalIsAttributedToTheMaintainer:
-    @staticmethod
-    def _all_monitored_workflows_await_approval(runner: Runner) -> None:
-        awaiting = _run_json("x.yml", status="completed", conclusion="action_required")
-        (runner.fixtures / "ci_runs.json").write_text(awaiting)
-        (runner.fixtures / "green_runs.json").write_text(awaiting)
-        (runner.fixtures / "check_runs.json").write_text(json.dumps({"check_runs": []}))
-
-    @staticmethod
-    def _lane_state(proc: subprocess.CompletedProcess[str]) -> str:
-        return next(
-            line for line in proc.stdout.splitlines() if line.startswith("pr-readiness: lane state")
-        )
-
-    def test_unapproved_fork_runs_still_block_without_claiming_failure(self, runner: Runner):
-        self._all_monitored_workflows_await_approval(runner)
-
-        proc, outputs = runner.evaluate(fork=True)
-
-        assert proc.returncode == 0, proc.stderr
-        assert outputs["state"] == "action_required"
-        assert outputs["status_state"] == "failure"
-        assert outputs["label"] == "readiness: action required"
-        # Six: CI, Fast Gate, Build, Code Review, PR Hygiene and Issue Gate are
-        # the monitored workflow lanes. The stub routes every non-ci.yml
-        # workflow to green_runs.json, so each is covered by the same
-        # `action_required` fixture as the others.
-        assert outputs["description"] == (
-            "6 workflow(s) awaiting maintainer approval; none has run yet"
-        )
-        assert len(outputs["description"]) <= 140
-        summary = (runner.temp / "pr-readiness-summary.md").read_text()
-        assert "**Awaiting maintainer approval**" in summary
-        assert "**Blocking**" not in summary
-        assert "**Waiting**" in summary
-        log_line = self._lane_state(proc)
-        assert "failed=[]" in log_line
-        # Fast Gate sits between CI and Build, and PR Hygiene then Issue Gate
-        # follow Code Review in the spec order, matching the order
-        # pr-readiness.yml appends the lanes.
-        assert (
-            "awaiting_approval=[CI Fast Gate Build Code Review PR Hygiene Issue Gate]" in log_line
-        )
-
-    def test_real_failure_and_approval_wait_are_reported_separately(self, runner: Runner):
-        (runner.fixtures / "ci_runs.json").write_text(
-            _run_json("ci.yml", status="completed", conclusion="failure")
-        )
-        (runner.fixtures / "green_runs.json").write_text(
-            _run_json("x.yml", status="completed", conclusion="action_required")
-        )
-
-        proc, outputs = runner.evaluate(fork=True)
-
-        assert proc.returncode == 0, proc.stderr
-        assert outputs["status_state"] == "failure"
-        # Five awaiting: ci.yml is the one blocking item here, and Build, Code
-        # Review, PR Hygiene, Fast Gate and Issue Gate are the lanes left waiting.
-        assert outputs["description"] == (
-            "1 blocking readiness item(s); 5 awaiting maintainer approval"
-        )
-        summary = (runner.temp / "pr-readiness-summary.md").read_text()
-        assert "**Blocking**" in summary
-        assert "**Awaiting maintainer approval**" in summary
-
-    def test_same_repo_action_required_remains_failure_class(self, runner: Runner):
-        self._all_monitored_workflows_await_approval(runner)
-
-        proc, outputs = runner.evaluate()
-
-        assert proc.returncode == 0, proc.stderr
-        assert outputs["status_state"] == "failure"
-        assert "blocking readiness item" in outputs["description"]
-        assert "awaiting maintainer approval" not in outputs["description"]
-        log_line = self._lane_state(proc)
-        assert "awaiting_approval=[]" in log_line
-        assert "action_required" in log_line
-
-    def test_approval_wait_dominates_a_later_transport_failure(self, runner: Runner):
-        (runner.fixtures / "ci_runs.json").write_text(
-            _run_json("ci.yml", status="completed", conclusion="action_required")
-        )
-
-        # A read that happens AFTER the consolidated runs read has observed
-        # CI: on a fork that is the head SHA's check-runs.
-        proc, outputs = runner.evaluate(
-            fork=True,
-            flaky_substr="check-runs",
-            flaky_fails=3,
-        )
-
-        assert proc.returncode == 0, proc.stderr
-        assert outputs["state"] == "action_required"
-        assert outputs["status_state"] == "failure"
-        assert outputs["description"] == ("1 workflow(s) awaiting maintainer approval")
-        summary = (runner.temp / "pr-readiness-summary.md").read_text()
-        assert "**Awaiting maintainer approval**" in summary
-        assert "Evaluation was truncated" in summary
 
 
 class TestDispositionViolationsBlockTheVerdict:
@@ -1663,7 +1636,7 @@ class TestDispositionViolationsBlockTheVerdict:
         assert proc.returncode == 0, proc.stderr
         assert outputs["status_state"] == "failure"
         assert outputs["label"] == "readiness: action required"
-        assert outputs["description"] == "1 blocking readiness item(s)"
+        assert outputs["description"] == "1 blocking readiness item(s): disposition rule"
         assert "disposition rule:" in _lane_log(proc)
 
     def test_every_violation_is_counted_separately(self, runner: Runner):
@@ -1673,7 +1646,8 @@ class TestDispositionViolationsBlockTheVerdict:
         )
         assert proc.returncode == 0, proc.stderr
         assert outputs["status_state"] == "failure"
-        assert outputs["description"] == "2 blocking readiness item(s)"
+        # Both are counted; the name they share is given once.
+        assert outputs["description"] == "2 blocking readiness item(s): disposition rule"
 
     def test_a_clean_evaluation_leaves_the_verdict_green(self, runner: Runner):
         # The ordinary case: the gate ran, found nothing, and must contribute
@@ -1704,7 +1678,7 @@ class TestDispositionViolationsBlockTheVerdict:
         )
         assert proc.returncode == 0, proc.stderr
         assert outputs["status_state"] == "failure"
-        assert outputs["description"] == "1 blocking readiness item(s)"
+        assert outputs["description"] == "1 blocking readiness item(s): disposition rule"
 
 
 def _review(login: str, state: str, commit_id: str) -> dict:
@@ -1728,8 +1702,48 @@ class TestAChangesRequestedReviewOnThisHeadBlocks:
         assert proc.returncode == 0, proc.stderr
         assert outputs["status_state"] == "failure"
         assert outputs["label"] == "readiness: action required"
-        assert outputs["description"] == "1 blocking readiness item(s)"
+        # The status line names the hold; the advice after the colon stays
+        # in the run summary.
+        assert outputs["description"] == (
+            "1 blocking readiness item(s): changes requested by @alice on this head"
+        )
         assert "changes requested by @alice on this head" in _lane_log(proc)
+
+    def test_a_long_list_of_blockers_is_capped_inside_the_status_limit(self, runner: Runner):
+        """The commit-status description is cut at 140 characters, so the
+        names stop when their budget is spent and the rest are counted."""
+        sha = runner.env["SHA"]
+        self._reviews(
+            runner,
+            [
+                _review("alice", "CHANGES_REQUESTED", sha),
+                _review("bob", "CHANGES_REQUESTED", sha),
+                _review("carol", "CHANGES_REQUESTED", sha),
+            ],
+        )
+        proc, outputs = runner.evaluate()
+        assert proc.returncode == 0, proc.stderr
+        assert outputs["description"] == (
+            "3 blocking readiness item(s): changes requested by @alice on this head (+2 more)"
+        )
+        assert len(outputs["description"]) <= 140
+
+    def test_a_first_name_past_the_budget_is_cut_to_fit(self, runner: Runner):
+        """A 39-character login (GitHub's longest) makes the hold's name
+        overrun the budget alone; it is cut, not dropped with the rest."""
+        sha = runner.env["SHA"]
+        login = "a-reviewer-with-the-longest-login-of-39"
+        self._reviews(
+            runner,
+            [_review(login, "CHANGES_REQUESTED", sha), _review("bob", "CHANGES_REQUESTED", sha)],
+        )
+        proc, outputs = runner.evaluate()
+        assert proc.returncode == 0, proc.stderr
+        assert outputs["description"] == (
+            "2 blocking readiness item(s): "
+            "changes requested by @a-reviewer-with-the-longest-login-of-3 (+1 more)"
+        )
+        assert len(outputs["description"]) <= 140
 
     def test_a_commit_pushed_after_the_review_clears_it(self, runner: Runner):
         self._reviews(runner, [_review("alice", "CHANGES_REQUESTED", _OLD_HEAD)])

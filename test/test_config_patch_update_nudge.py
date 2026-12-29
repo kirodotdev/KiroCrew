@@ -25,8 +25,7 @@ class TestUpdateNudgeKeys:
 
     @pytest.mark.asyncio
     async def test_full_record_round_trips_atomically(self, tmp_config) -> None:  # noqa: F811
-        # Stored with the gateway's own clock beside it, which the unattended-apply
-        # hold counts from (update_deferral.user_deferred_update).
+        # Stored with the gateway's own clock beside it.
         before = time.time()
         async with TestClient(TestServer(_make_app())) as c:
             assert (await _patch(c, "dashboard.update_nudge", self._REC)).status == 200

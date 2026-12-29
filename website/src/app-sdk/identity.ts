@@ -30,6 +30,7 @@
  */
 import { createContext, useContext, type ReactNode } from 'react'
 import React from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Provenance of an identity claim, as the gateway reports it.
@@ -69,6 +70,12 @@ export function useAppIdentity(): AppIdentity | null {
 /** appIds already reported as refused, so the console stays useful across remounts. */
 const refusedNamespaceLogged = new Set<string>()
 
+/** Test seam: no refusal logged yet, as at load. */
+function __resetRefusedNamespaceLogForTests(): void {
+  refusedNamespaceLogged.clear()
+}
+registerModuleStateReset(__resetRefusedNamespaceLogForTests)
+
 /**
  * The appId when the host may namespace persisted state and cached data to it,
  * otherwise `null`.
@@ -80,8 +87,8 @@ const refusedNamespaceLogged = new Set<string>()
  *
  * Why the gate is on the namespace and not on identity: a namespace is granted
  * by ID, and an app id is not unique across origins. An external app can
- * self-register under the name `aws-control`; if the namespace followed the name
- * alone it would land in the builtin's `kc:app:aws-control:*` keys and in its
+ * self-register under the name `my-app`; if the namespace followed the name
+ * alone it would land in the builtin's `kc:app:my-app:*` keys and in its
  * query-key prefix. So identity is still published for an external app
  * (`useAppIdentity`, `useAppInfo`) — what is refused here is the host namespace.
  */

@@ -220,6 +220,20 @@ def test_check_setting_value_takes_auto_where_the_route_does():
         cards.check_setting_value(_EDITABLE_CONFIG["session.pool_size"], "auto")
 
 
+def test_check_setting_value_takes_the_off_value_outside_the_range():
+    """The direct HTTPS port is off at 0, below its range, as the settings route reads it."""
+    from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+
+    spec = _EDITABLE_CONFIG["dashboard.shared_crew.tailnet_direct_https_port"]
+    cards.check_setting_value(spec, 0)
+    cards.check_setting_value(spec, 8443)
+    for bad in (1, 1023, 70000):
+        with pytest.raises(catalog.CardCatalogError) as exc:
+            cards.check_setting_value(spec, bad)
+        assert exc.value.code == "invalid_value", bad
+        assert "or 0" in str(exc.value)
+
+
 def test_check_setting_value_runs_a_normalized_settings_own_normalizer():
     # The route's spec for these keys, so a card is refused with the same reason
     # the PATCH route would give, before anyone is asked to approve it.
@@ -252,6 +266,19 @@ def test_check_setting_value_holds_a_str_list_to_its_bounds():
         assert reason in str(exc.value), bad
 
 
+def test_check_setting_value_holds_each_str_list_item_to_the_routes_item_pattern():
+    """A list setting whose route checks each item's shape refuses a bad item up front."""
+    from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+
+    spec = _EDITABLE_CONFIG["dashboard.browser_local_origins"]
+    cards.check_setting_value(spec, ["localhost:5173", "127.0.0.1:8080"])
+    for bad in (["https://example.com"], ["localhost:5173", "localhost"], ["169.254.169.254:80"]):
+        with pytest.raises(catalog.CardCatalogError) as exc:
+            cards.check_setting_value(spec, bad)
+        assert exc.value.code == "invalid_value", bad
+        assert "wrong shape" in str(exc.value), bad
+
+
 def test_a_list_value_stays_refused_on_a_card_for_the_extra_paths():
     """Pin: a card's value is scalar, so the list setting stays out of a card's reach.
 
@@ -264,15 +291,18 @@ def test_a_list_value_stays_refused_on_a_card_for_the_extra_paths():
         assert exc.value.code == "invalid_param"
 
 
-def test_a_scalar_or_a_list_op_is_refused_for_the_extra_paths():
-    target = cards.resolve_setting({"path": _EXTRA_PATHS})
-    assert target["spec"] == _EXTRA_PATHS_SPEC
-    with pytest.raises(catalog.CardCatalogError) as exc:
-        cards.check_target_params(target, {"value": "/a"})
-    assert exc.value.code == "invalid_value"
-    with pytest.raises(catalog.CardCatalogError) as exc:
-        cards.check_target_params(target, {"op": "add", "item": "/a"})
-    assert exc.value.code == "not_a_list"
+def test_no_card_target_resolves_for_the_extra_paths_and_find_setting_says_so(monkeypatch):
+    # Either route is refused before any value or op is read, pointing at the
+    # Settings page, and find_setting answers not writable, so an agent offers
+    # that page instead of trying card shapes that all fail.
+    for params in ({"path": _EXTRA_PATHS}, {"setting_id": "skills.extra-skill-paths"}):
+        with pytest.raises(catalog.CardCatalogError) as exc:
+            cards.resolve_setting(params)
+        assert exc.value.code == "no_write_path" and "settings.show" in exc.value.message
+    monkeypatch.setattr(cards, "read_setting_value", lambda target: None)
+    rows = {r["setting_id"]: r for r in cards.find_settings("extra skill paths")}
+    row = rows["skills.extra-skill-paths"]
+    assert row["writable"] is False and "value_type" not in row and "ops" not in row
     # The catalog refuses the op on its own too, without the gateway's pre-check.
     p = catalog.validate_params("setting.change", {"path": _EXTRA_PATHS, "op": "add", "item": "/a"})
     with pytest.raises(catalog.CardCatalogError) as exc:
@@ -297,8 +327,14 @@ def test_find_setting_reports_a_string_list_with_its_items(monkeypatch):
         ("how do I change the verbosity", "chat.response-verbosity"),
         ("when does auto compact kick in", "chat.auto-compact-threshold"),
         ("how do I restore my sessions on startup", "chat.restore-sessions"),
-        ("how do I turn off automatic updates", "about.update-the-gateway-automatically"),
+        # The About page's two update settings: the gateway's is named for
+        # when it updates, the apps' for what it updates.
+        ("how do I turn off the overnight update", "about.update-overnight"),
+        ("how do I turn off automatic app updates", "about.update-apps-automatically"),
         ("verbosity", "chat.response-verbosity"),
+        # Settings > Agent's Subagent Settings rows, which the dashboard draws from
+        # raw inputs and lists through hand-written registry entries.
+        ("max concurrent subagents", "agent.max-concurrent-subagents"),
     ],
 )
 def test_find_setting_ranks_the_setting_a_plain_question_is_about_first(monkeypatch, query, top):
@@ -360,6 +396,86 @@ def test_find_setting_ranks_a_rare_word_over_a_common_one(monkeypatch):
     common = [{"id": f"chat.row{i}", "label": f"Change {i}"} for i in range(5)]
     _registry(monkeypatch, [*common, {"id": "chat.zz", "label": "Zz", "hint": "Zebrafinch."}])
     assert cards.find_settings("change zebrafinch")[0]["setting_id"] == "chat.zz"
+
+
+def test_find_setting_finds_a_renamed_setting_by_its_whole_former_name(monkeypatch):
+    """The dashboard called the engine KAS, and people still ask for the sub-agents
+    preview by that name. A query that holds every word of the former name ranks
+    that row first, or after a row that scores more, and shows the name in no
+    answer; the other rows keep their order. Any other query, ``kas`` alone, in a
+    config key or beside another setting's word, answers as with no former names."""
+    monkeypatch.setattr(cards, "read_setting_value", lambda target: None)
+    sub_agents = "developer.kiro-agent-sub-agents"
+    named = {
+        "kas subagents": 1,
+        "KAS subagent setting": 1,
+        "kas sub-agents": 1,
+        "developer.kas-sub-agents": 1,
+        "kases subagents": 1,
+        # With another setting's word: a common one, a rare one, a whole label.
+        "kas subagents volume": 1,
+        "kas sub agents channels": 1,
+        "kas subagents contrast": 1,
+        "kas Subagent Effort": 2,
+    }
+    others = (
+        "KAS",
+        "kas memory",
+        "kas model",
+        "kas approval",
+        "kas tools",
+        "kas bundle",
+        "kas compact",
+        "kas agents",
+        "kas sub",
+        "kas volume",
+        "kas Max Concurrent",
+        "agent.kas_bundle",
+        "agent.kas_auto_background",
+        "kas background jobs",
+        "developer.kas-background-jobs",
+        "sub-agents",
+        "subagent setting",
+        "max concurrent subagents",
+    )
+    found = {query: cards.find_settings(query) for query in (*named, *others)}
+    for query, rank in named.items():
+        ids = [row["setting_id"] for row in found[query]]
+        assert sub_agents in ids and ids.index(sub_agents) + 1 == rank, query
+        assert not re.search(r"\bkas\b", json.dumps(found[query][rank - 1]), re.IGNORECASE)
+    monkeypatch.setattr(cards, "_FORMER_NAMES", {})
+    plain = {query: cards.find_settings(query) for query in found}
+    for query in named:
+        rest = [row for row in found[query] if row["setting_id"] != sub_agents]
+        plain_rest = [row for row in plain[query] if row["setting_id"] != sub_agents]
+        # At most the last row gives way to the sub-agents row.
+        assert rest == plain_rest[: len(rest)] and len(plain_rest) - len(rest) <= 1, query
+    assert {query: found[query] for query in others} == {query: plain[query] for query in others}
+
+
+def test_a_former_name_is_a_search_term_of_its_setting_in_the_location_index():
+    """The command palette and ``find_ui`` take a setting's search terms from the
+    dashboard's location index; ``find_settings`` takes its former names from
+    ``_FORMER_NAMES``. The two say the same: the terms there that hold a word the
+    row lost are exactly the former names here, so a rename that edits one list
+    fails this until the other follows."""
+    from kiro_crew.ui_index import load_index
+
+    def words(text: str) -> frozenset[str]:
+        found = [w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 1]
+        return frozenset(cards._stem(w) for w in found if w not in cards._FIND_STOPWORDS)
+
+    locations = load_index().by_id
+    assert cards._FORMER_NAMES
+    for setting_id, names in cards._FORMER_NAMES.items():
+        row = cards._registry_entry(setting_id)
+        assert row is not None, setting_id
+        fields = ("id", "label", "hint", "description", "configKey")
+        own = cards._stems(" ".join(str(row.get(field) or "") for field in fields))
+        lost = {word for name in names for word in name if not cards._reaches(word, own)}
+        assert lost, f"{setting_id} holds every word of its former names"
+        terms = {words(term) for term in locations[f"setting:{setting_id}"]["terms"]["en"]}
+        assert {term for term in terms if term & lost} == set(names), setting_id
 
 
 def _list_world(world, monkeypatch, hidden):

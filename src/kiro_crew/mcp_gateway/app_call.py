@@ -23,8 +23,9 @@ gateway side:
    :func:`kiro_crew.validation.validate_mcp_tool_arguments`) before any
    payload can reach the backend.
 4. **Governance** — the canonical ``@server/tool`` reference is resolved
-   against the governance ceiling ∩ active profile (``mcp`` scope), the same
-   decision Plane A applies to model calls. Evaluation errors DENY.
+   against the governance ceiling ∩ active profile (``mcp`` scope, then the
+   server itself under ``mcp_servers``), the same decision Plane A applies to
+   model calls. Evaluation errors DENY.
 5. **Forward** — the ``tools/call`` is forwarded through the normal
    ``forward_from_stub`` seam on an ephemeral stub, with a
    :class:`CallerContext` of ``session_type="mcp-app"`` so backends (and the
@@ -41,14 +42,17 @@ import hmac
 import logging
 import time
 import uuid
-from typing import Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from kiro_crew.json_line import parse_json_object_line
-from kiro_crew.mcp_apps_render import load_spool
+from kiro_crew.mcp_apps_render import SPOOL_ORIGIN_GATEWAY, load_spool
 from kiro_crew.mcp_caller import CallerContext, new_tenant_nonce
 from kiro_crew.mcp_gateway.apps import AUDIENCE_APP, visibility_allows
 from kiro_crew.sel import SecurityEventLog
 from kiro_crew.validation import ValidationError, validate_mcp_tool_arguments
+
+if TYPE_CHECKING:
+    from kiro_crew.mcp_server_policy import StartedServers
 
 logger = logging.getLogger(__name__)
 
@@ -58,17 +62,22 @@ _LIST_TIMEOUT_SECS = 10.0
 _CALL_TIMEOUT_SECS = 20.0
 
 
-def _audit(outcome: str, reason: str, *, spool_id: str = "", server: str = "",
-           tool: str = "", session_key: str = "") -> None:
+def _audit(
+    outcome: str,
+    reason: str,
+    *,
+    spool_id: str = "",
+    server: str = "",
+    tool: str = "",
+    session_key: str = "",
+) -> None:
     try:
         SecurityEventLog().log_api_access(
             caller=session_key or "unknown",
             operation="mcp-gateway.app-call",
             outcome=outcome,
             source="gateway",
-            resources=(
-                f"spool_id={spool_id} server={server} tool={tool} reason={reason}"
-            ),
+            resources=(f"spool_id={spool_id} server={server} tool={tool} reason={reason}"),
         )
     except Exception:  # pragma: no cover — audit must never break the handler
         logger.debug("SEL audit emit for app-call failed", exc_info=True)
@@ -85,15 +94,21 @@ async def _roundtrip(
     *,
     caller: Optional[CallerContext],
     timeout: float,
+    agent: str = "",
 ) -> dict[str, Any]:
     """Forward one request through an ephemeral stub and await ITS response.
 
     Reuses the backend's id-rewrite + stdout-pump routing: the response for
     our stub-scoped id is delivered to our inbox with the original id
     restored. The stub detaches in all cases so refcounts never leak.
+
+    *agent* is the producing agent the callback was authorized for; the stub
+    attaches under it, so a call the gateway makes on the callback's behalf
+    (a browser tab, ``backend_caller_scope._tab_call_denial``) is governed by
+    the same profile.
     """
     stub_uuid = f"__app_call__{uuid.uuid4().hex[:12]}"
-    inbox = await backend.attach_stub(stub_uuid)
+    inbox = await backend.attach_stub(stub_uuid, agent=agent)
     try:
         # Own nonce per round-trip: this ephemeral stub is a distinct connection
         # from every real one, so an unnamed app-call must not land in a chat
@@ -108,8 +123,10 @@ async def _roundtrip(
                 raise asyncio.TimeoutError()
             data = await asyncio.wait_for(inbox.get(), timeout=remaining)
             msg = parse_json_object_line(data)
-            if msg is not None and msg.get("id") == frame["id"] and (
-                "result" in msg or "error" in msg
+            if (
+                msg is not None
+                and msg.get("id") == frame["id"]
+                and ("result" in msg or "error" in msg)
             ):
                 return msg
     finally:
@@ -122,9 +139,7 @@ async def _roundtrip(
         try:
             await backend.cancel_in_flight_for_stub(stub_uuid)
         except Exception:  # pragma: no cover — best-effort; detach still runs
-            logger.debug(
-                "cancel_in_flight_for_stub failed for %s", stub_uuid, exc_info=True
-            )
+            logger.debug("cancel_in_flight_for_stub failed for %s", stub_uuid, exc_info=True)
         await backend.detach_stub(stub_uuid)
 
 
@@ -154,11 +169,7 @@ async def _tools_by_name(
     }
     reply = await _roundtrip(backend, frame, caller=caller, timeout=_LIST_TIMEOUT_SECS)
     raw = reply.get("result", {}).get("tools", []) if "result" in reply else []
-    return {
-        t["name"]: t
-        for t in raw
-        if isinstance(t, dict) and isinstance(t.get("name"), str)
-    }
+    return {t["name"]: t for t in raw if isinstance(t, dict) and isinstance(t.get("name"), str)}
 
 
 def _tool_visible_to_app(tool: dict[str, Any]) -> bool:
@@ -192,9 +203,9 @@ def _agent_for_call(record: Mapping[str, Any]) -> Optional[str]:
        session or a subagent has none and every callback would be refused.
 
     The SPOOL RECORD satisfies both. ``gatewayd`` writes it at interception
-    (``Backend._fetch_and_deliver_ui``) and stamps in the agent the PRODUCING
-    STUB declared on its Register frame, which arrived over the gateway's own
-    uid socket from the stub the rewriter wrote. So the value is per call rather
+    (``Backend._fetch_and_deliver_ui``) and stamps in the agent the daemon
+    resolved for the PRODUCING STUB (``connection._declaring_agent``): one the
+    owning gateway bound to that stub's session token, else none. So the value is per call rather
     than per session — correct for a shared backend serving several agents — and
     it lives in the owner-only spool directory only gatewayd writes. No
     session-side store is consulted, which is why no class of session is left
@@ -217,8 +228,18 @@ def _agent_for_call(record: Mapping[str, Any]) -> Optional[str]:
     return agent
 
 
+#: ``_governance_denial``'s default: re-read the policy, as gatewayd must.
+RELOAD_CEILING: Any = object()
+
+
 def _governance_denial(
-    server: str, tool_name: str, session_key: str, *, agent: Optional[str] = ""
+    server: str,
+    tool_name: str,
+    session_key: str,
+    *,
+    agent: Optional[str] = "",
+    composed_ceiling: Any = RELOAD_CEILING,
+    governed_as: Optional["StartedServers"] = None,
 ) -> Optional[str]:
     """Evaluate governance (``policy ∩ profile``) for an app-originated call.
 
@@ -247,10 +268,16 @@ def _governance_denial(
     file id resolves to nothing and denies. Every other agent resolves exactly
     as before, under its own one name.
 
+    ``governed_as`` is the producing backend's own record (``Backend.governed_as``), so
+    ``mcp_servers`` judges the process that will run the call. A caller with no shared
+    process passes none, and the session's record answers.
+
     Freshness note: Plane A uses the boot-frozen ceiling on the dashboard
-    process; gatewayd is a separate daemon, so the policy is loaded per call
+    process; gatewayd is a separate daemon, so with the default
+    ``composed_ceiling`` (:data:`RELOAD_CEILING`) the policy is loaded per call
     (small JSON, app calls are user-interaction-rate). That is strictly
-    fresher, never weaker.
+    fresher, never weaker. A caller in the dashboard passes the ceiling boot
+    composed instead, ``None`` included, and nothing is re-read.
 
     Fail-closed: any evaluation error DENIES. This is the opposite polarity
     from Plane A's soft fail-open, which is backstopped by the always-on deny
@@ -267,6 +294,7 @@ def _governance_denial(
             return "cannot resolve the calling session's agent"
         # circular import: platform.governance imports gateway-adjacent modules;
         # loaded per-call (also keeps the policy read fresh). Keep lazy.
+        from kiro_crew.mcp_server_policy import tool_call_refusal
         from kiro_crew.platform.governance import (
             assert_policy_signature_satisfied,
             load_security_policy,
@@ -277,9 +305,15 @@ def _governance_denial(
             resolve_task_bound_profile,
         )
 
-        ceiling = load_security_policy()
+        # A caller in the composition process (the dashboard, for an app the KAS
+        # engine produced) hands in the ceiling boot composed, ``None`` included:
+        # it covers a companion-bundled tier this daemon's re-read cannot see, and
+        # a re-read there would replace that process's record of the ceiling in
+        # effect with a fold nobody installed.
+        ceiling = load_security_policy() if composed_ceiling is RELOAD_CEILING else composed_ceiling
         # Enforce the signature mandate on the ceiling this LIVE re-read produced —
-        # but only when it produced one. A tampered policy file must not widen an
+        # but only when it produced one. A ceiling passed in from boot was checked
+        # there already; checking it again is harmless. A tampered policy file must not widen an
         # app callback just because this path re-reads it after boot already
         # verified the original (the raise lands in the except clause below, which
         # denies — the correct polarity here).
@@ -310,6 +344,16 @@ def _governance_denial(
             decision = resolve(ceiling, profile, "mcp", f"@{server}/{tool_name}")
             if not decision.permitted:
                 return f"blocked by governance policy: {decision.reason}"
+            refused = tool_call_refusal(
+                ceiling,
+                profile,
+                f"@{server}/{tool_name}",
+                primary,
+                session_key=session_key,
+                shared=governed_as,
+            )
+            if refused is not None:
+                return f"blocked by governance policy: {refused.reason}"
         return None
     except Exception as exc:
         logger.warning("app-call governance evaluation failed; denying: %s", exc)
@@ -362,8 +406,10 @@ async def handle_app_call(pool: Any, frame: dict[str, Any]) -> dict[str, Any]:
     record_secret = record.get("callback_secret")
     if not isinstance(record_secret, str) or not record_secret:
         return _rejected(
-            "spool record has no callback capability", spool_id=spool_id,
-            server=server if isinstance(server, str) else "", tool=tool_name,
+            "spool record has no callback capability",
+            spool_id=spool_id,
+            server=server if isinstance(server, str) else "",
+            tool=tool_name,
             session_key=session_key,
         )
     # Compare BYTES, not str: ``hmac.compare_digest`` raises TypeError on a str
@@ -379,11 +425,24 @@ async def handle_app_call(pool: Any, frame: dict[str, Any]) -> dict[str, Any]:
         record_secret.encode("utf-8", "surrogatepass"),
     ):
         return _rejected(
-            "invalid app callback capability", spool_id=spool_id,
-            server=server if isinstance(server, str) else "", tool=tool_name,
+            "invalid app callback capability",
+            spool_id=spool_id,
+            server=server if isinstance(server, str) else "",
+            tool=tool_name,
             session_key=session_key,
         )
 
+    # Only a render this gateway produced is called back through it. Another
+    # host's record names a server this gateway does not serve for that
+    # session, so routing it here could reach the wrong connection.
+    if record.get("origin", SPOOL_ORIGIN_GATEWAY) != SPOOL_ORIGIN_GATEWAY:
+        return _rejected(
+            "app is not served by the gateway",
+            spool_id=spool_id,
+            server=server if isinstance(server, str) else "",
+            tool=tool_name,
+            session_key=session_key,
+        )
     if not isinstance(server, str) or not server:
         return _rejected("spool record has no server", spool_id=spool_id, tool=tool_name)
     if not isinstance(pool_digest, str) or not pool_digest:
@@ -391,20 +450,28 @@ async def handle_app_call(pool: Any, frame: dict[str, Any]) -> dict[str, Any]:
         # exact identity — deny rather than guess a backend by server name,
         # which could route the call into a co-pooled tenant's partition.
         return _rejected(
-            "spool record has no backend binding", spool_id=spool_id,
-            server=server, tool=tool_name, session_key=session_key,
+            "spool record has no backend binding",
+            spool_id=spool_id,
+            server=server,
+            tool=tool_name,
+            session_key=session_key,
         )
 
     backend = await pool.get_by_digest(pool_digest)
     if backend is None or backend.pool_key.server_name != server:
         return _rejected(
-            "producing backend no longer available", spool_id=spool_id,
-            server=server, tool=tool_name, session_key=session_key,
+            "producing backend no longer available",
+            spool_id=spool_id,
+            server=server,
+            tool=tool_name,
+            session_key=session_key,
         )
 
     audit_kw = {
-        "spool_id": spool_id, "server": server,
-        "tool": tool_name, "session_key": session_key,
+        "spool_id": spool_id,
+        "server": server,
+        "tool": tool_name,
+        "session_key": session_key,
     }
     # Originating identity for BOTH gateway-generated requests (tools/list and
     # the forwarded tools/call): a caller-aware backend scopes visibility to the
@@ -436,9 +503,7 @@ async def handle_app_call(pool: Any, frame: dict[str, Any]) -> dict[str, Any]:
     # checks against app-controlled values run with a bounded worker inside,
     # and even that bound must not be spent ON the gatewayd event loop.
     try:
-        await asyncio.to_thread(
-            validate_mcp_tool_arguments, arguments, tool.get("inputSchema")
-        )
+        await asyncio.to_thread(validate_mcp_tool_arguments, arguments, tool.get("inputSchema"))
     except ValidationError as exc:
         return _rejected(f"arguments failed schema validation: {exc}", **audit_kw)
 
@@ -452,7 +517,11 @@ async def handle_app_call(pool: Any, frame: dict[str, Any]) -> dict[str, Any]:
     # memory, so it costs no read of its own.
     denial = await asyncio.to_thread(
         lambda: _governance_denial(
-            server, tool_name, session_key, agent=_agent_for_call(record)
+            server,
+            tool_name,
+            session_key,
+            agent=_agent_for_call(record),
+            governed_as=backend.governed_as,
         )
     )
     if denial is not None:
@@ -466,7 +535,11 @@ async def handle_app_call(pool: Any, frame: dict[str, Any]) -> dict[str, Any]:
     }
     try:
         reply = await _roundtrip(
-            backend, call_frame, caller=caller, timeout=_CALL_TIMEOUT_SECS
+            backend,
+            call_frame,
+            caller=caller,
+            timeout=_CALL_TIMEOUT_SECS,
+            agent=_agent_for_call(record) or "",
         )
     except asyncio.CancelledError:
         # The tool was already dispatched to the backend; a cancellation here

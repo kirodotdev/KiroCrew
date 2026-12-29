@@ -275,6 +275,87 @@ async def test_empty_notebook_index_is_rebuilt_from_files_before_recall_answers(
     assert "index_unavailable" not in text
 
 
+@pytest.mark.asyncio
+async def test_long_history_files_never_push_answering_facts_out_of_recall(env, monkeypatch):
+    query = "What did we decide for the Zephyrine console homepage banner layout?"
+    store = await document_store(env, "")
+    filler = "Routine standup notes about unrelated chores and tickets. " * 40
+    days = [f"2026-09-{day:02d}" for day in range(10, 18)]
+    for day in days:
+        # Every query term is present, but far apart: the snippet sees one.
+        body = f"# {day}\n" + "".join(
+            f"#### {term}\n{filler}\n"
+            for term in ("zephyrine", "console", "homepage", "banner", "layout", "decide")
+        )
+        (store._history_dir / f"{day}.md").write_text(body, encoding="utf-8")
+    store.rebuild_index()
+    tier = env.tiers[""]
+    tier.set_semantic(
+        "project.zephyrine",
+        "Zephyrine console homepage banner: keep the hero card, drop the carousel FACT_ANSWER",
+        1.0,
+        "user_explicit",
+    )
+    assert tier.write_episodic(
+        "Zephyrine homepage banner layout review settled on one hero EPISODE_ANSWER",
+        importance=1.0,
+    )
+    env.state._slots["global"] = SimpleNamespace(blocks_reads=False)
+    env.metadata["dashboard:global"] = {"memory_store": "default"}
+    monkeypatch.setattr(member_memory_auth, "_request_peer_pid", lambda request: os.getpid())
+    monkeypatch.setattr(memory_member, "_RECALL_CONTEXT_CAP", 1500)
+
+    response = await memory_member.api_memory_recall(
+        request(env, query={"q": query}, session="dashboard:global", internal=True)
+    )
+    assert response.status == 200, _response_text(response)
+    retrieval = json.loads(_response_text(response))["retrieval"]
+
+    facts, episodes = retrieval["facts"], retrieval["episodes"]
+    assert any("EPISODE_ANSWER" in row["text"] for row in episodes)
+    vector = [row for row in facts if not row["id"].startswith("markdown:")]
+    notebook = [row for row in facts if row["id"].startswith("markdown:")]
+    assert any("FACT_ANSWER" in row["snippet"] for row in vector)
+    assert notebook and facts[: len(vector)] == vector
+    assert all(
+        row["recall_relevance"] < min(v["recall_relevance"] for v in vector + episodes)
+        for row in notebook
+    )
+    shown = [os.path.basename(row["id"]) for row in notebook]
+    assert shown == sorted(shown, reverse=True)
+    assert shown[0] == f"{days[-1]}.md"
+    assert retrieval["omitted_for_payload_budget"] > 0
+    # The bound dropped notebook rows only: at most five ever entered.
+    assert len(notebook) + retrieval["omitted_for_payload_budget"] <= 5
+
+
+@pytest.mark.asyncio
+async def test_short_notebook_answer_in_inflected_words_outranks_a_partial_fact(env, monkeypatch):
+    store = await document_store(env, "")
+    # Admitted by stemmed match: "decided" for "decide", "banners" for "banner".
+    store.write_projects("# Active Projects\nZephyrine homepage: we decided the banners stay")
+    store.rebuild_index()
+    env.tiers[""].set_semantic(
+        "project.zephyrine", "Zephyrine homepage owner is the web team", 1.0, "user_explicit"
+    )
+    env.state._slots["global"] = SimpleNamespace(blocks_reads=False)
+    env.metadata["dashboard:global"] = {"memory_store": "default"}
+    monkeypatch.setattr(member_memory_auth, "_request_peer_pid", lambda request: os.getpid())
+
+    response = await memory_member.api_memory_recall(
+        request(
+            env,
+            query={"q": "What did we decide for the Zephyrine homepage banner?"},
+            session="dashboard:global",
+            internal=True,
+        )
+    )
+    assert response.status == 200, _response_text(response)
+    facts = json.loads(_response_text(response))["retrieval"]["facts"]
+    assert [row["id"].startswith("markdown:") for row in facts] == [True, False]
+    assert facts[0]["recall_relevance"] == 1.0
+
+
 def test_noise_never_displaces_relevant_episode():
     payload = {
         "lessons_context": "rule " * 180,
@@ -301,9 +382,10 @@ def test_overflow_retains_navigation_and_latest_user(rig, tmp_path):
     memory.write_projects("# Paymentquartz\nTask detail")
     from kiro_crew.learn import Lesson
 
-    lessons.save(
-        Lesson(ts="2026-09-19", rule="Always retain safe behavior. " * 1500, category="knowledge")
-    )
+    # Many rules, each under the lesson length cap, together past the rule budget.
+    for i in range(100):
+        rule = f"Always retain safe behavior {i}. " * 14
+        lessons.save(Lesson(ts="2026-09-19", rule=rule, category="knowledge"))
     log = ConversationLog(base_dir=tmp_path / "log")
     log.append("dashboard:synthetic", "user", "PREVIOUS_USER_REQUEST")
     log.append("dashboard:synthetic", "assistant", "long answer " * 3000)
@@ -399,13 +481,13 @@ def test_skill_search_reads_project_bodies_only_under_the_body_cap(rig, tmp_path
     assert skills.load_skill("huge", project) is None
 
     reads: list[tuple[str, int | None]] = []
-    real_load = skills.load_skill
+    real_load = skills.load_selected_skill
 
-    def spy(key, project_dir=None, *args, **kwargs):
+    def spy(key, *args, **kwargs):
         reads.append((key, kwargs.get("max_bytes")))
-        return real_load(key, project_dir, *args, **kwargs)
+        return real_load(key, *args, **kwargs)
 
-    monkeypatch.setattr(skills, "load_skill", spy)
+    monkeypatch.setattr(skills, "load_selected_skill", spy)
     names = {m["name"] for m in skills.search_skills("quartzmill", project_dir=project)}
     context, _ = builder.build_message("quartzmill", True, project=str(project))
 
@@ -522,6 +604,7 @@ def test_a_conversation_reset_keeps_its_own_turns_out_of_the_fresh_context(rig):
     builder.conversation_log = SimpleNamespace(
         recent=lambda *args, **kwargs: [],
         read_messages=lambda *args, **kwargs: [],
+        read_newest_first=lambda _key, consume, **_kw: consume(iter([])),
         recent_with_provenance=lambda *args, **kwargs: [
             {
                 "source_thread": "this-thread",

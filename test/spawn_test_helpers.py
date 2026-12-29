@@ -10,11 +10,13 @@ rather than hard-coding the prefix, which varies with the resource profile.
 from __future__ import annotations
 
 import contextlib
+import shutil
 import signal
 import sys
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
+from kiro_crew import supervised_tree
 from kiro_crew.platform_compat import SIGKILL, kill_pid, pid_exists, pid_is_zombie
 from kiro_crew.testing.wait import wait_until
 
@@ -34,7 +36,10 @@ def strip_spawn_shim(args: Sequence[str]) -> tuple[str, ...]:
     so a ``--`` inside the command itself is never mistaken for the separator.
     """
     argv = tuple(args)
-    if len(argv) < 6 or argv[0] != sys.executable or argv[1:4] != _SHIM_FLAGS:
+    # The shim's interpreter: on Linux the program this process runs
+    # (``/proc/self/exe``), elsewhere ``sys.executable``.
+    interpreters = (sys.executable, supervised_tree.supervisor_interpreter())
+    if len(argv) < 6 or argv[0] not in interpreters or argv[1:4] != _SHIM_FLAGS:
         return argv
     index = 4  # argv[4] is the shim source string
     while index < len(argv) and argv[index] != _ARGV_SEPARATOR:
@@ -58,13 +63,20 @@ LONG_CHILD_WITH_GRANDCHILD = (
 
 
 def await_pids(pidfile: Path, budget: float = 30.0) -> tuple[int, ...]:
-    """The pids :data:`LONG_CHILD_WITH_GRANDCHILD` wrote, once it wrote them."""
-    wait_until(
-        pidfile.exists,
+    """The pids :data:`LONG_CHILD_WITH_GRANDCHILD` wrote, once they can be read.
+
+    On Windows a file that exists is not yet readable: a scanner on the runner can
+    hold the freshly renamed file for a moment, and the open is refused with a
+    sharing violation (``PermissionError``). That refusal means "not yet", like a
+    missing file, so a caller never sees it.
+    """
+    text = wait_until(
+        lambda: pidfile.read_text(encoding="utf-8"),
         timeout=budget,
-        describe=lambda: f"the build child never wrote {pidfile}",
+        ignoring=(FileNotFoundError, PermissionError),
+        describe=lambda: f"the build child never wrote a readable {pidfile}",
     )
-    return tuple(int(part) for part in pidfile.read_text(encoding="utf-8").split())
+    return tuple(int(part) for part in text.split())
 
 
 def await_gone(pid: int, budget: float = 10.0) -> bool:
@@ -88,8 +100,32 @@ def kill_leftovers(pids: Sequence[int]) -> None:
                 kill_pid(pid, SIGKILL)
 
 
-#: The signals a test interrupts its child with; a terminal hands both over at default.
-_INTERRUPT_SIGNALS = ("SIGINT", "SIGTERM")
+def plain_sleeper_argv(seconds: int) -> list[str]:
+    """A sleeping child's argv that the kernel reports back unchanged.
+
+    For a test that reads a live process's argv or name back. ``sleep`` is a plain
+    binary on macOS and most Linux hosts, but coreutils-single (Amazon Linux 2023,
+    Fedora minimal images) installs it as a
+    ``#!/usr/bin/coreutils --coreutils-prog-shebang=sleep`` script, and for a script
+    the kernel shows the interpreter's argv. This interpreter stands in there: it
+    does not re-exec on Linux. A macOS framework build does, so ``sleep`` stays the
+    choice wherever it is not a script.
+    """
+    found = shutil.which("sleep") or "/bin/sleep"
+    try:
+        with open(found, "rb") as handle:
+            script = handle.read(2) == b"#!"
+    except OSError:
+        script = True
+    if not script:
+        return [found, str(seconds)]
+    return [sys.executable, "-c", f"import time; time.sleep({seconds})"]
+
+
+#: The signals a test interrupts its child with; a terminal hands each over at default.
+#: SIGHUP is the one a run started under ``nohup`` ignores, and a POSIX shell cannot
+#: even trap a signal it was started with ignored. Windows has no SIGHUP.
+_INTERRUPT_SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP")
 
 
 @contextlib.contextmanager
@@ -98,27 +134,33 @@ def unblocked_signals() -> Iterator[None]:
 
     A child inherits the spawning thread's signal mask and keeps it across
     exec, so a signal blocked in this thread never reaches a child the test
-    means to interrupt (POSIX only). An ignored SIGINT or SIGTERM survives exec
-    the same way (a handler does not), and a child that keeps an inherited
+    means to interrupt (POSIX only). An ignored SIGINT, SIGTERM or SIGHUP survives
+    exec the same way (a handler does not), and a child that keeps an inherited
     ignore on purpose -- push_guard.py does, as ``nohup`` expects -- then never
-    takes the interrupt at all. Both are put back right after the spawn.
+    takes the interrupt at all. A suite started under ``nohup`` has SIGHUP ignored
+    in every worker, so a test that hangs a child up spawns it in here too. The
+    mask and every ignore are put back right after the spawn.
     """
     ignored = []
     for name in _INTERRUPT_SIGNALS:
-        number = getattr(signal, name)
-        if signal.getsignal(number) is signal.SIG_IGN:
+        number = getattr(signal, name, None)
+        if number is not None and signal.getsignal(number) is signal.SIG_IGN:
             ignored.append(number)
-    previous = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    # Windows has no signal mask, only dispositions.
+    masks = hasattr(signal, "pthread_sigmask")
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, []) if masks else None
     try:
         # shortcut: the worker takes these at default for the length of the spawn
         # (they were ignored, so one arriving now would end it); preexec_fn would
         # avoid that window but is unsafe in a threaded worker.
         for number in ignored:
             signal.signal(number, signal.SIG_DFL)
-        signal.pthread_sigmask(signal.SIG_SETMASK, [])
+        if masks:
+            signal.pthread_sigmask(signal.SIG_SETMASK, [])
         yield
     finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        if masks:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
         for number in ignored:
             signal.signal(number, signal.SIG_IGN)
 

@@ -89,9 +89,7 @@ def _background_width(mgr: SessionManager) -> int:
     return mgr._start_sem._value - FOREGROUND_COLD_START_RESERVE
 
 
-# --------------------------------------------------------------------------- #
 # Config surface
-# --------------------------------------------------------------------------- #
 
 
 def test_defaults_are_auto() -> None:
@@ -141,9 +139,7 @@ def test_schema_accepts_an_integer_and_auto() -> None:
         assert props[name]["type"] == ["integer", "string"]
 
 
-# --------------------------------------------------------------------------- #
 # Sizing
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -272,13 +268,13 @@ def test_gateway_boot_path_takes_no_sizing_step() -> None:
     assert "_log_session_start_sizing" not in init_services
     assert "describe_cold_start_limits" not in init_services
     assert "await self._log_session_start_sizing()" not in run
-    assert "self._schedule_session_start_sizing()" in run
+    behind = inspect.getsource(GatewayOrchestrator._start_behind_saved_chats)
+    assert "self._start_behind_saved_chats()" in run
+    assert "self._schedule_session_start_sizing()" in behind
     assert "widen_cold_start_queues()" in sizing
 
 
-# --------------------------------------------------------------------------- #
 # SessionManager._start_sem
-# --------------------------------------------------------------------------- #
 
 
 def test_session_manager_sizes_its_start_semaphore_from_config() -> None:
@@ -407,9 +403,7 @@ async def test_the_identity_sweep_drain_waits_for_every_configured_permit() -> N
     await await_until(task, timeout=5)
 
 
-# --------------------------------------------------------------------------- #
 # Runtime spawn + initialize admission
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -507,9 +501,7 @@ async def test_spawn_enters_an_admission_of_the_configured_width(
     assert seen == [5]
 
 
-# --------------------------------------------------------------------------- #
 # kirocrew doctor
-# --------------------------------------------------------------------------- #
 
 
 def test_doctor_prints_explicit_limits(capsys: pytest.CaptureFixture[str]) -> None:

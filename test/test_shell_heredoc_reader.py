@@ -7,6 +7,8 @@ The wipe is spelled so the regex rows miss it and only the floor can refuse it.
 
 from __future__ import annotations
 
+import gc
+
 import pytest
 
 from kiro_crew.security import rm_floor
@@ -90,6 +92,33 @@ class TestReader:
         pytest.param(
             f"cat <<EOF\n$(cat <<X\nyyyyyyyyyyyy\nX\n)\nEOF\nbash -c '{ROOT}'",
             id="command-after-nested-heredoc",
+        ),
+        pytest.param(f"cat <<'EOF' | sh -s \"$(true)\"\n{HOME}\nEOF", id="pipe-shell-quoted-subst"),
+        pytest.param(
+            f"cat <<'EOF' | sh -s \"`true`\"\n{HOME}\nEOF", id="pipe-shell-quoted-backtick"
+        ),
+        pytest.param(
+            f'cat <<\'EOF\' | sh -s "$(true)"\n{RM} -fr "$HOME"\nEOF',
+            id="pipe-shell-subst-home-var",
+        ),
+        pytest.param(
+            f'echo "$(cat <<\'X\' | sh -s "$(true)"\n{HOME}\nX\n)"', id="pipe-shell-subst-in-echo"
+        ),
+        pytest.param(
+            f'x="$(cat <<\'X\' | sh -s "$(true)"\n{HOME}\nX\n)"', id="pipe-shell-subst-assigned"
+        ),
+        pytest.param(
+            f"cat <<EOF\n$(cat <<'X' | sh -s \"$(true)\"\n{HOME}\nX\n)\nEOF",
+            id="pipe-shell-subst-in-unquoted-body",
+        ),
+        pytest.param(
+            f"cat <<'EOF' | sudo sh -s \"$(id -un)\"\n{HOME}\nEOF",
+            id="pipe-sudo-shell-quoted-subst",
+        ),
+        pytest.param(f"cat <<'EOF' |& sh\n{HOME}\nEOF", id="pipe-and-stderr-into-shell"),
+        pytest.param(f"cat <<'EOF' | sh -s x\n{HOME}\nEOF", id="pipe-shell-plain-arg"),
+        pytest.param(
+            f"cat <<'EOF' | grep \"$(sh)\"\n{HOME}\nEOF", id="pipe-shell-in-recipient-subst"
         ),
         # already refused before here-documents were read: kept so they stay refused
         pytest.param(f"bash -c -e '{ROOT}'", id="option-after-c"),
@@ -202,6 +231,11 @@ def test_the_floor_refuses(cmd):
         pytest.param(f"x=$((1<<2\n))\n{HOME}", id="shift-in-multiline-arith"),
         # main's reading: a ``((`` that closes as subshells keeps its heredoc
         pytest.param(f"((cat <<'EOF'\n{HOME}\nEOF\n); echo z)", id="heredoc-in-failed-arith"),
+        pytest.param(f"cat <<'EOF' | grep \"$(true)\"\n{HOME}\nEOF", id="pipe-grep-quoted-subst"),
+        pytest.param(
+            f"cat <<'EOF' | python3 \"$(echo x)\"\n{HOME}\nEOF", id="pipe-python-quoted-subst"
+        ),
+        pytest.param(f"cat <<EOF |\n$(sh)\n{HOME}\nEOF\ngrep x", id="line-end-pipe-shell-in-body"),
     ],
 )
 def test_the_floor_allows_body_data(cmd):
@@ -232,7 +266,17 @@ def test_deep_heredoc_nesting_at_the_cap_stops_at_the_walk_budget(monkeypatch):
         raised = str(exc)
     assert sum(read) <= rm_floor._WALK_BUDGET_CHARS + len(cmd)
     assert raised is not None and "budget" in raised
-    assert is_denied(cmd) is not None
+    # The gate's masked reading recurses once per heredoc level, up to the recursion
+    # limit. A finalizer the cyclic collector ran on that stack would overflow it too,
+    # so garbage left by earlier tests is collected here and the collector is paused.
+    collecting = gc.isenabled()
+    gc.collect()
+    gc.disable()
+    try:
+        assert is_denied(cmd) is not None
+    finally:
+        if collecting:
+            gc.enable()
 
 
 def test_shallow_heredoc_nesting_is_refused_by_its_content():

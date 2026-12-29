@@ -43,9 +43,7 @@ _SRC_ROOT = src_root()
 _REAL_RESOLVE = kiro_cli.resolve_kiro_cli
 
 
-# --------------------------------------------------------------------------- #
 # The shared sync pin                                                          #
-# --------------------------------------------------------------------------- #
 
 
 def _plant_shim(directory: Path) -> Path:
@@ -84,6 +82,7 @@ def shadowed_path(monkeypatch, tmp_path):
     # real one back so this is a genuine lookup over the fake host.
     monkeypatch.setattr(kiro_cli, "resolve_kiro_cli", _REAL_RESOLVE)
     monkeypatch.setattr(kiro_cli, "_MACOS_SYSTEM_DIRS", ())
+    monkeypatch.setattr(kiro_cli, "_LINUX_SYSTEM_DIRS", ())
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.delenv("KIROCREW_KIRO_BIN", raising=False)
     # The desktop app exports its bundled kiro-cli directory to every child,
@@ -142,6 +141,35 @@ class TestKnownDirsAreFenceable:
         assert self._USER_APP in dirs
         for fixed in self._FIXED:
             assert fixed not in dirs, fixed
+
+    def test_linux_searches_the_system_bin_dirs_after_the_home_ones(self) -> None:
+        """A container image installs kiro-cli in /usr/local/bin, outside PATH-free
+        pinning until these were searched: its version then read as unknown."""
+        assert kiro_cli._LINUX_SYSTEM_DIRS == ("/usr/local/bin",)
+        dirs = kiro_cli.known_kiro_cli_dirs(
+            "linux", self._ACCOUNT_ROOT, {}, include_inherited_path=False
+        )
+        home_bin = str(self._ACCOUNT_ROOT / ".local" / "bin")
+        assert dirs.index(home_bin) < dirs.index("/usr/local/bin")
+        # /usr/bin is not searched: a distro package there is found through PATH.
+        assert "/usr/bin" not in dirs
+        windows = kiro_cli.known_kiro_cli_dirs(
+            "win32", self._ACCOUNT_ROOT, {}, include_inherited_path=False
+        )
+        assert "/usr/local/bin" not in windows
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="a chmod +x shim is a POSIX shape")
+    def test_linux_pins_a_system_install_with_no_path(self, monkeypatch, tmp_path) -> None:
+        system_bin = tmp_path / "usr-local-bin"
+        shim = _plant_shim(system_bin)
+        monkeypatch.setattr(kiro_cli, "_LINUX_SYSTEM_DIRS", (str(system_bin),))
+        found = _REAL_RESOLVE(
+            platform_name="linux",
+            home=tmp_path / "empty-home",
+            environ={},
+            include_inherited_path=False,
+        )
+        assert found == str(shim)
 
 
 posix_only = pytest.mark.skipif(
@@ -210,14 +238,8 @@ class TestPinKiroCli:
         assert shim.exists()
 
 
-# --------------------------------------------------------------------------- #
 # Shared fixtures: a PATH-shadowed shim in a fake home                         #
-# --------------------------------------------------------------------------- #
-
-
-# --------------------------------------------------------------------------- #
 # cli_server._update: the `kiro-cli update` step                               #
-# --------------------------------------------------------------------------- #
 
 
 class _UpdateRun(_GitStub):
@@ -243,6 +265,16 @@ def update_checkout(monkeypatch, git_checkout):  # noqa: F811 -- pytest fixture 
 
 
 class TestUpdateKiroCliPin:
+    @pytest.fixture(autouse=True)
+    def _a_role_runs_kiro_cli(self, _floor_monkeypatch):
+        """A configured role runs kiro-cli, so the update reaches its kiro-cli step.
+
+        The default harness, KAS, runs Kiro Crew's own engine and never kiro-cli.
+        """
+        _floor_monkeypatch.setattr(
+            "kiro_crew.crewmate_harness.kiro_cli_runs_anywhere", lambda cfg: True
+        )
+
     def test_update_execs_the_pinned_absolute_path(self, monkeypatch, update_checkout) -> None:
         """argv0 is the RESOLVED path, never the bare name.
 
@@ -316,12 +348,25 @@ class TestUpdateKiroCliPin:
         assert "KIROCREW_KIRO_BIN" in capsys.readouterr().out
 
 
-# --------------------------------------------------------------------------- #
 # diagnostics._kiro_cli_version: the support-bundle probe                      #
-# --------------------------------------------------------------------------- #
 
 
 class TestDiagnosticsKiroCliPin:
+    @pytest.fixture(autouse=True)
+    def _kiro_cli_selected(self, _floor_monkeypatch):
+        """Select the Kiro CLI harness unless a test picks its own route.
+
+        The default harness, KAS, runs Kiro Crew's own engine, and the version line
+        names that engine instead of asking kiro-cli.
+        """
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+        from kiro_crew.config import KiroCrewConfig
+
+        agent = SimpleNamespace(acp_backend=ACP_BACKEND_KIRO, kas_bundle=False)
+        _floor_monkeypatch.setattr(
+            KiroCrewConfig, "load", classmethod(lambda cls: SimpleNamespace(agent=agent))
+        )
+
     @staticmethod
     def _capture(monkeypatch, stdout: str = "kiro-cli 9.9.9\n"):
         argvs: list[list[str]] = []
@@ -454,9 +499,17 @@ class TestDiagnosticsKiroCliPin:
         assert line.startswith("not installed")
         assert "kirocrew kas install" in line
 
-    def test_the_engine_line_is_not_selected_on_the_relay_route(self, monkeypatch) -> None:
-        self._route(monkeypatch, backend="kas", bundle=False)
+    def test_the_engine_line_is_not_selected_on_the_kiro_cli_harness(self, monkeypatch) -> None:
+        self._route(monkeypatch, backend="", bundle=False)
         assert diagnostics._kas_engine_version() == "not selected"
+
+    def test_a_saved_kas_bundle_off_still_selects_the_engine_line(self, monkeypatch) -> None:
+        """``agent.kas_bundle`` is ignored: KAS always runs Kiro Crew's own engine."""
+        from kiro_crew.agent_sdk import kas_bundle
+
+        self._route(monkeypatch, backend="kas", bundle=False)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: None)
+        assert diagnostics._kas_engine_version().startswith("not installed")
 
     @posix_only
     def test_probe_never_runs_a_path_shadowed_shim(self, shadowed_path, monkeypatch) -> None:
@@ -473,9 +526,7 @@ class TestDiagnosticsKiroCliPin:
         assert "KIROCREW_KIRO_BIN" in line
 
 
-# --------------------------------------------------------------------------- #
 # Structural guard: no bare-name kiro-cli spawn anywhere under src/kiro_crew   #
-# --------------------------------------------------------------------------- #
 
 _SPAWN_FUNCS = {
     "run",
@@ -497,12 +548,7 @@ _BARE_NAME_CONSTANTS = {"KIRO_CLI_BIN", "KIRO_CLI_NAME"}
 #: exposure the pin closes — an unattended or click-reachable spawn — does not
 #: apply. Shrink-only: a fixed site must be deleted here or the test fails,
 #: and a new site anywhere is refused outright.
-_KNOWN_INTERACTIVE_SITES = frozenset(
-    {
-        # `kirocrew setup` prerequisite notice: which(KIRO_CLI_BIN), no spawn.
-        "cli_setup.py::_ensure_prerequisites",
-    }
-)
+_KNOWN_INTERACTIVE_SITES: frozenset[str] = frozenset()
 
 
 def _spells_bare_name(node: ast.AST) -> bool:

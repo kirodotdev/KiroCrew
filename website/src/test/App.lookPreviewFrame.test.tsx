@@ -12,7 +12,7 @@
  * DOES open, so the assertion is not vacuous.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 
 const themeState = {
@@ -22,7 +22,6 @@ const themeState = {
   // First run NOT finished: outside the frame this opens the Customize tour.
   onboarded: false,
   importOnboarded: true,
-  privacyAcked: true,
   themeBootReady: true,
   themeBootRead: true,
   themes: [],
@@ -32,7 +31,7 @@ const themeState = {
   setTheme: vi.fn(),
   markOnboarded: vi.fn(),
   markImportOnboarded: vi.fn(),
-  markPrivacyAcked: vi.fn(),
+
   setColorTheme: vi.fn(),
   setMode: vi.fn(),
 }
@@ -58,14 +57,20 @@ vi.mock('../pages/KiroCrewAgentsPage', () => ({ default: () => null }))
 
 import { renderWithProviders } from './helpers'
 import App from '../App'
+import { api } from '../api/client'
+import { store } from '../store'
+import { selectSlotListComplete, selectSlotListLoading, sseConnected } from '../store/dashboardSlice'
+import { showPreviewList } from '../store/shortList'
+import { LOOK_PREVIEW_SLOT_KEY } from '../utils/lookPreviewFixtures'
 
 beforeEach(() => {
   localStorage.clear()
   localStorage.setItem('mc-import-onboarded', '1')
-  localStorage.setItem('mc-privacy-acked', '1')
+  // The owner's tab: first run is owed to it (`useViewerIsNotOwner`).
+  vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
 })
 
-afterEach(() => { frame.on = false })
+afterEach(() => { frame.on = false; vi.restoreAllMocks() })
 
 describe('App inside the look-preview frame', () => {
   it('mounts no launch dialog, even with first run still owed', async () => {
@@ -74,6 +79,23 @@ describe('App inside the look-preview frame', () => {
     await screen.findByTestId('chat-page')
     expect(screen.queryAllByRole('dialog')).toHaveLength(0)
     expect(screen.queryByText('Pick your look')).toBeNull()
+  })
+
+  it('shows the demo session at once, on the page and once its socket is open, and nothing loads', async () => {
+    frame.on = true
+    const before = store.getState().dashboard
+    expect(before.slots).toEqual([])
+    renderWithProviders(<App />, { route: '/chat', store })
+    const shown = () => {
+      const state = store.getState()
+      return [state.dashboard.slots.map(s => s.key), selectSlotListLoading(state)]
+    }
+    expect(shown()).toEqual([[LOOK_PREVIEW_SLOT_KEY], false])
+    // The gateway's own list never comes in here: its first frame puts the demo back.
+    act(() => { store.dispatch(sseConnected()) })
+    act(() => { showPreviewList(store.dispatch) })
+    expect(shown()).toEqual([[LOOK_PREVIEW_SLOT_KEY], false])
+    expect(selectSlotListComplete(store.getState())).toBe(true)
   })
 
   it('outside the frame the same boot opens the first-run chapter (the control)', async () => {

@@ -247,6 +247,28 @@ function looksLikePath(token: string): boolean {
 /** Which tier answers this word, or `none` when the menu stays shut. */
 export type CompletionMode = 'path' | 'command' | 'none'
 
+/* The limits `terminal_commands.parse_argv` applies to a command-tier argv.
+ * `test_terminal_commands.py` reads these lines and fails if they drift from the
+ * server's, so keep each on its own line in this shape. */
+const ARGV_MAX_WORDS = 24
+const ARGV_MAX_WORD_LEN = 256
+const COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/
+
+/**
+ * Whether the server will take `argv` as command-tier context.
+ *
+ * The server answers any other argv with 400 `terminal_invalid_argv`, so asking
+ * would turn normal typing (`./gradlew bui`, `FOO=1 gh`, a long `docker run`)
+ * into a refusal in the audit trail and still offer nothing. argv[0] must be a
+ * bare command name, because the server resolves it on PATH and never runs a
+ * path. Lengths count code points, as Python's `len` does.
+ */
+export function isProbeArgv(argv: readonly string[]): boolean {
+  if (argv.length === 0 || argv.length > ARGV_MAX_WORDS) return false
+  if (argv.some(w => !isSafeName(w) || [...w].length > ARGV_MAX_WORD_LEN)) return false
+  return COMMAND_NAME.test(argv[0])
+}
+
 /**
  * The tier that owns the word at the cursor.
  *
@@ -261,14 +283,17 @@ export type CompletionMode = 'path' | 'command' | 'none'
  *                previously produced nothing at all: `gh pr cre⎸`, `git ⎸`,
  *                `docker --⎸`.
  *  - `none`    — no command word yet (completing the command NAME is out of
- *                scope; that needs a PATH-wide executable scan), or a shell
- *                expansion the tokenizer must not touch.
+ *                scope; that needs a PATH-wide executable scan), a shell
+ *                expansion the tokenizer must not touch, or an `argv` (from
+ *                `commandArgv`) the server would refuse (`isProbeArgv`).
  *
  * A flag word reaches `command` but never `path`: a path listing for `-` is
  * meaningless, which is why `shouldComplete` rejects it and why that rejection is
  * NOT inherited here.
  */
-export function completionMode(token: string, command: string): CompletionMode {
+export function completionMode(
+  token: string, command: string, argv: readonly string[],
+): CompletionMode {
   if (shouldComplete(token, command)) return 'path'
   if (command === '') return 'none'
   if (token.startsWith('$') || token.startsWith('`')) return 'none'
@@ -277,6 +302,7 @@ export function completionMode(token: string, command: string): CompletionMode {
   // tool that has no completion protocol.
   if (PATH_COMMANDS.has(command)) return 'none'
   if (looksLikePath(token)) return 'none'
+  if (!isProbeArgv(argv)) return 'none'
   return 'command'
 }
 

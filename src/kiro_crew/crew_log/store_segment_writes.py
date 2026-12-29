@@ -2,10 +2,10 @@
 
 ``_append_line`` and ``_append_lines`` write and fsync through ``_write_then_sync``, which
 puts the previous size back when the write or the sync fails (``_rollback_append``).
-``_truncate`` -- and ``_truncate_now``, for a caller that already declared the cut --
-drops a torn tail, the store's only mutation of written bytes. Each of those cuts is
-declared on the cut counter before the bytes move. A new way bytes reach a segment goes
-here.
+``_publish_segment`` starts a later segment, whole or not at all. ``_truncate`` -- and
+``_truncate_now``, for a caller that already declared the cut -- drops a torn tail, the
+store's only mutation of written bytes. Each of those cuts is declared on the cut counter
+before the bytes move. A new way bytes reach a segment goes here.
 """
 
 from __future__ import annotations
@@ -15,8 +15,9 @@ import os
 import threading
 from pathlib import Path
 
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.crew_log.errors import CrewLogError, IndeterminateAppend
-from kiro_crew.crew_log.store_cuts import _close_cut, _note_cut_if_shorter
+from kiro_crew.crew_log.store_cuts import _close_cut, _note_cut_if_shorter, _open_cut
 from kiro_crew.crew_log.store_paths import _mkdir_private
 from kiro_crew.owner_only_files import owner_only_opener
 
@@ -54,6 +55,41 @@ def _append_lines(path: Path, lines: "list[str]", *, needs_newline: bool) -> Non
     prefix = "\n" if needs_newline else ""
     body = "".join(f"{line}\n" for line in lines)
     _write_then_sync(path, f"{prefix}{body}".encode())
+
+
+def _publish_segment(path: Path, header: bytes, lines: "list[str]") -> None:
+    """Create the segment *path* holding *header* and *lines*, whole or not at all.
+
+    A new segment appears by rename with its header AND its first entries already in
+    it, so no reader or later open ever sees a segment with no entry: its seq would
+    read as 0 and the next append would reuse one. *header* repeats another segment's
+    first line byte for byte. If syncing the directory fails, remove the new segment
+    and sync its removal before returning the error. If either rollback step fails, report
+    :class:`IndeterminateAppend` with the bytes that may remain.
+    """
+    _mkdir_private(path.parent)
+    body = header + b"\n" + "".join(f"{line}\n" for line in lines).encode()
+    atomic_write(path, body, fsync=True, mode=0o600)
+    try:
+        fsync_dir(path.parent)
+    except OSError as exc:
+        try:
+            path.unlink()
+        except OSError as undo:
+            _note_residue(path, -1, body)
+            raise IndeterminateAppend(
+                f"directory sync for {path.name} failed ({exc}) and unlink failed ({undo})",
+                written=body,
+            ) from exc
+        try:
+            fsync_dir(path.parent)
+        except OSError as undo:
+            _note_residue(path, -1, body)
+            raise IndeterminateAppend(
+                f"directory sync for {path.name} failed ({exc}) and syncing the unlink failed ({undo})",
+                written=body,
+            ) from exc
+        raise
 
 
 def _write_then_sync(path: Path, blob: bytes) -> None:
@@ -133,21 +169,40 @@ def _note_residue(path: Path, offset: int, blob: bytes) -> None:
             _RESIDUE.pop(next(iter(_RESIDUE)))
 
 
-def _settle_residue(path: Path) -> None:
+def _settle_residue(path: Path) -> bool:
     """Undo *path*'s leftover failed-append bytes, if any. The unit's lock is held.
 
     A retry of an :class:`IndeterminateAppend` would otherwise write the same entries a
-    second time under new seqs. A cut that raises keeps the entry for the next try.
+    second time under new seqs. Return True if the whole segment was removed. A failed
+    rollback keeps the residue for the next try.
     """
     with _RESIDUE_LOCK:
         residue = _RESIDUE.get(path)
-    if residue is not None:
-        _undo_residue(path, *residue)
-        with _RESIDUE_LOCK:
-            _RESIDUE.pop(path, None)
+    if residue is None:
+        return False
+    removed = _undo_residue(path, *residue)
+    with _RESIDUE_LOCK:
+        _RESIDUE.pop(path, None)
+    return removed
 
 
-def _undo_residue(path: Path, offset: int, marks: "tuple[tuple[int, bytes], ...]") -> None:
+def _rollback_pending(path: Path) -> bool:
+    """Whether *path* is a rolled segment whose failed publish is still waiting to be removed."""
+    with _RESIDUE_LOCK:
+        residue = _RESIDUE.get(path)
+    return residue is not None and residue[0] < 0
+
+
+def _sync_residue_unlink(path: Path) -> None:
+    try:
+        fsync_dir(path.parent)
+    except OSError as exc:
+        raise IndeterminateAppend(
+            f"could not sync removal of {path.name}: {exc}", written=b""
+        ) from exc
+
+
+def _undo_residue(path: Path, offset: int, marks: "tuple[tuple[int, bytes], ...]") -> bool:
     """Finish the rollback an :class:`IndeterminateAppend` could not do. Lock held.
 
     Cuts *path* back to *offset* only when everything after *offset* is the failed
@@ -161,10 +216,27 @@ def _undo_residue(path: Path, offset: int, marks: "tuple[tuple[int, bytes], ...]
     try:
         size = path.stat().st_size
     except FileNotFoundError:
-        return
+        if offset < 0:
+            _sync_residue_unlink(path)
+        return False
+    if offset < 0:
+        # A rename published the whole segment. Never remove a prefix or a replacement.
+        if (
+            marks
+            and size == marks[-1][0]
+            and hashlib.sha256(path.read_bytes()).digest() == marks[-1][1]
+        ):
+            _open_cut(path.parent)
+            try:
+                path.unlink()
+            finally:
+                _close_cut(path.parent)
+            _sync_residue_unlink(path)
+            return True
+        return False
     held = size - offset
     if held <= 0 or not marks or held > marks[-1][0]:
-        return
+        return False
     end, want = 0, b""
     for mark_end, mark_digest in marks:
         if mark_end > held:
@@ -175,10 +247,11 @@ def _undo_residue(path: Path, offset: int, marks: "tuple[tuple[int, bytes], ...]
         ours = handle.read(held)
     # A PARTIAL write counts too: its complete lines would survive the torn-tail repair.
     if end and hashlib.sha256(ours[:end]).digest() != want:
-        return
+        return False
     if b"\n" in ours[end:]:
-        return
+        return False
     _truncate(path, offset)
+    return False
 
 
 def _rollback_append(path: Path, size: int) -> None:

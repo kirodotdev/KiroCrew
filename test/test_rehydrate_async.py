@@ -33,6 +33,8 @@ class _Log:
     """Conversation-log stub that records which thread read from it."""
 
     def __init__(self, meta: dict | None, messages: list[dict] | None) -> None:
+        #: No folder of transcripts: an execution record is read from the session's own file.
+        self._dir = None
         self._meta = meta
         self._messages = messages or []
         self.read_threads: list[str] = []
@@ -41,6 +43,9 @@ class _Log:
     def get_metadata(self, key: str) -> dict | None:
         self.read_threads.append(threading.current_thread().name)
         return self._meta
+
+    def delete_in_flight(self, key: str) -> bool:
+        return False
 
     def read_messages_chained(self, key: str) -> list[dict]:
         self.read_threads.append(threading.current_thread().name)
@@ -317,7 +322,7 @@ def test_prefetch_reuses_a_callers_model_map() -> None:
 # predates #895 — but a class of defect fixed at two of three prefetch-then-apply
 # call sites just returns through the third, so the guard is folded in here too.
 # Its three production callers (the Slack gateway's AutoNudge dashboard fire, the
-# spec-builder route, and the issue-radar crew runtime) already handle a ``None``
+# app SDK's ``restore``, and the issue-radar crew runtime) already handle a ``None``
 # return, which is what a refusal looks like.
 
 

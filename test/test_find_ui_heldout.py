@@ -19,9 +19,16 @@ import pytest
 from kiro_crew import ui_index
 
 
-@pytest.fixture(autouse=True)
-def _fresh_cache(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.fixture(autouse=True, scope="module")
+def _fresh_cache() -> None:
+    # Once per module: the cache is keyed on the index file's path, mtime and size,
+    # so a stale entry from another file is re-read anyway, and nothing here writes
+    # to a loaded index. Clearing it per test re-parsed the index for every case.
     ui_index._cache.update(key=None, index=None)
+
+
+@pytest.fixture(autouse=True)
+def _no_auto_tier(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # The committed tiers only, whatever dashboard build this checkout has:
     # the build-time auto tier is pinned in test_find_ui_auto.py.
     _floor_monkeypatch.setattr(ui_index, "AUTO_INDEX_PATH", tmp_path / "no-auto-tier.json")
@@ -83,9 +90,9 @@ def test_held_out_beginner_wording_reaches_its_place(query: str, lang: str, targ
     assert d["ambiguous"] is False, _ids(d)
 
 
-def test_sending_a_picture_names_the_desktop_menu_row_and_the_touch_picker() -> None:
+def test_sending_a_picture_names_the_plus_menu_and_its_upload_row() -> None:
     d = ui_index.find_ui("How do I send a picture?", "en")
-    assert set(_ids(d)[:2]) == {"composer.add-menu.upload", "composer.attach-files"}
+    assert _ids(d)[0] == "composer.add-menu.upload", _ids(d)
 
 
 # ------------------------------------------------------------ contrastive pairs

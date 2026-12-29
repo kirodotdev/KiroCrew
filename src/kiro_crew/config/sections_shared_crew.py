@@ -12,14 +12,11 @@ An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the fa
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew.config.fields import _meta, _safe_bool, _safe_dict, _safe_int
 from kiro_crew.config.sections_defaults import SectionReader
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 #: Bounds for every integer knob, ``(lo, hi)``. A value outside is clamped.
 SHARED_CREW_BOUNDS: dict[str, tuple[int, int]] = {
@@ -27,6 +24,7 @@ SHARED_CREW_BOUNDS: dict[str, tuple[int, int]] = {
     "crew_concurrency": (0, 1024),
     "typing_idle_seconds": (3, 60),
     "ssm_port": (1024, 65535),
+    "tailnet_direct_https_port": (1024, 65535),
 }
 
 
@@ -64,8 +62,8 @@ class SharedCrewConfig:
         default=0,
         metadata=_meta(
             "Active Work Crew-Wide",
-            "Root executions the whole Crew runs at once. 0 uses the session start "
-            "gate's automatic width for this host." + SHARED_CREW_NEEDS_PREVIEW_HELP,
+            "Tasks the whole Crew runs at once. 0 means no Crew-wide limit."
+            + SHARED_CREW_NEEDS_PREVIEW_HELP,
         ),
     )
     containment_enabled: bool = field(
@@ -99,6 +97,25 @@ class SharedCrewConfig:
             "decides who can reach it. Never binds any other address. Off keeps the "
             "loopback-only listener. A value that is not true or false reads as "
             "off." + SHARED_CREW_NEEDS_PREVIEW_HELP,
+            restart=True,
+        ),
+    )
+    tailnet_direct_https_port: int = field(
+        default=0,
+        metadata=_meta(
+            "Direct Tailnet HTTPS Port",
+            "Off at 0. From 1024 to 65535 (any other value reads as off), with the Direct "
+            "Tailnet Link on: also "
+            "listen at this port over HTTPS on this machine's own Tailscale "
+            "addresses, with the certificate Tailscale issues for this machine's "
+            "MagicDNS name (`tailscale cert`; HTTPS must be enabled for the "
+            "tailnet). Everyone is admitted exactly as on the plain listener, by "
+            "Tailscale naming the connection's own peer, so it works the same on "
+            "macOS, Linux and Windows. Open https://<machine>.<tailnet>.ts.net:<port>/. "
+            "A port equal to the dashboard's own port, or one that cannot be bound, "
+            "leaves it off, as does a port `tailscale serve` already uses. On Linux "
+            "`tailscale cert` needs root or `tailscale set --operator=$USER`."
+            + SHARED_CREW_NEEDS_PREVIEW_HELP,
             restart=True,
         ),
     )
@@ -155,9 +172,9 @@ PRINCIPAL_MEMORY_MAX_MB = 24576
 PRINCIPAL_TASKS_MAX = 8192
 CREW_CPU_QUOTA_PERCENT = 2400
 
-#: The boolean knobs read with ``_safe_bool``. ``tailnet_direct`` is a boolean
-#: read fail-narrow on its own; every other field is an integer bounded by
-#: SHARED_CREW_BOUNDS.
+#: The boolean knobs read with ``_safe_bool``. The exposure switches in
+#: SHARED_CREW_EXPOSURE_FLAGS are booleans read fail-narrow on their own; every
+#: other field is an integer bounded by SHARED_CREW_BOUNDS.
 SHARED_CREW_FLAGS = ("admission_enabled", "containment_enabled", "hard_limits")
 #: Flags that widen what can reach this machine. A value that is not a boolean
 #: reads as False, so a typo can only narrow exposure.
@@ -172,6 +189,10 @@ def shared_crew_config_from(raw: object) -> SharedCrewConfig:
     integer is clamped into :data:`SHARED_CREW_BOUNDS`, so a hand edit can narrow
     or widen a limit but never disable one.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     data = _safe_dict(raw)
     section = SectionReader(SharedCrewConfig, data)
     values: dict[str, Any] = {}
@@ -183,7 +204,7 @@ def shared_crew_config_from(raw: object) -> SharedCrewConfig:
             continue
         raw = data.get(name)
         if not isinstance(raw, bool):
-            logger.warning(
+            _warn_agent_field_once(
                 "config: 'dashboard.shared_crew.%s' is not true or false (got %s); "
                 "reading it as false",
                 name,
@@ -191,9 +212,41 @@ def shared_crew_config_from(raw: object) -> SharedCrewConfig:
             )
         values[name] = raw is True
     for name in SHARED_CREW_BOUNDS:
+        if name == "tailnet_direct_https_port":
+            continue
         lo, hi = SHARED_CREW_BOUNDS[name]
         values[name] = section.read(name, _safe_int, lo, hi)
+    values["tailnet_direct_https_port"] = _listener_port(data.get("tailnet_direct_https_port"))
     return SharedCrewConfig(**values)
+
+
+def _listener_port(raw: object) -> int:
+    """The HTTPS port as written: ``0`` (off) or within its bounds, else off.
+
+    A listener port that is out of range is not the nearest valid one, so it is not
+    clamped the way a limit is. A missing or non-integer value is off too.
+    """
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+    lo, hi = SHARED_CREW_BOUNDS["tailnet_direct_https_port"]
+    if raw is None:
+        return 0
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        _warn_agent_field_once(
+            "config: 'dashboard.shared_crew.tailnet_direct_https_port' must be an integer; "
+            "leaving it off"
+        )
+        return 0
+    if raw == 0 or lo <= raw <= hi:
+        return raw
+    _warn_agent_field_once(
+        "config: 'dashboard.shared_crew.tailnet_direct_https_port' is %d, outside 0 or "
+        "%d to %d; leaving it off",
+        raw,
+        lo,
+        hi,
+    )
+    return 0
 
 
 @dataclass(frozen=True)
@@ -224,11 +277,22 @@ class EffectiveLimits:
         return {name: getattr(self, name) for name in self.__dataclass_fields__}
 
 
-def effective_limits(cfg: SharedCrewConfig, *, auto_crew_concurrency: int) -> EffectiveLimits:
-    """Resolve *cfg* against the host's automatic Crew width.
+#: What ``crew_concurrency == 0`` resolves to: the knob's own ceiling, so no
+#: Crew-wide limit binds before each person's own. A running turn mostly waits on
+#: the model; what a host cannot afford is many runtimes starting at once, and the
+#: session start gate and the subagent memory guard already bound that. Sizing
+#: this from the start gate's width (2 on a laptop) would let the whole Crew run
+#: only two turns, so a third message would wait out the queue expiry behind them.
+NO_CREW_LIMIT = SHARED_CREW_BOUNDS["crew_concurrency"][1]
 
-    ``crew_concurrency == 0`` takes *auto_crew_concurrency* (the session start
-    gate's own automatic value), subagents get twice the resolved Crew width,
+
+def effective_limits(
+    cfg: SharedCrewConfig, *, auto_crew_concurrency: int = NO_CREW_LIMIT
+) -> EffectiveLimits:
+    """Resolve *cfg*'s ``auto`` values.
+
+    ``crew_concurrency == 0`` takes *auto_crew_concurrency* (:data:`NO_CREW_LIMIT`
+    unless a caller sizes it), subagents get twice the resolved Crew width,
     and a per-person limit is never wider than the Crew's. The limits that are
     not knobs come from this module's constants.
     """
@@ -294,6 +358,7 @@ def load_shared_crew_config() -> SharedCrewConfig:
 
 __all__ = [
     "EffectiveLimits",
+    "NO_CREW_LIMIT",
     "SHARED_CREW_BOUNDS",
     "SHARED_CREW_EXPOSURE_FLAGS",
     "SHARED_CREW_FLAGS",

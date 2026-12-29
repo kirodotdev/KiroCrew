@@ -142,3 +142,41 @@ async def test_malformed_requests_are_rejected_before_synthesis(voice_app, monke
             "body_not_object" if isinstance(body, list) else "voice_invalid_request"
         )
     synth.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["system", "polly"])
+@pytest.mark.parametrize("text", ["[OPTIONS: Yes | No]", "🎉", "✅"])
+async def test_text_with_nothing_to_speak_settles_without_a_provider(
+    voice_app, monkeypatch, provider, text
+):
+    """An auto-speak tail with no words left settles; it is not a provider failure."""
+    app, state = voice_app
+    chat_voice._vc.provider = provider
+    provider_calls: list[str] = []
+
+    async def synth(spoken, *_args, **_kwargs):
+        provider_calls.append(spoken)
+
+    async def stream(spoken, *_args, **_kwargs):
+        provider_calls.append(spoken)
+        for chunk in ():
+            yield chunk
+
+    async def engine_present():
+        return ("espeak-ng", "espeak-ng")
+
+    monkeypatch.setattr(chat_voice, "synthesize_speech", synth)
+    monkeypatch.setattr(chat_voice, "streaming_voice_reply", stream)
+    monkeypatch.setattr(chat_voice, "resolve_system_tts_async", engine_present)
+    monkeypatch.setattr(chat_voice, "resolve_polly_cli", lambda: "aws")
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post(
+            "/api/voice/synthesize",
+            json={"text": text, "slot": "s1", "request_id": "request-1"},
+        )
+        frames = [call.args for call in state.broadcast_ws.call_args_list]
+        assert response.status == 200, f"answered {response.status}, frames {frames}"
+        assert await response.json() == {"ok": True, "chunks": 0, "request_id": "request-1"}
+    assert frames == [("voice_complete", {"slot": "s1", "request_id": "request-1", "chunks": 0})]
+    assert provider_calls == []

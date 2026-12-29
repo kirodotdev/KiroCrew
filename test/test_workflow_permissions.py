@@ -211,6 +211,14 @@ class TestReleasePermissions:
             "id-token": "write",
             "attestations": "write",
         }
+        # Helm chart lane: the same ghcr.io push + in-lane provenance shape,
+        # scoped to this caller job, never contents:write.
+        assert _permission_block(lines, "  publish-helm:") == {
+            "contents": "read",
+            "packages": "write",
+            "id-token": "write",
+            "attestations": "write",
+        }
         # The three macOS callers (universal + one per single arch) grant the
         # same three: each notarize job attests its own shipping DMG.
         for job in (

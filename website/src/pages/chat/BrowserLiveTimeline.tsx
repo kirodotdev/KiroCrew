@@ -163,7 +163,6 @@ export const ReplayTimeline = memo(function ReplayTimeline({ rec, player, live, 
   // Re-render on a language switch: memo() would otherwise keep the old copy.
   useLanguageGeneration()
   const { duration } = player
-  const pct = (ms: number) => (duration > 0 ? (ms / duration) * 100 : 0)
   const trackRef = useRef<HTMLDivElement>(null)
   const [trackW, setTrackW] = useState(0)
   useEffect(() => {
@@ -176,7 +175,6 @@ export const ReplayTimeline = memo(function ReplayTimeline({ rec, player, live, 
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-  const groups = clusterMarkers(rec.events.map((_, i) => (pct(offsetOf(rec, i)) / 100) * Math.max(trackW, 1)), trackW > 0 ? MARKER_GAP_PX : 0)
   const step = currentStep(rec, player.t)
   const ended = !player.playing && duration > 0 && player.t >= duration
   const playLabel = player.playing
@@ -185,36 +183,7 @@ export const ReplayTimeline = memo(function ReplayTimeline({ rec, player, live, 
   return (
     <div className="px-3 pt-1.5 pb-2 border-t border-border" data-testid="browser-replay-timeline">
       <div ref={trackRef} className="relative h-8">
-        {groups.map(group => {
-          const i = group[0]
-          const e = rec.events[i]
-          const more = group.length - 1
-          const on = group.includes(step)
-          return (
-            <button
-              key={e.id}
-              type="button"
-              tabIndex={-1}
-              className={`absolute top-0 -translate-x-1/2 grid place-items-center rounded-[5px] cursor-pointer border-0 p-0 ${on ? 'ring-2 ring-text-strong' : ''}`}
-              style={{ left: `${pct(offsetOf(rec, i))}%` }}
-              onClick={() => onSeekStep(offsetOf(rec, i))}
-              title={`${clockLabel(offsetOf(rec, i))} · ${eventLabel(e)}`}
-              aria-label={more > 0
-                ? i18nT('pages.chat.browserLiveStage.jump_to_steps', { n: i + 1, label: eventLabel(e), count: more })
-                : i18nT('pages.chat.browserLiveStage.jump_to_step', { n: i + 1, label: eventLabel(e) })}
-              data-testid="browser-replay-marker"
-              data-op={e.op}
-              data-count={group.length}
-            >
-              <OpIcon op={e.op} size={11} />
-              {more > 0 && (
-                <span aria-hidden="true" className="absolute -top-1.5 -right-2 rounded-full bg-text-strong px-1 text-[9px] leading-[13px] text-bg tabular-nums">
-                  {fmtNumber(group.length)}
-                </span>
-              )}
-            </button>
-          )
-        })}
+        <ReplayMarkers rec={rec} duration={duration} trackW={trackW} step={step} onSeekStep={onSeekStep} />
         <input
           type="range"
           min={0}
@@ -263,6 +232,53 @@ export const ReplayTimeline = memo(function ReplayTimeline({ rec, player, live, 
       </div>
     </div>
   )
+})
+
+/**
+ * The scrubber's markers. Its own memo: the head moves on every tick, and the
+ * markers change only with the recording, the track's width, the step the head
+ * is on and the language.
+ */
+const ReplayMarkers = memo(function ReplayMarkers({ rec, duration, trackW, step, onSeekStep }: {
+  rec: Recording
+  duration: number
+  trackW: number
+  step: number
+  onSeekStep: (offset: number) => void
+}) {
+  useLanguageGeneration()
+  const pct = (ms: number) => (duration > 0 ? (ms / duration) * 100 : 0)
+  const groups = clusterMarkers(rec.events.map((_, i) => (pct(offsetOf(rec, i)) / 100) * Math.max(trackW, 1)), trackW > 0 ? MARKER_GAP_PX : 0)
+  return groups.map(group => {
+    const i = group[0]
+    const e = rec.events[i]
+    const more = group.length - 1
+    const on = group.includes(step)
+    return (
+      <button
+        key={e.id}
+        type="button"
+        tabIndex={-1}
+        className={`absolute top-0 -translate-x-1/2 grid place-items-center rounded-[5px] cursor-pointer border-0 p-0 ${on ? 'ring-2 ring-text-strong' : ''}`}
+        style={{ left: `${pct(offsetOf(rec, i))}%` }}
+        onClick={() => onSeekStep(offsetOf(rec, i))}
+        title={`${clockLabel(offsetOf(rec, i))} · ${eventLabel(e)}`}
+        aria-label={more > 0
+          ? i18nT('pages.chat.browserLiveStage.jump_to_steps', { n: i + 1, label: eventLabel(e), count: more })
+          : i18nT('pages.chat.browserLiveStage.jump_to_step', { n: i + 1, label: eventLabel(e) })}
+        data-testid="browser-replay-marker"
+        data-op={e.op}
+        data-count={group.length}
+      >
+        <OpIcon op={e.op} size={11} />
+        {more > 0 && (
+          <span aria-hidden="true" className="absolute -top-1.5 -right-2 rounded-full bg-text-strong px-1 text-[9px] leading-[13px] text-bg tabular-nums">
+            {fmtNumber(group.length)}
+          </span>
+        )}
+      </button>
+    )
+  })
 })
 
 export const ReplayStepList = memo(function ReplayStepList({ rec, current, onSeekStep, className }: {

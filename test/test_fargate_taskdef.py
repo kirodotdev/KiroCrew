@@ -237,10 +237,7 @@ _CONTAINER = (
     pathlib.Path(__file__).resolve().parents[1]
     / "src"
     / "kiro_crew"
-    / "apps"
-    / "builtins"
-    / "aws_control"
-    / "crew"
+    / "crew_image"
     / "runtime"
     / "container"
 )
@@ -579,10 +576,7 @@ def test_the_scheme_actually_participates_in_the_key(monkeypatch):
 #: installed layout where ``kiro_crew`` is absent, so it may not be importable at all.
 _CONTAINER_CONFIG = (
     pathlib.Path(td.__file__).parents[2]
-    / "apps"
-    / "builtins"
-    / "aws_control"
-    / "crew"
+    / "crew_image"
     / "runtime"
     / "container"
     / "common"

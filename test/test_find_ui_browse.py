@@ -20,6 +20,7 @@ pins it): every mapped location below is generated or curated.
 
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 from typing import Any
@@ -224,7 +225,7 @@ TASK_LOCATION: dict[str, str] = {
     "Session folders": "sessions.create-menu.new-folder",
     "Close session": "sessions.row-close",
     "Stop generation": "composer.stop",
-    "Attach file": "composer.attach-files",
+    "Attach file": "composer.add-menu",
     "Session model picker": "chat.model-picker",
     "Context usage": "composer.context-usage",
     "Create Bot": "members.new",
@@ -243,7 +244,7 @@ TASK_LOCATION: dict[str, str] = {
     "Add MCP server": "mcp.add-server",
     "MCP server status": "mcp.servers-view",
     "Telegram connection": "settings.sub.channels.telegram",
-    "UI language": "setting:display.language",
+    "UI language": "setting:general.language",
     "Theme": "setting:display.mode",
     "Response verbosity": "setting:chat.response-verbosity",
     "Approval mode": "settings.sub.security.approval",
@@ -267,7 +268,8 @@ TASK_LOCATION: dict[str, str] = {
     "Artifact comments": "artifacts.detail.comments",
     # Indexed, but in a RELATED area of the one the corpus names (the listing
     # names that area under `related`): Settings -> Customize, Connections ->
-    # Settings (its Agent Harness tab holds the model sign-in), Shell -> Sessions (the
+    # Settings (its Agent Harness tab holds the model provider sign-in, its Kiro
+    # account tab the Kiro sign-in), Shell -> Sessions (the
     # built-in browser is a view of a chat's side panel, not shell chrome).
     "Install skill": "skills.add",
     "Provider authentication": "settings.tab.agent",
@@ -322,6 +324,19 @@ def _reachable(area: str, lang: str) -> set[str]:
     return ids
 
 
+@functools.lru_cache(maxsize=None)
+def _recall_reach(area: str, lang: str) -> frozenset[str]:
+    """:func:`_reachable` once per ``(area, lang)`` for the recall params below.
+
+    Over a hundred ``(task, lang)`` params share a few dozen areas, and each listing is
+    a full page walk of the real index. Every one of those params reads it in the same
+    state (the autouse fixture's empty auto tier, the default page cap), so the answer
+    for an area cannot differ between them. Tests that change the cap call
+    :func:`_listing` directly and never read this.
+    """
+    return frozenset(_reachable(area, lang))
+
+
 # ------------------------------------------------------------ corpus coverage
 
 
@@ -339,12 +354,12 @@ def test_each_indexed_task_is_in_its_corpus_area_listing(task: str, lang: str) -
     as related."""
     area = _tasks()[task]
     target = TASK_LOCATION[task]
-    reach = _reachable(area, lang)
+    reach = _recall_reach(area, lang)
     if task in RELATED_ONLY:
         via = RELATED_ONLY[task]
         assert target not in reach, (task, "now listed directly: drop it from RELATED_ONLY")
         assert via in ui_index.browse_ui(area, lang).get("related", []), (task, area, via)
-        assert target in _reachable(via, lang), (task, via)
+        assert target in _recall_reach(via, lang), (task, via)
     else:
         assert target in reach, (task, area)
 
@@ -403,12 +418,13 @@ def test_a_cap_too_small_for_one_entry_is_a_bounded_answer(monkeypatch: pytest.M
 
 
 def test_sessions_in_english_and_chinese() -> None:
-    en = ui_index.browse_ui("sessions", "en")
-    zh = ui_index.browse_ui("sessions", "zh-CN")
+    # Every page: an entry added anywhere in the area can push one onto the next.
+    en_entries, (en, *_) = _listing("sessions", "en")
+    zh_entries, (zh, *_) = _listing("sessions", "zh-CN")
     assert en["title"] == "Sessions" and zh["title"] == "会话"
     assert zh["prose_locale"] == "en" and "prose_locale" not in en
     assert en["related"] == ["composer"]
-    by_id = {e["id"]: e for e in en["entries"]}
+    by_id = {e["id"]: e for e in en_entries}
     older = by_id["chat.older-sessions"]
     assert older["path"] == "Sessions > Older Sessions" and older["tier"] == "curated"
     assert older["needs"] == [
@@ -422,20 +438,31 @@ def test_sessions_in_english_and_chinese() -> None:
     }
     # Composer controls are their own area, not repeated here.
     assert not any(i.startswith("composer.") for i in by_id)
-    zh_ids = {e["id"]: e for e in zh["entries"]}
+    zh_ids = {e["id"]: e for e in zh_entries}
     assert zh_ids["chat.older-sessions"]["path"].startswith("会话 > ")
     # A menu's items follow the menu.
-    order = [e["id"] for e in en["entries"]]
+    order = [e["id"] for e in en_entries]
     menu = order.index("sessions.create-menu")
-    assert order[menu + 1 : menu + 4] == [
+    # Every item sits right after the menu, in path order (its parent chain,
+    # then its own id), read from the index rather than from the listing, so a
+    # new create-menu location joins the check without being listed here.
+    placed = ui_index.load_index().by_id
+    items = [
+        i for i in placed if "sessions.create-menu" in placed[i]["placements"][0]["parent_ids"]
+    ]
+    assert {
+        "sessions.create-menu.favorites",
+        "sessions.create-menu.manage-favorites",
         "sessions.create-menu.incognito",
         "sessions.create-menu.new-folder",
         "sessions.create-menu.temporary",
-    ]
+    } <= set(items)
+    path_order = sorted(items, key=lambda i: (*placed[i]["placements"][0]["parent_ids"], i))
+    assert order[menu + 1 : menu + 1 + len(items)] == path_order
 
 
 def test_a_live_data_label_is_a_description_never_a_label() -> None:
-    entries = {e["id"]: e for e in ui_index.browse_ui("composer", "en")["entries"]}
+    entries = {e["id"]: e for e in _listing("composer", "en")[0]}
     chip = entries["chat.model-picker"]
     assert "label" not in chip and chip["description"].startswith("The model button")
     assert chip["path"] == "Sessions"
@@ -456,7 +483,7 @@ def test_settings_lists_its_tabs_as_sub_areas_in_the_users_language() -> None:
 
 
 def test_a_shell_control_is_on_every_page() -> None:
-    entries = {e["id"]: e for e in ui_index.browse_ui("shell", "en")["entries"]}
+    entries = {e["id"]: e for e in _listing("shell", "en")[0]}
     assert entries["shell.search"]["on_every_page"] is True
     assert entries["shell.search"]["path"] == "Search sessions, files, and commands"
 
@@ -467,8 +494,8 @@ def test_related_areas_and_area_titles_name_real_things() -> None:
         assert set(area.related) | set(area.exclude) <= set(ui_index.AREAS), name
         assert area.title is None or area.title in idx.by_id, name
         assert all(a in idx.by_id for a in area.anchors), name
-    # The model sign-in lives on Settings' Agent Harness tab, which Connections
-    # names as related.
+    # The model provider sign-in lives on Settings' Agent Harness tab (the Kiro
+    # sign-in on its Kiro account tab), which Connections names as related.
     assert ui_index._loc_label(idx, "settings.tab.agent", "en") == "Agent Harness"
     assert "settings" in ui_index.AREAS["connections"].related
     # The tool description lists the same vocabulary.
@@ -532,7 +559,7 @@ def test_auto_entries_come_last_marked_and_one_word_ones_are_counted_out(tmp_pat
         assert "needs" not in last
         # "Back" / 返回 is one word: never a find_ui answer, so not listed either.
         assert d["omitted_one_word_auto"] == 1
-        assert all(e["id"] != "auto:page.chat:k.t.back" for e in d["entries"])
+        assert all(e["id"] != "auto:page.chat:k.t.back" for e in entries)
 
 
 def _settings_tab_auto_file(tmp_path: Path) -> Path:

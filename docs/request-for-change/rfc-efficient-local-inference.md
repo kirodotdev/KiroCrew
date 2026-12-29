@@ -3,10 +3,10 @@ title: Efficient local inference -- an efficient CPU floor, accelerators when pr
 status: draft
 author: Sergii Pogorielov
 created: 2026-10-07
-last-audited: 2026-10-13
-audited-at: fec23afff7
+last-audited: 2026-11-20
+audited-at: 0c5d8bd5f3
 doc-pr: 18560
-implementation-prs: [18548]
+implementation-prs: [18548, 21763]
 tracking-issues: []
 supersedes: []
 superseded-by: []
@@ -15,8 +15,11 @@ superseded-by: []
 # RFC: Efficient local inference -- an efficient CPU floor, accelerators when present, and a battery policy
 
 - Status: draft. Phase 1 (§5) is on main as `235e6b78a0`
-  ([#18548](https://github.com/kirodotdev/KiroCrew/pull/18548)); nothing else in
-  this document is built. Every claim about current behaviour was verified
+  ([#18548](https://github.com/kirodotdev/KiroCrew/pull/18548)). Phase 2's
+  `power_source()` (`platform_compat.py`) and `power.on_battery`, read by the
+  knowledge background sweeps in `knowledge/watcher.py`, are on main from
+  [#21763](https://github.com/kirodotdev/KiroCrew/pull/21763) (checked at
+  `0c5d8bd5f3`); nothing else in this document is built. Every claim about current behaviour was verified
   against `67c1304b06`, the baseline before Phase 1. The status stays `draft`
   rather than `partial` because the design is not accepted: Phase 1 is a
   performance fix that needed no RFC and landed on its own, and `partial`
@@ -111,14 +114,17 @@ defaults to 4.
 **Jev decision models.** The local runtime builds each preset's environment from
 `TORCH_CPU_INDEX` (`decisions/local_runtime.py`), and every launcher in
 `decisions/local_servers/` (`plumb_cpu.py`, `laya_cpu.py`,
-`strands_decider_cpu.py`) pins `device="cpu"`. Only the Strands launcher bounds
-its torch threads, to half the usable CPUs and at most 16, and admits one
-inference at a time
-([#17618](https://github.com/kirodotdev/KiroCrew/pull/17618)). The Plumb and Laya
-launchers still let torch take every core. The `tool.risk` point consults the
-model on every tool call. On the reference machine, one working day logged 197
-decisions (169 `tool.risk`, 28 `model.route`) at about 1 s median each, with
-Plumb-4B resident at 8.1 GB RSS.
+`strands_decider_cpu.py`) tries the Apple Silicon GPU (`mps`) first when its
+macOS torch reports it, and loads on the CPU when torch does not report it or
+the GPU load fails. The stock macOS wheel already includes MPS, so no separate
+build is needed. The Strands, Plumb and Laya launchers each bound
+their torch threads, to half the usable CPUs and at most 16, and admit one
+inference at a time (Strands since
+[#17618](https://github.com/kirodotdev/KiroCrew/pull/17618), Plumb and Laya
+since [#24679](https://github.com/kirodotdev/KiroCrew/pull/24679)). The
+`tool.risk` point consults the model on every tool call. On the reference
+machine, one working day logged 197 decisions (169 `tool.risk`, 28
+`model.route`) at about 1 s median each, with Plumb-4B resident at 8.1 GB RSS.
 
 **Power awareness.** None. `power.py` holds `SleepInhibitor`, which keeps the
 host *awake* during a task. Nothing under `src/` reads whether the host is on
@@ -327,9 +333,11 @@ Caveats, which Phase 0 (§5) turns into tested numbers:
 
 - Cloud or remote model providers, and the agent model (#1693).
 - Bundling NPU SDKs (Ryzen AI / Vitis AI, OpenVINO, QNN, CoreML conversion).
-- Moving Jev to a GPU. Its runtime is a PyTorch CPU environment by design (the
-  `local_runtime.py` module docstring). This RFC only bounds its threads and
-  residency.
+- Moving Jev to a GPU backend other than MPS. On macOS its launchers try MPS
+  first when torch reports it (Plumb-4B since
+  [#31216](https://github.com/kirodotdev/KiroCrew/pull/31216), Strands Decider
+  and Laya since [#57298](https://github.com/kirodotdev/KiroCrew/pull/57298)).
+  For Jev, this RFC adds no CUDA build and only bounds threads and residency.
 - Changing default models or model downloads.
 - A backend-selection config key without a loader that acts on it (the reason
   stt-streaming gives for having no `stt.local_backend`).
@@ -424,7 +432,7 @@ whisper.cpp NPU backend as "Requires Windows". Vendor stacks increasingly ship a
 local server that speaks the OpenAI-compatible API, so Kiro Crew should be a
 client of that API and not an integrator of the SDKs.
 
-- **Provider.** `openai_compat` for each workload that has a standard route:
+- **Provider.** `openai_compatible` for each workload that has a standard route:
   - Knowledge extraction: `/v1/chat/completions` with a capped JSON schema.
   - Speech-to-text: `/v1/audio/transcriptions` for finals. A server that offers
     a realtime route can also take partials.
@@ -440,16 +448,19 @@ client of that API and not an integrator of the SDKs.
     falls back to the in-process engine for that request.
   - Knowledge extraction: there is no in-process engine. The only other path
     is the ACP harness, which sends the chunk to a cloud model, the thing a
-    user who chose a local endpoint chose to avoid. So a failed or timed-out
-    request is recorded as a failed extraction
-    ([#19789](https://github.com/kirodotdev/KiroCrew/pull/19789)), which a
-    folder source retries on later sweeps within a bounded budget, and is
-    never sent to the harness. Once the endpoint has failed, the rest of that
-    batch does not call it again.
+    user who chose a local endpoint chose to avoid. So an unusable endpoint
+    fails the ingest job, stores nothing, and is never sent to the harness.
+    Once the endpoint has failed, the rest of that batch does not call it
+    again.
 
   Either way, a failure ends within one request timeout, is reported in status,
   and is never retried in a tight loop.
-- The extraction half is already implemented on a branch (Phase 4).
+- The extraction half has its own design document,
+  [rfc-knowledge-extraction-endpoint](rfc-knowledge-extraction-endpoint.md),
+  which is the one to accept or decline for that workload. It keeps the address
+  in owner-written vault entries, not in `config.json`, and requires `https`
+  for a non-loopback host. Where the two documents differ on extraction, that
+  one holds.
 
 ### 4.4 The battery policy
 
@@ -475,16 +486,14 @@ client of that API and not an integrator of the SDKs.
 | Knowledge background sweeps | chunk budget / 4, floored | skip the sweep; explicit imports still run |
 | STT partials | effective interval x3, CPU build pinned | finals only (no live preview); dictation still works |
 | Embeddings, bulk re-embed | fewer bulk threads, lower duty | defer until on mains |
-| Jev local model | fewer threads, shorter idle-unload | the point is skipped and its caller takes its no-decision default, as when decisions are off; never another lane. `tool.risk` is excepted (below) |
+| Jev local model | fewer threads, shorter idle-unload | the point is skipped and its caller takes its no-decision default, as when decisions are off; never another lane |
 | TTS | unchanged | unchanged (user-requested output) |
 
 - **Latching.** The decision is made once per unit of work, so unplugging
   mid-sweep never aborts work in flight.
-- **A risk decision never loosens on battery.** `tool.risk` runs on every tool
-  call and feeds governance, so the power source must never change which model
-  judges a call, or send tool context off the host. It is exempt from `paused`:
-  on battery it takes at most `reduced` (fewer threads, shorter idle-unload) and
-  stays on its local model.
+- **No point is exempt from `paused`.** The one exemption this section first
+  carried was for `tool.risk`, which judged every tool call; that point was
+  removed on 2026-12-19, so every point now follows the Jev row above.
 
 ## 5. Migration plan
 
@@ -547,13 +556,15 @@ a Metal build, and the fallback loader of §4.2.
 *Blocked on* open question 3 (distribution).
 
 **Phase 4 -- local endpoint providers.** First knowledge extraction
-(`knowledge.extraction_provider = openai_compat`, loopback guard, SEL audit,
-schema-capped replies), then STT finals over `/v1/audio/transcriptions`.
+(`knowledge.extraction_provider = openai_compatible`, loopback guard, SEL audit,
+schema-capped replies; phased in
+[rfc-knowledge-extraction-endpoint](rfc-knowledge-extraction-endpoint.md)),
+then STT finals over `/v1/audio/transcriptions`.
 
 *Exit criteria:*
 - A non-loopback URL is refused without `*_allow_remote`, and audited.
 - A stopped endpoint costs at most one request timeout per unit of work. For
-  extraction (a batch), the chunks are recorded as failed, and nothing
+  extraction (a batch), the ingest job fails with the reason, and nothing
   reaches the ACP harness. For an STT final, the request falls back
   to the in-process engine.
 - Existing ACP extraction is byte-for-byte the default.
@@ -593,9 +604,8 @@ returns to zero after the idle timeout with no decision in flight.
   check before the first in-process load, as the CPU build does today.
 - The benchmark uploads nothing. Its output is a local file the user may choose
   to share.
-- The battery policy never loosens a governance decision: `tool.risk` stays on
-  its local model on battery (§4.4), so the power source changes neither the
-  model that judges a tool call nor where the call's context goes.
+- The battery policy changes no governance decision: the power source changes
+  neither which tool calls are allowed nor where a call's context goes.
 
 ## 8. Alternatives considered
 
@@ -647,10 +657,8 @@ returns to zero after the idle timeout with no decision in flight.
    battery policy pin the CPU build, and should it suggest the `apple` provider
    on macOS? Phase 0 data from several vendors should decide this, not this
    document.
-5. **Jev on battery.** §4.4 keeps `tool.risk` running on its local model on
-   battery; whether it runs is not open. What is open is how far `reduced` may
-   go for it (threads, idle-unload, staying resident) before its latency slows
-   tool calls.
+5. **Jev on battery.** Closed: the `tool.risk` point this question was about
+   was removed on 2026-12-19, so no point keeps running under `paused`.
 6. **Threads.** 16 to 8 threads saves a third of the CPU for about a quarter
    more latency on the reference machine (§2.2). Should the default move, should
    it follow the battery policy instead (fewer threads only on battery), or does

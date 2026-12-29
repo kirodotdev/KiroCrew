@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import logging
 import os
 import stat
@@ -84,6 +85,20 @@ _EXCLUDE_DIRS = {
     ".ssh",
     ".gnupg",
 }
+# Tests and design documents, by path from the source root: a host installs, builds the
+# dashboard and runs without them, and they are about half of the upload.
+_DEV_ONLY_PREFIXES = (
+    ".github/",
+    "docs/architecture/",
+    "docs/decisions/",
+    "docs/request-for-change/",
+    "docs/system-specs/",
+    "test/",
+    "website/capture/",
+    "website/integration/",
+    "website/playwright/",
+    "website/src/test/",
+)
 # File suffixes / names never shipped (build artifacts + credential material).
 _EXCLUDE_SUFFIXES = (".pyc", ".pyo", ".pem", ".key", ".p12", ".keystore")
 # .env itself plus dotted variants (.env.local, .env.production). The dot in
@@ -148,8 +163,15 @@ def repo_root() -> Path:
     )
 
 
+def _dev_only(name: str) -> bool:
+    """Whether the archive path *name* is under :data:`_DEV_ONLY_PREFIXES`."""
+    return f"{name.rstrip('/')}/".startswith(_DEV_ONLY_PREFIXES)
+
+
 def _exclude_filter(ti: tarfile.TarInfo) -> Optional[tarfile.TarInfo]:
     """Shared tar member filter: drop excluded dirs + credential-shaped files."""
+    if _dev_only(ti.name):
+        return None
     parts = set(Path(ti.name).parts)
     if parts & _EXCLUDE_DIRS:  # excluded / secret-bearing directory anywhere in path
         return None
@@ -666,7 +688,7 @@ def _refilter_archive(archive: Any, *, digest: Optional["hashlib._Hash"] = None)
             with tarfile.open(fileobj=archive, mode="r:*") as src:
                 for member in src:
                     if _exclude_filter(member) is None:
-                        logger.info("excluding %s from source tarball", member.name)
+                        logger.debug("excluding %s from source tarball", member.name)
                         continue
                     fh = src.extractfile(member) if member.isreg() else None
                     dst.addfile(member, fh)
@@ -841,6 +863,8 @@ def _tar_fallback(root: Path, *, digest: Optional["hashlib._Hash"] = None) -> Pa
         if rel in export_ignored or any(
             parent.as_posix() in export_ignored for parent in Path(rel).parents
         ):
+            return True
+        if _dev_only(rel):
             return True
         parts = Path(rel).parts
         if set(parts) & _EXCLUDE_DIRS:
@@ -1279,26 +1303,36 @@ def _ensure_boundary(
     # through to the create below.
     if aws.is_access_denied(read_err):
         read_missing = aws.map_missing_action(read_err) or "iam:GetPolicy"
+        summary = (
+            f"could not read the permissions boundary '{name}': "
+            f"{aws.grant_remedy(read_missing, read_err or '')}"
+        )
         raise aws.AWSError(
-            f"could not read the permissions boundary '{name}': grant `{read_missing}` "
-            f"(see `kirocrew cloud iam-policy`) and retry — {(read_err or '').strip()[:300]}",
+            f"{summary} — {(read_err or '').strip()[:300]}",
             action="iam:GetPolicy",
             missing_action=read_missing,
             returncode=rc,
             stderr=read_err or "",
+            summary=summary,
+            detail=(read_err or "").strip(),
         )
 
     # Absent, and this caller may not create it: refuse with the admin step that
     # can. The launcher policy grants no iam:CreatePolicy on such a name, so a
     # create here would only be denied.
     if admin_step:
-        raise aws.AWSError(
+        lead = (
             f"could not find the permissions boundary '{name}' (an AWS admin creates "
-            f"it once for this account with `{admin_step}`): "
-            f"{(read_err or '').strip()[:300]}",
+            f"it once for this account with `{admin_step}`)"
+        )
+        absent = aws.service_error_code(read_err or "") == "NoSuchEntity"
+        raise aws.AWSError(
+            f"{lead}: {(read_err or '').strip()[:300]}",
             action="iam:GetPolicy",
             returncode=rc,
             stderr=read_err or "",
+            summary=lead if absent else "",
+            detail=(read_err or "").strip() if absent else "",
         )
 
     # Not present → create it once from the content-fixed document.
@@ -1329,16 +1363,20 @@ def _ensure_boundary(
     # has had iam:CreatePolicy removed, and a caller that keeps only the head of
     # the message still shows it.
     missing = aws.map_missing_action(err)
-    hint = f" — grant `{missing}` and retry" if missing else ""
+    hint = f" — {aws.grant_remedy(missing, err, see_policy=False)}" if missing else ""
     _audit_iam_policy_change("iam.create-policy", arn, "denied", error=(err or "").strip()[:300])
-    raise aws.AWSError(
+    lead = (
         f"could not create the permissions boundary '{name}' (an AWS admin can "
-        "create it once for this account with `kirocrew cloud iam-boundary`): "
-        f"{(err or '').strip()[:300]}{hint}",
+        "create it once for this account with `kirocrew cloud iam-boundary`)"
+    )
+    raise aws.AWSError(
+        f"{lead}: {(err or '').strip()[:300]}{hint}",
         action="iam:CreatePolicy",
         missing_action=missing,
         returncode=rc,
         stderr=err or "",
+        summary=f"{lead}{hint}" if missing else "",
+        detail=(err or "").strip() if missing else "",
     )
 
 
@@ -1394,9 +1432,9 @@ def _verify_boundary_content(
         except (aws.AWSError, aws.CloudActionDenied) as exc:
             logger.info("automatic upgrade of boundary %s refused: %s", name, exc)
             raise aws.AWSError(
-                f"the permissions boundary '{name}' holds the earlier content-fixed "
-                "document, and this build's instance role needs the newer one. An AWS "
-                "admin upgrades it once for this account with "
+                f"the permissions boundary '{name}' holds what an earlier version of "
+                "Kiro Crew created, and this build's instance role needs the newer "
+                "contents. An AWS admin upgrades it once for this account with "
                 f"`{upgrade_step or UPGRADE_STEP}`, then retry.",
                 action="iam:GetPolicyVersion",
             ) from exc
@@ -1406,11 +1444,10 @@ def _verify_boundary_content(
         )
         return
     raise aws.AWSError(
-        f"the existing permissions boundary '{name}' does NOT match "
-        "the expected content-fixed document — refusing to reuse it (a boundary "
-        "that caps nothing would defeat the ceiling it exists to impose). If you "
-        "intentionally changed it, delete it and let the launcher recreate it, "
-        "or re-run `kirocrew cloud iam-boundary`.",
+        f"An IAM policy named '{name}' already exists in this AWS account, but its "
+        "contents differ from what this version of Kiro Crew needs, so it is not "
+        "used. Delete that policy (or ask your AWS admin to) and retry: Kiro Crew "
+        "then creates it again, or names the admin step that does.",
         action="iam:GetPolicyVersion",
     )
 
@@ -1560,7 +1597,7 @@ def upgrade_boundary(
             )
         else:
             missing = aws.map_missing_action(err)
-            hint = f" — grant `{missing}` and retry" if missing else ""
+            hint = f" — {aws.grant_remedy(missing, err, see_policy=False)}" if missing else ""
         raise aws.AWSError(
             f"could not upgrade the permissions boundary '{name}': "
             f"{(err or '').strip()[:300]}{hint}",
@@ -1597,10 +1634,42 @@ def delete_instance_boundary(profile: str = "", region: str = "") -> dict:
     return {"removed": False, "arn": arn, "error": (err or "").strip()}
 
 
-def upload_source(tag: str, profile: str = "", region: str = "") -> tuple[str, str]:
-    """Build + upload the source tarball for ``tag``. Returns (bucket, key)."""
+#: S3's answers to a conditional upload when the key already exists, or another upload to it
+#: is running.
+_KEY_TAKEN_CODES = frozenset({"PreconditionFailed", "ConditionalRequestConflict"})
+
+
+class SourceKeyTaken(aws.AWSError):
+    """Another launch's archive is already under this launch's key; it was kept."""
+
+
+def _archive_digest(bucket: str, key: str, account: str, profile: str, region: str) -> str:
+    """The SHA-256 S3 keeps for *key*, in base64; ``""`` when it cannot be read."""
+    head = ["s3api", "head-object", "--bucket", bucket, "--key", key]
+    head += ["--checksum-mode", "ENABLED", "--expected-bucket-owner", account]
+    try:
+        answer = aws.checked_json(head, profile, region, action="s3:GetObject")
+    except aws.AWSError as exc:
+        logger.info("could not read the source archive already at %s: %s", key, exc)
+        return ""
+    return str(answer.get("ChecksumSHA256") or "") if isinstance(answer, dict) else ""
+
+
+def upload_source(
+    tag: str, profile: str = "", region: str = "", *, new_only: bool = False, key: str = ""
+) -> tuple[str, str]:
+    """Build + upload the source tarball for ``tag``. Returns (bucket, key).
+
+    ``new_only`` is for a launch with a fresh tag: S3 keeps an archive already under the
+    key. One with other bytes is another launch's, and raises :class:`SourceKeyTaken`. One
+    with this launch's bytes is this upload: the CLI sends again when an answer is lost,
+    and the second send meets the first.
+
+    *key* overrides the object key (``<tag>/kirocrew-src.tar.gz``) for a lane whose host
+    reads only under a prefix of its own (the Lightsail lane).
+    """
     bucket = ensure_bucket(profile, region)
-    key = f"{tag}/{SOURCE_KEY_NAME}"
+    key = key or f"{tag}/{SOURCE_KEY_NAME}"
     # Pin the upload to OUR account too: ensure_bucket's head/create pins the
     # owner, but a delete+recreate race between that check and this upload could
     # otherwise land the (proprietary) source in a bucket squatted in another
@@ -1651,13 +1720,30 @@ def upload_source(tag: str, profile: str = "", region: str = "") -> tuple[str, s
             "--expected-bucket-owner",
             account,
         ]
-        aws.checked(
-            put,
-            profile,
-            region,
-            action="s3:PutObject",
-            timeout=300,
-        )
+        condition = ["--if-none-match", "*"] if new_only else []
+        try:
+            aws.checked([*put, *condition], profile, region, action="s3:PutObject", timeout=300)
+        except aws.AWSError as exc:
+            # An AWS CLI from before S3's conditional writes refuses the option and sends
+            # nothing. Without it the upload could replace another launch's archive.
+            if condition and "Unknown options: --if-none-match" in exc.stderr:
+                raise aws.AWSError(
+                    "this AWS CLI is too old to upload the source safely (it does not know "
+                    "`s3api put-object --if-none-match`): update the AWS CLI and launch again",
+                    action="s3:PutObject",
+                    returncode=exc.returncode,
+                    stderr=exc.stderr,
+                ) from exc
+            if condition and aws.service_error_code(exc.stderr) in _KEY_TAKEN_CODES:
+                stored = _archive_digest(bucket, key, account, profile, region)
+                if not stored:
+                    raise
+                if stored != staged.sha256:
+                    raise SourceKeyTaken(
+                        f"another launch's source is already at {key}", action="s3:PutObject"
+                    ) from exc
+            else:
+                raise
     finally:
         try:
             staged.path.unlink()
@@ -1666,13 +1752,50 @@ def upload_source(tag: str, profile: str = "", region: str = "") -> tuple[str, s
     return bucket, key
 
 
-def delete_source(tag: str, profile: str = "", region: str = "") -> dict:
+def _stored_versions(answer: str) -> bool:
+    """Whether ``delete-object``'s *answer* says the bucket keeps versions of the key."""
+    try:
+        said = json.loads(answer or "{}")
+    except ValueError:
+        return True
+    return not isinstance(said, dict) or bool(said.get("VersionId") or said.get("DeleteMarker"))
+
+
+def _delete_versions(
+    rm: list[str], bucket: str, key: str, account: str, profile: str, region: str
+) -> tuple[int, str]:
+    """Delete every version and delete marker of *key*: ``(rc, stderr)`` of the first failure."""
+    listing = ["s3api", "list-object-versions", "--bucket", bucket, "--prefix", key]
+    listing += ["--expected-bucket-owner", account]
+    try:
+        data = aws.checked_json(listing, profile, region, action="s3:ListBucketVersions")
+    except aws.AWSError as exc:
+        return exc.returncode or 1, exc.stderr or str(exc)
+    data = data if isinstance(data, dict) else {}
+    rows = [*(data.get("Versions") or []), *(data.get("DeleteMarkers") or [])]
+    for row in rows:
+        ours = isinstance(row, dict) and row.get("Key") == key
+        version = str(row.get("VersionId") or "") if ours else ""
+        if version:
+            rc, _out, err = aws.run_aws([*rm, "--version-id", version], profile, region)
+            if rc != 0:
+                return rc, err
+    return 0, ""
+
+
+def delete_source(
+    tag: str, profile: str = "", region: str = "", *, key: str = "", all_versions: bool = False
+) -> dict:
     """Remove a launch's uploaded source object (part of teardown).
+
+    *all_versions* also deletes every stored version of the key and its delete markers,
+    so a bucket the owner put versioning on keeps no copy of the archive.
 
     Returns ``{"removed": bool, "uri": str, "error": str}``. ``s3api delete-object``
     succeeds silently even when the key is already gone, and answers ``NoSuchBucket``
     when no launch ever uploaded source (only an upload creates the bucket): both
-    count as removed. Any other non-zero rc is a real failure (denied, wrong owner)
+    count as removed, and the second also sets ``no_bucket``. The shared bucket itself
+    is never deleted. Any other non-zero rc is a real failure (denied, wrong owner)
     the caller should surface — teardown must not silently leave a private source
     tarball (and its storage cost) behind.
     Never raises: the stack is already deleted by the time this runs, so a
@@ -1684,7 +1807,7 @@ def delete_source(tag: str, profile: str = "", region: str = "") -> dict:
     # tag-is-always-validated invariant shouldn't depend on the caller.
     tag = ec2.validate_tag(tag)
     bucket = bucket_name(profile, region)
-    key = f"{tag}/{SOURCE_KEY_NAME}"
+    key = key or f"{tag}/{SOURCE_KEY_NAME}"
     uri = f"s3://{bucket}/{key}"
     # Pin the delete to OUR account for the same anti-squat reason as the upload:
     # if the deterministic bucket name were recreated in another account, an
@@ -1718,5 +1841,40 @@ def delete_source(tag: str, profile: str = "", region: str = "") -> dict:
         account,
     ]
     rc, _out, err = aws.run_aws(rm, profile, region)
-    removed = rc == 0 or "NoSuchBucket" in (err or "")
-    return {"removed": removed, "uri": uri, "error": "" if removed else (err or "").strip()}
+    # The code only: a denial's message quotes the object ARN, and the tag in it may spell this.
+    no_bucket = rc != 0 and aws.service_error_code(err or "") == "NoSuchBucket"
+    # The delete names a version or a marker only in a bucket with versioning; elsewhere
+    # nothing else is stored, and the listing needs a grant an earlier policy lacks.
+    if rc == 0 and all_versions and _stored_versions(_out):
+        rc, err = _delete_versions(rm, bucket, key, account, profile, region)
+    removed = rc == 0 or no_bucket
+    return {
+        "removed": removed,
+        "uri": uri,
+        "error": "" if removed else (err or "").strip(),
+        "no_bucket": no_bucket,
+    }
+
+
+def discard_source(tag: str, profile: str = "", region: str = "") -> str:
+    """:func:`delete_source` for a cleanup nobody is waiting on. Never raises.
+
+    ``""`` once the archive is gone. Else one sentence naming what may be left, also
+    logged as a warning, for the caller to show the owner.
+    """
+    try:
+        res: Any = delete_source(tag, profile, region)
+    except Exception as exc:  # noqa: BLE001 - reported, never raised into a teardown
+        res = {"removed": False, "uri": "", "error": str(exc)}
+    if not isinstance(res, dict) or res.get("removed", True):
+        return ""
+    uri = str(res.get("uri") or "")
+    what = uri or f"under {tag}/ in your {_BUCKET_PREFIX}* bucket"
+    remedy = f"; remove it with: aws s3 rm {uri}" if uri else ""
+    logger.warning(
+        "Could not remove the uploaded source archive %s: %s", what, res.get("error") or "refused"
+    )
+    return (
+        f"The source archive uploaded for {tag} could not be deleted and may still be in "
+        f"S3 ({what}){remedy}"
+    )

@@ -1,6 +1,6 @@
 import type { NavIntent } from './popoutController'
 import { handoffToChat, notifyChatHandoffs } from './errorReport'
-import { safeSetSessionItem } from './safeStorage'
+import { safeGetItem, safeRemoveItem, safeSetItemNoReclaim, safeSetSessionItem } from './safeStorage'
 import type { ChatLaunchOptions } from '../app-sdk'
 
 /**
@@ -14,9 +14,45 @@ import type { ChatLaunchOptions } from '../app-sdk'
  */
 export const PREFILL_STORAGE_KEY = 'kirocrew_prefill'
 
-/** Seed the composer prefill for a slot. Returns whether sessionStorage accepted it. */
-export function writePrefill(slotKey: string, prompt: string): boolean {
-  return safeSetSessionItem(PREFILL_STORAGE_KEY, JSON.stringify({ slotKey, prompt, ts: Date.now() }))
+/**
+ * Seed the composer prefill for a slot. Returns whether sessionStorage accepted it.
+ * `external` marks text that an external link chose (see `utils/externalPrefill`).
+ */
+export function writePrefill(slotKey: string, prompt: string, external = false): boolean {
+  return safeSetSessionItem(PREFILL_STORAGE_KEY, JSON.stringify({ slotKey, prompt, ts: Date.now(), ...(external ? { external: true } : {}) }))
+}
+
+/** The `/chat` query param that names a pop-out's prefill hand-off (`stagePrefillHandoff`). */
+export const PREFILL_HANDOFF_PARAM = 'prefillFrom'
+const PREFILL_HANDOFF_KEY_PREFIX = 'mc:prefill-handoff:'
+
+/**
+ * Hand a pop-out's prompt to the tab its no-main fallback opens, in localStorage
+ * under the one-time `id` that tab's `?prefillFrom=` names. A link cannot write it
+ * (only script on this dashboard's origin can), so the tab seeds it unmarked, while
+ * `?prefill=` text may come from any link. Returns whether storage accepted it.
+ *
+ * The entry has no expiry: it is the only copy of the prompt until that tab takes
+ * it, however late the tab loads. When the browser blocks that tab (`window.open`
+ * returns null), its blocked pop-up control can still open it while the pop-out
+ * page lives, so the entry stays until that page goes (`pagehide`), and a tab
+ * opened from that control that is still loading then opens without the prompt.
+ * One whose opened tab never loads stays.
+ *
+ * `safeSetItemNoReclaim`, not `safeSetItem`: a full storage refuses this one-time
+ * entry rather than evict the reclaim tiers' caches for it, and the caller then puts
+ * the prompt in `?prefill=`.
+ */
+export function stagePrefillHandoff(id: string, prompt: string): boolean {
+  return safeSetItemNoReclaim(PREFILL_HANDOFF_KEY_PREFIX + id, prompt)
+}
+
+/** Take the prompt a pop-out handed over under `id`, once, whatever its age: the entry is removed, so a second take returns null. */
+export function takePrefillHandoff(id: string): string | null {
+  const key = PREFILL_HANDOFF_KEY_PREFIX + id
+  const prompt = safeGetItem(key)
+  if (prompt !== null) safeRemoveItem(key)
+  return prompt
 }
 
 /** `window.__mc_chat_launch`: the slot the App SDK's `openChat` writes and ChatPage's launch intake reads. */
@@ -110,7 +146,9 @@ export function writeChatLaunch(launch: ChatLaunchOptions): void {
  * `/chat?sid=<slotKey>` is the dashboard's session deep link — the System page's
  * session rows, Telemetry's conversation links and the app SDK all build it — and
  * `?slot=` is the legacy spelling ChatPage still reads. A `/chat/<slug>` prefix is
- * decorative (ChatPage writes it from the session title), so it is accepted too.
+ * accepted too: ChatPage writes it from the session title, and only a mount on a
+ * sid-less address reads it (`pages/chat/chatPathSegment.ts`); this and in-app
+ * navigation ignore it.
  *
  * Used to tell a session deep link apart from an ordinary route, because the two
  * cannot be honoured the same way: `navigate()` alone only selects a session while
@@ -129,25 +167,6 @@ export function chatDeepLinkSlot(path: string): string {
   const onChat = url.pathname === '/chat' || url.pathname.startsWith('/chat/')
   if (!onChat) return ''
   return url.searchParams.get('sid') || url.searchParams.get('slot') || ''
-}
-
-/**
- * Does a dashboard path name one app's detail page (`/apps/detail/<name>`)?
- *
- * The desktop app's `kirocrew://apps/detail/<name>` link resolves to this route.
- * Apps are installed in the local Crew, so like a session deep link it must
- * bring the local Crew forward rather than navigate a pane hidden behind a
- * Remote Crew.
- */
-export function isAppDetailPath(path: string): boolean {
-  let url: URL
-  try {
-    url = new URL(path, 'http://dashboard.invalid')
-  } catch {
-    return false
-  }
-  const prefix = '/apps/detail/'
-  return url.pathname.startsWith(prefix) && url.pathname.length > prefix.length
 }
 
 /**

@@ -77,6 +77,7 @@
 import { i18nT } from '../i18n/t'
 
 import { classifyShellCommand, hostOf } from './shellCommandParse'
+import { sliceCodePoints } from './codePoints'
 import { decodePathForDisplay } from './pathBasename'
 import type { ToolAction } from './toolAction'
 import declaredMcpToolTitles from '../../../src/kiro_crew/data/mcp_tool_titles.json'
@@ -163,6 +164,13 @@ const MCP_SALIENT_KEYS = ['target', 'path', 'file_path', 'url', 'query', 'patter
  * these words (`api_key`, `authToken`) still never enters a title.
  */
 const SENSITIVE_KEY_SEGMENTS = new Set(['password', 'passwd', 'pwd', 'pass', 'secret', 'token', 'key', 'auth', 'authorization', 'credential', 'credentials', 'cookie', 'bearer', 'apikey'])
+/**
+ * A minted slot key (`chat-<n>-<unix-ts>`, maybe `dashboard:`/`dashboard_`
+ * prefixed) names a session to the machine, not to a person: a `session_send`
+ * titled `Send to session: chat-4-1796516625` reads as an internal id, so the
+ * title names no argument instead. Transport identifier matched exactly, not copy.
+ */
+const MINTED_SESSION_KEY_RE = /^(?:dashboard[:_])?chat-\d+-\d+$/
 
 /** True when a key name carries a credential-marking segment (`api_key`, `authToken`, `password`). */
 export function isSensitiveArgKey(key: string): boolean {
@@ -338,12 +346,21 @@ const MCP_TITLE_RES: RegExp[] = [
   /^mcp__(.+?)__(\w+)$/,
 ]
 
+/** claude-agent-acp's title for an MCP call, `<server>: <tool>`. A sentence can
+ *  take the same shape, so it names a tool only when the pair is one of Kiro
+ *  Crew's own (`declaredMcpToolTitle`). */
+const MCP_SPACED_TITLE_RE = /^([a-z0-9][\w.-]*): (\w+)$/i
+
 /** `(server, tool)` named by an MCP-shaped title, or undefined. */
 export function mcpIdentityFromTitle(title: string): { server: string; tool: string } | undefined {
   const t = (title || '').trim()
   for (const re of MCP_TITLE_RES) {
     const m = t.match(re)
     if (m) return { server: m[1], tool: m[2] }
+  }
+  const spaced = t.match(MCP_SPACED_TITLE_RE)
+  if (spaced && declaredMcpToolTitle(spaced[1], spaced[2]) !== undefined) {
+    return { server: spaced[1], tool: spaced[2] }
   }
   return undefined
 }
@@ -363,20 +380,22 @@ function oneLine(s: string, max: number): string {
   const flat = s.replace(/\s+/g, ' ').trim()
   if (flat.length <= max) return flat
   const cut = flat.lastIndexOf(' ', max)
-  return (cut >= Math.floor(max / 2) ? flat.slice(0, cut) : flat.slice(0, max)).trimEnd() + '…'
+  return (cut >= Math.floor(max / 2) ? flat.slice(0, cut) : sliceCodePoints(flat, 0, max)).trimEnd() + '…'
 }
 
 /**
  * The first short string argument worth naming in an MCP title — allowlisted
  * keys only (`MCP_SALIENT_KEYS`), never a credential-marked key, never a
  * fallback to "whatever string comes first". Returns undefined for a call whose
- * arguments name nothing showable; the title is then the bare tool name.
+ * arguments name nothing showable, or whose first named argument is a minted
+ * session key; the title is then the bare tool name.
  */
 export function salientMcpArg(args: Record<string, unknown> | undefined): string | undefined {
   if (!args) return undefined
   for (const k of MCP_SALIENT_KEYS) {
     if (!(k in args) || isSensitiveArgKey(k)) continue
     const s = str(args[k])
+    if (s && MINTED_SESSION_KEY_RE.test(s.trim())) return undefined
     if (s) return oneLine(s, MAX_MCP_ARG_CHARS)
   }
   return undefined
@@ -617,7 +636,7 @@ export function formatRawCommand(cmd: string): string {
   const multi = lines.length > 1
   if (first.length <= MAX_RAW_TITLE_CHARS) return multi ? first + ' …' : first
   const cut = first.lastIndexOf(' ', MAX_RAW_TITLE_CHARS)
-  return (cut >= 40 ? first.slice(0, cut) : first.slice(0, MAX_RAW_TITLE_CHARS)).trimEnd() + '…'
+  return (cut >= 40 ? first.slice(0, cut) : sliceCodePoints(first, 0, MAX_RAW_TITLE_CHARS)).trimEnd() + '…'
 }
 
 /**

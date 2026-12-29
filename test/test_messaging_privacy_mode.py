@@ -34,9 +34,7 @@ from kiro_crew.testing.wait import LoopHop, async_wait_until, await_until
 _SLACK_KEY = "slack:1700000000.000100"
 
 
-# ──────────────────────────────────────────────────────────────────────
 # Trackers and the restricted predicate
-# ──────────────────────────────────────────────────────────────────────
 class TestTrackers:
     def test_a_non_slack_key_can_be_restricted(self):
         """The defect the hoist exists to fix.
@@ -94,9 +92,7 @@ class TestTrackers:
             privacy_mode.mark("private", _TG_KEY)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # Token stripping
-# ──────────────────────────────────────────────────────────────────────
 class TestStripping:
     def test_a_bare_token_is_stripped_and_whitespace_collapsed(self):
         assert privacy_mode.strip_token(
@@ -135,9 +131,7 @@ class TestStripping:
             privacy_mode.strip_token("hello", "private")
 
 
-# ──────────────────────────────────────────────────────────────────────
 # apply_mode: idempotence, ordering, audit, durability
-# ──────────────────────────────────────────────────────────────────────
 class TestApplyMode:
     @pytest.mark.asyncio
     async def test_the_notice_and_the_audit_fire_exactly_once(self, audits):
@@ -284,9 +278,7 @@ class TestApplyMode:
         assert privacy_mode.is_restricted(_TG_KEY) is False
 
 
-# ──────────────────────────────────────────────────────────────────────
 # strip_and_apply: the single-text entry point a new channel calls
-# ──────────────────────────────────────────────────────────────────────
 class TestStripAndApply:
     @pytest.mark.asyncio
     async def test_a_modifier_only_message_reports_only_modifier(self, audits):
@@ -351,9 +343,7 @@ class TestStripAndApply:
         assert audits == []
 
 
-# ──────────────────────────────────────────────────────────────────────
 # Durability across a restart
-# ──────────────────────────────────────────────────────────────────────
 class TestRestartDurability:
     @pytest.mark.asyncio
     async def test_a_mode_applied_before_a_restart_is_restored_after_it(self, audits, session_map):
@@ -391,9 +381,7 @@ class TestRestartDurability:
         assert privacy_mode.is_restricted(_TG_KEY) is False
 
 
-# ──────────────────────────────────────────────────────────────────────
 # The inbound restore: the map row and the transcript header, stricter wins
-# ──────────────────────────────────────────────────────────────────────
 class TestInboundRestoreReadsRowAndHeader:
     """``hydrate_inbound`` restores from BOTH durable records, so the gate stays
     private when either one says so: a map that loads empty (its file could not
@@ -589,9 +577,7 @@ class TestInboundRestoreReadsRowAndHeader:
         assert privacy_mode.is_temporary(_TG_KEY) is False
 
 
-# ──────────────────────────────────────────────────────────────────────
 # The transcript header: the record that outlives the session-map entry
-# ──────────────────────────────────────────────────────────────────────
 class TestTranscriptHeaderDurability:
     """The modifier stamps ``memory_mode`` into the transcript header -- the field
     ``is_incognito_transcript`` and every memory reader already refuse on -- so a
@@ -700,12 +686,10 @@ class TestTranscriptHeaderDurability:
         applies). Mutation: compare the raw string -- the header reads
         ``incognito``.
         """
-        from kiro_crew import history as history_mod
         from kiro_crew.history import transcript_privacy_mode
 
         log = self._log()
-        with history_mod.allow_on_loop_persist():
-            log.update_metadata(_TG_KEY, {"memory_mode": "Temporary"})
+        await asyncio.to_thread(log.update_metadata, _TG_KEY, {"memory_mode": "Temporary"})
         sm = session_map()
         await privacy_mode.apply_mode(
             privacy_mode.MODE_INCOGNITO,
@@ -1094,9 +1078,7 @@ class TestTranscriptHeaderDurability:
         assert privacy_mode.is_incognito(_TG_KEY) is True
 
 
-# ──────────────────────────────────────────────────────────────────────
 # The dashboard gates the ~30 memory mutations sit behind
-# ──────────────────────────────────────────────────────────────────────
 class TestDashboardGateReach:
     """``_is_restricted_session`` / ``_blocks_reads_session`` must reach a
     non-Slack channel session.
@@ -1204,9 +1186,7 @@ class TestStrictest:
         assert ranked - declared == set(), "these ranks name a mode that no longer exists"
 
 
-# ──────────────────────────────────────────────────────────────────────
 # The private-conversation cap: refuse, never evict
-# ──────────────────────────────────────────────────────────────────────
 class TestPrivateConversationCap:
     """The map retains at most ``PRIVACY_ROW_CAP`` privacy rows; the bound is held
     by REFUSING the next new flag, fail-closed, never by evicting a row.

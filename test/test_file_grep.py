@@ -2,9 +2,9 @@
 
 Three properties carry the endpoint, and each has its own class below:
 
-1. **Gating.** The root goes through the same ``_validate_dashboard_path`` /
-   ``is_sensitive_path`` chokepoint every other handler in ``files.py`` uses, and
-   a hit is filtered by ``is_sensitive_path`` again on the way out — so a
+1. **Gating.** The root goes through the same ``_validate_dashboard_path`` and
+   sensitive-path chokepoint every other handler in ``files.py`` uses, and a hit
+   is filtered by that fence (``_grep_fenced``) again on the way out — so a
    credential store is unreachable whichever engine ran.
 2. **Engine parity.** ripgrep and the python fallback must answer the SAME tree
    the same way. They are separate implementations of one contract, and a host
@@ -23,7 +23,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
+import stat
+import sys
 import threading
 import time
 import zipfile
@@ -34,11 +35,14 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
+from file_grep_helpers import _rg_spawn
 from pdf_test_helpers import flate_bomb_pdf, text_pdf
 
+from kiro_crew import sandbox
 from kiro_crew.dashboard.handlers import api_file_grep
 from kiro_crew.dashboard.handlers import files as f
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: Skips the ripgrep half of a parity pair on a host without the binary.
 #:
@@ -52,20 +56,47 @@ from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 requires_rg = pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed")
 
 
-def _require_rg_engine() -> None:
-    """Run-time half of :data:`requires_rg`: skip unless the endpoint MAY run it.
+def _pin_rg_on_path(monkeypatch) -> None:
+    """Make the ripgrep on ``PATH`` the engine that answers: the subject is its answer.
 
-    ``shutil.which`` and the resolver disagree wherever the provenance chokepoint
-    refuses a ripgrep that is on ``$PATH`` -- an NFS home whose parents stat as the
-    overflow uid 65534, a root gateway, a world-writable parent. Without this the
-    rg arm of a parity pair runs the PYTHON engine while claiming to cover
-    ripgrep, and the pair asserts one engine twice while reporting two.
-
-    Called from a test BODY, never at import, so the chokepoint's
-    directory-creating lookup happens only when a test actually runs.
+    Two things about the host decide whether the endpoint runs it, and each has tests of
+    its own. Who owns the binary is the provenance check's. Whether the OS sandbox can be
+    built is ``wrap_argv``'s: with no backend (a container whose seccomp profile refuses
+    user namespaces) it refuses the spawn and the python engine answers. The pinned
+    consent lets rg run unconfined there, and a host with a backend still confines it.
     """
-    if f._grep_rg_executable() is None:
-        pytest.skip("no ripgrep this endpoint may run (refused for its provenance)")
+    found = shutil.which("rg")
+    assert found is not None, "requires_rg guards this test"
+    monkeypatch.setattr(f, "_grep_rg_executable", lambda: found)
+    _consent_to_no_sandbox(monkeypatch)
+
+
+def _only_root_or_us_can_change(program: str) -> bool:
+    """Whether every folder down to *program* belongs to root or to this account alone.
+
+    Read from the mode bits, so Windows and an account that is root itself answer no.
+    """
+    if os.name != "posix" or os.geteuid() == 0:
+        return False
+    places = {Path(program), Path(program).resolve()}
+    for place in {folder for path in places for folder in (path, *path.parents)}:
+        info = place.stat()
+        shared = info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        if shared or info.st_uid not in (0, os.geteuid()):
+            return False
+    return True
+
+
+def _consent_to_no_sandbox(monkeypatch) -> None:
+    monkeypatch.setattr(sandbox, "_allow_unsandboxed_exec", lambda: True)
+
+
+def _use_engine(engine: str, monkeypatch) -> None:
+    """Make *engine* the one that answers in its arm of a parity pair."""
+    if engine == "python":
+        monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
+    else:
+        _pin_rg_on_path(monkeypatch)
 
 
 def _make_app() -> web.Application:
@@ -85,6 +116,14 @@ def mock_sel():
         yield m.return_value
 
 
+@pytest.fixture(autouse=True)
+def _time_enough(_floor_monkeypatch):
+    """Give a search longer than the product's budget. It may start ripgrep in a new
+    sandbox, or an interpreter for a PDF, and a busy host spends the whole budget on that.
+    The tests about a spent budget set their own."""
+    _floor_monkeypatch.setattr(f, "_GREP_TIME_BUDGET_SECS", FALLBACK_TIMEOUT_SECS)
+
+
 async def _get(root: Path | str, query: str, **params: str) -> tuple[int, dict]:
     """One request against a fresh app. The client is built INSIDE the coroutine
     because ``TestClient`` binds to the running loop at construction."""
@@ -93,9 +132,13 @@ async def _get(root: Path | str, query: str, **params: str) -> tuple[int, dict]:
         return resp.status, await resp.json()
 
 
-async def _grep(root: Path | str, query: str, **params: str) -> dict:
-    status, payload = await _get(root, query, **params)
+async def _grep(root: Path | str, query: str, *, engine: str = "") -> dict:
+    """The 200 answer, from *engine* where one is named: a search ripgrep did not answer
+    falls back to python, and the rg arm of a parity pair would then cover python twice."""
+    status, payload = await _get(root, query)
     assert status == 200, payload
+    if engine:
+        assert payload["engine"] == engine
     return payload
 
 
@@ -199,7 +242,10 @@ class TestGating:
     async def test_a_sensitive_root_is_denied_not_searched(self, tree, mock_sel):
         """403, audited as denied. Not 404: telling the caller a credential store
         is 'not found' invites it to probe for the spelling that is allowed."""
-        with patch.object(f, "is_sensitive_path", lambda p: True):
+        with (
+            patch.object(f, "is_sensitive_path", lambda p: True),
+            patch.object(f, "is_sensitive_canonical_path", lambda p: True),
+        ):
             status, payload = await _get(tree, "needle")
         assert status == 403
         assert payload["error"] == "Access denied"
@@ -224,26 +270,33 @@ class TestGating:
         the loop's.
         """
         seen: list[int] = []
-        real = f.is_sensitive_path
 
-        def recording(path, *args, **kwargs):
-            seen.append(threading.get_ident())
-            return real(path, *args, **kwargs)
+        def recording(real):
+            def gate(path, *args, **kwargs):
+                seen.append(threading.get_ident())
+                return real(path, *args, **kwargs)
+
+            return gate
 
         loop_thread = threading.get_ident()
-        with patch.object(f, "is_sensitive_path", recording):
+        with (
+            patch.object(f, "is_sensitive_path", recording(f.is_sensitive_path)),
+            patch.object(
+                f, "is_sensitive_canonical_path", recording(f.is_sensitive_canonical_path)
+            ),
+        ):
             await _grep(tree, "needle")
 
         assert seen, "the fence was never consulted"
         # The ROOT check happens inside `_grep_resolve_root`, which the handler
         # reaches only through `_run_path_probe`.
-        assert loop_thread not in seen, "is_sensitive_path ran on the event loop"
+        assert loop_thread not in seen, "the fence ran on the event loop"
 
     @pytest.mark.asyncio
     async def test_a_root_the_validator_refuses_is_denied(self, tree):
         """A refused name never becomes a search root. The validator is the gate
         this whole handler family shares, so its refusal must land as 403."""
-        with patch.object(f, "_validate_dashboard_path", lambda raw: None):
+        with patch.object(f, "_validate_dashboard_path", lambda raw, **kwargs: None):
             status, _ = await _get(tree, "needle")
         assert status == 403
 
@@ -262,16 +315,18 @@ class TestGating:
         """The per-hit filter is the authority. ripgrep's exclusion globs only
         keep it from reading those bytes; a hit that reaches the parser anyway
         must still be dropped, and the fallback has no globs at all."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         secret = str(tree / "alpha.py")
-        real = f.is_sensitive_path
+        bounded, canonical = f.is_sensitive_path, f.is_sensitive_canonical_path
         monkeypatch.setattr(
-            f, "is_sensitive_path", lambda p: os.path.realpath(p) == secret or real(p)
+            f, "is_sensitive_path", lambda p: os.path.realpath(p) == secret or bounded(p)
         )
-        payload = await _grep(tree, "needle")
+        monkeypatch.setattr(
+            f,
+            "is_sensitive_canonical_path",
+            lambda p: os.path.realpath(p) == secret or canonical(p),
+        )
+        payload = await _grep(tree, "needle", engine=engine)
         assert "alpha.py" not in _files(payload)
         assert "deep.py" in _files(payload)
 
@@ -297,7 +352,8 @@ class TestEngines:
 
     @pytest.mark.asyncio
     @requires_rg
-    async def test_ripgrep_reports_the_same_shape(self, tree):
+    async def test_ripgrep_reports_the_same_shape(self, tree, monkeypatch):
+        _pin_rg_on_path(monkeypatch)
         payload = await _grep(tree, "needle")
         assert payload["engine"] == "rg"
         hit = next(r for r in payload["results"] if r["file"].endswith("alpha.py"))
@@ -312,6 +368,7 @@ class TestEngines:
         ripgrep must not get a different search, so the two engines are compared
         against EACH OTHER on one tree rather than each against its own
         expectations."""
+        _pin_rg_on_path(monkeypatch)
         with_rg = await _grep(tree, "needle")
         monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
         without_rg = await _grep(tree, "needle")
@@ -328,11 +385,8 @@ class TestEngines:
     async def test_ignored_directories_and_binaries_are_never_reported(
         self, tree, engine, monkeypatch
     ):
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
-        assert _files(await _grep(tree, "needle")) == {
+        _use_engine(engine, monkeypatch)
+        assert _files(await _grep(tree, "needle", engine=engine)) == {
             "alpha.py",
             "notes.md",
             "deep.py",
@@ -346,14 +400,11 @@ class TestEngines:
     ):
         """``rg --json`` is UTF-8 by definition, so the preview must come back as
         the file's own characters rather than mojibake from a host-locale decode."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "utf8"
         root.mkdir()
         (root / "wide.txt").write_text("αβγδ needle ε\n", encoding="utf-8")
-        payload = await _grep(root, "needle")
+        payload = await _grep(root, "needle", engine=engine)
         assert payload["results"][0]["preview"] == "αβγδ needle ε"
 
     @pytest.mark.asyncio
@@ -361,10 +412,7 @@ class TestEngines:
     async def test_both_engines_number_lines_by_newline_alone(self, tmp_path, engine, monkeypatch):
         """ripgrep's line model: only ``\\n`` ends a line, and a CRLF's ``\\r`` is
         not part of the preview."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "breaks"
         root.mkdir()
         (root / "mixed.txt").write_bytes(b"a\fb\vc\rd\nCRLF needle here\r\n")
@@ -380,15 +428,12 @@ class TestEngines:
         """The fallback matches ``re.escape(query)`` and the document pass uses
         ``str.find``, so ripgrep must match literally too. Unfixed, ``a.c`` was a
         wildcard on an rg host and three characters on every other host."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "regex"
         root.mkdir()
         (root / "literal.txt").write_text("a.c is here\n", encoding="utf-8")
         (root / "wildcard.txt").write_text("abc is not the same string\n", encoding="utf-8")
-        assert _files(await _grep(root, "a.c")) == {"literal.txt"}
+        assert _files(await _grep(root, "a.c", engine=engine)) == {"literal.txt"}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
@@ -398,14 +443,11 @@ class TestEngines:
         """``config(`` is an ordinary thing to look for in code. As a regex it does
         not compile, and ripgrep's error exit under ``--no-messages`` is an empty
         stdout — which read as an authoritative "no matches"."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "unbalanced"
         root.mkdir()
         (root / "call.py").write_text("value = config(key)\n", encoding="utf-8")
-        assert _files(await _grep(root, "config(")) == {"call.py"}
+        assert _files(await _grep(root, "config(", engine=engine)) == {"call.py"}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
@@ -415,15 +457,12 @@ class TestEngines:
         """Both engines fold case UNCONDITIONALLY. Under ripgrep's --smart-case a
         capital in the query silently made text files case-sensitive while the
         document pass kept folding, so one response disagreed with itself."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "casing"
         root.mkdir()
         (root / "lower.txt").write_text("the widget ships\n", encoding="utf-8")
         (root / "upper.txt").write_text("the WIDGET ships\n", encoding="utf-8")
-        assert _files(await _grep(root, "Widget")) == {"lower.txt", "upper.txt"}
+        assert _files(await _grep(root, "Widget", engine=engine)) == {"lower.txt", "upper.txt"}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
@@ -434,16 +473,13 @@ class TestEngines:
         ripgrep scanned a big log to EOF and reported a match the other host never
         saw. Both now skip the file: a bounded engine that silently searched HALF
         a file would be the worse divergence."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         monkeypatch.setattr(f, "_GREP_MAX_FILE_BYTES", 64)
         root = tmp_path / "big"
         root.mkdir()
         (root / "small.txt").write_text("needle\n", encoding="utf-8")
         (root / "large.log").write_text("x" * 200 + "\nneedle at the end\n", encoding="utf-8")
-        assert _files(await _grep(root, "needle")) == {"small.txt"}
+        assert _files(await _grep(root, "needle", engine=engine)) == {"small.txt"}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
@@ -452,11 +488,8 @@ class TestEngines:
         so the same project answered differently depending on which host ran it.
         The noisy directories are pruned by _WALK_SKIP_DIRS on both sides instead —
         the half of the ignore semantics the two engines can agree on."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
-        assert "ignored.py" in _files(await _grep(tree, "needle"))
+        _use_engine(engine, monkeypatch)
+        assert "ignored.py" in _files(await _grep(tree, "needle", engine=engine))
 
 
 # ── budgets ──────────────────────────────────────────────────────────────────
@@ -466,16 +499,13 @@ class TestBudgets:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
     async def test_the_result_cap_reports_truncated(self, tmp_path, engine, monkeypatch):
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "many"
         root.mkdir()
         for i in range(6):
             (root / f"f{i}.txt").write_text("needle\n", encoding="utf-8")
         monkeypatch.setattr(f, "_GREP_MAX_RESULTS", 3)
-        payload = await _grep(root, "needle")
+        payload = await _grep(root, "needle", engine=engine)
         assert len(payload["results"]) == 3
         assert payload["truncated"] is True
 
@@ -576,10 +606,7 @@ class TestDocumentPass:
         assert "WIDGET" in hit["preview"]
 
     @pytest.mark.asyncio
-    async def test_a_pdf_reports_the_page_it_matched(self, tmp_path, monkeypatch):
-        # The extractor child costs an interpreter start; the budget under test
-        # is the ceiling, not a CI runner's spawn latency.
-        monkeypatch.setattr(f, "_GREP_TIME_BUDGET_SECS", 30.0)
+    async def test_a_pdf_reports_the_page_it_matched(self, tmp_path):
         root = tmp_path / "papers"
         root.mkdir()
         (root / "paper.pdf").write_bytes(text_pdf("the WIDGET plan on page one"))
@@ -591,9 +618,7 @@ class TestDocumentPass:
         assert payload["skipped_docs"] == 0
 
     @pytest.mark.asyncio
-    async def test_a_flate_bomb_pdf_is_skipped_and_the_search_still_answers(
-        self, tmp_path, caplog, monkeypatch
-    ):
+    async def test_a_flate_bomb_pdf_is_skipped_and_the_search_still_answers(self, tmp_path, caplog):
         """The bound this pass depends on: one page past the ceiling is a SKIP.
 
         The extractor runs in a child under ``RLIMIT_AS``, so the inflate that
@@ -605,7 +630,6 @@ class TestDocumentPass:
         ceiling firing apart from the deadline giving up on a child still
         inflating.
         """
-        monkeypatch.setattr(f, "_GREP_TIME_BUDGET_SECS", 30.0)  # the kind, not the clock
         root = tmp_path / "mixed"
         root.mkdir()
         (root / "bomb.pdf").write_bytes(flate_bomb_pdf())
@@ -619,15 +643,9 @@ class TestDocumentPass:
         assert "bomb.pdf skipped: extractor memory" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_a_pdf_the_parser_refuses_is_a_settled_answer(self, tmp_path, monkeypatch):
+    async def test_a_pdf_the_parser_refuses_is_a_settled_answer(self, tmp_path):
         """Not a PDF under a .pdf name: no hit, no skip, no partial flag -- the
         same shape as a workbook that is not a zip."""
-        # The refusal still costs an extractor child (an interpreter start), and
-        # the .docx beside it is opened only after that child answers. Under
-        # the default budget a slow runner spends the whole deadline on the
-        # spawn, reports the PDF as a timeout skip and never reaches spec.docx
-        # -- the budget under test is the parser's verdict, not spawn latency.
-        monkeypatch.setattr(f, "_GREP_TIME_BUDGET_SECS", 30.0)
         root = tmp_path / "mixed"
         root.mkdir()
         (root / "paper.pdf").write_bytes(b"%PDF-1.4\n\x00 the WIDGET plan\n")
@@ -685,92 +703,17 @@ class TestDocumentPass:
         _write_docx(root / "street.docx", ["Straße"])
         assert _files(await _grep(root, "strasse")) == set()
 
-
-def _rg_spawn(
-    monkeypatch, *, lines=(), returncode=0, wait_raises=False, patch_wrap=True, made=None
-):
-    """Point `_grep_rg` at a fake streaming child.
-
-    `_grep_rg` reads `proc.stdout` line by line, so the fake's stdout is any
-    iterable of record lines -- including an endless generator, which is how the
-    cap is tested without materializing anything.
-    """
-    if patch_wrap:
-        monkeypatch.setattr(f, "_grep_rg_executable", lambda: "/usr/bin/rg")
-        monkeypatch.setattr(f, "wrap_argv", lambda cmd: (cmd, None))
-        monkeypatch.setattr(f, "cgroup_scope_argv", lambda cmd: cmd)
-
-    class _Pipe:
-        """Iterable like a text pipe, and closable like one."""
-
-        def __init__(self, source):
-            self._it = iter(source)
-            self.closed = False
-
-        def __iter__(self):
-            return self
-
-        def __next__(self):
-            if self.closed:
-                raise StopIteration
-            return next(self._it)
-
-        def close(self):
-            self.closed = True
-
-    class _Stdin:
-        """Records what the pattern channel was handed.
-
-        Not a `StringIO`: the code under test CLOSES stdin so rg sees EOF and
-        starts searching, and a closed `StringIO` refuses `getvalue()`. The
-        recorded text has to outlive the close for a test to read it.
-        """
-
-        def __init__(self):
-            self.written = ""
-            self.closed = False
-
-        def write(self, text):
-            self.written += text
-            return len(text)
-
-        def close(self):
-            self.closed = True
-
-    class _Proc:
-        pid = 4242
-
-        def __init__(self):
-            self.stdout = _Pipe(lines)
-            # The pattern is handed over stdin, so the fake has to accept it --
-            # and record it, which is how the "never in the argv" test proves the
-            # query still reaches the child.
-            self.stdin = _Stdin()
-            self._reaped = False
-
-        def poll(self):
-            # None means "still running", which is what makes teardown kill it.
-            return None if not self._reaped else returncode
-
-        def wait(self, timeout=None):
-            if wait_raises and not self._reaped:
-                self._reaped = True
-                raise subprocess.TimeoutExpired(cmd="rg", timeout=timeout or 1.0)
-            self._reaped = True
-            return returncode
-
-    def _spawn(argv, **kw):
-        proc = _Proc()
-        if made is not None:
-            made.append(proc)
-        return proc
-
-    monkeypatch.setattr(f, "popen_limited", _spawn)
-    # Every path that stops the child early goes through this, so the helper owns
-    # it rather than each test remembering: the fake pid is not a real process.
-    killed: list[int] = []
-    monkeypatch.setattr(f.platform_compat, "kill_process_tree", lambda pid: killed.append(pid))
-    return killed
+    def test_a_match_past_the_preview_cut_stays_in_a_document_preview(self, tmp_path):
+        """The window around a late match is the one the text engines use (see
+        ``test_file_grep_preview.py``); this is the document pass's own caller of it."""
+        paragraph = "x" * 600 + " needleword " + "y" * 50
+        _write_docx(tmp_path / "long.docx", [paragraph])
+        hits, skipped, truncated = f._grep_docs(
+            str(tmp_path), "needleword", f.time.monotonic() + 30, 0
+        )
+        assert (skipped, truncated) == (0, False)
+        # The paragraph ends inside the window, so the preview is shorter than the cap.
+        assert [h["preview"] for h in hits] == ["…" + paragraph[521:]]
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -791,16 +734,13 @@ class TestPreviewRedaction:
     async def test_a_credential_on_the_matching_line_is_redacted(
         self, tmp_path, engine, monkeypatch
     ):
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "secrets"
         root.mkdir()
         (root / "settings.py").write_text(
             'AWS_KEY = "' + SAMPLE_SLACK_BOT_TOKEN + '"  # deploy key\n', encoding="utf-8"
         )
-        payload = await _grep(root, "deploy key")
+        payload = await _grep(root, "deploy key", engine=engine)
         preview = payload["results"][0]["preview"]
         assert SAMPLE_SLACK_BOT_TOKEN not in preview
         assert "deploy key" in preview  # the match itself still reads
@@ -909,7 +849,8 @@ class TestPreviewRedaction:
         """A secret straddling the preview cap would be CUT IN HALF first, and
         half a token matches no pattern -- so the cut has to come second."""
         monkeypatch.setattr(f, "_GREP_PREVIEW_CHARS", 40)
-        line = "x" * 30 + SAMPLE_SLACK_BOT_TOKEN + " tail"
+        # A blank before it: a token glued to a letter is no token.
+        line = "x" * 29 + " " + SAMPLE_SLACK_BOT_TOKEN + " tail"
         hit = f._grep_hit("/r/a.py", 1, line)
         assert "xoxb" not in hit["preview"]
         assert len(hit["preview"]) <= 40
@@ -1007,6 +948,19 @@ class TestTrustedRipgrep:
         finally:
             control_dir.chmod(0o755)
 
+    @requires_rg
+    @pytest.mark.asyncio
+    async def test_the_ripgrep_this_host_trusts_answers_the_search(self, tree, monkeypatch):
+        """The whole path once, on a real install: the real policy clears the ``rg`` on
+        ``PATH``, and that binary answers the request. The parity tests above pin the
+        resolver, so none of them would notice a policy that clears nothing."""
+        cleared = f._grep_rg_executable() is not None
+        if not cleared and not _only_root_or_us_can_change(shutil.which("rg")):
+            pytest.skip("another account can change this host's ripgrep, so it is refused")
+        assert cleared, "the policy refuses a ripgrep that only root or this account can change"
+        _consent_to_no_sandbox(monkeypatch)
+        assert "alpha.py" in _files(await _grep(tree, "needle", engine="rg"))
+
     def test_no_rg_means_the_python_engine(self, monkeypatch):
         """No candidate, no provenance question -- and the chokepoint is not called
         with ``None``, which would raise rather than fall back."""
@@ -1077,18 +1031,53 @@ class TestFinishedSearchIsNotReportedPartial:
 
         Blocking for the whole remaining budget on the first `Empty` and then
         reporting `truncated` would call a FINISHED search partial and hold the
-        user for the rest of the budget to say so, which is what the elapsed-time
-        assertion below fences.
+        user for the rest of the budget to say so. So the queue records every wait
+        the loop asks of it: no wait is longer than one poll, and once the reader
+        has exited the loop takes exactly one more empty poll before it ends.
 
         The sentinel is dropped deterministically rather than by racing a real full
         queue: `put_nowait` always refuses, which is exactly the state the reader's
         `finally` hits when the queue is full.
         """
+        from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
         real_queue_cls = f.queue.Queue
+        exited_reader: list[threading.Thread] = []
+        empty_after_exit: list[float | None] = []
 
         class _DropsSentinel(real_queue_cls):  # type: ignore[valid-type,misc]
             def put_nowait(self, item):
+                # The reader's last act, so a wait after it is a wait on a finished
+                # reader. Only the reader's own `_drain` is refused; any other
+                # thread's non-blocking put passes through.
+                if sys._getframe(1).f_code.co_name != "_drain":
+                    return super().put_nowait(item)
+                exited_reader.append(threading.current_thread())
                 raise f.queue.Full
+
+            def get(self, block=True, timeout=None):
+                # Only the search loop's waits on its record queue are judged; the
+                # path gate's own pool queues pass through.
+                if not block or sys._getframe(1).f_code is not f._grep_rg.__code__:
+                    return super().get(block, timeout)
+                assert timeout is not None and timeout <= f._GREP_RG_POLL_SECS + 1e-6, (
+                    f"the loop asked to wait {timeout!r}s for one record; a wait longer "
+                    "than one poll is the deadline becoming the exit"
+                )
+                try:
+                    return super().get(block, timeout)
+                except f.queue.Empty:
+                    # Read after the wait: a reader that announced its exit during
+                    # this poll left nothing behind it, so this poll counts.
+                    if exited_reader and self.empty():
+                        # Let `is_alive()` read the exit the dropped sentinel announced.
+                        exited_reader[0].join(FALLBACK_TIMEOUT_SECS)
+                        assert not exited_reader[0].is_alive(), "the reader never stopped"
+                        empty_after_exit.append(timeout)
+                        assert (
+                            len(empty_after_exit) == 1
+                        ), f"kept polling a reader that had exited: {empty_after_exit}"
+                    raise
 
         monkeypatch.setattr(f.queue, "Queue", _DropsSentinel)
         record = (
@@ -1106,16 +1095,15 @@ class TestFinishedSearchIsNotReportedPartial:
         )
         _rg_spawn(monkeypatch, lines=(record,))
 
-        started = f.time.monotonic()
-        hits, truncated = f._grep_rg("/r", "needle", started + 30)
-        elapsed = f.time.monotonic() - started
+        hits, truncated = f._grep_rg("/r", "needle", f.time.monotonic() + 30)
 
         # The record still lands ...
         assert [h["file"] for h in hits] == ["/r/a.py"]
         # ... the answer is COMPLETE ...
         assert truncated is False
-        # ... and it did not wait out the 30s budget to say so.
-        assert elapsed < 5, f"took {elapsed:.1f}s; the deadline should not be the exit"
+        # ... and the loop ended on the dead reader, one poll after it exited, not
+        # on the 30s deadline.
+        assert empty_after_exit == [f._GREP_RG_POLL_SECS], empty_after_exit
 
     def test_a_reader_still_running_does_not_end_the_search_early(self, monkeypatch):
         """The other half of the same branch: an empty queue with a LIVE reader is
@@ -1219,7 +1207,7 @@ class TestTheQueryTravelsInTheBody:
     @pytest.mark.asyncio
     async def test_a_get_with_the_query_in_the_url_is_not_a_route(self, tree):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-grep?root={tree}&q=needle")
+            resp = await client.get("/api/file-grep", params={"root": str(tree), "q": "needle"})
             assert resp.status == 405
 
     @pytest.mark.asyncio
@@ -1335,10 +1323,7 @@ class TestSymlinkedFilesAreSkipped:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
     async def test_a_symlinked_file_is_not_reported(self, tmp_path, engine, monkeypatch):
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "tree"
         root.mkdir()
         # The real file lives OUTSIDE the searched tree, which is the case worth
@@ -1352,7 +1337,7 @@ class TestSymlinkedFilesAreSkipped:
         # A control, so the test cannot pass by finding nothing at all.
         (root / "plain.txt").write_text("the WIDGET plan\n", encoding="utf-8")
 
-        payload = await _grep(root, "WIDGET")
+        payload = await _grep(root, "WIDGET", engine=engine)
         names = {os.path.basename(r["file"]) for r in payload["results"]}
         assert names == {"plain.txt"}, f"engine {engine} reported {names}"
 
@@ -1514,93 +1499,22 @@ class TestAuditRedaction:
             assert SAMPLE_SLACK_BOT_TOKEN not in str(call.kwargs.get("resources", ""))
 
 
-class TestWorkbookExpansion:
-    def test_a_workbook_that_expands_past_the_cap_never_reaches_openpyxl(
-        self, tmp_path, monkeypatch
-    ):
-        """The shared inventory vet bounds member COUNT and central-directory
-        size, not expansion, so a single hugely-compressed member passed it and
-        reached openpyxl's XML parser."""
-        path = tmp_path / "bomb.xlsx"
-        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("xl/workbook.xml", "<workbook/>")
-            zf.writestr("xl/big.bin", b"\0" * (2 * 1024 * 1024))
-        opened: list[str] = []
-        monkeypatch.setattr(f, "_SHEET_MAX_EXPANDED_BYTES", 1024)
-
-        real_import = __import__
-
-        def tracking_import(name, *args, **kwargs):
-            if name == "openpyxl":
-                opened.append(name)
-            return real_import(name, *args, **kwargs)
-
-        monkeypatch.setattr("builtins.__import__", tracking_import)
-        parse = f._grep_xlsx_segments(path.read_bytes(), str(path), f.time.monotonic() + 30)
-        assert parse == ((), True)
-        # The refusal is BEFORE the parser: reaching openpyxl and bailing out
-        # later would already have paid the expansion this cap exists to refuse.
-        assert opened == []
-
-    def test_a_workbook_within_the_cap_is_still_read(self, tmp_path):
-        import openpyxl
-
-        path = tmp_path / "small.xlsx"
-        book = openpyxl.Workbook()
-        book.active.title = "Ledger"
-        book.active.append(["note"])
-        book.active.append(["the WIDGET invoice"])
-        book.save(path)
-        segments, whole = f._grep_xlsx_segments(
-            path.read_bytes(), str(path), f.time.monotonic() + 30
-        )
-        assert whole is True
-        assert any("WIDGET" in text for _label, text in segments)
-
-    def test_rows_past_a_lying_dimension_record_are_still_searched(self, tmp_path):
-        """A writer can leave a stale dimension ref (A1:A1) on a populated sheet, and
-        the read-only reader trusts it, so rows past it were never searched."""
-        import io
-        import re
-
-        import openpyxl
-
-        book = openpyxl.Workbook()
-        book.active.title = "Ledger"
-        book.active["A1"] = "header"
-        book.active["C5"] = "the WIDGET invoice"
-        raw = io.BytesIO()
-        book.save(raw)
-        path = tmp_path / "stale.xlsx"
-        forged = False
-        with zipfile.ZipFile(io.BytesIO(raw.getvalue())) as src, zipfile.ZipFile(path, "w") as out:
-            for item in src.infolist():
-                payload = src.read(item.filename)
-                if item.filename == "xl/worksheets/sheet1.xml":
-                    payload, n = re.subn(
-                        rb'<dimension ref="[^"]*"/>', b'<dimension ref="A1:A1"/>', payload
-                    )
-                    forged = n == 1
-                out.writestr(item, payload)
-        assert forged, "fixture did not carry a dimension record to forge"
-
-        segments, whole = f._grep_xlsx_segments(
-            path.read_bytes(), str(path), f.time.monotonic() + 30
-        )
-        assert whole is True
-        assert ("Ledger · row 5", "the WIDGET invoice") in segments
-
-
 class TestHelpers:
-    def test_the_sensitive_globs_are_derived_from_the_shared_fence(self):
+    def test_the_sensitive_globs_are_derived_from_the_shared_fence(self, tmp_path, monkeypatch):
         """Derived, never a second hand-kept list: a copy here would be the thing
         that silently stops matching what ``is_sensitive_path`` blocks.
 
         Asserted with HOME as the root, because that is the only root the stores
-        are actually under -- which is the whole point of the anchoring below."""
+        are actually under -- which is the whole point of the anchoring below. A fresh
+        HOME: a real store can be a symlink out of it, and then is rightly not emitted."""
         from kiro_crew.security import sensitive_home_dirs
 
+        fake_home = tmp_path / "home"
+        fake_home.mkdir()
+        monkeypatch.setenv("HOME", str(fake_home))
+        monkeypatch.setenv("USERPROFILE", str(fake_home))
         home = os.path.expanduser("~")
+        assert home == str(fake_home)
         args = f._grep_sensitive_globs(home)
         assert args[0::2] == ["--iglob"] * (len(args) // 2)
         patterns = {p.casefold() for p in args[1::2]}
@@ -1812,6 +1726,39 @@ class TestHelpers:
         monkeypatch.setattr(f, "wrap_argv", refuses)
         assert f._grep_rg("/r", "needle", f.time.monotonic() + 5) is None
 
+    def test_a_sandbox_refusal_is_logged_once_and_any_other_failure_every_time(
+        self, monkeypatch, caplog
+    ):
+        """Every search on a host with no backend meets the same refusal, so the log gets
+        its remedy once per kind, with no traceback. An error nobody expects keeps both."""
+        monkeypatch.setattr(f, "_grep_rg_executable", lambda: "/usr/bin/rg")
+        monkeypatch.setattr(f, "_GREP_REFUSALS_LOGGED", set())
+        raised = [
+            sandbox.SandboxUnavailableError("set the consent key", "no_backend", "unshare"),
+            sandbox.SandboxUnavailableError("set the consent key", "no_backend", "unshare"),
+            sandbox.SandboxUnavailableError("try again", "transient", "fork"),
+            OSError("spawn failed"),
+            OSError("spawn failed"),
+        ]
+
+        def refuses(cmd):
+            raise raised.pop(0)
+
+        monkeypatch.setattr(f, "wrap_argv", refuses)
+        with caplog.at_level("WARNING", logger=f.logger.name):
+            while raised:
+                assert f._grep_rg("/r", "needle", f.time.monotonic() + 5) is None
+        ours = [r for r in caplog.records if r.name == f.logger.name]
+        logged = [(r.getMessage(), r.exc_info is not None) for r in ours]
+        refused = "file_grep: the sandbox refused rg; searching in python: "
+        failed = "file_grep: rg did not answer; falling back to python"
+        assert logged == [
+            (refused + "set the consent key", False),
+            (refused + "try again", False),
+            (failed, True),
+            (failed, True),
+        ]
+
     def test_the_launcher_temp_file_is_unlinked_on_every_path(self, monkeypatch, tmp_path):
         """`wrap_argv` returns (argv, cleanup_path) and the caller owns the temp.
         Discarding it leaked one launcher file per search."""
@@ -1922,12 +1869,26 @@ class TestHelpers:
     def test_a_query_that_prints_nothing_still_answers_inside_the_budget(self, monkeypatch):
         """rg emits no record for a non-matching file, so a rare-or-absent query over
         a large tree prints NOTHING while it traverses. Reading the pipe inline could
-        only notice the deadline when a line arrived, so this case ran to rg's own
-        completion and then reported `truncated: False` -- a budget overrun presented
-        as a complete answer, with a transfer-pool worker held for the whole walk."""
+        only notice the deadline when a line arrived, so this case would run to rg's
+        own completion and then report `truncated: False` -- a budget overrun
+        presented as a complete answer, with a transfer-pool worker held for the
+        whole walk.
+
+        Asserted as what the call asks of the pipe: it never reads it on the calling
+        thread, no queue wait is longer than one poll, and it returns while the pipe
+        is still silent. The search reads a manual clock that only its own queue
+        waits advance, so however slowly this host reaches the first poll, the
+        deadline is met by polling and never by scheduling."""
         import threading as _threading
 
+        from kiro_crew.testing.clock import ManualClock
+        from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+        caller = _threading.get_ident()
         release = _threading.Event()
+        pipe_answered = _threading.Event()
+        read_inline: list[str] = []
+        waits: list[float | None] = []
 
         class _Silent:
             """A pipe that never yields a line until the test lets it go."""
@@ -1936,18 +1897,59 @@ class TestHelpers:
                 return self
 
             def __next__(self):
-                release.wait(30)
+                if _threading.get_ident() == caller:
+                    # A read here holds the caller until rg speaks; refuse it.
+                    read_inline.append("read on the calling thread")
+                    raise StopIteration
+                release.wait(FALLBACK_TIMEOUT_SECS)
+                pipe_answered.set()
                 raise StopIteration
 
+        real_queue_cls = f.queue.Queue
+
+        clock = ManualClock()
+
+        class _RecordsWaits(real_queue_cls):  # type: ignore[valid-type,misc]
+            def get(self, block=True, timeout=None):
+                # The search loop's waits on its record queue, not the path gate's:
+                # the silent pipe has nothing queued, so each poll times out at once
+                # and moves the clock by the time it asked for.
+                if block and sys._getframe(1).f_code is f._grep_rg.__code__:
+                    waits.append(timeout)
+                    assert len(waits) <= 1000, "the search polled past its deadline"
+                    clock.advance(timeout)
+                    raise f.queue.Empty
+                return super().get(block, timeout)
+
+        monkeypatch.setattr(f.queue, "Queue", _RecordsWaits)
         killed = _rg_spawn(monkeypatch, lines=_Silent())
-        started = f.time.monotonic()
-        hits, truncated = f._grep_rg("/r", "needle", started + 0.3)
-        elapsed = f.time.monotonic() - started
-        release.set()
+        clock.install(monkeypatch, f)
+        answered_at_teardown: list[bool] = []
+        real_teardown = f._grep_rg_teardown
+
+        def _teardown(proc, reader, lines):
+            # The search loop is done once teardown starts: record whether the pipe
+            # had spoken by then, then let it go so the reader can be joined on a
+            # clock that only the polls move.
+            answered_at_teardown.append(pipe_answered.is_set())
+            release.set()
+            return real_teardown(proc, reader, lines)
+
+        monkeypatch.setattr(f, "_grep_rg_teardown", _teardown)
+        try:
+            hits, truncated = f._grep_rg("/r", "needle", clock.monotonic() + 0.3)
+        finally:
+            release.set()
+        assert read_inline == [], "the pipe was read on the calling thread"
         assert hits == []
         # Short, and SAYS it is short -- the two facts the budget contract rests on.
         assert truncated is True
-        assert elapsed < 5, f"the read was not deadline-bounded ({elapsed:.1f}s)"
+        # Every wait was one poll at most, and the answer came while rg was silent.
+        assert waits and all(
+            t is not None and t <= f._GREP_RG_POLL_SECS + 1e-6 for t in waits
+        ), waits
+        assert sum(waits) == pytest.approx(0.3), f"polled {sum(waits)}s against a 0.3s budget"
+        assert answered_at_teardown == [False], "the call waited for the pipe to speak"
         assert killed, "the child was left traversing after the deadline"
 
     def test_a_failed_ripgrep_asks_for_the_fallback_rather_than_claiming_no_matches(

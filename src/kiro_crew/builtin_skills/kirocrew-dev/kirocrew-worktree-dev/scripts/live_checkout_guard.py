@@ -7,8 +7,11 @@ Run it BEFORE any command that moves HEAD or rewrites files in a clone:
 rebase, checkout, switch, merge, pull, reset, restore, stash. ``git fetch``
 only updates remote refs and is safe anywhere.
 
-How it finds the gateway's checkout. For each ``gateway-<port>.pid`` under
-``<KIROCREW_HOME or ~/.kiro/crew>/run`` whose process is alive, it takes:
+How it finds the gateway's checkout. It reads the ``run`` directory of
+``KIROCREW_HOME``, of the default ``~/.kiro/crew``, and of every data home a
+``gateway-<port>.home`` pointer in the default one names (first line), which is
+where a ``dev-backend.sh`` gateway on ``<clone>/.kirocrew-dev`` is listed. For
+each ``gateway-<port>.pid`` there whose process is alive, it takes:
 
 * the launcher path in ``gateway-<port>.bin`` (``<checkout>/.venv/bin/kirocrew``
   for a source install), and
@@ -28,17 +31,31 @@ Stdlib only, and it never imports kiro_crew.
 from __future__ import annotations
 
 import os
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
 EXIT_SAFE = 0
 EXIT_REFUSED = 30
 EXIT_ENV = 2
+_WINDOWS = os.name == "nt"
+
+
+def _shell_quoted(path: Path) -> str:
+    """*path* as one argument of the operator's shell: POSIX quoting, else Windows'."""
+    if _WINDOWS:
+        return subprocess.list2cmdline([str(path)])
+    return shlex.quote(str(path))
+
+
+def _default_home() -> Path:
+    return Path.home() / ".kiro" / "crew"
 
 
 def _home() -> Path:
     override = os.environ.get("KIROCREW_HOME", "").strip()
-    return Path(override).expanduser() if override else Path.home() / ".kiro" / "crew"
+    return Path(override).expanduser() if override else _default_home()
 
 
 def work_tree_root(path: Path) -> Path | None:
@@ -95,6 +112,17 @@ def gateway_sources(run_dir: Path) -> list[tuple[int, Path]]:
     return found
 
 
+def run_dirs() -> list[Path]:
+    """This home's run directory, the default home's, and each one a pointer names."""
+    default = _default_home() / "run"
+    dirs = [_home() / "run", default]
+    for pointer in sorted(default.glob("gateway-*.home")):
+        home = _read_text(pointer).partition("\n")[0]
+        if home:
+            dirs.append(Path(home) / "run")
+    return list(dict.fromkeys(dirs))
+
+
 def check(target: Path, run_dir: Path) -> tuple[int, str]:
     """Return ``(exit_code, message)`` for moving ``target``."""
     if not run_dir.is_dir():
@@ -108,12 +136,13 @@ def check(target: Path, run_dir: Path) -> tuple[int, str]:
         return EXIT_SAFE, f"OK: {target} is not inside a git work tree"
     for pid, source in sources:
         if work_tree_root(source) == root:
+            quoted = _shell_quoted(root)
             return EXIT_REFUSED, (
                 f"REFUSED: {root} is the checkout the running gateway (pid {pid}) "
                 f"runs from ({source}). Do not rebase, checkout, switch, merge, pull "
                 f"or reset here. Make a worktree instead:\n"
-                f"  git -C {root} fetch origin main\n"
-                f"  git -C {root} worktree add ../<name> -b <branch> origin/main"
+                f"  git -C {quoted} fetch origin main\n"
+                f"  git -C {quoted} worktree add --no-track ../<name> -b <branch> origin/main"
             )
     return EXIT_SAFE, f"OK: no running gateway runs from {root}"
 
@@ -123,7 +152,8 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return EXIT_SAFE
     target = Path(argv[1]) if len(argv) > 1 else Path.cwd()
-    code, message = check(target, _home() / "run")
+    results = [check(target, run_dir) for run_dir in run_dirs()]
+    code, message = next((result for result in results if result[0]), results[0])
     print(message, file=sys.stderr if code else sys.stdout)
     return code
 

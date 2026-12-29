@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { selectPersonSlots } from '../store/dashboardSlice'
+import { useId, useMemo, useState } from 'react'
+import { selectPersonSlots, selectSlotListComplete } from '../store/dashboardSlice'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Plus, MessagesSquare } from 'lucide-react'
@@ -9,6 +9,7 @@ import { api } from '../api/client'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { timeAgo } from '../utils/timeAgo'
 import { lastActivityEpoch, localDaysAgo } from './chat/sessionOrder'
+import { useSessionSortKey } from '../hooks/useSessionSortKey'
 import { relativeLuminance } from '../lib/iconContrast'
 import { errMessage } from '../utils/thunkError'
 import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
@@ -60,7 +61,7 @@ export default function SessionsPage() {
   const dispatch = useAppDispatch()
   // The person's list: a Crew Mode root's workers are its side panel's to show.
   const slots = useAppSelector(selectPersonSlots)
-  const slotsLoaded = useAppSelector(s => s.dashboard.slotsLoaded)
+  const slotsLoaded = useAppSelector(selectSlotListComplete)
   const unreadSlots = useAppSelector(s => s.dashboard.unreadSlots)
   const [query, setQuery] = useState('')
   const [chip, setChip] = useState<ChipFilter>('all')
@@ -95,28 +96,39 @@ export default function SessionsPage() {
   }, [tags, visible])
   const tagById = useMemo(() => new Map(tags.map(t => [t.id, t])), [tags])
 
+  // A query is an explicit request for a specific session, so it wins over
+  // the browsing chip: while the box has text the chip pauses (it filters
+  // nothing) rather than intersecting with the search, the same rule the
+  // sidebar's tag filter, status chips and folder filter follow.
+  const searchActive = query.trim() !== ''
+  // `aria-describedby` target for the paused chip's text below.
+  const chipPausedId = useId()
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     return visible.filter(s => {
+      if (q) return (s.title ?? s.key).toLowerCase().includes(q)
       if (chip === 'unread' && !unread.has(s.key)) return false
       if (chip.startsWith('tag:') && !(s.tags ?? []).includes(chip.slice(4))) return false
-      if (q && !(s.title ?? s.key).toLowerCase().includes(q)) return false
       return true
     })
   }, [visible, chip, query, unread])
 
+  const { sortKey } = useSessionSortKey()
+  const manualSort = sortKey === 'manual'
   const groups = useMemo(() => {
     const now = Date.now()
     const by: Record<PageGroup, ChatSlot[]> = { pinned: [], today: [], yesterday: [], earlier: [] }
     // Pinned slots surface in their own group; unpinned bucket by local day.
     for (const s of filtered) by[s.pinned ? 'pinned' : recencyGroup(lastActivityEpoch(s) * 1000, now)].push(s)
     for (const g of GROUP_ORDER) by[g].sort((a, b) => lastActivityEpoch(b) - lastActivityEpoch(a))
-    // The sidebar's pinned section is MANUALLY ordered (the gateway's pinned
-    // order, carried on each row as `pin_rank`); honor it here so the two
-    // surfaces agree. Rows with no rank keep the recency sort, after ranked ones.
-    by.pinned.sort((a, b) => (a.pin_rank ?? Infinity) - (b.pin_rank ?? Infinity))
+    // Under the sidebar's Manual sort its pinned section follows the person's
+    // own pinned order (the gateway's, carried on each row as `pin_rank`), so
+    // this page does too. Rows with no rank keep the recency sort, after ranked
+    // ones. Under every other sort the pinned rows stay newest first.
+    if (manualSort) by.pinned.sort((a, b) => (a.pin_rank ?? Infinity) - (b.pin_rank ?? Infinity))
     return by
-  }, [filtered])
+  }, [filtered, manualSort])
 
   const groupLabel: Record<PageGroup, string> = {
     // Same label the sidebar's pinned filter uses, so the two surfaces agree.
@@ -131,7 +143,7 @@ export default function SessionsPage() {
     setCreating(true)
     setCreateError(null)
     try {
-      const slot = await dispatch(createSlot({ defaultFolder: true, crewModeDefault: true })).unwrap()
+      const slot = await dispatch(createSlot({ defaultFolder: true, crewModeDefault: true, previousProject: true })).unwrap()
       if (slot?.key) navigate(`/chat?sid=${encodeURIComponent(slot.key)}`)
     } catch (err) {
       // errMessage, not `err instanceof Error`: unwrap() throws a serialized
@@ -162,7 +174,18 @@ export default function SessionsPage() {
       active
         ? 'bg-accent-subtle border-accent text-accent'
         : 'border-border-strong text-muted hover:border-[var(--border-hover)]'
-    }`
+    }${active && chip !== 'all' && searchActive ? ' border-dashed opacity-70' : ''}`
+  // The one active narrowing chip while a search is typed wears the sidebar's
+  // paused look (dashed border, dimmed: the look the sidebar's FilterChip gives
+  // a filter that is set but not narrowing), with the paused text as tooltip
+  // and description. `all` is not a narrowing and never pauses.
+  const chipPaused = (active: boolean) => active && chip !== 'all' && searchActive
+  const pausedText = i18nT('pages.chatSidebar.filter_paused_while_searching')
+  // The hover text also says that a click clears the chip (it resets to All),
+  // the same composition the sidebar's paused chips use. The description stays
+  // the bare paused text: the click is already the button's own affordance.
+  const pausedTitle = (name: string) =>
+    `${pausedText} · ${i18nT('pages.chatSidebar.clear_named_filter', { filter: name })}`
 
   return (
     <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden" data-testid="sessions-page">
@@ -196,7 +219,7 @@ export default function SessionsPage() {
           />
         </div>
       )}
-      <div className="flex items-center gap-2 px-4 md:px-6 pb-2">
+      <div className="flex items-center gap-2 pl-rail-offset-4 pr-rail-offset-4 md:pl-rail-offset-6 md:pr-rail-offset-6 pb-2">
         <SearchInput
           type="search"
           aria-label={i18nT('pages.sessionsPage.search_placeholder')}
@@ -215,6 +238,8 @@ export default function SessionsPage() {
           type="button"
           className={chipCls(chip === 'unread')}
           {...radioChip(chip === 'unread')}
+          title={chipPaused(chip === 'unread') ? pausedTitle(i18nT('pages.sessionsPage.filter_unread')) : undefined}
+          aria-describedby={chipPaused(chip === 'unread') ? chipPausedId : undefined}
           onClick={() => setChip(chip === 'unread' ? 'all' : 'unread')}
           data-testid="sessions-chip-unread"
         >
@@ -227,12 +252,17 @@ export default function SessionsPage() {
             type="button"
             className={chipCls(chip === `tag:${t.id}`)}
             {...radioChip(chip === `tag:${t.id}`)}
+            title={chipPaused(chip === `tag:${t.id}`) ? pausedTitle(t.name) : undefined}
+            aria-describedby={chipPaused(chip === `tag:${t.id}`) ? chipPausedId : undefined}
             onClick={() => setChip(chip === `tag:${t.id}` ? 'all' : `tag:${t.id}`)}
             data-testid={`sessions-chip-tag-${t.id}`}
           >
             {t.name}
           </button>
         ))}
+        {chip !== 'all' && searchActive && (
+          <span id={chipPausedId} data-testid="filters-paused-caption" className="text-[11px] text-muted">{pausedText}</span>
+        )}
       </RadioChipGroup>
 
       <div className="flex-1 min-h-0 overflow-y-auto pb-8 md:px-6">
@@ -295,7 +325,7 @@ export default function SessionsPage() {
                 {groups[g].map((s, i) => (
                   <button
                     key={s.key}
-                    className={`w-full flex items-center gap-3 px-4 py-2.5 text-left cursor-pointer hover:bg-bg-hover border-border ${
+                    className={`w-full flex items-center gap-3 px-4 py-2.5 text-left cursor-pointer hover:bg-bg-hover border-border focus-visible:outline-offset-[-2px] focus-visible:rounded-md ${
                       i < groups[g].length - 1 ? 'border-b' : 'border-b md:border-b-0'
                     }`}
                     onClick={() => navigate(`/chat?sid=${encodeURIComponent(s.key)}`)}

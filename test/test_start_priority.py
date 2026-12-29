@@ -855,12 +855,11 @@ def _priority_args(path: str, function: str, callee: str) -> list[str]:
             "owner_start_priority(request)",
         ),
         (
-            "apps/builtins/issue_radar/backend/http_routes/ai.py",
-            "_run_oneshot_model",
-            "get_or_create",
-            "owner_start_priority(request)",
+            "dashboard/stt_stream_endpointer.py",
+            "_classify",
+            "run_bg_oneliner",
+            "StartPriority.FOREGROUND",
         ),
-        ("dashboard/stt_stream.py", "_classify", "run_bg_oneliner", "StartPriority.FOREGROUND"),
         # The turn's eager respawn runs in its tail, from the priority the turn
         # recorded in its outcome.
         (
@@ -1139,6 +1138,8 @@ async def test_the_background_session_start_carries_its_callers_priority(priorit
     seen: dict = {}
 
     class _Runtime:
+        sandbox_mode = KiroCrewConfig().agent.sandbox
+
         def is_alive(self) -> bool:
             return True
 

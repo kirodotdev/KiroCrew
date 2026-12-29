@@ -65,6 +65,8 @@ vi.mock('../pages/chat/ChatSettings', () => ({
 const mocks = vi.hoisted(() => ({ createChatSlot: vi.fn(), forkChatSlot: vi.fn(), chatFolders: vi.fn() }))
 vi.mock('../api/client', () => ({
   SEARCH_MIN_CHARS: 2,
+  // The fork's onError tests `instanceof ApiError`.
+  ApiError: class ApiError extends Error {},
   api: new Proxy(mocks as Record<string, unknown>, {
     get: (target, prop: string) => (prop in target ? target[prop] : vi.fn().mockResolvedValue([])),
   }),
@@ -81,6 +83,7 @@ Object.defineProperty(window, 'matchMedia', {
 
 import ChatSidebar from '../pages/ChatSidebar'
 import { useFolderChatCreate } from '../pages/chat-sidebar/create'
+import { useSessionActions } from '../hooks/useSessionActions'
 
 const ORIGIN = 's1'
 const OTHER = 's2'
@@ -142,7 +145,8 @@ const plusButton = () => screen.getByTestId(`folder-new-chat-${FOLDER_ID}`)
 function forkButton(slotKey: string): HTMLElement {
   const row = document.querySelector(`[data-session-row="${slotKey}"]`) as HTMLElement | null
   if (!row) throw new Error(`no row for ${slotKey}; rows: ${Array.from(document.querySelectorAll('[data-session-row]')).map(r => r.getAttribute('data-session-row')).join(',')}`)
-  return Array.from(row.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'Fork chat')!
+  // By location, not label: the label reads "Forking…" while the fork runs.
+  return row.querySelector('[data-ui-location="sessions.row-duplicate"]') as HTMLElement
 }
 
 beforeEach(() => {
@@ -271,6 +275,29 @@ describe('session row "Fork chat" ignores repeat clicks while its fork is in fli
     expect(mocks.forkChatSlot).toHaveBeenCalledTimes(1)
   })
 
+  it('a sidebar remounted during the fork still drops the repeat', async () => {
+    // The in-flight set lives in the store, not in one hook instance, so a
+    // fresh mount (the phone drawer reopening) neither shows "Fork chat" nor
+    // sends a second fork while the first runs.
+    const pending = deferred<unknown>()
+    mocks.forkChatSlot.mockReturnValue(pending.promise)
+    const store = createTestStore({ dashboard: { connected: true } as unknown as RootState['dashboard'], chat: { activeSlot: ORIGIN } as unknown as RootState['chat'] })
+    const qc = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={qc}><Provider store={store}>{children}</Provider></QueryClientProvider>
+    )
+    const first = renderHook(() => useSessionActions(), { wrapper })
+    act(() => { first.result.current.duplicate(ORIGIN) })
+    first.unmount()
+    const second = renderHook(() => useSessionActions(), { wrapper })
+    act(() => { second.result.current.duplicate(ORIGIN) })
+    await waitFor(() => expect(mocks.forkChatSlot).toHaveBeenCalledTimes(1))
+    expect(store.getState().chat.forkingSources).toEqual([ORIGIN])
+    await act(async () => { pending.resolve({ ok: false }) })
+    await waitFor(() => expect(store.getState().chat.forkingSources).toEqual([]))
+    expect(mocks.forkChatSlot).toHaveBeenCalledTimes(1)
+  })
+
   it('forking another session meanwhile still goes through, and each source forks again once settled', async () => {
     const a = deferred<unknown>()
     const b = deferred<unknown>()
@@ -290,5 +317,33 @@ describe('session row "Fork chat" ignores repeat clicks while its fork is in fli
     fireEvent.click(forkButton(ORIGIN))
     fireEvent.click(forkButton(OTHER))
     await waitFor(() => expect(mocks.forkChatSlot).toHaveBeenCalledTimes(4))
+  })
+})
+
+describe('session row "Fork chat" shows the fork as running until it settles', () => {
+  const isForkingLabel = (el: HTMLElement) =>
+    el.getAttribute('aria-label') === 'Forking…' && el.getAttribute('aria-busy') === 'true'
+
+  it('reads "Forking…" on that row only, and "Fork chat" again once the fork answers', async () => {
+    const pending = deferred<unknown>()
+    mocks.forkChatSlot.mockReturnValue(pending.promise)
+    const store = renderSidebar()
+    fireEvent.click(forkButton(ORIGIN))
+    await waitFor(() => expect(isForkingLabel(forkButton(ORIGIN))).toBe(true))
+    expect(forkButton(OTHER).getAttribute('aria-label')).toBe('Fork chat')
+    expect(forkButton(OTHER).hasAttribute('aria-busy')).toBe(false)
+    await act(async () => { pending.resolve({ ok: false }) })
+    await waitFor(() => expect(forkButton(ORIGIN).getAttribute('aria-label')).toBe('Fork chat'))
+    expect(forkButton(ORIGIN).hasAttribute('aria-busy')).toBe(false)
+    expect(store.getState().chat.forkingSources).toEqual([])
+  })
+
+  it('reads "Fork chat" again after a failed fork', async () => {
+    mocks.forkChatSlot.mockRejectedValueOnce(new Error('no capacity'))
+    const store = renderSidebar()
+    fireEvent.click(forkButton(ORIGIN))
+    await waitFor(() => expect(mocks.forkChatSlot).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(forkButton(ORIGIN).getAttribute('aria-label')).toBe('Fork chat'))
+    expect(store.getState().chat.forkingSources).toEqual([])
   })
 })

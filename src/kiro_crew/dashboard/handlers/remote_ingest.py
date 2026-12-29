@@ -31,51 +31,59 @@ here is called, and an item without ``worker_instance_id`` is never touched.
 from __future__ import annotations
 
 import asyncio
-import functools
-import hashlib
+import importlib as _importlib
 import json
 import logging
+import sys as _sys
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from aiohttp import web
 
-from kiro_crew import platform_compat, work_ledger
+from kiro_crew import _facade_mirror, platform_compat, work_ledger
 from kiro_crew.crew_log import emit as crew_log_emit
-from kiro_crew.dashboard import trace_binding
+from kiro_crew.dashboard.handlers import remote_batch_pull
+from kiro_crew.dashboard.handlers import remote_ingest_peer as peer_ingest
+from kiro_crew.dashboard.handlers.remote_ingest_report import (
+    _ingest_report_locked,
+    _is_remote_open,
+    _later,
+    _report_floor,
+    _snapshot_key,
+    _stamp,
+    _unrecorded_hold,
+)
 from kiro_crew.dashboard.handlers.work_ledger import (
-    _WIDEST_EVENT_TEXT,
-    _WIDEST_HEX_ID,
-    _WIDEST_STAMP,
     _acting_unit,
-    _audit,
-    _board_header,
     _board_lock,
     _conductor_unit,
     _drain_before_cancelling,
-    _entry_probe_with_baseline,
-    _entry_with_baseline,
-    _mark_recorded,
+    _refuse_404,
+    _refuse_409,
+    _refuse_503,
     _refuse_if_dirty,
-    _refuse_unrecorded,
 )
-from kiro_crew.tracing import work as trace_work
-from kiro_crew.validation import (
-    WORK_REPORT_REMOTE_DISPATCH_SCHEMA,
-    ValidationError,
-    validate_tool_args,
-)
-from kiro_crew.work_vocab import WORK_REASON_STATUSES
+
+# This module is the remote-dispatch hub's facade: callers and tests import and patch
+# every name through it, as ``kiro_crew.dashboard.handlers.remote_ingest.<name>``. A read
+# of a name an owner holds is served from that owner, and a write -- ``monkeypatch.setattr``,
+# ``mock.patch`` -- reaches every module holding it (:mod:`kiro_crew._facade_mirror`).
+# Owners never import this module. It keeps the bind, the pull, the retire and the decide
+# forward; new work goes to the owner of its responsibility:
+#
+#   ``remote_ingest_report`` -- a pulled peer snapshot read, cleaned and filed as a report
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
 
 logger = logging.getLogger(__name__)
 
-#: Peer events asked for per pull. Only the peer item (the worker's latest
-#: fields) is filed, so one event is the least the route accepts.
-PULL_EVENT_LIMIT = 1
+#: Peer events a pull asks for first. When that tail holds none of the filed peer
+#: event ids and is not the peer's whole log, the pull asks again for the whole log
+#: (``work_ledger.MAX_EVENTS_PER_ITEM``), so every report since the last pull is
+#: reached (``remote_ingest_peer``).
+PULL_EVENT_LIMIT = 50
 
 #: Most remote items one read pulls; the rest keep their last state until the next.
 MAX_ITEMS_PER_READ = 32
@@ -100,10 +108,6 @@ CODE_PEER_LACKS_WORK_ITEMS = "crew_peer_lacks_work_items"
 
 def _now() -> str:
     return work_ledger._now_iso()
-
-
-def _is_remote_open(item: work_ledger.WorkItem) -> bool:
-    return bool(item.worker_instance_id) and not item.is_terminal and bool(item.worker_session_key)
 
 
 def _routes() -> Any:
@@ -136,9 +140,8 @@ async def settled_item(board: str, item_id: str) -> work_ledger.WorkItem | None:
 def conductor_trusts(state: "DashboardState", board: str) -> bool:
     """Whether *board*'s conductor slot is in Trust or YOLO right now.
 
-    The rule a local child follows: a Trust a person set on the slot carries
-    (``trust_carries``; a Crew Mode card trust does not), and a YOLO grant that
-    reaches the slot does. A scoped grant the slot holds is never passed on.
+    The rule a local child follows: a Trust on the slot carries (``trust_carries``, a
+    Crew Mode card trust included), and a YOLO grant that reaches the slot does. A scoped grant the slot holds is never passed on.
     """
     from kiro_crew.dashboard.approval_posture import trust_carries
 
@@ -193,6 +196,75 @@ async def revoke_if_closed(state: "DashboardState", board: str, item_id: str) ->
         logger.warning("remote trust revoke failed for %s", item_id, exc_info=True)
 
 
+#: The close reason for a close in a turn the owner sent, and for any other turn.
+CLOSE_BY_OWNER = "owner_closed"
+CLOSE_BY_WAKE = "item_closed"
+
+
+async def close_remote_item(
+    state: "DashboardState", board: str, item_id: str, *, owner_turn: bool
+) -> None:
+    """After a write closed a remote item: end its grant and leave its slot to close. Never raises.
+
+    1. Record a ``retire`` with a close reason (local writes only): the binding moves into
+       ``retired_bindings`` as ``retired``. That entry is the durable pending
+       close: it survives a hub restart, the close sweep finds it
+       (``boards_with_pending_close``), the owner's ``session_close(crew=)`` may
+       still name the slot (``holds_retired_slot``), and the row counts it in
+       ``close_pending``.
+    2. ``PATCH trust: false`` at once, to the pair the item held, whether or not
+       the retire landed. When it did not and the peer did not take the PATCH,
+       :func:`_resend_revoke` sends it again with the close backoff.
+    3. Start its close now (:func:`_schedule_closes`). A close in a turn the owner
+       sent (*owner_turn*, :data:`CLOSE_BY_OWNER`) DELETEs the slot once its crew
+       reads connected. Any other turn (:data:`CLOSE_BY_WAKE`) never DELETEs a live
+       worker: the slot is closed only when the crew lists it not running and its
+       copy of the item last reported ``done``; until then each sweep past the
+       backoff looks again.
+    """
+    item = await settled_item(board, item_id)
+    if (
+        item is None
+        or not item.is_terminal
+        or not item.worker_instance_id
+        or not item.worker_session_key
+    ):
+        return
+    crew, slot = item.worker_instance_id, item.worker_session_key
+    retired: work_ledger.WorkItem | None = None
+    try:
+        # Recorded before the PATCH, so a stalled or cancelled PATCH never leaves
+        # the close without its pending entry. Local writes only.
+        reason = CLOSE_BY_OWNER if owner_turn else CLOSE_BY_WAKE
+        resp = await _record_retire(state, board, item, reason)
+        if _landed(resp):
+            retired = await settled_item(board, item_id)
+        else:
+            logger.warning(
+                "closed remote item %s kept its binding (%s)",
+                item_id,
+                _response_code(resp) if resp is not None else "not_recorded",
+            )
+    except Exception:  # noqa: BLE001 - the recorded close already stands
+        logger.warning("pending close not recorded for %s", item_id, exc_info=True)
+    mgr = getattr(state, "instances_manager", None)
+    if mgr is not None:
+        took = False
+        try:
+            # Bounded like a decide forward, so a stalled peer cannot outlast the
+            # caller's request and turn a committed close into a reported failure.
+            took = await asyncio.wait_for(revoke_peer_trust(mgr, crew, slot), DECIDE_DEADLINE_SECS)
+        except Exception:  # noqa: BLE001 - the sweep's close or the resend sends it again
+            logger.warning("remote trust revoke failed for %s", item_id, exc_info=True)
+        if retired is None and not took:
+            # No ``retired`` entry, so no sweep sends it again: resend it here.
+            task = asyncio.ensure_future(_resend_revoke(mgr, crew, slot))
+            _CLOSE_TASKS.add(task)
+            task.add_done_callback(_CLOSE_TASKS.discard)
+    if retired is not None:
+        _schedule_closes(state, board, [retired])
+
+
 # ── the bound create ──────────────────────────────────────────────────────
 
 
@@ -206,10 +278,10 @@ async def create_bound(
 ) -> tuple[str, Any, work_ledger.WorkItem]:
     """Create a peer slot born bound to *board*'s item. ``(slot, payload, item)`` or raise.
 
-    *create* is the peer create body wave 1 built (``memory_mode``, ``agent``,
-    ``model``); this adds ``work_item``. The bind is recorded on this hub only after
-    the peer echoed the item, and a bind that does not record closes the peer slot,
-    so neither side keeps a worker the other does not know.
+    *create* is the peer create body wave 1 built (``memory_mode``, ``agent``, ``model``,
+    ``title``, else the item's title rides it); this adds ``work_item``. The bind is
+    recorded on this hub only after the peer echoed the item, and a bind that does not
+    record closes the peer slot, so neither side keeps a worker the other does not know.
     """
     routes = _routes()
     err = routes.CrewCallError
@@ -220,13 +292,19 @@ async def create_bound(
         code = _response_code(refusal) if refusal is not None else ""
         raise err(409, code or "crew_log_off", "this conductor has no crew log unit to record into")
     item = await open_unbound_item(board, item_id)
-    body = dict(create)
+    # A new binding starts from a fresh record, as after a retire (whose record stays):
+    # with none, its first pull is floored on a released local worker's last report.
+    async with _board_lock(board):
+        if await asyncio.to_thread(work_ledger.read_remote_state, board, item.item_id) is None:
+            await asyncio.to_thread(_store, board, item.item_id, _fresh_record())
+    title = routes._outbound(item.title)
+    body = {"title": title.strip()[:200], **create} if title.strip() else dict(create)
     body["work_item"] = {
         "conductor_key": board,
         "item_id": item.item_id,
         # Prose leaves this machine scrubbed, as a crew create's title does. The
         # acceptance is the bar the worker is judged by and goes as stored.
-        "title": routes._outbound(item.title),
+        "title": title,
         "acceptance": item.acceptance,
         "decision": routes._outbound(item.decision),
     }
@@ -247,8 +325,20 @@ async def create_bound(
         )
     if status == 503 and isinstance(payload, dict) and payload.get("code") == routes.CREW_BUSY:
         raise routes.CrewBusyError(payload)
+    if (
+        status == 409
+        and isinstance(payload, dict)
+        and payload.get("code") == work_ledger.CODE_DUPLICATE_ITEM
+    ):
+        # The peer already holds a worker for this item and made nothing here;
+        # placement skips this crew on it.
+        from kiro_crew.dashboard.handlers.remote_placement import DuplicateItemError
+
+        raise DuplicateItemError()
     if not 200 <= status < 300:
-        raise routes._peer_error(status, payload, "could not create the crew session")
+        raise routes._peer_error(
+            status, payload, "could not create the crew session", crew=instance_id
+        )
     slot = payload.get("key") if isinstance(payload, dict) else None
     if not routes._slot_ok(slot):
         raise err(
@@ -259,10 +349,11 @@ async def create_bound(
         # A peer that ignored ``work_item`` made a plain session: closed at once, so
         # a worker never runs unbound (RFC §5, version skew).
         await _close_peer_slot(mgr, instance_id, slot)
+        skew = routes.incompatible_error(instance_id, "that crew did not bind the work item")
         raise err(
             409,
             CODE_PEER_LACKS_WORK_ITEMS,
-            "that crew created a session without binding the work item; it was closed",
+            f"{skew.message}; the session it created was closed",
         )
     from kiro_crew.dashboard.handlers.work_ledger import _record_conductor_write
 
@@ -287,6 +378,10 @@ async def create_bound(
         await _close_peer_slot(mgr, instance_id, slot)
         code = _response_code(resp) or "bind_failed"
         raise err(409 if resp.status < 500 else 503, code, "the bind did not record; closed")
+    if isinstance(payload, dict):
+        # The bind armed (or tried to arm) the conductor's default patrol, which is
+        # what pulls this worker's reports; the create reply carries its outcome.
+        payload = {**payload, **_patrol_fields(resp)}
     # A decide recorded while the create was in flight found the item unbound and
     # forwarded nothing, so the peer may hold an older decision than the hub. The
     # comparison runs on the SETTLED item, inside the forward's own locks.
@@ -295,6 +390,21 @@ async def create_bound(
     if not outcome.get("ok") and isinstance(payload, dict):
         payload = {**payload, "decision_error": str(outcome.get("code") or "")}
     return slot, payload, bound or item
+
+
+def _patrol_fields(resp: web.Response) -> dict[str, str]:
+    """The ``patrol``, ``patrol_reason`` and ``patrol_note`` a bind reply answered."""
+    try:
+        body = json.loads(resp.text or "{}")
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(body, dict):
+        return {}
+    return {
+        k: body[k]
+        for k in ("patrol", "patrol_reason", "patrol_note")
+        if isinstance(body.get(k), str)
+    }
 
 
 async def open_unbound_item(board: str, item_id: str) -> work_ledger.WorkItem:
@@ -397,24 +507,6 @@ def _store(board: str, item_id: str, record: work_ledger.RemoteState) -> bool:
     return True
 
 
-def _already_filed(item: work_ledger.WorkItem, cleaned: dict[str, Any]) -> bool:
-    """Whether *item* already holds exactly this report as its newest one, every
-    worker field alike.
-
-    The item is the authoritative record (rebuilt from the crew log), so this is
-    the whole dedupe: a repeat read of an unchanged peer files nothing.
-    """
-    return (
-        item.last_report_at == cleaned.get("reported_at")
-        and item.status == cleaned.get("status")
-        and item.summary == (cleaned.get("summary") or "")
-        and item.reason == cleaned.get("reason")
-        and item.artifacts == (cleaned.get("artifacts") or {})
-        # A report without a pr leaves the item's pr as it was.
-        and (cleaned.get("pr") is None or item.pr == cleaned.get("pr"))
-    )
-
-
 async def _mark_down(
     board: str, item_id: str, crew_state: str, error: str
 ) -> work_ledger.RemoteState:
@@ -477,7 +569,9 @@ async def ingest_board(state: "DashboardState", board: str) -> None:
     """Pull every open remote item on *board* and file what is new. Never raises.
 
     Called by ``work_ledger_read`` with the switch on, before the read takes its
-    board lock. Each crew's slot list is read once; each item's peer copy once.
+    board lock. Each crew is read once, in one batch call (``remote_batch_pull``);
+    a crew without that route has its slot list read once and each item's peer
+    copy once.
     """
     # The roster is read SETTLED, as every value that drives a peer call is: a
     # bind still being recorded must not start a pull.
@@ -523,20 +617,31 @@ async def ingest_board(state: "DashboardState", board: str) -> None:
 
 
 async def _pull_all(
-    state: "DashboardState", board: str, remote: list[work_ledger.WorkItem]
+    state: "DashboardState",
+    board: str,
+    remote: list[work_ledger.WorkItem],
 ) -> None:
     mgr = getattr(state, "instances_manager", None)
     slot_lists: dict[str, dict[str, dict[str, bool]] | None] = {}
     loop = asyncio.get_running_loop()
     deadline = loop.time() + READ_DEADLINE_SECS
-    for item in remote:
+    rows = await remote_batch_pull.pull_batches(state, mgr, board, remote, deadline)
+    # Rows a crew already answered need no peer call: filed first, so a stalled
+    # crew's per-item fallback never spends the deadline they were fetched within.
+    for item in sorted(remote, key=lambda i: i.item_id not in rows):
         left = deadline - loop.time()
         if left <= 0:
             # Out of time for this read: these items keep their last state.
             break
+        row = rows.get(item.item_id)
         try:
             await asyncio.wait_for(
-                _ingest_item(state, mgr, board, item, slot_lists), min(PULL_TIMEOUT_SECS, left)
+                (
+                    _ingest_item(state, mgr, board, item, slot_lists)
+                    if row is None
+                    else remote_batch_pull.ingest_batched(state, mgr, board, item, row)
+                ),
+                min(PULL_TIMEOUT_SECS, left),
             )
         except asyncio.TimeoutError:
             # Slow, not shown down: the crew's state stays what it was.
@@ -549,9 +654,9 @@ async def _pull_all(
 async def _slot_list(
     state: "DashboardState", instance_id: str
 ) -> dict[str, dict[str, bool]] | None:
-    """``{slot key: {running, pending_approval}}`` for a crew, or ``None`` when unread.
+    """``{slot key: {running, pending_approval, idle}}`` for a crew, or ``None`` when unread.
 
-    Only keys and two booleans are taken from the rows, so no peer text reaches
+    Only keys and three booleans are taken from the rows, so no peer text reaches
     the conductor from this read. A truncated list cannot prove a slot gone, so it
     answers ``None`` for the close question as an unreadable one does.
     """
@@ -570,6 +675,9 @@ async def _slot_list(
             out[key] = {
                 "running": row.get("running") is True,
                 "pending_approval": row.get("pending_approval") is True,
+                # The close gate's own answer: idle only when the crew SAYS the slot
+                # is not running, so a row missing the field is not idle.
+                "idle": row.get("running") is False and row.get("pending_approval") is not True,
             }
     return out
 
@@ -615,20 +723,56 @@ async def _ingest_item(
     if crew not in slot_lists:
         slot_lists[crew] = await _slot_list(state, crew)
     listed = slot_lists[crew]
+    # Only for the paging choice; the filing reads the fold again under the lock.
+    filed_ids = await _filed_ids_hint(board, item.item_id)
+    limit = PULL_EVENT_LIMIT
     try:
-        status, payload = await routes.peer_call(
-            mgr,
-            crew,
-            "GET",
-            f"api/chat/slots/{quote(slot, safe='')}/work-item",
-            params={"limit": str(PULL_EVENT_LIMIT)},
-        )
+        status, payload = await _read_peer_item(routes, mgr, crew, slot, limit)
+        if 200 <= status < 300 and peer_ingest.needs_page(payload, filed_ids, limit):
+            limit = work_ledger.MAX_EVENTS_PER_ITEM
+            status, payload = await _read_peer_item(routes, mgr, crew, slot, limit)
     except routes.CrewCallError as exc:
+        # A failed read changes nothing that says where ingest stands; the next
+        # pull reads again.
         if exc.status == 503:
             await _mark_down(board, item.item_id, "disconnected", exc.code)
         else:
             await _mark_error(board, item.item_id, exc.code)
         return
+    await _apply_pull(
+        state,
+        mgr,
+        board,
+        item,
+        unit,
+        status=status,
+        payload=payload,
+        limit=limit,
+        listed=listed,
+        trust_active=payload.get("trust_active") if isinstance(payload, dict) else None,
+    )
+
+
+async def _apply_pull(
+    state: "DashboardState",
+    mgr: Any,
+    board: str,
+    item: work_ledger.WorkItem,
+    unit: str,
+    *,
+    status: int,
+    payload: Any,
+    limit: int,
+    listed: dict[str, dict[str, bool]] | None,
+    trust_active: Any,
+) -> None:
+    """Store what one read of *item*'s peer copy said and file its news.
+
+    *payload* ``remote_batch_pull.UNCHANGED`` is a batch row with no news: the answers are
+    stored fresh and nothing is filed.
+    """
+    crew = str(item.worker_instance_id)
+    slot = str(item.worker_session_key)
     observed: dict[str, bool] = {}
     if listed is not None:
         row = listed.get(slot)
@@ -643,6 +787,10 @@ async def _ingest_item(
         if record.binding not in (None, work_ledger.binding_id(item)):
             # Went stale since the guard above: file nothing on it.
             return
+        # A retire that landed during the peer call left a fresh record with no
+        # binding; writing this pull's pair into it would fence the item.
+        if not await _still_bound(board, item):
+            return
         record.binding = work_ledger.binding_id(item)
         record.crew_state = "connected"
         record.crew_down_since = None
@@ -652,12 +800,17 @@ async def _ingest_item(
         # known answer, not a fresh one, so the probe's person-wait hold must not
         # rest on it (``remote_pull_fresh``).
         record.roster_read = listed is not None
-        if status == 404:
+        if _routes().skewed_reply(status, payload):
+            # The crew does not serve the report route: another release than ours.
+            record.error = _routes().CREW_PEER_INCOMPATIBLE
+        elif status == 404:
             # No such slot, or no item on it: nothing to ingest. The slot list
             # above answers whether the session is gone.
             record.error = "crew_work_item_not_found"
         elif not 200 <= status < 300 or not isinstance(payload, dict):
             record.error = "crew_peer_refused"
+        elif payload is remote_batch_pull.UNCHANGED:
+            record.error = None
         elif _unrecorded_hold(record, payload):
             # This snapshot's filing failed to reach the crew log moments ago: keep the
             # error and wait out the window rather than audit the same failure again.
@@ -665,7 +818,16 @@ async def _ingest_item(
         else:
             floor = _report_floor(record, item)
             record.error = await _ingest_report_locked(
-                state, board, unit, item.item_id, crew, slot, payload, floor
+                state,
+                board,
+                unit,
+                item.item_id,
+                crew,
+                slot,
+                payload,
+                floor,
+                limit,
+                record_floor_known=record.report_floor_known,
             )
             failed = record.error == "crew_log_unrecorded"
             record.unrecorded_key = _snapshot_key(payload) if failed else None
@@ -678,51 +840,31 @@ async def _ingest_item(
         await asyncio.to_thread(_store, board, item.item_id, record)
     # A conductor that left Trust ends the grant its worker still holds (RFC §4).
     # Asked only when the peer says it holds one, so an older peer gets no new field.
-    if (
-        status == 200
-        and isinstance(payload, dict)
-        and payload.get("trust_active") is True
-        and not conductor_trusts(state, board)
-    ):
+    if status == 200 and trust_active is True and not conductor_trusts(state, board):
         await revoke_peer_trust(mgr, crew, slot)
 
 
-#: Seconds before a pull retries a peer stamp whose filing the crew log refused.
-UNRECORDED_RETRY_SECS = 600.0
+async def _read_peer_item(
+    routes: Any, mgr: Any, crew: str, slot: str, limit: int
+) -> tuple[int, Any]:
+    """The peer's ``GET work-item`` with its newest *limit* events. Raises
+    ``CrewCallError`` as ``peer_call`` does."""
+    status, payload = await routes.peer_call(
+        mgr,
+        crew,
+        "GET",
+        f"api/chat/slots/{quote(slot, safe='')}/work-item",
+        params={"limit": str(limit)},
+    )
+    return status, payload
 
 
-#: The peer item fields a snapshot's retry key covers: its stamp and every worker field.
-_SNAPSHOT_FIELDS = ("last_report_at", "status", "summary", "reason", "artifacts", "pr")
-
-
-def _snapshot_key(payload: dict[str, Any]) -> str | None:
-    """A short digest of the peer worker's latest snapshot, or ``None`` with no stamp.
-
-    Two reports in the same second share a stamp, so the stamp alone cannot tell a
-    changed snapshot from a repeat; the digest covers every worker field too.
-    """
-    peer = payload.get("work_item")
-    if not isinstance(peer, dict):
+async def _filed_ids_hint(board: str, item_id: str) -> tuple[str, ...] | None:
+    """The peer event ids the fold holds as filed, or ``None`` when it cannot be read."""
+    try:
+        return (await asyncio.to_thread(peer_ingest.read_folded_peer, board, item_id)).ids
+    except Exception:  # noqa: BLE001 - the filing reads it again and says why
         return None
-    stamp = peer.get("last_report_at")
-    if not isinstance(stamp, str) or not stamp:
-        return None
-    fields = {name: peer.get(name) for name in _SNAPSHOT_FIELDS}
-    raw = json.dumps(fields, sort_keys=True, default=str).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()[:32]
-
-
-def _unrecorded_hold(record: work_ledger.RemoteState, payload: dict[str, Any]) -> bool:
-    """Whether this pull skips filing: the same peer snapshot failed to record within
-    :data:`UNRECORDED_RETRY_SECS`. A changed snapshot is always filed."""
-    key = _snapshot_key(payload)
-    if not key or key != record.unrecorded_key or not record.unrecorded_at:
-        return False
-    since = _stamp(record.unrecorded_at)
-    if since is None:
-        return False
-    age = (datetime.now(timezone.utc) - since).total_seconds()
-    return 0 <= age < UNRECORDED_RETRY_SECS
 
 
 async def _board_unit(state: "DashboardState", board: str) -> tuple[str, str | None]:
@@ -739,233 +881,6 @@ _NEVER = work_ledger.RemoteState()
 
 #: Before every real stamp, for sorting never-pulled items first.
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
-
-
-def _stamp(value: Any) -> Any:
-    return work_ledger.parse_stamp(value) if isinstance(value, str) and value else None
-
-
-def _later(a: str | None, b: str | None) -> bool:
-    """Whether stamp *a* is strictly after *b*; an absent *b* is before everything."""
-    moment = _stamp(a)
-    if moment is None:
-        return False
-    floor = _stamp(b)
-    return floor is None or moment > floor
-
-
-def _report_floor(record: work_ledger.RemoteState, item: work_ledger.WorkItem) -> str | None:
-    """The current binding's report floor: a peer snapshot no newer is not news.
-
-    The floor belongs to the binding (crew + slot), never to the item. A record
-    that holds it answers it. Without one, an item that was never retired falls
-    back to its ``last_report_at`` (a record from before the per-binding floor);
-    a retired item has no floor, since its ``last_report_at`` is a retired
-    worker's stamp from another crew's clock. Only the current pair is ever
-    pulled, so no floor lets a retired worker's report through.
-    """
-    if record.report_floor_known:
-        return record.report_floor
-    return None if item.retired_bindings else item.last_report_at
-
-
-def _snapshot_report(
-    item: work_ledger.WorkItem, payload: dict[str, Any], floor: str | None = None
-) -> dict[str, Any] | None:
-    """The peer worker's LATEST report as report fields plus its stamp, or ``None``.
-
-    Worker fields are latest-value (RFC §2): the hub files the peer item's current
-    ``status``, ``summary``, ``artifacts``, ``pr`` and ``reason``, stamped with the
-    peer's ``last_report_at``, and never the event history. A snapshot older than
-    the hub's own ``last_report_at`` is not news. Statuses the worker passed through
-    between two hub reads are not kept.
-    """
-    peer = payload.get("work_item")
-    if not isinstance(peer, dict) or peer.get("status") is None:
-        return None
-    stamp = peer.get("last_report_at")
-    if not isinstance(stamp, str) or not stamp or _later(floor, stamp):
-        return None
-    row: dict[str, Any] = {
-        "status": peer.get("status"),
-        "summary": peer.get("summary") if isinstance(peer.get("summary"), str) else "",
-        "reported_at": stamp,
-    }
-    for name in ("artifacts", "pr"):
-        if peer.get(name) is not None:
-            row[name] = peer.get(name)
-    if peer.get("reason") is not None and peer.get("status") in WORK_REASON_STATUSES:
-        # A reason rides only on blocked / question, as a local report's does.
-        row["reason"] = peer.get("reason")
-    return row
-
-
-def _clean_report(row: dict[str, Any]) -> dict[str, Any] | None:
-    """*row* through the report route's own schema and redaction, or ``None``."""
-    fields = {k: row[k] for k in ("status", "summary", "artifacts", "pr", "reason") if k in row}
-    if not fields.get("artifacts"):
-        fields.pop("artifacts", None)
-    try:
-        # The peer's own report schema with the preview on, which ingest always is:
-        # a ``reply`` the worker could file must be one the hub can file too.
-        cleaned = validate_tool_args(fields, WORK_REPORT_REMOTE_DISPATCH_SCHEMA)
-        cleaned = crew_log_emit.safe_work_fields(cleaned)
-    except (ValidationError, crew_log_emit.WorkFieldError):
-        return None
-    cleaned["reported_at"] = row.get("reported_at")
-    return cleaned
-
-
-async def _ingest_report_locked(
-    state: "DashboardState",
-    board: str,
-    unit: str,
-    item_id: str,
-    crew: str,
-    slot: str,
-    payload: dict[str, Any],
-    floor: str | None,
-) -> str | None:
-    """File the peer worker's latest report on *item_id*. HOLD THE BOARD LOCK.
-
-    *floor* is the current binding's newest filed peer stamp (``RemoteState``).
-
-    ``None`` or an error code. The report is filed unless the hub item already
-    holds exactly those worker fields and that stamp, so a repeat read files
-    nothing and a changed snapshot is filed once. Nothing else is remembered
-    between reads: the item is the record.
-    """
-    if await _refuse_if_dirty(board, board, "work_ledger_read.ingest") is not None:
-        return work_ledger.CODE_CACHE_DIRTY
-    current = await asyncio.to_thread(work_ledger.read_work_item, board, item_id)
-    if (
-        current is None
-        or not _is_remote_open(current)
-        or current.worker_session_key != slot
-        or current.worker_instance_id != crew
-    ):
-        # The item is not bound to the crew and slot this pull read.
-        return None
-    row = _snapshot_report(current, payload, floor)
-    if row is None:
-        return None
-    cleaned = _clean_report(row)
-    if cleaned is None:
-        return "crew_report_malformed"
-    stamp = cleaned.get("reported_at")
-    if not isinstance(stamp, str) or work_ledger.parse_stamp(stamp) is None:
-        # ``apply_remote_report`` refuses the same stamp; refusing it here names why.
-        return "crew_report_malformed"
-    if _already_filed(current, cleaned):
-        return None
-    return await _drain_before_cancelling(_file_one(state, board, unit, item_id, slot, cleaned))
-
-
-async def _file_one(
-    state: "DashboardState",
-    board: str,
-    unit: str,
-    item_id: str,
-    slot: str,
-    cleaned: dict[str, Any],
-) -> str | None:
-    """One ingested report: probe, commit, record (board copy). HOLD THE BOARD LOCK."""
-    probe_item, probe_board = await asyncio.to_thread(
-        work_ledger.read_work_item, board, item_id
-    ), await asyncio.to_thread(work_ledger.read_conductor, board)
-    probe, invalid = _entry_probe_with_baseline(
-        board,
-        probe_item,
-        probe_board,
-        actor="worker",
-        by=slot,
-        action="report",
-        item_id=item_id,
-        generation=_WIDEST_HEX_ID,
-        round=getattr(probe_item, "round", 0),
-        status=cleaned.get("status"),
-        reason=cleaned.get("reason"),
-        summary=cleaned.get("summary"),
-        artifacts=cleaned.get("artifacts") or {},
-        pr=work_ledger.MAX_PR,
-        last_report_at=_WIDEST_STAMP,
-        event=_WIDEST_EVENT_TEXT,
-        event_kind="report",
-        event_id=_WIDEST_HEX_ID,
-        event_ts=_WIDEST_STAMP,
-        board_copy=True,
-    )
-    if invalid is not None or probe is None or not crew_log_emit.work_entry_fits(probe):
-        return "work_entry_too_large"
-    snapshot = await asyncio.to_thread(
-        functools.partial(work_ledger.snapshot_for_write, board, item_id=item_id)
-    )
-    try:
-        result = await asyncio.to_thread(
-            functools.partial(
-                work_ledger.apply_remote_report,
-                board,
-                item_id,
-                status=cleaned.get("status"),
-                summary=cleaned.get("summary"),
-                artifacts=cleaned.get("artifacts"),
-                pr=cleaned.get("pr"),
-                reason=cleaned.get("reason"),
-                reported_at=cleaned.get("reported_at"),
-            )
-        )
-    except work_ledger.WorkLedgerError as exc:
-        return exc.code or "crew_report_refused"
-    except OSError:
-        return "ledger_write_failed"
-    item, event = result["item"], result["event"]
-    header = await asyncio.to_thread(work_ledger.read_conductor, board)
-    established, header = await _board_header(board, header)
-    landed = established and await asyncio.to_thread(
-        crew_log_emit.on_work_recorded,
-        unit,
-        {
-            **_entry_with_baseline(
-                board,
-                item,
-                header,
-                actor="worker",
-                by=slot,
-                action="report",
-                item_id=item.item_id,
-                generation=getattr(header, "generation", None) or None,
-                round=item.round,
-                status=item.status,
-                reason=item.reason,
-                summary=item.summary,
-                artifacts=item.artifacts,
-                pr=item.pr,
-                last_report_at=item.last_report_at,
-                event=event.text,
-                event_kind="report",
-                event_id=event.id or None,
-                event_ts=event.ts or None,
-            ),
-            "board_copy": True,
-        },
-    )
-    if not landed:
-        await _refuse_unrecorded(board, "work_ledger_read.ingest", item.item_id, board, snapshot)
-        return "crew_log_unrecorded"
-    await asyncio.to_thread(_mark_recorded, board, item.item_id)
-    _audit(board, "work_ledger_read.ingest", "ok", resources=f"{item_id} status={item.status}")
-    # A peer's worker reported: no turn here made it, so it sits under its item.
-    await trace_work.recorded(
-        "",
-        board,
-        "report",
-        actor="worker",
-        item=item,
-        header=header,
-        event_id=event.id,
-        root_kind=lambda: trace_binding.root_kind(state, board),
-    )
-    return None
 
 
 # ── retire and redispatch (wave 8, RFC §5b) ──────────────────────────────
@@ -1054,7 +969,9 @@ async def _retire_overdue(
                 _DOWN_SEEN.pop(key, None)
                 continue
             first = _DOWN_SEEN.setdefault(key, _monotonic())
-            if _monotonic() - first >= minutes * 60 and await _record_retire(state, board, item):
+            if _monotonic() - first >= minutes * 60 and _landed(
+                await _record_retire(state, board, item)
+            ):
                 _DOWN_SEEN.pop(key, None)
         except Exception:  # noqa: BLE001 - a retire must never fail the read
             logger.warning("remote retire failed for %s", item.item_id, exc_info=True)
@@ -1062,28 +979,66 @@ async def _retire_overdue(
         _DOWN_SEEN.pop(key, None)
 
 
-async def _record_retire(state: "DashboardState", board: str, item: work_ledger.WorkItem) -> bool:
-    """Record one ``retire`` write for *item*'s current binding. Whether it landed."""
+def _landed(resp: web.Response | None) -> bool:
+    return resp is not None and resp.status == 200
+
+
+#: The refusal for a retire whose item left that binding since it was read.
+CODE_RETIRE_BINDING_MOVED = "retire_binding_moved"
+
+
+async def _still_bound(board: str, item: work_ledger.WorkItem) -> bool:
+    """Whether *board*'s copy of *item* still holds *item*'s pair. Hold the board lock.
+
+    Every write that stamps a pair into the remote record checks this first: the
+    item it holds was read before the lock, and a retire may have landed since.
+    """
+    current = await asyncio.to_thread(work_ledger.read_work_item, board, item.item_id)
+    return current is not None and work_ledger.binding_id(current) == work_ledger.binding_id(item)
+
+
+async def _record_retire(
+    state: "DashboardState",
+    board: str,
+    item: work_ledger.WorkItem,
+    reason: str = RETIRE_CREW_UNREACHABLE,
+    *,
+    code_channel: bool = False,
+    caller_sk: str = "",
+) -> web.Response | None:
+    """Record one ``retire`` write for *item*'s current binding.
+
+    The write's own reply, or ``None`` when it was never tried (no crew-log unit,
+    or the record could not name the binding first).
+    """
     slot, crew = str(item.worker_session_key), str(item.worker_instance_id)
     # The board's durable crew-log unit, as a pull files reports into: the
     # background puller retires with no conductor runtime alive.
     unit, unit_error = await _board_unit(state, board)
     if unit_error is not None or not unit:
-        return False
+        return None
     # The record must name this binding BEFORE the retire commits, so a fresh
     # record that then fails to store leaves it recognisably stale (fenced)
     # rather than silently carried into the replacement. No stamp, no retire.
     async with _board_lock(board):
+        # *item* was read before this lock: another retire may have landed since
+        # and left a fresh record, which this stale pair must not fence.
+        if not await _still_bound(board, item):
+            return _refuse_409(
+                CODE_RETIRE_BINDING_MOVED,
+                f"item {item.item_id} is no longer bound to that crew session; "
+                "read the ledger again",
+            )
         record = await asyncio.to_thread(_stored, board, item.item_id)
         if record.binding is None:
             record.binding = work_ledger.binding_id(item)
             if not await asyncio.to_thread(_store, board, item.item_id, record):
-                return False
+                return None
     # The write and the steps after it run as one, finished even when this read
     # is cancelled (the puller's per-board budget): a retire that committed always
     # leaves the dispatch record and the remote record behind it.
-    return bool(
-        await _drain_before_cancelling(_commit_retire(state, board, unit, item, slot, crew))
+    return await _drain_before_cancelling(
+        _commit_retire(state, board, unit, item, slot, crew, reason, code_channel, caller_sk)
     )
 
 
@@ -1094,8 +1049,15 @@ async def _commit_retire(
     item: work_ledger.WorkItem,
     slot: str,
     crew: str,
-) -> bool:
-    """Record the retire, then drop the dispatch entry and store a fresh record."""
+    reason: str,
+    code_channel: bool,
+    caller_sk: str,
+) -> web.Response:
+    """Record the retire, then drop the dispatch entry and store a fresh record.
+
+    *code_channel* and *caller_sk* are the record route's, for a conductor's own
+    retire (the reply's published-fields projection); the hub's retire has neither.
+    """
     from kiro_crew.dashboard.handlers.work_ledger import _record_conductor_write
 
     # The slot leaves the in-memory dispatch record BEFORE the retire commits, so
@@ -1123,16 +1085,26 @@ async def _commit_retire(
                     "item_id": item.item_id,
                     "worker_session_key": slot,
                     "worker_instance_id": crew,
-                    "reason": RETIRE_CREW_UNREACHABLE,
+                    "reason": reason,
                 },
-                operation="work_ledger_read.retire",
+                operation=(
+                    "work_ledger_read.retire"
+                    if reason == RETIRE_CREW_UNREACHABLE
+                    else (
+                        "work_ledger_record.close"
+                        if reason in work_ledger.CLOSE_RETIRE_REASONS
+                        else "work_ledger_record.retire"
+                    )
+                ),
+                code_channel=code_channel,
+                caller_sk=caller_sk,
             )
             landed = resp.status == 200
             if not landed:
                 logger.info(
                     "remote retire of %s not recorded (%s)", item.item_id, _response_code(resp)
                 )
-                return False
+                return resp
         finally:
             if not landed:
                 for caller in holders:
@@ -1143,25 +1115,100 @@ async def _commit_retire(
     # item (no ingest, no bind) until a later read stores it (_reset_if_stale).
     async with _board_lock(board):
         await asyncio.to_thread(_store, board, item.item_id, _fresh_record())
-    return True
+    return resp
 
 
-#: ``(crew, slot)`` retired slots this process already tried to close. One try
-#: each, never a retry loop: a close that fails leaves the entry ``retired``
-#: (fenced, close-only), and the owner's ``session_close(crew=)`` still closes it.
-_CLOSE_TRIED: set[tuple[str, str]] = set()
+#: The refusal for a conductor retire of an item bound to no session.
+CODE_RETIRE_NOT_BOUND = "retire_not_bound"
+
+#: The refusal for a conductor retire of an item bound to a LOCAL session.
+CODE_RETIRE_NOT_REMOTE = "retire_not_remote"
+
+
+async def retire_by_conductor(
+    state: "DashboardState",
+    board: str,
+    item_id: str,
+    reason: str,
+    *,
+    code_channel: bool = False,
+    caller_sk: str = "",
+) -> web.Response:
+    """The owning conductor's ``work_ledger_record action=retire`` (RFC §5b).
+
+    *board* is the caller's own, so an item on any other board reads as unknown:
+    only its owner may retire it. The same write as the hub's own retire
+    (:func:`_record_retire`), with the conductor's *reason*: the item stays open
+    with its history and the worker's last branch, placement skips the crew
+    (:func:`retired_crews`), and the old slot is closed now if its crew is
+    connected, else by the first pull that finds it back.
+    """
+    item = await settled_item(board, item_id)
+    if item is None:
+        return _refuse_404(work_ledger.CODE_UNKNOWN_ITEM, f"no item {item_id} on your ledger")
+    if item.is_terminal:
+        return _refuse_409(work_ledger.CODE_ITEM_CLOSED, f"item {item_id} is {item.state}")
+    if not item.worker_session_key:
+        return _refuse_409(CODE_RETIRE_NOT_BOUND, f"item {item_id} is bound to no session")
+    if not item.worker_instance_id:
+        return _refuse_409(
+            CODE_RETIRE_NOT_REMOTE,
+            f"item {item_id} is bound to a local session; retire moves only a crew-bound "
+            "item. Close it, or create a new item for another session.",
+        )
+    resp = await _record_retire(
+        state, board, item, reason, code_channel=code_channel, caller_sk=caller_sk
+    )
+    if resp is None:
+        return _refuse_503("retire_not_recorded", "the retire was not recorded; try again")
+    if _landed(resp):
+        retired = await settled_item(board, item_id)
+        if retired is not None:
+            _schedule_closes(state, board, [retired])
+    return resp
+
+
+#: Seconds a failed close waits before the next sweep or read tries it again,
+#: doubled after each failure up to :data:`CLOSE_RETRY_MAX_SECS`.
+CLOSE_RETRY_SECS = 60.0
+
+#: The longest wait between two tries of one close.
+CLOSE_RETRY_MAX_SECS = 3600.0
+
+#: ``(crew, slot)`` -> ``(failures, not_before)`` for each retired slot this
+#: process has tried to close and not yet closed. ``not_before`` is on
+#: :data:`_monotonic`'s clock, and ``inf`` while a try is in flight. A close that
+#: fails leaves the entry ``retired`` (fenced, close-only) and is tried again by
+#: the first sweep or read past ``not_before``; there is no timer of its own.
+#: shortcut: in memory only, so a hub restart tries every slot at once; persist
+#: the backoff if restarts ever come faster than the wait.
+_CLOSE_RETRY: dict[tuple[str, str], tuple[int, float]] = {}
+
+#: Retire reasons whose slot is closed as soon as its crew reads connected: the
+#: hub's own timeout, the conductor's owner-turn retire and an owner-turn close.
+#: Any other reason, an unknown or missing one included, closes only an idle slot
+#: whose worker reported ``done`` (fail closed).
+_CLOSE_AT_ONCE_REASONS: frozenset[str] = frozenset(
+    {RETIRE_CREW_UNREACHABLE, CLOSE_BY_OWNER, *work_ledger.WORK_CONDUCTOR_RETIRE_REASONS}
+)
 
 #: The close tasks in flight, held so none is collected before it ends.
 _CLOSE_TASKS: set["asyncio.Task[None]"] = set()
 
 
+def _close_due(key: tuple[str, str]) -> bool:
+    """Whether *key* is neither in flight nor inside its backoff window."""
+    tried = _CLOSE_RETRY.get(key)
+    return tried is None or _monotonic() >= tried[1]
+
+
 def _schedule_closes(
     state: "DashboardState", board: str, items: list[work_ledger.WorkItem]
 ) -> None:
-    """Start one close per retired slot whose crew reads connected now. Never raises.
+    """Start one close per due retired slot whose crew reads connected now. Never raises.
 
     Each close runs as its own task, so a slow crew never delays this read or
-    holds back another close.
+    holds back another close. A crew that is not connected costs no try.
     """
     mgr = getattr(state, "instances_manager", None)
     if mgr is None:
@@ -1170,36 +1217,125 @@ def _schedule_closes(
         for entry in item.retired_bindings:
             if entry["state"] != "retired":
                 continue
-            crew, slot = entry["worker_instance_id"], entry["worker_session_key"]
-            if (crew, slot) in _CLOSE_TRIED or _crew_state(mgr, crew) != "connected":
+            key = (entry["worker_instance_id"], entry["worker_session_key"])
+            if not _close_due(key) or _crew_state(mgr, key[0]) != "connected":
                 continue
-            _CLOSE_TRIED.add((crew, slot))
-            task = asyncio.ensure_future(_close_retired_slot(state, mgr, board, crew, slot))
+            failures = _CLOSE_RETRY.get(key, (0, 0.0))[0]
+            _CLOSE_RETRY[key] = (failures, float("inf"))
+            task = asyncio.ensure_future(
+                _close_retired_slot(
+                    state,
+                    mgr,
+                    board,
+                    *key,
+                    only_if_done=entry.get("reason") not in _CLOSE_AT_ONCE_REASONS,
+                )
+            )
             _CLOSE_TASKS.add(task)
             task.add_done_callback(_CLOSE_TASKS.discard)
 
 
 async def _close_retired_slot(
-    state: "DashboardState", mgr: Any, board: str, crew: str, slot: str
+    state: "DashboardState",
+    mgr: Any,
+    board: str,
+    crew: str,
+    slot: str,
+    *,
+    only_if_done: bool = False,
 ) -> None:
-    """Close one retired peer slot, then mark its entry ``destroyed``. Never raises.
+    """End one retired peer slot's Trust, close it, then mark it ``destroyed``. Never raises.
 
-    A 2xx, or a 404 saying the slot is gone, counts as closed. Anything else (a
-    timeout, a refusal, a version skew) leaves the entry ``retired``: fail closed.
+    The ``trust: false`` PATCH goes first and is best effort, so a worker whose
+    DELETE then fails holds no grant while it waits for the retry. A 2xx, or a
+    404 saying the slot is gone, counts as closed. Anything else (a timeout, a
+    refusal, a version skew, a ``destroy`` that did not record) leaves the entry
+    ``retired`` (fail closed) and backs the next try off.
+
+    *only_if_done* (an item closed outside an owner turn, :data:`CLOSE_BY_WAKE`, or
+    any reason not in :data:`_CLOSE_AT_ONCE_REASONS`):
+    the DELETE is sent only when :func:`_slot_idle_and_done` says so; otherwise
+    the entry stays ``retired`` and backs off like a failed close.
     """
     routes = _routes()
-
-    async def _delete() -> tuple[int, Any]:
-        await routes.check_version(mgr, crew)
-        return await routes.peer_call(mgr, crew, "DELETE", f"api/chat/slots/{quote(slot, safe='')}")
-
+    key = (crew, slot)
+    closed = False
     try:
-        status, payload = await asyncio.wait_for(_delete(), PULL_TIMEOUT_SECS)
-    except Exception:  # noqa: BLE001 - one failed close stays fenced, nothing more
-        logger.info("retired slot %s on %s not closed", slot, crew, exc_info=True)
-        return
-    if 200 <= status < 300 or slot_gone(status, payload):
-        await mark_destroyed(state, board, crew, slot)
+        try:
+            await asyncio.wait_for(routes.check_version(mgr, crew), PULL_TIMEOUT_SECS)
+            try:
+                await asyncio.wait_for(revoke_peer_trust(mgr, crew, slot), PULL_TIMEOUT_SECS)
+            except Exception:  # noqa: BLE001 - the DELETE below still ends the grant
+                logger.info("retired slot %s on %s kept its trust", slot, crew, exc_info=True)
+            if only_if_done and not await asyncio.wait_for(
+                _slot_idle_and_done(state, mgr, crew, slot), PULL_TIMEOUT_SECS
+            ):
+                logger.info("closed item's slot %s on %s is not idle and done yet", slot, crew)
+                return
+            status, payload = await asyncio.wait_for(
+                routes.peer_call(mgr, crew, "DELETE", f"api/chat/slots/{quote(slot, safe='')}"),
+                PULL_TIMEOUT_SECS,
+            )
+        except Exception:  # noqa: BLE001 - a failed close stays fenced and backs off
+            logger.info("retired slot %s on %s not closed", slot, crew, exc_info=True)
+            return
+        if 200 <= status < 300 or slot_gone(status, payload):
+            closed = await mark_destroyed(state, board, crew, slot)
+    finally:
+        if closed:
+            _CLOSE_RETRY.pop(key, None)
+        else:
+            failures = _CLOSE_RETRY.get(key, (0, 0.0))[0] + 1
+            delay = min(CLOSE_RETRY_SECS * 2 ** min(failures - 1, 16), CLOSE_RETRY_MAX_SECS)
+            _CLOSE_RETRY[key] = (failures, _monotonic() + delay)
+
+
+#: How long :func:`_resend_revoke` keeps trying: the hard ceiling on any grant's
+#: lifetime, past which no grant it could end is still live.
+REVOKE_RESEND_SECS = 24 * 60 * 60
+
+
+async def _resend_revoke(mgr: Any, crew: str, slot: str) -> None:
+    """Resend ``trust: false`` to *slot* with the close backoff until the peer takes it.
+
+    For a close whose ``retire`` did not record, so no sweep retries it. Never raises.
+    shortcut: in memory only, like :data:`_CLOSE_RETRY`; a hub restart drops it and
+    the grant ends at its TTL. Persist a marker if that gap matters.
+    """
+    deadline, failures = _monotonic() + REVOKE_RESEND_SECS, 0
+    while _monotonic() < deadline:
+        # The same backoff as a failed close (_close_retired_slot).
+        await asyncio.sleep(min(CLOSE_RETRY_SECS * 2 ** min(failures, 16), CLOSE_RETRY_MAX_SECS))
+        failures += 1
+        try:
+            if await asyncio.wait_for(revoke_peer_trust(mgr, crew, slot), PULL_TIMEOUT_SECS):
+                return
+        except Exception:  # noqa: BLE001 - the next try sends it again
+            logger.info("trust revoke for %s on %s failed again", slot, crew, exc_info=True)
+
+
+async def _slot_idle_and_done(state: "DashboardState", mgr: Any, crew: str, slot: str) -> bool:
+    """Whether a closed item's peer slot may be closed outside an owner turn. Fail closed.
+
+    True when a full read of the crew's slot list shows *slot* neither running nor
+    waiting on an approval and the peer's copy of the item last reported ``done``,
+    or when that full read does not list the slot (gone: the DELETE only
+    confirms it). Any unread or partial answer is ``False``.
+    """
+    listed = await _slot_list(state, crew)
+    if listed is None:
+        return False
+    row = listed.get(slot)
+    if row is None:
+        return True
+    if not row["idle"]:
+        return False
+    try:
+        status, payload = await _read_peer_item(_routes(), mgr, crew, slot, 1)
+    except _routes().CrewCallError:
+        return False
+    peer = payload.get("work_item") if 200 <= status < 300 and isinstance(payload, dict) else None
+    return isinstance(peer, dict) and peer.get("status") == "done"
 
 
 def slot_gone(status: int, payload: Any) -> bool:
@@ -1360,6 +1496,8 @@ async def _forward_one(state: "DashboardState", item: work_ledger.WorkItem) -> d
         )
     except routes.CrewCallError as exc:
         return {"ok": False, "code": exc.code}
+    if routes.skewed_reply(status, payload):
+        return {"ok": False, "code": routes.CREW_PEER_INCOMPATIBLE}
     if not 200 <= status < 300:
         code = payload.get("code") if isinstance(payload, dict) else ""
         return {
@@ -1379,11 +1517,12 @@ REMOTE_ROW_FIELDS: tuple[str, ...] = (
     "crew_down_since",
     "pending_approval",
     "remote_error",
+    "remote_reports_skipped",
 )
 
 
 #: The fields a row adds for an item that holds retired bindings (wave 8).
-RETIRED_ROW_FIELDS: tuple[str, ...] = ("redispatch_due", "retired_crews")
+RETIRED_ROW_FIELDS: tuple[str, ...] = ("redispatch_due", "retired_crews", "close_pending")
 
 
 def remote_row_fields(board: str, item: work_ledger.WorkItem) -> dict[str, Any]:
@@ -1391,13 +1530,15 @@ def remote_row_fields(board: str, item: work_ledger.WorkItem) -> dict[str, Any]:
 
     An item that holds retired bindings adds ``redispatch_due`` (open and unbound:
     the conductor places it again with ``session_create(work_item=)``, which skips
-    ``retired_crews``) whether or not it is bound again.
+    ``retired_crews``) whether or not it is bound again, and ``close_pending``, the
+    retired peer slots not yet closed.
     """
     retired: dict[str, Any] = {}
     if item.retired_bindings:
         retired = {
             "redispatch_due": not item.is_terminal and not item.worker_session_key,
             "retired_crews": sorted(retired_crews(item)),
+            "close_pending": sum(b["state"] == "retired" for b in item.retired_bindings),
         }
     if not item.worker_instance_id:
         return retired
@@ -1410,14 +1551,42 @@ def remote_row_fields(board: str, item: work_ledger.WorkItem) -> dict[str, Any]:
         "crew_down_since": record.crew_down_since,
         "pending_approval": record.pending_approval,
         "remote_error": record.error,
+        # Places in the peer's reports the hub could not file, from the crew log.
+        "remote_reports_skipped": peer_ingest.folded_skipped(board, item.item_id),
     }
+
+
+#: Owner modules, lowest layer first: the first holder of a name answers its reads.
+_OWNERS = ("kiro_crew.dashboard.handlers.remote_ingest_report",)
+for _owner in _OWNERS:
+    _importlib.import_module(_owner)
+#: Name the facade serves but does not bind -> the owner that answers a read of it.
+_EXPORTS: dict[str, str] = {}
+_EXPORTS.update(_facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded=()).served)
+_sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
+if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.dashboard.handlers.remote_ingest_report import (  # noqa: F401
+        _RETRY_LATER,
+        _SNAPSHOT_FIELDS,
+        CODE_LOG_UNRECORDED,
+        UNRECORDED_RETRY_SECS,
+        _already_filed,
+        _clean_report,
+        _file_one,
+        _peer_fields,
+        _peer_report_fields,
+        _snapshot_report,
+    )
 
 
 __all__ = [
     "CODE_PEER_LACKS_WORK_ITEMS",
     "CODE_RETIRE_PENDING",
     "CODE_TARGET_RETIRED",
+    "CLOSE_BY_OWNER",
+    "CLOSE_BY_WAKE",
     "REMOTE_ROW_FIELDS",
+    "close_remote_item",
     "RETIRED_ROW_FIELDS",
     "create_bound",
     "forward_decide",

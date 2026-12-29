@@ -1,0 +1,88 @@
+{{- if eq .Values.seccompProfile.type "Localhost" }}
+# helm test: starts the release's image under the crew-hub container's
+# seccomp profile and asks Kiro Crew's own backend detector whether the inner
+# sandbox can start. A node without the profile file cannot create the
+# container (CreateContainerError); activeDeadlineSeconds then fails the pod,
+# and so the test, instead of leaving it pending. No service account token, no
+# network listener, and not the Crew's service account.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "kiro-crew.name" . }}-sandbox-test
+  labels:
+    app.kubernetes.io/name: kiro-crew
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: test
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 240
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  {{- if .Values.userNamespace.enabled }}
+  hostUsers: false
+  {{- end }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  {{- with .Values.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.affinity }}
+  affinity:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: sandbox
+      image: {{ include "kiro-crew.image" . }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      command: ["python3", "-c"]
+      args:
+        - |
+          from kiro_crew.sandbox import detect_backend
+          backend = detect_backend()
+          print("sandbox backend:", backend)
+          if backend == "none":
+              raise SystemExit(
+                  "the inner sandbox cannot start under seccomp profile "
+                  "{{ include "kiro-crew.localhostProfile" . }}; check the node's "
+                  "AppArmor or SELinux policy and user.max_user_namespaces"
+              )
+      env:
+        - name: HOME
+          value: /tmp
+        - name: TMPDIR
+          value: /tmp
+      securityContext:
+        {{- include "kiro-crew.crewHubSecurity" . | nindent 8 }}
+      resources:
+        requests:
+          cpu: 10m
+          memory: 64Mi
+          ephemeral-storage: 8Mi
+        limits:
+          cpu: 500m
+          memory: 256Mi
+          ephemeral-storage: 64Mi
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: tmp
+      emptyDir:
+        sizeLimit: 64Mi
+{{- end }}

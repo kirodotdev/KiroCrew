@@ -675,6 +675,8 @@ class TestDegrade:
         await client.set_thread_status("C1", "1700.1", "is using bash")
         await client.set_thread_status("C1", "1700.2", "is using bash")
         assert len(notes) == 1 and "Stop" in notes[0][0][1]
+        # Nothing but the person's own change to the Slack app brings the button back.
+        assert notes[0][1]["waits_on_person"] is True
         assert client.agent_sessions.active
 
 
@@ -1173,6 +1175,39 @@ class TestRendererApprovalPause:
         assert [p["status"] for _, p in web.calls] == ["suspended", "processing"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("title", "outcome"),
+        [("Running: Read", "\nrejected"), ("", "rejected")],
+        ids=["opened-with-the-tool-name", "opened-without-details"],
+    )
+    async def test_a_rejected_tool_card_never_closes_as_error(self, title, outcome) -> None:
+        # One ``error`` task makes Slack title the whole plan "Something went
+        # wrong" on a turn that is still running. Slack adds details to what the
+        # card shows, so after the tool name the outcome starts its own line.
+        from conftest import MockSlackClient
+        from kiro_crew.providers.base import LLMEvent
+        from kiro_crew.slack.handler_runtime.stream import _AnswerStream
+
+        slack = MockSlackClient()
+        answer = _AnswerStream(
+            slack,
+            "C1",
+            "1700.1",
+            team_id="T1",
+            user_id="U1",
+            channel_activation=None,
+            show_thinking=False,
+        )
+        answer.use_slack_stream, answer.stream_ts = True, "1700.2"
+        await answer.on_tool_call(
+            LLMEvent(kind="tool_call", title=title, tool_kind="read", tool_purpose="peek")
+        )
+        await answer.on_tool_rejected()
+        cards = [a for kind, a in slack.actions if kind == "append_task"]
+        assert [(c["status"], c["details"]) for c in cards[-1:]] == [("complete", outcome)]
+        assert [c["status"] for c in cards].count("error") == 0
+
+    @pytest.mark.asyncio
     async def test_no_resume_without_an_approval_status(self) -> None:
         from kiro_crew.slack.handler_runtime.stream import _AnswerStream
 
@@ -1203,3 +1238,22 @@ class TestRendererApprovalPause:
         await renderer.on_prompt_choice([{"id": "allow", "label": "Allow"}], 1, tool_title="bash")
         assert [m for m in web.methods() if "status" in m.lower()] == []
         await renderer.close()
+
+
+def test_a_closed_gate_still_settles_a_suspended_this_driver_set() -> None:
+    """A session left ``suspended`` when the gate closed is handed back.
+
+    The gate-closed settle was let through only for an owned ``processing``; an owned
+    ``suspended`` (a worker waiting on a person) stayed on Slack for good. A working
+    state is still never written gate-closed.
+    """
+    open_gate = {"on": True}
+    client, web = make_client(gate=lambda: open_gate["on"])
+    driver = client.agent_sessions
+    assert asyncio.run(driver.set_status("C1", None, SESSION_STATUS_SUSPENDED))
+    open_gate["on"] = False
+    assert not asyncio.run(driver.set_status("C2", None, SESSION_STATUS_SUSPENDED))
+    before = len(web.calls)
+    assert asyncio.run(driver.set_status("C1", None, SESSION_STATUS_ACTIVE))
+    assert len(web.calls) == before + 1
+    assert web.calls[-1][1].get("status") == SESSION_STATUS_ACTIVE

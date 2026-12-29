@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shlex
+import stat
 import textwrap
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 
 def _safe_display(value: object) -> str:
@@ -39,6 +42,8 @@ def _print_wrapped(text: str, keep: tuple[str, ...] = ()) -> None:
     Each non-empty string in ``keep`` is printed on one line even when it has
     spaces, such as a sign-in command whose quoted path is ``/Applications/Kiro
     Crew.app/...``: a break inside it would leave two halves that run as nothing.
+    Its ``shlex.quote`` spelling is kept too, because the ``find`` remedies quote each path
+    they name, and the quoted form of a path holding an apostrophe does not contain the path.
 
     ``textwrap``'s two splitting defaults are both off for every caller, because at width
     80 they break a long data-home path across lines and insert a break after an embedded
@@ -48,8 +53,11 @@ def _print_wrapped(text: str, keep: tuple[str, ...] = ()) -> None:
     holds for every detail this function prints, so it is not a per-caller choice -- a flag
     here would leave the remedies that did not pass it broken for the same reason.
     """
-    for span in keep:
-        if span and " " in span:
+    spellings = dict.fromkeys(form for span in keep if span for form in (span, shlex.quote(span)))
+    # Longest first: a kept span inside a longer one (a directory inside a path under it)
+    # would otherwise rewrite the longer one's spaces before it is matched.
+    for span in sorted(spellings, key=len, reverse=True):
+        if " " in span:
             text = text.replace(span, span.replace(" ", _KEPT_SPACE))
     for line in textwrap.wrap(
         text,
@@ -58,6 +66,45 @@ def _print_wrapped(text: str, keep: tuple[str, ...] = ()) -> None:
         break_on_hyphens=False,
     ):
         print(f"{_INDENT}{line.replace(_KEPT_SPACE, ' ')}")
+
+
+def _probe_file(path: Path) -> tuple[bool, OSError | None]:
+    """Whether *path* is a regular file, and the error when the host did not say.
+
+    ``stat`` is called here rather than through ``Path.exists()`` or
+    ``Path.is_file()``, whose answer to a refused ``stat`` depends on the
+    interpreter: Python 3.12 and 3.13 raise it, which ends the whole doctor run,
+    and 3.14 returns ``False``, which reads as "not there" on a host that has the
+    file. An agent sandbox that hides a path refuses this ``stat``, and so does a
+    directory this user lacks permission on. Only a missing file or a missing
+    directory answers "not there".
+    """
+    try:
+        return stat.S_ISREG(path.stat().st_mode), None
+    except (FileNotFoundError, NotADirectoryError):
+        return False, None
+    except OSError as exc:
+        return False, exc
+
+
+def _known_confined(confined: Callable[[], bool] | None) -> bool:
+    """*confined*'s answer, with a probe that raises read as "not known to be confined"."""
+    if confined is None:
+        return False
+    try:
+        return bool(confined())
+    except Exception:  # noqa: BLE001 — a broken probe must not end the report
+        return False
+
+
+def _print_confined_skip(label: str, shown: str) -> None:
+    """The row for a section whose data-home read a sandbox decides, not the data home."""
+    print(f"  {label}: ⏭  skipped — {shown} is not readable from this shell")
+    _print_wrapped(
+        "This shell runs inside a sandbox (an agent's shell is one), which "
+        "can hide part of the Kiro Crew data home. Run `kirocrew doctor` from "
+        "your own terminal to check this section."
+    )
 
 
 @contextlib.contextmanager
@@ -88,19 +135,8 @@ def _unreadable_skips_section(
             if exc.filename is not None
             else "a file it reads"
         )
-        is_confined = False
-        if confined is not None:
-            try:
-                is_confined = bool(confined())
-            except Exception:  # noqa: BLE001 — a broken probe must not end the report
-                is_confined = False
-        if is_confined:
-            print(f"  {label}: ⏭  skipped — {shown} is not readable from this shell")
-            _print_wrapped(
-                "This shell runs inside a sandbox (an agent's shell is one), which "
-                "can hide part of the Kiro Crew data home. Run `kirocrew doctor` from "
-                "your own terminal to check this section."
-            )
+        if _known_confined(confined):
+            _print_confined_skip(label, shown)
             return
         print(f"  {label}: ❌ {shown} is not readable ({exc.strerror or exc})")
         _print_wrapped(

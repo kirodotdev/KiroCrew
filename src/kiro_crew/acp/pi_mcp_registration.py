@@ -10,13 +10,12 @@ never reaches the failed bucket: ``docs/system-specs/modules/harness-parity.md``
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import os
-import stat
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
+
+from kiro_crew.acp.mcp_relay_note import take_json
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import AcpClient
@@ -97,24 +96,7 @@ def read_registration(scratch: str | Path | None, nonce: str) -> Registration | 
     path = registration_path(scratch, nonce)
     if path is None:
         return None
-    # Other agents of the session tree can write this window: a FIFO here must
-    # not hang the session start, so the open never blocks and only a file is read.
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(path, flags)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return None
-            raw = os.read(fd, _RECEIPT_CAP)
-        finally:
-            os.close(fd)
-        body = json.loads(raw)
-    except (OSError, ValueError, RecursionError):
-        return None
-    finally:
-        with suppress(OSError):
-            path.unlink(missing_ok=True)
+    body = take_json(path, _RECEIPT_CAP)
     if not isinstance(body, dict):
         return None
     registered = body.get("registered")
@@ -176,4 +158,7 @@ async def verify_registration(client: AcpClient) -> None:
         )
         # Past the failed bucket's cap a row is dropped, as the mount check's are.
         for name, reason in failed.items():
+            logger.warning(
+                "pi session %s: MCP server %s not registered: %s", client._session_id, name, reason
+            )
             client._mcp_report.record_pruned(name, reason)

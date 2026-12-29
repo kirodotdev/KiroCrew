@@ -17,12 +17,12 @@ import copy
 import json
 import sys
 
+import member_essential_context_helpers
 import pytest
 
 from kiro_crew.acp import session_handle as sh
 from kiro_crew.acp import skill_projection  # bound before a fixture patches its paths
 from kiro_crew.acp.harness import harness_for
-from kiro_crew.acp.harness.kas_cloud import CLOUD_SANDBOX_TARGET, KasCloudSandboxHarness
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError
 from kiro_crew.acp.types import (
@@ -42,8 +42,16 @@ def _fast_no_report_ceiling(monkeypatch):
     session pays the full production ceiling. drain_init() resolves the module
     constant at call time precisely so this patch takes effect. Nothing in this
     module asserts on the ceiling itself.
+
+    A zero ceiling, the value production passes for an MCP-free runtime: any
+    positive one still holds the drain for its full ``duration``, because the
+    drain waits until ``max(duration, ceiling)`` for a first report.
     """
-    monkeypatch.setattr(sh, "_MCP_DRAIN_NO_REPORT_CEILING", 0.05)
+    monkeypatch.setattr(sh, "_MCP_DRAIN_NO_REPORT_CEILING", 0.0)
+
+
+#: A test-owned home and a member whose essentials the builder renders.
+env = member_essential_context_helpers.env
 
 
 #: Records what the client injected so a test can read it back, and gates
@@ -125,15 +133,39 @@ for line in sys.stdin:
 """
 
 
+def _engine_at(monkeypatch, tmp_path, version: str) -> None:
+    """Route KAS spawns to Crew's own engine at *version*, run by the stub launcher."""
+    from types import SimpleNamespace
+
+    from kiro_crew.acp import kas_bundle as acp_kas_bundle
+    from kiro_crew.acp.harness import kas as kas_harness
+
+    # Not ``engine``: a module importing ``mode_stub`` lays its own engine there.
+    engine = tmp_path / "mode-stub-engine"
+    engine.mkdir(exist_ok=True)
+    bundle = SimpleNamespace(
+        version=version,
+        node_version="22",
+        node_bin=tmp_path / "kiro-cli-stub",
+        acp_server=engine / "acp-server.js",
+        root=engine,
+    )
+    monkeypatch.setattr(acp_kas_bundle, "installed_bundle", lambda: bundle)
+    monkeypatch.setattr(acp_kas_bundle, "engine_roots", lambda: [engine])
+    monkeypatch.setattr(kas_harness, "ensure_engine_bundle_cache", lambda argv, **_kw: None)
+
+
 @pytest.fixture
 def mode_stub(tmp_path, monkeypatch):
     """A KAS-shaped agent that only accepts modes it actually advertises."""
+    from kiro_crew.acp.kas_pin import KAS_PIN_VERSION
+
     script = tmp_path / "kas_mode_stub.py"
     script.write_text(_MODE_STUB)
     record = tmp_path / "stub-record.json"
-    # Stands in for the kiro-cli binary the KAS relay argv is built around; the
-    # launcher ignores `acp --agent-engine v3 --auth-method cli` and runs the
-    # stub. Argv fidelity is asserted in test_kas_spawn.py, not here.
+    # Stands in for the Node runtime of Crew's own engine; the launcher ignores
+    # the engine argv and runs the stub. Argv fidelity is asserted in
+    # test_kas_spawn.py, not here.
     launcher = tmp_path / "kiro-cli-stub"
     launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}"\n')
     launcher.chmod(0o755)
@@ -141,7 +173,9 @@ def mode_stub(tmp_path, monkeypatch):
     async def fake_bin(*, environ=None, home=None) -> str:
         return str(launcher)
 
+    # The Kiro CLI harness still launches through kiro-cli's resolver.
     monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin_for_spawn", fake_bin)
+    _engine_at(monkeypatch, tmp_path, KAS_PIN_VERSION)
     monkeypatch.setenv("KAS_STUB_RECORD", str(record))
     return record
 
@@ -292,12 +326,9 @@ class TestModeBinding:
     async def test_new_and_resumed_sessions_carry_the_notice_their_spawn_recorded(
         self, mode_stub, crew_agent, tmp_path, monkeypatch
     ):
-        """The runtime keeps the harness that spawned its process, so the notice the
-        relay spawn recorded for kiro-cli 2.32.0 reaches session/new and session/load."""
-        from kiro_crew.acp.harness import kas as kas_harness
-
-        monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
-        monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: (2, 32, 0))
+        """The runtime keeps the harness that spawned its process, so the notice its
+        spawn recorded reaches session/new and session/load. Crew's own engine
+        names no kiro-cli release, so that notice is empty on both."""
         runtime = AcpRuntime(
             work_dir=tmp_path / "wsn", agent="kirocrew", sandbox_mode="off", acp_backend="kas"
         )
@@ -312,23 +343,20 @@ class TestModeBinding:
         finally:
             await runtime.kill()
         for handle in (new, loaded):
-            assert "kiro-cli 2.32.0 is older than 2.33.1" in handle.kas_agent_prompt_notice
+            assert handle.kas_agent_prompt_notice == ""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("version", "recorded"),
-        [((2, 32, 0), None), (None, None), ((2, 33, 1), "You are Kiro.")],
+        [("0.66.57", None), ("", None), ("0.66.58", "You are Kiro.")],
         ids=["dropping-release", "unknown-release", "applying-release"],
     )
     async def test_the_prompt_is_recorded_as_held_only_where_kas_applies_it(
         self, mode_stub, crew_agent, tmp_path, monkeypatch, version, recorded
     ):
-        """Only a KAS known to apply a custom agent's prompt holds a copy of it; for
-        any other the session records none and the prompt builder keeps its block."""
-        from kiro_crew.acp.harness import kas as kas_harness
-
-        monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
-        monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: version)
+        """Only an engine known to apply a custom agent's prompt holds a copy of it;
+        for any other the session records none and the prompt builder keeps its block."""
+        _engine_at(monkeypatch, tmp_path, version)
         runtime = AcpRuntime(
             work_dir=tmp_path / "wsp", agent="kirocrew", sandbox_mode="off", acp_backend="kas"
         )
@@ -342,23 +370,21 @@ class TestModeBinding:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("prompt", "headed"),
-        [("stub", True), ("You are Kiro.", False)],
+        [("stub", False), ("You are Kiro.", False)],
         ids=["managed-stub", "person-written-prompt"],
     )
-    async def test_a_dashboard_session_records_its_head_only_on_the_managed_stub(
+    async def test_crews_own_engine_is_sent_no_session_head(
         self, mode_stub, crew_agent, tmp_path, monkeypatch, prompt, headed
     ):
-        """The default agent's managed stub is replaced on the wire by the session head
-        and the session records its blocks; a prompt a person wrote is sent as it is."""
+        """Crew's own engine keeps the session head's blocks in the first message
+        (``KasHarness.session_head_sent``), so neither the default agent's managed
+        stub nor a prompt a person wrote is replaced by a head on the wire."""
         from kiro_crew import session_head
-        from kiro_crew.acp.harness import kas as kas_harness
         from kiro_crew.agent_parts.spec_build import _NATIVE_PROMPT_STUB
 
         spec = json.loads((crew_agent / "kirocrew.json").read_text(encoding="utf-8"))
         spec["prompt"] = _NATIVE_PROMPT_STUB if prompt == "stub" else prompt
         (crew_agent / "kirocrew.json").write_text(json.dumps(spec), encoding="utf-8")
-        monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
-        monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: (2, 33, 1))
         runtime = AcpRuntime(
             work_dir=tmp_path / "wsh", agent="kirocrew", sandbox_mode="off", acp_backend="kas"
         )
@@ -718,6 +744,12 @@ class TestModeBinding:
 #: A member's private copy, named the way a Capabilities save names it.
 _SAVED_TEMPLATE = "crew-0123456789abcdef01234567"
 
+#: An engine that applies an agent's prompt but predates reading a session-level
+#: server's ``timeout`` (``kas_engine_features.SESSION_MCP_TIMEOUT_MIN_ENGINE_VERSION``),
+#: so an agent's own servers stay in its block and the start agent is registered.
+#: The pinned engine hoists them onto the session instead.
+_BLOCK_SERVERS_ENGINE = "0.66.102"
+
 
 def _write_saved_spec(agents_dir, server_entry):
     (agents_dir / f"{_SAVED_TEMPLATE}.json").write_text(
@@ -738,10 +770,13 @@ class TestSavedMemberSpecOnKas:
     """A member's saved capability spec loads on KAS, the default member backend."""
 
     @pytest.mark.asyncio
-    async def test_a_saved_spec_is_loaded_and_confirmed(self, mode_stub, crew_agent, tmp_path):
+    async def test_a_saved_spec_is_loaded_and_confirmed(
+        self, mode_stub, crew_agent, tmp_path, monkeypatch
+    ):
         """The whole member chain: provider support, injection, activation, evidence."""
         from kiro_crew.acp.session_provider import AcpSessionProvider
 
+        _engine_at(monkeypatch, tmp_path, _BLOCK_SERVERS_ENGINE)
         _write_saved_spec(crew_agent, {"command": "extra-server"})
         runtime = AcpRuntime(
             work_dir=tmp_path / "ws",
@@ -775,6 +810,7 @@ class TestSavedMemberSpecOnKas:
         """The session then starts in the engine's ``vibe`` mode, as it did before a
         start mode was named, and ``set_mode`` still activates the member's agent."""
         monkeypatch.setenv("KAS_STUB_DROP", START_AGENT_ID)
+        _engine_at(monkeypatch, tmp_path, _BLOCK_SERVERS_ENGINE)
         _write_saved_spec(crew_agent, {"command": "extra-server"})
         runtime = AcpRuntime(
             work_dir=tmp_path / "ws",
@@ -792,6 +828,111 @@ class TestSavedMemberSpecOnKas:
         assert seen["start_mode"][METHOD_SESSION_NEW] == START_AGENT_ID
         assert START_AGENT_ID not in seen["modes"]
         assert seen["set_mode"] == _SAVED_TEMPLATE
+
+    @pytest.mark.asyncio
+    async def test_global_always_steering_reaches_a_member_once(
+        self, env, close_skills_loaders, mode_stub, crew_agent, tmp_path
+    ):
+        """KAS loads the global steering tree itself, so the snapshot blanks its body."""
+        steering = tmp_path / "host-home" / ".kiro" / "steering"
+        steering.mkdir(parents=True)
+        (steering / "shared.md").write_text(
+            "---\ninclusion: always\n---\nGLOBAL_ALWAYS_BODY", encoding="utf-8"
+        )
+        runtime = AcpRuntime(
+            work_dir=tmp_path / "ws",
+            agent="kirocrew",
+            sandbox_mode="off",
+            acp_backend=ACP_BACKEND_KAS,
+            member_context=True,
+        )
+        try:
+            await runtime.spawn()
+            handle = await runtime.create_session(cwd=tmp_path / "ws", agent="kirocrew")
+        finally:
+            await runtime.kill()
+        source = str(steering / "shared.md")
+        assert "GLOBAL_ALWAYS_BODY" in handle.native_context_documents.get(source, "")
+        native_envelope: list[str] = []
+        full = env.builder._build_v2_essentials(
+            env.store,
+            member=env.member,
+            project=str(env.project),
+            native_documents=handle.native_context_documents,
+            native_envelope_out=native_envelope,
+        )
+        assert "GLOBAL_ALWAYS_BODY" in full
+        assert f"[Essential source: {source}]" in native_envelope[0]
+        assert "GLOBAL_ALWAYS_BODY" not in native_envelope[0]
+
+    @pytest.mark.asyncio
+    async def test_workspace_guides_reach_a_member_once(
+        self, env, close_skills_loaders, monkeypatch
+    ):
+        """KAS loads the workspace AGENTS.md and always-steering itself, so the
+        snapshot blanks their bodies; a guide KAS does not load keeps its body.
+
+        The record is taken in ``create_session`` before any prompt, so the
+        transport is a double and no engine child is started for this case.
+        """
+        from kiro_crew.config.paths import kiro_agents_dir
+
+        (env.project / ".kiro" / "steering" / "team.md").write_text(
+            "---\ninclusion: always\n---\nTEAM_ALWAYS_BODY", encoding="utf-8"
+        )
+        spec_path = env.project / ".kiro" / "agents" / "writer-template.json"
+        agents = kiro_agents_dir()
+        agents.mkdir(parents=True, exist_ok=True)
+        (agents / spec_path.name).write_text(
+            spec_path.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        runtime = AcpRuntime(
+            work_dir=env.project,
+            agent="writer-template",
+            acp_backend=ACP_BACKEND_KAS,
+            member_context=True,
+        )
+        runtime._initialized = True
+        runtime._expect_mcp_reports = False
+
+        async def transport(method, params, timeout=None):
+            if method == METHOD_SESSION_NEW:
+                return {
+                    "sessionId": "workspace-guides",
+                    "modes": {
+                        "currentModeId": "writer-template",
+                        "availableModes": [{"id": "writer-template", "name": "Writer"}],
+                    },
+                }
+            return {}
+
+        monkeypatch.setattr(runtime, "_send_and_await", transport)
+        handle = await runtime.create_session(
+            cwd=env.project, agent="writer-template", mcp_servers=[]
+        )
+        recorded = handle.native_context_documents
+        assert (
+            recorded.get(str(env.project / "AGENTS.md")) == "Project rules: run the review checks."
+        )
+        assert recorded.get(str(env.project / ".kiro" / "steering" / "team.md")) == (
+            "---\ninclusion: always\n---\nTEAM_ALWAYS_BODY"
+        )
+        assert not any("MANUAL_SECRET" in body for body in recorded.values())
+        native_envelope: list[str] = []
+        full = env.builder._build_v2_essentials(
+            env.store,
+            member=env.member,
+            project=str(env.project),
+            native_documents=recorded,
+            native_envelope_out=native_envelope,
+        )
+        for body in ("Project rules: run the review checks.", "TEAM_ALWAYS_BODY"):
+            assert full.count(body) == 1
+            assert body not in native_envelope[0]
+        assert "Always guide: explain assumptions." not in native_envelope[0]
+        assert f"[Essential source: {env.project / 'AGENTS.md'}]" in native_envelope[0]
+        # SOUL.md is Crew's own file, never a KAS native load: its body stays.
+        assert native_envelope[0].count("Project Soul: write with empathy.") == 1
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stub launcher is a POSIX shell script")
@@ -887,15 +1028,3 @@ class TestSessionNewModeId:
         )
         assert out is params
         assert activated == "kirocrew"
-
-    def test_a_cloud_sandbox_names_no_mode(self):
-        """The cloud harness activates nothing, so it names no mode either."""
-        caps = {"_meta": {"kiro": {"executionTargets": [CLOUD_SANDBOX_TARGET]}}}
-        out, activated = KasCloudSandboxHarness().session_request(
-            METHOD_SESSION_NEW,
-            _batch_request({"id": "kirocrew"}),
-            "kirocrew",
-            agent_capabilities=caps,
-        )
-        assert "modeId" not in out["_meta"]["kiro"]
-        assert activated is None

@@ -10,7 +10,7 @@ import { isValidAppId } from '../apps/appIdentity'
 describe('isValidAppId', () => {
   it.each([
     'aws-control',
-    'agent-worlds',
+    'fixture-app',
     'ops-mission-control',
     'a',
     'x1',

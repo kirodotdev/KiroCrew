@@ -136,6 +136,40 @@ def test_the_refusal_is_read_from_the_agent_config(home, stored, on):
     assert kas_env_launch.refuses_plain_http_headers() is on
 
 
+_REFUSE_ON = '{"agent": {"kas_refuse_plain_http_mcp_headers": true}}'
+
+
+@pytest.mark.parametrize(
+    ("config", "local", "on"),
+    [
+        # Nothing to say the owner turned it on: off, as before.
+        (None, None, False),
+        ('{"memory": 5}', None, False),
+        # The read cannot say what the owner chose: the refusal stays on.
+        (_REFUSE_ON[:30], None, True),
+        ('{"agent": []}', None, True),
+        ("{}", _REFUSE_ON[:30], True),
+        ("raise", None, True),
+    ],
+    ids=["absent", "other-section-bad", "torn", "agent-bad", "local-torn", "load-raises"],
+)
+def test_the_refusal_stays_on_when_the_config_cannot_be_read(home, monkeypatch, config, local, on):
+    """A broken config never drops the owner's opt-in; a fresh install stays off."""
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    if config == "raise":
+
+        def _unreadable(cls):
+            raise OSError("config unreadable")
+
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(_unreadable))
+    else:
+        for name, text in (("config.json", config), ("config.local.json", local)):
+            if text is not None:
+                (home / name).write_text(text, encoding="utf-8")
+    assert kas_env_launch.refuses_plain_http_headers() is on
+
+
 class TestRegistryMode:
     def test_every_server_is_named_crews_own_conditionally(self, monkeypatch):
         """Crew withholds the third-party server itself. Its own server is still
@@ -151,6 +185,28 @@ class TestRegistryMode:
         assert "• gitlab" in notice and "• kirocrew-core" in notice
         assert "If your Kiro profile is registry-governed" in notice
         assert "kirocrew config set agent.mcp_registry_mode false" in notice
+
+    def test_a_drop_found_by_the_start_joins_the_part_already_shown(self, monkeypatch):
+        """Where Crew's own servers are pointers the start names only the server
+        Crew withholds; the drop the start then records adds its own lines once,
+        under the one opening and the one way out."""
+        from kiro_crew.acp.kas_withheld_notice import started_without_own_notice
+        from kiro_crew.acp.session_handle_mcp import GOVERNED_DROP_REASON
+
+        monkeypatch.setattr(kas_agents, "_registry_governed", lambda: True)
+        _, withheld = _collect({"gitlab": {"command": "g"}})
+        shown = withheld_credentials_notice(withheld, own_registry=False)
+        assert "• gitlab" in shown and "kirocrew-core" not in shown
+        failures = {"kirocrew-core": GOVERNED_DROP_REASON, "other": "its own failure"}
+        after = started_without_own_notice(failures, shown)
+        assert "• kirocrew-core" in after and "• other" not in after
+        whole = shown + "\n\n" + after
+        assert whole.count("MCP registry mode is on") == 1
+        assert whole.count("agent.mcp_registry_mode false") == 1
+        # With nothing shown before, the drop carries the opening and the way out itself.
+        alone = started_without_own_notice(failures)
+        assert alone.count("MCP registry mode is on") == 1 and "• kirocrew-core" in alone
+        assert started_without_own_notice({"other": "its own failure"}) == ""
 
     def test_registry_mode_off_names_nothing(self, monkeypatch):
         monkeypatch.setattr(kas_agents, "_registry_governed", lambda: False)

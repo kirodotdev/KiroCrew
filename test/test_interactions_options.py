@@ -45,12 +45,11 @@ MINTED_TS = "2026-10-01T10:00:00+00:00"
 LATER_TS = "2026-10-01T10:05:00+00:00"
 HEADER = {"type": "section", "text": {"type": "mrkdwn", "text": "Which one?"}}
 EXFIL_BLOB = "A" * 50
-EXFIL_URL = f"https://evil.com/exfil?data={EXFIL_BLOB}"
+#: A credential URL parameter: its value is masked, the rest of the URL stays.
+EXFIL_URL = f"https://evil.com/exfil?access_token={EXFIL_BLOB}"
 
 
-# ---------------------------------------------------------------------------
 # Doubles and fixtures
-# ---------------------------------------------------------------------------
 
 
 class _Log:
@@ -64,6 +63,9 @@ class _Log:
         self.asked.append(session_key)
         return self.newest
 
+    def last_speech_row_ts(self, session_key: str) -> str:
+        return self.last_row_ts(session_key)
+
 
 def _make_orch() -> MagicMock:
     orch = MagicMock()
@@ -76,6 +78,10 @@ def _make_orch() -> MagicMock:
     orch.slack.views_open = AsyncMock()
     orch.dashboard_state = None
     orch._handler_tasks = set()
+    # The router surface a button turn now registers with: its end drains an empty queue.
+    orch._session_tasks = {}
+    orch._pending_queue = {}
+    orch.sessions.dequeue = MagicMock(return_value=None)
     return orch
 
 
@@ -209,9 +215,7 @@ def _has_live_control(blocks: list[dict]) -> bool:
     return any(is_options_actions_block(b) for b in blocks)
 
 
-# ---------------------------------------------------------------------------
 # Single-click OPTIONS
-# ---------------------------------------------------------------------------
 
 
 class TestSingleClickOptions:
@@ -377,9 +381,7 @@ class TestSingleClickOptions:
         assert claim_options_answer("C1", "m1") is True
 
 
-# ---------------------------------------------------------------------------
 # action:: buttons and elements
-# ---------------------------------------------------------------------------
 
 
 class TestActionRouting:
@@ -437,9 +439,7 @@ class TestActionRouting:
         assert embedded == body[: ix._ACTION_PAYLOAD_CAP] + "… [truncated]"
 
 
-# ---------------------------------------------------------------------------
 # A button-started turn uses the gateway's resolved approval mode
-# ---------------------------------------------------------------------------
 
 
 class TestButtonTurnApprovalMode:
@@ -507,9 +507,7 @@ class TestButtonTurnApprovalMode:
         assert turns.await_args.kwargs["approval_mode"] == APPROVAL_INTERACTIVE
 
 
-# ---------------------------------------------------------------------------
 # Forgetting a spent control
-# ---------------------------------------------------------------------------
 
 
 class TestForgetOptionsControl:
@@ -539,9 +537,7 @@ class TestForgetOptionsControl:
         assert "Failed to clear recorded OPTIONS control" in _messages(caplog)
 
 
-# ---------------------------------------------------------------------------
 # Reading a control back off its own blocks
-# ---------------------------------------------------------------------------
 
 
 class TestOptionsBlockId:
@@ -581,9 +577,7 @@ class TestOptionsChoicesFromPayload:
         assert ix._options_choices_from_payload(None) == []  # type: ignore[arg-type]
 
 
-# ---------------------------------------------------------------------------
 # Refusing a stale control
-# ---------------------------------------------------------------------------
 
 
 class TestRefuseStaleOptions:
@@ -647,9 +641,7 @@ class TestRefuseStaleOptions:
         assert claim_options_answer("C1", "m1") is False
 
 
-# ---------------------------------------------------------------------------
 # Multi-select submit
-# ---------------------------------------------------------------------------
 
 
 class TestChooseSeveralRefusals:
@@ -712,9 +704,7 @@ class TestChooseSeveralRefusals:
         )
 
 
-# ---------------------------------------------------------------------------
 # Importing a Slack thread into a dashboard slot
-# ---------------------------------------------------------------------------
 
 
 class _Slot:
@@ -869,9 +859,7 @@ class TestImportThreadToSlot:
             set_store(None)
 
 
-# ---------------------------------------------------------------------------
 # A code channel's button answers carry the clicker as the row's Slack sender
-# ---------------------------------------------------------------------------
 
 
 class TestCodeChannelAnswerSender:

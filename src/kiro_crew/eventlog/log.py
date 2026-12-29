@@ -47,6 +47,7 @@ from kiro_crew.crew_log.errors import (
     CODE_BAD_DATA,
     CODE_NO_LEDGER,
     CrewLogError,
+    IndeterminateAppend,
 )
 from kiro_crew.crew_log.schema import APP_SOURCE_PREFIX, KIND_MEMBER
 from kiro_crew.crew_log.store import CrewLog, crew_log_path, segment_first_seqs
@@ -416,12 +417,15 @@ class MemberLog:
         if self._crew_log is None:
             raise LogCorrupt(self.path, 0, "cannot append to a log with no header")
         stored = _stored_type(type)
+        before = self._stat()
         entry = self._append_through_contention(stored, data, max_tail_seq, deadline)
-        # shortcut: a closer still re-reads the whole log, once per ended patrol.
-        # Route it through ``_adopt_own_append`` if closers ever become frequent.
-        self._loaded = False
-        self._ensure_loaded()
-        return None if entry is None else _as_event(entry)
+        event = None if entry is None else _as_event(entry)
+        # A written closer is adopted as :meth:`append` adopts its event; a decline,
+        # or a file that does not prove the adoption, re-reads from disk.
+        if event is None or not self._adopt_own_append(event, before):
+            self._loaded = False
+            self._ensure_loaded()
+        return event
 
     def _append_through_contention(
         self,
@@ -459,6 +463,13 @@ class MemberLog:
                     stored, data, src=_src_for(stored), max_tail_seq=max_tail_seq
                 )
             except CrewLogError as exc:
+                # A refusal writes nothing, but the store may already have claimed
+                # the lease for it (an entry over the size ceiling, a payload that
+                # cannot be serialized). No reload replaces the handle on this exit,
+                # so without this the lease would outlive the append and every other
+                # process's append to this member would wait out its budget and drop.
+                # A no-op on a contention refusal, where no lease was taken.
+                self._crew_log.release_ownership()
                 code = getattr(exc, "code", "")
                 # A refused PAYLOAD raises ValueError, like the unknown-type check:
                 # callers tell bad input from a server fault by exception type.
@@ -471,6 +482,14 @@ class MemberLog:
                 # held by another process burns a core to no purpose. Capped so a
                 # long wait still makes several attempts.
                 delay = min(delay * 2, APPEND_CONTENTION_MAX_DELAY)
+            except (IndeterminateAppend, OSError):
+                # The write itself failed after the claim, and nothing reloads on
+                # this exit either. Another process's next append scans the tail
+                # under the log's lock and truncates a torn one, so letting go is
+                # safe; keeping the lease would drop its events until this
+                # process next appends, with the disk healthy again.
+                self._crew_log.release_ownership()
+                raise
 
     # Read
     def history(self, before: int | None, limit: int | None) -> list[Event]:

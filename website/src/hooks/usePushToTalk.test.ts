@@ -106,7 +106,7 @@ describe('hybrid mode', () => {
     renderHook(() => usePushToTalk(voice))
     down('AltRight', { altKey: true }); act(() => { vi.advanceTimersByTime(200) }); up('AltRight')
     expect(voice.recording).toBe(true)
-    down('AltRight', { altKey: true })
+    down('AltRight', { altKey: true }); up('AltRight')
     expect(voice.calls).toEqual(['start', 'stop'])
     expect(voice.recording).toBe(false)
   })
@@ -165,7 +165,7 @@ describe('toggle mode', () => {
     const voice = makeVoice()
     renderHook(() => usePushToTalk(voice))
     down('AltRight', { altKey: true }); up('AltRight')
-    down('AltRight', { altKey: true })
+    down('AltRight', { altKey: true }); up('AltRight')
     expect(voice.calls).toEqual(['start', 'stop'])
   })
 })
@@ -880,12 +880,11 @@ describe('disabling the hook never strands a running capture', () => {
     expect(voice.recording).toBe(true)
 
     rerender({ disabled: true })
-    down('AltRight', { altKey: true })
+    down('AltRight', { altKey: true }); up('AltRight')
     expect(voice.calls).toEqual(['start', 'stop'])
     expect(voice.recording).toBe(false)
 
     // Stopped, still disabled: the next press must not open a new capture.
-    up('AltRight')
     down('AltRight', { altKey: true })
     act(() => { vi.advanceTimersByTime(500) })
     up('AltRight')
@@ -1007,5 +1006,46 @@ describe('the binding follows its owner across composers', () => {
     down('AltRight', { altKey: true, repeat: true })
     up('AltRight')
     expect(b.calls).toEqual([])
+  })
+})
+
+// A capture can fail while its press is still undecided; `confirm` is how the
+// voice engine learns that the press was dictation and its failure is the
+// person's to see. A press the driver throws away ends in `cancel` instead.
+describe('a press is confirmed only once it is dictation', () => {
+  beforeEach(() => savePttConfig(MAC_ALT_RIGHT))
+
+  it('confirms a hold at the cutoff and a tap that latches', () => {
+    const voice = makeVoice({ confirm: vi.fn() })
+    renderHook(() => usePushToTalk(voice))
+    down('AltRight', { altKey: true })
+    act(() => { vi.advanceTimersByTime(499) })
+    expect(voice.confirm).not.toHaveBeenCalled()
+    act(() => { vi.advanceTimersByTime(1) })
+    expect(voice.confirm).toHaveBeenCalledTimes(1)
+    up('AltRight')
+
+    down('AltRight', { altKey: true })
+    act(() => { vi.advanceTimersByTime(120) })
+    up('AltRight')
+    expect(voice.confirm).toHaveBeenCalledTimes(2)
+  })
+
+  it('never confirms a word jump or a hold-only tap', () => {
+    const voice = makeVoice({ confirm: vi.fn() })
+    renderHook(() => usePushToTalk(voice))
+    down('AltRight', { altKey: true })
+    down('ArrowLeft', { altKey: true })
+    up('ArrowLeft', { altKey: true })
+    act(() => { vi.advanceTimersByTime(900) })
+    up('AltRight')
+    expect(voice.calls).toEqual(['start', 'cancel'])
+
+    act(() => { savePttConfig({ ...MAC_ALT_RIGHT, mode: 'ptt' }) })
+    down('AltRight', { altKey: true })
+    act(() => { vi.advanceTimersByTime(120) })
+    up('AltRight')
+    expect(voice.calls).toEqual(['start', 'cancel', 'start', 'cancel'])
+    expect(voice.confirm).not.toHaveBeenCalled()
   })
 })

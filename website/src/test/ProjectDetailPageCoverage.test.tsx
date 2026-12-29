@@ -28,7 +28,7 @@
  *     "the selection cleared" pass or fail on timing.
  *  3. The api client is automocked; every test sets the responses it needs.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { screen, fireEvent, waitFor, act } from '@testing-library/react'
 import type { ProjectRun, TaskDetail } from '../types'
 
@@ -209,9 +209,11 @@ vi.mock('../pages/aidlc/TaskDetailPanel', () => ({
 }))
 
 import ProjectDetailPage from '../pages/ProjectDetailPage'
-import { renderWithProviders } from './helpers'
+import { createTestStore, renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import { i18nT } from '../i18n/t'
+import { setActiveSlot } from '../store/chatSlice'
+import { __resetForTests as resetDrafts } from '../utils/chatDrafts'
 
 const step = (over: Partial<TaskDetail> = {}): TaskDetail => ({
   index: 1, title: 'Setup', description: 'Init', status: 'pending', error: '', result: '',
@@ -681,6 +683,18 @@ describe('ProjectDetailPage idea tab and export', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Idea' }))
     fireEvent.click(screen.getByRole('button', { name: 'Edit in Chat' }))
     expect(store.getState().chat.pendingInput).toBe('# Test spec')
+  })
+
+  it('keeps the unsent text of the chat the idea goes to', () => {
+    onTestFinished(() => { localStorage.removeItem('mc-chat-drafts'); resetDrafts() })
+    localStorage.setItem('mc-chat-drafts', JSON.stringify({ 'slot-a': 'half typed message' }))
+    resetDrafts()
+    const store = createTestStore()
+    store.dispatch(setActiveSlot('slot-a'))
+    renderWithProviders(<ProjectDetailPage run={mockRun()} />, { store })
+    fireEvent.click(screen.getByRole('tab', { name: 'Idea' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit in Chat' }))
+    expect(store.getState().chat.pendingInput).toBe('half typed message\n\n# Test spec')
   })
 
   it('returns from the idea tab to the DAG after a detour through the phased view', () => {

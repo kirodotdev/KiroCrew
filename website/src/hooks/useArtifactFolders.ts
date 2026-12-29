@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
+import { frontUntilRead } from '../api/readGate'
 import { i18nT } from '../i18n/t'
 import { useAppDispatch } from '../store'
 import { setAgentSwitchNotice } from '../store/chatSlice'
@@ -19,17 +20,21 @@ import { errMessage } from '../utils/thunkError'
 export function useArtifactFolders(): { folders: ArtifactFolder[]; isLoading: boolean } {
   const { data, isLoading } = useQuery<{ folders: ArtifactFolder[] }>({
     queryKey: ['artifact-folders'],
-    queryFn: () => api.artifactFolders(),
+    // Fronted with the library's list, or the cards would be drawn flat and then regrouped.
+    queryFn: ctx => frontUntilRead(ctx, () => api.artifactFolders()),
   })
   return { folders: data?.folders ?? [], isLoading }
 }
 
-/** Invalidate everything folder membership touches (lists + counts). */
-export function useInvalidateArtifactFolders(): () => void {
+/** Invalidate everything folder membership touches (lists + counts). The
+ *  promise settles once both have re-read, so a mutation can stay pending. */
+export function useInvalidateArtifactFolders(): () => Promise<void> {
   const qc = useQueryClient()
-  return useCallback(() => {
-    qc.invalidateQueries({ queryKey: ['artifact-folders'] })
-    qc.invalidateQueries({ queryKey: ['artifacts'] })
+  return useCallback(async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['artifact-folders'] }),
+      qc.invalidateQueries({ queryKey: ['artifacts'] }),
+    ])
   }, [qc])
 }
 
@@ -113,10 +118,11 @@ export function useMoveArtifactToFolder(): (slug: string, folderId: string, opts
       }
       inFlight.delete(slug)
       // The last move for this slug has settled, so the server now holds the
-      // final folder: reconcile the detail, and the lists too when moves
-      // overlapped, since an older request may have landed after a newer one.
+      // final folder: reconcile the detail and the lists. The lists carry
+      // fields the server derives from the folder (`sweepable`: a filed
+      // artifact is never swept), which the optimistic patch cannot know.
       qc.invalidateQueries({ queryKey: ['artifact', slug] })
-      if (pending?.overlapped) qc.invalidateQueries({ queryKey: ['artifacts'] })
+      qc.invalidateQueries({ queryKey: ['artifacts'] })
     },
   })
   // `mutate` is referentially stable across renders, so the returned callback is too.

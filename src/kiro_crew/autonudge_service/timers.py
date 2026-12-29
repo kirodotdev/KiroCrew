@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import dataclasses
 import functools
 import logging
 import time
@@ -41,12 +42,14 @@ from kiro_crew.autonudge_service.model import (
     _MutationAdmission,
     _positive_number,
     _TransactionSubmissions,
+    cap_reached,
     credit_held_runtime,
     hold_span,
     is_structured_monitor_loop,
     note_hold_start,
     runtime_elapsed,
 )
+from kiro_crew.autonudge_service.store import _STORE_VERSION
 from kiro_crew.autonudge_service.subject import loop_subject
 from kiro_crew.monitoring.models import MONITOR_STATE_VERSION, MonitorDispatchResult
 
@@ -80,14 +83,9 @@ _OVERDUE_REARM_SECS = 10
 # just short of the budget would fire a turn instead of stopping the loop.
 _BUDGET_WAKE_SLACK_SECS = 1.0
 
-
-# Gap between the loops that are overdue when the service starts. After a
-# restart every overdue loop would otherwise wake in the same few seconds, each
-# cold-starting its session and that session's MCP servers together, which is
-# how a host short of memory crash-loops. The n-th such loop is held n gaps
-# (``_boot_holds``) before its normal countdown, so their sessions start one at
-# a time. A work-ledger loop's boot replay is not held (``start()``).
-_BOOT_WAKE_STAGGER_SECS = 30
+# How soon after a turn a prompt loop at its cycle cap wakes, so ``_timer`` stops it;
+# not at once, so an app that ends its own loop just after its last cycle gets there first.
+_CAP_STOP_GRACE_SECS = 120.0
 
 
 # How often the reconciler walks the store looking for an active loop with no
@@ -757,6 +755,7 @@ async def notify_cycle_failed(
     *,
     loop_id: str,
     expected_generation: int,
+    spent_limit: bool = False,
 ) -> None:
     """Record that this loop's own delivered cycle in *slot_key* ended in a fault.
 
@@ -768,14 +767,21 @@ async def notify_cycle_failed(
     human turn cannot spend the stand-down budget unless it took the loop's steered
     wake, which makes it that cycle.
 
+    *spent_limit* says the fault was a spent usage limit (``AcpError.usage_limit``).
+    Every cycle before the limit resets fails the same way, so one such fault
+    charges the whole streak: the count goes to the stand-down threshold, and
+    ``_timer`` stands the loop down before its next cycle instead of spending four
+    more turns to learn the same thing.
+
     Fenced by id AND ``config_generation`` captured at fire time (``_directive_loop_id``,
     ``_directive_loop_gen``), matched under ``_lock``. The id catches a replaced loop
     with the same slot and generation (both start at 0); the generation catches a
     revision. Either mismatch is a stale fault and is dropped.
 
-    The increment and its awaited write happen under ``_lock``; a failed write rolls
-    the count back, and a ``CancelledError`` (raised only after the write settled)
-    keeps it. The stand-down DECISION stays with ``_timer``; this only records it.
+    The charge is written under ``_lock`` from a staged copy and reaches the live loop
+    only once the write landed; a failed write leaves the count as it was, and a
+    ``CancelledError`` (raised only after the write settled) publishes it. The
+    stand-down DECISION stays with ``_timer``; this only records it.
     """
     async with self._lock:
         loop = self._loops.get(loop_id)
@@ -797,34 +803,42 @@ async def notify_cycle_failed(
             # budget, not this stand-down, so skip the charge and keep the
             # counter meaning exactly what the bound that reads it expects.
             return
-        # Persist BEFORE publishing: increment and write under the SAME lock hold,
-        # rolling back ONLY when the store refused it. Two failure modes, two handlers:
-        #   * A write error (``Exception``): the fsync did not land, so roll the live
-        #     field back to what the store holds and propagate.
-        #   * ``CancelledError`` from ``_write_monitor_snapshot_locked`` comes only
-        #     AFTER its shielded write finished, so the increment is durable and
-        #     stands; rolling it back would leave the live count one short.
-        prior = loop.consecutive_failed_cycles
-        loop.consecutive_failed_cycles = prior + 1
         # A failed turn read nothing, so the person-wait hold must not count its
         # ledger as seen; in memory only -- losing it on a restart costs one turn.
         loop.ledger_seen_fp = ""
+        # Persist BEFORE publishing: the charge is staged on a copy, written under
+        # this lock hold, and set on the live loop only once the store took it, so
+        # ``_timer`` (which reads the count without the lock) never sees a charge the
+        # store refused. A write error leaves the live count as it was and
+        # propagates. ``CancelledError`` from ``_write_monitor_snapshot_locked``
+        # comes only AFTER its shielded write finished, so the charge is durable and
+        # is published before the cancel goes on.
+        prior = loop.consecutive_failed_cycles
+        charged = max(prior + 1, _CONSECUTIVE_FAILURE_STANDDOWN_AFTER) if spent_limit else prior + 1
+        staged = dataclasses.replace(loop, consecutive_failed_cycles=charged)
+        payload = {
+            "version": _STORE_VERSION,
+            "loops": self._serialized_loops(replace={loop.id: staged}),
+        }
         try:
             # ``_write_monitor_snapshot_locked`` offloads the fsyncing
             # ``_write_state`` to a worker thread and ABSORBS cancellation until
             # the executor result is observed, so the lock scope cannot release
             # (or this method return) around a half-applied snapshot -- the one
             # cancellation-safe writer the service already uses under the lock.
-            await self._write_monitor_snapshot_locked()
+            await self._write_monitor_snapshot_locked(payload)
         except asyncio.CancelledError:
-            # The write already settled before the writer re-raised: the
-            # increment is durable, so keep it and only propagate the cancel.
+            _publish_failed_cycle_charge(loop, prior, charged)
             raise
-        except Exception:
-            # The durable write actually failed: the increment is unaccepted
-            # evidence, so unpublish it before propagating.
-            loop.consecutive_failed_cycles = prior
-            raise
+        _publish_failed_cycle_charge(loop, prior, charged)
+        if spent_limit:
+            logger.warning(
+                "AutoNudge: loop %s's cycle met a spent usage limit; every cycle "
+                "fails the same way until it resets, so it stands down before "
+                "its next cycle",
+                loop.id,
+            )
+            return
         logger.warning(
             "AutoNudge: loop %s's cycle failed (%d consecutive); it will stand "
             "down at %d unless a turn lands first",
@@ -832,6 +846,18 @@ async def notify_cycle_failed(
             loop.consecutive_failed_cycles,
             _CONSECUTIVE_FAILURE_STANDDOWN_AFTER,
         )
+
+
+def _publish_failed_cycle_charge(loop: NudgeLoop, prior: int, charged: int) -> None:
+    """Set a durably written failed-cycle charge on the live loop.
+
+    Only while the live count is still the one the charge was staged from. The
+    caller holds ``_lock``, so the one writer that can move the count meanwhile is
+    the lock-free ``notify_cycle_landed``, whose clear is newer evidence than the
+    charge and is kept; its own detached write then stores the clear.
+    """
+    if loop.consecutive_failed_cycles == prior:
+        loop.consecutive_failed_cycles = charged
 
 
 def notify_cycle_landed(self: AutoNudgeService, slot_key: str) -> None:
@@ -956,6 +982,11 @@ def notify_turn_complete(
         )
         self._arm_timer(loop, delay=0.0)
         return
+    if loop.id in self._pushed_running and self._timers.get(loop.id) in self._running_callbacks:
+        # A worker's pushed tick is reading the ledger: it fires into the slot this
+        # turn has freed, or re-arms itself. A deadline arm would cancel it and hold
+        # the report for the loop's whole cadence.
+        return
     self._arm_and_announce_deadline(loop)
 
 
@@ -969,7 +1000,7 @@ def _arm_and_announce_deadline(self: AutoNudgeService, loop: NudgeLoop) -> None:
     re-arm SET is announced: resuming an unchanged countdown publishes nothing new.
     """
     cleared = loop.next_due_ts <= 0
-    self._arm_from_deadline(loop)
+    self._arm_from_deadline(loop, after_turn=True)
     if cleared and loop.next_due_ts > 0 and self._loops.get(loop.id) is loop:
         self._emit("updated", loop)
 
@@ -1008,10 +1039,13 @@ def notify_user_input(self: AutoNudgeService, slot_key: str, *, human: bool = Fa
             loop.id,
         )
         return
-    self._cancel_timer(loop.id)
+    # Deferring is not cancelling the cycle: an owed wake keeps its claim and text.
+    self._cancel_timer(loop.id, drop_claims=False, owe_push=loop.active)
 
 
-def _cancel_timer(self: AutoNudgeService, loop_id: str, *, drop_claims: bool = True) -> None:
+def _cancel_timer(
+    self: AutoNudgeService, loop_id: str, *, drop_claims: bool = True, owe_push: bool = False
+) -> None:
     """Retire one loop's timer task. The single cancellation policy.
 
     Three cases where a cancel is wrong, not just redundant:
@@ -1034,10 +1068,14 @@ def _cancel_timer(self: AutoNudgeService, loop_id: str, *, drop_claims: bool = T
     callers where ``asyncio.current_task()`` would raise, hence
     :func:`_current_task_or_none`.
     """
-    # A boot hold belongs to the timer it was set for; a re-arm starts without it.
-    self._boot_holds.pop(loop_id, None)
+    # A boot turn belongs to the timer it was queued for; a re-arm starts without it.
+    self._boot_pacer.forget(loop_id)
     t = self._timers.pop(loop_id, None)
     if t is None or t.done():
+        if drop_claims:
+            # No live timer, yet the cycle ends: a claim a deferral kept goes too.
+            self._pending_monitor_wake.pop(loop_id, None)
+            self._pending_floor_tick.discard(loop_id)
         return
     # Closed-loop check FIRST: it needs no running loop of its own, so a dead timer is
     # retired even from a synchronous caller.
@@ -1052,6 +1090,15 @@ def _cancel_timer(self: AutoNudgeService, loop_id: str, *, drop_claims: bool = T
     if t is current or t is _ACTING_TIMER.get() or t is self._admitted_transaction_owner.get():
         return
     t.cancel()
+    if owe_push and (
+        loop_id in self._pushed_ticks
+        or (loop_id in self._pushed_running and t in self._running_callbacks)
+    ):
+        # *owe_push*: a person's message or a settings update deferred a worker's push
+        # (armed, or mid-probe) that has not delivered. Owe it as a boot replay is
+        # owed: the next arm runs it at once (``_arm_from_deadline``). A replacing arm
+        # (``_arm_timer``) and a cycle that ends owe nothing.
+        self._boot_replays.add(loop_id)
     if not drop_claims:
         # Replacing a timer is not cancelling a cycle. ``_arm_timer`` cancels before
         # it creates, so every ordinary re-arm came through here -- including the
@@ -1080,10 +1127,13 @@ def _arm_timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = No
     # Any arm replaces the armed timer, so a push mark naming the old one is stale. A
     # push re-sets it right after this call.
     self._pushed_ticks.discard(loop.id)
+    self._manual_ticks.discard(loop.id)
     self._timers[loop.id] = asyncio.create_task(self._timer(loop, delay))
 
 
-def _arm_from_deadline(self: AutoNudgeService, loop: NudgeLoop) -> None:
+def _arm_from_deadline(
+    self: AutoNudgeService, loop: NudgeLoop, *, after_turn: bool = False
+) -> None:
     """(Re)arm the timer toward the loop's persistent deadline.
 
     Anchored on ``next_due_ts`` so user turns defer a pending fire without pushing the
@@ -1094,8 +1144,10 @@ def _arm_from_deadline(self: AutoNudgeService, loop: NudgeLoop) -> None:
     is capped at ``idle_secs`` so a clock jump cannot park the timer past one interval.
 
     ``_timer`` stops a prompt loop on a spent runtime budget only when it wakes, so a
-    budget that runs out before the deadline wakes it then; which arms keep the
-    deadline, and why, is in the monitor-architecture spec ("Runtime bounds").
+    budget that runs out before the deadline wakes it then. The same holds for a spent
+    cycle cap, but only on an arm *after_turn* (a turn's end, or a channel loop's own
+    re-arm): it wakes within ``_CAP_STOP_GRACE_SECS``. Which arms keep the deadline,
+    and why, is in the monitor-architecture spec ("Runtime bounds").
 
     A monitor arms on the same deadline (one user-set clock); the probe gate in
     :meth:`_timer` decides whether its tick spends a turn. A monitor whose
@@ -1120,12 +1172,26 @@ def _arm_from_deadline(self: AutoNudgeService, loop: NudgeLoop) -> None:
             MONITOR_STATE_VERSION,
         )
         return
+    if loop.id in self._boot_replays:
+        # A conductor's boot replay that has not ticked yet, or a worker's push a
+        # cancel retired (``_cancel_timer``). Whatever re-arms it first
+        # (a turn's end, a settings update, a reconciler rescue) replays it now, as a
+        # pushed tick, rather than at a deadline that may be an hour out. Marked after
+        # arming, as ``start()`` marks it.
+        self._arm_timer(loop, delay=0.0)
+        self._pushed_ticks.add(loop.id)
+        return
     now = time.time()
     if loop.next_due_ts <= 0:
         loop.next_due_ts = now + loop.idle_secs
         if loop.monitor is not None:
             loop.monitor.next_probe_at = loop.next_due_ts
         self._persist_soon()
+    pending = self._timers.get(loop.id)
+    if loop.id in self._pushed_ticks and pending is not None and not pending.done():
+        # A worker's push armed this timer and its tick has not started. A deadline
+        # arm would replace it and hold the report for the loop's whole cadence.
+        return
     if _held_tick_rearms(loop) and not is_structured_monitor_loop(loop):
         # A held gated loop naming one pull request: its timer is its subject read
         # (``subject_reads.hold_tick``), one read interval out whatever its deadline,
@@ -1147,6 +1213,8 @@ def _arm_from_deadline(self: AutoNudgeService, loop: NudgeLoop) -> None:
         left = budget - runtime_elapsed(loop, anchor)
         if left > 0:
             delay = min(delay, left + _BUDGET_WAKE_SLACK_SECS)
+    if after_turn and prompt_loop and not loop.waiting_on_person and cap_reached(loop):
+        delay = min(delay, _CAP_STOP_GRACE_SECS)
     self._arm_timer(loop, delay=delay)
 
 
@@ -1180,6 +1248,22 @@ async def _reconcile_forever(self: AutoNudgeService) -> None:
             logger.exception("AutoNudge: reconciler pass failed")
 
 
+def _slot_turn_running(svc: AutoNudgeService, slot_key: str) -> bool:
+    """Whether *slot_key*'s slot has a turn running, by the injected resolver.
+
+    False with no resolver or when it raises, so the reconciler rescues as it
+    would with no turn to wait for: an unreadable slot never holds a rescue back.
+    """
+    resolver = svc._slot_running_resolver
+    if resolver is None:
+        return False
+    try:
+        return resolver(slot_key) is True
+    except Exception:  # noqa: BLE001 - a slot read must not fail a reconciler pass
+        logger.debug("AutoNudge: slot running read failed for %s", slot_key, exc_info=True)
+        return False
+
+
 def _reconcile_once(self: AutoNudgeService) -> None:
     """One reconciler pass: rescue active loops stranded with no live timer.
 
@@ -1189,15 +1273,34 @@ def _reconcile_once(self: AutoNudgeService) -> None:
     A loop is re-armed only after TWO CONSECUTIVE passes see it unarmed, because
     one look cannot tell "stranded" from two live states:
 
-    * A user turn still running (``notify_user_input`` cancelled the timer and
-      clears candidacy). A turn outliving both passes is re-armed anyway; the
-      fire path's busy-slot refusal keeps it out of the running turn.
+    * A turn still running on the slot: a user turn (``notify_user_input``
+      cancelled the timer and clears candidacy) or the loop's own delivered
+      nudge turn. A slot ``_slot_running_resolver`` reads as running is skipped
+      outright (below); the two passes cover a slot with no resolver.
     * Another coroutine's mutation window: ``update()`` may roll fields back
       after an untimed write. The lock check closes this; every mutation holds
       ``self._lock`` and this pass is synchronous.
 
     Never touched:
 
+    * An active loop whose slot is running a turn: the turn's end re-arms it
+      (``notify_turn_complete``), and a delivered nudge turn's end starts the
+      next full interval from there. A rescue during the turn would anchor that
+      interval on the pass instead, so the next fire would come early, or ten
+      seconds after a turn that outlived it. A turn that ends without its stop
+      hook leaves the slot idle, and the two passes count from then. An inactive
+      terminal waiter is not skipped: ``notify_turn_complete`` re-arms only
+      active loops. Nor is an owed replay (``_boot_replays``: a conductor's boot
+      replay, or a worker's push a person's message cancelled): its arm runs the
+      pushed tick at once without touching the deadline, and a work-ledger wake
+      steers into the running turn. Nor is a structured monitor
+      (``is_structured_monitor_loop``): its tick is the controller's probe, which
+      records a merged or closed pull request without starting a turn. Nor is an
+      approval-held gated loop naming a pull request (``_held_tick_rearms``): its
+      tick reads the pull request and settles a merge or close without a turn
+      (``subject_reads.hold_tick``). Nor is a remote work-ledger patrol (``_remote_patrols``, set by its last tick): its tick
+      pulls the crews' reports into the board without starting a turn. A local
+      patrol is skipped; the running conductor turn reads the board itself.
     * A loop mid-fire (``_firing``): ``_arm_timer`` cancels before it creates.
     * A loop quiesced by administrative cleanup: cleanup owns it.
     * A monitor version this gateway does not implement: ``_arm_from_deadline``
@@ -1256,6 +1359,20 @@ def _reconcile_once(self: AutoNudgeService) -> None:
             continue
         timer = self._timers.get(loop.id)
         if timer is not None and not timer.done():
+            continue
+        if (
+            loop.active
+            and loop.id not in self._boot_replays
+            and not is_structured_monitor_loop(loop)
+            and not _held_tick_rearms(loop)
+            and loop.id not in self._remote_patrols
+            and _slot_turn_running(self, loop.slot_key)
+        ):
+            logger.debug(
+                "AutoNudge: reconciler left loop %s to the turn running on slot %s",
+                loop.id,
+                loop.slot_key,
+            )
             continue
         if loop.id not in self._reconcile_candidates:
             eligible.add(loop.id)

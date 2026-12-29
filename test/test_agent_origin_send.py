@@ -6,7 +6,8 @@ over the owner-token proxy (rfc-conductor-remote-dispatch §1, §4). The body ke
 path feeds:
 
 * the started turn's ``_directive_user_origin``, which the turn turns into
-  ``_turn_user_sent`` (guide start, change-card propose, ``update_self``) and
+  ``_turn_user_sent`` (change-card propose, ``update_self``; a guide offer
+  needs no user turn) and
   into ``producer_is_user_facing`` (user-origin directives such as
   ``suggest_followup``);
 * ``_human_seen``, the attendance mark that gives an app-owned tab the person's
@@ -31,7 +32,7 @@ from guide_route_helpers import CREWMATE, FakeState, agent, run_guide_app
 
 from kiro_crew.dashboard import agent_origin
 from kiro_crew.history import HUMAN_TURN_META_KEY
-from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import async_wait_until
 
 #: Values that must all read as agent-origin: the one
@@ -128,8 +129,9 @@ class TestStartedTurn:
         assert nudge.notify_user_input.call_args.kwargs["human"] is person
 
 
-# A 40-char AWS secret; an AWS key ID is kept visible, so it cannot stand in.
-_SECRET = SAMPLE_AWS_SECRET
+# A GitHub token with a valid checksum; an AWS key ID and a bare 40-character run are
+# kept visible, so neither can stand in.
+_SECRET = github_classic(seed=52)
 
 
 @pytest.mark.asyncio
@@ -365,7 +367,7 @@ def _update_self(user_sent: bool) -> tuple[int, dict]:
     )
 
 
-@pytest.mark.parametrize("action", [_start_guide, _propose_card, _update_self])
+@pytest.mark.parametrize("action", [_propose_card, _update_self])
 class TestGuideAndCardActions:
     def test_an_agent_origin_turn_is_refused(self, tmp_path, monkeypatch, _sel, action):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
@@ -380,6 +382,16 @@ class TestGuideAndCardActions:
         assert user_sent is True
         _status, body = action(user_sent)
         assert body.get("code") != "not_user_turn"
+
+
+def test_an_agent_origin_turn_may_offer_a_guide(tmp_path, monkeypatch, _sel):
+    """A guide is a card the person still presses, and its Create is theirs too,
+    so any turn may offer one."""
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    user_sent = asyncio.run(_turn_user_sent_for(tmp_path, {"turn_origin": "agent"}))
+    assert user_sent is False
+    status, body = _start_guide(user_sent)
+    assert status == 200, body
 
 
 @pytest.mark.asyncio

@@ -27,13 +27,17 @@ import shutil
 import stat
 import threading
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from test_agent_sdk_backend_install import _npm_copilot
 
+from kiro_crew.acp.harness.pi import PI_NPM_PKG
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_COPILOT,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_KAS,
     ACP_BACKEND_OPENCODE,
@@ -41,6 +45,7 @@ from kiro_crew.acp_backends import (
 )
 from kiro_crew.agent_sdk import INSTALLED, MISSING
 from kiro_crew.agent_sdk import backend_install as probe
+from kiro_crew.agent_sdk.backends import COPILOT_VERIFIED_VERSION
 from kiro_crew.dashboard.routes import agent_config as agent_config_routes
 
 pytestmark = pytest.mark.asyncio
@@ -70,6 +75,17 @@ def _clean(monkeypatch):
     monkeypatch.setattr(client, "_self_served_bin_caches", {})
     yield
     probe.clear_probe_cache()
+
+
+@pytest.fixture(autouse=True)
+def _no_host_saved_path(_floor_monkeypatch, tmp_path, tmp_path_factory):
+    """A Windows host's registry PATH, npm folder and working directory stay out of the search."""
+    # ``shutil.which`` looks here first on Windows. Not ``tmp_path``: it goes before the undo.
+    _floor_monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
+    _floor_monkeypatch.setattr("kiro_crew.env_windows_path.persisted_path_additions", lambda: ())
+    # Not ``tmp_path`` itself: its ``npm`` is a test's saved folder, found only through PATH.
+    _floor_monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    _floor_monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
 
 
 @pytest.fixture
@@ -147,6 +163,37 @@ async def _row(client: TestClient, backend: str) -> dict:
     rows = {r["id"]: r for r in body["backends"]}
     assert backend in rows
     return rows[backend]
+
+
+@pytest.fixture
+def no_agent_on_host(tmp_path, monkeypatch):
+    """A temporary home, no agent the host has, and no version folder scanned yet."""
+    from kiro_crew import env as env_mod
+    from kiro_crew.acp import client as acp_client
+    from kiro_crew.agent_sdk.backends import launch_for
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(_bin_dir(tmp_path)))
+    for var in ("MISE_DATA_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "KIROCREW_NODE_BIN_DIR"):
+        monkeypatch.delenv(var, raising=False)
+    for var in (
+        acp_client._ENV_PI_ACP_BIN,
+        acp_client._ENV_PI_ACP_PI_COMMAND,
+        launch_for(ACP_BACKEND_COPILOT).bin_env_var,
+    ):
+        monkeypatch.delenv(var, raising=False)
+    # The host's own tool dirs and Homebrew kegs could hold an agent already.
+    monkeypatch.setattr(env_mod, "_EXTRA_PATH_DIRS", ())
+    monkeypatch.setattr(env_mod, "_HOMEBREW_NODE_KEG_ROOT", str(tmp_path / "no-kegs"))
+    monkeypatch.setattr(env_mod, "_interpreter_script_dirs", lambda: [])
+    monkeypatch.setattr(env_mod, "_own_kirocrew_dirs", lambda: [])
+    monkeypatch.setattr(acp_client, "_mise_which", lambda _tool: None)
+    monkeypatch.setattr(acp_client, "_vendored_acp_roots", lambda *_a, **_kw: [])
+    monkeypatch.setattr(acp_client, "_pi_acp_argv_cache", acp_client._UNRESOLVED)
+    monkeypatch.setattr(acp_client, "_pi_bin_cache", acp_client._UNRESOLVED)
+    env_mod._node_all_bin_dirs.cache_clear()
+    yield
+    env_mod._node_all_bin_dirs.cache_clear()
 
 
 class TestRecheckOverHttp:
@@ -243,6 +290,255 @@ class TestRecheckOverHttp:
             assert row["installed"] == MISSING
             assert _binary_name() in row["missing_components"]
             assert row["restart_required"] is False
+        finally:
+            await client.close()
+
+    async def test_opencode_from_its_own_installer_is_found_on_recheck(
+        self, tmp_path, monkeypatch, owner_middleware
+    ):
+        """OpenCode's installer writes ``~/.opencode/bin`` and puts it on PATH for new
+        shells only, so the gateway's PATH never has it. Check again finds it.
+
+        The augmented PATH and mise are pinned to an empty directory and to nothing:
+        either could find the host's own opencode, and the first verdict would then not
+        be a real miss.
+        """
+        from kiro_crew.acp import client as acp_client
+        from kiro_crew.agent_sdk.backends import launch_for
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.delenv(launch_for(ACP_BACKEND_OPENCODE).bin_env_var, raising=False)
+        monkeypatch.setattr(acp_client, "_mise_which", lambda _tool: None)
+        monkeypatch.setattr(acp_client, "augmented_path", lambda _path: str(_bin_dir(tmp_path)))
+
+        client = await _client(owner_middleware)
+        try:
+            assert (await _row(client, ACP_BACKEND_OPENCODE))["installed"] == MISSING
+
+            install_dir = tmp_path / ".opencode" / "bin"
+            install_dir.mkdir(parents=True)
+            _install(install_dir, launch_for(ACP_BACKEND_OPENCODE).binary)
+
+            resp = await client.post(
+                "/api/acp-backends/recheck",
+                data=json.dumps({"backend": ACP_BACKEND_OPENCODE}),
+                headers={"Content-Type": "application/json"},
+            )
+            assert resp.status == 200
+            rechecked = (await resp.json())["backend"]
+            assert rechecked["installed"] == INSTALLED
+            assert rechecked["restart_required"] is False
+        finally:
+            await client.close()
+
+    @pytest.mark.skipif(os.name == "nt", reason="nvm's versions/node/*/bin layout is POSIX")
+    async def test_pi_under_a_new_nvm_folder_reads_installed_and_needs_a_restart(
+        self, tmp_path, monkeypatch, owner_middleware, no_agent_on_host
+    ):
+        """The first probe remembers an empty version-folder scan; Node and both pi
+        programs land afterwards. A press finds them and moves no launch's PATH."""
+        from kiro_crew import env as env_mod
+
+        client = await _client(owner_middleware)
+        try:
+            assert (await _row(client, ACP_BACKEND_PI))["installed"] == MISSING
+            searched = env_mod.augmented_path()
+
+            versions = tmp_path / ".nvm" / "versions" / "node"
+            for version in ("v22.0.0", f"v23{os.pathsep}x"):  # the second would split a PATH
+                (versions / version / "bin").mkdir(parents=True)
+            for name in ("node", "pi", "pi-acp"):
+                _install(versions / "v22.0.0" / "bin", name)
+
+            resp = await client.post("/api/acp-backends/recheck", json={"backend": ACP_BACKEND_PI})
+            assert resp.status == 200
+            rechecked = (await resp.json())["backend"]
+            assert (rechecked["installed"], rechecked["restart_required"]) == (INSTALLED, True)
+            assert env_mod._RESCANNED_NODE_DIRS == (str(versions / "v22.0.0" / "bin"),)
+
+            probe.clear_probe_cache()  # a later poll takes its own reading
+            row = await _row(client, ACP_BACKEND_PI)
+            assert (row["installed"], row["restart_required"]) == (INSTALLED, True)
+            assert not probe.startable_now(probe.probe_backend(ACP_BACKEND_PI))
+            assert env_mod.augmented_path() == searched
+            with env_mod.searching_rescanned_node_dirs():
+                checked = env_mod.augmented_path("/opt/tools/bin")
+
+            # A restart: nothing rescanned, and the version folders scanned afresh.
+            (versions / f"v23{os.pathsep}x" / "bin").rmdir()
+            monkeypatch.setattr(env_mod, "_RESCANNED_NODE_DIRS", ())
+            env_mod._node_all_bin_dirs.cache_clear()
+            # The check searched in a restart's order: ahead of an inherited old copy.
+            assert env_mod.augmented_path("/opt/tools/bin") == checked
+            probe.clear_probe_cache()
+            row = await _row(client, ACP_BACKEND_PI)
+            assert (row["installed"], row["restart_required"]) == (INSTALLED, False)
+        finally:
+            await client.close()
+
+    @pytest.mark.skipif(os.name == "nt", reason="nvm's versions/node/*/bin layout is POSIX")
+    @pytest.mark.parametrize(
+        "backend, missing, found_version, present",
+        [
+            (ACP_BACKEND_COPILOT, f"copilot {COPILOT_VERIFIED_VERSION}", "1.0.103", []),
+            (ACP_BACKEND_PI, probe.COMPONENT_PI_ACP_ADAPTER, "", [probe.COMPONENT_PI_CLI]),
+        ],
+        ids=["another-release", "no-adapter"],
+    )
+    async def test_an_unusable_install_under_a_new_nvm_folder_says_what_is_wrong(
+        self, tmp_path, owner_middleware, no_agent_on_host, backend, missing, found_version, present
+    ):
+        """What a restart would show: the release found, or the part still missing."""
+        client = await _client(owner_middleware)
+        try:
+            before = await _row(client, backend)
+            assert (before["installed"], before["found_version"]) == (MISSING, "")
+
+            version_dir = tmp_path / ".nvm" / "versions" / "node" / "v22.0.0"
+            if backend == ACP_BACKEND_COPILOT:
+                Path(_npm_copilot(version_dir, found_version)).chmod(0o755)
+            else:
+                (version_dir / "bin").mkdir(parents=True)
+                _install(version_dir / "bin", "pi")
+            _install(version_dir / "bin", "node")
+
+            resp = await client.post("/api/acp-backends/recheck", json={"backend": backend})
+            assert resp.status == 200
+            row = (await resp.json())["backend"]
+            assert (row["installed"], row["restart_required"]) == (MISSING, False)
+            assert row["missing_components"] == [missing]
+            assert row["found_version"] == found_version
+            assert row["present_components"] == present
+        finally:
+            await client.close()
+
+    @pytest.mark.skipif(os.name == "nt", reason="nvm's versions/node/*/bin layout is POSIX")
+    @pytest.mark.parametrize(
+        "package, version, programs, missing",
+        [
+            (PI_NPM_PKG, "0.99.1", ("node", "pi-acp"), ["pi 0.99.2"]),
+            ("@mariozechner/pi-coding-agent", "0.73.1", ("node",), ["pi-acp", "pi 0.99.2"]),
+        ],
+    )
+    async def test_a_pi_the_launch_refuses_never_asks_for_a_restart(
+        self, tmp_path, owner_middleware, no_agent_on_host, package, version, programs, missing
+    ):
+        """Every chat start refuses a pi below the floor, so a restart cannot help."""
+        client = await _client(owner_middleware)
+        try:
+            assert (await _row(client, ACP_BACKEND_PI))["installed"] == MISSING
+            version_dir = tmp_path / ".nvm" / "versions" / "node" / "v22.0.0"
+            package_dir = version_dir / "lib" / "node_modules" / package
+            package_dir.mkdir(parents=True)
+            manifest = json.dumps({"name": package, "version": version})
+            (package_dir / "package.json").write_text(manifest, encoding="utf-8")
+            (version_dir / "bin").mkdir()
+            for name in programs:
+                _install(version_dir / "bin", name)
+            (version_dir / "bin" / "pi").symlink_to(_install(package_dir, "pi"))
+
+            resp = await client.post("/api/acp-backends/recheck", json={"backend": ACP_BACKEND_PI})
+            assert resp.status == 200
+            row = (await resp.json())["backend"]
+            assert (row["installed"], row["restart_required"]) == (MISSING, False)
+            assert (row["found_version"], row["missing_components"]) == (version, missing)
+            assert row["install_command"] == ""
+        finally:
+            await client.close()
+
+    async def test_a_failed_second_check_keeps_the_first_answer(self, monkeypatch):
+        """A check that failed says nothing, so it does not turn "missing" into "unknown"."""
+        first = probe.BackendInstallState(ACP_BACKEND_PI, "pi", MISSING, ("pi",))
+        check = Mock(side_effect=[first, OSError("unreadable")])
+        monkeypatch.setattr("kiro_crew.env._RESCANNED_NODE_DIRS", ("/opt/node/bin",))
+        monkeypatch.setitem(probe._PROBES, ACP_BACKEND_PI, check)
+        assert probe.probe_backend(ACP_BACKEND_PI) == first
+        assert check.call_count == 2
+
+    @pytest.mark.skipif(os.name == "nt", reason="the rescan does nothing on Windows")
+    async def test_an_older_scan_does_not_overwrite_a_newer_one(
+        self, tmp_path, monkeypatch, no_agent_on_host
+    ):
+        """A version lands after one press scanned nvm's root, and a second press overlaps."""
+        from kiro_crew import env as env_mod
+
+        env_mod.node_all_bin_dirs()  # the gateway's own scan: nothing there
+        new_bin = tmp_path / ".nvm" / "versions" / "node" / "v22.0.0" / "bin"
+        lock, second_waits = threading.Lock(), threading.Event()
+        second = threading.Thread(target=env_mod.rescan_node_all_bin_dirs)
+
+        class _Lock:
+            def __enter__(self):
+                if threading.current_thread() is second:
+                    second_waits.set()
+                lock.acquire()
+
+            def __exit__(self, *_exc):
+                lock.release()
+
+        def after_the_nvm_root() -> list:
+            if threading.current_thread() is not second:
+                new_bin.mkdir(parents=True)
+                second.start()
+                assert second_waits.wait(30), "the second scan did not wait for the first"
+            return []
+
+        monkeypatch.setattr(env_mod, "_rescan_lock", _Lock())
+        monkeypatch.setattr(env_mod, "_homebrew_keg_node_bin_dirs", after_the_nvm_root)
+        try:
+            env_mod.rescan_node_all_bin_dirs()
+        finally:
+            if second.ident is not None:
+                second.join(30)
+        assert not second.is_alive()
+        assert env_mod._RESCANNED_NODE_DIRS == (str(new_bin),)
+
+    async def test_a_folder_saved_on_the_windows_path_after_start_is_found_on_recheck(
+        self, tmp_path, monkeypatch, owner_middleware, caplog
+    ):
+        """An installer added a folder to the PATH Windows saved, not to this process's.
+
+        The registry read is stubbed (this host may have none). A failed read fails only a
+        check that found nothing; a good one appends the new folder before the re-probe.
+        """
+        from kiro_crew import env_windows_path
+        from kiro_crew.acp import client as acp_client
+        from kiro_crew.agent_sdk.backends import launch_for
+
+        started = _bin_dir(tmp_path)
+        saved = tmp_path / "npm"
+        saved.mkdir()
+        reads = [None, (str(started), str(saved)), None]
+        monkeypatch.setenv("PATH", str(started))
+        monkeypatch.setattr(env_windows_path, "persisted_path_additions", lambda: reads.pop(0))
+        # Only the temp folders may resolve the binary: the host's own install dirs,
+        # mise and the explicit override could find a real ``dsh`` and flip the verdict.
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.setattr(acp_client, "augmented_path", lambda path: path)
+        monkeypatch.setattr(acp_client, "_mise_which", lambda _tool: None)
+        monkeypatch.delenv(launch_for(ACP_BACKEND_DEEPSEEK).bin_env_var, raising=False)
+
+        client = await _client(owner_middleware)
+        try:
+            url, body = "/api/acp-backends/recheck", {"backend": ACP_BACKEND_DEEPSEEK}
+            resp = await client.post(url, json=body)
+            assert resp.status == 503
+            failed = await resp.json()
+            assert failed["code"] == "saved_path_read_failed"
+            assert "Quit the terminal or desktop app" in failed["error"]
+            assert "Quit the terminal or desktop app" in caplog.text
+            assert os.environ["PATH"] == str(started)
+
+            _install(saved, _binary_name())
+            for _ in range(2):  # the good read, then a failed one that hides nothing
+                resp = await client.post(url, json=body)
+                assert resp.status == 200
+                rechecked = (await resp.json())["backend"]
+                assert rechecked["installed"] == INSTALLED
+                assert rechecked["restart_required"] is False
+                assert os.environ["PATH"].split(os.pathsep) == [str(started), str(saved)]
         finally:
             await client.close()
 
@@ -382,3 +678,69 @@ class TestGenerationFence:
         monkeypatch.setattr(client, "_self_served_bin_caches", {})
         driver.forget_cached_resolution(ACP_BACKEND_OPENCODE)
         assert client._resolution_epoch(ACP_BACKEND_CLAUDE) == 0
+
+
+class TestAMovedHarnessStartsFromItsNewPath:
+    """A row that reads installed is one the next session can start, with no re-check."""
+
+    @pytest.mark.parametrize("bare_override", [False, True])
+    async def test_a_self_served_harness(self, tmp_path, monkeypatch, bare_override):
+        from kiro_crew import env_node_windows
+        from kiro_crew.acp import client, launch
+        from kiro_crew.agent_sdk.backends import launch_for
+
+        old_dir, new_dir = tmp_path / "a", tmp_path / "b"
+        old_dir.mkdir()
+        new_dir.mkdir()
+        monkeypatch.setenv("PATH", os.pathsep.join([str(old_dir), str(new_dir)]))
+        monkeypatch.setattr(client, "augmented_path", lambda path: path)
+        # The host's own override, mise and npm folder could each answer for the fixture.
+        override_env = launch_for(ACP_BACKEND_DEEPSEEK).bin_env_var
+        monkeypatch.delenv(override_env, raising=False)
+        monkeypatch.setattr(client, "_mise_which", lambda _tool: None)
+        monkeypatch.setattr(env_node_windows, "npm_global_dirs", lambda _home: [])
+        old = _install(old_dir, "custom" if bare_override else _binary_name())
+        if bare_override:
+            # A name relative to the gateway's directory, not one PATH answers.
+            monkeypatch.chdir(old_dir)
+            monkeypatch.setenv(override_env, old.name)
+        first = (await launch.resolve_self_served_launch(ACP_BACKEND_DEEPSEEK))[0]
+        assert Path(first).samefile(old)
+
+        old.unlink()
+        # Gone everywhere: refused, and the miss is not cached, so a reinstall just works.
+        with pytest.raises(client.AcpError, match="not found"):
+            await launch.resolve_self_served_launch(ACP_BACKEND_DEEPSEEK)
+        new = _install(new_dir, _binary_name())
+
+        row = probe.probe_backend(ACP_BACKEND_DEEPSEEK)
+        assert row.installed == INSTALLED and probe.startable_now(row)
+        binary, argv, _label, _stderr = await launch.resolve_self_served_launch(
+            ACP_BACKEND_DEEPSEEK
+        )
+        assert argv[0] == binary and Path(binary).samefile(new)
+        assert launch._self_served_bin_caches[ACP_BACKEND_DEEPSEEK][0] == binary
+
+    async def test_the_claude_adapter(self, tmp_path, monkeypatch):
+        from kiro_crew.acp import client
+        from kiro_crew.acp.harness import claude
+        from kiro_crew.agent_sdk.drivers import acp as driver
+
+        stale = ([str(tmp_path / "gone" / "index.js")], "")
+        moved = tmp_path / "index.js"
+        moved.write_text("", encoding="utf-8")
+        monkeypatch.setattr(claude, "_claude_acp_argv_cache", stale)
+        monkeypatch.setattr(claude, "_resolve_claude_acp_bin", lambda: (None, "/searched"))
+        with pytest.raises(client.AcpError, match="not found"):
+            await claude._resolve_claude_argv()
+        assert claude._claude_acp_argv_cache is stale
+
+        monkeypatch.setattr(claude, "_resolve_claude_acp_bin", lambda: ([str(moved)], ""))
+        read = []
+        monkeypatch.setattr(
+            client, "_claude_adapter_known_version", lambda argv: read.append(argv) or "999.0.0"
+        )
+        assert driver.claude_adapter_honours_session_options() is True
+        assert read == [[str(moved)]]
+        assert await claude._resolve_claude_argv() == [str(moved)]
+        assert claude._claude_acp_argv_cache == ([str(moved)], "")

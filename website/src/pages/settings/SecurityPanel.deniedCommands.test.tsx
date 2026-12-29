@@ -14,6 +14,9 @@ import type { DeniedCommandsData } from '../../api/client'
  * snapshot the panel then re-renders from.  `securityPosture` feeds the Live
  * Security Posture card, and `governancePolicy` feeds the ceiling viewer.
  */
+const holdsRules = vi.hoisted(() => vi.fn(() => false))
+vi.mock('../../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: holdsRules }))
+
 vi.mock('../../api/client', () => ({
   // The real class, not a stub: `trustFailureMessage` branches on `instanceof
   // ApiError` to decide whether a structured body is available to read.
@@ -28,6 +31,7 @@ vi.mock('../../api/client', () => ({
     }
   },
   api: {
+    viewerOwnerOk: vi.fn(async () => false),
     deniedCommands: vi.fn(),
     toggleBuiltinDeniedCommand: vi.fn(),
     setDeniedCommandsDisableAll: vi.fn(),
@@ -107,6 +111,7 @@ async function renderPanel(data: DeniedCommandsData = snapshot()) {
 describe('SecurityPanel — denied commands', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    holdsRules.mockReset().mockReturnValue(false)
     ;(api.toggleBuiltinDeniedCommand as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
     ;(api.setDeniedCommandsDisableAll as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
     // mockReset, not just clearAllMocks: a `...Once` rejection a test never
@@ -119,6 +124,21 @@ describe('SecurityPanel — denied commands', () => {
     ;(api.securityPosture as ReturnType<typeof vi.fn>).mockResolvedValue(posture())
     ;(api.kirocrewConfig as ReturnType<typeof vi.fn>).mockResolvedValue({})
     ;(api.tailnetStatus as ReturnType<typeof vi.fn>).mockResolvedValue(TAILNET_OFF)
+  })
+
+  it('a teammate searches and unfolds the rules, with every write off', async () => {
+    holdsRules.mockReturnValue(true)
+    await renderPanel()
+    expect(await screen.findAllByTestId('owner-only-notice')).toHaveLength(1)
+    expect(screen.getByLabelText(TOGGLE_DESC)).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: `Actions for pattern ${USER_PATTERN}` })).toBeDisabled()
+    expect(screen.getByLabelText(NOTE_LABEL())).toBeDisabled()
+    expect(screen.getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.set_all') })).toBeDisabled()
+    const search = screen.getByLabelText(i18nT('pages.settings.securityPanel.search_rules_placeholder'))
+    expect(search).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Collapse all' })).toBeEnabled()
+    fireEvent.change(search, { target: { value: 'zzz-no-such-rule' } })
+    expect(screen.queryByLabelText(TOGGLE_DESC)).toBeNull()
   })
 
   it('toggling a built-in OFF opens the confirm modal and only mutates after ack', async () => {
@@ -178,6 +198,44 @@ describe('SecurityPanel — denied commands', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('a fresh snapshot renders a built-in off and the card says rules ship off', async () => {
+    // What the gateway returns before the owner turns anything on: the rule is off,
+    // the pinned one stays on and locked.
+    await renderPanel(
+      snapshot({
+        builtins: [
+          { ...snapshot().builtins[0], enabled: false },
+          snapshot().builtins[1],
+        ],
+        user_added: [],
+        effective_count: 1,
+      }),
+    )
+
+    expect(screen.getByRole('switch', { name: TOGGLE_DESC })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('switch', { name: PINNED_DESC })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('denied-builtins-ship-off')).toHaveTextContent(
+      i18nT('pages.settings.securityPanel.built_in_rules_ship_off'),
+    )
+    // Turning the off rule on writes enabled=true, with no confirm modal.
+    fireEvent.click(screen.getByRole('switch', { name: TOGGLE_DESC }))
+    await waitFor(() =>
+      expect(api.toggleBuiltinDeniedCommand).toHaveBeenCalledWith(
+        'aws-destructive-cfn-delete-stack',
+        true,
+      ),
+    )
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('says in the danger color that YOLO approves every rule not at the YOLO stop', async () => {
+    await renderPanel()
+
+    const hint = screen.getByTestId('denied-yolo-unlocked')
+    expect(hint).toHaveTextContent(i18nT('pages.settings.securityPanel.denyScope.yolo_true'))
+    expect(hint.className).toContain('text-danger')
+  })
+
   it('pinned rows render locked and never call the mutation', async () => {
     await renderPanel()
 
@@ -190,24 +248,20 @@ describe('SecurityPanel — denied commands', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('disable-all stays available and functional when governance-locked', async () => {
-    // A policy pin on ONE rule sets governance_locked, but the backend keeps
-    // pinned rules enforced under disable_all — so the disable-all control must
-    // remain operable to opt every OTHER (unpinned) rule out.
-    await renderPanel(snapshot({ governance_locked: true }))
+  it('has no disable-all switch; a disable_all an older setup left on is named and can be cleared', async () => {
+    // Every built-in rule ships off, so a switch to turn them all off read as if
+    // they were on. Set all rules is the bulk control; an old disable_all still holds.
+    await renderPanel()
+    expect(screen.queryByRole('switch', { name: 'Disable all built-in denies' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('denied-disable-all-on')).not.toBeInTheDocument()
+  })
 
-    const disableAll = screen.getByRole('switch', { name: 'Disable all built-in denies' })
-    expect(disableAll).toBeEnabled()
-    expect(disableAll).toHaveAttribute('aria-checked', 'false')
-
-    // Turning it ON opens the confirm modal (same guarded flow as unlocked).
-    fireEvent.click(disableAll)
-    const dialog = await screen.findByRole('dialog')
-    fireEvent.click(
-      screen.getByLabelText("I understand this weakens Kiro Crew's protection."),
-    )
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Disable' }))
-    await waitFor(() => expect(api.setDeniedCommandsDisableAll).toHaveBeenCalledWith(true))
+  it('clears a disable_all left on by an older setup with one click', async () => {
+    await renderPanel(snapshot({ disable_all: true }))
+    const notice = screen.getByTestId('denied-disable-all-on')
+    expect(notice).toHaveTextContent(i18nT('pages.settings.securityPanel.denyScope.disable_all_on'))
+    fireEvent.click(within(notice).getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.disable_all_clear') }))
+    await waitFor(() => expect(api.setDeniedCommandsDisableAll).toHaveBeenCalledWith(false))
   })
 
   it('add-pattern sends a plain regex straight to the API', async () => {
@@ -471,6 +525,25 @@ describe('SecurityPanel — denied commands', () => {
     expect(screen.getByText(NOTED_PATTERN).parentElement!.querySelector('p')).not.toBeNull()
   })
 
+  it('a user rule the gate checks only in part says so on its row', async () => {
+    const capped = 'wipe-tool\\s+.*--everything'
+    const full = 'wipe-tool .*--everything'
+    await renderPanel(snapshot({
+      user_added: [
+        { id: 'user-1', pattern: capped, enabled: true, capped: true },
+        { id: 'user-2', pattern: full, enabled: true, capped: false },
+        { id: 'user-3', pattern: USER_PATTERN, enabled: true },
+      ],
+    }))
+
+    const line = i18nT('pages.settings.securityPanel.custom_rule_capped')
+    expect(within(screen.getByText(capped).parentElement!).getByText(line)).toBeVisible()
+    // Only the capped row: false and an older gateway's absent field say nothing.
+    expect(screen.getAllByText(line)).toHaveLength(1)
+    expect(screen.getByText(full).parentElement!.querySelector('p')).toBeNull()
+    expect(screen.getByText(USER_PATTERN).parentElement!.querySelector('p')).toBeNull()
+  })
+
   it('delete is only available on user rows', async () => {
     await renderPanel()
 
@@ -510,6 +583,21 @@ describe('SecurityPanel — denied commands', () => {
       expect(api.editUserDeniedCommand).toHaveBeenCalledWith('user-2', { pattern: 'curl .* \\| (ba|z)?sh ' }),
     )
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('Cancel in the Edit dialog hands focus back to the row menu trigger once the dialog has unmounted', async () => {
+    await renderPanel()
+    const trigger = screen.getByRole('button', { name: `Actions for pattern ${NOTED_PATTERN}` })
+
+    await openRowMenu(NOTED_PATTERN)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    // The modal restores focus as it unmounts, so the hand-back is read once
+    // it has gone, not before; the drain `waitFor` ends on is the barrier for
+    // the unmount's effect cleanup.
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(document.activeElement).toBe(trigger)
   })
 
   it('a REJECTED edit keeps the dialog and its drafts, with the server reason', async () => {
@@ -567,6 +655,7 @@ describe('SecurityPanel — denied commands', () => {
 describe('SecurityPanel — rule search', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    holdsRules.mockReset().mockReturnValue(false)
     ;(api.deniedCommands as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
     ;(api.governancePolicy as ReturnType<typeof vi.fn>).mockResolvedValue(govNoPolicy())
     ;(api.securityPosture as ReturnType<typeof vi.fn>).mockResolvedValue(posture())

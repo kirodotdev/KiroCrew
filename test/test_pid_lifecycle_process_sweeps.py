@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from non_utf8_comm import BAD_COMM, write_stat
+from own_thread_patch_helpers import patch_on_this_thread
 from pid_lifecycle_helpers import (  # noqa: F401 -- fixtures are requested by name
     _POSIX_ONLY,
     pid_file_fixture,
@@ -49,10 +50,10 @@ class TestKillOrphanMcps:
         from kiro_crew.session_pid import kill_orphan_mcps
 
         with (
-            patch("os.getpgrp", return_value=1000),
-            patch("os.getpgid", return_value=500),
-            patch("os.killpg") as mock_killpg,
-            patch("os.getpid", return_value=1),
+            patch_on_this_thread("os.getpgrp", return_value=1000),
+            patch_on_this_thread("os.getpgid", return_value=500),
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.getpid", return_value=1),
             patch("kiro_crew.session_pid.sys") as mock_sys,
             patch.object(Path, "read_bytes", return_value=b"python3\x00kirocrew_sandbox_x.py"),
         ):
@@ -67,10 +68,10 @@ class TestKillOrphanMcps:
         from kiro_crew.session_pid import kill_orphan_mcps
 
         with (
-            patch("os.getpgrp", return_value=1000),
-            patch("os.getpgid", return_value=1000),
-            patch("os.kill") as mock_kill,
-            patch("os.getpid", return_value=1),
+            patch_on_this_thread("os.getpgrp", return_value=1000),
+            patch_on_this_thread("os.getpgid", return_value=1000),
+            patch_on_this_thread("os.kill") as mock_kill,
+            patch_on_this_thread("os.getpid", return_value=1),
             patch("kiro_crew.session_pid.sys") as mock_sys,
             patch.object(Path, "read_bytes", return_value=b"python3\x00kirocrew_sandbox_x.py"),
         ):
@@ -132,12 +133,12 @@ class TestKillOrphanMcps:
         from kiro_crew.session_pid import kill_orphan_mcps
 
         with (
-            patch("os.getpgrp", return_value=1000),
-            patch("os.getpid", return_value=1),
+            patch_on_this_thread("os.getpgrp", return_value=1000),
+            patch_on_this_thread("os.getpid", return_value=1),
             patch("kiro_crew.session_pid.sys") as mock_sys,
             patch.object(Path, "read_bytes", return_value=b"/usr/bin/bash\x00script.sh"),
-            patch("os.killpg") as mock_killpg,
-            patch("os.kill") as mock_kill,
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.kill") as mock_kill,
         ):
             mock_sys.platform = "linux"
             killed = kill_orphan_mcps([800])
@@ -163,10 +164,10 @@ class TestKillOrphanMcps:
             return b"python3 /tmp/kirocrew_sandbox_x.py"
 
         with (
-            patch("os.getpgrp", return_value=1000),
-            patch("os.getpgid", side_effect=lambda p: p),
-            patch("os.killpg") as mock_killpg,
-            patch("os.getpid", return_value=1),
+            patch_on_this_thread("os.getpgrp", return_value=1000),
+            patch_on_this_thread("os.getpgid", side_effect=lambda p: p),
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.getpid", return_value=1),
             patch("kiro_crew.session_pid.sys") as mock_sys,
             patch("subprocess.check_output", side_effect=mock_check_output),
         ):
@@ -526,10 +527,10 @@ class TestMarkedLauncherSweepIntegration:
         from kiro_crew.session_pid import kill_orphan_mcps
 
         with (
-            patch("os.getpgrp", return_value=1000),
-            patch("os.getpgid", return_value=720),
-            patch("os.killpg") as mock_killpg,
-            patch("os.getpid", return_value=1),
+            patch_on_this_thread("os.getpgrp", return_value=1000),
+            patch_on_this_thread("os.getpgid", return_value=720),
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.getpid", return_value=1),
             patch("kiro_crew.session_pid.sys") as mock_sys,
             patch.object(Path, "read_bytes", return_value=b"npx\x00@playwright/mcp\x00--headless"),
             patch("kiro_crew.session_pid._env_has_kirocrew_marker", return_value=True),
@@ -549,11 +550,11 @@ class TestMarkedLauncherSweepIntegration:
         from kiro_crew.session_pid import kill_orphan_mcps
 
         with (
-            patch("os.getpgrp", return_value=1000),
-            patch("os.getpgid", return_value=730),
-            patch("os.killpg") as mock_killpg,
-            patch("os.kill") as mock_kill,
-            patch("os.getpid", return_value=1),
+            patch_on_this_thread("os.getpgrp", return_value=1000),
+            patch_on_this_thread("os.getpgid", return_value=730),
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.kill") as mock_kill,
+            patch_on_this_thread("os.getpid", return_value=1),
             patch("kiro_crew.session_pid.sys") as mock_sys,
             patch.object(Path, "read_bytes", return_value=b"npx\x00@playwright/mcp\x00--headless"),
             patch("kiro_crew.session_pid._env_has_kirocrew_marker", return_value=False),
@@ -1148,12 +1149,7 @@ class TestIsUntrackedManagedAgentOrphan:
         from kiro_crew.session_pid import _is_untracked_managed_agent_orphan
 
         with patch("kiro_crew.session_pid._env_has_kirocrew_marker", return_value=True):
-            assert (
-                _is_untracked_managed_agent_orphan(
-                    902, _agent_cmdline("/usr/local/bin/claude"), set()
-                )
-                is True
-            )
+            assert _is_untracked_managed_agent_orphan(902, _CLAUDE_RUNTIME, set()) is True
 
     def test_peer_gateway_is_not_detected(self) -> None:
         """A gateway/CLI entrypoint is not an agent runtime."""
@@ -1187,6 +1183,65 @@ class TestIsUntrackedManagedAgentOrphan:
                 _is_untracked_managed_agent_orphan(906, b"/venv/bin/pytest\x00-x", set()) is False
             )
         mock_env.assert_not_called()
+
+
+#: The argv the agent SDK under the Claude ACP adapter starts the Claude CLI with.
+_CLAUDE_RUNTIME = b"\x00".join(
+    [b"/usr/local/bin/claude", b"--output-format", b"stream-json", b"--verbose"]
+)
+
+
+class TestClaudeHelperIsNotARuntime:
+    """The Claude CLI's own detached helper is not a leaked runtime.
+
+    Same binary, different arguments: only a runtime shape is reported by the scan
+    and re-detected for the reclaim.
+    """
+
+    @pytest.mark.parametrize(
+        ("cmdline", "expected"),
+        [
+            pytest.param(b"/opt/claude/bin/claude\x00__otel-server", False, id="claude-helper"),
+            pytest.param(
+                b"/opt/claude/bin/claude\x00--print\x00--output-format=stream-json",
+                True,
+                id="claude-print-runtime",
+            ),
+            pytest.param(
+                b"/opt/claude/bin/claude\x00--settings\x00{}\x00--input-format\x00stream-json",
+                True,
+                id="claude-wrapper-reexec-runtime",
+            ),
+            pytest.param(b"/opt/bin/helperd\x00__otel-server", False, id="non-managed-control"),
+        ],
+    )
+    def test_reported_and_reclaimable_only_for_a_runtime_shape(
+        self,
+        pid_file: Path,
+        session_pid_file: Path,
+        reset_untracked_report_dedup: None,
+        cmdline: bytes,
+        expected: bool,
+    ) -> None:
+        from kiro_crew.session_pid import (
+            confirm_untracked_agent_runtimes,
+            find_orphan_mcp_candidates,
+            reported_untracked_agent_pids,
+        )
+
+        with (
+            patch("kiro_crew.session_pid._our_orphan_pids", return_value=[4343]),
+            patch("kiro_crew.session_pid.sys") as mock_sys,
+            patch.object(Path, "read_bytes", return_value=cmdline),
+            patch("os.getpid", return_value=1),
+            patch("kiro_crew.session_pid._linux_pid_age", return_value=3600.0),
+            patch("kiro_crew.session_pid._env_has_kirocrew_marker", return_value=True),
+            patch("kiro_crew.session_pid._read_tracked_agent_pids", return_value=(set(), True)),
+        ):
+            mock_sys.platform = "linux"
+            assert find_orphan_mcp_candidates(active_pids=set()) == []
+            assert (4343 in reported_untracked_agent_pids()) is expected
+            assert (4343 in confirm_untracked_agent_runtimes()) is expected
 
 
 class TestUntrackedRuntimeReportIntegration:

@@ -245,3 +245,11 @@ describe('without the CSS Custom Highlight API', () => {
     }
   })
 })
+
+describe('applySearchHighlights with a query of several words', () => {
+  it('paints each word where the words match apart', () => {
+    const root = mount(el('<p>we can retry the failed deploy once the budget is raised</p>'))
+    applySearchHighlights(root, 'retry budget', false, -1)
+    expect(paintedText(SEARCH_HL_MATCH)).toEqual(['retry', 'budget'])
+  })
+})

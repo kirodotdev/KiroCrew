@@ -185,8 +185,8 @@ def _state_digest(state: dict[str, Any]) -> str:
 #: lands at the base version with no bump, since ``_resume_one`` matches files by name
 #: and none exists yet; only an existing fold's digest moving obliges a bump.
 _FOLD_STATE_PINS: dict[str, tuple[str, int]] = {
-    "status": ("929af8634f6d6a5f", 4),
-    "usage": ("e3a396c492999e74", 22),
+    "status": ("f029f753f5c78caf", 5),
+    "usage": ("e3a396c492999e74", 23),
     "timeline": ("4f461179faff39a3", 5),
     "tools": ("008b36fed498d32b", 4),
     "approvals": ("c9db629215cc2620", 4),
@@ -397,9 +397,7 @@ def _spy_on_reads(monkeypatch) -> list[int]:
     return seen
 
 
-# --------------------------------------------------------------------------- #
 # Writing one
-# --------------------------------------------------------------------------- #
 
 
 def test_a_folded_session_writes_one_savepoint_per_fold():
@@ -472,9 +470,7 @@ def test_one_requested_fold_writes_only_its_own_file():
     assert _files() == ["status.json"]
 
 
-# --------------------------------------------------------------------------- #
 # Resuming from one
-# --------------------------------------------------------------------------- #
 
 
 def test_a_resumed_fold_equals_a_cold_fold(monkeypatch):
@@ -596,9 +592,7 @@ def test_the_load_helper_reports_nothing_for_a_session_with_no_files():
     assert savepoints.load(handle, crew_log.PROJECTION_NAMES) is None
 
 
-# --------------------------------------------------------------------------- #
 # Reasons not to resume
-# --------------------------------------------------------------------------- #
 
 
 def _spy_on_prefix_digests(monkeypatch) -> list[int]:
@@ -1081,34 +1075,42 @@ def test_a_cached_bundle_with_custody_writes_its_savepoint_without_refolding():
     )
 
 
-def test_a_read_that_reused_a_cached_bundle_writes_no_savepoint():
-    """A cached bundle WITHOUT custody of its prefix still writes nothing.
+def test_a_cached_bundle_without_custody_is_not_continued_over_a_grown_log():
+    """A cached bundle WITHOUT custody of its prefix is served only over untouched files.
 
     A unit with no cut counter (every log created before the counter existed) gives a
     bundle nothing to vouch for its prefix with: the bytes below its seq were consumed by
-    an earlier call, so nothing this pass can read is evidence about them. It therefore
-    takes no witness, and :func:`savepoints.save` writes nothing without one.
+    an earlier call, so nothing this pass can read is evidence about them. A cut reuses
+    the seqs it frees, so a file that grew is not evidence either. Over untouched files
+    the bundle is served as it is, and writes nothing; over a grown log it is refused,
+    and the read resumes from the disk savepoint, whose digest it checks itself.
 
-    What that costs is a savepoint that lags a hot cached reader until a read folds the
-    prefix itself, which the module already allows for: resuming from an older savepoint
-    replays the tail and reaches the same value.
+    What that costs is the warm continuation on such a unit, never the answer: the pass
+    folded its own prefix, so it may write, and the savepoint it leaves resumes to the
+    cold value.
     """
     handle = _long_log()
     _drop_cut_counter()
     first = crew_log.fold_session(SESSION, ("status",))
+    assert first.cuts is None, "the fixture's unit still states a cut count"
     on_disk = savepoints.load(handle, ("status",))
     assert on_disk is not None, "the first fold wrote nothing, so there is no baseline"
-    # Far enough past what is persisted that the write threshold is crossed, so a
-    # warm read that DID witness its prefix would reach the write.
+    assert crew_log.fold_session(SESSION, ("status",), since=first) == first
+    # Far enough past what is persisted that the write threshold is crossed.
     _grow(handle, _LONG_TURNS, first=_LONG_TURNS + 1)
 
-    warm = crew_log.fold_session(SESSION, ("status",), since=first)
+    grown = crew_log.fold_session(SESSION, ("status",), since=first)
 
-    assert warm.last_seq > first.last_seq, "the warm read consumed nothing to earn a write"
-    assert savepoints.write_is_earned(warm.last_seq, first.saved_seq)
-    assert warm.saved_seq == first.saved_seq
+    assert grown.last_seq > first.last_seq
+    assert _rendered(grown) == _rendered(_cold_bundle(("status",)))
+    # A continued bundle with no custody writes nothing, so the write is the evidence
+    # that this pass stood on the savepoint and not on the bundle.
+    assert grown.saved_seq == grown.last_seq > first.saved_seq
     after = savepoints.load(handle, ("status",))
-    assert after is not None and after.saved_seq == on_disk.saved_seq
+    assert after is not None and after.saved_seq == grown.last_seq
+    assert _rendered(crew_log.fold_session(SESSION, ("status",))) == _rendered(
+        _cold_bundle(("status",))
+    )
 
 
 def test_damage_below_a_cached_bundle_is_not_written_into_a_savepoint():
@@ -1408,9 +1410,7 @@ def test_a_savepoint_file_over_the_cap_is_not_read(monkeypatch):
     assert resumed.projection("status").value["turns_completed"] == _LONG_TURNS
 
 
-# --------------------------------------------------------------------------- #
 # Against removal
-# --------------------------------------------------------------------------- #
 
 
 def test_a_lone_surrogate_in_fold_state_still_writes_and_reloads():

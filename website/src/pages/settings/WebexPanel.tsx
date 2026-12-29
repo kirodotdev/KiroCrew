@@ -11,6 +11,7 @@ import { api, type WebexConfigData, type WebexConfigSave } from '../../api/clien
 
 import { i18nT } from '../../i18n/t'
 import { ChannelFolderBackfill } from './ChannelFolderBackfill'
+import { parseWholeNumber } from '../../utils/wholeNumber'
 /** Brand name — do-not-translate, so it lives here rather than in the catalog. */
 const CHANNEL_NAME = "Webex"
 const CREATE_BOT_URL = 'https://developer.webex.com/my-apps/new/bot'
@@ -122,6 +123,11 @@ export function WebexPanel() {
   const secretRef = useRef({ botToken, botClear })
   useEffect(() => { secretRef.current = { botToken, botClear } }, [botToken, botClear])
   const [saved, setSaved] = useState(false)
+  // The timer that hides the Saved line. One handle, so a later save restarts the
+  // six seconds instead of the first save's timer cutting the second one short,
+  // and so leaving the panel cancels it.
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(savedTimer.current), [])
   const [restartHint, setRestartHint] = useState(false)
   const [verifyWarning, setVerifyWarning] = useState('')
   const [tokenVerified, setTokenVerified] = useState(false)
@@ -184,7 +190,8 @@ export function WebexPanel() {
       setDraft(d => (d && d.session_folder_on && !d.session_folder.trim() && vars.session_folder === CHANNEL_NAME
         ? { ...d, session_folder: vars.session_folder }
         : d))
-      setTimeout(() => setSaved(false), 6000)
+      clearTimeout(savedTimer.current)
+      savedTimer.current = setTimeout(() => setSaved(false), 6000)
       qc.invalidateQueries({ queryKey: ['webex-config'] })
     },
   })
@@ -193,6 +200,10 @@ export function WebexPanel() {
     if (!draft) return
     setSaveError('')
     setThresholdError('')
+    // The last save's line is about that save. This one has not answered yet, and
+    // may be refused or rejected, so the old "Saved." must not stand beside its error.
+    clearTimeout(savedTimer.current)
+    setSaved(false)
     // Validate the thresholds BEFORE sending. `Number(x) || 80` silently
     // substitutes the default for a typo, and the pair is silently reordered
     // server-side when soft exceeds hard — so a user who typed "8 5", or who
@@ -200,17 +211,19 @@ export function WebexPanel() {
     // save with nothing saying why. The hard threshold governs automatic
     // compaction, so a value the user did not choose changes behaviour they
     // believe they set.
-    const soft = Number(draft.soft_threshold_pct)
-    const hard = Number(draft.hard_threshold_pct)
+    const soft = parseWholeNumber(draft.soft_threshold_pct)
+    const hard = parseWholeNumber(draft.hard_threshold_pct)
     const bad = [
       [soft, i18nT('pages.settings.webexPanel.soft_threshold_must_be_1_to_100'), 'soft'] as const,
       [hard, i18nT('pages.settings.webexPanel.hard_threshold_must_be_1_to_100'), 'hard'] as const,
-    ].find(([v]) => !Number.isInteger(v) || v < 1 || v > 100)
+    ].find(([v]) => v === null || v < 1 || v > 100)
     if (bad) {
       setThresholdErrorField(bad[2])
       setThresholdError(bad[1])
       return
     }
+    // Only narrows the type: `bad` above already refused a null.
+    if (soft === null || hard === null) return
     if (soft > hard) {
       setThresholdErrorField('soft')
       setThresholdError(i18nT('pages.settings.webexPanel.soft_threshold_must_not_exceed_hard'))
@@ -254,9 +267,6 @@ export function WebexPanel() {
             <h3 className="text-[15px] font-semibold text-text-strong">{i18nT('pages.settings.webexPanel.webex')}</h3>
             <StatusBadge config={data} />
           </div>
-          <p className="text-[12px] text-muted mt-1">
-            {i18nT('pages.settings.webexPanel.talk_to_your_agents_from_cisco_webex_no_public_u')}
-          </p>
           {/* No hand-off: `botToken` (SecretField draft, never persisted) and the
               unsaved `draft` (allowed emails, room ids, thresholds, session
               folder) live in this panel's local state — navigating to the chat
@@ -309,7 +319,7 @@ export function WebexPanel() {
           <SecretField
             key={`bot-${formKey}`}
             label={i18nT('pages.settings.webexPanel.webex_bot_token')}
-            description={i18nT('pages.settings.webexPanel.bot_access_token_from_developer_webex_com_my_web')}
+            hint={i18nT('pages.settings.webexPanel.bot_access_token_from_developer_webex_com_my_web')}
             placeholder={i18nT('pages.settings.webexPanel.paste_webex_bot_access_token')}
             isSet={data.bot_token_set}
             preview={data.bot_token_preview}
@@ -349,7 +359,7 @@ export function WebexPanel() {
               space is readable by every member, including people the email
               allow-list excludes. Off by default, and the room allow-list is
               deny-all, so the switch alone grants nothing. */}
-          <div className="border-t border-border mt-4 pt-4">
+          <div className="border-t border-border mt-3 pt-3">
             <SettingsToggle
               label={i18nT('pages.settings.webexPanel.allow_group_spaces')}
               description={i18nT('pages.settings.webexPanel.allow_group_spaces_desc_summary')} hint={i18nT('pages.settings.webexPanel.allow_group_spaces_desc')}
@@ -382,7 +392,7 @@ export function WebexPanel() {
           </div>
           {/* Optional per-channel session filing. Off by default: Webex
               conversations stay unfiled in the sidebar, as before. */}
-          <div className="border-t border-border mt-4 pt-4">
+          <div className="border-t border-border mt-3 pt-3">
             <SettingsToggle
               label={i18nT('pages.settings.botChannelPanel.file_sessions_in_folder')}
               hint={i18nT('pages.settings.botChannelPanel.file_sessions_in_folder_desc', { channel: CHANNEL_NAME })}
@@ -426,7 +436,7 @@ export function WebexPanel() {
           />
           <SettingsInput
             label={i18nT('pages.settings.webexPanel.soft_context_threshold')}
-            description={i18nT('pages.settings.webexPanel.soft_context_threshold_desc')}
+            hint={i18nT('pages.settings.webexPanel.soft_context_threshold_desc')}
             value={draft.soft_threshold_pct}
             onChange={v => upd({ soft_threshold_pct: v })}
             placeholder="80"
@@ -435,7 +445,7 @@ export function WebexPanel() {
           />
           <SettingsInput
             label={i18nT('pages.settings.webexPanel.hard_context_threshold')}
-            description={i18nT('pages.settings.webexPanel.hard_context_threshold_desc')}
+            hint={i18nT('pages.settings.webexPanel.hard_context_threshold_desc')}
             value={draft.hard_threshold_pct}
             onChange={v => upd({ hard_threshold_pct: v })}
             placeholder="95"
@@ -446,7 +456,7 @@ export function WebexPanel() {
       </SettingsSection>
 
       {/* ── Save (hidden on read-only remote sessions) ── */}
-      {!ro && <div className="flex items-center gap-3 mt-1 mb-4">
+      {!ro && <div className="flex flex-row-reverse flex-wrap items-center gap-3 mt-3 mb-4 max-w-[720px]">
         <Btn primary onClick={handleSave} disabled={saveMut.isPending}>
           {saveMut.isPending ? i18nT('pages.settings.webexPanel.saving') : i18nT('pages.settings.webexPanel.save_webex_settings')}
         </Btn>

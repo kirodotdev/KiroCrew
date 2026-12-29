@@ -17,6 +17,7 @@ import functools
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_utils import (
     TRANSIENT_GIVE_UP_TEXT,
     TRANSIENT_NOTICE_GIVE_UP,
@@ -33,19 +34,25 @@ from kiro_crew.dashboard.chat_utils import (
     TRANSIENT_THROTTLE_RESUMING_TEXT,
     TRANSIENT_THROTTLE_RETRYING_TEXT,
     RecoveryPayload,
+    RecoveryProvenance,
     ResetCause,
     build_recovery_requeue,
     payload_for_replay,
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
-from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS
+from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS, retry_wait
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.llm_helpers import (
     CREDENTIAL_RELOAD_RETRY_NOTICE,
     acp_error_is_connection_failure,
     acp_error_is_pipe_death,
+    acp_error_is_server_error,
     acp_error_is_throttle,
+    acp_error_is_transient,
     acp_error_needs_fresh_credentials,
+    connection_recovery_open,
     connection_retry_delay,
+    credential_give_up_detail,
     credential_give_up_text,
 )
 from kiro_crew.recovery.ladder import SESSION_RECOVERY_MAX_ATTEMPTS
@@ -61,8 +68,11 @@ if TYPE_CHECKING:
         DashboardState,
         ReplayFamily,
         _ChatSlot,
+        _fallback_swap_for_turn,
         _has_user_queued_followup,
         _should_suppress_requeue,
+        capabilities_of,
+        claude_image_strip,
         crew_log_emit,
         effective_session_key,
         fallback_rewound_transient_budget,
@@ -79,8 +89,11 @@ if TYPE_CHECKING:
         _discard_unanswered_attempt,
         _recovery_delay,
         _shared_dependency_delay,
+        _turn_retry_outcomes,
     )
+    from kiro_crew.dashboard.chat_turn.turn_context import _restore_skills_context_after_compaction
     from kiro_crew.dashboard.chat_turn.turn_entry import _session_stop_generation, _stop_pressed
+    from kiro_crew.dashboard.chat_turn.turn_failures import _on_acp_error_card, _on_error
     from kiro_crew.dashboard.chat_turn.turn_ledgers import (
         _queue_recovery,
         _replay_owes_delivery,
@@ -88,6 +101,17 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import _persist_partial_reply
+
+
+def _settle_first_turn_history(state: DashboardState, session_key: str) -> None:
+    """Settle the first turn's history debt: its output streamed, so the live session has it."""
+    try:
+        state.sessions.consume_first_turn_history_owed(session_key)
+    except Exception:
+        logger.debug(
+            "settling first-turn history debt on post-token 5xx failed",
+            exc_info=True,
+        )
 
 
 async def _recover_posttoken_transient(
@@ -100,13 +124,14 @@ async def _recover_posttoken_transient(
     _prompt_depth: int,
     _queue_recovery: Callable[..., str],
     _stop_pressed: Callable[[], bool],
+    retry_delay: float,
     throttled: bool = False,
 ) -> None:
     """Resume a turn whose stream died on a transient backend error after output.
 
     The partial is already persisted. One CONTINUE re-prompt of the same live
-    session is queued after a short backoff, unless the user intervened during the
-    wait; the one-shot allowance is spent only by a real enqueue.
+    session is queued after *retry_delay* seconds, unless the user intervened during
+    the wait; the one-shot allowance is spent only by a real enqueue.
     """
     # The live session already holds this turn's assembled prompt and history
     # (tokens streamed — ``_turn_emitted`` — and the ACP process stays alive across
@@ -120,13 +145,7 @@ async def _recover_posttoken_transient(
     # native output and can reach this arm, but it assembled no history, so it must
     # not settle a debt it never paid — the next ordinary prompt pays it.
     if _first_turn_history_assembled:
-        try:
-            state.sessions.consume_first_turn_history_owed(session_key)
-        except Exception:
-            logger.debug(
-                "settling first-turn history debt on post-token 5xx failed",
-                exc_info=True,
-            )
+        _settle_first_turn_history(state, session_key)
     # Surface a brief recovery notice (one append). Only when the requeue
     # below will actually happen is the row a PENDING one (retry kind +
     # resuming token); otherwise nothing resumes — Stop is active or this
@@ -136,7 +155,7 @@ async def _recover_posttoken_transient(
     # reading "resuming…" forever.
     _will_recover = not _should_suppress_requeue(slot) and _prompt_depth == 0
     if _will_recover:
-        # A throttle is the provider's answer, not a dropped connection.
+        # A throttle is an answer, not a dropped connection.
         if throttled:
             _notice, _text = TRANSIENT_NOTICE_THROTTLE_RESUMING, TRANSIENT_THROTTLE_RESUMING_TEXT
         else:
@@ -150,7 +169,7 @@ async def _recover_posttoken_transient(
     else:
         _append_transient_give_up(slot, throttled)
     if _will_recover:
-        _delay = transient_retry_delay(1)  # single short backoff (one-shot)
+        _delay = retry_delay
         logger.info(
             "Transient backend 5xx AFTER emit in slot %s — one-shot "
             "CONTINUE re-prompt of live session in %.1fs: %s",
@@ -163,7 +182,8 @@ async def _recover_posttoken_transient(
         # the model resumes from the preserved context and appends the
         # continued answer as a new message below. Consume the one-shot
         # allowance HERE — only a real enqueue burns it.
-        await _recovery_delay(_delay)
+        with retry_wait(slot, _delay):
+            await _recovery_delay(_delay)
         # Re-read every interrupt signal after the backoff: `_will_recover`
         # was decided before it, and an interrupt arriving during the wait
         # resolves while no prompt is active, so nothing downstream drops
@@ -179,9 +199,7 @@ async def _recover_posttoken_transient(
         # have it resume the abandoned turn on a LATER drain, when the
         # intervention signal is gone. Dropping costs nothing: the partial
         # stands and the give-up row's Continue affordance is the way on.
-        _posttoken_took_over = bool(
-            _has_user_queued_followup(slot) or getattr(slot, "_pending_steers", None)
-        )
+        _posttoken_took_over = bool(_has_user_queued_followup(slot) or person_pending_steers(slot))
         if _should_suppress_requeue(slot) or _stop_pressed() or _posttoken_took_over:
             # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure -- the rule matches the word "token" in "Post-token" (this arm runs on `_turn_emitted`, i.e. after the turn streamed its first token); the format string holds no secret and every interpolated value is non-sensitive: a session slot key, a float delay and a bool  # noqa: E501
             logger.info(
@@ -209,11 +227,140 @@ async def _recover_posttoken_transient(
                 _POSTTOKEN_RECOVER_MSG,
                 kind=SYNTHETIC_RECOVERY_KIND,
                 payload=RecoveryPayload.CONTINUATION,
+                # Same text as the provider-budget banner recovery, different
+                # owner: the tag keeps banner stripping and the provider-specific
+                # queue policy away from a retry that may legitimately repeat its
+                # answer.
+                provenance=RecoveryProvenance.TRANSIENT_RETRY,
             )
     # else: Stop active (_should_suppress_requeue) or nested turn
     # (_prompt_depth != 0) — do NOT requeue; partial + notice already
     # shown, so the streamed answer survives in the transcript. The
     # allowance is left UNconsumed so a later turn can still recover once.
+
+
+async def _overflow_recovered(turn) -> bool:
+    """Make an oversized conversation smaller; True when the turn may go on.
+
+    Only claude. Images are what grow a request past the size limit, so they are
+    taken out of the transcript first, which keeps every word; the rewrite runs
+    when the turn releases its session. With no image to take out, ``/compact``
+    is tried. The automatic continuation tries neither step again until a turn
+    lands, so a conversation that stays too big ends on the error card.
+    """
+    client = turn.client
+    if turn._prompt_depth != 0 or not capabilities_of(client).keeps_session_across_compaction:
+        return False
+    if _overflow_superseded(turn):
+        return False
+    # Read before the awaits: a Stop landing during them must veto the replay.
+    turn._overflow_stop_gens = (
+        getattr(turn.slot, "_stop_generation", 0),
+        _session_stop_generation(turn),
+    )
+    sid = await _strippable_sid(turn)
+    if _overflow_superseded(turn) or (not sid and turn._escalation.one_shot_spent):
+        return False
+    if turn_credit_cap.ends_on_error(turn):
+        # Neither /compact nor the resend: each is one more billed prompt. Images
+        # cost nothing to take out, so the next message still fits.
+        if sid:
+            turn.slot._overflow_images_stripped = True
+            turn.strip_images_sid = sid
+            needs_session_reset = True
+            turn.needs_session_reset = needs_session_reset
+        return False
+    from kiro_crew.dashboard import gateway_notice as gn
+
+    await _persist_partial_reply(turn, "error: context overflow")
+    if sid:
+        text = "ℹ️ This chat got too big to send. Images are removed to continue."
+        token = gn.GATEWAY_NOTICE_CONTEXT_OVERFLOW_REMOVING_IMAGES
+    else:
+        text = "ℹ️ This chat got too big to send. It is compacted to continue."
+        token = gn.GATEWAY_NOTICE_CONTEXT_OVERFLOW_COMPACTING
+    # A quiet notice, since nothing is asked of the person; the retry kind keeps
+    # it out of a failed wake's transcript the way other auto-retry rows are.
+    turn.slot.append(
+        "notice",
+        text,
+        "msg msg-info",
+        meta={"kind": TRANSIENT_RETRY_KIND, **gn.gateway_notice_meta(token)},
+    )
+    if sid:
+        turn.slot._overflow_images_stripped = True
+        turn.strip_images_sid = sid
+        needs_session_reset = True  # the rewrite needs the process down
+        turn.needs_session_reset = needs_session_reset
+        return True
+    budget = turn.state.sessions.compact_wait_budget_secs()
+    # An inline harness finishes /compact inside that turn and sends no status
+    # afterwards, so the turn's own end is the verdict; a wait would hold the slot.
+    verdict_wait = 0.0 if capabilities_of(client).compacts_inline else budget
+    try:
+        await asyncio.wait_for(client.compact(), timeout=budget)
+        result = await client.wait_for_compaction(timeout=verdict_wait)
+    except Exception:
+        logger.warning("Overflow compaction failed for slot %s", turn.slot.key, exc_info=True)
+        # It may still finish before the next prompt, which then needs the skills
+        # context back; a second injection does no harm.
+        _restore_skills_context_after_compaction(turn)
+        return False
+    if result.get("type") != "completed":
+        logger.warning("Overflow compaction %s for slot %s", result.get("type"), turn.slot.key)
+        return False
+    _restore_skills_context_after_compaction(turn)
+    # Spent only now, so a compaction that failed leaves the next turn its try.
+    turn._escalation.arm_discard(clear_streak=True)
+    return effective_session_key(turn.slot) == turn.session_key
+
+
+def _overflow_superseded(turn) -> bool:
+    """Whether a Stop or a newer message means an overflow must not go on."""
+    if _replay_owes_delivery(turn):
+        return False
+    return bool(
+        _should_suppress_requeue(turn.slot)
+        or _stop_pressed(turn)
+        or _has_user_queued_followup(turn.slot)
+        or person_pending_steers(turn.slot)
+    )
+
+
+async def _strippable_sid(turn) -> str:
+    """The native session whose images may be taken out now, else ``""``.
+
+    A non-persistent chat's teardown deletes its history, and attached
+    sub-agents still use the process the rewrite has to stop.
+    """
+    slot = turn.slot
+    # The flag stops only the automatic continuation from trying again, so a
+    # rewrite that failed leaves the next message a person sends its try.
+    if (slot._overflow_images_stripped and turn._synthetic_recovery_turn) or getattr(
+        slot, "memory_mode", "persistent"
+    ) != "persistent":
+        return ""
+    sid = turn.state.sessions.mapped_sid(turn.session_key)
+    if not sid:
+        logger.info("Overflow on slot %s: no native session to take images out of", slot.key)
+        return ""
+    if not await asyncio.to_thread(_has_strippable_images, sid):
+        return ""
+    if await subagents_attached_async(turn.state, slot, turn.session_key, "context_overflow"):
+        return ""
+    return sid
+
+
+def _has_strippable_images(sid: str) -> bool:
+    try:
+        path = claude_image_strip.transcript_path(sid)
+        if path is None:
+            logger.info("Overflow on session %s: its transcript was not found", sid)
+            return False
+        return claude_image_strip.has_images(path)
+    except (OSError, UnicodeError):
+        logger.warning("Could not read the transcript of session %s", sid, exc_info=True)
+        return False
 
 
 async def _binding_rebuild_allowed(turn) -> bool:
@@ -245,7 +392,7 @@ async def _binding_rebuild_allowed(turn) -> bool:
             not _should_suppress_requeue(slot)
             and not _stop_pressed(turn)
             and not _has_user_queued_followup(slot)
-            and not getattr(slot, "_pending_steers", None)
+            and not person_pending_steers(slot)
         )
 
     if (
@@ -304,8 +451,16 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
     # single-tenant runtime, which is every runtime at cap 1 with no
     # sub-agent on it, takes the first branch.
     _own_fault = runtime_death.caused_by_this_session(client)
+    # A Stop that already resolved to idle is invisible to the suppress
+    # check, and `_queue_recovery` takes no Stop snapshot of its own, so
+    # only this gate can see it (the same pairing as _on_acp_session_not_found).
+    _stopped = _should_suppress_requeue(slot) or _stop_pressed(turn)
     if _own_fault:
-        slot._acp_pipe_death_retries += 1
+        # A death during the person's Stop (a hard Stop is what kills the
+        # runtime) is not charged: the turn ends here unreplayed and never
+        # lands, so no landed reset would hand the charge back.
+        if not _stopped:
+            slot._acp_pipe_death_retries += 1
     else:
         runtime_death.note_shared_death(slot.key)
     # Both counts run side by side and the limit is tested against whichever
@@ -318,15 +473,13 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
             slot.key,
             _death_attempts,
         )
-    # A Stop that already resolved to idle is invisible to the suppress
-    # check, and `_queue_recovery` takes no Stop snapshot of its own, so
-    # only this gate can see it (the same pairing as _on_acp_session_not_found).
-    if _should_suppress_requeue(slot) or _stop_pressed(turn):
+    if _stopped:
         pass
     elif (
         _prompt_depth == 0
         # A turn the agent started has no prompt to replay: it gives up below.
         and not turn._agent_started
+        and not turn_credit_cap.ends_on_error(turn)
         and _death_attempts <= SESSION_RECOVERY_MAX_ATTEMPTS
     ):
         # Persisted card: reliably visible at turn-teardown (an ephemeral
@@ -360,6 +513,7 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
             _requeue_text,
             kind=SYNTHETIC_RECOVERY_KIND,
             payload=_requeue_payload,
+            provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
         )
     elif _death_attempts > SESSION_RECOVERY_MAX_ATTEMPTS:
         # Two verdicts, because the user's next move differs. A session whose
@@ -390,6 +544,8 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
             "msg msg-err",
             meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CONNECTION_LOST_GIVE_UP),
         )
+        if turn._agent_started:
+            turn.died_notice = "chat_stopped_error"
 
 
 async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
@@ -433,6 +589,8 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
     # conversation is occupied, so the pre-existing "start a new chat"
     # verdict is the correct one and stays unchanged.
     _own_fault = True
+    # A Stop in flight or already resolved: see the same gate in _on_process_died.
+    _stopped = _should_suppress_requeue(slot) or _stop_pressed(turn)
     if _is_pipe_death:
         # The pipe death that arrives as a plain AcpError is the same
         # mid-answer death the typed arm handles: the reloaded native
@@ -448,7 +606,9 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
         # unchanged.
         _own_fault = runtime_death.caused_by_this_session(client)
         if _own_fault:
-            slot._acp_pipe_death_retries += 1
+            # Not charged during a Stop, as in _on_process_died.
+            if not _stopped:
+                slot._acp_pipe_death_retries += 1
         else:
             runtime_death.note_shared_death(slot.key)
         _exhausted = (
@@ -464,8 +624,7 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
         _status = gn.GATEWAY_SESSION_BUSY_RETRYING_TEXT
         turn._status = _status
         _retry_notice = gn.GATEWAY_NOTICE_SESSION_BUSY_RETRYING
-    # Resolved Stop: see the same gate in _on_process_died.
-    if _should_suppress_requeue(slot) or _stop_pressed(turn):
+    if _stopped:
         pass
     elif _exhausted:
         logger.info("Retry budget exhausted for slot %s (own_fault=%s)", slot.key, _own_fault)
@@ -492,7 +651,7 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
                 meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SHARED_RUNTIME_RESTARTING),
             )
             turn.died_notice = "chat_stopped_agent_restarting"
-    elif _prompt_depth == 0:
+    elif _prompt_depth == 0 and not turn_credit_cap.ends_on_error(turn):
         # Single emit (see the _on_process_died note): slot.append persists +
         # broadcasts one chat_message via _on_message; no explicit broadcast_ws.
         logger.info(
@@ -526,6 +685,7 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
             _requeue_text,
             kind=SYNTHETIC_RECOVERY_KIND,
             payload=_requeue_payload,
+            provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
         )
     else:
         # depth>0 with budget remaining: session already reset + failure
@@ -576,10 +736,18 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     )
     # A Stop that already resolved to idle is invisible to the suppress
     # check; the replay snapshots below are post-Stop, so only this gate
-    # can see it.
+    # can see it. It also keeps an owed completion's discard: no signal here
+    # tells a hard kill that settled back to idle from a soft Stop, and a kill
+    # discards it with the rest of the queue.
+    # shortcut: a soft Stop on the turn drops an owed completion too; upgrade if
+    # the stop machine gains a kill-only counter.
     if _should_suppress_requeue(slot) or _stop_pressed(turn):
         pass
-    elif _prompt_depth == 0 and not slot._session_not_found_retry_used:
+    elif (
+        _prompt_depth == 0
+        and not slot._session_not_found_retry_used
+        and not turn_credit_cap.ends_on_error(turn)
+    ):
         slot._session_not_found_retry_used = True
         slot.append(
             "error",
@@ -594,6 +762,12 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
                 ),
             },
         )
+        # A sub-agent completion the model never read is still owed to the
+        # parent: as in the binding and image-history arms, it is queued as the
+        # completion it is, with no replay record a newer message could revoke.
+        if not _turn_emitted and _replay_owes_delivery(turn):
+            _requeue_owed_completion(turn)
+            return
         _requeue_text, _requeue_payload = build_recovery_requeue(
             _message_without_merge_cards,
             _turn_emitted,
@@ -610,6 +784,7 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
             _requeue_text,
             kind=SYNTHETIC_RECOVERY_KIND,
             payload=_requeue_payload,
+            provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
         )
         replays_of(slot).arm(
             ReplayFamily.SESSION_NOT_FOUND,
@@ -621,16 +796,20 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     elif _creds:
         # The fresh process failed too, so the helper itself is broken
         # and a new chat would fail the same way: the provider's own
-        # instruction is the only actionable line.
-        # Stays English: ``credential_give_up_text(exc)`` is the provider
-        # helper's own instruction, carried verbatim; a token would localize
-        # only the surrounding "Then send your message again." fragment and
-        # drop that instruction.
+        # instruction is the only actionable line. The token words the card in
+        # the reader's language and carries that instruction verbatim as its
+        # detail; the English stays for the log and the channel mirrors.
+        _give_up = f"Error: {credential_give_up_text(exc)} Then send your message again."
         slot.append(
             "error",
-            f"❌ {credential_give_up_text(exc)} Then send your message again.",
+            _give_up,
             "msg msg-err",
+            meta=gn.gateway_notice_meta(
+                gn.GATEWAY_NOTICE_CREDENTIALS_RELOAD_FAILED,
+                detail=credential_give_up_detail(exc),
+            ),
         )
+        turn.died_notice = "chat_stopped_error"
     else:
         slot.append(
             "error",
@@ -638,6 +817,7 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
             "msg msg-err",
             meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SESSION_RECONNECT_GIVE_UP),
         )
+        turn.died_notice = "chat_stopped_error"
 
 
 async def _on_acp_binding_mismatch(turn: _ChatTurn, exc) -> None:
@@ -668,6 +848,10 @@ async def _on_acp_binding_mismatch(turn: _ChatTurn, exc) -> None:
     slot._infra_retries = 0
     slot._fallback_candidate_idx = 0
     slot._fallback_walked = []
+    if turn_credit_cap.ends_on_error(turn):
+        # The conversation is still discarded, so the next message starts a fresh one.
+        await _on_acp_error_card(turn, exc)
+        return
     slot.append(
         "error",
         "⟳ Preserved model reasoning no longer matches this conversation — "
@@ -700,6 +884,7 @@ async def _on_acp_binding_mismatch(turn: _ChatTurn, exc) -> None:
             kind=SYNTHETIC_RECOVERY_KIND,
             payload=payload_for_replay(_is_synthetic),
             extra_meta=_binding_replay_meta,
+            provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
         )
         replays_of(slot).arm(
             ReplayFamily.THINKING_BINDING,
@@ -708,6 +893,57 @@ async def _on_acp_binding_mismatch(turn: _ChatTurn, exc) -> None:
             stop_gen=_binding_stop_gen,
             session_stop_gen=_binding_session_stop_gen,
         )
+
+
+#: Tool calls of the interrupted turn named to the fresh conversation.
+_OVERFLOW_LISTED_CALLS = 30
+
+
+async def _on_acp_context_overflow(turn: _ChatTurn, exc) -> None:
+    """Carry on after :func:`_overflow_recovered` made the conversation fit."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import POSTTOKEN_RECOVERY_PREFIX
+
+    slot = turn.slot
+    if not turn._turn_emitted and _replay_owes_delivery(turn):
+        _requeue_owed_completion(turn)
+        return
+    if turn._turn_emitted or turn._turn_thought or turn._turn_tool_calls:
+        # Work already landed, so the request is not sent again.
+        text = (
+            f"{POSTTOKEN_RECOVERY_PREFIX}\n"
+            "The conversation grew too big for one request and was made smaller. Old images "
+            "and long tool results may be gone. Check the current state before repeating "
+            "anything that changes it, read large files and images in small parts, then "
+            "finish the request."
+        )
+        payload = RecoveryPayload.CONTINUATION
+        extra_meta = provenance = None
+    else:
+        text = turn._message_without_merge_cards
+        payload = payload_for_replay(turn._is_synthetic)
+        provenance = turn._current_recovery_provenance
+        extra_meta = None
+        if turn._attachment_meta:
+            extra_meta = {k: list(v) for k, v in turn._attachment_meta.items()}
+        elif turn._attachments:
+            extra_meta = {"files": list(turn._attachments)}
+    qid = _queue_recovery(
+        turn,
+        0,
+        text,
+        kind=SYNTHETIC_RECOVERY_KIND,
+        payload=payload,
+        extra_meta=extra_meta,
+        provenance=provenance,
+    )
+    stop_gen, session_stop_gen = turn._overflow_stop_gens
+    replays_of(slot).arm(
+        ReplayFamily.CONTEXT_OVERFLOW,
+        entry_id=qid or "",
+        session_key=turn.session_key,
+        stop_gen=stop_gen,
+        session_stop_gen=session_stop_gen,
+    )
 
 
 async def _on_acp_image_unsupported(turn: _ChatTurn, exc, _image_replay_owed) -> None:
@@ -743,6 +979,10 @@ async def _on_acp_image_unsupported(turn: _ChatTurn, exc, _image_replay_owed) ->
     _escalation.arm_discard(clear_streak=True)
     needs_conversation_discard = True
     turn.needs_conversation_discard = needs_conversation_discard
+    if turn_credit_cap.ends_on_error(turn):
+        # As in _on_acp_binding_mismatch: discarded, and not sent again.
+        await _on_acp_error_card(turn, exc)
+        return
     if _turn_emitted:
         # A tool or assistant output already landed. Continue from the
         # persisted transcript rather than replaying the original user
@@ -789,6 +1029,7 @@ async def _on_acp_image_unsupported(turn: _ChatTurn, exc, _image_replay_owed) ->
             _image_recovery_text,
             kind=SYNTHETIC_RECOVERY_KIND,
             payload=_image_recovery_payload,
+            provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
         )
         replays_of(slot).arm(
             ReplayFamily.IMAGE_HISTORY,
@@ -805,7 +1046,6 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     _message_without_merge_cards = turn._message_without_merge_cards
     _msg = turn._msg
     _prompt_depth = turn._prompt_depth
-    client = turn.client
     slot = turn.slot
     # Transient backend 5xx (InternalServerError / DispatchFailure /
     # ConnectionReset, JSON-RPC -32603): the kiro-cli process is ALIVE —
@@ -834,8 +1074,9 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     # the same branches as an exhausted provider-error ladder.
     #
     # A throttle waits on its own, longer curve (one KAS attempt is ~6s of
-    # the engine's own retries) and rewinds the failed prompt before the
-    # re-send, so the model reads one copy instead of one per attempt.
+    # the engine's own retries). Every re-send first rewinds the failed
+    # prompt, which KAS stored before the model failed, so the model reads
+    # one copy instead of one per attempt.
     if slot._transient_5xx_retries == 0:
         slot._transient_ladder_started = time.monotonic()
     slot._transient_5xx_retries += 1
@@ -864,15 +1105,13 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     # No tokens streamed (guarded in _run_chat's elif), so no chunk message exists;
     # strip defensively before re-queue all the same.
     slot.purge_chunks()
-    if _should_suppress_requeue(slot):
-        # A Stop still resolving ends the episode, so its count goes too.
-        slot._turn_retries = {}
-    elif _stop_pressed(turn):
-        # Resolved Stop: skip the "retrying" card the post-backoff re-read
-        # would only withdraw (see _on_process_died). This ends the
-        # turn with no requeue, so it owes the same per-turn budget refresh
-        # as the post-backoff drop arm below: the attempt counted above
-        # would otherwise shorten the next turn's ladder.
+    if _should_suppress_requeue(slot) or _stop_pressed(turn):
+        # A Stop still resolving, or one already resolved: skip the "retrying"
+        # card the post-backoff re-read would only withdraw (see
+        # _on_process_died). This ends the turn with no requeue, so it owes
+        # the same per-turn budget refresh as the post-backoff drop arm below:
+        # the attempts counted above would otherwise shorten the next turn's
+        # ladder and keep its fallback walk mid-chain.
         slot._transient_5xx_retries = 0
         slot._turn_retries = {}
         slot._infra_retries = 0
@@ -899,7 +1138,7 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
                 continue
             _tail = _row
             break
-        # A throttle is the provider's answer, not a dropped connection, so
+        # A throttle is an answer, not a dropped connection, so
         # its row says so.
         if _throttled:
             _notice, _notice_text = (
@@ -922,11 +1161,12 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
                     TRANSIENT_NOTICE_META_KEY: _notice,
                 },
             )
-        await _recovery_delay(_delay)
+        with retry_wait(slot, _delay):
+            await _recovery_delay(_delay)
         # The rewind awaits a KAS answer, so it runs BEFORE the Stop
         # re-read below: a Stop landing during it still drops the re-send.
-        if _throttled and not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
-            await _discard_unanswered_attempt(client, slot.key)
+        if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
+            await _discard_unanswered_attempt(turn)
         # Re-read the STOP signals after the multi-second backoff: the
         # guard above ran before the wait, and a Stop pressed during it
         # resolves while no prompt is active, so nothing downstream
@@ -982,6 +1222,7 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
                 # the user's. On a recovery turn it is the runner's
                 # continuation.
                 payload=payload_for_replay(_is_synthetic),
+                provenance=turn._current_recovery_provenance,
             )
     else:
         # depth>0 (nested turn): don't re-queue — surface a clean
@@ -1002,15 +1243,14 @@ def _append_transient_give_up(slot, throttled: bool) -> None:
     slot.append("error", text, "msg msg-err", meta={TRANSIENT_NOTICE_META_KEY: notice})
 
 
-async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> None:
-    """A transient error before the first token, with the retries spent."""
+def _announce_fallback_swap(turn: _ChatTurn, exc, _fb_candidate: str) -> None:
+    """Record and announce that ``_fallback_swap_for_turn`` moved the turn onto a fallback.
+
+    Both swap arms call it: before the first token (``_on_acp_transient_exhausted``) and
+    after output streamed (``_on_acp_posttoken_transient``).
+    """
     from kiro_crew.dashboard import gateway_notice as gn
 
-    _crew_log_sid = turn._crew_log_sid
-    _crew_log_turn_no = turn._crew_log_turn_no
-    _is_synthetic = turn._is_synthetic
-    _message_without_merge_cards = turn._message_without_merge_cards
-    client = turn.client
     slot = turn.slot
     # Append-only the session's log (flag-gated, fail-soft). Emitted HERE,
     # in the branch body, so it runs after _fallback_swap_for_turn has
@@ -1018,8 +1258,62 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
     # is the one model decision a transcript cannot answer afterwards:
     # the user picked the primary and the turn ran somewhere else.
     crew_log_emit.on_model_selected(
-        _crew_log_sid, _fb_candidate, "fallback", turn=_crew_log_turn_no
+        turn._crew_log_sid, _fb_candidate, "fallback", turn=turn._crew_log_turn_no
     )
+    if len(slot._fallback_walked) == 1:
+        # The walk's first swap: `exc` is the SELECTED model's own error. Record
+        # whether it was a capacity/rollout refusal, so a card the walk ends on
+        # is judged by that model (a Resume returns to it) and not by the last
+        # candidate's error (see `_on_acp_error_card`).
+        slot._fallback_walk_refused = getattr(exc, "model_unavailable", False) is True
+        slot._fallback_walk_server_error = acp_error_is_server_error(exc)
+    _fb_primary_safe, _ = redact_exfiltration_urls(
+        slot._fallback_primary_model or "the selected model"
+    )
+    _fb_primary_safe, _ = redact_credentials(_fb_primary_safe)
+    _fb_cand_safe = redact(_fb_candidate)
+    # Persisted notice card (withheld-pin pattern): the explanation has
+    # to survive a reload because the state it explains does (the
+    # session stays on the fallback until the restore probe succeeds).
+
+    # Name the selected model's own failure (recorded at the walk's first swap): a
+    # provider 5xx throttled nothing, so its row says so. Every other transient keeps
+    # the "throttled" row it had.
+    def _fb_meta(token: str) -> dict | None:
+        # No primary name to show: the row keeps its English wording.
+        if not slot._fallback_primary_model:
+            return None
+        return gn.gateway_notice_meta(token, primary=_fb_primary_safe, fallback=_fb_cand_safe)
+
+    if slot._fallback_walk_server_error:
+        slot.append(
+            "notice",
+            f"⚠️ {_fb_primary_safe} keeps returning server errors — running on "
+            f"{_fb_cand_safe} until {_fb_primary_safe} recovers.",
+            "msg msg-info",
+            meta=_fb_meta(gn.GATEWAY_NOTICE_MODEL_SERVER_ERROR_FALLBACK),
+        )
+    else:
+        slot.append(
+            "notice",
+            f"⚠️ {_fb_primary_safe} is throttled — running on {_fb_cand_safe} "
+            f"until {_fb_primary_safe} recovers.",
+            "msg msg-info",
+            meta=_fb_meta(gn.GATEWAY_NOTICE_MODEL_THROTTLED_FALLBACK),
+        )
+    logger.info(
+        "Re-queuing slot %s on fallback model %s (candidate %d of chain)",
+        slot.key,
+        _fb_candidate,
+        slot._fallback_candidate_idx,
+    )
+
+
+async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> None:
+    """A transient error before the first token, with the retries spent."""
+    _is_synthetic = turn._is_synthetic
+    _message_without_merge_cards = turn._message_without_merge_cards
+    slot = turn.slot
     # ── Throttle-exhaustion model fallback (agent.fallback_model) ──
     # The same-model budget of `_on_acp_transient_retry` is spent and the error is still
     # transient (throttle/capacity). _fallback_swap_for_turn already
@@ -1043,47 +1337,12 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
     # in v1 and Stop-suppressed cycles never swap (both guarded in
     # _run_chat's elif condition before the side-effecting swap runs).
     slot.purge_chunks()
-    if len(slot._fallback_walked) == 1:
-        # The walk's first swap: `exc` is the SELECTED model's own error. Record
-        # whether it was a capacity/rollout refusal, so a card the walk ends on
-        # is judged by that model (a Resume returns to it) and not by the last
-        # candidate's error (see `_on_acp_error_card`).
-        slot._fallback_walk_refused = getattr(exc, "model_unavailable", False) is True
-    _fb_primary_safe, _ = redact_exfiltration_urls(
-        slot._fallback_primary_model or "the selected model"
-    )
-    _fb_primary_safe, _ = redact_credentials(_fb_primary_safe)
-    _fb_cand_safe = redact(_fb_candidate)
-    # Persisted notice card (withheld-pin pattern): the explanation has
-    # to survive a reload because the state it explains does (the
-    # session stays on the fallback until the restore probe succeeds).
-    slot.append(
-        "notice",
-        f"⚠️ {_fb_primary_safe} is throttled — running on {_fb_cand_safe} "
-        f"until {_fb_primary_safe} recovers.",
-        "msg msg-info",
-        # No primary name to show: the row keeps its English wording.
-        meta=(
-            gn.gateway_notice_meta(
-                gn.GATEWAY_NOTICE_MODEL_THROTTLED_FALLBACK,
-                primary=_fb_primary_safe,
-                fallback=_fb_cand_safe,
-            )
-            if slot._fallback_primary_model
-            else None
-        ),
-    )
-    logger.info(
-        "Re-queuing slot %s on fallback model %s (candidate %d of chain)",
-        slot.key,
-        _fb_candidate,
-        slot._fallback_candidate_idx,
-    )
+    _announce_fallback_swap(turn, exc, _fb_candidate)
     slot._transient_5xx_retries = fallback_rewound_transient_budget()
     await asyncio.sleep(transient_retry_delay(1))
     # The rewind runs before the Stop guard below, as in _on_acp_transient_retry.
-    if acp_error_is_throttle(exc) and not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
-        await _discard_unanswered_attempt(client, slot.key)
+    if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
+        await _discard_unanswered_attempt(turn)
     # Stop guard AFTER the sleep: a Stop
     # pressed during this backoff resolves while no prompt is active,
     # so without this check the cancelled prompt would be requeued and
@@ -1123,11 +1382,91 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
             kind=SYNTHETIC_RECOVERY_KIND,
             # Verbatim replay, same rule as in _on_acp_transient_retry.
             payload=payload_for_replay(_is_synthetic),
+            provenance=turn._current_recovery_provenance,
         )
 
 
-async def _on_acp_posttoken_transient(turn: _ChatTurn, exc) -> None:
-    """A transient error after the turn streamed output."""
+async def _pre_token_transient_step(turn: _ChatTurn, exc: BaseException) -> bool:
+    """Take the pre-token transient ladder's next step: a retry, or a fallback-model swap.
+
+    False when neither applies: output streamed, the error is not transient, or the
+    same-model budget is spent and no fallback takes the turn.
+    """
+    slot = turn.slot
+    if turn._turn_emitted or not acp_error_is_transient(exc):
+        return False
+    if slot._transient_5xx_retries < TRANSIENT_RETRIES or connection_recovery_open(
+        exc, slot._transient_ladder_started
+    ):
+        await _on_acp_transient_retry(turn, exc)
+        return True
+    if (
+        turn._prompt_depth == 0
+        # A failed claim has no session to swap and still holds the dispatch lock,
+        # which the swap takes too.
+        and turn.client is not None
+        # Kiro's per-user rate limit is shared by every model: a swap cannot
+        # clear it, so the turn ends on its own error row instead.
+        and getattr(exc, "user_rate_limit", False) is not True
+        and not _should_suppress_requeue(slot)
+        and (candidate := await _fallback_swap_for_turn(slot, turn.client)) is not None
+    ):
+        await _on_acp_transient_exhausted(turn, exc, candidate)
+        return True
+    return False
+
+
+async def _on_request_timeout(turn: _ChatTurn, exc: BaseException, *, single_attempt: bool) -> None:
+    """A control-plane request timed out: before any token it takes the transient ladder.
+
+    A session-start or MCP-readiness timeout keeps its own counters and card, so it
+    goes straight to the error row, as does any timeout once output streamed. So does
+    any timeout of a *single_attempt* turn, which is never sent again.
+    """
+    on_ladder = not (
+        single_attempt
+        or turn._turn_emitted
+        or getattr(exc, "session_start_failed", False) is True
+        or getattr(exc, "mcp_readiness_timeout", False) is True
+    )
+    if on_ladder and await _pre_token_transient_step(turn, exc):
+        return
+    await _on_error(turn, exc)
+    # The error row ends the cycle, whichever timeout ended it: the next one gets a
+    # fresh ladder.
+    slot = turn.slot
+    slot._transient_5xx_retries = 0
+    if turn._prompt_depth == 0:
+        _turn_retry_outcomes(slot, "exhausted")
+    slot._turn_retries = {}
+    slot._infra_retries = 0
+    slot._fallback_candidate_idx = 0
+    slot._fallback_walked = []
+
+
+async def _on_acp_posttoken_fallback(turn: _ChatTurn, exc) -> None:
+    """A capacity or throttle error after output, with this turn's one continue spent.
+
+    The partial is persisted while the live session is still on the model that wrote
+    it, so its usage row and footer name that model; then ``_fallback_swap_for_turn``
+    moves the session onto the next candidate, which gets its own continue. A spent or
+    unusable chain ends on the error card, whose own persist finds the partial saved.
+    """
+    await _persist_partial_reply(turn, "error: transient attempt")
+    _fb_candidate = await _fallback_swap_for_turn(turn.slot, turn.client)
+    if _fb_candidate is None:
+        await _on_acp_error_card(turn, exc)
+        return
+    await _on_acp_posttoken_transient(turn, exc, _fb_candidate)
+
+
+async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str = "") -> None:
+    """A transient error after the turn streamed output.
+
+    With *_fb_candidate*, ``_on_acp_posttoken_fallback`` already persisted the partial
+    and moved the live session onto that fallback: the swap is announced and the
+    candidate gets its own continue.
+    """
     _first_turn_history_assembled = turn._first_turn_history_assembled
     _msg = turn._msg
     _prompt_depth = turn._prompt_depth
@@ -1145,13 +1484,18 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc) -> None:
     # model NOT to re-run tools that already completed, so a post-tool
     # transient recovers safely (the model reads prior tool results and
     # continues) instead of double-running a side-effecting tool. We allow
-    # EXACTLY ONE such retry per turn (_posttoken_retry_used one-shot).
+    # EXACTLY ONE such retry per turn and model (_posttoken_retry_used one-shot; a
+    # fallback swap after a capacity or throttle error re-arms it for the candidate).
     #
     # PARITY NOTE: the subagent path carries a hand-maintained copy of
     # this ladder (subagent.py `_stream_with_transient_retry`) with
     # intentionally identical semantics — same activity predicate,
     # same one-shot post-activity rule. A fix to either copy's
-    # predicate or budget rules must be mirrored in the other.
+    # predicate or budget rules must be mirrored in the other. One deliberate
+    # divergence: the subagent copy sends a continue again, after a wait on the
+    # dependency scope, when a throttle or capacity error ends its continue, whether
+    # that continue streamed first or not, since its whole run is one turn
+    # (docs/system-specs/modules/subagent.md, the in-turn ladder).
     #
     # ACCEPTED TRADEOFF (owner decision — do NOT re-add a
     # tool-call fail-fast guard): a mid-stream 5xx is rare, and the
@@ -1169,10 +1513,11 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc) -> None:
     # gates — would wrongly burn the allowance on paths that never
     # recover, denying a LATER turn its one legitimate recovery. Loop
     # prevention still holds: a re-failure DURING the recovery turn takes
-    # the exception path (which never resets the flag) and the synthetic
-    # recovery turn is excluded from the per-turn reset, so the flag stays
-    # True across the recovery and a repeat post-token 5xx surfaces
-    # instead of re-queueing forever.
+    # the exception path, which resets the flag only when a capacity or
+    # throttle error moves the session to the next fallback candidate, and
+    # the synthetic recovery turn is excluded from the per-turn reset, so
+    # the flag stays True across the recovery and a repeat post-token 5xx
+    # surfaces instead of re-queueing forever.
     #
     # APPEND-ONLY design: never retract the streamed partial. We PRESERVE
     # it — finalize it as a normal assistant message exactly like
@@ -1204,6 +1549,20 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc) -> None:
     # and the drop-after-backoff arm inside the helper — neither can carry
     # this attempt's credits, so the seam is the only place that bills them.
     await _persist_partial_reply(turn, "error: transient attempt")
+    if _fb_candidate:
+        # The partial is already on screen, so the notice reads below the text it
+        # interrupts. The allowance re-arms for the candidate and is spent again only
+        # by the enqueue.
+        _announce_fallback_swap(turn, exc, _fb_candidate)
+        slot._posttoken_retry_used = False
+    _throttled = acp_error_is_throttle(exc)
+    # A throttle waits out the provider's window before the same model hears the
+    # continue; a move to a fallback candidate keeps the short wait, as the
+    # pre-token swap does.
+    if _throttled and not _fb_candidate:
+        _retry_delay = throttle_retry_delay(1)
+    else:
+        _retry_delay = transient_retry_delay(1)
     await _recover_posttoken_transient(
         slot,
         _msg,
@@ -1213,5 +1572,15 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc) -> None:
         _prompt_depth=_prompt_depth,
         _queue_recovery=functools.partial(_queue_recovery, turn),
         _stop_pressed=functools.partial(_stop_pressed, turn),
-        throttled=acp_error_is_throttle(exc),
+        retry_delay=_retry_delay,
+        throttled=_throttled,
     )
+    if _fb_candidate and not slot._posttoken_retry_used:
+        # The candidate's continue was dropped (Stop, a follow-up or a steer during the
+        # backoff), so this cycle ends here: refresh the walk state as the other
+        # no-requeue exits do. The sticky _active_fallback_model stays: the session
+        # really is on the fallback until the restore probe moves it back.
+        slot._fallback_candidate_idx = 0
+        slot._fallback_walked = []
+        slot._fallback_walk_refused = False
+        slot._fallback_walk_server_error = False

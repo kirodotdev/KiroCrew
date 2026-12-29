@@ -12,12 +12,15 @@ closing when the timer runs more than :data:`PONG_LATE_TOLERANCE_S` past its
 deadline (the loop was not running when the window ended, so the peer never had
 it) or when data has arrived and its reset is queued (the peer answered). A timer
 that runs on time with nothing received still closes the socket, so a dead peer is
-dropped at most one window later per stall.
+dropped at most one window later per stall, and aborts its connection, so the bytes
+queued for it are freed at once.
 """
 
 from __future__ import annotations
 
 from aiohttp import web
+
+from kiro_crew.dashboard.ws_close_log import CLOSE_SIDE_KEY
 
 #: How late past its deadline the PONG timer may run and still have given the peer
 #: its window. A healthy loop runs a timer within milliseconds; this is far above
@@ -41,4 +44,10 @@ class LagTolerantWebSocketResponse(web.WebSocketResponse):
                     now + self._pong_heartbeat, self._pong_not_received
                 )
                 return
+        self[CLOSE_SIDE_KEY] = "heartbeat"
+        transport = self._req.transport if self._req is not None else None
         super()._pong_not_received()
+        # aiohttp's ``close()`` holds the unsent bytes until the peer reads them, and
+        # this peer missed a whole PONG window: drop them and free the connection now.
+        if self._closed and transport is not None:
+            transport.abort()

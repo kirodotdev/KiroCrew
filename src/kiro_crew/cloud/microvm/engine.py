@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from kiro_crew.cloud import connect
+from kiro_crew.cloud import connect, ssm_hybrid
 from kiro_crew.cloud.aws import AWSError, checked_json
 from kiro_crew.cloud.fargate.identity import validated_region
 from kiro_crew.cloud.microvm import api
@@ -53,6 +53,7 @@ from kiro_crew.cloud.microvm import states
 from kiro_crew.cloud.microvm.image import ImageResolver
 from kiro_crew.cloud.microvm.payload import RunHookPayload
 from kiro_crew.cloud.microvm.record import CrewRecord, CrewStore
+from kiro_crew.config.paths import data_home_display
 
 # The id and kind this lane publishes, DEFINED THERE and imported here -- the
 # same direction ``fargate_engine`` takes it. The descriptor that carries the id
@@ -81,8 +82,8 @@ ACTIVATION_EXPIRY_MINUTES = 60
 #: Seconds to wait for the guest's SSM node to come ``Online``.
 #:
 #: Online is NOT "the guest answers": a wait that passed and a first real call
-#: that failed with a connect error is how a healthy crew got stamped a pack
-#: failure. Callers that need the guest treat this as the floor and then wait on
+#: that failed with a connect error would mark a healthy crew's launch failed.
+#: Callers that need the guest treat this as the floor and then wait on
 #: the guest itself.
 ONLINE_TIMEOUT_SECONDS = 300
 
@@ -161,7 +162,7 @@ class MicroVmLaunchSpec:
     build_role_arn: str = ""
     #: The bucket the recipe zip goes to for the build role to read.
     recipe_bucket: str = ""
-    #: The crew bundle ``packaging.build`` produced, as a path. The SAME artifact
+    #: The crew bundle ``kirocrew crew-bundle`` produced, as a path. The SAME artifact
     #: the Fargate lane builds its crew layer from; this lane zips it rather than
     #: running ``docker build`` over it. Empty when the operator pinned a prebuilt
     #: image instead, which is the only case where no bundle is needed.
@@ -345,9 +346,9 @@ class MicroVmLaunchEngine:
             if not spec.bundle_dir:
                 raise ValueError(
                     "this lane builds a crew's image and was given no crew bundle to build "
-                    "it from. Write microvm.bundle_dir in ~/.kiro/crew/cloud.json, pointing "
-                    "at the directory packaging.build produced -- the same artifact the "
-                    "Fargate lane's crew layer is built from."
+                    f"it from. Write microvm.bundle_dir in {data_home_display('cloud.json')}, "
+                    "pointing at the directory `kirocrew crew-bundle build` produced -- the "
+                    "same artifact the Fargate lane's crew layer is built from."
                 )
             recipe_mod.check_layout(Path(spec.bundle_dir))
 
@@ -996,18 +997,13 @@ class MicroVmLaunchEngine:
             _delete_activation(activation_id, profile=profile, region=region)
 
 
-@dataclass(frozen=True)
-class Activation:
-    """An SSM hybrid activation, minted per MicroVM.
-
-    Per VM, never per image. A MicroVM is a snapshot of disk AND memory, so an
-    agent registered during the image build bakes one node identity, one private
-    key and one machine id into the snapshot -- and every VM launched from that
-    image would then share them.
-    """
-
-    activation_id: str
-    activation_code: str
+#: An SSM hybrid activation, minted per MicroVM (``cloud/ssm_hybrid.py``).
+#:
+#: Per VM, never per image. A MicroVM is a snapshot of disk AND memory, so an agent
+#: registered during the image build bakes one node identity, one private key and one
+#: machine id into the snapshot -- and every VM launched from that image would then share
+#: them.
+Activation = ssm_hybrid.Activation
 
 
 class VmLauncher:
@@ -1126,7 +1122,7 @@ class ApiVmLauncher(VmLauncher):
                 "this lane needs the IAM role a hybrid activation registers the guest's SSM "
                 "node under: ssm:CreateActivation refuses the call without --iam-role. It is "
                 "the base template's HybridActivationRoleArn output; write it as "
-                "microvm.activation_role_arn in ~/.kiro/crew/cloud.json."
+                f"microvm.activation_role_arn in {data_home_display('cloud.json')}."
             )
         # The role NAME, never the ARN. ``iamRole``'s own pattern is
         # ``^[\p{L}\p{N}+=,.@\-_/]*$``, which has no colon in it, so an ARN is
@@ -1135,43 +1131,16 @@ class ApiVmLauncher(VmLauncher):
         # an ARN and making the operator hand-edit it into a name is how a
         # one-character transcription error becomes a launch failure.
         # Measured against real SSM.
-        role = _role_name(self._spec.activation_role_arn)
-        data = checked_json(
-            [
-                "ssm",
-                "create-activation",
-                "--default-instance-name",
-                f"kirocrew-{tag}",
-                "--iam-role",
-                role,
-                "--registration-limit",
-                "1",
-                "--expiration-date",
-                _expiry_iso(ACTIVATION_EXPIRY_MINUTES),
-                # ONE argv element per tag. Joining both pairs into a single
-                # comma-separated string is refused client-side:
-                #   Error parsing parameter '--tags': Second instance of key
-                #   "Key" encountered
-                # because the CLI parses one element as one structure, and a
-                # second ``Key=`` inside it is a duplicate member rather than the
-                # next tag. Measured against real SSM.
-                "--tags",
-                "Key=kirocrew:managed,Value=true",
-                f"Key=kirocrew:launch,Value={tag}",
-                *(["--endpoint-url", self._spec.endpoint_url] if self._spec.endpoint_url else []),
-            ],
-            profile,
-            region,
-            # ``ssm:CreateActivation`` with a ``Tags`` parameter also needs
-            # ``ssm:AddTagsToResource``, which the public permissions reference
-            # does not mention. Named here so a denial is readable.
-            action="ssm:CreateActivation",
-        )
-        if not isinstance(data, dict) or not data.get("ActivationId"):
-            raise AWSError("ssm:CreateActivation returned no ActivationId")
-        return Activation(
-            activation_id=str(data["ActivationId"]),
-            activation_code=str(data.get("ActivationCode", "")),
+        return ssm_hybrid.create_activation(
+            role=self._spec.activation_role_arn,
+            instance_name=f"kirocrew-{tag}",
+            tag=tag,
+            expiry_minutes=ACTIVATION_EXPIRY_MINUTES,
+            profile=profile,
+            region=region,
+            endpoint_url=self._spec.endpoint_url,
+            # This module's binding, read now, so a test that patches it reaches the call.
+            call=checked_json,
         )
 
     def resolve_image(self, *, profile: str, region: str) -> tuple[str, str]:
@@ -1195,14 +1164,14 @@ class ApiVmLauncher(VmLauncher):
                 "this lane has no image to launch: it needs either a prebuilt image and its "
                 "version, or a base image, a build role and a recipe bucket so the crew's "
                 "image can be built from its own bundle. Both are written in the microvm "
-                "block of ~/.kiro/crew/cloud.json."
+                f"block of {data_home_display('cloud.json')}."
             )
         if not spec.bundle_dir:
             raise ValueError(
                 "this lane can build an image but was given no crew bundle to build it "
-                "from. Point bundle_dir at the directory packaging.build produced -- the "
-                "same artifact the Fargate lane's crew layer is built from. Building from a "
-                "guessed bundle is the error this lane refuses to make."
+                "from. Point bundle_dir at the directory `kirocrew crew-bundle build` "
+                "produced -- the same artifact the Fargate lane's crew layer is built from. "
+                "Building from a guessed bundle is the error this lane refuses to make."
             )
         wheel = _staged_wheel()
         # The account and region the guest's ``/run`` will refuse a payload
@@ -1303,26 +1272,15 @@ class ApiVmLauncher(VmLauncher):
         """
         deadline = time.time() + ONLINE_TIMEOUT_SECONDS
         while time.time() < deadline:
-            data = checked_json(
-                [
-                    "ssm",
-                    "describe-instance-information",
-                    "--filters",
-                    f"Key=ActivationIds,Values={activation_id}",
-                    *(
-                        ["--endpoint-url", self._spec.endpoint_url]
-                        if self._spec.endpoint_url
-                        else []
-                    ),
-                ],
-                profile,
-                region,
-                action="ssm:DescribeInstanceInformation",
+            rows = ssm_hybrid.online_nodes(
+                activation_id,
+                profile=profile,
+                region=region,
+                endpoint_url=self._spec.endpoint_url,
+                call=checked_json,
             )
-            rows = data.get("InstanceInformationList") or [] if isinstance(data, dict) else []
-            for row in rows:
-                if isinstance(row, dict) and row.get("PingStatus") == "Online":
-                    return str(row.get("InstanceId", ""))
+            if rows:
+                return str(rows[0].get("InstanceId", ""))
             self._sleep(ONLINE_POLL_SECONDS)
         raise TimeoutError(
             f"no SSM managed node registered through activation {activation_id} came online "
@@ -1434,75 +1392,30 @@ def spec_account_id(spec: MicroVmLaunchSpec) -> str:
             f"{shown}. One account holds this crew's control and identity secrets and "
             "registers its node, and the account is baked into the image as the only "
             "payload the guest will accept -- so there is no single value to bake. Point "
-            "the microvm block in ~/.kiro/crew/cloud.json at one account."
+            f"the microvm block in {data_home_display('cloud.json')} at one account."
         )
     return next(iter(found), "")
 
 
 def _role_name(value: str) -> str:
-    """An IAM role's name, given either its name or its ARN.
-
-    ``arn:aws:iam::123456789012:role/some/path/Name`` -> ``Name``. The path is
-    dropped with the ARN because ``iamRole`` takes the name, and a role inside a
-    path is named by its last segment.
-    """
-    text = value.strip()
-    if text.startswith("arn:"):
-        _, _, after = text.partition(":role/")
-        text = after or text
-    return text.rstrip("/").rsplit("/", 1)[-1]
+    """An IAM role's name, given either its name or its ARN (``ssm_hybrid.role_name``)."""
+    return ssm_hybrid.role_name(value)
 
 
 def _delete_activation(activation_id: str, *, profile: str, region: str) -> None:
-    """Delete one activation, best-effort and logged.
+    """Delete one activation, best-effort and logged (``ssm_hybrid.delete_activation``).
 
-    Best-effort because the caller is already handling a failure and the owner
-    needs that failure, not this one. LOGGED because nothing else will say so:
-    the caller drops the record that names this activation, so the log line is
-    the only trace of one that survives until it expires.
+    The caller drops the record that names this activation, so the log line is the only
+    trace of one that survives until it expires.
     """
-    try:
-        checked_json(
-            ["ssm", "delete-activation", "--activation-id", activation_id],
-            profile,
-            region,
-            action="ssm:DeleteActivation",
-        )
-    except Exception as exc:  # noqa: BLE001 - see docstring
-        logger.error(
-            "SSM activation %s was not deleted (%s); it expires on its own and until then it "
-            "is a zero-registration orphan counting against the account's limits",
-            activation_id,
-            exc,
-        )
+    ssm_hybrid.delete_activation(activation_id, profile=profile, region=region, call=checked_json)
 
 
 def _deregister_node(mi_id: str, *, profile: str, region: str) -> None:
-    """Deregister one SSM managed node, best-effort and logged.
-
-    Best-effort for the reason :func:`_delete_activation` is: the caller is finishing
-    a teardown and an owner needs that outcome, not this one. Logged because a node
-    that survives its VM stays listed by the account with nothing left to connect
-    to, and once the record is gone the log line is all that names it.
-    """
-    try:
-        checked_json(
-            ["ssm", "deregister-managed-instance", "--instance-id", mi_id],
-            profile,
-            region,
-            action="ssm:DeregisterManagedInstance",
-        )
-    except Exception as exc:  # noqa: BLE001 - see docstring
-        logger.error(
-            "SSM managed node %s was not deregistered (%s); it outlives the VM it named and "
-            "the account keeps listing it until someone removes it",
-            mi_id,
-            exc,
-        )
+    """Deregister one SSM managed node, best-effort and logged (``ssm_hybrid``)."""
+    ssm_hybrid.deregister_node(mi_id, profile=profile, region=region, call=checked_json)
 
 
 def _expiry_iso(minutes: int) -> str:
     """An ISO-8601 expiry *minutes* from now, in UTC, as the CLI accepts it."""
-    from datetime import datetime, timedelta, timezone
-
-    return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return ssm_hybrid.expiry_iso(minutes)

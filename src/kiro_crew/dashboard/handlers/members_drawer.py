@@ -187,6 +187,10 @@ async def api_member_projections(request: web.Request) -> web.Response:
         logged_name = svc.logged_name(slug)
         if logged_name is not None and logged_name not in (member, slug):
             return None
+        # The checks above make *member* the slug's only name, which a placeholder
+        # header cannot say: scope the activity view to it, as the roster read does.
+        if logged_name == slug:
+            svc.adopt_roster_name(slug, member)
         snap = svc.snapshot(slug)
         # A PURE read, and deliberately no config reconcile. The reconcile compares a
         # config this request loaded against the folded roster and appends what

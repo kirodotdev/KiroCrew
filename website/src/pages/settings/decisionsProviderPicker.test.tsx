@@ -5,7 +5,7 @@
 // the write -- a preset id, never an address or a port -- and how the card follows
 // the gateway while it downloads, installs and runs a local model.
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { act, render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { namedCeiling } from '../../test/namedCeiling'
 
@@ -463,6 +463,44 @@ describe('DecisionsProviderPicker', () => {
     await waitFor(() => expect(remove).toHaveBeenCalledWith('plumb-4b'))
   })
 
+  it('offers to remove weights whose environment never built', async () => {
+    const remove = vi.spyOn(api, 'removeDecisionsLocalModel').mockResolvedValue(providerOf('jev'))
+    await renderPicker({ data: providerOf('jev', {}, [PLUMB, { ...LAYA, downloaded: true }]) })
+    fireEvent.click(await screen.findByRole('button', { name: /Remove Laya download/ }))
+    await waitFor(() => expect(remove).toHaveBeenCalledWith('laya'))
+    expect(screen.queryByRole('button', { name: /Remove Plumb-4B download/ })).toBeNull()
+  })
+
+  it('draws every local model not available on a host whose glibc is too old, and recommends none', async () => {
+    await renderPicker({
+      memGb: 32,
+      data: { ...providerOf('jev'), host_glibc: { found: '2.26', required: '2.28' } },
+    })
+    expect(await screen.findByRole('radio', { name: 'Laya' })).toBeDisabled()
+    expect(screen.getByRole('radio', { name: 'Plumb-4B' })).toBeDisabled()
+    expect(screen.getAllByText('Needs glibc 2.28 or newer. This machine has 2.26.')).toHaveLength(2)
+    expect(screen.queryByText(/Recommended for this machine/)).toBeNull()
+    expect(screen.getByRole('radio', { name: /Jev, hosted by TypeSafe/i })).not.toBeDisabled()
+  })
+
+  it('offers no retry of a local model on a host whose glibc is too old', async () => {
+    await renderPicker({
+      data: {
+        ...providerOf('laya', { preset: 'laya', state: 'error', port: 8104, error: 'glibc too old' }),
+        host_glibc: { found: '2.26', required: '2.28' },
+      },
+    })
+    expect(await screen.findByText('The model could not be started.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeDisabled()
+  })
+
+  it('names the glibc floor, not a download, for a local model saved on a host whose glibc is too old', async () => {
+    await renderPicker({ data: { ...providerOf('laya'), host_glibc: { found: '2.26', required: '2.28' } } })
+    expect(await screen.findByTestId('decisions-preset-note')).toHaveTextContent(
+      'Needs glibc 2.28 or newer. This machine has 2.26.',
+    )
+  })
+
   it('offers no save while nothing differs from what is configured', async () => {
     await renderPicker({ active: 'laya' })
     await screen.findByText('Laya')
@@ -540,6 +578,22 @@ describe('refused hosted default (round-14 repro)', () => {
     await renderPicker({ data: { ...providerOf('none'), hosted_permitted: false } })
     const line = await screen.findByText(/Jev, hosted by TypeSafe is still saved in your settings, but your administrator does not allow it/)
     expect(line.textContent).toContain('Clear it to stop using decision models')
+  })
+
+  it('names the surfaces that still send to the refused model under the recorded consent', async () => {
+    await renderPicker({
+      data: { ...providerOf('none'), hosted_permitted: false, still_sending: { surfaces: ['slack', 'cron'], unbound: true } },
+    })
+    const block = await screen.findByTestId('decisions-saved-refused')
+    expect(within(block).getByTestId('decisions-still-sending').textContent).toBe(
+      'Your messages are still sent to this model from Slack, scheduled jobs, and anywhere else your administrator set no separate rules for. Turn off Decisions to stop.',
+    )
+  })
+
+  it('says nothing about other surfaces when none still sends', async () => {
+    await renderPicker({ data: { ...providerOf('none'), hosted_permitted: false, still_sending: null } })
+    await screen.findByTestId('decisions-saved-refused')
+    expect(screen.queryByTestId('decisions-still-sending')).toBeNull()
   })
 
   it('names SageMaker, not Jev, when only the SageMaker host is refused', async () => {

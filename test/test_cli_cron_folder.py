@@ -120,9 +120,7 @@ def _seed_job(name: str, folder_id: str = "") -> str:
     return svc.add_job(name, "go", every_secs=300, folder_id=folder_id).id
 
 
-# ---------------------------------------------------------------------------
 # cron add --folder
-# ---------------------------------------------------------------------------
 
 
 class TestCliAddFolder:
@@ -230,9 +228,7 @@ class TestCliAddFolder:
         assert _folders_file().read_bytes() == before
 
 
-# ---------------------------------------------------------------------------
 # cron update --folder
-# ---------------------------------------------------------------------------
 
 
 class TestCliUpdateFolder:
@@ -303,9 +299,7 @@ class TestCliUpdateFolder:
         assert [j.folder_id for j in _jobs("still-filed")] == ["aaaa1111"]
 
 
-# ---------------------------------------------------------------------------
 # cron list: folder column and --folder filter (read-only)
-# ---------------------------------------------------------------------------
 
 
 def _list(folder=None) -> argparse.Namespace:
@@ -338,6 +332,22 @@ class TestCliListFolder:
         assert "\x1b" not in out and "\x07" not in out
         line = next(line for line in _job_lines(out) if "  tricky  " in line)
         assert "[folder: Bad\\x0aX]" in line
+
+    def test_name_and_message_stay_on_the_job_line(self, home, no_create, capsys):
+        svc = CronService(base_dir=config_dir())
+        job = svc.add_job("ok", "hi\r\n  ✅ fake2", every_secs=300)
+        # Every write door refuses a name carrying a line break, so a store
+        # holds one only when it was written before that rule existed: write
+        # it straight into the store this test already owns. What is pinned
+        # here is what `cron list` does with a name already on disk.
+        job.name = "ok\r\n  ✅ fake  forged"
+        svc._save()
+        cli_commands._cron_dispatch(_list())
+        out = capsys.readouterr().out
+        assert "\r" not in out
+        assert not any(line.startswith("  ✅ fake") for line in out.splitlines())
+        line = next(line for line in _job_lines(out) if "  ok" in line)
+        assert "ok\\x0a  ✅ fake  forged" in line and line.endswith("hi\\x0a  ✅ fake2")
 
     def test_filter_by_name_lists_only_that_folder(self, home, no_create, capsys):
         _seed_job("in-veille", "aaaa1111")
@@ -376,9 +386,7 @@ class TestCliListFolder:
         assert "pass the folder id" in capsys.readouterr().err
 
 
-# ---------------------------------------------------------------------------
 # One resolver, one create endpoint: the CLI and the MCP tools share them
-# ---------------------------------------------------------------------------
 
 
 class TestSharedWritePath:
@@ -428,9 +436,7 @@ class TestSharedWritePath:
         assert cli[0] == "" and "pass the folder id" in (cli[1] or "")
 
 
-# ---------------------------------------------------------------------------
 # _create_cron_folder: the CLI's transport to the dashboard endpoint
-# ---------------------------------------------------------------------------
 
 
 class _Resp:
@@ -514,9 +520,7 @@ class TestCreateCronFolderTransport:
         assert _folders_file().read_bytes() == before
 
 
-# ---------------------------------------------------------------------------
 # Parser: the flags exist and the old "no create" promise is gone
-# ---------------------------------------------------------------------------
 
 
 class TestParser:

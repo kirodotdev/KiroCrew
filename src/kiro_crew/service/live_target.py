@@ -41,17 +41,24 @@ a code-execution input:
 from __future__ import annotations
 
 import ast
+import contextlib
 import errno
 import json
 import os
 import stat
+import subprocess
 import sys
+import tempfile
 import uuid
 from pathlib import Path
+from typing import TextIO
 
 import kiro_crew
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, replace_with_retry
 from kiro_crew.config import loader
+from kiro_crew.inherited_signal_ignores import kept_across_exec
+from kiro_crew.kas_env_shim import _child_exit_status
 
 #: Set in the environment of the exec'd image. Its presence means "this process
 #: is already the result of a live-target exec", which terminates the chain even
@@ -228,6 +235,32 @@ def read_target_reason() -> tuple[Path | None, str | None]:
         return None, str(exc)
 
 
+def is_pinned() -> bool:
+    """Whether the pointer names ANY checkout, usable or not.
+
+    Distinct from :func:`read_target`, which answers ``None`` for a pointer whose
+    checkout fails validation (a pruned worktree): that pointer is still state
+    the operator may want cleared, so "Restore installed build" keys off this.
+    An unreadable or malformed pointer counts as pinned for the same reason.
+    """
+    data, reason = _read_pointer_object()
+    if data is None:
+        return reason is not None
+    return data.get("checkout") is not None or "checkout" not in data
+
+
+def pinned_checkout() -> Path | None:
+    """The checkout path the pointer names, whether or not it still validates.
+
+    :func:`read_target` answers ``None`` for a pruned or half-provisioned worktree;
+    callers asking WHICH checkout the pointer names (not whether it can boot) use this.
+    ``None`` when the pointer is absent, unreadable, or names no string path.
+    """
+    data, _reason = _read_pointer_object()
+    checkout = data.get("checkout") if data is not None else None
+    return Path(checkout) if isinstance(checkout, str) and checkout else None
+
+
 def read_previous_target() -> Path | None:
     """Return the validated one-level undo target, or ``None`` when unavailable.
 
@@ -320,6 +353,34 @@ def write_target(
 _STAGING_LEAF = "live-target-staging"
 
 
+def _ignores_directory_modes(folder: Path) -> bool:
+    """Whether a directory in *folder* stays wider than owner-only after ``chmod 700``.
+
+    Asked of a scratch directory rather than the staging one, which may predate this
+    call and is never repaired. The creation mode alone proves nothing: a bindfs mount
+    can widen it and still honour ``chmod``. ``False`` when the probe cannot run: the
+    caller then keeps its ordinary advice. POSIX only.
+    """
+    try:
+        probe = tempfile.mkdtemp(prefix=".mode-probe-", dir=folder)
+    except OSError:
+        return False
+    try:
+        # By descriptor: a sandbox can swap the probe's name for a symlink.
+        fd = os.open(probe, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            with contextlib.suppress(OSError):  # FAT may refuse it; the mode read back decides
+                os.fchmod(fd, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # noqa: E501  # fmt: skip
+            return bool(os.fstat(fd).st_mode & 0o077)
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            os.rmdir(probe)
+
+
 def _publish_pointer(payload: str) -> None:
     """Atomically replace the pointer with *payload*, staged where no sandbox can see it.
 
@@ -335,31 +396,7 @@ def _publish_pointer(payload: str) -> None:
     the safe default.
     """
     path = pointer_path()
-    staging = path.parent / _STAGING_LEAF
-    # Refuse to stage through a name an agent could have planted: the directory must be
-    # a real directory (not a symlink), owner-only where modes exist.
-    try:
-        st = os.lstat(staging)
-    except FileNotFoundError:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # exist_ok: the sandbox materialiser creates the same directory concurrently.
-        staging.mkdir(mode=0o700, exist_ok=True)
-        st = os.lstat(staging)
-    if not stat.S_ISDIR(st.st_mode):
-        raise OSError(
-            errno.ENOTDIR,
-            f"{staging} is not a directory; refusing to stage the live-target pointer through it",
-        )
-    if os.name != "nt" and st.st_mode & 0o077:
-        # A wider mode lets another account list the temps' names (the payload itself
-        # is owner-only); refused rather than repaired, like the other planted-state
-        # checks on this path, so a directory nobody here created is never silently
-        # adopted.
-        raise OSError(
-            errno.EPERM,
-            f"{staging} is not owner-only (mode {stat.S_IMODE(st.st_mode):o}); "
-            "chmod 700 it or remove it, then retry the cutover",
-        )
+    staging = ensure_staging_dir()
     staged = staging / f"pointer-{os.getpid()}-{uuid.uuid4().hex}.json"
     atomic_write(staged, payload, restrict_to_owner=True)
     try:
@@ -381,6 +418,56 @@ def _publish_pointer(payload: str) -> None:
             "link(s), so a second name would reach the checkout the gateway starts next "
             "outside the sandbox mask; the pointer was removed",
         )
+
+
+def staging_path() -> Path:
+    """The masked, gateway-only directory beside the pointer (see :func:`_publish_pointer`).
+
+    Masked in every agent namespace and fenced by ``security.paths`` as a whole
+    DIRECTORY, so a file kept in it is as unreachable from a sandbox as the pointer.
+    Dev Fleet also keeps its record of the installer's launchd launcher here.
+    """
+    return pointer_path().parent / _STAGING_LEAF
+
+
+def ensure_staging_dir() -> Path:
+    """Create :func:`staging_path` if needed and refuse one an agent could have planted."""
+    path = pointer_path()
+    staging = staging_path()
+    # Refuse to stage through a name an agent could have planted: the directory must be
+    # a real directory (not a symlink), owner-only where modes exist.
+    try:
+        st = os.lstat(staging)
+    except FileNotFoundError:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # exist_ok: the sandbox materialiser creates the same directory concurrently.
+        staging.mkdir(mode=0o700, exist_ok=True)
+        st = os.lstat(staging)
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError(
+            errno.ENOTDIR,
+            f"{staging} is not a directory; refusing to stage the live-target pointer through it",
+        )
+    if os.name != "nt" and st.st_mode & 0o077:
+        # A wider mode lets another account list the temps' names (the payload itself
+        # is owner-only); refused rather than repaired, like the other planted-state
+        # checks on this path, so a directory nobody here created is never silently
+        # adopted.
+        if _ignores_directory_modes(path.parent):
+            # chmod and remove-and-retry both read back the mount's own mode here.
+            raise OSError(
+                errno.EPERM,
+                f"{staging} is not owner-only (mode {stat.S_IMODE(st.st_mode):o}), and the "
+                "volume holding it cannot keep owner-only permissions (FAT and exFAT cannot); "
+                "move the data home to a filesystem that can, or mount this volume "
+                "owner-only (umask=077 for FAT and exFAT), then retry the cutover",
+            )
+        raise OSError(
+            errno.EPERM,
+            f"{staging} is not owner-only (mode {stat.S_IMODE(st.st_mode):o}); "
+            "chmod 700 it or remove it, then retry the cutover",
+        )
+    return staging
 
 
 def snapshot() -> str | None:
@@ -434,7 +521,7 @@ def _current_image() -> str:
         return ""
 
 
-def maybe_reexec(argv: list[str], *, log: object = None) -> None:
+def maybe_reexec(argv: list[str], *, log: object = None) -> bool:
     """Exec into the stored live target, or return so the caller boots normally.
 
     Called from the gateway's startup path before the gateway lock is acquired
@@ -444,17 +531,22 @@ def maybe_reexec(argv: list[str], *, log: object = None) -> None:
     Returns — rather than raising — in every "stay here" case: no pointer, an
     unusable pointer, the pointer naming the image already running, or a
     previous exec having already happened in this chain. Only a successful
-    ``execve`` does not return.
+    ``execve`` does not return; on Windows, which has no exec, the target runs
+    as a child and this process exits with its status.
+
+    True only when this process is the image a live-target exec started (the
+    marker was set): this runs before logging is configured, so the caller logs
+    the hand-over once it is.
     """
     # Popped, not read: anything this gateway later starts (the replacement a
     # restart spawns) is a new boot and must follow the pointer again.
     if os.environ.pop(EXEC_MARKER, None):
-        return
+        return True
     target, reason = read_target_reason()
     if target is None:
         if reason:
             _warn(log, f"ignoring the live target and starting the installed build: {reason}")
-        return
+        return False
     kcbin = target_bin(target)
     # The loop guard proper: if the pointer names the image already executing,
     # exec'ing would replace this process with itself, forever. Compare resolved
@@ -464,7 +556,7 @@ def maybe_reexec(argv: list[str], *, log: object = None) -> None:
     except OSError:
         same_image = False
     if same_image:
-        return
+        return False
     env = {
         **os.environ,
         EXEC_MARKER: "1",
@@ -492,6 +584,7 @@ def maybe_reexec(argv: list[str], *, log: object = None) -> None:
         # cutover over it would strand the operator on the old build with no way
         # to move; the exec below still runs the right code.
         _warn(log, f"could not chdir to the live target {target}: {exc}")
+    child: subprocess.Popen[bytes] | None = None
     try:
         # The executable is not caller-supplied: it is derived from the
         # keystone-fenced pointer, which only a human-driven dashboard action
@@ -500,11 +593,26 @@ def maybe_reexec(argv: list[str], *, log: object = None) -> None:
         # the inherited environment plus three keys computed here. The rule fires
         # on passing an environment through at all, which is inherent to handing a
         # gateway its own env across the exec.
-        os.execve(  # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
-            str(kcbin),
-            [str(kcbin), *argv],
-            env,
-        )
+        with kept_across_exec():
+            if platform_compat.IS_WINDOWS:
+                # Windows has no exec: CPython's os.execve there spawns the target
+                # and ends this process with status 0, so whoever started the
+                # gateway sees it die while the target runs on. Run the target as
+                # a child and exit with its status instead. The streams are named
+                # because close_fds stops Windows handing down redirected ones.
+                child = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+                    [str(kcbin), *argv],
+                    env=env,
+                    stdin=_stream_fd(sys.stdin),
+                    stdout=_stream_fd(sys.stdout),
+                    stderr=_stream_fd(sys.stderr),
+                )
+            else:
+                os.execve(  # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
+                    str(kcbin),
+                    [str(kcbin), *argv],
+                    env,
+                )
     except OSError as exc:
         # Fail SAFE: an exec that could not even start leaves this process
         # intact, so continue booting the installed build rather than dying with
@@ -516,6 +624,30 @@ def maybe_reexec(argv: list[str], *, log: object = None) -> None:
                 os.chdir(start_dir)
             except OSError as back:
                 _warn(log, f"could not return to the start directory {start_dir}: {back}")
+    if child is not None:
+        sys.exit(_wait_for_target(child))
+    return False
+
+
+def _stream_fd(stream: TextIO | None) -> int | None:
+    """The fd behind a standard stream, or None when this process has none."""
+    try:
+        return stream.fileno() if stream is not None else None
+    except (OSError, ValueError):
+        return None
+
+
+def _wait_for_target(child: subprocess.Popen[bytes]) -> int:
+    """Wait for the live target run as a child and return its exit status.
+
+    A Ctrl+C reaches the child too, so this keeps waiting instead of exiting
+    first and leaving the console to a gateway that is still running.
+    """
+    while True:
+        try:
+            return _child_exit_status(child.wait())
+        except KeyboardInterrupt:
+            continue
 
 
 def _warn(log: object, message: str) -> None:

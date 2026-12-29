@@ -6,6 +6,7 @@ and its started client, the autouse crew-log switch, and the ``vetted`` session 
 
 from __future__ import annotations
 
+import sys
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +26,22 @@ from kiro_crew.dashboard.handlers import agent_panel as routes
 
 CREW = "fleet-crew"
 SLUG = "fleet-crew"
+
+
+def install_registry_stand_in(monkeypatch: pytest.MonkeyPatch, store: Any) -> None:
+    """Put *store* in place of the dashboard registry module for one test.
+
+    Both spellings are patched: once imported, ``from ... import instance`` reads the
+    package attribute. ``member_dashboard`` binds the registry when it is first imported,
+    so it is imported before the stand-in goes in: a module first imported under the
+    stand-in keeps it after the test, and a later test of the same process that reads a
+    Bot's dashboard then fails.
+    """
+    import kiro_crew.dashboard.handlers.member_dashboard  # noqa: F401
+    import kiro_crew.dashboard_templates as templates_pkg
+
+    monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
+    monkeypatch.setattr(templates_pkg, "instance", store, raising=False)
 
 
 def _crew_slot(crew_name: str) -> str:
@@ -138,6 +155,7 @@ def _mounted(
     agent: str | None = CREW,
     *,
     internal: bool = True,
+    attested: bool = True,
     owner: bool = True,
     namespace: str = "member",
     sessions: Any = None,
@@ -145,8 +163,11 @@ def _mounted(
     """The panel routes on a bare app.
 
     ``internal`` mimics a verified ``X-Internal-Secret`` match (every real publish is
-    MCP). ``namespace`` is ``member`` or ``template``. ``sessions`` swaps in a real
-    ``SessionManager`` to see which key the resolver looks up.
+    MCP). ``attested`` adds the Unix-socket peer attestation that request arrives with;
+    ``attested=False`` is the TCP loopback shape, where only an ``X-Session-Token``
+    can vouch for the declared key. ``namespace`` is ``member`` or ``template``.
+    ``sessions`` swaps in a real ``SessionManager`` to see which key the resolver
+    looks up.
     """
     app = web.Application()
     app["state"] = _State(agent, namespace=namespace, sessions=sessions)
@@ -172,6 +193,8 @@ def _mounted(
         @web.middleware
         async def _internal(request, handler):
             request["internal_auth"] = True
+            if attested:
+                request["peer_verified"] = True
             return await handler(request)
 
         app.middlewares.append(_internal)
@@ -211,6 +234,7 @@ async def _client(
     agent: str | None = CREW,
     *,
     internal: bool = True,
+    attested: bool = True,
     owner: bool = True,
     namespace: str = "member",
     sessions: Any = None,
@@ -223,7 +247,14 @@ async def _client(
     """
     c = TestClient(
         TestServer(
-            _mounted(agent, internal=internal, owner=owner, namespace=namespace, sessions=sessions)
+            _mounted(
+                agent,
+                internal=internal,
+                attested=attested,
+                owner=owner,
+                namespace=namespace,
+                sessions=sessions,
+            )
         )
     )
     await c.start_server()

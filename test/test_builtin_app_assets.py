@@ -5,14 +5,16 @@ paths (top-level ``iconUrl`` / ``heroImage`` / ``heroImageDark``). Those files
 live in ``website/public/app-assets/`` and are served by the gateway's
 ``/app-assets`` static mount. A manifest that references a non-existent file
 renders the ``<img onError>`` placeholder instead of the intended art — the exact
-failure mode this suite prevents (e.g. Agent Worlds shipping a lucide glyph with
-its ``icon.svg`` left unreferenced, or an iconUrl pointing at a missing file).
+failure mode this suite prevents (a builtin shipping a lucide glyph with its
+``icon.svg`` left unreferenced, or an iconUrl pointing at a missing file).
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
+
+from shipped_wheel_copies import census_drift
 
 import kiro_crew.apps.manager as mgr
 from kiro_crew.apps.discovery import discover_builtin_apps
@@ -93,15 +95,14 @@ def test_builtin_discovery_is_not_vacuous() -> None:
     so a discovery path that returns nothing — a moved builtins directory, a
     refactor of ``discover_builtin_apps()`` — makes the whole suite pass while
     checking zero manifests. That is the one failure mode a guard cannot report on
-    itself, so it is pinned as a count.
+    itself, so discovery is held, by name, to the wheel copies that ship
+    (``test/shipped_wheel_copies.txt``), and every one of them must carry an icon.
     """
     apps = _all_builtin_apps()
-    with_icons = [a for a in apps if isinstance(a.get("iconUrl"), str) and a["iconUrl"]]
-    assert len(apps) >= 20, f"builtin discovery returned only {len(apps)} apps"
-    assert len(with_icons) >= 20, (
-        f"only {len(with_icons)} discovered builtins carry an iconUrl; the asset "
-        f"guards below would be near-vacuous"
-    )
+    differs = census_drift(a["name"] for a in apps)
+    assert not differs, f"builtin discovery: {differs}"
+    iconless = [a["name"] for a in apps if not (isinstance(a.get("iconUrl"), str) and a["iconUrl"])]
+    assert not iconless, f"{sorted(iconless)} carry no iconUrl, so no asset guard checks it"
 
 
 def test_builtin_app_assets_are_not_empty() -> None:
@@ -203,17 +204,3 @@ def test_builtin_svg_icons_are_themeable() -> None:
     ), "builtin SVG icons with hardcoded colours instead of --ico-a/--ico-b:\n" + "\n".join(
         unthemed
     )
-
-
-def test_agent_worlds_icon_wired_to_svg() -> None:
-    """Agent Worlds' ``iconUrl`` still points at ``worlds/icon.svg`` specifically.
-
-    Only the literal path is this test's own: that the value exists is covered by
-    ``test_every_builtin_declares_an_icon`` and that it resolves by
-    ``test_all_builtin_app_assets_exist``. What neither can see is a manifest
-    silently repointed at some other app's art, which renders a plausible icon
-    and reads as green.
-    """
-    worlds = next((a for a in _all_builtin_apps() if a["name"] == "agent-worlds"), None)
-    assert worlds is not None, "agent-worlds builtin missing from every registration path"
-    assert worlds.get("iconUrl") == "/app-assets/worlds/icon.svg"

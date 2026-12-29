@@ -78,6 +78,23 @@ describe('ChatInput Lexical migration seam', () => {
     await waitFor(() => expect(caretRef.current).toEqual({ start: 3, end: 3 }))
   })
 
+  it('restores a mid-draft dictation caret in Lexical in the same commit', async () => {
+    const caretRef = createRef<{ start: number; end: number } | null>()
+    const pendingRef = createRef<number | null>()
+    caretRef.current = { start: 2, end: 2 }
+    const inputProps = { voiceCaretRef: caretRef, voicePendingCaretRef: pendingRef }
+    const view = renderWithProviders(
+      <ComposerVoiceSliceOverride inputProps={inputProps}><ChatInput {...defaultProps} value="Hi world" lexicalComposer /></ComposerVoiceSliceOverride>,
+    )
+    await screen.findByRole('textbox', undefined, LAZY_COMPOSER_MOUNT)
+    pendingRef.current = 6
+    view.rerender(
+      <ComposerVoiceSliceOverride inputProps={inputProps}><ChatInput {...defaultProps} value="Hi foo world" lexicalComposer /></ComposerVoiceSliceOverride>,
+    )
+    expect(pendingRef.current).toBeNull()
+    expect(caretRef.current).toEqual({ start: 6, end: 6 })
+  })
+
   it('rolls back to the production textarea without losing the canonical value', async () => {
     const { rerender } = renderWithProviders(
       <ChatInput {...defaultProps} value="kept draft" lexicalComposer />,
@@ -87,5 +104,79 @@ describe('ChatInput Lexical migration seam', () => {
     const textarea = screen.getByRole('textbox')
     expect(textarea.tagName).toBe('TEXTAREA')
     expect(textarea).toHaveValue('kept draft')
+  })
+
+  it('sends on Enter while streaming dictation', async () => {
+    const onSend = vi.fn()
+    renderWithProviders(
+      <ComposerVoiceSliceOverride inputProps={{
+        voiceRecording: true,
+        voiceTransport: 'stream',
+        voiceDictationPanel: true,
+        voiceSampleRef: { current: { level: 0, onset: 0 } },
+      }}>
+        <ChatInput {...defaultProps} onSend={onSend} value="live words" lexicalComposer />
+      </ComposerVoiceSliceOverride>,
+    )
+    const input = await screen.findByRole('textbox', undefined, LAZY_COMPOSER_MOUNT)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSend).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['ctrlKey', { ctrlKey: true }],
+    ['metaKey', { metaKey: true }],
+  ])('sends on %s+Enter while streaming dictation', async (_name, modifier) => {
+    const onSend = vi.fn()
+    renderWithProviders(
+      <ComposerVoiceSliceOverride inputProps={{
+        voiceRecording: true,
+        voiceTransport: 'stream',
+        voiceDictationPanel: true,
+        voiceSampleRef: { current: { level: 0, onset: 0 } },
+      }}>
+        <ChatInput {...defaultProps} onSend={onSend} value="live words" lexicalComposer />
+      </ComposerVoiceSliceOverride>,
+    )
+    const input = await screen.findByRole('textbox', undefined, LAZY_COMPOSER_MOUNT)
+    fireEvent.keyDown(input, { key: 'Enter', ...modifier })
+    expect(onSend).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports Lexical user input but not a controlled dictation write', async () => {
+    const onVoiceUserInput = vi.fn()
+    const inputProps = { voiceRecording: true, onVoiceUserInput }
+    const view = renderWithProviders(
+      <ComposerVoiceSliceOverride inputProps={inputProps}>
+        <ChatInput {...defaultProps} value="" lexicalComposer />
+      </ComposerVoiceSliceOverride>,
+    )
+    const root = await screen.findByRole('textbox', undefined, LAZY_COMPOSER_MOUNT)
+
+    fireEvent.input(root)
+    expect(onVoiceUserInput).toHaveBeenCalledTimes(1)
+    onVoiceUserInput.mockClear()
+
+    view.rerender(
+      <ComposerVoiceSliceOverride inputProps={inputProps}>
+        <ChatInput {...defaultProps} value="dictated" lexicalComposer />
+      </ComposerVoiceSliceOverride>,
+    )
+    expect(onVoiceUserInput).not.toHaveBeenCalled()
+  })
+
+  it('keeps Lexical editable while streaming dictation runs', async () => {
+    renderWithProviders(
+      <ComposerVoiceSliceOverride inputProps={{
+        voiceRecording: true,
+        voiceTransport: 'stream',
+        voiceDictationPanel: true,
+        voiceSampleRef: { current: { level: 0, onset: 0 } },
+      }}>
+        <ChatInput {...defaultProps} value="live words" connected lexicalComposer />
+      </ComposerVoiceSliceOverride>,
+    )
+    const root = await screen.findByRole('textbox', undefined, LAZY_COMPOSER_MOUNT)
+    await waitFor(() => expect(root.getAttribute('contenteditable')).toBe('true'))
   })
 })

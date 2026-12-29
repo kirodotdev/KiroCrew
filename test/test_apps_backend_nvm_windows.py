@@ -92,7 +92,7 @@ class TestWindowsNeverSpawnsBash:
         _nvm_dir(tmp_path, monkeypatch)
         calls = _spy_runs(monkeypatch, stdout=str(tmp_path / "node") + "\n")
         monkeypatch.setattr(
-            bmod.shutil, "which", lambda name: rf"C:\Program Files\nodejs\{name}.CMD"
+            bmod.shutil, "which", lambda name, **_kw: rf"C:\Program Files\nodejs\{name}.CMD"
         )
         assert bmod._find_node_binary() == r"C:\Program Files\nodejs\node.CMD"
         assert bmod._find_npm_binary() == r"C:\Program Files\nodejs\npm.CMD"
@@ -101,11 +101,11 @@ class TestWindowsNeverSpawnsBash:
     def test_no_node_on_path_still_spawns_nothing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # PATH empty: the callers report "not found" (the existing log line
-        # upstream) instead of asking WSL.
+        # PATH empty, and no install directory has one either: the callers
+        # report "not found" (the existing log line upstream) instead of asking WSL.
         _nvm_dir(tmp_path, monkeypatch)
         calls = _spy_runs(monkeypatch)
-        monkeypatch.setattr(bmod.shutil, "which", lambda _name: None)
+        monkeypatch.setattr(bmod.shutil, "which", lambda _name, **_kw: None)
         assert bmod._find_node_binary() is None
         assert bmod._find_npm_binary() is None
         assert calls == []
@@ -159,6 +159,6 @@ class TestPosixStillUsesNvm:
         (bin_dir / "node").write_text("", encoding="utf-8")
         _spy_runs(monkeypatch, stdout=f"{bin_dir / 'node'}\n")
         monkeypatch.setattr(
-            bmod.shutil, "which", lambda _n: pytest.fail("PATH consulted despite nvm hit")
+            bmod.shutil, "which", lambda _n, **_kw: pytest.fail("PATH consulted despite nvm hit")
         )
         assert bmod._find_node_binary() == str(bin_dir / "node")

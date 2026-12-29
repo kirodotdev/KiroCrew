@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
 import json
 import os
 import stat
@@ -409,6 +410,50 @@ def test_config_save_rejects_non_list_allowed_wa_ids(cfg_file: Path) -> None:
     assert body["code"] == "allowed_wa_ids_not_list"
 
 
+#: How people type the one number 447700900000, every form of it the loader drops.
+_TYPED_FORMS = [
+    "+44 7700 900000",
+    "44-7700-900000",
+    "447700900000@s.whatsapp.net",
+    "+44 (7700) 900000",
+]
+
+
+def test_config_save_stores_a_typed_number_in_the_form_the_loader_keeps(cfg_file: Path) -> None:
+    status, body = _call(
+        _serve(_FakeState()),
+        "PUT",
+        "/api/whatsapp/config",
+        json={
+            "allowed_wa_ids": [*_TYPED_FORMS, "15551234567"],
+            "groups": [{"jid": "g1@g.us", "allowed_wa_ids": _TYPED_FORMS}],
+        },
+    )
+    assert (status, body["ok"]) == (200, True)
+    # What the gateway runs with after the reload, not only what the file holds.
+    wa = loader.KiroCrewConfig.load().whatsapp
+    assert wa.allowed_wa_ids == ["447700900000", "15551234567"]
+    assert wa.groups[0]["allowed_wa_ids"] == ["447700900000"]
+
+
+@pytest.mark.parametrize("entry", ["alice", "447700900000@g.us", "++447700900000", "+", "4.4"])
+@pytest.mark.parametrize("field", ["global", "group"])
+def test_config_save_refuses_an_entry_that_is_not_a_number(
+    cfg_file: Path, entry: str, field: str
+) -> None:
+    ids = ["447700900000", entry]
+    sent = (
+        {"allowed_wa_ids": ids}
+        if field == "global"
+        else {"groups": [{"jid": "g1@g.us", "allowed_wa_ids": ids}]}
+    )
+    status, body = _call(_serve(_FakeState()), "PUT", "/api/whatsapp/config", json=sent)
+    assert status == 400
+    assert body["code"] == "invalid_wa_id"
+    assert entry in body["error"]
+    assert not cfg_file.exists()
+
+
 def test_config_save_rejects_non_list_groups(cfg_file: Path) -> None:
     status, body = _call(
         _serve(_FakeState()), "PUT", "/api/whatsapp/config", json={"groups": {"jid": "g1@g.us"}}
@@ -455,6 +500,57 @@ def test_config_save_reports_a_non_object_config(cfg_file: Path) -> None:
     assert status == 500
     assert body["code"] == "config_corrupt"
     assert cfg_file.read_text(encoding="utf-8") == "[1, 2, 3]"
+
+
+_GOOD = '{"agent": {"model": "auto"}}'
+_WRITE_FAILED = {"error": "failed to write config file", "code": "config_write_failed"}
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs a non-root POSIX user")
+def test_config_save_on_a_read_only_data_folder_reports_a_write_failure(cfg_file: Path) -> None:
+    """A valid config in a folder the save cannot write to (its lock file or the
+    config itself) is not called corrupt."""
+    cfg_file.write_text(_GOOD, encoding="utf-8")
+    cfg_file.parent.chmod(0o555)
+    try:
+        status, body = _call(
+            _serve(_FakeState()), "PUT", "/api/whatsapp/config", json={"enabled": True}
+        )
+    finally:
+        cfg_file.parent.chmod(0o755)
+    assert (status, body) == (500, _WRITE_FAILED)
+    assert cfg_file.read_text(encoding="utf-8") == _GOOD
+
+
+def test_config_save_on_a_full_disk_reports_a_write_failure(cfg_file: Path, monkeypatch) -> None:
+    def _disk_full(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    cfg_file.write_text(_GOOD, encoding="utf-8")
+    monkeypatch.setattr(loader, "write_config_atomically", _disk_full)
+    status, body = _call(
+        _serve(_FakeState()), "PUT", "/api/whatsapp/config", json={"enabled": True}
+    )
+    assert (status, body) == (500, _WRITE_FAILED)
+    assert cfg_file.read_text(encoding="utf-8") == _GOOD
+
+
+def test_config_save_the_publish_floor_refuses_answers_the_refusals_code(
+    cfg_file: Path, monkeypatch
+) -> None:
+    """The refusal is the operator's instruction, answered as a coded 400."""
+    message = "agent.deepseek_env holds a plaintext value for DEEPSEEK_API_KEY"
+
+    def _refused(*_args: object, **_kwargs: object) -> None:
+        raise loader.ConfigWriteRefused(message)
+
+    cfg_file.write_text(_GOOD, encoding="utf-8")
+    monkeypatch.setattr(loader, "write_config_atomically", _refused)
+    status, body = _call(
+        _serve(_FakeState()), "PUT", "/api/whatsapp/config", json={"enabled": True}
+    )
+    assert (status, body) == (400, {"error": message, "code": "config_write_refused"})
+    assert cfg_file.read_text(encoding="utf-8") == _GOOD
 
 
 def test_config_save_persists_policy_and_preserves_other_sections(

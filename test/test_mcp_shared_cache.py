@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import kiro_crew.mcp_shared as mcp_shared
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 @pytest.fixture(autouse=True)
@@ -83,9 +84,7 @@ def patch_session_setup(monkeypatch, tmp_path):
     return tmp_path
 
 
-# ─────────────────────────────────────────────────────────────────────
 # Successful resolution path.
-# ─────────────────────────────────────────────────────────────────────
 
 
 class TestSuccessCaching:
@@ -180,9 +179,7 @@ class TestSuccessCaching:
         assert policy.unresolved == ""
 
 
-# ─────────────────────────────────────────────────────────────────────
 # Startup-race short cache (no session key, 404).
-# ─────────────────────────────────────────────────────────────────────
 
 
 class TestShortCacheStartupRace:
@@ -263,9 +260,7 @@ class TestShortCacheStartupRace:
             assert policy.excluded == {"foo"}
 
 
-# ─────────────────────────────────────────────────────────────────────
 # Long failure cache.
-# ─────────────────────────────────────────────────────────────────────
 
 
 class TestLongCacheFailures:
@@ -565,7 +560,7 @@ class TestFailureCause:
 
     def test_message_is_redacted_and_capped(self, fake_sel, patch_session_setup, monkeypatch):
         monkeypatch.setenv("KIROCREW_SESSION_KEY", "subagent:abc")
-        token = "ghp_" + "a1B2" * 9
+        token = github_classic(seed=105)
         urlopen = MagicMock(side_effect=OSError(f"bad {token} " + "x" * 500))
         with patch.object(mcp_shared, "loopback_urlopen", urlopen):
             mcp_shared._resolve_tool_policy()
@@ -592,9 +587,7 @@ class TestFailureCause:
         assert hits and hits[-1]["error"] == "TimeoutError"
 
 
-# ─────────────────────────────────────────────────────────────────────
 # Warning suppression.
-# ─────────────────────────────────────────────────────────────────────
 
 
 class TestWarningSuppression:
@@ -638,9 +631,7 @@ class TestWarningSuppression:
         assert len(msgs) == 3
 
 
-# ─────────────────────────────────────────────────────────────────────
 # Cross-cache interaction.
-# ─────────────────────────────────────────────────────────────────────
 
 
 class TestCachesAreIndependent:
@@ -680,9 +671,7 @@ class TestCachesAreIndependent:
         assert policy.excluded == {"foo"}
 
 
-# ─────────────────────────────────────────────────────────────────────
 # The caller block's token reaches the read.
-# ─────────────────────────────────────────────────────────────────────
 
 
 class TestCallerTokenOnTheRead:

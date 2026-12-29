@@ -7,8 +7,11 @@ FAISS upkeep are in ``test_vector_memory_embedding_lifecycle.py``.
 
 from __future__ import annotations
 
+import contextlib
+import heapq
 import logging
 import math
+import random
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -240,6 +243,138 @@ class TestMmrRerankNegativeScores:
         assert len(out) == 2
 
 
+def _reference_mmr_rerank(
+    candidates: list[dict],
+    text_key: str = "text",
+    score_key: str = "score",
+    limit: int = 6,
+    lam: float = 0.6,
+) -> list[dict]:
+    """Reference implementation: the plain greedy MMR loop ``_mmr_rerank`` must match."""
+    if len(candidates) <= 1:
+        return candidates[:limit]
+    if len(candidates) > _MMR_MAX_POOL:
+        candidates = heapq.nlargest(_MMR_MAX_POOL, candidates, key=lambda c: c[score_key])
+    max_score = max(c[score_key] for c in candidates)
+    if max_score <= 0:
+        max_score = 1.0
+    token_cache = [_tokenize(c.get(text_key, "")) for c in candidates]
+    sim_cache: dict[tuple[int, int], float] = {}
+
+    def _pair_sim(i: int, j: int) -> float:
+        key = (i, j) if i < j else (j, i)
+        cached = sim_cache.get(key)
+        if cached is None:
+            cached = _jaccard(token_cache[i], token_cache[j])
+            sim_cache[key] = cached
+        return cached
+
+    selected: list[int] = []
+    remaining = set(range(len(candidates)))
+    for _ in range(min(limit, len(candidates))):
+        best_idx = -1
+        best_mmr = -float("inf")
+        for idx in remaining:
+            relevance = candidates[idx][score_key] / max_score
+            if selected:
+                max_sim = max(_pair_sim(idx, s) for s in selected)
+            else:
+                max_sim = 0.0
+            mmr = lam * relevance - (1 - lam) * max_sim
+            if mmr > best_mmr:
+                best_mmr = mmr
+                best_idx = idx
+        if best_idx < 0:
+            break
+        selected.append(best_idx)
+        remaining.discard(best_idx)
+    return [candidates[i] for i in selected]
+
+
+_MMR_VOCAB = [f"w{i}" for i in range(40)] + ["Alpha", "alpha", "BETA", "beta", "gamma"]
+
+
+def _random_pool(rng: random.Random, size: int) -> list[dict]:
+    mode = rng.choice(("ties", "uniform", "negative", "equal", "sparse", "nonfinite"))
+    texts = [" ".join(rng.choices(_MMR_VOCAB, k=rng.randint(0, 9))) for _ in range(5)]
+    pool: list[dict] = []
+    for i in range(size):
+        if mode == "ties":
+            score = rng.choice((0.9, 0.5, 0.5, 0.25, 0.0))
+        elif mode == "negative":
+            score = -rng.random() * 3
+        elif mode == "equal":
+            score = 0.7
+        elif mode == "nonfinite":
+            score = rng.choice((0.5, 0.25, float("nan"), float("inf"), -float("inf")))
+        else:
+            score = rng.uniform(-0.2, 1.0)
+        roll = rng.random()
+        if roll < 0.15:
+            text = rng.choice(texts)
+        elif roll < 0.2:
+            text = ""
+        else:
+            text = " ".join(rng.choices(_MMR_VOCAB, k=rng.randint(1, 12)))
+        row: dict = {"i": i, "score": score}
+        if mode != "sparse" or roll > 0.1:
+            row["text"] = text
+        pool.append(row)
+    return pool
+
+
+class TestMmrRerankMatchesReference:
+    """``_mmr_rerank`` returns exactly the reference greedy selection, ties included."""
+
+    @pytest.mark.parametrize("limit", [1, 3, 8])
+    def test_matches_reference_on_seeded_pools(self, limit: int) -> None:
+        sizes = (0, 1, max(limit - 1, 0), limit, 50, 1000)
+        lams = (0.0, 0.5, 1.0, 0.6)
+        cases = 0
+        for size in sizes:
+            for lam in lams:
+                for seed in range(3 if size == 1000 else 12):
+                    rng = random.Random(f"{limit}-{size}-{lam}-{seed}")
+                    pool = _random_pool(rng, size)
+                    want = _reference_mmr_rerank([dict(c) for c in pool], limit=limit, lam=lam)
+                    got = _mmr_rerank([dict(c) for c in pool], limit=limit, lam=lam)
+                    assert [c["i"] for c in got] == [c["i"] for c in want], (size, lam, seed)
+                    cases += 1
+        assert cases >= 200
+
+    def test_tokenizes_and_compares_only_what_selection_needs(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.vector_memory_runtime import text_scoring
+
+        rng = random.Random(1207)
+        pool = [
+            {"i": i, "text": " ".join(rng.choices(_MMR_VOCAB, k=8)), "score": 1.0 - i / 1000}
+            for i in range(1000)
+        ]
+        want = [c["i"] for c in _reference_mmr_rerank([dict(c) for c in pool], limit=8)]
+        calls = {"tokenize": 0, "jaccard": 0}
+        real_tokenize, real_jaccard = text_scoring._tokenize, text_scoring._jaccard
+
+        def counting_tokenize(text: str) -> set[str]:
+            calls["tokenize"] += 1
+            return real_tokenize(text)
+
+        def counting_jaccard(a: set[str], b: set[str]) -> float:
+            calls["jaccard"] += 1
+            return real_jaccard(a, b)
+
+        monkeypatch.setattr(text_scoring, "_tokenize", counting_tokenize)
+        monkeypatch.setattr(text_scoring, "_jaccard", counting_jaccard)
+        got = [c["i"] for c in text_scoring._mmr_rerank([dict(c) for c in pool], limit=8)]
+
+        assert got == want
+        # Eight picks from 1,000 rows: only the rows whose relevance can still win a
+        # step are tokenized, and each is compared once per row picked after it.
+        assert calls["tokenize"] <= 200, calls
+        assert calls["jaccard"] <= 8 * 200, calls
+
+
 @pytest.mark.skipif(not (_HAS_FAISS and _HAS_NUMPY), reason="faiss/numpy not available")
 class TestBoundedFaissRecall:
     class _Index:
@@ -374,6 +509,120 @@ def test_eligible_rows_scopes_ineligibility_to_candidate_ids_no_full_scan(
     scoped = store._ineligible_ids(list(passed_ids))
     unfiltered = store._ineligible_ids()
     assert scoped == {rid for rid in unfiltered if rid in set(passed_ids)}
+
+
+def _recorded_ids(call) -> object:
+    """The ``record_ids`` an ``_ineligible_ids`` call passed, positional or keyword."""
+    return call.args[0] if call.args else call.kwargs.get("record_ids")
+
+
+def _seed_recall_with_dead_meta(store: VectorMemoryStore) -> tuple[list[float], str]:
+    """Live facts and episodes matching one query, one of each made ineligible,
+    and many dead ``memory_record_meta`` rows a full scan would read.
+
+    Returns the query vector and the id of the ineligible episode.
+    """
+    base = [1.0, 0.0, 0.0, 0.0]
+    for i in range(4):
+        assert (
+            store.set_semantic(f"project.build{i}", f"build session note {i}", 0.9, "user_explicit")
+            is None
+        )
+    # Pairwise cosines of at most 0.5 stay under the write-time dedup threshold,
+    # which refuses a near-copy when faiss is installed; each scores 0.71 against
+    # the query.
+    embeddings = (
+        [1.0, 1.0, 0.0, 0.0],
+        [1.0, 0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0, 1.0],
+        [1.0, -1.0, 0.0, 0.0],
+    )
+    for i, embedding in enumerate(embeddings):
+        assert store.write_episodic(
+            f"episode {i} about the build session", embedding=embedding, source="user_explicit"
+        )
+    episode_ids = [
+        row[0]
+        for row in store.db.execute("SELECT id FROM episodic_memories ORDER BY id").fetchall()
+    ]
+    blocked_episode = episode_ids[0]
+    with store._db_lock:
+        store.db.execute(
+            "UPDATE memory_record_meta SET status = 'superseded' "
+            "WHERE record_id = 'key:project.build0'"
+        )
+        store.db.execute(
+            "UPDATE memory_record_meta SET status = 'forgotten' WHERE record_id = ?",
+            (blocked_episode,),
+        )
+        for i in range(2000):
+            store.db.execute(
+                "INSERT INTO memory_record_meta (record_id, kind, revision, status, "
+                "content_hash, updated_at) VALUES (?,?,?,?,?,?)",
+                (f"key:dead-{i}", "fact", 1, "superseded", "h", "2026-01-01"),
+            )
+        store.db.commit()
+    return base, blocked_episode
+
+
+@pytest.mark.parametrize("rung", ["resident", "per_call"])
+def test_semantic_v1_scopes_ineligibility_to_scored_rows(tmp_path: Path, opened, rung) -> None:
+    """The V1 fact scan looks eligibility up for the rows it scored, never by an
+    unscoped ``_ineligible_ids()`` that scans all of ``memory_record_meta``."""
+    store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db", embedding_dim=4))
+    store.init()
+    _seed_recall_with_dead_meta(store)
+    if rung == "per_call":
+        rung_patch = mock.patch.object(store, "_semantic_scoring_set", return_value=None)
+    else:
+        assert store._semantic_scoring_set() is not None
+        rung_patch = contextlib.nullcontext()
+
+    with (
+        rung_patch,
+        mock.patch.object(store, "_ineligible_ids", wraps=store._ineligible_ids) as eligibility,
+    ):
+        rows = store._semantic_candidates_v1("build session")
+
+    assert eligibility.call_count >= 1
+    assert all(_recorded_ids(call) is not None for call in eligibility.call_args_list)
+    assert sorted(row["key"] for row in rows) == [f"project.build{i}" for i in (1, 2, 3)]
+
+
+@pytest.mark.skipif(not _HAS_NUMPY, reason="the resident rung needs numpy")
+@pytest.mark.parametrize("rung", ["resident", "per_call"])
+def test_sqlite_vector_search_scopes_ineligibility_to_candidates(
+    tmp_path: Path, opened, rung
+) -> None:
+    """The stored-vector episodic search looks eligibility up for its candidates
+    only, never by an unscoped ``_ineligible_ids()``."""
+    store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db", embedding_dim=4))
+    store.init()
+    query, blocked_episode = _seed_recall_with_dead_meta(store)
+    if rung == "per_call":
+        rung_patch = mock.patch.object(store, "_episodic_scoring_set", return_value=None)
+    else:
+        assert store._episodic_scoring_set(len(query)) is not None
+        rung_patch = contextlib.nullcontext()
+
+    with (
+        rung_patch,
+        mock.patch.object(store, "_ineligible_ids", wraps=store._ineligible_ids) as eligibility,
+    ):
+        rows = store._sqlite_vector_search(query, "build session", limit=10, mmr=False)
+
+    assert eligibility.call_count >= 1
+    assert all(_recorded_ids(call) is not None for call in eligibility.call_args_list)
+    ids = {row["id"] for row in rows}
+    assert blocked_episode not in ids
+    live = {
+        row[0]
+        for row in store.db.execute(
+            "SELECT id FROM episodic_memories WHERE id != ?", (blocked_episode,)
+        )
+    }
+    assert len(live) == 3
+    assert ids == live
 
 
 class TestSanitizeDecayRates:
@@ -649,18 +898,32 @@ class TestPreferencesStartupCap:
             ), cap
             assert ctx.endswith("\n[End of semantic memory]\n"), cap
 
-    def test_rows_matching_the_request_survive_the_cut(self, tmp_path):
-        store = VectorMemoryStore(db_path=tmp_path / "mem.db")
+    def test_rows_matching_the_request_survive_the_cut(self, tmp_path, opened):
+        store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db"))
         store.init()
         self._seed(store, 40, 20)
-        # Sorted last by key, so it is the first to fall to a key-ordered cut.
+        # Sorted last by key, so a key-ordered cut tries it last, and longer than
+        # a filler row, so it cannot fit the room that cut leaves.
         store.set_semantic(
-            "pref.zzz_deploy_style", "always rebase before a deploy push " * 3, 0.9, "user_explicit"
+            "pref.zzz_deploy_style", "always rebase before a deploy push " * 7, 0.9, "user_explicit"
         )
         blind = store.get_preferences_context(cap=1_800)
         aimed = store.get_preferences_context(query_text="how should I deploy this", cap=1_800)
         assert "pref.zzz_deploy_style" not in blind
         assert "pref.zzz_deploy_style" in aimed
+
+    def test_a_row_that_does_not_fit_leaves_its_room_to_the_rows_below_it(self, tmp_path, opened):
+        store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db"))
+        store.init()
+        # Key order is the ranking with no request: short, too long for the room, short.
+        store.set_semantic("pref.a_first", "first " * 20, 0.9, "user_explicit")
+        store.set_semantic("pref.b_long", "long " * 200, 0.9, "user_explicit")
+        store.set_semantic("pref.c_short", "short " * 10, 0.9, "user_explicit")
+        ctx = store.get_preferences_context(cap=1_200)
+        assert len(ctx) <= 1_200
+        kept = [line.split(":", 1)[0] for line in ctx.splitlines() if line.startswith("pref.")]
+        assert kept == ["pref.a_first", "pref.c_short"]
+        assert "omitted 1 of 3 preference facts" in ctx
 
     def test_a_cap_too_small_for_one_row_still_reports_everything_omitted(self, tmp_path):
         store = VectorMemoryStore(db_path=tmp_path / "mem.db")

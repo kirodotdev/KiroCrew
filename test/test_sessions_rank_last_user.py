@@ -94,9 +94,7 @@ def _sessions_dir(tmp_path: Path) -> Path:
     return d
 
 
-# ---------------------------------------------------------------------------
 # The ranking key
-# ---------------------------------------------------------------------------
 
 
 class TestRanksByHumanActivity:
@@ -326,9 +324,7 @@ class TestRanksByHumanActivity:
         assert len(_collect_recent_sessions(None, sessions_dir=d, limit=None)) == 1  # type: ignore[arg-type]
 
 
-# ---------------------------------------------------------------------------
 # The writer
-# ---------------------------------------------------------------------------
 
 
 def _human(ts: str, content: str = "typed") -> dict:
@@ -356,8 +352,7 @@ class TestNewestHumanTurn:
         # _ChatSlot.enqueue_or_run_prompt appends ("user", prompt, "msg msg-u")
         # for an Issue Radar wake -- identical in role AND presentation class to a
         # typed message, so only the absent marker tells them apart. Counting it
-        # would let a background session displace the human-active ones, which is
-        # the exact failure this change exists to remove.
+        # would let a background session displace the human-active ones.
         rows = [
             _human(_iso(1_000_000), "mine"),
             {"role": "user", "content": "wake", "cls": "msg msg-u", "ts": _iso(1_000_900)},
@@ -450,9 +445,7 @@ class TestSlotSaveRecordsHumanActivity:
         # carry_unowned_metadata keeps the stored value instead.
         assert _META_LAST_USER_AT not in SLOT_OWNED_META_KEYS
 
-    # ---------------------------------------------------------------------------
     # The configurable limit
-    # ---------------------------------------------------------------------------
 
     def test_a_boundary_row_stamp_costs_only_itself(self):
         # Same hazard on the write side, and worse: an unguarded raise here aborts

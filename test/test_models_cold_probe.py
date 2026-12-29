@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -14,6 +14,7 @@ from kiro_crew.testing.wait import await_until
 
 def _state(*, backend: str = "codex", runtime: bool = True, fails: bool = False) -> SimpleNamespace:
     handle = MagicMock()
+    handle.settle_kas_model_select = AsyncMock()
     handle.destroy = AsyncMock()
     sessions = MagicMock()
     sessions._configured_bg_backend.return_value = backend
@@ -44,7 +45,12 @@ async def test_cold_read_opens_and_destroys_a_throwaway_session_then_announces(c
     state = _state()
     assert await _run(state) is True
     state.sessions.get_bg_session.assert_awaited_once()
-    state.handle.destroy.assert_awaited_once()
+    # A KAS engine behind a slow model-list call sends its select after the start's
+    # own wait: the probe waits for it, on the engine's list bound, before it destroys.
+    assert state.handle.mock_calls[:2] == [
+        call.settle_kas_model_select(wait_secs=models_cold_probe.COLD_PROBE_SELECT_WAIT_SECS),
+        call.destroy(),
+    ]
     state.broadcast_ws.assert_called_once_with(models_cold_probe.MODELS_CHANGED_EVENT, {})
     # Nothing persistent: the provider-backed background entry is never asked for.
     state.sessions._ensure_background.assert_not_called()

@@ -39,6 +39,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from kiro_crew import platform_compat
+from kiro_crew.sqlite_uri import read_write_uri
 from kiro_crew.sqlite_wal import close_keeping_wal, keep_wal_on_close, truncate_wal_before_close
 
 logger = logging.getLogger(__name__)
@@ -199,7 +200,7 @@ def delete_opencode_session_rows(
         return False
     try:
         conn = sqlite3.connect(
-            f"{target.as_uri()}?mode=rw", uri=True, timeout=_BUSY_TIMEOUT_S, isolation_level=None
+            read_write_uri(target), uri=True, timeout=_BUSY_TIMEOUT_S, isolation_level=None
         )
     except sqlite3.Error as exc:
         logger.warning("opencode session cleanup: cannot open the store (%s)", type(exc).__name__)

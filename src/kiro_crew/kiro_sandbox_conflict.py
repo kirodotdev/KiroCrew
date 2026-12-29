@@ -101,46 +101,32 @@ def conflict_explanation(server: str = "kirocrew-core") -> str:
     )
 
 
-def backend_spawns_kiro_cli(backend: str) -> bool:
-    """True when a session on *backend* runs inside a kiro-cli process.
+def backend_spawns_kiro_cli(backend: str, pin: str = "") -> bool:
+    """True when a session on *backend* runs inside a kiro-cli process: the Kiro CLI backend.
 
-    The Kiro CLI backend, or KAS served through kiro-cli's relay. KAS on Kiro Crew's
-    own bundle runs Node with no kiro-cli, and every other harness launches on its
-    own, so kiro-cli's sandbox setting says nothing about why they failed. Reads
-    config for the KAS route; a read that fails answers False, so no hint claims a
-    cause it could not confirm.
+    KAS runs Kiro Crew's own engine with no kiro-cli (``acp/kas_route.py``), and every
+    other harness launches on its own, so kiro-cli's sandbox setting says nothing about
+    why they failed. *pin* (the session's own Bot pin) is accepted for the callers that
+    pass it and changes nothing.
     """
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
 
-    if backend == ACP_BACKEND_KIRO:
-        return True
-    if backend == ACP_BACKEND_KAS:
-        return _kas_runs_on_the_relay()
-    return False
+    del pin
+    return backend == ACP_BACKEND_KIRO
 
 
-def _kas_runs_on_the_relay() -> bool:
-    """True when ``agent.kas_bundle`` is off, so KAS starts through kiro-cli's relay."""
-    try:
-        from kiro_crew.config.loader import KiroCrewConfig
-
-        return not KiroCrewConfig.load().agent.kas_bundle
-    except Exception:  # noqa: BLE001 - an unreadable route is not evidence
-        return False
-
-
-def session_start_hint(error_text: str, backend: str) -> str | None:
+def session_start_hint(error_text: str, backend: str, pin: str = "") -> str | None:
     """The cause and fix to append to a session-start error, or None.
 
-    Only when the failing session runs inside kiro-cli (*backend*, see
-    :func:`backend_spawns_kiro_cli`), kiro-cli's error names one of Kiro Crew's own
+    Only when the failing session runs inside kiro-cli (*backend* and its Bot
+    *pin*, see :func:`backend_spawns_kiro_cli`), kiro-cli's error names one of Kiro Crew's own
     servers, AND the setting is on: the error alone has other causes (a broken
     install, a crashed server), and the setting alone is harmless to a session that
     did not fail or that kiro-cli does not host. Reads the settings file and config,
     so an async caller runs it off the event loop.
     """
     match = _CREW_MCP_START_FAILED_RE.search(error_text or "")
-    if match is None or not kiro_cli_self_sandboxes() or not backend_spawns_kiro_cli(backend):
+    if match is None or not kiro_cli_self_sandboxes() or not backend_spawns_kiro_cli(backend, pin):
         return None
     try:
         return f"Likely cause: {conflict_explanation(match.group('server'))}"

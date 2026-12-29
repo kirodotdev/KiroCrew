@@ -54,26 +54,35 @@ describe('PlantUML fences', () => {
     expect(container.textContent).toContain('Alice -> Bob: hi')
   })
 
-  it('keeps an edit started before the picture arrived', async () => {
-    // The code block must not remount when the picture lands: its scratch
-    // editor holds what the reader typed and nothing else does.
+  it('marks the block as one its crewmate bubble spans the column for, before and after the picture lands', async () => {
+    let release!: () => void
+    vi.spyOn(api, 'plantUmlSvg')
+      .mockImplementation(() => new Promise(resolve => { release = () => resolve({ svg: SVG, failed: false }) }))
+    const { container } = render(<MarkdownRenderer content={FENCE} />)
+    await waitFor(() => expect(release).toBeTypeOf('function'), namedCeiling('PLANTUML_MARK_PENDING', 3000))
+    expect(container.querySelectorAll('[data-fills-bubble]')).toHaveLength(1)
+    await act(async () => { release() })
+    await screen.findByTestId('plantuml-enlarge', {}, namedCeiling('PLANTUML_MARK_DRAWN', 3000))
+    const marked = container.querySelectorAll('[data-fills-bubble]')
+    expect(marked).toHaveLength(1)
+    expect(marked[0].querySelector('[data-testid="plantuml-enlarge"]')).not.toBeNull()
+  })
+
+  it('keeps the source open for a reader who reached into it before the picture arrived', async () => {
+    // The code block must not remount when the picture lands: the reader's
+    // focus sits on one of its buttons.
     let release!: () => void
     vi.spyOn(api, 'plantUmlSvg')
       .mockImplementation(() => new Promise(resolve => { release = () => resolve({ svg: SVG, failed: false }) }))
     const { container } = render(<MarkdownRenderer content={FENCE} />)
     await waitFor(() => expect(release).toBeTypeOf('function'), namedCeiling('PLANTUML_PENDING', 3000))
 
-    act(() => {
-      const edit = screen.getAllByRole('button', { name: 'Edit code block' })[0]
-      edit.focus()
-      edit.click()
-    })
-    expect(screen.getByText('Not saved back to the chat. Closing discards edits.')).toBeTruthy()
-    act(() => { screen.getByRole('button', { name: 'Close editor' }).focus() })
+    const copy = screen.getAllByRole('button', { name: 'Copy' })[0]
+    act(() => { copy.focus() })
     await act(async () => { release() })
 
-    await screen.findByTestId('plantuml-enlarge', {}, namedCeiling('PLANTUML_AFTER_EDIT', 3000))
-    expect(screen.getByText('Not saved back to the chat. Closing discards edits.')).toBeTruthy()
+    await screen.findByTestId('plantuml-enlarge', {}, namedCeiling('PLANTUML_AFTER_FOCUS', 3000))
+    expect(document.activeElement).toBe(copy)
     // The reader is still in the source: it stays open under the picture.
     expect(container.querySelector('details')?.open).toBe(true)
   })

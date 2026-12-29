@@ -91,7 +91,7 @@ def test_the_capture_shows_every_limit_held_while_siblings_ran():
     meta, frames = _capture()
     assert meta["deny"] == [*sorted(HIDDEN), "mcp__whole-probe"]
     asked = {
-        f["params"]["toolCall"]["title"]
+        f["params"]["toolCall"]["name"]
         for f in frames
         if f.get("method") == "session/request_permission"
     }
@@ -396,12 +396,22 @@ def test_the_native_capture_withheld_the_excluded_tools_while_the_rest_ran():
         for f in frames
         if f.get("params", {}).get("update", {}).get("sessionUpdate") == "tool_call"
     }
-    assert {"Read", "Grep", "Agent"} <= {name for name, _ in called}
+    assert {"Read", "Grep"} <= {name for name, _ in called}
     assert not {name for name, _ in called} & set(WITHHELD)
+    # The worker started an Agent subagent: a client declaring ``subagents`` is sent
+    # no tool_call for the Agent call, and the parent's subagent_update names the
+    # child's own session instead.
+    started = {
+        f["params"]["update"]["sessionId"]
+        for f in frames
+        if f.get("params", {}).get("sessionId") == "claude-session-1"
+        and f["params"].get("update", {}).get("sessionUpdate") == "subagent_update"
+    }
+    assert started == {"claude-child-1"}
     # The subagent the worker started ran on its own session with the same limits.
     assert {name for name, sid in called if sid != "claude-session-1"} <= {"ToolSearch", "Glob"}
     asked = [f for f in frames if f.get("method") == "session/request_permission"]
-    assert [f["params"]["toolCall"]["title"] for f in asked] == ["mcp__native-probe__probe_echo"]
+    assert [f["params"]["toolCall"]["name"] for f in asked] == ["mcp__native-probe__probe_echo"]
     assert "PROBE:hello" in json.dumps(frames)
     assert meta["files_after"] == [".claude", "seed.txt"]
 

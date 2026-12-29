@@ -18,10 +18,11 @@
  * dock's clearance padding via `scrollerStyle`.
  */
 import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react'
-import { Loader } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
+import { layoutFormChangePending } from '../../lib/layoutFormTransition'
 import { afterSlide, forgetAfterSlide, holdReadingPosition, markSlideSettling, onReleaseReadingPosition, slideHeld, watchPanelSlide } from '../../utils/panelSlide'
 import { attachUserScrollIntent } from '../../utils/searchScroll'
+import { TranscriptLiveRegion } from './TranscriptLiveRegion'
 
 /** Inherited custom property carrying the scroller's usable width in px, so a
  *  descendant that may outgrow the reading column (a top-level assistant table,
@@ -34,25 +35,57 @@ import { attachUserScrollIntent } from '../../utils/searchScroll'
  *  that contained it would centre the sheet on itself and clip its backdrop. */
 export const PANE_WIDTH_PROPERTY = '--chat-pane-width'
 
+/** The only reader of PANE_WIDTH_PROPERTY: a table the reader widened past the
+ *  reading column (`.markdown-table[data-expanded]`, content-fit.css). */
+const PANE_WIDTH_READER = '.markdown-table[data-expanded]'
+
+/** With no reader mounted, how long the width must hold still before it is
+ *  published. Longer than three frames, so a panel's open or close tween
+ *  (one resize per frame) publishes once, after it ends; shorter than the
+ *  hosts' 200ms width-bucket settle, so the published width is in place
+ *  before a new height-cache scope asks for it (`canMeasure`). */
+export const PANE_WIDTH_REST_MS = 50
+
 /** Publish the scroller's `clientWidth` as PANE_WIDTH_PROPERTY on itself.
  *  `clientWidth` nets out the reserved scrollbar gutter, so it is the width a
  *  child can actually paint into. The measure farm renders inside this same
- *  element, so off-screen rows inherit the identical width. Undebounced: the
- *  tables must reflow with the pane, like the prose column does; the hosts'
- *  own 200ms-settled width buckets scope the height cache, not layout. */
+ *  element, so off-screen rows inherit the identical width. Undebounced while
+ *  a widened table is mounted: it must reflow with the pane, like the prose
+ *  column does; the hosts' own 200ms-settled width buckets scope the height
+ *  cache, not layout. */
 function usePaneWidthProperty(scrollerRef: React.RefObject<HTMLDivElement | null>): void {
   useLayoutEffect(() => {
     const el = scrollerRef.current
     if (!el) return
-    const publish = () => { el.style.setProperty(PANE_WIDTH_PROPERTY, `${el.clientWidth}px`) }
-    publish()
-    if (typeof ResizeObserver === 'undefined') return
-    // While a side panel slides (panelSlide), only the final width is
-    // published: each change restyles the whole transcript.
-    const observer = new ResizeObserver(() => { if (slideHeld()) afterSlide(publish); else publish() })
+    let resting: ReturnType<typeof setTimeout> | undefined
+    const publish = () => {
+      clearTimeout(resting)
+      resting = undefined
+      el.style.setProperty(PANE_WIDTH_PROPERTY, `${el.clientWidth}px`)
+    }
+    if (typeof ResizeObserver === 'undefined') { publish(); return }
+    // The first width comes from the observer's first delivery, which runs
+    // after the frame's layout: reading `clientWidth` here would force a
+    // layout of the page inside the commit that opens a session.
+    let first = true
+    const observer = new ResizeObserver(() => {
+      if (first) { first = false; publish(); return }
+      // While a side panel slides (panelSlide), only the final width is
+      // published: each change restyles the whole transcript.
+      if (slideHeld()) { clearTimeout(resting); afterSlide(publish); return }
+      // The property is inherited, so each publish restyles every element
+      // under the scroller, and a panel that opens or closes with a click
+      // resizes the scroller on every frame of its tween. With no widened
+      // table mounted nothing on screen reads the value, so it waits until
+      // the width rests.
+      if (el.querySelector(PANE_WIDTH_READER)) { publish(); return }
+      clearTimeout(resting)
+      resting = setTimeout(publish, PANE_WIDTH_REST_MS)
+    })
     observer.observe(el)
     return () => {
       observer.disconnect()
+      clearTimeout(resting)
       forgetAfterSlide(publish)
     }
   }, [scrollerRef])
@@ -190,6 +223,8 @@ function useSlideAnchor(scrollerRef: React.RefObject<HTMLDivElement | null>): vo
 const WIDTH_BUCKET_STEP = 16
 const WIDTH_SETTLE_MS = 200
 const bucketWidth = (px: number) => Math.round(px / WIDTH_BUCKET_STEP) * WIDTH_BUCKET_STEP
+const publishedBucket = (el: HTMLElement) =>
+  bucketWidth(Number.parseFloat(el.style.getPropertyValue(PANE_WIDTH_PROPERTY)))
 
 /** One width scope for both transcript hosts. Layout stays live during a drag,
  * but a height may enter the settled cache only when BOTH the pane and its
@@ -203,15 +238,32 @@ export function useTranscriptWidth() {
   const [scroller, bindScroller] = useState<HTMLDivElement | null>(null)
   const [widthBucket, setWidthBucket] = useState(() =>
     bucketWidth(typeof window !== 'undefined' ? window.innerWidth : 944))
+  // Set once the pane's width has been read for this element; until then the
+  // follow-up effect below has nothing to compare against.
+  const [measured, setMeasured] = useState<HTMLDivElement | null>(null)
   useLayoutEffect(() => {
     if (!scroller) return
     const measure = () => setWidthBucket(bucketWidth(scroller.clientWidth))
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
+    if (typeof ResizeObserver === 'undefined') { measure(); setMeasured(scroller); return }
     let timer: ReturnType<typeof setTimeout> | undefined
+    // The first width comes from the observer's first delivery, after the
+    // frame's layout, for the same reason as `usePaneWidthProperty`.
+    let first = true
+    // Settle only on a width the table width has been published at, so the
+    // swap commit can measure and its reseed holds the reader. WebKit can lay
+    // out a new width before any observer callback reports and publishes it,
+    // and a held panel slide publishes at its end with no callback after it.
+    // Nor while a form switch waits for its update: the old form at the new
+    // viewport is a width the pane leaves when the update lands, so the
+    // whole switch stays one transition for the virtualizer's hold.
+    const settle = () => {
+      if (!layoutFormChangePending() && publishedBucket(scroller) === bucketWidth(scroller.clientWidth)) measure()
+      else timer = setTimeout(settle, WIDTH_SETTLE_MS)
+    }
     const observer = new ResizeObserver(() => {
+      if (first) { first = false; measure(); setMeasured(scroller); return }
       clearTimeout(timer)
-      timer = setTimeout(measure, WIDTH_SETTLE_MS)
+      timer = setTimeout(settle, WIDTH_SETTLE_MS)
     })
     observer.observe(scroller)
     return () => {
@@ -219,13 +271,21 @@ export function useTranscriptWidth() {
       clearTimeout(timer)
     }
   }, [scroller])
+  // The pane can move on between the settle and the commit (a sidebar sliding
+  // back in): move to the width the rows show before this commit paints.
+  useLayoutEffect(() => {
+    if (!scroller || measured !== scroller) return
+    const pane = bucketWidth(scroller.clientWidth)
+    if (pane !== widthBucket && publishedBucket(scroller) === pane) setWidthBucket(pane)
+  }, [scroller, widthBucket, measured])
   // No bound element means no settled scope to measure against.
   const canMeasure = useCallback(() => {
-    if (!scroller || scroller.clientWidth <= 0) return false
-    const published = Number.parseFloat(scroller.style.getPropertyValue(PANE_WIDTH_PROPERTY))
-    return bucketWidth(scroller.clientWidth) === widthBucket && bucketWidth(published) === widthBucket
-  }, [scroller, widthBucket])
-  return { widthBucket, canMeasure, bindScroller }
+    // Before the first width read there is no settled scope yet, and asking
+    // `clientWidth` here would force the layout that read waits for.
+    if (!scroller || measured !== scroller || scroller.clientWidth <= 0) return false
+    return bucketWidth(scroller.clientWidth) === widthBucket && publishedBucket(scroller) === widthBucket
+  }, [scroller, widthBucket, measured])
+  return { widthBucket, canMeasure, bindScroller, scroller }
 }
 
 export interface TranscriptVirtWiring {
@@ -245,10 +305,9 @@ export default function TranscriptScrollShell({
   scrollerRef,
   onScroll,
   virt,
-  loadingOlder,
-  spinnerNearTop,
   scrollerStyle,
   headerSpacer = true,
+  announcement,
   aboveRows,
   belowRows,
   onScrollerElement,
@@ -258,12 +317,6 @@ export default function TranscriptScrollShell({
   scrollerRef: React.MutableRefObject<HTMLDivElement | null>
   onScroll: () => void
   virt: TranscriptVirtWiring
-  loadingOlder: boolean
-  /** Whether the reader is still near the top, where the header-pinned loading
-   *  overlay belongs. Omitted (undefined) means "always show it" — the overlay
-   *  has zero layout footprint, so a host that does not track this cannot be
-   *  hurt by it. */
-  spinnerNearTop?: boolean
   /** Host-owned geometry merged onto the scroller (e.g. the fade-band clearance padding). */
   scrollerStyle?: React.CSSProperties
   /** Reserve the main chat's overlay-header band (h-16) above the rows. On by
@@ -271,6 +324,14 @@ export default function TranscriptScrollShell({
    *  its own title bar (a split pane, the side panel, an embed) turns it off;
    *  its padding travels through `scrollerStyle` instead. */
   headerSpacer?: boolean
+  /** Text for the transcript's one live region, spoken politely when it
+   *  changes. The scroller itself cannot carry `aria-live` (see the element
+   *  below), so a host announcing a settled message passes its text here.
+   *  Empty or omitted stays silent, which is what a host does while a turn is
+   *  still streaming. The host also owns RELEASING it: the text is a second
+   *  copy of the message in the DOM, so leaving it set puts the newest reply
+   *  ahead of the whole transcript in browse order. */
+  announcement?: string
   /** Page content above the rows (the earlier-messages paging bar). */
   aboveRows?: React.ReactNode
   /** Page content below the rows (footer, survey, tail spacer). */
@@ -333,35 +394,31 @@ export default function TranscriptScrollShell({
         overscrollBehavior: 'contain',
       } as React.CSSProperties}
       aria-label={i18nT('pages.chatPage.chat_messages')}
-      aria-live="polite"
+      // DELIBERATELY NOT a live region. A live region announces the subtree
+      // that changed under it, and the rows under this element are
+      // virtualized: VirtualTranscript drops every unmounted row (`if
+      // (!vi.mounted) return null`), so ordinary scrolling inserts and removes
+      // real DOM here. To a screen reader those insertions are
+      // indistinguishable from a new message, so `aria-live` on this element
+      // re-announced rows the reader had already heard every time the window
+      // moved, and re-announced a streaming row on each flush. `aria-relevant`
+      // cannot separate the two cases, because both are additions. New
+      // messages are announced by the one stable live region below, which
+      // windowing never remounts; the label survives for the focus handoff
+      // that lands on this element.
       onScroll={onScroll}
     >
+      {/* The transcript's ONLY live region. Kept outside `children` so the
+          virtualizer can never unmount and remount it — a remount would
+          re-announce text already spoken. `aria-atomic` so a host swapping one
+          settled message for the next reads as one utterance rather than a
+          diff of the two. */}
+      <TranscriptLiveRegion announcement={announcement ?? ''} />
       {/* Header spacer */}
       {headerSpacer && <div className="h-16" />}
       {aboveRows}
       {/* Top sentinel: drives upward window expansion via virtualizer's IO. */}
       <div ref={virt.topSentinelRef} aria-hidden style={{ height: 1 }} />
-      {/* top-16 matches the h-16 header spacer above, so the spinner clears the
-          overlay header instead of sitting under it.
-          overflow-anchor:none so appearing/vanishing here cannot become the
-          browser's scroll anchor and jump the list mid-fetch. */}
-      {loadingOlder && spinnerNearTop !== false && (
-        /* ABSOLUTE overlay, not sticky: a sticky element still owns flow
-           space, so mounting/unmounting it on every loadingOlder flip
-           inserted/removed its own ~32px above the content — measured on the
-           momentum rig as ±32px content twitches for a reader parked at the
-           top, once per landing. An absolute box has zero layout footprint;
-           the transcript never moves. The badge keeps its own background so
-           the glyph stays legible over transcript text it now overlaps.
-           `spinnerNearTop` lets the page hide it once the reader has scrolled
-           away from the top, where an overlay pinned to the header would
-           otherwise float over unrelated content. */
-        <div className="absolute top-16 inset-x-0 z-[1] flex justify-center py-2 pointer-events-none" data-testid="older-messages-loading" role="status" aria-label={i18nT('pages.chatPage.loading_earlier_messages')} style={{ overflowAnchor: 'none' }}>
-          <span className="rounded-full px-2 py-1" style={{ background: 'var(--bg)' }}>
-            <Loader size={16} className="animate-spin text-muted" />
-          </span>
-        </div>
-      )}
       {/* Top spacer — reserves the height of all items above the mounted
           window so the scrollbar stays accurate while only the window
           renders real DOM (keeps fast scroll cheap — O(window) nodes).

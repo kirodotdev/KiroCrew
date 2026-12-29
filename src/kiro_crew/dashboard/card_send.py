@@ -41,8 +41,12 @@ from typing import TYPE_CHECKING, Any
 import yarl
 from aiohttp import web
 
+from kiro_crew import remote_turn
+from kiro_crew.dashboard.prompt_above import PROMPT_ABOVE_SCAN_ROWS, newest_durable_prompt_before
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
+    from kiro_crew.history import ConversationLog
 
 logger = logging.getLogger(__name__)
 
@@ -105,10 +109,13 @@ class card_turn:
 
 
 #: The routes through which a running turn hands work to something that is NOT that turn:
-#: another session (create, fork, send, broadcast, continue, retry, revive), a workflow
-#: run, a task run, a cron job, a nudge loop or a monitor. Each starts a turn or an agent
-#: that reads the thread's trust, or one that nobody marked as a card's. Sub-agents are
-#: refused by the spawn gate itself (``subagent_manager/admission/gate.py``).
+#: another session (create, fork, send, broadcast, continue, retry, revive, run-queued),
+#: a workflow run, a task run, a cron job, a nudge loop, a monitor or a resource
+#: subscription. Each starts a turn or an agent that reads the thread's trust, or one that
+#: nobody marked as a card's. Three start none: set-note puts its text into the session's
+#: next turn, and adopt and handoff change which session manages another, and so who may
+#: start its turns later. Sub-agents are refused by the spawn gate itself
+#: (``subagent_manager/admission/gate.py``).
 #:
 #: Each shape is the path's segments after ``/api/``; ``None`` stands for any one
 #: non-empty segment (an id).
@@ -116,7 +123,19 @@ _DELEGATION_ROUTES: frozenset[tuple[str | None, ...]] = frozenset(
     {
         *(
             ("session-control", verb)
-            for verb in ("create", "fork", "send", "broadcast", "continue", "retry", "revive")
+            for verb in (
+                "create",
+                "fork",
+                "send",
+                "broadcast",
+                "continue",
+                "retry",
+                "revive",
+                "run-queued",
+                "set-note",
+                "adopt",
+                "handoff",
+            )
         ),
         ("workflows", "run"),
         ("workflows", "run_intent"),
@@ -137,6 +156,9 @@ _DELEGATION_ROUTES: frozenset[tuple[str | None, ...]] = frozenset(
         ("monitors",),
         ("monitors", None),
         ("monitors", None, "restart"),
+        ("resource-subscriptions",),
+        ("webhook-connections",),
+        ("webhook-connections", "rotate"),
     }
 )
 _DELEGATION_METHODS = frozenset({"POST", "PUT", "PATCH"})
@@ -202,53 +224,68 @@ async def card_turn_delegation_middleware(request: web.Request, handler: Any) ->
     (:class:`card_turn`), the routes in :data:`_DELEGATION_ROUTES` answer 403: what they
     start would read the thread's trust or run as a turn nobody marked as a card's.
     Every other request, and every request from a session that runs no card turn,
-    passes untouched. Written to the SEL like every other card decision.
+    passes untouched. Written to the SEL like every other card decision. A turn of the
+    owner's remote credential is refused the same routes, also once it has ended.
     """
-    if (
-        request.get("internal_auth") is True
-        and is_delegation_route(request.method, request.path)
-        and card_turn_seen(request, request.headers.get("X-Session-Key", "").strip())
-    ):
-        refusal = _refuse(
-            403,
-            "card_turn_delegation_refused",
-            "a turn started by a Dashboard card cannot hand work to another session or job",
-        )
-        _audit(request, None, refusal)
-        return refusal
+    if request.get("internal_auth") is True and is_delegation_route(request.method, request.path):
+        caller = request.headers.get("X-Session-Key", "").strip()
+        refusal = _delegation_refusal(request, caller)
+        if refusal is not None:
+            return refusal
     return await handler(request)
+
+
+def _delegation_refusal(request: web.Request, session_key: str) -> web.Response | None:
+    """The audited 403 when *session_key* runs a card's turn or is a remote credential's
+    (:mod:`kiro_crew.remote_turn`)."""
+    if card_turn_seen(request, session_key):
+        code, who = "card_turn_delegation_refused", "a turn started by a Dashboard card"
+    elif remote_turn.is_turn(session_key):
+        code, who = remote_turn.CODE, "a remote credential's turn"
+    else:
+        return None
+    refusal = _refuse(403, code, f"{who} cannot hand work to another session or job")
+    _audit(request, None, refusal)
+    return refusal
+
+
+def card_turn_queue_refusal(
+    request: web.Request, session_key: str, action: str
+) -> web.Response | None:
+    """The 403 for session-control queue *action* called from a card or remote turn, or ``None``.
+
+    Listing and moving share ``POST /api/session-control/queue``, so its handler asks
+    here with the action the body names. Listing passes this check; a remote turn is then
+    refused by ``authorize_target``. Moving a message decides what another session runs
+    next, so it is refused here, and so is any action added later.
+    """
+    if action == "list":
+        return None
+    return _delegation_refusal(request, session_key)
 
 
 def card_turn_cron_tool_refusal(
     request: web.Request, session_key: str, tool_name: str
 ) -> web.Response | None:
-    """The 403 for cron tool *tool_name* called from a card turn, or ``None``.
+    """The 403 for cron tool *tool_name* called from a card or remote turn, or ``None``.
 
     ``POST /api/crons/tools`` calls this with the tool name it already validated and
     the session it already verified. Reads and stops pass; a tool that schedules,
     runs or re-arms work is refused like any other delegation route.
     """
-    if tool_name in _CARD_TURN_CRON_TOOLS or not card_turn_seen(request, session_key):
+    if tool_name in _CARD_TURN_CRON_TOOLS:
         return None
-    refusal = _refuse(
-        403,
-        "card_turn_delegation_refused",
-        "a turn started by a Dashboard card cannot hand work to another session or job",
-    )
-    _audit(request, None, refusal)
-    return refusal
+    return _delegation_refusal(request, session_key)
 
 
-def latest_user_row_is_card(messages: list[dict]) -> bool:
-    """Whether the newest user row in *messages* is a Dashboard card's.
+def older_request_is_card(conv_log: ConversationLog, key: str, before: int) -> bool | None:
+    """Whether the newest request among *key*'s saved rows ``[0, before)`` is a card's.
 
-    Continue and retry re-run "the user's most recent request"; when that request is a
-    card's, the re-run is a card turn too.
+    For a window a long turn has pushed its request out of. BLOCKING. None when no request
+    is found within ``PROMPT_ABOVE_SCAN_ROWS`` rows.
     """
-    for row in reversed(messages):
-        if row.get("role") == "user":
-            return (row.get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True
-    return False
+    found = newest_durable_prompt_before(conv_log, key, before, budget=PROMPT_ABOVE_SCAN_ROWS)
+    return None if found is None else (found[1].get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True
 
 
 def card_turn_running(session_key: str) -> bool:
@@ -308,10 +345,21 @@ def card_turn_text(text: str) -> str:
     redaction any non-human origin gets (credential-shaped runs and exfiltration
     URLs), once, before the tag is added. The row is stored and served as a user
     row, which is otherwise exempt.
+
+    Hidden characters (zero-width, BOM, bidi controls, TAG characters) are
+    stripped first, so redaction sees the cleaned text and a split credential
+    still matches.
+
+    shortcut: emoji TAG flags (England, Scotland, Wales) show as a plain black
+    flag, as on every other sanitized path. A future carve-out may keep only the
+    exact RGI flag sequences ``gbeng``, ``gbsct`` and ``gbwls``, never a TAG
+    range (TAG characters spell hidden ASCII a model reads), and it belongs in
+    the shared sanitizer, not here.
     """
     from kiro_crew.dashboard.chat_handlers import queued_text_for_display
+    from kiro_crew.validation import strip_hidden_unicode
 
-    return CARD_TURN_PREFIX + queued_text_for_display(text, user_origin=False)
+    return CARD_TURN_PREFIX + queued_text_for_display(strip_hidden_unicode(text), user_origin=False)
 
 
 def _refuse(
@@ -413,6 +461,31 @@ def _audit(request: web.Request, slot: "_ChatSlot | None", refusal: web.Response
         logger.debug("card send audit failed", exc_info=True)
 
 
+def caller_refusal(request: web.Request) -> web.Response | None:
+    """The 403 for a caller that is not the owner's own dashboard, or ``None``."""
+    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+
+    if request.get("app", "") or not is_owner_dashboard_request(request):
+        return _refuse(
+            403, "card_origin_not_allowed", "only the owner's dashboard can send as a card"
+        )
+    return None
+
+
+def card_caller_refusal(request: web.Request) -> web.Response | None:
+    """The refusal for a caller that may not send as a card at all, or ``None``.
+
+    Judges the caller alone, so ``POST /api/chat`` runs it before it names, loads or
+    reads the thread the body names: a refused caller gets one answer whatever state
+    that thread is in. A refusal is written to the SEL; a pass is not, because
+    :func:`card_send_refusal` still decides, and records, the whole send.
+    """
+    refusal = caller_refusal(request)
+    if refusal is not None:
+        _audit(request, None, refusal)
+    return refusal
+
+
 async def card_send_refusal(
     request: web.Request, state: Any, slot: "_ChatSlot | None", message: str
 ) -> web.Response | None:
@@ -431,13 +504,10 @@ async def _decide(
     request: web.Request, state: Any, slot: "_ChatSlot | None", message: str
 ) -> web.Response | None:
     from kiro_crew.config import KiroCrewConfig
-    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
     from kiro_crew.members import DM_SLOT_KEY_PREFIX, DM_SLOT_MODE, read_dm_binding_for_slot
 
-    if request.get("app", "") or not is_owner_dashboard_request(request):
-        return _refuse(
-            403, "card_origin_not_allowed", "only the owner's dashboard can send as a card"
-        )
+    if (refusal := caller_refusal(request)) is not None:
+        return refusal
     if slot is None or slot.mode != DM_SLOT_MODE or not slot.key.startswith(DM_SLOT_KEY_PREFIX):
         return _refuse(
             403, "card_target_invalid", "a card can only send into a crewmate's own thread"

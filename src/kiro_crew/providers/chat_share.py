@@ -14,9 +14,10 @@ provider exists, and handed to ``AcpSessionProvider`` as ``runtime_lease``.
 
 Four inputs a running process cannot shed are read before the acquisition and
 RE-READ after it: the agent spec generation, the account era, the governed
-sandbox tier and the SSH_AUTH_SOCK-forwarding consent. On codex the account era is
-the codex credential file (:func:`codex_spawn_identity`), because codex-acp signs
-in on its own and never reads Kiro's sign-in. The acquisition is not
+sandbox tier and the SSH_AUTH_SOCK-forwarding consent. On codex and claude the
+account era is the harness's own sign-in (:func:`codex_spawn_identity`,
+:func:`claude_spawn_identity`), because each signs in on its own and never reads
+Kiro's sign-in. The acquisition is not
 instantaneous (a same-key arrival waits out a founding spawn), so a revocation, a
 sign-in to another account, a raised floor or a revoked consent landing in that
 window would otherwise place this session on a process started under the older
@@ -45,7 +46,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew.acp.chat_runtime_sharing import (
-    TOOL_SURFACE_FIELDS,
     ChatRuntimeKey,
     agent_pins_tool_surface,
     agent_spawns_native_subagents,
@@ -55,12 +55,20 @@ from kiro_crew.acp.chat_runtime_sharing import (
     chat_runtime_sharing_harness_enabled,
     chat_sharing_ineligible_reason,
     kas_chat_sharing_ready,
+    keys_tool_surface,
     member_scope_of,
     per_session_fields,
     share_tree_root_of,
 )
 from kiro_crew.acp.runtime import AcpRuntimeError
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_CODEX,
+    ACP_BACKEND_DEEPSEEK,
+    ACP_BACKEND_GOOSE,
+    ACP_BACKEND_KAS,
+    codex_external_sandbox_enabled,
+)
 from kiro_crew.agent_sdk.codex_transcripts import codex_home
 from kiro_crew.metrics.chat_runtime_share import record_placed, record_refused
 from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP, RUNTIME_OWNERSHIP, Acquisition
@@ -75,6 +83,26 @@ logger = logging.getLogger(__name__)
 #: shortcut: never pruned; one entry per distinct codex sign-in this gateway
 #: process has seen, which stays a handful. Prune if sign-ins ever churn.
 _CODEX_ERA_TOKENS: dict[str, str] = {}
+
+#: :func:`goose_spawn_identity`'s random token per provider and credential set seen
+#: by this process. shortcut: never pruned, like ``_CODEX_ERA_TOKENS``; one entry per
+#: distinct key rotation, which stays a handful. Prune if rotations ever churn.
+_GOOSE_ERA_TOKENS: dict[str, str] = {}
+
+#: Endings of the environment names a goose provider reads its credential from
+#: (``OPENAI_API_KEY``, ``DATABRICKS_TOKEN``, ``AWS_SECRET_ACCESS_KEY``,
+#: ``AWS_PROFILE`` and the like): goose looks a secret up in the environment first.
+_GOOSE_CREDENTIAL_ENDINGS = ("_KEY", "_KEY_ID", "_TOKEN", "_SECRET", "_PROFILE")
+
+#: The environment names goose locates its home from: config, data (sessions) and
+#: state directories.
+_GOOSE_HOME_VARIABLES = (
+    "GOOSE_PATH_ROOT",
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+)
 
 
 def _codex_jwt_claim_user(jwt: object) -> str:
@@ -156,6 +184,355 @@ def codex_spawn_identity(env_overrides: Mapping[str, str] | None = None) -> str:
     return "codex:" + token
 
 
+#: :func:`claude_spawn_identity`'s random token per sign-in seen by this process.
+#: shortcut: never pruned, as :data:`_CODEX_ERA_TOKENS`; prune if sign-ins churn.
+_CLAUDE_ERA_TOKENS: dict[str, str] = {}
+
+#: Prefixes of the environment variables that choose how a claude process signs in:
+#: Anthropic's API (``ANTHROPIC_*``), Claude Code's own switches and token
+#: (``CLAUDE_CODE_*``, ``CLAUDE_CODE_OAUTH_TOKEN`` among them, the namespace the
+#: sandbox passes to claude children), and Bedrock's AWS identity (``AWS_*``).
+_CLAUDE_CREDENTIAL_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_", "AWS_")
+#: Vertex AI's region and credential, which carry no common prefix.
+_CLAUDE_CREDENTIAL_ENV = ("CLOUD_ML_REGION", "GOOGLE_APPLICATION_CREDENTIALS")
+
+
+def claude_spawn_identity(
+    environ: Mapping[str, str] | None = None,
+    env_overrides: Mapping[str, str] | None = None,
+) -> str:
+    """The account era of a claude start: which Claude Code sign-in a new process uses.
+
+    claude-agent-acp signs in through Claude Code, never from Kiro's sign-in, so the
+    Kiro era says nothing about a claude process and is empty for a claude-only
+    operator. Claude Code records the signed-in account as ``oauthAccount`` in its
+    global config, ``.claude.json`` in ``$CLAUDE_CONFIG_DIR`` (``~/.claude.json``
+    when unset), on every platform, including macOS where the token itself sits in
+    the keychain. The era names that account's ids, so a sign-in to another account
+    founds a new process instead of joining one holding the old token.
+
+    Not ``.credentials.json``: Claude Code rewrites that file on every token refresh
+    and every MCP server sign-in, so its digest moved between two chats a few
+    seconds apart and no chat ever joined another.
+
+    The environment the process inherits is part of it: an API key, a token, a base
+    URL or a cloud provider and its identity (:data:`_CLAUDE_CREDENTIAL_ENV_PREFIXES`,
+    :data:`_CLAUDE_CREDENTIAL_ENV`), read from the gateway's own environment with the
+    start's ``extra_env`` (*env_overrides*) over it. A running gateway changes that
+    environment when an edited ``.env`` is applied (``config/live.py``), so a new
+    chat after the edit founds a new process instead of joining one holding the old
+    credential. A config file that exists but cannot be read or parsed is ``""``,
+    which the placement turns into a key nothing can match: fail closed.
+    """
+    env = {**(os.environ if environ is None else environ), **(env_overrides or {})}
+    config_dir = env.get("CLAUDE_CONFIG_DIR")
+    path = Path(config_dir) / ".claude.json" if config_dir else Path.home() / ".claude.json"
+    try:
+        data = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        data = None
+    except (OSError, ValueError):
+        return ""
+    account = data.get("oauthAccount") if isinstance(data, dict) else None
+    signed_in: list[Any] | str
+    if isinstance(account, dict):
+        signed_in = [account.get("accountUuid"), account.get("organizationUuid")]
+    elif data is not None:
+        signed_in = "no-account"
+    else:
+        signed_in = "no-config"
+    credentials = sorted(
+        (name, value)
+        for name, value in env.items()
+        if name.startswith(_CLAUDE_CREDENTIAL_ENV_PREFIXES) or name in _CLAUDE_CREDENTIAL_ENV
+    )
+    stable = json.dumps([str(path), signed_in, credentials])
+    # A random token per distinct sign-in, as codex's: equal within this process,
+    # and carrying nothing of a key that could be guessed against.
+    token = _CLAUDE_ERA_TOKENS.get(stable)
+    if token is None:
+        token = _CLAUDE_ERA_TOKENS.setdefault(stable, secrets.token_hex(16))
+    return "claude:" + token
+
+
+def _self_signed_era(backend: str, env_overrides: Mapping[str, str] | None = None) -> str | None:
+    """The account era of a harness that signs in on its own, or None for one that
+    reads Kiro's sign-in. *env_overrides* is the start's ``extra_env``, which can
+    move codex's home and carry claude's credential variables. Looked up by name at call time, so a patch of either reader
+    reaches it."""
+    if backend == ACP_BACKEND_CODEX:
+        return codex_spawn_identity(env_overrides)
+    if backend == ACP_BACKEND_CLAUDE:
+        return claude_spawn_identity(env_overrides=env_overrides)
+    if backend == ACP_BACKEND_GOOSE:
+        return goose_spawn_identity(env_overrides=env_overrides)
+    if backend == ACP_BACKEND_DEEPSEEK:
+        return deepseek_spawn_identity(env_overrides=env_overrides)
+    return None
+
+
+#: The most bytes of one dsh or goose config file an era reads. The parse is
+#: linear in the bytes taken, so this bounds it; a larger file reads as one that
+#: cannot be read.
+_HARNESS_CONFIG_MAX_BYTES = 256 * 1024
+
+
+def _load_harness_config(path: Path) -> Any:
+    """The YAML document in the dsh or goose config file at *path*. Blocking file IO.
+
+    Another program writes these files. Only a regular file is opened, at most
+    ``_HARNESS_CONFIG_MAX_BYTES`` of it is taken, and it is loaded with
+    :class:`~kiro_crew.yaml_safe.NoAliasSafeLoader`, which refuses an alias and a
+    collection nested past its cap, so the value is a tree no larger than the file.
+
+    Raises ``FileNotFoundError`` for an absent file; ``OSError`` for one that cannot
+    be read, is not a regular file or is over the cap; ``UnicodeDecodeError``; and
+    ``yaml.YAMLError``. Both eras answer each of the last three as unreadable.
+    """
+    from kiro_crew.bounded_read import bounded_read_regular_file
+    from kiro_crew.yaml_safe import NoAliasSafeLoader
+
+    # One byte past the cap, so "at the cap" and "over it" differ by the length read.
+    raw = bounded_read_regular_file(str(path), _HARNESS_CONFIG_MAX_BYTES + 1)
+    if len(raw) > _HARNESS_CONFIG_MAX_BYTES:
+        raise OSError(f"{path.name} is over the {_HARNESS_CONFIG_MAX_BYTES}-byte read cap")
+    loader = NoAliasSafeLoader(raw.decode("utf-8"))
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
+#: :func:`deepseek_spawn_identity`'s random token per credential set seen by this
+#: process. shortcut: never pruned, like ``_CODEX_ERA_TOKENS``; one entry per vault
+#: write of a mapped key, which stays a handful. Prune if rotations ever churn.
+_DEEPSEEK_ERA_TOKENS: dict[str, str] = {}
+
+#: The provider-key name dsh's own DeepSeek route reads by default.
+_DEEPSEEK_DEFAULT_KEY_ENV = "DEEPSEEK_API_KEY"
+
+#: The non-secret config files of a dsh home that can name another key variable
+#: (``apiKeyEnv``): the home layer and the ACP profile's own layers.
+_DSH_CONFIG_FILES = (
+    "cordis.patch.yml",
+    "profiles/acp/cordis.patch.yml",
+    "profiles/acp/cordis.yml",
+)
+
+
+def _dsh_home(env: Mapping[str, str]) -> Path | None:
+    """The dsh home a child launched with *env* reads, or None when it cannot be named.
+
+    ``.dsh`` under ``HOME``, else under the OS home when ``HOME`` is unset, as on Windows.
+    """
+    home = env.get("DSH_HOME")
+    if home:
+        path = Path(home)
+        return path if path.is_absolute() else None
+    user_home = env.get("HOME")
+    if user_home is not None:
+        return Path(user_home) / ".dsh" if user_home else None
+    try:
+        return Path.home() / ".dsh"
+    except (RuntimeError, KeyError):
+        return None
+
+
+def _dsh_key_env_names(home: Path) -> set[str] | None:
+    """Every provider-key variable name dsh's config under *home* reads, or None.
+
+    ``DEEPSEEK_API_KEY`` plus each ``apiKeyEnv`` the home and ACP profile layers
+    name. Only the config layers are read, never ``.credentials.yaml`` or ``.env``.
+    A layer that exists but cannot be read or parsed is None: fail closed. So is
+    one :func:`_load_harness_config` refuses: a YAML alias, nesting past the
+    loader's cap, a file over the read cap, or anything but a regular file.
+    """
+    import yaml  # type: ignore[import-untyped]
+
+    names = {_DEEPSEEK_DEFAULT_KEY_ENV}
+
+    def _walk(node: object, depth: int) -> None:
+        if depth > 32:
+            return
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "apiKeyEnv" and isinstance(value, str) and value:
+                    names.add(value)
+                else:
+                    _walk(value, depth + 1)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item, depth + 1)
+
+    for relative in _DSH_CONFIG_FILES:
+        try:
+            data = _load_harness_config(home / relative)
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            return None
+        _walk(data, 0)
+    return names
+
+
+def deepseek_spawn_identity(
+    environ: Mapping[str, str] | None = None,
+    env_overrides: Mapping[str, str] | None = None,
+) -> str:
+    """The account era of a deepseek start: which provider key a new process holds.
+
+    dsh never reads Kiro's sign-in. Crew hands it its provider key from Crew's own
+    vault (``agent.deepseek_env``: variable name -> ``secret://`` reference), and
+    both of dsh's own credential files stay masked. The era names the dsh home, the
+    mapping, and the vault REVISION of each referenced secret
+    (:meth:`SecretVault.list_items`): read from the store in the clear, without
+    decrypting, and changed by every write. So a rotated key, a remapped name or
+    another home founds a new process instead of joining one that holds the old
+    key, and the key itself is never read here.
+
+    A key the child would take from its inherited environment instead (a variable
+    dsh reads -- ``DEEPSEEK_API_KEY`` or any ``apiKeyEnv`` the home's config names --
+    that the mapping does not set) is ``""``: its rotation cannot be told without
+    reading it, so such a chat never shares. So is a mapping Crew would refuse, a
+    home that cannot be named, and a config or vault that cannot be read. The
+    placement turns ``""`` into a key nothing can match: fail closed.
+
+    With no *environ*, the environment dsh is launched with: the gateway's, under
+    ``agent.env``. *env_overrides* is the start's ``extra_env``, over either.
+    """
+    from kiro_crew.acp.harness.deepseek import _validate_deepseek_env_mapping
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX
+    from kiro_crew.secrets import SecretVault
+    from kiro_crew.secrets.items import parse_reference
+
+    if environ is None:
+        from kiro_crew.acp.agent_env import agent_env_overlay
+
+        env: dict[str, str] = {**os.environ, **agent_env_overlay()}
+    else:
+        env = dict(environ)
+    env.update(env_overrides or {})
+    home = _dsh_home(env)
+    if home is None:
+        return ""
+    key_names = _dsh_key_env_names(home)
+    if key_names is None:
+        return ""
+    try:
+        mapping = dict(KiroCrewConfig.load().agent.deepseek_env)
+        if mapping:
+            _validate_deepseek_env_mapping(mapping)
+    except (OSError, ValueError):
+        return ""
+    if any(env.get(name) for name in key_names - set(mapping)):
+        return ""
+    revisions: list[tuple[str, str]] = []
+    if mapping:
+        try:
+            stored = {
+                row["name"]: row["revision"] for row in SecretVault(config_dir()).list_items()
+            }
+        except (OSError, ValueError):
+            return ""
+        for ref in sorted(mapping.values()):
+            name, _field = parse_reference(ref[len(SECRET_URI_PREFIX) :])
+            revision = stored.get(name)
+            if revision is None:
+                return ""
+            revisions.append((name, revision))
+    stable = json.dumps([str(home), sorted(mapping.items()), revisions])
+    # A random token per distinct value, as codex does: equal within this process,
+    # and carrying nothing of the vault entry.
+    token = _DEEPSEEK_ERA_TOKENS.get(stable)
+    if token is None:
+        token = _DEEPSEEK_ERA_TOKENS.setdefault(stable, secrets.token_hex(16))
+    return "deepseek:" + token
+
+
+def goose_spawn_identity(
+    environ: Mapping[str, str] | None = None,
+    env_overrides: Mapping[str, str] | None = None,
+) -> str:
+    """The account era of a goose start: which model provider a new process talks to.
+
+    goose never reads Kiro's sign-in. It resolves its provider from
+    ``GOOSE_PROVIDER`` (the environment over its ``config.yaml``) and the provider's
+    endpoint from that provider's ``*_HOST`` keys; its key comes from the
+    environment first, else the system keyring or ``secrets.yaml``. The era names
+    the goose home, the provider, those hosts and the credential the environment
+    hands the child, so another home, provider or endpoint, or a rotated
+    environment key, founds a new process instead of joining one that holds the
+    old one.
+
+    Not the whole ``config.yaml`` and not ``secrets.yaml``: goose writes config keys
+    (the last model chosen among them) while it runs, and a token refresh rewrites
+    the secrets, so a digest of either would move between two chats and no chat
+    would ever join another.
+
+    A config that cannot be read or parsed, or no provider at all, is ``""``,
+    which the placement turns into a key nothing can match: fail closed. So is a
+    config :func:`_load_harness_config` refuses: a YAML alias, nesting past the
+    loader's cap, a file over the read cap, or anything but a regular file.
+
+    With no *environ*, the environment goose is launched with: the gateway's, under
+    ``agent.env`` (which can name the provider, and which a chat's child takes).
+    *env_overrides* is the start's ``extra_env``, over either.
+    """
+    import yaml  # type: ignore[import-untyped]
+
+    from kiro_crew.acp.harness.goose import goose_config_dir
+
+    if environ is None:
+        from kiro_crew.acp.agent_env import agent_env_overlay
+
+        env: dict[str, str] = {**os.environ, **agent_env_overlay()}
+    else:
+        env = dict(environ)
+    env.update(env_overrides or {})
+    path = goose_config_dir(env) / "config.yaml"
+    try:
+        data = _load_harness_config(path)
+    except FileNotFoundError:
+        data = {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return ""
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return ""
+    provider = env.get("GOOSE_PROVIDER") or data.get("GOOSE_PROVIDER")
+    if not isinstance(provider, str) or not provider:
+        return ""
+    # Every endpoint key goose could read, from the file and the environment alike,
+    # the environment winning as goose resolves it. An unrelated ``*_HOST`` in the
+    # environment only makes the key stricter.
+    host_keys = {key for key in (*data, *env) if isinstance(key, str) and key.endswith("_HOST")}
+    hosts = sorted((key, str(env.get(key) or data.get(key))) for key in host_keys)
+    # The credential the child inherits from the environment, where goose looks a
+    # secret up first: a running gateway changes it (``config/live.py`` applies an
+    # edited ``.env`` key), and a running child keeps the old one, so a rotated key
+    # founds a new process instead of joining one holding the revoked key. An
+    # unrelated variable with such an ending only makes the key stricter.
+    creds = sorted(
+        (key, value) for key, value in env.items() if key.endswith(_GOOSE_CREDENTIAL_ENDINGS)
+    )
+    # Which goose home the child runs on: the resolved config path, and the
+    # variables goose finds its data and state directories from (its session store
+    # among them). A live ``.env`` reload can move any of them, and a running child
+    # keeps the old home, so another home founds a new process.
+    homes = [(key, env.get(key, "")) for key in _GOOSE_HOME_VARIABLES]
+    stable = json.dumps([str(path), homes, provider, hosts, creds])
+    # A random token per distinct value, as codex does: the era only has to be equal
+    # within this process, and a random token carries nothing of the key, so no
+    # digest of an API key exists to be guessed against.
+    token = _GOOSE_ERA_TOKENS.get(stable)
+    if token is None:
+        token = _GOOSE_ERA_TOKENS.setdefault(stable, secrets.token_hex(16))
+    return "goose:" + token
+
+
 #: How many placements a start makes while a keyed input keeps moving between the
 #: read and the acquisition. Small on purpose: an input still moving after this
 #: many rounds is being rewritten continuously, and the last round founds this
@@ -195,6 +572,21 @@ async def _kill_stranded(runtime: AcpRuntime | None, reason: str) -> None:
         logger.debug("chat runtime sharing: stranded-runtime kill failed", exc_info=True)
 
 
+def _names_owner(tree: Path, pid: int) -> bool:
+    """Does *tree*'s owner marker, read back the way the sweep reads it, name *pid*?
+
+    ``adopt_owner`` answers ``"recorded"`` without writing when the tree has no
+    marker, so its answer alone does not show the sweep will see *pid*.
+    """
+    from kiro_crew import agent_scratch
+
+    try:
+        pids = agent_scratch._read_owner_pids(tree / agent_scratch.OWNER_FILENAME)
+    except (OSError, ValueError, agent_scratch.ScratchBoundaryError):
+        return False
+    return pid in pids
+
+
 class ChatSharePlacement:
     """One eligible chat start's placement: its key, its lease, and whether it joined."""
 
@@ -217,10 +609,11 @@ class ChatSharePlacement:
         forward_ssh: bool,
         agent_env: dict[str, str] | None = None,
         kas_telemetry: bool = True,
+        codex_external_sandbox: bool = False,
         tree_root: str = "",
         member_scope: tuple[str, str] = ("", ""),
         tool_surface_pinned: bool = False,
-        codex_era: str | None = None,
+        harness_era: str | None = None,
     ) -> None:
         self._provider = provider
         # The sharing scope, read once at this start: sessions share only inside
@@ -234,9 +627,13 @@ class ChatSharePlacement:
         self._keys_spec = tool_surface_pinned or "spec_generation" not in per_session_fields(
             provider._client.backend
         )
-        # codex reads its own credential, never Kiro's, so its era is the codex
-        # one (:func:`codex_spawn_identity`), read and re-read in place of Kiro's.
-        self._codex_era = codex_era is not None
+        # codex and claude read their own credential, never Kiro's, so their era is
+        # their own (:func:`_self_signed_era`), read and re-read in place of Kiro's.
+        self._self_signed_backend = (
+            str(getattr(getattr(provider, "_client", None), "backend", "") or "")
+            if harness_era is not None
+            else ""
+        )
         # ``agent.env`` as this start read it: a child takes it at spawn and never
         # re-reads it, so a saved change must found a new process rather than join
         # one that carries the old values. A founding spawn launches with this same
@@ -246,6 +643,9 @@ class ChatSharePlacement:
         # takes it once at ``initialize``, so a founding spawn sends this same value
         # (``spawn_kas_telemetry``) and a process always carries what its key says.
         self._kas_telemetry = kas_telemetry
+        # The codex sandbox setting. Codex takes it once at spawn, so a founding spawn uses
+        # this same value (``spawn_codex_external_sandbox``).
+        self._codex_external_sandbox = codex_external_sandbox
         self._work_dir = work_dir
         self._agent = agent
         self._sandbox_mode = sandbox_mode
@@ -265,8 +665,8 @@ class ChatSharePlacement:
         # this start, which no other key can equal, so the session founds its
         # own process. The confirm compares raw against raw.
         self._raw_era = (
-            codex_era
-            if codex_era is not None
+            harness_era
+            if harness_era is not None
             else str(getattr(provider, "pre_spawn_identity", "") or "")
         )
         self._era = self._raw_era or f"unverified-{uuid.uuid4().hex}"
@@ -281,17 +681,17 @@ class ChatSharePlacement:
         self.key = self._build_key()
 
     def _build_key(self) -> ChatRuntimeKey:
-        """This session's key from the state as it stands NOW (the scratch tree can move)."""
+        """This session's key from the state as it stands NOW."""
         p = self._provider
         return ChatRuntimeKey.build(
             work_dir=self._work_dir,
             agent=self._agent,
             sandbox_mode=self._sandbox_tier,
+            spawn_sandbox_mode=self._sandbox_mode,
             extra_env=self._extra_env,
             acp_backend=p._client.backend,
             tool_search=p._tool_search_settings(),
             memory_mode=p.memory_mode,
-            shared_scratch=p._shared_scratch,
             mcp_gateway_overlay=self._overlay,
             mcp_gateway_socket=self._socket,
             model=self._model,
@@ -303,6 +703,7 @@ class ChatSharePlacement:
             harness_pin=getattr(p, "_harness_pin", "") or "",
             agent_env=self._agent_env,
             kas_telemetry=self._kas_telemetry,
+            codex_external_sandbox=self._codex_external_sandbox,
             tree_root=self._tree_root,
             member_id=self._member_scope[0],
             memory_store=self._member_scope[1],
@@ -322,12 +723,16 @@ class ChatSharePlacement:
         """The telemetry opt-out a founding KAS spawn sends: the one keyed on."""
         return self._kas_telemetry
 
+    def spawn_codex_external_sandbox(self) -> bool | None:
+        """The codex sandbox setting a founding spawn uses: the one keyed on, else fresh."""
+        return self._codex_external_sandbox if self.joinable else None
+
     def spawn_forward_ssh(self) -> bool | None:
         """The forwarding request a founding spawn uses: frozen on a joinable key, else fresh."""
         return self._forward_ssh if self.joinable else None
 
-    async def _read_confirmation(self) -> tuple[str, str, str, bool, bool]:
-        """Re-read the five unsheddable inputs after the acquisition."""
+    async def _read_confirmation(self) -> tuple[str, str, str, bool, bool, bool]:
+        """Re-read the six unsheddable inputs after the acquisition."""
         from kiro_crew.kiro_prerequisite import pre_spawn_identity
         from kiro_crew.sandbox import _forward_ssh_auth_sock, effective_sandbox_mode
 
@@ -336,43 +741,28 @@ class ChatSharePlacement:
             if self._keys_spec
             else ""
         )
-        if self._codex_era:
-            era = await asyncio.to_thread(codex_spawn_identity, self._extra_env)
+        if self._self_signed_backend:
+            era = (
+                await asyncio.to_thread(
+                    _self_signed_era, self._self_signed_backend, self._extra_env
+                )
+                or ""
+            )
         elif self._identity_reader is not None:
             era = await pre_spawn_identity(self._identity_reader)
         else:
             era = self._raw_era
         forward = await asyncio.to_thread(_forward_ssh_auth_sock, self._sandbox_mode, ())
         tier = await asyncio.to_thread(effective_sandbox_mode, self._sandbox_mode)
-        telemetry = await asyncio.to_thread(
-            _kas_telemetry_for,
-            self._provider._client.backend,
-            self._work_dir,
-            self._agent_env,
-            self._extra_env,
-        )
-        return generation, era, tier, forward, telemetry
+        telemetry, codex_sandbox = await asyncio.to_thread(self._read_backend_settings)
+        return generation, era, tier, forward, telemetry, codex_sandbox
 
-    def _join_own_tree(self) -> Acquisition | None:
-        """A restarted chat's lease on the live process that still exposes its tree.
-
-        A restart carries the tree its session was recorded in (the resume path's
-        ``recorded_tree``, or the process it last ran on), so its key names that
-        path. The process that founded the group allocated the same tree for
-        itself and keyed none, so a plain key match never finds it and the
-        restart would found a second process on one tree. This joins only a
-        process that exposes the tree AND matches every other field of the key
-        (``shared_scratch`` read as the founder's empty value); anything else
-        leaves the tree in the key, and :meth:`place` founds one that mounts it.
-        """
-        tree = self._provider._shared_scratch
-        if tree is None:
-            return None
-        return RUNTIME_OWNERSHIP.join_on_tree(
-            dataclasses.replace(self.key, shared_scratch=""),
-            Path(tree),
-            self.session_key,
-            cap=self.cap,
+    def _read_backend_settings(self) -> tuple[bool, bool]:
+        """KAS's telemetry and codex's sandbox setting, in one worker call. Blocking."""
+        backend = self._provider._client.backend
+        return (
+            _kas_telemetry_for(backend, self._work_dir, self._agent_env, self._extra_env),
+            _codex_external_sandbox_for(backend),
         )
 
     async def _admit_joiner(self, placed: Acquisition) -> None:
@@ -398,14 +788,60 @@ class ChatSharePlacement:
             )
             raise
 
-    async def place(self, spawn: Callable[[], Awaitable[AcpRuntime]]) -> AcpRuntime:
+    async def place(
+        self,
+        spawn: Callable[[], Awaitable[AcpRuntime]],
+        recorded_scratch: Path | None = None,
+    ) -> AcpRuntime:
+        """Take a lease on a compatible runtime (or found one), then confirm the placement.
+
+        *recorded_scratch* is the directory a resumed chat was recorded in. It is
+        held for the sweep's grace window before the acquisition
+        (:func:`~kiro_crew.agent_scratch.shared_scratch_window`, as a spawn holds
+        a tree it mounts), and a join that does not mount it adopts it at once
+        (:meth:`_keep_unmounted_scratch`).
+        """
+        if recorded_scratch is not None:
+            from kiro_crew import agent_scratch
+
+            await asyncio.to_thread(agent_scratch.shared_scratch_window, recorded_scratch)
+        runtime = await self._place(spawn)
+        try:
+            return await self._keep_unmounted_scratch(recorded_scratch, runtime, spawn)
+        except BaseException:
+            # The lease is already held (``_accept``) and the caller's release
+            # path is not reached from here, so a failure or cancellation in the
+            # owner update releases it, through any cancellation, before it
+            # propagates -- as ``_admit_joiner`` does.
+            lease, self.lease = self.lease, None
+            if lease is not None:
+                await _kill_stranded(
+                    await _settle_release(lease),
+                    "chat runtime sharing: scratch retention cancelled",
+                )
+            raise
+
+    async def _place(self, spawn: Callable[[], Awaitable[AcpRuntime]]) -> AcpRuntime:
         """Take a lease on a compatible runtime (or found one), then confirm the placement."""
+        from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+        if self._tool_surface_pinned and self._agent == MATE_WORKER_AGENT:
+            # The Bot's own file, merged in per session, decides this worker's tool
+            # surface, and no key field observes it.
+            return await self._place_alone(spawn, "the Bot's own file decides this worker's tools")
         for _ in range(_PLACEMENT_ATTEMPTS):
-            placed = self._join_own_tree() or await RUNTIME_OWNERSHIP.acquire(
+            placed = await RUNTIME_OWNERSHIP.acquire(
                 self.key, self.session_key, spawn, cap=self.cap
             )
             try:
-                generation, era, tier, forward, telemetry = await self._read_confirmation()
+                (
+                    generation,
+                    era,
+                    tier,
+                    forward,
+                    telemetry,
+                    codex_sandbox,
+                ) = await self._read_confirmation()
                 # A KAS key carries no spec, so the spec-decided admission (native
                 # subagents, tool surface) is read again here, inside the same
                 # release guard.
@@ -431,6 +867,7 @@ class ChatSharePlacement:
                 and tier == self._sandbox_tier
                 and forward == self._forward_ssh
                 and telemetry == self._kas_telemetry
+                and codex_sandbox == self._codex_external_sandbox
             ):
                 if native:
                     # The spec changed after the admission read in a way that
@@ -446,12 +883,14 @@ class ChatSharePlacement:
                 return self._accept(placed)
             logger.info(
                 "chat runtime sharing: a keyed input moved during placement "
-                "(spec=%s era=%s tier=%s forward=%s telemetry=%s); retrying on the fresh key",
+                "(spec=%s era=%s tier=%s forward=%s telemetry=%s "
+                "codex_sandbox=%s); retrying on the fresh key",
                 not generation_holds,
                 not era_holds,
                 tier != self._sandbox_tier,
                 forward != self._forward_ssh,
                 telemetry != self._kas_telemetry,
+                codex_sandbox != self._codex_external_sandbox,
             )
             await _kill_stranded(
                 await _settle_release(placed.lease),
@@ -463,6 +902,7 @@ class ChatSharePlacement:
             self._sandbox_tier = tier
             self._forward_ssh = forward
             self._kas_telemetry = telemetry
+            self._codex_external_sandbox = codex_sandbox
             self.key = self._build_key()
         return await self._place_alone(
             spawn, f"keyed inputs kept moving across {_PLACEMENT_ATTEMPTS} placements"
@@ -480,13 +920,14 @@ class ChatSharePlacement:
                 agent_spawns_native_subagents, self._work_dir, self._agent, backend
             ):
                 return True
-            if not per_session_fields(backend) & TOOL_SURFACE_FIELDS:
+            if not keys_tool_surface(backend):
                 return False
             return await asyncio.to_thread(
                 agent_pins_tool_surface,
                 self._work_dir,
                 self._agent,
                 self._provider._tool_search_settings(),
+                session_key=self.session_key,
             )
         except Exception:  # noqa: BLE001 - unreadable admission keeps its own process
             return True
@@ -531,20 +972,82 @@ class ChatSharePlacement:
             tree=self.tree_kind,
             backend=self._provider._client.backend,
         )
+        if not placed.joined:
+            _log_why_not_joined(self.key, self.session_key, runtime)
         return runtime
 
-    async def replace_dead(self, spawn: Callable[[], Awaitable[AcpRuntime]]) -> AcpRuntime:
+    async def _keep_unmounted_scratch(
+        self,
+        recorded: Path | None,
+        runtime: AcpRuntime,
+        spawn: Callable[[], Awaitable[AcpRuntime]],
+    ) -> AcpRuntime:
+        """Keep a joiner's recorded scratch directory alive as long as the tree's process.
+
+        A JOINER runs in the process's own directory, so the one it recorded
+        before (a resumed chat's old tree) is not mounted and its record
+        moves to the process's directory. Left alone, that old directory's
+        owner is a process that has exited, and the sweep reclaims it an hour
+        later. The shared process is added as its owner instead
+        (:func:`~kiro_crew.agent_scratch.adopt_owner`), so it lives exactly as
+        long as the tree's process and is then swept by the ordinary rules.
+
+        Runs right after the placement, before any session setup, so the hold
+        :meth:`place` took on the directory covers the gap. The join stands only
+        once the marker is read back naming the shared process. Any other answer
+        -- no marker to join (``"recorded"`` on an unowned tree), a write that
+        failed (``"unwritable"``, ``"stale"``), a planted link (``"refused"``) or
+        a marker this module did not write (``"garbled"``) -- gives up the join,
+        and this session founds its own process, which mounts its directory.
+        """
+        live = getattr(runtime, "work_scratch_dir", None)
+        pid = runtime.pid
+        if not self.joined or not isinstance(recorded, Path) or not isinstance(live, Path):
+            return runtime
+        if pid is None or recorded == live or not await asyncio.to_thread(recorded.is_dir):
+            return runtime
+        from kiro_crew import agent_scratch
+
+        outcome = await asyncio.to_thread(agent_scratch.adopt_owner, recorded, pid)
+        if outcome != "recorded" or not await asyncio.to_thread(_names_owner, recorded, pid):
+            lease, self.lease = self.lease, None
+            if lease is not None:
+                await _kill_stranded(
+                    await _settle_release(lease),
+                    "chat runtime sharing: recorded scratch could not be kept",
+                )
+            return await self._place_alone(
+                spawn,
+                f"session {self.session_key} could not keep its scratch directory "
+                f"{recorded.name!r} on a shared runtime (owner update: {outcome})",
+            )
+        logger.warning(
+            "chat runtime sharing: session %s joined runtime=%s; its earlier scratch "
+            "directory %r is not mounted and stays on disk while that runtime runs "
+            "(owner update: %s)",
+            self.session_key,
+            runtime.pid,
+            recorded.name,
+            outcome,
+        )
+        return runtime
+
+    async def replace_dead(
+        self,
+        spawn: Callable[[], Awaitable[AcpRuntime]],
+        recorded_scratch: Path | None = None,
+    ) -> AcpRuntime:
         """Place again after the runtime died during a resume.
 
         The lease on the corpse is released first, so the table forgets the dead
-        entry, and the key is rebuilt: the provider's scratch tree just moved onto
-        the dead process's. Through the same confirmed placement as the cold start.
+        entry, and the key is rebuilt. Through the same confirmed placement as the
+        cold start.
         """
         if self.lease is not None:
             lease, self.lease = self.lease, None
             await _settle_release(lease)
         self.key = self._build_key()
-        return await self.place(spawn)
+        return await self.place(spawn, recorded_scratch)
 
     async def abandon(self, runtime: AcpRuntime, session_id: str | None) -> None:
         """Undo a start that failed after placement, without ending co-tenants.
@@ -574,6 +1077,43 @@ class ChatSharePlacement:
                 )
 
 
+def _log_why_not_joined(key: ChatRuntimeKey, session_key: str, runtime: object) -> None:
+    """One INFO line naming which key fields keep a founded start off each live process.
+
+    Only field names and whether each side is empty: a key holds paths, env and
+    an account era, none of which belong in a log. A candidate is a live process
+    of the same session tree; with none, the line says so.
+    """
+    try:
+        names = [f.name for f in dataclasses.fields(key)]
+        candidates = [
+            other
+            for other in RUNTIME_OWNERSHIP.live_keys(exclude=runtime)
+            if isinstance(other, ChatRuntimeKey) and other.tree_root == key.tree_root
+        ]
+        if not candidates:
+            logger.info(
+                "chat-runtime-sharing founded: no live process in this tree session=%s",
+                session_key,
+            )
+            return
+        for i, other in enumerate(candidates):
+            diffs = [
+                f"{n}(ours={'empty' if not getattr(key, n) else 'set'},"
+                f"theirs={'empty' if not getattr(other, n) else 'set'})"
+                for n in names
+                if getattr(key, n) != getattr(other, n)
+            ]
+            logger.info(
+                "chat-runtime-sharing founded: differs from candidate %d in %s session=%s",
+                i,
+                ", ".join(diffs) or "nothing (full or closed)",
+                session_key,
+            )
+    except Exception:  # noqa: BLE001 - a diagnostic never fails a placement
+        logger.debug("chat-runtime-sharing: key diff log failed", exc_info=True)
+
+
 def _kas_telemetry_for(
     backend: str, work_dir: str | Path, agent_env: dict[str, str], extra_env: dict[str, str]
 ) -> bool:
@@ -589,6 +1129,37 @@ def _kas_telemetry_for(
         return kiro_cli_telemetry_enabled(work_dir, {**os.environ, **agent_env, **extra_env})
     # Every other backend sends no opt-out at initialize, so all its keys agree.
     return True
+
+
+def _codex_external_sandbox_for(backend: str) -> bool:
+    """``agent.codex_external_sandbox`` for a codex chat; False for other backends. Blocking."""
+    return backend == ACP_BACKEND_CODEX and codex_external_sandbox_enabled()
+
+
+def _seeds_auto_permission_mode(provider: Any, backend: str) -> bool:
+    """Whether this chat's session would start in Claude Code's ``auto`` mode.
+
+    In ``auto`` the backend's classifier approves calls without asking, and only the
+    per-chat client writes the audit record for those calls
+    (``client_tool_events._maybe_audit_unasked_tool_call``), so such a chat keeps its
+    own process.
+    shortcut: give the shared session handle that audit to lift this.
+    """
+    from kiro_crew.acp.types import CC_PERMISSION_MODE_AUTO
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKENDS_SEED_LOCAL_SETTINGS,
+        CC_PERMISSION_MODE_ENV,
+    )
+
+    if backend not in ACP_BACKENDS_SEED_LOCAL_SETTINGS:
+        return False
+    # The answer ``resolve_cc_permission_mode`` gives, read without its warning for
+    # an unrecognised value: the session's own start says that once.
+    asked = getattr(getattr(provider, "_client", None), "_permission_mode", None)
+    requested = (
+        asked if isinstance(asked, str) and asked else os.environ.get(CC_PERMISSION_MODE_ENV)
+    )
+    return requested == CC_PERMISSION_MODE_AUTO
 
 
 async def resolve_chat_share(
@@ -685,6 +1256,8 @@ async def resolve_chat_share(
         member_shares_root=member_shares_root,
         harness_enabled=harness_enabled,
     )
+    if not refusal and _seeds_auto_permission_mode(provider, backend):
+        refusal = "auto_permission_mode"
     if not refusal and await asyncio.to_thread(
         agent_spawns_native_subagents, work_dir, agent, backend
     ):
@@ -703,11 +1276,13 @@ async def resolve_chat_share(
 
     per_session = per_session_fields(backend)
 
-    def _read_placement_inputs() -> tuple[str, str, bool, dict[str, str], bool, bool, str | None]:
+    def _read_placement_inputs() -> (
+        tuple[str, str, bool, dict[str, str], bool, bool, str | None, bool]
+    ):
         configured_env = agent_env_overlay()
         telemetry = _kas_telemetry_for(backend, work_dir, configured_env, extra_env)
-        pinned = bool(per_session & TOOL_SURFACE_FIELDS) and agent_pins_tool_surface(
-            work_dir, agent, provider._tool_search_settings()
+        pinned = keys_tool_surface(backend) and agent_pins_tool_surface(
+            work_dir, agent, provider._tool_search_settings(), session_key=session_key
         )
         return (
             (
@@ -720,7 +1295,8 @@ async def resolve_chat_share(
             configured_env,
             telemetry,
             pinned,
-            codex_spawn_identity(extra_env) if backend == ACP_BACKEND_CODEX else None,
+            _self_signed_era(backend, extra_env),
+            _codex_external_sandbox_for(backend),
         )
 
     (
@@ -730,7 +1306,8 @@ async def resolve_chat_share(
         configured_env,
         telemetry,
         pinned,
-        codex_era,
+        harness_era,
+        codex_external_sandbox,
     ) = await asyncio.to_thread(_read_placement_inputs)
     return ChatSharePlacement(
         provider,
@@ -749,11 +1326,19 @@ async def resolve_chat_share(
         forward_ssh=forward,
         agent_env=configured_env,
         kas_telemetry=telemetry,
+        codex_external_sandbox=codex_external_sandbox,
         tree_root=tree_root,
         member_scope=member_scope,
         tool_surface_pinned=pinned,
-        codex_era=codex_era,
+        harness_era=harness_era,
     )
 
 
-__all__ = ["ChatSharePlacement", "codex_spawn_identity", "resolve_chat_share"]
+__all__ = [
+    "ChatSharePlacement",
+    "claude_spawn_identity",
+    "codex_spawn_identity",
+    "deepseek_spawn_identity",
+    "goose_spawn_identity",
+    "resolve_chat_share",
+]

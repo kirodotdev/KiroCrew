@@ -116,9 +116,8 @@ describe('ArtifactsPage filter toolbar at phone width', () => {
     mobile = false
     renderWithProviders(<ArtifactsPage />)
     await waitFor(() => expect(screen.getByRole('button', { name: /artifact deploy/i })).toBeTruthy())
-    const trigger = screen.getByRole('button', { name: /more ways to add an artifact/i })
-    fireEvent.keyDown(trigger, { key: 'Enter' })
-    await waitFor(() => expect(screen.getByRole('menuitem', { name: /import from a file/i })).toBeTruthy())
+    // A desktop has no add menu at all for Deploy to hide in.
+    expect(screen.queryByRole('button', { name: /more actions/i })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: /artifact deploy/i })).toBeNull()
   })
 
@@ -143,13 +142,15 @@ describe('ArtifactsPage filter toolbar at phone width', () => {
   it('keeps the view switcher in the header row on desktop', async () => {
     mobile = false
     renderWithProviders(<ArtifactsPage />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /gallery/i })).toBeTruthy())
-    const title = screen.getByRole('heading', { name: /your artifacts/i })
+    await waitFor(() => expect(screen.getByRole('radio', { name: /gallery/i })).toBeTruthy())
+    // A desktop's heading names the side-list selection, Home on arrival.
+    const title = screen.getByRole('heading', { name: /^home$/i })
     // Desktop shape is unchanged: the switcher rides with the create actions,
-    // not with the filters. Queried through the container rather than held as a
-    // node — the switcher re-renders once it has measured its parent, and a node
-    // captured before that is detached from the tree.
-    expect(within(title.parentElement as HTMLElement).getByRole('button', { name: /gallery/i })).toBeTruthy()
-    expect(within(toolbar()).queryByRole('button', { name: /gallery/i })).toBeNull()
+    // not with the filters, as the full two-segment control. Its parent hugs
+    // it, so a measured collapse there would read the control's own width and
+    // never settle; jsdom's zero-width parent is the extreme of that reading.
+    expect(within(title.parentElement as HTMLElement).getByRole('radio', { name: /gallery/i })).toBeTruthy()
+    expect(within(title.parentElement as HTMLElement).getByRole('radio', { name: /table/i })).toBeTruthy()
+    expect(within(toolbar()).queryByRole('radio', { name: /gallery/i })).toBeNull()
   })
 })

@@ -22,6 +22,7 @@ import { AppApiProvider, IssueCard, IssueList, useIssues } from '../app-sdk/inde
 import { AppIdentityProvider } from '../app-sdk/identity'
 import { AppApiPermissionError } from '../app-sdk/apiError'
 import { ISSUES_PATH, scopedIssuesTransport } from '../app-sdk/issues/useIssues'
+import { consumeChatHandoff, installSoftNavigate } from '../utils/errorReport'
 import type { AppApi } from '../app-sdk/index'
 
 const LAZY = { timeout: 5000 }
@@ -56,6 +57,18 @@ const PROVIDERS: IssueSummary[] = [
   issue({ provider: 'gitlab', url: 'https://gitlab.com/acme/w/-/issues/7', key: '#7', number: 7, project: 'acme/w', statusLabel: 'opened' }),
   issue({ provider: 'jira', url: 'https://acme.atlassian.net/browse/CREW-142', key: 'CREW-142', number: null, project: 'CREW', statusLabel: 'In Progress' }),
   issue({ provider: 'linear', url: 'https://linear.app/acme/issue/ENG-77', key: 'ENG-77', number: null, project: 'ENG', statusLabel: 'Todo', state: 'open' }),
+  issue({
+    provider: 'servicenow',
+    url: 'https://acme.service-now.com/incident.do?sys_id=a1b2c3d4e5f60718293a4b5c6d7e8f90',
+    key: 'INC0010001',
+    number: 10001,
+    project: 'incident',
+    statusLabel: 'In Progress',
+    labels: [],
+    priority: '1 - Critical',
+    assignees: [{ login: 'Alice Admin', name: 'Alice Admin', avatarUrl: '' }],
+    author: { login: 'Bob Caller', name: 'Bob Caller', avatarUrl: '' },
+  }),
 ]
 
 const QUERY: IssueSearchRequest = { provider: 'github', scope: 'acme/widgets' }
@@ -118,7 +131,19 @@ describe('scopedIssuesTransport', () => {
 describe('fails closed', () => {
   it('refuses an app that declares only the single-issue read, and sends nothing', async () => {
     render(externalApp(['/api/source/issue', '/api/source/pull-request'], <IssueList query={QUERY} />))
-    expect(await screen.findByTestId('app-issue-list-not-declared', {}, LAZY)).toHaveTextContent(ISSUES_PATH)
+    const refusal = await screen.findByTestId('app-issue-list-not-declared', {}, LAZY)
+    expect(refusal).toHaveTextContent(
+      `This app can't show issues. Only its developer can turn this on. Developer: add ${ISSUES_PATH} to the app's permissions.`,
+    )
+    // The hand-off says what the agent does, not a second person to fix it,
+    // and its draft asks for that explanation, not the error hand-off's fix.
+    installSoftNavigate(() => {})
+    fireEvent.click(within(refusal).getByRole('button', { name: 'Ask the agent to explain this' }))
+    installSoftNavigate(null)
+    const draft = consumeChatHandoff()
+    expect(draft).toMatch(/^Explain this message an app showed me/)
+    expect(draft).toContain(`Developer: add ${ISSUES_PATH} to the app's permissions.`)
+    expect(refusal.className).toContain('sm:flex-nowrap')
     expect(fetchMock).not.toHaveBeenCalled()
     expect(mockApi.fetchIssues).not.toHaveBeenCalled()
   })
@@ -239,6 +264,44 @@ describe('IssueList', () => {
     expect(screen.getByText('Crash when the list is empty')).toBeInTheDocument()
   })
 
+  it('offers Retry for a failed later page and reads that page again', async () => {
+    pages = { '': page([issue()], 'c2') }
+    render(externalApp([ISSUES_PATH], <IssueList query={QUERY} />))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }, LAZY))
+    await screen.findByTestId('app-issue-list-error', {}, RETRIED)
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+    pages.c2 = page([issue({ key: '#4822', url: 'https://github.com/acme/widgets/issues/4822', title: 'Second page' })], null)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Second page')).toBeInTheDocument()
+    expect(screen.queryByTestId('app-issue-list-error')).toBeNull()
+  })
+
+  it('reads the list again, not the next page, when Retry follows a failed refresh', async () => {
+    // Both mounts share one app id, so the second refreshes the first's stale list.
+    const app = (
+      <AppApiProvider appName={`issues-app-refresh-${++appSeq}`} allowedApiPaths={[ISSUES_PATH]} navigateFn={() => {}}>
+        <IssueList query={QUERY} />
+      </AppApiProvider>
+    )
+    pages = { '': page([issue()], 'c2') }
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-01T10:00:00Z'))
+    try {
+      const first = render(app)
+      await screen.findByRole('button', { name: 'Load more' }, LAZY)
+      first.unmount()
+      clock.mockReturnValue(Date.parse('2026-11-01T10:00:31Z'))
+      pages = {}
+      render(app)
+      const retry = await screen.findByRole('button', { name: 'Retry' }, RETRIED)
+      pages = { '': page([issue({ title: 'Refreshed' })], null) }
+      fireEvent.click(retry)
+      expect(await screen.findByText('Refreshed')).toBeInTheDocument()
+      expect(bodies().map(b => b.cursor)).not.toContain('c2')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('reads the list again when an app reopens it after the route cache expires', async () => {
     // Both mounts share one app id, so the reopen finds the first mount's client;
     // a fresh id per run keeps a repeat from inheriting the last run's cache.
@@ -263,6 +326,23 @@ describe('IssueList', () => {
     }
   })
 
+  it('leaves the labels box out for ServiceNow, which has no labels', async () => {
+    const serviceNow: IssueSearchRequest = { provider: 'servicenow', scope: 'incident', host: 'acme.service-now.com', assignee: 'me' }
+    render(externalApp([ISSUES_PATH], <IssueList query={serviceNow} showFilters />))
+    await screen.findByText('Crash when the list is empty', {}, LAZY)
+    expect(screen.getByLabelText('Search issues')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Assigned to me' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByLabelText('Labels')).toBeNull()
+    expect(bodies()).toEqual([{ ...serviceNow, cursor: null }])
+  })
+
+  it('keeps the filter bar for a ServiceNow raw query, which the route ANDs with the filters', async () => {
+    const serviceNow: IssueSearchRequest = { provider: 'servicenow', scope: 'incident', host: 'acme.service-now.com', raw: 'priority<=2' }
+    render(externalApp([ISSUES_PATH], <IssueList query={serviceNow} showFilters />))
+    await screen.findByText('Crash when the list is empty', {}, LAZY)
+    expect(screen.getByRole('search')).toBeInTheDocument()
+  })
+
   it('hides the filter bar while a raw query replaces the structured filters', async () => {
     render(externalApp([ISSUES_PATH], <IssueList query={{ ...QUERY, raw: 'is:open label:bug' }} showFilters />))
     await screen.findByText('Crash when the list is empty', {}, LAZY)
@@ -280,7 +360,7 @@ describe('IssueList', () => {
 })
 
 describe('IssueCard', () => {
-  it.each(['condensed', 'expanded'] as const)('draws all four providers in the %s view', async view => {
+  it.each(['condensed', 'expanded'] as const)('draws all five providers in the %s view', async view => {
     render(<div>{PROVIDERS.map(i => <IssueCard key={i.key} issue={i} view={view} />)}</div>)
     for (const i of PROVIDERS) {
       expect(await screen.findByText(i.key, {}, LAZY)).toBeInTheDocument()
@@ -290,8 +370,12 @@ describe('IssueCard', () => {
     expect(document.querySelector('[data-provider-mark="gitlab"]')).not.toBeNull()
     expect(screen.getByTestId('jira-provider-mark')).toBeInTheDocument()
     expect(screen.getByTestId('linear-provider-mark')).toBeInTheDocument()
+    // ServiceNow has no bundled logo: it wears the shared neutral mark, and its name says which it is.
+    const serviceNow = within(screen.getByRole(view === 'expanded' ? 'article' : 'link', { name: /^ServiceNow INC0010001/ }))
+    expect(serviceNow.getByText('INC0010001').parentElement?.querySelector('[data-provider-mark="neutral"]')).not.toBeNull()
     if (view === 'expanded') {
-      for (const name of ['GitHub', 'GitLab', 'Jira', 'Linear']) {
+      expect(serviceNow.getByText('ServiceNow')).toBeInTheDocument()
+      for (const name of ['GitHub', 'GitLab', 'Jira', 'Linear', 'ServiceNow']) {
         const link = screen.getByRole('link', { name: `Open in ${name}` })
         expect(link).toHaveAttribute('target', '_blank')
         expect(link).toHaveAttribute('rel', 'noopener noreferrer')
@@ -314,8 +398,8 @@ describe('IssueCard', () => {
     }
   })
 
-  it('hides the comment count on Jira and Linear cards, whose search sends no count', async () => {
-    for (const noCount of [PROVIDERS[2], PROVIDERS[3]]) {
+  it('hides the comment count on Jira, Linear and ServiceNow cards, whose search sends no count', async () => {
+    for (const noCount of [PROVIDERS[2], PROVIDERS[3], PROVIDERS[4]]) {
       const { unmount } = render(<IssueCard issue={{ ...noCount, commentCount: 0 }} view="expanded" />)
       await screen.findByText(noCount.key, {}, LAZY)
       expect(screen.queryByTitle(/comments?$/)).toBeNull()

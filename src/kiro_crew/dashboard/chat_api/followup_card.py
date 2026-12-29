@@ -47,9 +47,9 @@ def _redact_followup_item(item: dict) -> dict:
         # fields: into a git ref, a directory name, SEL records and logs. Run the
         # same redactors, and if either one CHANGES it, drop the field rather than
         # ship a mangled ref — the frontend then derives a branch from the title.
-        scrubbed, _ = redact_exfiltration_urls(branch)
-        scrubbed, _ = redact_credentials(scrubbed)
-        if scrubbed == branch:
+        from kiro_crew.security.exfil import refuses
+
+        if not refuses(branch, lambda v: redact_credentials(redact_exfiltration_urls(v)[0])[0]):
             out["branch"] = branch
     return out
 
@@ -98,7 +98,7 @@ async def api_chat_slot_followup(request: web.Request) -> web.Response:
     try:
         cleaned = validate_tool_args(body, SUGGEST_FOLLOWUP_SCHEMA)
     except ValidationError as exc:
-        return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"error": str(exc), "code": "validation_error"}, status=400)
     items = [_redact_followup_item(item) for item in cleaned.get("items") or []]
     if not items:
         return web.json_response({"error": "items must not be empty"}, status=400)

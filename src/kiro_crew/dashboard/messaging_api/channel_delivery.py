@@ -24,9 +24,9 @@ if TYPE_CHECKING:
         delivery_confirmed,
         display_safe_for,
         logger,
+        owner_direct_target,
         redact_via_context,
         render_options_as_text,
-        sole_direct_target,
     )
 
 
@@ -40,8 +40,9 @@ def _owner_dm_target(transport: Any) -> str:
     Teams reach only someone who has written to the bot) still counts toward the
     one, and is never the answer.
 
-    No channel carries a separate "owner" field the way Slack's ``owner_id`` does,
-    so an owner can only be inferred, and this REFUSES to infer one from an
+    A channel with an explicit owner setting the way Slack has ``owner_id``
+    (Discord's ``discord.owner_id``) names that owner. Without one an owner can
+    only be inferred, and this REFUSES to infer one from an
     ambiguous list: a target is returned only when the channel advertises exactly
     ONE direct target and it is available. Picking the first of several would send
     private agent output to whichever allow-listed person happened to sort first,
@@ -50,7 +51,7 @@ def _owner_dm_target(transport: Any) -> str:
     single answer the caller degrades to the dashboard notification, which reaches
     the operator without guessing who they are.
 
-    The inference itself is :func:`~kiro_crew.messaging.transport.sole_direct_target`,
+    The rule itself is :func:`~kiro_crew.messaging.transport.owner_direct_target`,
     shared with session control's owner-DM audience predicate so the two surfaces
     name the same human as the owner; this wrapper adds only the enumeration guard
     and the send-path logging.
@@ -60,7 +61,7 @@ def _owner_dm_target(transport: Any) -> str:
     except Exception:
         logger.warning("send_message: could not enumerate channel targets", exc_info=True)
         return ""
-    target = sole_direct_target(targets)
+    target = owner_direct_target(transport, targets)
     if target:
         return target
     direct_count = sum(
@@ -71,8 +72,9 @@ def _owner_dm_target(transport: Any) -> str:
     )
     if direct_count > 1:
         logger.info(
-            "send_message: %d configured DM targets and no owner field, so no single "
-            "recipient can be inferred; degrading to the dashboard notification",
+            "send_message: %d configured DM targets and no owner field (unset, or naming "
+            "none of them), so no single recipient can be inferred; degrading to the dashboard "
+            "notification",
             direct_count,
         )
     return ""
@@ -273,6 +275,17 @@ async def _deliver_channel_dm(
                 break
         else:
             return False, "channel_delivery_failed", _aborted(index, "governance would not settle")
+        # The part is for the channel's OWNER, so the channel must still name this
+        # target as its owner: a reload that moved ownership to someone else (an
+        # explicit ``owner_id`` change, or a roster that now names nobody) stops the
+        # remainder, even though the old owner may still be allow-listed.
+        if _owner_dm_target(live_transport) != target_id:
+            logger.info("send_message: the %s owner changed mid-send", channel_type)
+            return (
+                False,
+                "channel_not_permitted",
+                _aborted(index, f"the {channel_type} owner changed"),
+            )
         if _authorize_recipient(
             live_transport,
             channel_type,
@@ -526,12 +539,16 @@ async def _deliver_to_channel(
     # fence sealing, and collapsing them would silently retune one of the two.
     # A markdown send is the exception: each part is rendered on its own, so a cut
     # inside a code fence would render the rest of the code as prose. It takes the
-    # fence-aware splitter, off the loop like the sibling legs.
+    # fence-aware splitter, off the loop like the sibling legs. So does a
+    # byte-capped channel (Webex, WeCom): its char cap is only the bytes // 4
+    # floor, so a plain slice at it cuts an ASCII body into quarters, and both
+    # render a plain send as markdown anyway.
     safe = render_options_as_text(
         display_safe_for(text, transport.capabilities, redactor=redact_via_context),
         transport.capabilities,
     )
-    if markdown:
+    byte_cap = getattr(transport.capabilities, "max_message_bytes", 0)
+    if markdown or (isinstance(byte_cap, int) and byte_cap > 0):
         parts = await asyncio.to_thread(
             chunk_for_transport, safe, transport.capabilities, redactor=redact_via_context
         )
@@ -730,21 +747,6 @@ async def _send_to_channel_target(
     Every non-2xx body carries a machine-readable ``code``: backend strings have
     no i18n catalog path, so the caller needs something stable to branch on.
     """
-    transports = getattr(state, "channel_transports", None) or {}
-    transport = transports.get(channel_type)
-    if transport is None:
-        return web.json_response(
-            {"error": f"channel {channel_type} is not connected", "code": "channel_not_connected"},
-            status=404,
-        )
-    if not getattr(transport.capabilities, "supports_proactive_send", False):
-        return web.json_response(
-            {
-                "error": f"channel {channel_type} cannot start a conversation",
-                "code": "channel_no_proactive_send",
-            },
-            status=400,
-        )
     # Vet under the CALLER's identity, not the destination's. The ``channels``
     # scope resolves against the surface that ORIGINATED the send, so a cron
     # profile permitting only Slack must deny a Webex target; a key synthesized
@@ -754,11 +756,9 @@ async def _send_to_channel_target(
     # is a non-cron caller (a browser operator, or a direct call): the host
     # sentinel is what operators bind host-side governance to.
     session_key = caller_session or HOST_SESSION_KEY
-    app_refusal = await asyncio.to_thread(_vet_app_messaging, request_app, session_key)
-    if app_refusal:
-        return web.json_response(
-            {"error": app_refusal, "code": "channel_not_permitted"}, status=403
-        )
+    transport = await _channel_target_transport(state, channel_type, session_key, request_app)
+    if isinstance(transport, web.Response):
+        return transport
     # Offloaded: the governance evaluation stats and reads the profile files (and
     # writes a SEL record either way), which is filesystem latency on the shared
     # gateway loop. The sibling ``_deliver_channel_dm`` already runs its own vet
@@ -883,8 +883,20 @@ async def _send_to_channel_target(
             source="dashboard",
             resources=f"channel={channel_type} parts={len(parts)}",
         )
+        # Worded as the owner-DM and own-conversation legs word it: a raise or an
+        # empty id cannot tell a refusal from an answer lost after the platform
+        # stored the part, and earlier parts may have landed, so "delivery failed"
+        # would have the caller send the whole message again.
         return web.json_response(
-            {"error": "delivery failed", "code": "channel_delivery_failed"}, status=502
+            {
+                "error": (
+                    f"channel delivery to {channel_type} was not confirmed; the message "
+                    "may or may not be in the conversation, so check it before sending "
+                    "it again"
+                ),
+                "code": "channel_delivery_failed",
+            },
+            status=502,
         )
     _sel().log_api_access(
         caller=session_key,
@@ -894,6 +906,68 @@ async def _send_to_channel_target(
         resources=f"channel={channel_type} parts={len(parts)}",
     )
     return web.json_response({"ok": True, "delivered_to": channel_type, "parts": len(parts)})
+
+
+async def _channel_target_transport(
+    state: DashboardState, channel_type: str, session_key: str, request_app: str
+) -> Any:
+    """Gates 1 and 2 of :func:`_send_to_channel_target` and the app's own grant.
+
+    Returns the registered transport, or the refusal response.
+    """
+    transports = getattr(state, "channel_transports", None) or {}
+    transport = transports.get(channel_type)
+    if transport is None:
+        return web.json_response(
+            {"error": f"channel {channel_type} is not connected", "code": "channel_not_connected"},
+            status=404,
+        )
+    if not getattr(transport.capabilities, "supports_proactive_send", False):
+        return web.json_response(
+            {
+                "error": f"channel {channel_type} cannot start a conversation",
+                "code": "channel_no_proactive_send",
+            },
+            status=400,
+        )
+    app_refusal = await asyncio.to_thread(_vet_app_messaging, request_app, session_key)
+    if app_refusal:
+        return web.json_response(
+            {"error": app_refusal, "code": "channel_not_permitted"}, status=403
+        )
+    return transport
+
+
+async def _vet_channel_target(
+    state: DashboardState, channel_type: str, target_id: str, *, request_app: str = ""
+) -> web.Response | None:
+    """The four gates of :func:`_send_to_channel_target`, asked once, with nothing sent.
+
+    ``None`` when *target_id* passes them all. A cron job's pinned destination is
+    checked through it when it is written, so a destination the job could never
+    reach is refused at save rather than at its first run; the send asks every
+    gate again, per part, under the job's own ``cron:<id>`` key.
+    """
+    transport = await _channel_target_transport(state, channel_type, HOST_SESSION_KEY, request_app)
+    if isinstance(transport, web.Response):
+        return transport
+    refusal = await asyncio.to_thread(_vet_channel_send, channel_type, HOST_SESSION_KEY)
+    if refusal:
+        return web.json_response({"error": refusal, "code": "channel_denied"}, status=403)
+    if await transport.resolve_configured_target(target_id) is None:
+        # Audited as the send's own refusal is, so a probe of target ids leaves a record.
+        _sel().log_api_access(
+            caller=HOST_SESSION_KEY,
+            operation="channel.send_message",
+            outcome="denied",
+            source="dashboard",
+            resources=f"channel={channel_type} reason=target_not_configured",
+        )
+        return web.json_response(
+            {"error": "target is not configured for this channel", "code": "target_not_allowed"},
+            status=403,
+        )
+    return None
 
 
 class _ChannelSendFailed(Exception):
@@ -943,8 +1017,8 @@ def _vet_app_messaging(
     ``update_message``'s edit route asks it too, under its own *tool_name* in the
     audit row: an edit publishes new text to the audience the message already has.
 
-    An empty *request_app* is the person, whose surface profile the MCP tool
-    already vets, so it is not re-asked here. Fail-closed like the ``channels``
+    An empty *request_app* is answered ``""`` here: a route asks such a caller
+    :func:`_vet_sender_messaging` instead. Fail-closed like the ``channels``
     vet beside it: this is an egress chokepoint, and an evaluation that errored
     must deny.
     """
@@ -967,3 +1041,114 @@ def _vet_app_messaging(
         logger.warning("app messaging governance check failed", exc_info=True)
         return "governance evaluation unavailable"
     return ""
+
+
+def _caller_agents(state: DashboardState, session_key: str) -> tuple[str, ...]:
+    """The agents a caller under *session_key* runs as, from the sources the other gates read.
+
+    A ``subagent:`` or ``cron:`` key: the spawning agents the spawn gate judges
+    (``agent_policy._spawning_agents``). Any other key: the agent of the open tab
+    whose turns run on it (``_displaying_slot``), even one not named after the key,
+    as a Task Runner result chat is not. Read on the event loop, where the run
+    registry is changed.
+    """
+    from kiro_crew.dashboard.state import _displaying_slot
+    from kiro_crew.subagent import _spawning_agents
+
+    if not isinstance(session_key, str):
+        return ()
+    if session_key.startswith(("subagent:", "cron:")):
+        runs = getattr(getattr(state, "subagents", None), "_agents", None)
+        agents = _spawning_agents(runs.values() if isinstance(runs, dict) else (), session_key)
+    else:
+        slot = _displaying_slot(state, session_key)
+        agents = (getattr(slot, "agent", ""),) if slot is not None else ()
+    return tuple(agent for agent in agents if isinstance(agent, str) and agent)
+
+
+def _vet_caller_messaging(
+    request_app: str,
+    session_key: str,
+    agents: tuple[str, ...],
+    tool_name: str,
+    app_grant: bool = True,
+) -> str:
+    """The sender's ``capabilities.messaging``: its app's grant, its key's, its agents'.
+
+    An app caller is asked its app's grant (:func:`_vet_app_messaging`), unless
+    *app_grant* is false for a leg that asks it itself; any other caller is asked
+    under *session_key*. Then each of *agents* that has a ``task`` profile is asked
+    under that profile alone (with no ``app``, whose profile would answer first),
+    which can refuse here but never permit what the first answer refused. An app
+    caller stays fail-closed; any other caller degrades as the MCP tool's ask
+    does: an invalid composition refuses, and any other evaluation error permits,
+    audited, so a broken policy never starts refusing a send that was delivered
+    before. ``""`` when permitted.
+    """
+    if (
+        request_app
+        and app_grant
+        and (refusal := _vet_app_messaging(request_app, session_key, tool_name=tool_name))
+    ):
+        return refusal
+    from kiro_crew.platform.context import PlatformCompositionError
+    from kiro_crew.platform.governance_profiles import (
+        audit_governance_degraded,
+        resolve_task_bound_profile,
+        vet_and_audit,
+    )
+
+    key = session_key if isinstance(session_key, str) and session_key else HOST_SESSION_KEY
+    try:
+        bound = [agent for agent in agents if resolve_task_bound_profile(agent) is not None]
+        for agent in bound if request_app else ["", *bound]:
+            decision = vet_and_audit(
+                "capabilities.messaging",
+                "",
+                session_key=key,
+                tool_name=tool_name,
+                agent=agent,
+                fail_closed=bool(request_app),
+            )
+            if not getattr(decision, "permitted", False):
+                return "outbound messaging is denied by the active governance profile"
+    except PlatformCompositionError:
+        logger.warning("sender messaging governance is misconfigured", exc_info=True)
+        return "governance evaluation unavailable"
+    except Exception:
+        logger.warning("sender messaging governance check failed", exc_info=True)
+        audit_governance_degraded(
+            tool_name,
+            session_key=key,
+            scope="capabilities.messaging",
+            app=request_app,
+            log_warning=False,
+            failed_closed=bool(request_app),
+        )
+        if request_app:
+            return "governance evaluation unavailable"
+    return ""
+
+
+async def _vet_sender_messaging(
+    state: DashboardState,
+    request_app: str,
+    session_key: str,
+    *,
+    tool_name: str = "send_message",
+    app_grant: bool = True,
+) -> str:
+    """:func:`_vet_caller_messaging` at a route's egress leg; ``""`` when permitted.
+
+    The MCP tool asks ``capabilities.messaging`` too, but in a process that knows
+    no app and no agent, and a script cron's ``notify()`` posts here with no tool in
+    front of it. A caller with no app and no key, or the host's own key, is a
+    direct send by the operator, which is not asked, as before. *app_grant* false
+    leaves the app's own grant to a leg that asks it itself.
+    """
+    if not request_app and (not session_key or session_key == HOST_SESSION_KEY):
+        return ""
+    agents = _caller_agents(state, session_key)
+    return await asyncio.to_thread(
+        _vet_caller_messaging, request_app, session_key, agents, tool_name, app_grant
+    )

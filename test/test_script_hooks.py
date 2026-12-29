@@ -12,7 +12,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from redaction_structured_cases import github_classic, synth
+from denied_builtins_on import keystone_with_builtins_on
+from redaction_structured_cases import github_classic
 
 from kiro_crew import platform_compat
 from kiro_crew.hooks import (
@@ -20,9 +21,11 @@ from kiro_crew.hooks import (
     HOOK_EVENT_PRE_TOOL_USE,
     HOOK_EVENT_USER_PROMPT_SUBMIT,
     ScriptHook,
+    ScriptHookResult,
     ScriptHookStore,
     run_script_hook,
 )
+from kiro_crew.shell_quoting import shell_quoted
 
 _IS_MACOS = platform.system() == "Darwin"
 _IS_WINDOWS = platform.system() == "Windows"
@@ -33,8 +36,9 @@ _IS_WINDOWS = platform.system() == "Windows"
 _ECHO_HOOK_EVENT = "echo %KIROCREW_HOOK_EVENT%" if _IS_WINDOWS else "echo $KIROCREW_HOOK_EVENT"
 
 
-# A synthetic 40-character secret the redactor removes; an AWS key ID stays visible.
-_SECRET = synth(40, seed=204)
+# A synthetic GitHub token the redactor removes; an AWS key ID and a bare 40-character
+# run stay visible.
+_SECRET = github_classic(seed=204)
 
 
 def _script_command(script: Path, body: str) -> str:
@@ -960,18 +964,43 @@ class TestScriptHookStoreFire:
     ):
         """A stored hook and a spec hook both read it; unknown, it is unset, never the ambient one."""
         monkeypatch.setenv("KIROCREW_SESSION_MODEL", "ambient")
-        command = _script_command(
-            tmp_path / "model_hook.py",
-            "import os; print(os.environ.get('KIROCREW_SESSION_MODEL', '<unset>'))\n",
-        )
+        body = "import os; print(os.environ.get('KIROCREW_SESSION_MODEL', '<unset>'))\n"
+        command = _script_command(tmp_path / "model_hook.py", body)
         hook_store.create(
             {"name": "stored", "event": HOOK_EVENT_USER_PROMPT_SUBMIT, "command": command}
         )
-        spec = ScriptHook(id="spec:a1:x", event=HOOK_EVENT_USER_PROMPT_SUBMIT, command=command)
+        # Its own script: a spec hook with the stored hook's command is skipped.
+        spec_command = _script_command(tmp_path / "model_hook_spec.py", body)
+        spec = ScriptHook(id="spec:a1:x", event=HOOK_EVENT_USER_PROMPT_SUBMIT, command=spec_command)
         results = await hook_store.fire(
             HOOK_EVENT_USER_PROMPT_SUBMIT, "hi", extra_hooks=[spec], session_model=model
         )
         assert [r.stdout.strip() for r in results] == [expected, expected], results
+
+    @pytest.mark.parametrize("replay", [True, False])
+    @pytest.mark.asyncio
+    async def test_a_replayed_prompt_marks_every_hooks_stdin_only_when_asked(
+        self, hook_store: ScriptHookStore, monkeypatch, replay
+    ):
+        """The payload a stored hook and a spec hook are handed has ``"replay": true`` only on a replay."""
+        seen: list[dict] = []
+
+        async def fake_run(hook, context="", hook_event=None, **kwargs):
+            seen.append(dict(hook_event or {}))
+            return ScriptHookResult(
+                hook_id=hook.id, hook_name=hook.name, event=hook.event, exit_code=0
+            )
+
+        monkeypatch.setattr("kiro_crew.hooks.run_script_hook", fake_run)
+        hook_store.create(
+            {"name": "stored", "event": HOOK_EVENT_USER_PROMPT_SUBMIT, "command": "stored"}
+        )
+        spec = ScriptHook(id="spec:a1:x", event=HOOK_EVENT_USER_PROMPT_SUBMIT, command="spec")
+        await hook_store.fire(
+            HOOK_EVENT_USER_PROMPT_SUBMIT, "hi", extra_hooks=[spec], replay=replay
+        )
+        expected = [True, True] if replay else ["<absent>", "<absent>"]
+        assert [p.get("replay", "<absent>") for p in seen] == expected, seen
 
 
 class TestRunScriptHookSpawnForm:
@@ -1184,6 +1213,51 @@ class TestRunScriptHookSpawnForm:
         assert json.loads(bytes(stdin_seen))["hook_event_name"] == HOOK_EVENT_USER_PROMPT_SUBMIT
         assert result.exit_code == 0 and not result.error, result
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("drives", "spawn_cwd"),
+        [({"Z:": "\\\\srv\\share"}, "Z:\\proj"), ({}, "\\\\srv\\share\\proj")],
+        ids=["mapped", "unmapped"],
+    )
+    async def test_a_windows_hook_on_a_share_starts_in_its_mapped_drive(
+        self, monkeypatch, drives, spawn_cwd
+    ):
+        """cmd.exe refuses a network-share working directory and starts in C:\\Windows,
+        so a project-relative hook command finds nothing there. The drive letter mapped
+        to the share names the same folder; a share no letter is mapped to is passed as
+        before.
+        """
+        import kiro_crew.dashboard.chat_folders_paths as cfp
+        import kiro_crew.hooks as hooks_mod
+
+        class _Win32View:
+            IS_WINDOWS = True
+            IS_POSIX = False
+            CREATE_NEW_PROCESS_GROUP = 0
+            _SUBPROCESS_NO_WINDOW = 0
+
+            def __getattr__(self, name):
+                return getattr(platform_compat, name)
+
+        monkeypatch.setattr(hooks_mod, "platform_compat", _Win32View())
+        monkeypatch.setattr(cfp, "_mapped_drives", lambda: drives, raising=False)
+
+        async def spawn_funnel(argv, *, env=None, **_kwargs):
+            return list(argv), env, None
+
+        monkeypatch.setattr("kiro_crew.sandbox.sandboxed_spawn_argv_async", spawn_funnel)
+        spawn_cwds: list[str] = []
+
+        async def fake_shell(cmd, **kwargs):
+            spawn_cwds.append(kwargs["cwd"])
+            raise OSError("spawn recorded")
+
+        monkeypatch.setattr("asyncio.create_subprocess_shell", fake_shell)
+
+        await run_script_hook(self._hook("python hooks\\guard.py"), cwd="\\\\srv\\share\\proj")
+
+        assert spawn_cwds == [spawn_cwd]
+
 
 class TestLastError:
     """Test that last_error is populated on failure and cleared on success."""
@@ -1329,6 +1403,9 @@ class TestRunScriptHookShellDenyList:
             "kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None)
         )
         _floor_monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
+        # Every built-in rule ships off; these cases are about an owner who turned
+        # them on, which is what the vet then enforces.
+        keystone_with_builtins_on(_floor_monkeypatch)
 
     @pytest.mark.asyncio
     async def test_a_denylisted_command_is_refused_before_it_runs(self, tmp_path: Path):
@@ -1433,7 +1510,7 @@ class TestRunScriptHookShellDenyList:
         # everything) the gate must let it through.
         from kiro_crew.security import is_denied
 
-        command = f"chmod 777 {tmp_path / 'probe'}"
+        command = f"chmod 777 {shell_quoted(tmp_path / 'probe')}"
         # Precondition: this command IS denied by default, so the pass below is the
         # opt-out at work and not a command the gate never matched.
         assert is_denied(command), "precondition: chmod 777 is a default deny rule"

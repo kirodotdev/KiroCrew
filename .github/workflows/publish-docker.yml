@@ -223,20 +223,6 @@ jobs:
         if: steps.existing.outputs.exists == 'false'
         uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
 
-      # Read the pinned kiro-cli version BEFORE the build so it lands in the
-      # dev.kirocrew.kiro-cli.version OCI label -- an auditable record of the
-      # agent runtime a digest carries. The Dockerfile installs the same pin
-      # (packaging/kiro-cli-version), sha256-verified against
-      # packaging/kiro-cli-sha256, and fails if the two disagree.
-      - name: Resolve kiro-cli version
-        if: steps.existing.outputs.exists == 'false' && !inputs.promote
-        id: kirocli
-        run: |
-          set -euo pipefail
-          VERSION_RESOLVED="$(tr -d '[:space:]' < packaging/kiro-cli-version)"
-          echo "Pinned kiro-cli ${VERSION_RESOLVED}"
-          echo "version=${VERSION_RESOLVED}" >> "$GITHUB_OUTPUT"
-
       # Version tag ONLY here — channel aliases move after attestation.
       # provenance:false keeps the pushed manifest a plain two-arch index
       # (no unknown/unknown attestation entries); SLSA provenance is
@@ -255,7 +241,6 @@ jobs:
           build-args: |
             KIROCREW_VERSION=${{ inputs.version }}
             VCS_REF=${{ github.sha }}
-            KIRO_CLI_VERSION=${{ steps.kirocli.outputs.version }}
             SOURCE_REPO_URL=${{ github.server_url }}/${{ github.repository }}
 
       # The digest every subsequent step operates on: fresh build OR the
@@ -287,7 +272,13 @@ jobs:
       # acquire fraudulent provenance from the trusted release workflow.
       # The existing-tag re-run path is handled by the VERIFY step below.
       - name: Attest image provenance (fresh build)
+        id: attest_image
         if: steps.existing.outputs.exists == 'false' && !inputs.promote
+        # A network failure minting the attestation (Sigstore Fulcio/Rekor)
+        # gets one paused retry of the identical step below; the retry has no
+        # continue-on-error, so two failures fail the job before the alias
+        # moves. Pinned by test/test_workflow_attest_retry.py.
+        continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.image.outputs.name }}
@@ -301,6 +292,19 @@ jobs:
           # and a soft failure is still a fresh annotation on the one lane
           # holding a registry-push credential. Adopt records deliberately, not
           # as a side effect of clearing a Node 20 deprecation warning.
+          create-storage-record: false
+
+      - name: Pause before retrying image provenance
+        if: ${{ (steps.existing.outputs.exists == 'false' && !inputs.promote) && steps.attest_image.outcome == 'failure' }}
+        run: sleep 45
+
+      - name: Attest image provenance (fresh build) (retry)
+        if: ${{ (steps.existing.outputs.exists == 'false' && !inputs.promote) && steps.attest_image.outcome == 'failure' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.digest.outputs.value }}
+          push-to-registry: true
           create-storage-record: false
 
       # Existing-tag re-run path: require that the already-published digest

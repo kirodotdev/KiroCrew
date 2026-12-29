@@ -13,9 +13,16 @@ import pytest
 from kiro_crew import ui_index
 
 
-@pytest.fixture(autouse=True)
-def _fresh_cache(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.fixture(autouse=True, scope="module")
+def _fresh_cache() -> None:
+    # Once per module: the cache is keyed on the index file's path, mtime and size,
+    # so a stale entry from another file is re-read anyway, and nothing here writes
+    # to a loaded index. Clearing it per test re-parsed the index for every case.
     ui_index._cache.update(key=None, index=None)
+
+
+@pytest.fixture(autouse=True)
+def _no_auto_tier(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # The committed tiers only, whatever dashboard build this checkout has:
     # the build-time auto tier is pinned in test_find_ui_auto.py.
     _floor_monkeypatch.setattr(ui_index, "AUTO_INDEX_PATH", tmp_path / "no-auto-tier.json")
@@ -163,6 +170,36 @@ def test_each_apps_location_has_its_exact_path_route_and_requirements(loc_id: st
     zh = _top(ui_index.find_ui(zh_query, "zh-CN"))
     assert zh["id"] == loc_id
     assert _path(zh["placements"][0]) == zh_path
+
+
+_ENABLE_IDS = {
+    "apps.detail.enable": "open_app_disabled",
+    "apps.detail.enable-builtin": "open_app_builtin_disabled",
+    "apps.detail.enable-self-managed": "open_app_self_managed_disabled",
+}
+
+
+@pytest.mark.parametrize(
+    ("query", "lang", "path"),
+    [
+        ("enable an app", "en", ["Library", "Details", "Enable"]),
+        ("turn on an app", "en", ["Library", "Details", "Enable"]),
+        ("启用应用", "zh-CN", ["库", "详情", "启用"]),
+    ],
+)
+def test_turning_an_app_on_names_each_enable_site(query: str, lang: str, path: list[str]) -> None:
+    # The detail page draws Enable in three branches (regular, built-in,
+    # independently managed); one shows, by the kind of app, so find_ui names
+    # all three as alternatives, each with the state that draws it.
+    d = ui_index.find_ui(query, lang)
+    assert d["status"] == "ok", d
+    by_id = {r["id"]: r for r in d["results"][:3]}
+    assert set(by_id) == set(_ENABLE_IDS), [r["id"] for r in d["results"]]
+    for loc_id, cond in _ENABLE_IDS.items():
+        (placement,) = by_id[loc_id]["placements"]
+        assert _path(placement) == path
+        assert placement["route"] == "/apps/library"
+        assert _conditions(placement) == ["app_tile_menu_open", cond]
 
 
 def test_where_is_the_app_store_lands_on_discover() -> None:

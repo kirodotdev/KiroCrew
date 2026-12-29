@@ -7,8 +7,7 @@ created slot writes.
 Instance fields of ``DashboardState`` this module reads and writes:
 
 Reads only: ``_ephemeral_keys``, ``_restricted_keys``, ``_slack_to_slot``, ``_slots``,
-``_slots_under_construction``, ``owed_slot_keys_known``, ``restoring_open_slot_keys``,
-``restoring_open_slots``, ``sessions``, ``slot_list_rebuilding``,
+``_slots_under_construction``, ``restoring_open_slots``, ``sessions``,
 ``unrestored_slot_keys``.
 
 A function whose first parameter is ``self`` is a ``DashboardState`` method: the
@@ -20,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import logging
 import re
@@ -29,11 +29,14 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.config.sections_defaults import DEFAULT_MAX_PER_CREATOR
 from kiro_crew.config.sections_limits import MAX_PER_CREATOR_MAX, MAX_PER_CREATOR_MIN
+from kiro_crew.dashboard import owed_tabs
+from kiro_crew.dashboard.full_chat_waits import needs_full_chat
 from kiro_crew.dashboard.session_pulse_counter import increment_user_session_count_off_loop
 from kiro_crew.dashboard.slot_buffers import MAX_SLOT_KEY_CHARS
 from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
 from kiro_crew.dashboard.state_parts.dashboard_services import _registry_for
 from kiro_crew.dashboard.state_parts.transcript_rows import chat_message_note
+from kiro_crew.dashboard.system_notices import is_restart_notice
 from kiro_crew.messaging.link import (
     SLACK_NAMESPACE,
     is_channel_session_key,
@@ -46,13 +49,6 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
 
 logger = logging.getLogger("kiro_crew.dashboard.state")
-
-#: How long a send or create naming a missing slot waits for the startup restore to
-#: publish the tabs it owes. Kept well below the dashboard's send abort
-#: (``SEND_ABORT_MS`` in website/src/chat-core/transport/sendTurn.ts), so the answer
-#: reaches the client before it gives up on the request.
-OWED_KEYS_WAIT_SECONDS = 5.0
-
 
 #: The single ceiling on live slots, owned by the module that owns the slot
 #: table (see :meth:`DashboardState.live_slot_count`). Every path that allocates
@@ -303,6 +299,15 @@ class SlotOrigin:
     APP = "app"  # initiated by an app SDK call (carries owner _app)
     CRON = "cron"  # initiated by a cron job
     SYSTEM = "system"  # gateway-internal (startup, migration, etc.)
+    # The desktop agent's chat: set ONLY by its ask route
+    # (``handlers/computer_use_desktop_agent``), never from a request body. Computer
+    # Use reads it as the desktop agent identity (``computer_use.desktop_agent``).
+    DESKTOP_AGENT = "desktop_agent"
+    # A new chat an owner's webhook connection opens for each message
+    # (``webhook_delivery``). It follows its own Trust and YOLO as the owner's chats do
+    # (``deny_override.slot_takes_chat_mode``), and is not USER: no person opened it, so
+    # ``slots:user`` shows an app none of it.
+    WEBHOOK = "webhook"
 
 
 def request_slot_origin(app: str, *, cron_creator: str = "") -> str:
@@ -381,7 +386,7 @@ def native_subagent_snapshots(
         output = slot._native_subagent_output
         for info in list(slot._native_subagent_tracker.values()):
             card_id = str(info.get("id") or "")
-            if not card_id:
+            if not card_id or info.get("dismissed"):
                 continue
             base: dict[str, object] = {
                 "id": card_id,
@@ -389,8 +394,31 @@ def native_subagent_snapshots(
                 "task": str(info.get("task") or ""),
                 "agent": str(info.get("agent") or ""),
             }
-            # The label and model a card's frames carry, when it has them.
-            base.update({key: str(info[key]) for key in ("label", "model") if info.get(key)})
+            # The label and model a card's frames carry, when it has them. The replayed
+            # frame is built from fixed fields plus ``frame_extras``, so they go there too.
+            shown = {key: str(info[key]) for key in ("label", "model") if info.get(key)}
+            base.update(shown)
+            extras: dict[str, object] = dict(shown)
+            # A KAS engine sub-agent's card (``dashboard.engine_subagent_cards``) stays
+            # marked: what its replayed frame carries beyond every native card's.
+            if info.get("engine"):
+                extras["engine"] = True
+                # The turn the card belongs to, so the page groups one turn's cards.
+                if info.get("engine_turn"):
+                    extras["engine_turn"] = str(info["engine_turn"])
+                # When it started on the gateway's clock, which a replayed done frame
+                # otherwise lacks, so the batch's duration reads the same after a reload.
+                if isinstance(info.get("started"), (int, float)):
+                    extras["started"] = float(info["started"])
+                # A running card's tool count and newest call id, the two fields a
+                # managed run's snapshot sends, so a reconnect keeps the card's count.
+                if not info.get("done"):
+                    if isinstance(info.get("tool_count"), int):
+                        extras["tool_count"] = info["tool_count"]
+                    if info.get("last_tool_call_id"):
+                        extras["last_tool_call_id"] = str(info["last_tool_call_id"])
+            if extras:
+                base["frame_extras"] = extras
             if info.get("done"):
                 done_at = float(info.get("done_at") or 0.0)
                 if done_at and (now - done_at) > ttl_secs:
@@ -434,6 +462,25 @@ def native_subagent_snapshots(
     return running + done
 
 
+def dismiss_native_subagent(self: DashboardState, card_id: str) -> bool:
+    """Mark a finished native card dismissed, so reconnect replay stops drawing it.
+
+    Every completion path unregisters a native card from ``_native_cards``, but
+    the slot that ran it keeps the terminal record :func:`native_subagent_snapshots`
+    replays. The record is marked, not removed: while the parent turn runs, the
+    tracker is the roster reconciler's own dict, and a removed record would read
+    as a new sub-agent if a later ``list_update`` still lists it.
+
+    False when no slot holds a finished card with this id.
+    """
+    for slot in list(self._slots.values()):
+        for info in list(slot._native_subagent_tracker.values()):
+            if info.get("id") == card_id and info.get("done"):
+                info["dismissed"] = True
+                return True
+    return False
+
+
 def has_slot(self: DashboardState, name: str) -> bool:
     """Check if a slot exists by name."""
     return _registry_for(self).has_slot(self, name)
@@ -453,9 +500,9 @@ def slot_exists(self: DashboardState, name: str) -> bool:
     Two more states are open for the same reason, though no slot object exists for
     either. A key the last open-tab restore could not READ (``unrestored_slot_keys``)
     is a session whose metadata read failed transiently, not one proven gone -- the
-    restart-restore snapshot keeps it for exactly that reason. And while a restore is
-    in flight (``restoring_open_slots``), a tab it has not reached yet has no slot, so
-    absence proves nothing about any name until the restore ends.
+    restart-restore snapshot keeps it for exactly that reason. And until the startup
+    restore has ended (``owed_tabs.over``, never after one that stopped half-way), a tab
+    it has not reached has no slot, so absence proves nothing about any name.
     """
     if _registry_for(self).has_slot(self, name):
         return True
@@ -463,34 +510,26 @@ def slot_exists(self: DashboardState, name: str) -> bool:
         return True
     if name in (getattr(self, "unrestored_slot_keys", None) or ()):
         return True
-    return bool(getattr(self, "restoring_open_slots", False))
+    return bool(getattr(self, "restoring_open_slots", False)) or not owed_tabs.over(self)
 
 
 async def session_still_loading(self: DashboardState, name: str) -> bool:
-    """Whether *name* is a tab the startup restore still owes and has not built.
+    """Whether *name* is a saved tab the startup restore still has not built.
 
     A send or a create for it must be refused, not admitted: with no slot yet, it
     would mint a fresh one under the saved key and lose the saved state (the agent
-    binding). Only keys in the restore's plan (``restoring_open_slot_keys``) are
-    refused. Before the restore has read its snapshot the plan is not known yet, so a
-    name with no live slot waits for it (``owed_slot_keys_known``), at most
-    ``OWED_KEYS_WAIT_SECONDS``, and is refused if the plan is still unknown then. Once
-    the plan is known, a key it does not name is admitted as before. Callers pass only
-    a NAMED key: a new chat with no name never reaches here and never waits.
+    binding). So it is held first, at most ``owed_tabs.SEND_WAIT_SECONDS``, while the
+    restore builds that tab next (:func:`owed_tabs.wait_in_line`), and refused only when
+    the time runs out or the tab could not be read. Raises ``owed_tabs.StoppedBeforeStart``
+    when the chat was stopped meanwhile. A key no restore owes is admitted at once. Before
+    the open-tab registry has been read any key may be a saved tab, so it waits for that
+    read inside the same bound. Callers pass only a NAMED key: a new chat with no name never
+    reaches here and never waits.
     """
-    under_construction = getattr(self, "_slots_under_construction", None) or ()
-    if name in self._slots and name not in under_construction:
-        return False
-    known = self.owed_slot_keys_known
-    if not known.is_set() and self.slot_list_rebuilding:
-        try:
-            await asyncio.wait_for(known.wait(), timeout=OWED_KEYS_WAIT_SECONDS)
-        except asyncio.TimeoutError:
-            # The plan is still unknown: the name may be a saved tab, so refuse.
-            return True
-    return name in self.restoring_open_slot_keys and (
-        name not in self._slots or name in under_construction
-    )
+    outcome = await owed_tabs.wait_in_line(self, name, owed_tabs.SEND_WAIT_SECONDS, message=True)
+    if outcome == owed_tabs.STOPPED:
+        raise owed_tabs.StoppedBeforeStart()
+    return outcome == owed_tabs.LOADING
 
 
 def get_linked_slot(self: DashboardState, session_key: str) -> "_ChatSlot | None":
@@ -503,8 +542,18 @@ def resolve_slot(self: DashboardState, name: str) -> _ChatSlot | None:
     return _registry_for(self).resolve_slot(self, name, _CHAT_N_RE.fullmatch)
 
 
-def link_slack(self: DashboardState, slot_name: str, thread_ts: str, channel_id: str) -> None:
+def link_slack(
+    self: DashboardState,
+    slot_name: str,
+    thread_ts: str,
+    channel_id: str,
+    *,
+    owner_dm_mark: str = "",
+) -> None:
     """Update a slot's Slack link state and persist to SessionStore.
+
+    *owner_dm_mark* is the gateway's owner-DM mark for this link, which only
+    ``dashboard.chat_slack.link_slot_to_slack`` mints; it is stored in the same write.
 
     Raises ``AnchorHandoffRefused``, changing nothing, when *thread_ts* is a
     Slack code channel's anchor owned by another slot: see
@@ -526,12 +575,138 @@ def link_slack(self: DashboardState, slot_name: str, thread_ts: str, channel_id:
     # write, matching the same guarantee ``SessionMap.set_slack_link``
     # already gives its own eviction-and-claim.
     with self.sessions.batched_save() if self.sessions else contextlib.nullcontext():
-        self._link_slack_persisted(slot, slot_name, thread_ts, channel_id)
+        if owner_dm_mark:
+            self._link_slack_persisted(
+                slot, slot_name, thread_ts, channel_id, owner_dm_mark=owner_dm_mark
+            )
+        else:
+            self._link_slack_persisted(slot, slot_name, thread_ts, channel_id)
+    self.push_slots_update()
+
+
+class SlackThreadTaken(LookupError):
+    """:meth:`alink_slack` refused: another conversation holds the thread, or the slot another thread."""
+
+
+class SlackChannelAgentMismatch(PermissionError):
+    """:meth:`alink_slack` refused: the channel is pinned to an agent the slot does not run."""
+
+
+async def alink_slack(
+    self: DashboardState, slot_name: str, thread_ts: str, channel_id: str, *, app: str
+) -> None:
+    """Claim a thread no one holds for a slot that holds no other, as *app*'s link.
+
+    The narrow, awaitable form of :meth:`link_slack` for *app*'s ``ctx.slack.link_thread``
+    on a thread it started: it never hands a thread over. The whole attempt holds the
+    session's Slack link lock (``chat_slack._slack_link_lock``, the one the dashboard's
+    Connect holds), so the two never interleave on a session, and a second lock on the
+    thread, so two links of one thread never interleave either. Under them:
+    :class:`SlackThreadTaken`, changing nothing, when another slot holds *thread_ts* or the
+    slot another thread, or when the session map will not stage it
+    (``SessionMap.stage_slack_link``: another session holds or stages the thread, or this
+    session is linked), and :class:`SlackChannelAgentMismatch` when the channel is pinned to
+    an agent the slot does not run by its execution record
+    (``slack.handler.link_agent_mismatch``, the check Connect makes).
+
+    One transaction, recorded, persisted, then published. First the link is recorded as
+    *app*'s in the sandbox-hidden post store (``apps.app_slack_posts.record_link``), the
+    only record that says whose a binding is, so no binding of the app's ever stands
+    without it. Then the session map stages the binding where neither the inbound router
+    nor the outbound mirror reads it, ``aflush`` writes it, and only then, with no await
+    between, are the slot, the thread and the agent checked again and the claim committed
+    (``commit_slack_link``) and the slot routed. A failed write, or a check that fails the
+    second time, drops the claim (``drop_slack_link_claim``) and raises, so nothing was
+    ever routed by it. The record goes with it (``forget_link``) only when the session map
+    refused to stage the claim, so no write ever carried it: once a write may have, the
+    file can hold the binding until a later write lands without it, and a binding must
+    never stand without its record, so the record stays, the stricter state, governing a
+    thread that is the app's own post. An identical link that stands writes no binding and
+    only routes the slot. Raises ``app_slack_posts.LinkLimitReached`` from the record,
+    ``RuntimeError`` for a slot that is gone or was superseded, and whatever a write raised.
+    """
+    found = self.get_slot(slot_name)
+    if found is None:
+        raise RuntimeError(f"no live slot {slot_name!r} to link")
+    slot: _ChatSlot = found
+    from kiro_crew.apps import app_slack_posts
+    from kiro_crew.dashboard.chat_slack import _slack_link_lock
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.slack.code_channels.binding import check_anchor_handoff
+    from kiro_crew.slack.handler import link_agent_mismatch, read_link_record
+
+    key = effective_session_key(slot)
+    sessions = self.sessions
+    async with _slack_link_lock(self, key), _slack_link_lock(self, f"slack-thread:{thread_ts}"):
+        record = await read_link_record(key)
+        if self.get_slot(slot_name) is not slot:
+            raise RuntimeError("the slack link was superseded while it waited")
+        check_anchor_handoff(thread_ts, slot_name)
+
+        def slot_free() -> bool:
+            return self._slack_to_slot.get(thread_ts) in (
+                None,
+                slot_name,
+            ) and slot._slack_thread_ts in ("", thread_ts)
+
+        if not slot_free():
+            raise SlackThreadTaken("the thread or the slot is already linked elsewhere")
+        if link_agent_mismatch(channel_id, slot, record) is not None:
+            raise SlackChannelAgentMismatch("the channel is pinned to another agent")
+        recorded = await asyncio.to_thread(app_slack_posts.record_link, app, channel_id, thread_ts)
+
+        held = sessions.get_slack_link(key) if sessions else (thread_ts, channel_id)
+        if held == (thread_ts, channel_id) and slot._slack_thread_ts == thread_ts:
+            return  # The identical link already stands: nothing to write or route.
+        selection = (getattr(slot, "agent", "") or "", getattr(slot, "agent_kind", "") or "")
+        nonce = ""
+        if sessions and held != (thread_ts, channel_id):
+            nonce = sessions.stage_slack_link(key, thread_ts, channel_id)
+            if not nonce:
+                # Nothing was staged, so no write carried a claim: the record this call
+                # made describes no binding and goes.
+                if recorded:
+                    try:
+                        await asyncio.to_thread(
+                            app_slack_posts.forget_link, app, channel_id, thread_ts
+                        )
+                    except Exception:
+                        logger.warning("an unused Slack link record was kept", exc_info=True)
+                raise SlackThreadTaken("the thread or the slot is already linked elsewhere")
+            try:
+                await sessions.aflush()
+            except BaseException:
+                sessions.drop_slack_link_claim(key, nonce)
+                raise
+        # From here to the routing below there is no await: what is checked is what commits.
+        still = (
+            self.get_slot(slot_name) is slot
+            and slot_free()
+            and (getattr(slot, "agent", "") or "", getattr(slot, "agent_kind", "") or "")
+            == selection
+            and link_agent_mismatch(channel_id, slot, record) is None
+        )
+        if not still:
+            if nonce and sessions:
+                sessions.drop_slack_link_claim(key, nonce)
+            raise RuntimeError("the slack link was superseded while it was written")
+        if nonce and sessions and not sessions.commit_slack_link(key, nonce):
+            raise SlackThreadTaken("the thread or the slot is already linked elsewhere")
+        slot._slack_linked = True
+        slot._slack_channel = channel_id
+        slot._slack_thread_ts = thread_ts
+        self._slack_to_slot[thread_ts] = slot_name
     self.push_slots_update()
 
 
 def _link_slack_persisted(
-    self: DashboardState, slot: Any, slot_name: str, thread_ts: str, channel_id: str
+    self: DashboardState,
+    slot: Any,
+    slot_name: str,
+    thread_ts: str,
+    channel_id: str,
+    *,
+    owner_dm_mark: str = "",
 ) -> None:
     """The link handoff itself: in-memory indexes plus both persisted writes.
 
@@ -569,7 +744,59 @@ def _link_slack_persisted(
     if self.sessions:
         from kiro_crew.dashboard.chat_utils import effective_session_key
 
-        self.sessions.set_slack_link(effective_session_key(slot), thread_ts, channel_id)
+        if owner_dm_mark:
+            self.sessions.set_slack_link(
+                effective_session_key(slot), thread_ts, channel_id, owner_dm_mark=owner_dm_mark
+            )
+        else:
+            self.sessions.set_slack_link(effective_session_key(slot), thread_ts, channel_id)
+
+
+def _hydrate_slack_link(state: DashboardState, slot: _ChatSlot) -> None:
+    """Put the Slack thread *slot*'s session is linked to, if any, back on the slot and in
+    the thread index. Optional: a slot is created and registered without it."""
+    if not state.sessions:
+        return
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    try:
+        _ts, _ch = state.sessions.get_slack_link(effective_session_key(slot))
+        slot._slack_linked = _is_genuine_slack_link(_ts, _ch)
+        if not slot._slack_linked:
+            return
+        namespaced = split_namespaced_channel_id(_ch)
+        slot._slack_channel = namespaced[1] if namespaced else (_ch or "")
+        slot._slack_thread_ts = _ts or ""
+        # Rebuild the thread -> slot index too, not just the fields:
+        # inbound replies resolve through the index, so restoring
+        # the fields alone leaves a mirrored session delivering to
+        # Slack but not back to its tab after a restart.
+        #
+        # Index ONLY a genuine mirror-OUT. A channel-born session's
+        # ``slack_thread_ts`` is a SELF-reference -- the thread the
+        # session lives IN, not one it mirrors TO -- and indexing
+        # that would make every inbound Slack message resolve to a
+        # "linked" slot and run through the dashboard chat runner
+        # instead of the Slack transport, silently changing the
+        # execution engine and approval semantics of all Slack
+        # traffic.
+        #
+        # Both tests are load-bearing and neither is a name
+        # heuristic. A channel slot whose stem RESOLVED is caught by
+        # ``linked_session_key``; one whose stem did NOT resolve
+        # (leaving that field empty) is caught by comparing the link
+        # against the slot's own filename stem, because a channel
+        # slot is named for the very thread it lives in. A dashboard
+        # slot that merely happens to be named ``slack_...`` matches
+        # neither test and is still indexed.
+        from kiro_crew.history import _safe_key
+        from kiro_crew.messaging.link import canonical_key
+
+        if not _ts or slot.linked_session_key or _safe_key(canonical_key(_ts)) == slot.key:
+            return
+        state._slack_to_slot[_ts] = slot.key
+    except Exception:
+        logger.debug("the Slack link of %s was not read", slot.key, exc_info=True)
 
 
 def get_or_create_slot(
@@ -598,6 +825,9 @@ def get_or_create_slot(
     # delays the survey (lost signal); defaulting to count would let
     # unattended agent activity satisfy the gate (corrupted signal).
     count_user_session: bool = False,
+    # Like *model*, applied only to a slot this call mints: an existing slot
+    # (a tab opened onto a live conversation) keeps its own level.
+    reasoning_effort: str = "",
 ) -> _ChatSlot:
     """Return existing slot or create a new one.
 
@@ -644,6 +874,10 @@ def get_or_create_slot(
     # its success path (see the comment there); do not change one side alone.
     if name in getattr(self, "_slots_under_construction", ()):
         raise ValueError(f"slot {name} is still being built; retry once it is ready")
+    # Nor on the key of a saved chat this start has not brought back yet: only the restore
+    # builds that one, and a new chat here would be saved over it.
+    if not creation.minted_new and owed_tabs.refuses_create(self, name):
+        raise owed_tabs.ChatStillLoading()
     requested_name = creation.requested_name
     minted_new = creation.minted_new
     slot = _ChatSlot(
@@ -653,6 +887,7 @@ def get_or_create_slot(
         model=model,
         mode=mode,
         memory_mode=memory_mode or "persistent",
+        reasoning_effort=reasoning_effort,
     )
     if requested_name and requested_name != name:
         # The caller asked for a human-readable name (e.g. "Artifact: My
@@ -670,6 +905,7 @@ def get_or_create_slot(
     slot._on_card_event = self.notify_dashboard_card
     slot._on_question_retired = self._broadcast_question_retired
     slot._coordinator_approvals = self.pending_coordinator_approvals
+    slot._full_chat_waits = functools.partial(needs_full_chat, self)
     slot._linked_session_busy = self.linked_session_busy
     slot._app = app
     # ``origin`` must be declared by the layer that actually knows it, and
@@ -718,6 +954,11 @@ def get_or_create_slot(
         self._restricted_keys.add(f"dashboard:{name}")
     if ephemeral:
         self._ephemeral_keys.add(f"dashboard:{name}")
+    # A new slot starts with approve-for-me off: a person turns it on for this
+    # slot, not for an earlier one that held the same name.
+    from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+
+    approve_for_me_keys(self).discard(f"dashboard:{name}")
     # Hydrate only a complete, genuine Slack link. Other transports still
     # write their namespaced origin id through the legacy channel field;
     # those are projected separately via ``links`` and must never make the
@@ -757,53 +998,12 @@ def get_or_create_slot(
                 slot.linked_session_key = resolved
                 self.note_crew_log_class(slot)
     # The history key is final now: share the binding of any live alias on it, so
-    # this slot and its peers hold one project directory for their one session.
+    # this slot and its peers hold one project directory for their one session. Its
+    # saved line, if it has one, is the caller's to read next.
     from kiro_crew.dashboard.transcript_binding import bind_transcript
 
-    bind_transcript(self, slot)
-    try:
-        if self.sessions:
-            from kiro_crew.dashboard.chat_utils import effective_session_key
-
-            _ts, _ch = self.sessions.get_slack_link(effective_session_key(slot))
-            slot._slack_linked = _is_genuine_slack_link(_ts, _ch)
-            if slot._slack_linked:
-                namespaced = split_namespaced_channel_id(_ch)
-                slot._slack_channel = namespaced[1] if namespaced else (_ch or "")
-                slot._slack_thread_ts = _ts or ""
-                # Rebuild the thread -> slot index too, not just the fields:
-                # inbound replies resolve through the index, so restoring
-                # the fields alone leaves a mirrored session delivering to
-                # Slack but not back to its tab after a restart.
-                #
-                # Index ONLY a genuine mirror-OUT. A channel-born session's
-                # ``slack_thread_ts`` is a SELF-reference -- the thread the
-                # session lives IN, not one it mirrors TO -- and indexing
-                # that would make every inbound Slack message resolve to a
-                # "linked" slot and run through the dashboard chat runner
-                # instead of the Slack transport, silently changing the
-                # execution engine and approval semantics of all Slack
-                # traffic.
-                #
-                # Both tests are load-bearing and neither is a name
-                # heuristic. A channel slot whose stem RESOLVED is caught by
-                # ``linked_session_key``; one whose stem did NOT resolve
-                # (leaving that field empty) is caught by comparing the link
-                # against the slot's own filename stem, because a channel
-                # slot is named for the very thread it lives in. A dashboard
-                # slot that merely happens to be named ``slack_...`` matches
-                # neither test and is still indexed.
-                from kiro_crew.history import _safe_key
-                from kiro_crew.messaging.link import canonical_key
-
-                _self_ref = False
-                if _ts:
-                    _self_ref = _safe_key(canonical_key(_ts)) == name
-                if _ts and not slot.linked_session_key and not _self_ref:
-                    self._slack_to_slot[_ts] = name
-    except Exception:
-        # Slack-link hydration is optional; the slot is still created and registered.
-        pass
+    bind_transcript(self, slot, line_pending=True)
+    _hydrate_slack_link(self, slot)
     _registry_for(self).put_slot(self, name, slot)
     # Publish the updated key set to SessionManager and the surface
     # registry NOW, not just on the HTTP slot endpoints. Slots born here
@@ -816,9 +1016,9 @@ def get_or_create_slot(
     # SessionManager, and a sync failure must never break slot creation.
     if self.sessions:
         try:
-            from kiro_crew.dashboard.chat_utils import _sync_dashboard_slots
+            from kiro_crew.dashboard.chat_utils import _publish_new_slot
 
-            _sync_dashboard_slots(self)
+            _publish_new_slot(self, slot)
         except Exception:
             logger.warning(
                 "get_or_create_slot: active-slot sync failed for %s", name, exc_info=True
@@ -877,13 +1077,17 @@ def _record_member_row(self: DashboardState, slot_key: str, msg: dict) -> None:
     crewmate's DM.
 
     Nothing outside a member DM slot is recorded: ``member_slug_for_slot``
-    answers ``None`` for every other key.
+    answers ``None`` for every other key. Nor is a boot's row about the thread's
+    Trust (``system_notices.is_restart_notice``): the roster's recency is when
+    the thread last moved, and nobody wrote in it.
 
     Best-effort throughout, deliberately: a logging fault must not break a
     message the user has already sent.
     """
     role = msg.get("role", "")
     content = msg.get("content", "")
+    if is_restart_notice(role, msg.get("meta")):
+        return
     try:
         from kiro_crew import eventlog_hooks
         from kiro_crew.eventlog.types import MEMBER_MESSAGE

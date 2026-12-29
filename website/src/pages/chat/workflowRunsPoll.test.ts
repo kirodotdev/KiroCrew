@@ -52,7 +52,7 @@ describe('workflowRunsPollInterval', () => {
     const start = src.indexOf("queryKey: ['workflow-runs']")
     expect(start).toBeGreaterThan(-1)
     const block = src.slice(start, src.indexOf('})', start))
-    expect(block).toMatch(/refetchInterval: query => workflowRunsPollInterval\(view \?\? tab, query\.state\.data, slot\)/)
+    expect(block).toMatch(/refetchInterval: query => workflowRunsPollInterval\(view \?\? tab, query\.state\.data, slot, linkedSessionKey\)/)
     expect(block).toMatch(/refetchIntervalInBackground: false/)
   })
 })

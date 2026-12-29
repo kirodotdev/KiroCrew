@@ -20,6 +20,7 @@ import pytest
 from kiro_crew.dashboard import handlers_instances as hi
 from kiro_crew.history_search import SearchRows
 from kiro_crew.instances.ssh_tunnel_manager import TunnelState
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 def _async_value(value):
@@ -138,6 +139,33 @@ class TestSearchAllEndpoint:
         state.conversation_log = _Log([{"key": "l1"}])
         data = await _json_of(await hi.api_instances_search_sessions(_request(state)))
         assert "scan" not in data, "a peer's own scan is never carried"
+
+    @pytest.mark.asyncio
+    async def test_reports_this_machines_meaning_coverage_as_local(self, monkeypatch):
+        """While the local meaning index is incomplete the reply says so, marked local."""
+        _enable_instances(monkeypatch)
+
+        class _MeaningLog:
+            def __init__(self, complete: bool):
+                self.complete = complete
+
+            def search_sessions(self, _q, _limit):
+                return SearchRows([{"key": "l1"}], semantic={"complete": self.complete})
+
+        mgr = _Mgr({"a": (True, {"sessions": [{"key": "ra1"}], "semantic": {"complete": False}})})
+        state = _state([], mgr)
+        state.conversation_log = _MeaningLog(False)
+
+        data = await _json_of(await hi.api_instances_search_sessions(_request(state)))
+        assert data["semantic"] == {"complete": False, "scope": "local"}
+
+        state.conversation_log = _MeaningLog(True)
+        data = await _json_of(await hi.api_instances_search_sessions(_request(state)))
+        assert "semantic" not in data, "a complete index adds nothing"
+
+        state.conversation_log = _Log([{"key": "l1"}])
+        data = await _json_of(await hi.api_instances_search_sessions(_request(state)))
+        assert "semantic" not in data, "a peer's own coverage is never carried"
 
     @pytest.mark.asyncio
     async def test_rank_interleaves_local_first_and_tags_remote_rows(self, monkeypatch):
@@ -259,6 +287,53 @@ class TestSearchAllEndpoint:
         assert row3["key"] == "ok3" and "modified" not in row3
 
     @pytest.mark.asyncio
+    async def test_local_and_peer_snippets_carry_spans_found_here_not_the_peers(self, monkeypatch):
+        """The page marks what the query matched in each snippet; a peer's own spans
+        are not trusted, so they are recomputed from the cleaned snippet."""
+        _enable_instances(monkeypatch)
+        snippet = "we retry the call because the budget is low"
+        peer_row = {"key": "ra1", "snippet": snippet, "marks": [[0, 2]]}
+        mgr = _Mgr({"a": (True, {"sessions": [peer_row]})})
+        state = _state(
+            [
+                {"key": "l1", "snippet": snippet},
+                {"key": "l2", "match": "meaning", "snippet": snippet},
+            ],
+            mgr,
+        )
+
+        resp = await hi.api_instances_search_sessions(_request(state, q="retry budget"))
+
+        rows = {r["key"]: r for r in (await _json_of(resp))["sessions"]}
+        assert rows["l1"]["marks"] == [[3, 8], [30, 36]]
+        assert rows["ra1"]["marks"] == [[3, 8], [30, 36]]
+        assert "marks" not in rows["l2"]
+
+    @pytest.mark.asyncio
+    async def test_a_peer_match_kind_is_kept_only_when_it_is_one_of_the_two(self, monkeypatch):
+        """RFC session semantic search 8.2: a peer's meaning row keeps its label,
+        and any other value is dropped, so the row reads as a text match."""
+        _enable_instances(monkeypatch)
+        rows = [
+            {"key": "m", "match": "meaning"},
+            {"key": "t", "match": "text"},
+            {"key": "x", "match": "<script>"},
+            {"key": "n", "match": ["meaning"]},
+            {"key": "none"},
+        ]
+        mgr = _Mgr({"a": (True, {"sessions": rows})})
+
+        data = await _json_of(await hi.api_instances_search_sessions(_request(_state([], mgr))))
+
+        assert [(r["key"], r.get("match")) for r in data["sessions"]] == [
+            ("m", "meaning"),
+            ("t", "text"),
+            ("x", None),
+            ("n", None),
+            ("none", None),
+        ]
+
+    @pytest.mark.asyncio
     async def test_peer_string_fields_are_length_clamped(self, monkeypatch):
         """A hostile/broken peer cannot ship unbounded strings to the browser:
         every string field is clamped to _PEER_FIELD_MAX_CHARS before redaction,
@@ -355,9 +430,7 @@ class TestSearchAllEndpoint:
         _enable_instances(monkeypatch)
         state = _state([{"key": "l"}], _Mgr({"a": (True, {"sessions": [{"key": "r"}]})}))
 
-        resp = await hi.api_instances_search_sessions(
-            _request(state, user="slack-minted-user")
-        )
+        resp = await hi.api_instances_search_sessions(_request(state, user="slack-minted-user"))
 
         assert resp.status == 403
 
@@ -366,7 +439,7 @@ class TestSearchAllEndpoint:
         """Defense in depth: a peer's rows are re-redacted locally even though a
         well-behaved peer already redacted them."""
         _enable_instances(monkeypatch)
-        secret = "Qh4Tm2Vx9KpRc" + "Z8Nw3HdJf1Lb5Gs0Ye9Ua2WkEQR"
+        secret = github_classic(seed=37)
         mgr = _Mgr({"a": (True, {"sessions": [{"key": "r", "title": f"creds {secret}"}]})})
         state = _state([], mgr)
 

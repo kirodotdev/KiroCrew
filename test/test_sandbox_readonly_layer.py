@@ -84,9 +84,7 @@ def _messages(plan: sandbox_plan.ConfinementPlan) -> list[str]:
 BOTH = pytest.mark.parametrize("backend", [BACKEND_NAMESPACE, BACKEND_SEATBELT])
 
 
-# --------------------------------------------------------------------------- #
 # Unset: nothing changes.
-# --------------------------------------------------------------------------- #
 
 
 @BOTH
@@ -112,9 +110,7 @@ def test_unset_keys_leave_the_seatbelt_profile_unchanged() -> None:
     assert "/mnt" not in profile
 
 
-# --------------------------------------------------------------------------- #
 # Set: the /mnt/c-with-Documents shape on both renderers.
-# --------------------------------------------------------------------------- #
 
 
 @BOTH
@@ -293,9 +289,7 @@ def test_seatbelt_keeps_both_spellings_because_its_rules_match_paths() -> None:
     assert plan.operator_writable == ("/data/drive/Users/me/Documents", DOCS)
 
 
-# --------------------------------------------------------------------------- #
 # Refusals.
-# --------------------------------------------------------------------------- #
 
 
 @BOTH
@@ -398,9 +392,14 @@ def test_the_crew_carve_outs_are_validated_exactly_as_before() -> None:
     assert any("outside every carveable runtime parent" in m for m in _messages(plan))
 
 
-# --------------------------------------------------------------------------- #
 # The live adapter reads the operator's config.json, without rewriting it.
-# --------------------------------------------------------------------------- #
+
+
+def _operator_entries(entries: tuple[str, ...]) -> tuple[str, ...]:
+    """*entries* without the app update staging folder, which every spawn seals."""
+    from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME
+
+    return tuple(e for e in entries if os.path.basename(e) != UPDATE_STAGING_DIRNAME)
 
 
 def _write_config(agent: dict[str, Any]) -> Path:
@@ -418,7 +417,7 @@ def test_the_config_keys_reach_the_live_plan(tmp_path: Path) -> None:
         {"sandbox_readonly_paths": [str(drive)], "sandbox_readonly_exceptions": [str(docs)]}
     )
     plan = sandbox._spawn_plan(BACKEND_NAMESPACE, "standard")
-    assert plan.operator_readonly == (os.path.realpath(drive),)
+    assert _operator_entries(plan.operator_readonly) == (os.path.realpath(drive),)
     assert plan.operator_writable == (os.path.realpath(docs),)
 
 
@@ -454,7 +453,7 @@ def test_a_refused_read_only_entry_pins_no_parent(tmp_path: Path) -> None:
         }
     )
     plan = sandbox._spawn_plan(BACKEND_NAMESPACE, "standard")
-    assert plan.operator_readonly == (os.path.realpath(kept / "data"),)
+    assert _operator_entries(plan.operator_readonly) == (os.path.realpath(kept / "data"),)
     assert os.path.normpath(kept) in plan.runtime_ancestor_guards
     assert os.path.normpath(gone) not in plan.runtime_ancestor_guards
     assert os.path.normpath(notes) not in plan.runtime_ancestor_guards
@@ -490,7 +489,7 @@ def test_a_read_only_entry_behind_a_locked_parent_stays_in_the_plan(tmp_path: Pa
         plan = sandbox._spawn_plan(BACKEND_NAMESPACE, "standard")
     finally:
         parent.chmod(0o755)
-    assert plan.operator_readonly == (expected,)
+    assert _operator_entries(plan.operator_readonly) == (expected,)
     assert plan.operator_writable == ()
 
 
@@ -520,7 +519,7 @@ def test_truncated_config_keeps_the_last_readonly_layer(caplog: pytest.LogCaptur
     with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
         assert sandbox_tiers.configured_readonly_layer() == (("/mnt/c",), ())
         assert sandbox_tiers.configured_readonly_layer() == (("/mnt/c",), ())
-    assert len(caplog.records) == 1
+    assert len([r for r in caplog.records if r.name == "kiro_crew.sandbox"]) == 1
     assert f"SECURITY: {path} could not be read" in caplog.text
     assert "keeping the last agent.sandbox_readonly_paths this process read" in caplog.text
 
@@ -616,7 +615,8 @@ def test_an_unset_config_renders_the_same_launcher_as_explicitly_empty_keys(
     assert unset == empty
     from test_sandbox_launcher_program import rendered_payload
 
-    assert "operator_readonly_dirs" not in rendered_payload(unset)
+    readonly = rendered_payload(unset).get("operator_readonly_dirs", [])
+    assert _operator_entries(tuple(readonly)) == ()
 
 
 def test_the_loader_coerces_both_keys_to_lists_of_strings() -> None:
@@ -628,9 +628,7 @@ def test_the_loader_coerces_both_keys_to_lists_of_strings() -> None:
     assert agent.sandbox_readonly_exceptions == []
 
 
-# --------------------------------------------------------------------------- #
 # Windows: no backend, so the keys are reported as not enforced.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_unenforced_warning_fires_once_and_only_when_set(monkeypatch, caplog) -> None:
@@ -647,9 +645,7 @@ def test_the_unenforced_warning_fires_once_and_only_when_set(monkeypatch, caplog
     assert caplog.text.count("agent.sandbox_readonly_paths is set but NOT enforced") == 1
 
 
-# --------------------------------------------------------------------------- #
 # The launcher stage, driven with a recording libc.
-# --------------------------------------------------------------------------- #
 
 _LINUX_ONLY = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="the namespace launcher is Linux-only"
@@ -659,6 +655,11 @@ _MS_REMOUNT = 32
 _MS_BIND = 4096
 _MS_REC = 16384
 _SHAPE = _MS_RDONLY | _MS_REMOUNT | _MS_BIND | _MS_REC
+
+
+def _kernel_escaped(path: Path) -> bytes:
+    """*path* as a ``mountinfo`` field: space, tab, LF and backslash as octal escapes."""
+    return "".join(f"\\{ord(c):03o}" if c in " \t\n\\" else c for c in str(path)).encode()
 
 
 def _mount_shapes(libc) -> list[tuple[str, int]]:
@@ -677,7 +678,7 @@ def drive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     sub.mkdir(parents=True)
     docs.mkdir(parents=True)
     info = tmp_path / "mountinfo"
-    escaped = str(sub).replace(" ", "\\040").encode()
+    escaped = _kernel_escaped(sub)
     info.write_bytes(
         b"22 1 0:21 / / rw - ext4 /dev/root rw\n"
         b"30 22 0:5 / /proc rw - proc proc rw\n"
@@ -734,6 +735,40 @@ class TestSealOperatorReadonly:
             (docs, _MS_REMOUNT | _MS_BIND),
         ]
 
+    def test_a_mount_below_an_app_data_folder_keeps_its_flags_but_a_rule_still_seals_it(
+        self, tmp_path: Path, drive: dict[str, Path]
+    ) -> None:
+        """An app's ``data/`` exception leaves a nested volume writable; other mounts seal."""
+        from test_sandbox_launcher_program import RecordingLibc, launch, payload
+
+        from kiro_crew import sandbox_launcher_program as program
+
+        data = drive["root"] / "data"
+        uploads = data / "uploads"
+        uploads.mkdir(parents=True)
+        info = Path(program._MOUNTINFO)
+        # ID 42: the fixture's pinned descriptors all report the mount ``42``.
+        info.write_bytes(
+            info.read_bytes() + b"42 22 0:41 / " + _kernel_escaped(uploads) + b" rw - x x rw\n"
+        )
+        base = {
+            "operator_readonly_dirs": [str(drive["root"])],
+            "operator_writable_dirs": [str(data)],
+        }
+
+        sealed = RecordingLibc()
+        program.seal_operator_readonly(launch(tmp_path, payload(**base), libc=sealed))
+        assert (str(uploads), _MS_REMOUNT | _MS_BIND | _MS_RDONLY) in _mount_shapes(sealed)
+
+        kept = RecordingLibc()
+        program.seal_operator_readonly(
+            launch(tmp_path, payload(**base, app_data_open=[str(data)]), libc=kept)
+        )
+        shapes = _mount_shapes(kept)
+        assert all(path != str(uploads) for path, _flags in shapes)
+        assert (str(drive["sub"]), _MS_REMOUNT | _MS_BIND | _MS_RDONLY) in shapes
+        assert (str(data), _MS_REMOUNT | _MS_BIND) in shapes
+
     def test_a_mount_the_namespace_cannot_reach_is_skipped_not_refused(
         self, tmp_path: Path, drive: dict[str, Path]
     ) -> None:
@@ -750,7 +785,7 @@ class TestSealOperatorReadonly:
         unreachable = locked / "inner"
         info = Path(program._MOUNTINFO)
         info.write_bytes(
-            info.read_bytes() + b"43 22 0:41 / " + str(unreachable).encode() + b" rw - x x rw\n"
+            info.read_bytes() + b"43 22 0:41 / " + _kernel_escaped(unreachable) + b" rw - x x rw\n"
         )
         libc = RecordingLibc()
         run = launch(tmp_path, payload(operator_readonly_dirs=[str(drive["root"])]), libc=libc)
@@ -778,7 +813,7 @@ class TestSealOperatorReadonly:
         unreachable.mkdir(parents=True)
         info = Path(program._MOUNTINFO)
         info.write_bytes(
-            info.read_bytes() + b"43 22 0:41 / " + str(unreachable).encode() + b" rw - x x rw\n"
+            info.read_bytes() + b"43 22 0:41 / " + _kernel_escaped(unreachable) + b" rw - x x rw\n"
         )
         libc = RecordingLibc()
         run = launch(
@@ -823,7 +858,7 @@ class TestSealOperatorReadonly:
         hidden.mkdir(parents=True)
         info = Path(program._MOUNTINFO)
         info.write_bytes(
-            info.read_bytes() + b"43 22 0:41 / " + str(hidden).encode() + b" rw - x x rw\n"
+            info.read_bytes() + b"43 22 0:41 / " + _kernel_escaped(hidden) + b" rw - x x rw\n"
         )
         libc = RecordingLibc()
         run = launch(

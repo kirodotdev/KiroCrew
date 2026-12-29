@@ -55,6 +55,7 @@ import {
   DECISIONS_MODEL_POINT,
   DECISIONS_STEER_POINT,
 } from '../settings/decisionsPreview'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** Most records one reply may carry, mirroring the gateway's own per-session cap.
  *
@@ -519,6 +520,13 @@ export interface MemoryRecallRecord {
    * whoever removed it.
    */
   jevKeys: string[]
+  /**
+   * The memories of `jevKeys` Jev was never asked about (past the menu cap, or with
+   * an id the menu refused). They stay in the recall because nobody may drop them,
+   * so they are not Jev's choice. Empty on a failed record, where Jev chose nothing,
+   * and on an older record that did not name them.
+   */
+  unaskedKeys: string[]
   /** Jev kept every recalled memory. */
   agree: boolean
   /**
@@ -593,6 +601,7 @@ export function readMemoryRecallRecord(raw: unknown): MemoryRecallRecord | null 
     store,
     baselineKeys,
     jevKeys,
+    unaskedKeys: error ? [] : (asNames(root.unasked_keys) ?? []),
     agree: sameSet(baselineKeys, jevKeys),
     p,
     charsSaved: asCount(root.chars_saved),
@@ -687,6 +696,7 @@ export function rememberVerdict(turnId: string, side: DecisionFeedbackSide, verd
 export function __resetVerdicts(): void {
   verdicts.clear()
 }
+registerModuleStateReset(__resetVerdicts)
 
 /**
  * Pressing the thumb that is already lit takes the answer back, which is what

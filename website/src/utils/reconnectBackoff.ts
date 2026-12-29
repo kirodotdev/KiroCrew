@@ -1,6 +1,6 @@
 /**
- * The reconnect rule the two app sockets (`apps/mochi/panel/panelBridge`,
- * `apps/crew-companion/sessionWatch`) share with the dashboard socket.
+ * The reconnect rule Mochi's socket (`apps/mochi/panel/panelBridge`) shares with the
+ * dashboard socket.
  *
  * After a gateway stall every open copy loses its socket at the same moment. A
  * fixed doubling delay then has every copy retry at the same moments, and a delay
@@ -12,6 +12,11 @@
 /** A socket open at least this long has proved the gateway healthy, so its close
  *  starts the backoff over; one that drops sooner keeps it growing. */
 export const RECONNECT_HEALTHY_MS = 10_000
+
+/** How long a quiet reconnect may take to open before the dashboard says it is
+ *  offline (`hooks/websocket/relayClose`); the relay's own reconnect lands in
+ *  about a second. The shell's host cover waits the same time. */
+export const QUIET_RECONNECT_GRACE_MS = 5000
 
 /** `delay` less a random part of up to half of it. */
 export function jittered(delay: number): number {

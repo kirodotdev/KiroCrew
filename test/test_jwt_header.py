@@ -1,37 +1,49 @@
-"""The shared JWT header check fails closed at every site that applies it."""
+"""``is_jwt_header`` accepts a base64url JSON object and rejects any other spelling.
+
+A JWT-shaped hit is a credential only when its first segment decodes to a JSON
+object. A host label such as ``honeyJar`` must not be scrubbed or gated.
+"""
 
 from __future__ import annotations
 
 import base64
-import types
 
 import pytest
 
-from kiro_crew.decisions import gate
-from kiro_crew.log_redaction import SecretRedactionFilter
-from kiro_crew.security.redaction import redact_credentials
-
-#: A JWT-shaped hit whose header does not decode to JSON: every site lets it through.
-_LOOKALIKE = "token " + "ey" + "Jhbm.a.b"
-
-#: Whether each site treats a text as carrying a credential.
-_SITES = {
-    "scrubber": lambda text: bool(redact_credentials(text)[1]),
-    "log floor": lambda text: SecretRedactionFilter([]).redact(text) != text,
-    "decisions gate": lambda text: gate.scrub_reason(text, []) == gate.ERROR_SCRUBBED_CREDENTIAL,
-}
+from kiro_crew.jwt_header import is_jwt_header
 
 
-def _raise_recursion(_data: bytes, **_kwargs: object) -> object:
-    raise RecursionError("maximum recursion depth exceeded while decoding a JSON object")
+def _segment(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-@pytest.mark.parametrize("site", sorted(_SITES))
-def test_a_json_object_python_cannot_parse_stays_a_credential(monkeypatch, site) -> None:
-    """An integer past Python's digit limit, or ``RecursionError``, does not open a path past it."""
-    is_credential = _SITES[site]
-    assert not is_credential(_LOOKALIKE)
-    huge_int = base64.urlsafe_b64encode(b'{"n":' + b"1" * 5000 + b"}").decode().rstrip("=")
-    assert is_credential(f"token {huge_int}.a.b")
-    monkeypatch.setattr("kiro_crew.jwt_header.json", types.SimpleNamespace(loads=_raise_recursion))
-    assert is_credential(_LOOKALIKE)
+class TestIsJwtHeader:
+    def test_a_jws_header_is_a_credential(self):
+        assert is_jwt_header(_segment(b'{"alg":"HS256","typ":"JWT"}')) is True
+
+    def test_padding_is_restored_for_every_length(self):
+        for body in (b'{"a":1}', b'{"a":12}', b'{"a":123}'):
+            assert is_jwt_header(_segment(body)) is True
+
+    @pytest.mark.parametrize("label", ["honeypot", "example", "", "a"])
+    def test_a_plain_label_is_not_a_credential(self, label):
+        assert is_jwt_header(label) is False
+
+    @pytest.mark.parametrize("raw", [b"[1, 2]", b'"text"', b"42", b"null"])
+    def test_json_that_is_not_an_object_is_not_a_credential(self, raw):
+        assert is_jwt_header(_segment(raw)) is False
+
+    def test_bytes_that_are_not_json_are_not_a_credential(self):
+        assert is_jwt_header(_segment(b"\xff\xfe not json")) is False
+
+    def test_a_second_eyj_counts_without_decoding(self):
+        assert is_jwt_header("xeyJnot-base64!") is True
+
+    def test_an_eyj_at_the_start_alone_does_not_count(self):
+        assert is_jwt_header("eyJ!") is False
+
+    def test_json_nested_too_deep_fails_closed(self):
+        assert is_jwt_header(_segment(b"[" * 100000)) is True
+
+    def test_an_integer_past_the_digit_limit_still_counts_as_an_object(self):
+        assert is_jwt_header(_segment(b'{"n":' + b"9" * 6000 + b"}")) is True

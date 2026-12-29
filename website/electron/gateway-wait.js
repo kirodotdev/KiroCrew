@@ -51,6 +51,22 @@ function gatewayWaitTimeoutMs({
 }
 
 /**
+ * Whether every address a failed probe dialed refused the connection, so no
+ * gateway can be reached there. `localhost` can dial both loopback families, and
+ * Node then reports one error per address. A timeout, a reset or an unreachable
+ * address is no refusal. A refusal does not say the port is free: a program on
+ * another address of this machine, or one on Windows whose backlog is full,
+ * refuses too.
+ *
+ * @param {{code?: string, errors?: Array<{code?: string}>}|null|undefined} error
+ * @returns {boolean}
+ */
+function isConnectionRefused(error) {
+  const attempts = error?.errors?.length ? error.errors : [error];
+  return attempts.every((attempt) => attempt?.code === "ECONNREFUSED");
+}
+
+/**
  * Poll `checkBackend` until the gateway answers, the spawned child reports a
  * terminal failure, the window closes, or we hit maxWaitMs.
  *
@@ -60,6 +76,9 @@ function gatewayWaitTimeoutMs({
  *                                              ({code,signal} or {error}) once the
  *                                              spawned gateway has exited; null while
  *                                              it is still alive / never spawned
+ * @param {(failure: object) => object|Promise<object>} [o.completeFailure]
+ *                                              asked once for the record to report
+ *                                              before a failure ends the wait
  * @param {() => boolean} [o.isWindowAlive]     false => abort (window closed)
  * @param {(msg: string) => void} [o.onStatus]  progress callback
  * @param {() => number} [o.now]                injectable clock (tests)
@@ -73,6 +92,7 @@ function gatewayWaitTimeoutMs({
 function waitForGateway({
   checkBackend,
   getFailure = () => null,
+  completeFailure = (failure) => failure,
   isWindowAlive = () => true,
   onStatus = () => {},
   now = Date.now,
@@ -81,6 +101,7 @@ function waitForGateway({
   pollIntervalMs = 500,
 }) {
   const start = now();
+  let shown = "";
   return new Promise((resolve, reject) => {
     const poll = () => {
       if (!isWindowAlive()) {
@@ -93,23 +114,72 @@ function waitForGateway({
       // waiting out the clock.
       const failure = getFailure();
       if (failure) {
-        const e = new Error(describeGatewayFailure(failure));
-        e.kind = "failed";
-        e.failure = failure;
-        return reject(e);
+        return Promise.resolve(failure).then(completeFailure).catch(() => failure).then((complete) => {
+          const e = new Error(describeGatewayFailure(complete));
+          e.kind = "failed";
+          e.failure = complete;
+          reject(e);
+        });
       }
       if (now() - start > maxWaitMs) {
         const e = new Error("Backend timeout");
         e.kind = "timeout";
+        e.waitedMs = maxWaitMs;
         return reject(e);
       }
-      onStatus(`Waiting for gateway… ${Math.round((now() - start) / 1000)}s`);
+      // The deadline is part of the line so a long first launch reads as
+      // progress toward a known end, not an open-ended spinner. Sent when it
+      // changes, so a fast poll still sends one a second at most.
+      const line = `Waiting for gateway… ${Math.round((now() - start) / 1000)}s of ${Math.round(maxWaitMs / 1000)}s`;
+      if (line !== shown) onStatus(line);
+      shown = line;
       checkBackend()
         .then(() => { onStatus("Connected ✓"); resolve(); })
         .catch(() => setTimeoutFn(poll, pollIntervalMs));
     };
     poll();
   });
+}
+
+// The longest a first or upgraded launch holds its one dashboard load for a
+// gateway that answers but has no page to show yet. Past it, the load goes ahead.
+const FIRST_LOAD_READY_WAIT_MS = 15_000;
+
+/**
+ * Wait while the gateway's `/api/ready` reading is "starting", up to maxWaitMs.
+ *
+ * `/api/live` answers once the socket binds, before the gateway has published
+ * the credential the sign-in reads. A dashboard loaded in that gap is signed in
+ * as nobody: every read is refused, and it shows a sign-in screen until a retry
+ * passes. Only "starting" waits. "page-ready" ends the wait before the start does:
+ * the credential is published, and the page lists the saved chats while they are
+ * restored. "ready", "shutting-down" and "unknown" (no endpoint, no answer) end it
+ * too. A new data home has no chats, so it is held until "ready".
+ *
+ * @param {object} o
+ * @param {() => Promise<"ready"|"page-ready"|"shutting-down"|"starting"|"unknown">} o.readiness
+ *        one `/api/ready` reading (instance-guard `classifyFirstLoadReadiness`)
+ * @param {() => number} [o.now]                injectable clock (tests)
+ * @param {(fn: Function, ms: number) => any} [o.setTimeoutFn]  injectable timer (tests)
+ * @param {number} [o.maxWaitMs=FIRST_LOAD_READY_WAIT_MS]
+ * @param {number} [o.pollIntervalMs=50]
+ * @returns {Promise<{readiness: string, waitedMs: number}>} the last reading
+ *   ("starting" only when the deadline passed) and how long it waited
+ */
+async function waitWhileGatewayStarts({
+  readiness,
+  now = Date.now,
+  setTimeoutFn = setTimeout,
+  maxWaitMs = FIRST_LOAD_READY_WAIT_MS,
+  pollIntervalMs = 50,
+}) {
+  const start = now();
+  for (;;) {
+    const reading = await readiness();
+    const waitedMs = now() - start;
+    if (reading !== "starting" || waitedMs >= maxWaitMs) return { readiness: reading, waitedMs };
+    await new Promise((resolve) => setTimeoutFn(resolve, pollIntervalMs));
+  }
 }
 
 // A port holder's command is shown on one line, cut to this many characters:
@@ -146,7 +216,7 @@ function describeGatewayFailure(failure) {
   // this message names the host to check first, because reaching the crew is
   // what the user asked for.
   // `localStartBlocked` joins this family rather than overloading `disabled`:
-  // the setting is ON in that state and nothing was launched anyway, because
+  // the setting is ON in that state and no gateway runs anyway, because
   // the port this launch targets is not one a new gateway may bind.
   if (failure.disabled || failure.localStartBlocked) {
     if (failure.remoteHost) {
@@ -275,10 +345,10 @@ function describeGatewayFailure(failure) {
         + "KIROCREW_PORT set to a port number that has no remote host configured.";
     }
     if (failure.localStartBlocked === "foreign-holder") {
-      // Something answers there and this app can attribute it neither to itself
-      // nor to a crew recorded on that port. Adopting it would post this
-      // machine's local secret to it, because the mint only requires a literal
-      // loopback origin and a tunnel's local end is one.
+      // Something holds the port, answering or not, and this app can attribute
+      // it neither to itself nor to a crew recorded on that port. Adopting it
+      // would post this machine's local secret to it, because the mint only
+      // requires a literal loopback origin and a tunnel's local end is one.
       //
       // Worded as what this app knows rather than as what the holder is: it may
       // well BE a Kiro Crew gateway, reached over a tunnel from another machine.
@@ -475,13 +545,62 @@ function isPortInUse(text) {
   return /address already in use|already in use|EADDRINUSE/i.test(String(text));
 }
 
+/**
+ * Whether a boot-wait failure is a timeout on a gateway this app spawned and
+ * whose process is still running. Ownership alone is not enough: a stale-bundle
+ * relaunch can leave ownership "spawned" with the old child already exited and
+ * no failure filed, so the child's own exit state is read too.
+ *
+ * @param {{error?: {kind?: string}|null, ownTarget: boolean, ownership: string, child?: {exitCode: number|null, signalCode: string|null}|null}} o
+ * @returns {boolean}
+ */
+function isLiveSpawnedTimeout({ error, ownTarget, ownership, child }) {
+  return error?.kind === "timeout" && ownTarget && ownership === "spawned"
+    && !!child && child.exitCode === null && child.signalCode === null;
+}
+
+/**
+ * The timeout message for a gateway this app spawned that is still running but
+ * never answered. "Make sure 'kirocrew gateway' is running" is wrong here: the
+ * app started it and it has not exited, so the launch log beside this message
+ * is where its own account of what it was doing lives.
+ *
+ * @param {number} waitedMs  the deadline that elapsed
+ * @returns {string}
+ */
+function describeSpawnedGatewayTimeout(waitedMs) {
+  return `Kiro Crew started its gateway, but it did not answer within `
+    + `${Math.round(waitedMs / 1000)} seconds and is still running. The launch `
+    + "log below shows how far it got. Choose Retry to keep waiting for it, "
+    + "or Quit.";
+}
+
+/**
+ * The message for a gateway that answers, so its page is open, but whose start
+ * has not finished: what the page asks for keeps waiting for it.
+ *
+ * @param {number} waitedMs  the deadline that elapsed
+ * @returns {string}
+ */
+function describeUnfinishedStart(waitedMs) {
+  return `Kiro Crew's gateway answers, but it did not finish starting within `
+    + `${Math.round(waitedMs / 1000)} seconds. The launch log below shows how `
+    + "far it got. Choose Retry to keep waiting for it, or Quit.";
+}
+
 module.exports = {
   DEFAULT_GATEWAY_WAIT_MS,
   LOCAL_GATEWAY_WAIT_MS,
+  describeSpawnedGatewayTimeout,
+  describeUnfinishedStart,
+  isLiveSpawnedTimeout,
   LTS_PRE_BIND_CHECKS_MS,
   LTS_PRE_BIND_HEADROOM_MS,
   gatewayWaitTimeoutMs,
+  isConnectionRefused,
   waitForGateway,
+  FIRST_LOAD_READY_WAIT_MS,
+  waitWhileGatewayStarts,
   describeGatewayFailure,
   tailLines,
   readLogTail,

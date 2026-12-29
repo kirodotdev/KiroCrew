@@ -23,7 +23,12 @@ from test_chat_runtime_sharing import (
 )
 
 import kiro_crew.runtime_ownership as ro
-from kiro_crew.acp_backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+from kiro_crew.acp_backends import (
+    ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_CODEX,
+    ACP_BACKEND_KAS,
+    ACP_BACKEND_KIRO,
+)
 from kiro_crew.runtime_ownership import RuntimeOwnership, authorize_runtime_kill
 from kiro_crew.testing.wait import async_wait_until, await_until
 
@@ -198,12 +203,13 @@ class TestResetLeavesACoTenantsProcessAlone:
         import kiro_crew.session_lifecycle_parts.teardown as lifecycle_mod
 
         source = Path(lifecycle_mod.__file__).read_text(encoding="utf-8")
-        # Asked only for a session on a SHARED chat runtime, so every other reset
-        # keeps its force-kill and sweep exactly as before.
-        assert (
-            "shared_with_others = is_shared_chat_runtime(session.provider) and _pid_is_still_held("
-            in source
-        )
+        # Leases and tenancies for a SHARED chat runtime; a tenancy alone for any
+        # other (test_reset_honours_runtime_tenancy.py drives both).
+        assert "shared_with_others = _pid_is_still_held(" in source
+        assert re.search(
+            r"if is_shared_chat_runtime\(session\.provider\)\s+else RUNTIME_TENANCY\.claims_on_pid",
+            source,
+        ), "an unshared reset must still honour a tenancy"
         assert re.search(r"if shared_with_others:", source), "the force-kill is not gated"
         assert re.search(
             r"if child_pids and not shared_with_others:", source
@@ -475,9 +481,9 @@ class TestReviewFindingsOnTheSharedPath:
         import kiro_crew.providers.acp_runtime_start as start_mod
 
         src = inspect.getsource(start_mod)
-        create = src.index("handle = await runtime.create_session(")
+        create = src.index("create = runtime.create_session(")
         assert "crew_agent=self._crew_agent," in src[create : src.index(")", create + 40) + 400]
-        load = src.index("handle = await self._load_session_with_retry(")
+        load = src.index("load = self._load_session_with_retry(")
         assert "crew_agent=self._crew_agent," in src[load : load + 700]
         retry = inspect.getsource(start_mod._load_session_with_retry)
         assert "crew_agent=crew_agent," in retry
@@ -512,9 +518,11 @@ class TestReviewFindingsOnTheSharedPath:
         assert dict(p.key.agent_env) == {"HTTPS_PROXY": "http://a:1"}
         start_src = inspect.getsource(start_mod)
         assert "agent_env=share.spawn_agent_env()," in start_src
+        assert "codex_external_sandbox=share.spawn_codex_external_sandbox()," in start_src
         launch_src = inspect.getsource(launch_mod)
         assert 'self._spawn_agent_env = getattr(self, "_agent_env_override", None)' in launch_src
         assert 'override = getattr(self, "_agent_env_override", None)' in launch_src
+        assert 'getattr(self, "_codex_external_sandbox_override", None)' in launch_src
 
     def test_the_runtime_keeps_the_frozen_agent_env(self):
         from kiro_crew.acp.runtime import AcpRuntime
@@ -523,6 +531,9 @@ class TestReviewFindingsOnTheSharedPath:
         assert frozen._agent_env_override == {"A": "1"}
         assert AcpRuntime(work_dir="/w", kas_telemetry=False)._kas_telemetry_override is False
         assert AcpRuntime(work_dir="/w")._agent_env_override is None
+        off = AcpRuntime(work_dir="/w", codex_external_sandbox=False)
+        assert off._codex_external_sandbox_override is False
+        assert AcpRuntime(work_dir="/w")._codex_external_sandbox_override is None
 
 
 class TestASharedCodexProcessClosesOnADeparture:
@@ -603,6 +614,27 @@ class TestAnOversizedSharedProcessDrains:
         finally:
             ro._reset_for_tests()
 
+    def test_closing_a_runtime_object_leaves_another_on_the_same_pid_open(self):
+        from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+        ro._reset_for_tests()
+        try:
+            old, kept = KillableRuntime(pid=UNALLOCATABLE_PID), KillableRuntime(
+                pid=UNALLOCATABLE_PID
+            )
+            new = KillableRuntime(pid=UNALLOCATABLE_PID)
+            live = ro.RUNTIME_OWNERSHIP
+            spawn = spawner(old, kept, new)
+            asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=1))
+            asyncio.run(live.acquire(a_key(), "dashboard:chat-2-1", spawn, cap=1))
+            assert live.close_runtimes_to_joins(lambda rt: rt is old) == 1
+            assert live.close_runtimes_to_joins(lambda rt: rt is old) == 0
+            again = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=10))
+            assert again.runtime is kept and again.joined is True
+            assert old.kills == []
+        finally:
+            ro._reset_for_tests()
+
     def test_the_ceiling_closes_only_a_shared_runtime_over_it(self, monkeypatch):
         from types import SimpleNamespace
 
@@ -674,8 +706,9 @@ class _PlacedRuntime(FakeRuntime):
     async def terminate_session(self, session_id: str) -> None:
         self.terminated.append(session_id)
 
-    async def evict_session(self, session_id: str) -> None:
+    async def evict_session(self, session_id: str) -> bool:
         self.evicted.append(session_id)
+        return True
 
 
 @pytest.fixture
@@ -687,7 +720,7 @@ def fresh_table(monkeypatch):
     # The post-acquisition admission re-read (a KAS key carries no spec): no
     # native subagents, as the fake agents here grant none.
     monkeypatch.setattr(share_mod, "agent_spawns_native_subagents", lambda w, a, b="": False)
-    monkeypatch.setattr(share_mod, "agent_pins_tool_surface", lambda w, a, t: False)
+    monkeypatch.setattr(share_mod, "agent_pins_tool_surface", lambda w, a, t, **_kw: False)
     return table
 
 
@@ -770,59 +803,141 @@ class TestChatSharePlacement:
         assert spawn.calls == [shared]
         assert b.joined is True
 
-    def test_a_restart_whose_tree_no_live_process_exposes_keys_that_tree(self, fresh_table):
-        # The process that exposed the tree is gone: the restart founds one that
-        # mounts it, and a fresh chat (no tree) does not land there.
+    def test_two_restarts_of_one_tree_with_different_recorded_trees_share(self, fresh_table):
+        """The gateway restarts on a tree whose lead and worker ran on two processes.
+
+        Each recorded its own scratch directory. The directory is not a sharing
+        input, so the worker's key equals the lead's and it joins the lead's process
+        instead of founding a second one on every restart.
+        """
         from pathlib import Path
 
-        tree = Path("/home/u/.kirocrew/scratch/tree-gone")
-        own, fresh = _PlacedRuntime(pid=1), _PlacedRuntime(pid=2)
-        spawn = spawner(own, fresh)
+        lead_rt, stray = _PlacedRuntime(pid=1), _PlacedRuntime(pid=2)
+        lead_rt.work_scratch_dir = Path("/home/u/.kirocrew/scratch/tree-lead")
+        spawn = spawner(lead_rt, stray)
+        ok = confirming(("gen-1", "acct-A", "auto", False, True))
+
+        def restarted(name, tree):
+            provider = _PlacementProvider()
+            provider._shared_scratch = Path(tree)
+            p = make_placement(provider=provider, session_key=f"dashboard:chat-{name}-1")
+            p._read_confirmation = ok
+            return p
+
+        async def scenario():
+            lead = restarted("lead", "/home/u/.kirocrew/scratch/tree-lead")
+            worker = restarted("worker", "/home/u/.kirocrew/scratch/tree-worker")
+            assert worker.key == lead.key
+            return worker, await lead.place(spawn), await worker.place(spawn)
+
+        worker, placed_lead, placed_worker = asyncio.run(scenario())
+        assert (placed_lead, placed_worker) == (lead_rt, lead_rt), "the worker founded its own"
+        assert spawn.calls == [lead_rt]
+        assert worker.joined is True
+
+    def test_a_fresh_chat_joins_the_process_a_restarted_founder_mounted_its_tree_on(
+        self, fresh_table
+    ):
+        """The gateway restarts and the lead's resume is the tree's first start.
+
+        It keys the tree it was recorded in and founds a process that mounts that
+        tree as its own. A worker the lead opens afterwards is fresh (no tree): it
+        must join that process, as it would one a fresh lead had founded.
+        """
+        from pathlib import Path
+
+        tree = Path("/home/u/.kirocrew/scratch/tree-lead")
+        lead_rt, stray = _PlacedRuntime(pid=1), _PlacedRuntime(pid=2)
+        lead_rt.work_scratch_dir = tree
+        spawn = spawner(lead_rt, stray)
         ok = confirming(("gen-1", "acct-A", "auto", False, True))
 
         async def scenario():
             restarted = _PlacementProvider()
             restarted._shared_scratch = tree
-            b = make_placement(provider=restarted, session_key="dashboard:chat-b-1")
-            b._read_confirmation = ok
-            c = make_placement(session_key="dashboard:chat-c-1")
-            c._read_confirmation = ok
-            return b, await b.place(spawn), await c.place(spawn)
+            lead = make_placement(provider=restarted, session_key="dashboard:chat-lead-1")
+            lead._read_confirmation = ok
+            worker = make_placement(session_key="dashboard:chat-worker-1")
+            worker._read_confirmation = ok
+            return worker, await lead.place(spawn), await worker.place(spawn)
 
-        b, placed_b, placed_c = asyncio.run(scenario())
-        assert (placed_b, placed_c) == (own, fresh)
-        assert b.key.shared_scratch
+        worker, placed_lead, placed_worker = asyncio.run(scenario())
+        assert (placed_lead, placed_worker) == (lead_rt, lead_rt), "the worker founded its own"
+        assert spawn.calls == [lead_rt]
+        assert worker.joined is True
 
-    def test_a_restart_never_joins_a_process_that_does_not_expose_its_tree(self, fresh_table):
-        """The process on the chat's tree is full; a same-key one on another tree has room.
+    def test_two_restarts_of_one_tree_at_once_share_the_process_the_first_founds(self, fresh_table):
+        """Resume All after a restart: two chats of tree A start together.
 
-        Joining that one would cut the chat off from its staged work, so the restart
-        founds a process of its own that mounts its tree.
+        The second waits on the first one's launch. The first publishes under the
+        founder's empty tree key, so a waiter re-picking by its own tree key would
+        miss it and found a second process on the same tree.
         """
         from pathlib import Path
 
-        tree_a, tree_d = Path("/home/u/.kirocrew/scratch/a"), Path("/home/u/.kirocrew/scratch/d")
-        full, other, own = (_PlacedRuntime(pid=p) for p in (1, 2, 3))
-        full.work_scratch_dir, other.work_scratch_dir = tree_a, tree_d
-        spawn = spawner(full, other, own)
+        tree = Path("/home/u/.kirocrew/scratch/tree-a")
+        first, stray = _PlacedRuntime(pid=1), _PlacedRuntime(pid=2)
+        first.work_scratch_dir = tree
+        launched, release = asyncio.Event(), asyncio.Event()
+        calls: list[object] = []
+        pending = [first, stray]
+
+        async def spawn():
+            rt = pending.pop(0)
+            calls.append(rt)
+            launched.set()
+            await release.wait()
+            return rt
+
         ok = confirming(("gen-1", "acct-A", "auto", False, True))
 
-        async def scenario():
-            placed = []
-            for n in ("a", "c", "d"):
-                p = make_placement(session_key=f"dashboard:chat-{n}-1", cap=2)
-                p._read_confirmation = ok
-                placed.append(await p.place(spawn))
-            restarted = _PlacementProvider()
-            restarted._shared_scratch = tree_a
-            b = make_placement(provider=restarted, session_key="dashboard:chat-b-1", cap=2)
-            b._read_confirmation = ok
-            placed.append(await b.place(spawn))
-            return b, placed
+        def restarted(name):
+            provider = _PlacementProvider()
+            provider._shared_scratch = tree
+            p = make_placement(provider=provider, session_key=f"dashboard:chat-{name}-1")
+            p._read_confirmation = ok
+            return p
 
-        b, placed = asyncio.run(scenario())
-        assert placed == [full, full, other, own], "the restart joined a process on another tree"
-        assert b.joined is False and b.key.shared_scratch
+        async def scenario():
+            a, b = restarted("a"), restarted("b")
+            ta = asyncio.ensure_future(a.place(spawn))
+            await async_wait_until(launched.is_set, describe=lambda: "the first launch")
+            tb = asyncio.ensure_future(b.place(spawn))
+            await async_wait_until(
+                lambda: any("dashboard:chat-b-1" in f.sessions for f in fresh_table._foundings),
+                describe=lambda: "the second start waiting on the launch",
+            )
+            release.set()
+            placed_a = await await_until(ta, what="the first restart's placement")
+            placed_b = await await_until(tb, what="the waiting restart's placement")
+            return placed_a, placed_b, b
+
+        placed_a, placed_b, b = asyncio.run(scenario())
+        assert (placed_a, placed_b) == (first, first), "the waiter founded a second process"
+        assert calls == [first]
+        assert b.joined is True
+
+    def test_a_founded_start_logs_which_key_fields_kept_it_off(self, fresh_table, caplog):
+        # Names and emptiness only: the work directory is the one field that differs.
+        own, fresh = _PlacedRuntime(pid=1), _PlacedRuntime(pid=2)
+        spawn = spawner(own, fresh)
+        ok = confirming(("gen-1", "acct-A", "auto", False, True))
+        tree = "/home/u/oss/other-worktree"
+
+        async def scenario():
+            b = make_placement(session_key="dashboard:chat-b-1", work_dir=tree)
+            b._read_confirmation = ok
+            c = make_placement(session_key="dashboard:chat-c-1")
+            c._read_confirmation = ok
+            await b.place(spawn)
+            await c.place(spawn)
+
+        with caplog.at_level(logging.INFO, logger="kiro_crew.providers.chat_share"):
+            asyncio.run(scenario())
+        lines = [r.getMessage() for r in caplog.records if "founded:" in r.getMessage()]
+        assert lines[0].startswith("chat-runtime-sharing founded: no live process in this tree")
+        assert "differs from candidate 0 in work_dir(ours=set,theirs=set)" in lines[1]
+        assert tree not in "\n".join(lines)
 
     def test_two_starts_of_ONE_chat_never_share_a_process(self, fresh_table):
         """The same equal inputs, but both starts are the same chat.
@@ -957,7 +1072,7 @@ class TestChatSharePlacement:
         moving = iter(["gen-2", "gen-3", "gen-4", "gen-5"])
 
         async def read():
-            return next(moving), "acct-A", "auto", True, True
+            return next(moving), "acct-A", "auto", True, True, False
 
         async def scenario():
             p = make_placement(forward_ssh=True)
@@ -981,7 +1096,7 @@ class TestChatSharePlacement:
         reads = iter(f"{prefix}{n}" for n in range(2, 6))
 
         async def read():
-            return next(reads), "acct-A", "auto", False, True
+            return next(reads), "acct-A", "auto", False, True, False
 
         async def scenario():
             p = make_placement(spec_generation=f"{prefix}1")
@@ -1214,7 +1329,7 @@ class TestResolveChatShare:
             share_mod, "agent_spawns_native_subagents", lambda w, a, b="": kw.get("native", False)
         )
         monkeypatch.setattr(
-            share_mod, "agent_pins_tool_surface", lambda w, a, t: kw.get("pinned", False)
+            share_mod, "agent_pins_tool_surface", lambda w, a, t, **_kw: kw.get("pinned", False)
         )
         import kiro_crew.sandbox as sandbox_mod
 
@@ -1237,6 +1352,18 @@ class TestResolveChatShare:
         placement, reads = self._resolve(monkeypatch, {}, _PlacementProvider())
         assert placement is None
         assert reads == []
+
+    def test_preview_off_leaves_a_resumed_chats_recorded_tree_bound(self, monkeypatch):
+        # Off, nothing is placed, so the chat's own spawn still mounts its recorded tree.
+        from pathlib import Path
+
+        provider = _PlacementProvider()
+        tree = Path("/home/u/.kirocrew/scratch/tree-own")
+        provider._shared_scratch = tree
+        placement, reads = self._resolve(monkeypatch, {}, provider)
+        assert placement is None
+        assert reads == []
+        assert provider._shared_scratch == tree
 
     def test_preview_on_places_an_eligible_chat_with_the_configured_cap(self, monkeypatch):
         placement, reads = self._resolve(
@@ -1430,6 +1557,63 @@ class TestResolveChatShare:
         )
         assert placement is None and reads == []
 
+    @pytest.mark.parametrize("agent_turns", [True, False])
+    def test_a_claude_chat_shares_whatever_agent_started_turns_says(self, monkeypatch, agent_turns):
+        """The shared session handle reads a turn claude starts on its own
+        (``session_handle_agent_turns``), so the setting places no claude chat."""
+        import kiro_crew.providers.chat_share as share_mod
+
+        real_cfg = self._cfg
+
+        def cfg(previews, harnesses=None):
+            c = real_cfg(previews, harnesses)
+            c.agent.agent_started_turns = agent_turns
+            return c
+
+        monkeypatch.setattr(self, "_cfg", cfg)
+        monkeypatch.setattr(share_mod, "_self_signed_era", lambda backend, env=None: "claude:x")
+        placement, _ = self._resolve(
+            monkeypatch,
+            {"chat_runtime_sharing": True},
+            _PlacementProvider(backend=ACP_BACKEND_CLAUDE),
+            harnesses={"claude": True},
+        )
+        assert placement is not None
+
+    @pytest.mark.parametrize(
+        "mode, env, shares",
+        [("auto", "", False), (None, "auto", False), (None, "", True), ("plan", "", True)],
+    )
+    def test_a_claude_chat_in_auto_permission_mode_keeps_its_own_process(
+        self, monkeypatch, caplog, mode, env, shares
+    ):
+        """Only the per-chat client audits the calls Claude's classifier approves
+        unasked, so an ``auto`` chat (its own ask, or the operator's lever) never takes
+        the shared process; asking whether says nothing about another mode."""
+        import kiro_crew.providers.chat_share as share_mod
+        from kiro_crew.agent_sdk.backends_models import CC_PERMISSION_MODE_ENV
+
+        real_cfg = self._cfg
+
+        def cfg(previews, harnesses=None):
+            c = real_cfg(previews, harnesses)
+            c.agent.agent_started_turns = False
+            return c
+
+        monkeypatch.setattr(self, "_cfg", cfg)
+        monkeypatch.delenv(CC_PERMISSION_MODE_ENV, raising=False)
+        if env:
+            monkeypatch.setenv(CC_PERMISSION_MODE_ENV, env)
+        monkeypatch.setattr(share_mod, "_self_signed_era", lambda backend, env=None: "claude:x")
+        provider = _PlacementProvider(backend=ACP_BACKEND_CLAUDE)
+        provider._client._permission_mode = mode
+        with caplog.at_level("WARNING"):
+            placement, _ = self._resolve(
+                monkeypatch, {"chat_runtime_sharing": True}, provider, harnesses={"claude": True}
+            )
+        assert (placement is not None) is shares
+        assert "is not recognised" not in caplog.text
+
 
 class TestTheCodexEraIsCodexsOwnCredential:
     """A codex process authenticates from ``$CODEX_HOME/auth.json``, never from Kiro's
@@ -1585,11 +1769,156 @@ class TestTheCodexEraIsCodexsOwnCredential:
         (tmp_path / "auth.json").mkdir()
         assert codex_spawn_identity({"CODEX_HOME": str(tmp_path)}) == ""
 
+    def test_the_claude_era_follows_the_signed_in_account(self, tmp_path):
+        import json
+
+        from kiro_crew.providers.chat_share import _self_signed_era, claude_spawn_identity
+
+        env = {"CLAUDE_CONFIG_DIR": str(tmp_path)}
+        cfg = tmp_path / ".claude.json"
+        missing = claude_spawn_identity(env)
+        assert missing and missing == claude_spawn_identity(env)
+        cfg.write_text(json.dumps({"numStartups": 1}), encoding="utf-8")
+        no_account = claude_spawn_identity(env)
+        assert no_account and no_account not in (missing,)
+
+        def signed_in(account: str, **rest: object) -> str:
+            data = {"oauthAccount": {"accountUuid": account, "organizationUuid": "org-1"}, **rest}
+            cfg.write_text(json.dumps(data), encoding="utf-8")
+            return claude_spawn_identity(env)
+
+        a = signed_in("acct-A")
+        assert a.startswith("claude:") and a not in (missing, no_account)
+        # Claude Code rewrites its config and its credentials file all the time
+        # (counters, token refresh, MCP sign-ins); none of that moves the era.
+        assert signed_in("acct-A", numStartups=7) == a
+        (tmp_path / ".credentials.json").write_text('{"token": "x"}', encoding="utf-8")
+        assert claude_spawn_identity(env) == a
+        assert signed_in("acct-B") not in (a, missing, no_account)
+        assert "acct" not in claude_spawn_identity(env)
+        cfg.write_text("{not json", encoding="utf-8")
+        assert claude_spawn_identity(env) == ""
+        # KAS reads Kiro's sign-in, so it has no self-signed era.
+        assert _self_signed_era(ACP_BACKEND_KAS) is None
+
+    def test_the_claude_era_follows_the_credential_the_process_inherits(self, tmp_path):
+        """With no Claude Code account, a key or endpoint the gateway's environment
+        or the start's ``extra_env`` changes founds a new process."""
+        from kiro_crew.providers.chat_share import _self_signed_era, claude_spawn_identity
+
+        env = {"CLAUDE_CONFIG_DIR": str(tmp_path), "ANTHROPIC_API_KEY": "sk-old"}
+        old = claude_spawn_identity(env)
+        assert old == claude_spawn_identity(dict(env))
+        assert "sk-old" not in old
+        rotated = claude_spawn_identity({**env, "ANTHROPIC_API_KEY": "sk-new"})
+        assert rotated != old
+        moved = claude_spawn_identity({**env, "ANTHROPIC_BASE_URL": "https://proxy.example"})
+        assert moved not in (old, rotated)
+        bedrock = claude_spawn_identity({**env, "CLAUDE_CODE_USE_BEDROCK": "1"})
+        assert bedrock not in (old, rotated, moved)
+        # A Claude Code token, an AWS identity and a Vertex credential each move it.
+        seen = {old, rotated, moved, bedrock}
+        for name, value in (
+            ("CLAUDE_CODE_OAUTH_TOKEN", "tok-2"),
+            ("AWS_PROFILE", "other"),
+            ("AWS_ACCESS_KEY_ID", "AKIDOTHER"),
+            ("CLOUD_ML_REGION", "europe-west4"),
+            ("GOOGLE_APPLICATION_CREDENTIALS", "/creds/other.json"),
+        ):
+            era = claude_spawn_identity({**env, name: value})
+            assert era not in seen, name
+            seen.add(era)
+        # An unrelated variable is no credential.
+        assert claude_spawn_identity({**env, "HOME_THEME": "dark"}) == old
+        # The start's extra_env counts, over the gateway's environment.
+        assert claude_spawn_identity(env, {"ANTHROPIC_API_KEY": "sk-new"}) == rotated
+        assert (
+            _self_signed_era(ACP_BACKEND_CLAUDE, {"CLAUDE_CONFIG_DIR": str(tmp_path)}) is not None
+        )
+
+    def test_the_goose_era_follows_the_provider_not_its_secrets(self, tmp_path):
+        from kiro_crew.providers.chat_share import goose_spawn_identity
+
+        env = {"GOOSE_PATH_ROOT": str(tmp_path)}
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        cfg = config_dir / "config.yaml"
+        # No config and no provider in the environment: no account can be named.
+        assert goose_spawn_identity(env) == ""
+
+        def provider(name: str, host: str, **rest: object) -> str:
+            lines = [f"GOOSE_PROVIDER: {name}", f"OPENAI_HOST: {host}"]
+            lines += [f"{key}: {value}" for key, value in rest.items()]
+            cfg.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return goose_spawn_identity(env)
+
+        a = provider("openai", "https://a.example")
+        assert a.startswith("goose:") and "openai" not in a
+        # goose writes the last model it ran and other keys while it runs, and a
+        # token refresh rewrites its secrets; none of that moves the era.
+        assert provider("openai", "https://a.example", GOOSE_MODEL="m2") == a
+        (config_dir / "secrets.yaml").write_text("OPENAI_API_KEY: k2\n", encoding="utf-8")
+        assert goose_spawn_identity(env) == a
+        # Another endpoint or provider founds a new process.
+        assert provider("openai", "https://b.example") not in ("", a)
+        assert provider("anthropic", "https://a.example") not in ("", a)
+        # The environment names the provider over the file, as goose resolves it.
+        provider("openai", "https://a.example")
+        assert goose_spawn_identity({**env, "GOOSE_PROVIDER": "anthropic"}) != a
+        # An endpoint only the environment names counts too, and its change moves it.
+        only_env = {**env, "OLLAMA_HOST": "http://h1"}
+        assert goose_spawn_identity(only_env) not in ("", a)
+        assert goose_spawn_identity({**env, "OLLAMA_HOST": "http://h2"}) != goose_spawn_identity(
+            only_env
+        )
+        # A key the environment hands the child is in it: a rotated one founds a new
+        # process, the same one joins, and the era carries nothing of the key.
+        keyed = {**env, "OPENAI_API_KEY": "sk-old"}
+        old = goose_spawn_identity(keyed)
+        assert old not in ("", a) and "sk-old" not in old
+        assert goose_spawn_identity(dict(keyed)) == old
+        assert goose_spawn_identity({**env, "OPENAI_API_KEY": "sk-new"}) not in ("", old)
+        assert goose_spawn_identity({**env, "AWS_PROFILE": "p2"}) != a
+        # Another goose home with the same provider, hosts and keys founds a new
+        # process: its config, credential and session stores are another home's.
+        other = tmp_path / "other"
+        (other / "config").mkdir(parents=True)
+        (other / "config" / "config.yaml").write_text(cfg.read_text(encoding="utf-8"))
+        assert goose_spawn_identity({"GOOSE_PATH_ROOT": str(other)}) not in ("", a)
+        assert goose_spawn_identity({**env, "XDG_DATA_HOME": "/elsewhere"}) not in ("", a)
+        assert goose_spawn_identity(dict(env)) == a
+        # Unreadable or not a mapping: fail closed.
+        cfg.write_text("key: [unclosed\n", encoding="utf-8")
+        assert goose_spawn_identity(env) == ""
+        cfg.write_text("- a list\n", encoding="utf-8")
+        assert goose_spawn_identity(env) == ""
+
+    def test_the_goose_era_reads_the_provider_agent_env_hands_the_child(
+        self, tmp_path, monkeypatch
+    ):
+        """``agent.env`` reaches goose's environment, so a provider named there counts."""
+        from kiro_crew.acp import agent_env
+        from kiro_crew.providers.chat_share import goose_spawn_identity
+
+        monkeypatch.setenv("GOOSE_PATH_ROOT", str(tmp_path))
+        monkeypatch.delenv("GOOSE_PROVIDER", raising=False)
+        monkeypatch.setattr(agent_env, "agent_env_overlay", lambda: {})
+        assert goose_spawn_identity() == ""
+        monkeypatch.setattr(agent_env, "agent_env_overlay", lambda: {"GOOSE_PROVIDER": "openai"})
+        assert goose_spawn_identity().startswith("goose:")
+        # The start's extra_env counts too, over the gateway's environment.
+        assert goose_spawn_identity(env_overrides={"OPENAI_API_KEY": "k"}) not in (
+            "",
+            goose_spawn_identity(),
+        )
+
     def _real_confirmation(self, monkeypatch, codex_eras):
         import kiro_crew.providers.chat_share as share_mod
         import kiro_crew.sandbox as sandbox_mod
 
         pending = list(codex_eras)
+        # These cases are about the sign-in: the sandbox setting holds still.
+        monkeypatch.setattr(share_mod, "_codex_external_sandbox_for", lambda backend: False)
         monkeypatch.setattr(
             share_mod,
             "codex_spawn_identity",
@@ -1611,7 +1940,7 @@ class TestTheCodexEraIsCodexsOwnCredential:
                 make_placement(
                     provider=_PlacementProvider(era="", backend=ACP_BACKEND_CODEX),
                     session_key=f"dashboard:chat-{i}-1790000000",
-                    codex_era="codex:aaa",
+                    harness_era="codex:aaa",
                 )
                 for i in (1, 2)
             ]
@@ -1635,12 +1964,12 @@ class TestTheCodexEraIsCodexsOwnCredential:
         async def scenario():
             founder = make_placement(
                 provider=_PlacementProvider(era="", backend=ACP_BACKEND_CODEX),
-                codex_era="codex:aaa",
+                harness_era="codex:aaa",
             )
             joiner = make_placement(
                 provider=_PlacementProvider(era="", backend=ACP_BACKEND_CODEX),
                 session_key="dashboard:chat-2-1790000000",
-                codex_era="codex:aaa",
+                harness_era="codex:aaa",
             )
             self._real_confirmation(monkeypatch, ["codex:aaa"])
             await founder.place(spawn)

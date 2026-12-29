@@ -11,11 +11,14 @@ user-surface provenance gate that keeps a borrowed slot safe from a headless
 caller.
 """
 
+from unittest.mock import MagicMock
+
 import pytest
 
 from kiro_crew import mcp_core, session_directive
 from kiro_crew.config import paths
 from kiro_crew.dashboard import chat_tag_grants
+from kiro_crew.dashboard import session_directive_apply as sda
 from kiro_crew.dashboard.chat_tags import agent_tag_policy
 from kiro_crew.dashboard.session_directive_apply import apply_session_directive
 
@@ -360,6 +363,75 @@ class TestAgentTagPolicy:
         chat_tag_grants.refresh_cache()
         assert chat_tag_grants._cache is None
         assert agent_tag_policy({"id": "planned"}) == "none"
+
+    @staticmethod
+    def _count_opens(monkeypatch, path, state):
+        import errno
+        from pathlib import Path
+
+        real_open = Path.open
+        opens: list[Path] = []
+
+        def _open(self, *args, **kwargs):
+            if self == path:
+                opens.append(self)
+                if state["denied"]:
+                    raise PermissionError(errno.EACCES, "Access is denied", str(path))
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", _open)
+        return opens
+
+    @pytest.mark.parametrize("which", ["store", "key"])
+    def test_store_that_opens_again_with_no_stat_change_recovers(
+        self, monkeypatch, manual_clock, which
+    ):
+        """On Windows ``st_ctime_ns`` is the creation time, so lifting a deny ACE on
+        the store moves no field of its stat signature, and a fix on the store's key
+        moves none on any OS. The refusal is made at the open (the call a deny ACE
+        fails), so only a re-read of the store can see the fix."""
+        manual_clock.install(monkeypatch, chat_tag_grants)
+        path = chat_tag_grants._store_path()
+        sig = chat_tag_grants._stat_signature(path)
+        denied = path if which == "store" else chat_tag_grants._store_key_path()
+        state = {"denied": True}
+        opens = self._count_opens(monkeypatch, denied, state)
+        chat_tag_grants._cache = None
+        chat_tag_grants.refresh_cache()
+        assert agent_tag_policy({"id": "planned"}) == "none"
+        assert chat_tag_grants.store_degraded() == "unreadable"
+
+        chat_tag_grants.refresh_cache()  # not due yet: served from the cache
+        assert len(opens) == 1
+        manual_clock.advance(60)  # well past the retry interval, still refused
+        chat_tag_grants.refresh_cache()
+        assert len(opens) == 2
+        chat_tag_grants.refresh_cache()  # the failed retry armed the next one
+        assert len(opens) == 2
+        assert agent_tag_policy({"id": "planned"}) == "none"
+
+        state["denied"] = False
+        manual_clock.advance(60)
+        chat_tag_grants.refresh_cache()
+        assert chat_tag_grants._stat_signature(path) == sig
+        assert agent_tag_policy({"id": "planned"}) == "add-remove"
+        assert chat_tag_grants.store_degraded() is None
+
+    def test_store_that_read_but_failed_its_mac_is_not_reread(self, monkeypatch, manual_clock):
+        import json
+
+        manual_clock.install(monkeypatch, chat_tag_grants)
+        path = chat_tag_grants._store_path()
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["provenance"] = "0" * 64
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        chat_tag_grants.refresh_cache()
+        assert chat_tag_grants.store_degraded() == "unreadable"
+
+        opens = self._count_opens(monkeypatch, path, {"denied": False})
+        manual_clock.advance(60)
+        chat_tag_grants.refresh_cache()
+        assert opens == []
 
     def test_resolver_never_reloads_the_store(self, monkeypatch):
         """A signature miss between the off-thread refresh and a
@@ -846,6 +918,47 @@ class TestChatTagApplier:
         assert slot.tags == ["a1b2c3d4-uuid"]  # stored by id, resolved by name
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("twin", [False, True])
+    async def test_a_tag_stored_decomposed_is_found_by_its_name(self, twin):
+        """The tool hands on a composed name; a tag stored composed goes first."""
+        vocab = list(_VOCAB) + [{"id": "cafe-1", "name": "Cafe\u0301", "agent": "add-remove"}]
+        if twin:
+            vocab.append({"id": "cafe-2", "name": "Caf\u00e9", "agent": "add-remove"})
+        _seed_grants(vocab)
+        slot = _FakeSlot(tags=[])
+        await _apply(_FakeState(vocab), slot, {"add": ["Caf\u00e9"]})
+        assert slot.tags == ["cafe-2" if twin else "cafe-1"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "stored, asked",
+        [
+            # Lowering "H" + U+0331 leaves two characters that compose to U+1E96.
+            pytest.param("\u1e96", "H\u0331", id="composed-in-lower-case-only"),
+            pytest.param("Later ", "later", id="blank-at-the-end"),
+        ],
+    )
+    async def test_a_stored_name_is_found_past_case_and_a_blank(self, stored, asked):
+        vocab = list(_VOCAB) + [{"id": "tag-1", "name": stored, "agent": "add-remove"}]
+        _seed_grants(vocab)
+        slot = _FakeSlot(tags=[])
+        await _apply(_FakeState(vocab), slot, {"add": [asked]})
+        assert slot.tags == ["tag-1"]
+
+    @pytest.mark.asyncio
+    async def test_two_tags_of_one_composed_name_are_refused(self):
+        """Neither is stored composed, so the name does not say which one is meant."""
+        vocab = list(_VOCAB) + [
+            {"id": "one", "name": "Re\u0301sum\u00e9", "agent": "add-remove"},
+            {"id": "two", "name": "R\u00e9sume\u0301"},
+        ]
+        _seed_grants(vocab)
+        slot = _FakeSlot(tags=[])
+        result = await _apply(_FakeState(vocab), slot, {"add": ["R\u00e9sum\u00e9"]})
+        assert result.startswith("Error: ambiguous_tag_name:")
+        assert slot.tags == []
+
+    @pytest.mark.asyncio
     async def test_id_wins_a_name_collision(self):
         """A name equal to a DIFFERENT tag's id resolves to the id's tag."""
         vocab = list(_VOCAB) + [
@@ -859,6 +972,51 @@ class TestChatTagApplier:
         assert "urgent" in slot.tags
         assert "x-collide" not in slot.tags
         assert not result.startswith("Error:")
+
+    @pytest.mark.parametrize(
+        "args, carried",
+        [
+            pytest.param({"add": ["Shipping"]}, [], id="add"),
+            pytest.param({"remove": ["shipping"]}, ["ship-2"], id="remove"),
+            pytest.param({"set_state": "Shipping"}, ["todo"], id="set_state"),
+            # A good entry beside the shared name is not applied either.
+            pytest.param({"add": ["urgent", "SHIPPING"]}, [], id="whole-call"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_name_two_tags_share_is_refused_with_both_ids(self, args, carried):
+        """A rename can give two tags one name. The name does not say which tag
+        is meant, so the call changes nothing and lists the ids. Only the second
+        tag is granted here: the refusal comes before the grant check, which
+        would otherwise judge the first."""
+        vocab = list(_VOCAB) + [
+            {"id": "ship-1", "name": "Shipping"},
+            {"id": "ship-2", "name": "shipping", "agent": "add-remove"},
+        ]
+        _seed_grants(vocab)
+        state = _FakeState(vocab)
+        slot = _FakeSlot(tags=list(carried))
+        result = await _apply(state, slot, args)
+        assert result.lower().startswith("error: ambiguous_tag_name:shipping.")
+        assert "2 tags share this name (ship-1, ship-2)" in result
+        assert slot.tags == carried
+        assert state.pushes == 0
+
+    @pytest.mark.asyncio
+    async def test_an_id_reaches_a_tag_whose_name_is_shared(self):
+        vocab = list(_VOCAB) + [
+            {"id": "ship-1", "name": "Shipping"},
+            {"id": "ship-2", "name": "Shipping", "agent": "add-remove"},
+            # Two tags named like another tag's id: the id still wins.
+            {"id": "u-1", "name": "urgent"},
+            {"id": "u-2", "name": "urgent"},
+        ]
+        _seed_grants(vocab)
+        state = _FakeState(vocab)
+        slot = _FakeSlot(tags=[])
+        result = await _apply(state, slot, {"add": ["ship-2", "urgent"]})
+        assert not result.startswith("Error:")
+        assert slot.tags == ["ship-2", "urgent"]
 
     @pytest.mark.asyncio
     async def test_forged_vocabulary_fields_grant_nothing(self):
@@ -902,6 +1060,38 @@ class TestChatTagApplier:
         assert result.startswith("Error:")
         assert slot.tags == ["todo"]  # unchanged
         assert state.pushes == 0
+
+    @pytest.mark.asyncio
+    async def test_headless_refusal_reaches_the_person_and_the_crewmate(self, monkeypatch):
+        """The tool already answered "requested" over its own pipe, so a refusal
+        that only overwrites the tool_result row leaves the agent reporting a tag
+        change that never landed. It gets the notice row a refused loop arm gets,
+        and a crewmate's next turn carries it."""
+        surfaced = MagicMock()
+        monkeypatch.setattr("kiro_crew.dashboard.state.append_and_surface", surfaced)
+        queued: list[str] = []
+        slot = _FakeSlot(key="member-ops", tags=["todo"])
+        slot.queue_append = lambda text, **kw: queued.append(text)
+        result = await apply_session_directive(
+            _FakeState(_VOCAB),
+            slot,
+            "dashboard:member-ops",
+            "chat_tag",
+            {"set_state": "review"},
+            producer_is_user_facing=False,
+            producer_turn_actor="cron",
+        )
+        assert result.startswith("Error: chat_tag only works from a user-facing session")
+        assert slot.tags == ["todo"]
+        surfaced.assert_called_once()
+        _state, _slot, role, text, _cls = surfaced.call_args.args
+        assert role == "notice"
+        assert text == (
+            f"{sda.USER_ORIGIN_REFUSAL_NOTICE_PREFIX}this turn was started by a cron job, so "
+            "its chat_tag call was refused and nothing changed. To do it, send the request "
+            "yourself in this chat."
+        )
+        assert queued == [f"[Automation notice] {text}"]
 
     @pytest.mark.asyncio
     async def test_slotless_caller_refused(self):

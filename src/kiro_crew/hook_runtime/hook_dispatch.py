@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         _lane_dispatch_tasks,
         logger,
         read_bytes_with_retry,
+        redact_via_context,
         run_script_hook,
         sel,
         webhooks,
@@ -86,6 +87,107 @@ def persisted_hook_store() -> ScriptHookStore:
     return store
 
 
+def hook_tool_input(
+    raw_params: dict | None,
+    display_input: str | None,
+    *,
+    mcp_server: str = "",
+    tool_identity: str = "",
+) -> dict | None:
+    """The ``tool_input`` a PreToolUse hook's stdin payload carries, or ``None``.
+
+    The invariant: the hook never sees more than the approval card shows. Built from
+    the call's STRUCTURED params (``AcpEvent.raw_tool_params``) when the event
+    carries them: the params are dumped and redacted exactly as the tool-call parser
+    builds the card's input text (``json.dumps(..., indent=2)``, then the tool-row
+    scrub ``agent_sdk.tool_row_text`` over the whole text, once), in full whatever the owner's
+    redaction setting. One pass over the whole text keeps every pairing a rule
+    needs: an access-key ID beside its secret, a header name beside its token, a
+    listed credential name beside its value. The loaded credential policy's own
+    patterns (``redact_via_context``) then run over that same text; they only
+    mask more, so the hook can see less than the card, never more. When the redacted
+    text parses to an object, a last ``redact_via_context`` pass scans every string
+    value and key in its nested dicts and lists. This catches credentials inside
+    JSON file content whose quotes the dump escapes, without breaking the parsed
+    object. When the text does not parse to an object (a mask replaced a number
+    or covered JSON syntax, as an unterminated private-key block's does), the
+    result is ``None`` and the hook gets no ``tool_input``. The display text is
+    not used in its place: an edit's is the approval card's diff. The raw dict is
+    the same source the built-in tool policy judges (``AcpEvent.shell_command``),
+    read regardless of ``raw_params_trusted`` as that property reads it: the flag
+    gates durable grants, not what a hook is told about the call.
+
+    A Tool Search deferred call's envelope
+    (:func:`kiro_crew.session_directive.deferred_call_arguments`) gives its inner
+    ``arguments``, the object the server receives, taken from the redacted text,
+    only when ``tool_id`` names the call the harness-written *mcp_server* and
+    *tool_identity* resolved to (``server::tool`` or resource-v2 ``tool::server::tool``).
+
+    Without structured params the already-redacted *display_input* is parsed;
+    text that does not parse is logged, so the gap is visible in the
+    log, and yields ``None``.
+    """
+    if isinstance(raw_params, dict):
+        # circular import: the agent backend imports kiro_crew.hooks at load time.
+        from kiro_crew.agent_sdk import tool_row_text
+        from kiro_crew.security.redaction_switch import always_scan
+        from kiro_crew.session_directive import deferred_call_arguments
+
+        call = f"{mcp_server}::{tool_identity}"
+        deferred = (
+            bool(mcp_server and tool_identity)
+            and deferred_call_arguments(raw_params) is not None
+            and raw_params["tool_id"] in (call, f"tool::{call}")
+        )
+        try:
+            dump = json.dumps(raw_params, indent=2)
+        except (TypeError, ValueError, RecursionError):
+            # The card renders such params as text that is not JSON either.
+            return None
+
+        # A hook is a sink no output seam lists: it reads the params redacted in
+        # full, inside the dashboard turn's chat seam with the owner's redaction off
+        # too (the Stop hook payload does the same).
+        # The card's pass first, so every pairing a rule needs is intact; then the
+        # loaded credential policy's own patterns over the same text, which only
+        # masks more.
+        with always_scan():
+            whole = redact_via_context(tool_row_text(dump))
+            try:
+                parsed = json.loads(whole)
+            except ValueError:
+                return None
+            if deferred and isinstance(parsed, dict):
+                parsed = parsed.get("arguments")
+            if not isinstance(parsed, dict):
+                return None
+
+            def redact_strings(value: object) -> object:
+                if isinstance(value, str):
+                    return redact_via_context(value)
+                if isinstance(value, list):
+                    return [redact_strings(item) for item in value]
+                if isinstance(value, dict):
+                    return {
+                        redact_via_context(key): redact_strings(item) for key, item in value.items()
+                    }
+                return value
+
+            return {redact_via_context(key): redact_strings(value) for key, value in parsed.items()}
+    if not display_input:
+        return None
+    try:
+        parsed = json.loads(display_input)
+    except (ValueError, TypeError):
+        logger.warning(
+            "hook tool_input is not JSON after redaction; firing hooks without it",
+            exc_info=True,
+        )
+        return None
+    # The payload's ``tool_input`` is an object: params are a JSON object.
+    return parsed if isinstance(parsed, dict) else None
+
+
 async def fire_tool_hooks(
     hook_store: ScriptHookStore | None,
     event_title: str,
@@ -96,6 +198,7 @@ async def fire_tool_hooks(
     session_model: str | None = None,
     session_key: str | None = None,
     tool_match_names: Sequence[str] | None = None,
+    raw_tool_params: dict | None = None,
 ) -> None:
     """Fire PreToolUse hooks for an EVENT_TOOL_CALL event.
 
@@ -118,18 +221,15 @@ async def fire_tool_hooks(
     when given, are every name the call is known by
     (:func:`pre_tool_match_names`), so a matcher written as the canonical tool
     name meets a call whose title is prose; ``None`` keeps title matching.
+    ``raw_tool_params`` is the call's structured params; the payload's
+    ``tool_input`` is built from them when given (:func:`hook_tool_input`).
     """
     if hook_store is None:
         return
     tool_name = event_title or ""
     if tool_name.startswith("Running: "):
         tool_name = tool_name[9:]
-    tool_input = None
-    if event_tool_input:
-        try:
-            tool_input = json.loads(event_tool_input)
-        except Exception:
-            pass
+    tool_input = hook_tool_input(raw_tool_params, event_tool_input)
     try:
         await hook_store.fire(
             HOOK_EVENT_PRE_TOOL_USE,
@@ -143,7 +243,7 @@ async def fire_tool_hooks(
             tool_match_names=tool_match_names,
         )
     except Exception:
-        logger.debug("PreToolUse hook error", exc_info=True)
+        logger.warning("PreToolUse hook error", exc_info=True)
 
 
 def pre_tool_match_names(
@@ -209,6 +309,8 @@ async def permission_pre_tool_block(
     agent_role: str | None = None,
     acp_session_id: str | None = None,
     session_key: str | None = None,
+    raw_tool_params: dict | None = None,
+    on_policy_refused: Callable[[], None] | None = None,
 ) -> str | None:
     """Run the PreToolUse hooks on a subagent, task-runner or channel permission request.
 
@@ -245,6 +347,13 @@ async def permission_pre_tool_block(
     *session_key* is the firing session's own key: a channel turn passes it, so
     the hooks' governance (``capabilities.script_hooks``) is judged by that
     session.
+    The payload's ``tool_input`` is built from *raw_tool_params*, the call's
+    structured params, when given (:func:`hook_tool_input`).
+
+    *on_policy_refused*, when given, is called once, just before a block is
+    returned, when the hook that blocks is one a policy refused to run
+    (:attr:`ScriptHookResult.refused`). The returned reason cannot say so, and a
+    cron run's verdict tells that setup fault apart from a hook's own verdict.
     """
     if hook_store is None:
         # No store registered in this process: the saved hooks still apply.
@@ -263,12 +372,9 @@ async def permission_pre_tool_block(
         mcp_server=mcp_server,
         harness_tool_id=harness_tool_id,
     )
-    tool_input = None
-    if event_tool_input:
-        try:
-            tool_input = json.loads(event_tool_input)
-        except Exception:
-            pass
+    tool_input = hook_tool_input(
+        raw_tool_params, event_tool_input, mcp_server=mcp_server, tool_identity=tool_identity
+    )
     try:
         results = await hook_store.fire(
             HOOK_EVENT_PRE_TOOL_USE,
@@ -281,6 +387,7 @@ async def permission_pre_tool_block(
             extra_hooks=spec_hooks,
             extra_hooks_cwd=spec_hooks_cwd,
             extra_hooks_tool_names=spec_names,
+            extra_hooks_tool_id=harness_tool_id or None,
             tool_match_names=match_names,
             acp_session_id=acp_session_id,
         )
@@ -292,14 +399,20 @@ async def permission_pre_tool_block(
             continue
         if not r.pre_tool_blocks:
             # A spec hook that crashed or timed out: kiro-cli warns and runs the tool.
-            logger.warning(
+            logger.info(
                 "Spec hook %s did not run cleanly (%s); tool allowed",
                 r.hook_name,
                 r.failure_detail,
             )
             continue
         if r.exit_code == 2 and not r.refused:
-            return f"{r.hook_name}: {r.stderr[:200] if r.stderr else 'hook denied'}"
+            # Imported here: this owner's module-level imports are inert for its
+            # functions, which read kiro_crew.hooks globals (see hook_runtime).
+            from kiro_crew.constants import HOOK_DENY_REASON_MAX_CHARS
+
+            return f"{r.hook_name}: {r.stderr[:HOOK_DENY_REASON_MAX_CHARS] if r.stderr else 'hook denied'}"
+        if r.refused and on_policy_refused is not None:
+            on_policy_refused()
         return f"{r.hook_name}: {r.failure_detail}"
     return None
 
@@ -464,9 +577,7 @@ async def dispatch_session_lane_changed_bulk(
         added = sorted(now - prior)
         removed = sorted(prior - now)
         # The fire gate compares the status-only sets, so the symmetric difference
-        # here always holds at least one id. That is load-bearing rather than
-        # incidental: a matcher is consulted only when the context is non-empty, so
-        # an empty delta would skip filtering and run EVERY registered hook.
+        # here always holds at least one id, and a matcher always has a token to match.
         context = _session_lane_matcher_context(added, removed)
         payload = {
             "hook_event_name": HOOK_EVENT_SESSION_LANE_CHANGED,
@@ -509,6 +620,14 @@ async def _run_one_lane_hook(hook: ScriptHook, context: str, payload: dict) -> N
     has to do the same or the completed run is lost and the Hooks page restores the
     previous persisted values.
     """
+    from kiro_crew.hook_scope import hook_in_scope, is_scoped
+
+    # The moved session is the one in scope or not; no key names nobody, so a
+    # scoped hook does not run.
+    if is_scoped(hook) and not await asyncio.to_thread(
+        hook_in_scope, hook, session_key=str(payload.get("session_key") or "")
+    ):
+        return
     if hook.matcher:
         matched = await asyncio.to_thread(
             _context_matches, hook.matcher, hook.matcher_mode, context
@@ -516,7 +635,10 @@ async def _run_one_lane_hook(hook: ScriptHook, context: str, payload: dict) -> N
         if not matched:
             return
     try:
-        await run_script_hook(hook, context=context, hook_event=dict(payload))
+        result = await run_script_hook(hook, context=context, hook_event=dict(payload))
+        if result.exit_code not in (0, 2):
+            # This path skips ScriptHookStore.fire, so it logs fire's failure WARNING itself.
+            logger.warning("Hook %s (%s) failed: %s", hook.name, hook.event, result.failure_detail)
     finally:
         store = get_global_hook_store()
         if store is not None:

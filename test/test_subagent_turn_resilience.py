@@ -291,7 +291,8 @@ async def test_cancel_recovery_text_only_respawn_gets_resume_preamble():
             describe=lambda: f"{len(build_msgs)} build_message call(s); error={info.error!r}",
         )
 
-        # First attempt: bare prompt. Respawn: preamble present.
+        # First attempt: bare prompt. Respawn: preamble present. The child's AWS
+        # line rides the turn's context, not the task (``aws_access.turn_block``).
         assert not build_msgs[0].startswith(_CANCEL_RESUME_PREFIX)
         assert build_msgs[1].startswith(_CANCEL_RESUME_PREFIX)
 
@@ -381,7 +382,7 @@ async def test_a_shutdown_cancel_under_a_tab_is_announced_by_the_next_start(
     notify.assert_awaited_once()
     notified_parent, msg = notify.await_args.args[:2]
     assert notified_parent == parent
-    assert f"Agent `{info.id}` ⚠️ cut off mid-turn by gateway restart" in msg
+    assert f"Agent `{info.id}` interrupted: cut off mid-turn by gateway restart" in msg
     assert "Partial output saved at:" in msg  # the text it streamed before the cancel
     assert sp.list_orphans() == []
 
@@ -968,6 +969,11 @@ def test_no_raw_cancel_outside_chokepoint():
         # Shielded terminal-report tasks drained at shutdown — also not managed
         # runs; cancelling them cannot trigger a respawn.
         "report_task.cancel()",
+        # A session-sharing run's provider shutdown, cancelled by the reaper once its
+        # bounded wait runs out. It is a teardown step, not a managed run: cancelling
+        # it cannot trigger a respawn, and the run task itself is cancelled through
+        # the chokepoint right after.
+        "reap_shutdown.cancel()",
         # follow_up watchers (spawn_steer mode="follow_up") — observers, not
         # managed runs: no terminal marker applies, and cancelling one cannot
         # trigger a respawn (it only ever DISPATCHES via continue_conversation,
@@ -978,6 +984,13 @@ def test_no_raw_cancel_outside_chokepoint():
         # cancelling it cannot trigger a respawn. Left pending it would complete after
         # the close and re-attach the connection this method exists to release.
         "taskq_open_task.cancel()",
+        # A session-sharing run's provider shutdown, cancelled by the run's own
+        # teardown once its bounded wait runs out. It is a teardown step, not a
+        # managed run: cancelling it cannot trigger a respawn. The chokepoint cannot
+        # take it, because a recovering run (``_recovering``) reaches this teardown
+        # with no terminal marker set, and the chokepoint would then log a false
+        # error and spend the recovery budget of the record the respawn reuses.
+        "shared_shutdown.cancel()",
     )
     chokepoint_src = inspect.getsource(subagent_mod.SubagentManager._cancel_task_intentionally)
     assert "task.cancel()" in chokepoint_src

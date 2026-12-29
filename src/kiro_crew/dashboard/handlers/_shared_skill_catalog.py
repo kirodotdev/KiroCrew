@@ -26,13 +26,23 @@ from kiro_crew.dashboard.handlers._shared_skill_roots import (
     _canonical_skill_roots,
     _edition_package_roots,
     _leaf_is_contained,
+    _names_another_share,
     _path_at_or_under,
     _resolved_set,
+    fold_package_keys,
 )
-from kiro_crew.dashboard.handlers._shared_workspace import active_project_dir
+from kiro_crew.dashboard.handlers._shared_workspace import (
+    active_project_dir,
+    requesting_slot_project,
+)
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.platform_compat import is_link_or_junction
+from kiro_crew.security import (
+    gate_expands_spelling,
+    is_sensitive_canonical_path,
+    is_sensitive_path,
+)
 
 # ── Agent-template skill mapping (skill:// resources <-> catalog keys) ──
 
@@ -100,7 +110,11 @@ def _collect_skills_under(
     Without that agreement an escaping leaf would be enumerated as a phantom key
     the resolver refuses, and its ``skill://`` URI would name a file outside the
     root.
-    Sensitive paths are rejected before and after symlink resolution.
+    Sensitive paths are rejected before and after symlink resolution. A link or
+    junction, and a name the gate reads through an expansion (``gate_expands_spelling``),
+    is judged by its listed spelling before it is resolved; every entry and every
+    ``SKILL.md`` is then judged by the path this walk resolved
+    (:func:`_resolved_path_is_sensitive`).
 
     *mtimes*, when given, receives the modification time of every directory
     this walk reads -- *directory* itself and each skill directory whose
@@ -119,7 +133,9 @@ def _collect_skills_under(
     for entry in entries:
         if entry.name.startswith(".") or not entry.is_dir():
             continue
-        if is_sensitive_path(str(entry)):
+        listed = str(entry)
+        judged_as_listed = is_link_or_junction(entry) or gate_expands_spelling(listed)
+        if judged_as_listed and is_sensitive_path(listed):
             continue
         try:
             parent_resolved = entry.parent.resolve(strict=True)
@@ -129,6 +145,8 @@ def _collect_skills_under(
             # others, and this walk answers a request: an entry whose identity
             # cannot be established is skipped like any other uncontainable one,
             # never propagated as a 500 (matching :func:`_resolved_set`).
+            continue
+        if _resolved_path_is_sensitive(entry_resolved):
             continue
         if not _path_at_or_under(parent_resolved, root_resolved):
             continue
@@ -142,7 +160,7 @@ def _collect_skills_under(
                 target = skill_md.resolve(strict=True)
             except (OSError, RuntimeError):
                 continue
-            if is_sensitive_path(str(target)):
+            if _resolved_path_is_sensitive(target):
                 continue
             # First root wins, matching _skill_key_roots precedence.
             out.setdefault(prefix + entry.relative_to(root).as_posix(), skill_md)
@@ -150,6 +168,20 @@ def _collect_skills_under(
             _collect_skills_under(
                 entry, root, root_resolved, prefix, out, depth - 1, allow_leaf_symlink, mtimes
             )
+
+
+def _resolved_path_is_sensitive(resolved: Path) -> bool:
+    """The gate's verdict on a path this walk resolved itself.
+
+    Off the event loop :func:`is_sensitive_canonical_path` decides inline, with no
+    ``mc-pathres`` round trip for a resolution the walk already made. A spelling the
+    gate expands names another path, which only the gate's own resolution can follow,
+    so that one goes to :func:`is_sensitive_path` as it always did.
+    """
+    spelled = str(resolved)
+    if gate_expands_spelling(spelled):
+        return is_sensitive_path(spelled)
+    return is_sensitive_canonical_path(spelled)
 
 
 def _dir_mtime_ns(path: Path) -> int | None:
@@ -214,31 +246,73 @@ def walk_skill_catalog(state: DashboardState, session_key: str = "") -> SkillCat
     (``test/skill_catalog_walk_bench.py`` measures both).
     """
     catalog: dict[str, Path] = {}
+    package_roots: list[Path] = []
     mtimes: dict[Path, int | None] = {}
     walked_at_ns = time.time_ns()
     for prefix, root in _skill_key_roots(state, session_key):
-        if is_sensitive_path(str(root)):
-            continue
-        if not root.is_dir():
-            # Recorded as absent so a root created later reads as a change.
-            mtimes[root] = None
-            continue
-        try:
-            root_resolved = root.resolve(strict=True)
-        except OSError:
-            mtimes[root] = None
-            continue
-        _collect_skills_under(
-            root,
-            root,
-            root_resolved,
-            prefix,
-            catalog,
-            _SKILL_NEST_DEPTH,
-            prefix == LEAF_SYMLINK_PREFIX,
-            mtimes,
-        )
+        if prefix == "package/":
+            package_roots.append(root)
+        else:
+            _walk_skill_root(prefix, root, catalog, mtimes)
+    for key, skill_md in _walk_package_roots(package_roots, mtimes).items():
+        catalog.setdefault(key, skill_md)
     return SkillCatalogSnapshot(catalog, mtimes, walked_at_ns)
+
+
+def _walk_skill_root(
+    prefix: str, root: Path, out: dict[str, Path], mtimes: dict[Path, int | None]
+) -> None:
+    if is_sensitive_path(str(root)):
+        return
+    if not root.is_dir():
+        # Recorded as absent so a root created later reads as a change.
+        mtimes[root] = None
+        return
+    try:
+        root_resolved = root.resolve(strict=True)
+    except OSError:
+        mtimes[root] = None
+        return
+    _collect_skills_under(
+        root,
+        root,
+        root_resolved,
+        prefix,
+        out,
+        _SKILL_NEST_DEPTH,
+        prefix == LEAF_SYMLINK_PREFIX,
+        mtimes,
+    )
+
+
+def _walk_package_roots(roots: list[Path], mtimes: dict[Path, int | None]) -> dict[str, Path]:
+    """Walk each package root on its own, then fold colliding keys per copy."""
+    per_root: list[tuple[Path, dict[str, Path]]] = []
+    for root in roots:
+        entries: dict[str, Path] = {}
+        _walk_skill_root("package/", root, entries, mtimes)
+        per_root.append((root, entries))
+    return fold_package_keys(per_root)
+
+
+def package_skill_catalog(project_dir: Path | None = None) -> dict[str, Path]:
+    """The ``package/`` part of :func:`enumerate_skill_catalog`, needing no state.
+
+    *project_dir* is the project whose ``.kiro/skills`` the core keys as
+    ``kiro-workspace/``, so it is excluded from the package roots as the full
+    catalog excludes it. A ``package/`` key an unprefixed core root already
+    claims is left out, since the full catalog maps it to that root's file.
+    """
+    core_roots = _canonical_skill_roots()
+    canonical = None
+    if project_dir is not None:
+        canonical = _resolved_set([*core_roots, project_dir / ".kiro" / "skills"])
+    claimed: dict[str, Path] = {}
+    for root in core_roots[1:]:
+        if (root / "package").is_dir():
+            _walk_skill_root("", root, claimed, {})
+    folded = _walk_package_roots(_edition_package_roots(canonical), {})
+    return {key: skill_md for key, skill_md in folded.items() if key not in claimed}
 
 
 def enumerate_skill_catalog(state: DashboardState, session_key: str = "") -> dict[str, Path]:
@@ -282,11 +356,24 @@ def skill_key_for_uri(
     rewriting or dropping them.
 
     Pass *catalog* (from :func:`enumerate_skill_catalog`) to reuse one walk
-    across many URIs.
+    across many URIs, walked for the same *session_key*: the chat whose own
+    project a workspace-relative URI resolves against, when it has one.
     """
     if any(c in uri for c in _GLOB_CHARS):
         return None
-    expanded = expand_skill_uri(uri, agent_path)
+    # A workspace-relative URI resolves against a chat's own project --
+    # kiro-cli's cwd -- as the runtime scope (``agent_skill_globs``) expands it.
+    # A request with a chat's session key reads it as that chat runs it: one with
+    # no project falls back to the root inferred from *agent_path*, as the runtime
+    # does, where ``active_project_dir`` would answer with another chat's project.
+    # A key naming no chat (the Agent Templates page sends none, a closed chat's
+    # names no slot, and the detail handler reads a card step's ``dashboard:ui``
+    # as none) gets the project the catalog keys ``kiro-workspace/`` from.
+    if session_key.split(":", 1)[-1] in (getattr(state, "_slots", {}) or {}):
+        project = requesting_slot_project(state, session_key)
+    else:
+        project = active_project_dir(state)
+    expanded = expand_skill_uri(uri, agent_path, project_dir=project)
     if not expanded:
         return None
     entries = catalog if catalog is not None else enumerate_skill_catalog(state, session_key)
@@ -359,7 +446,7 @@ def agent_skill_views(
     unmanaged: list[str] = []
     seen: set[str] = set()
     for uri in skill_resource_uris(data):
-        key = skill_key_for_uri(uri, agent_path, state, entries)
+        key = skill_key_for_uri(uri, agent_path, state, entries, session_key)
         if key is None:
             unmanaged.append(uri)
         elif key not in seen:
@@ -425,6 +512,7 @@ def apply_skill_mapping(
       original relative order and are never touched.
     * Unmanaged ``skill://`` URIs (wildcards, hand-authored paths) are preserved.
     * The managed set is fully replaced, so removing a key removes the mapping.
+    * A kept key the spec maps only workspace-relative keeps its first such URI.
     """
     applied: list[str] = []
     unknown: list[str] = []
@@ -435,11 +523,33 @@ def apply_skill_mapping(
     # cannot make the two halves disagree mid-request.
     snapshot = walk_skill_catalog(state, session_key)
     catalog = snapshot.entries
+    resources = data.get("resources") or []
+    if not isinstance(resources, list):
+        resources = []
+    managed: set[str] = set()
+    # Per mapped key, its first workspace-relative URI, or None once a ~/ or
+    # absolute URI also maps it.
+    relative: dict[str, str | None] = {}
+    for r in resources:
+        if isinstance(r, str) and r.startswith(SKILL_URI_PREFIX):
+            k = skill_key_for_uri(r, agent_path, state, catalog, session_key)
+            if k is not None:
+                managed.add(r)
+                # expand_skill_uri's own two tests: a URI neither ~/ nor absolute
+                # is the form it reads against the chat's project.
+                raw = r[len(SKILL_URI_PREFIX) :]
+                if raw.startswith(("~/", "/")) or Path(raw).is_absolute():
+                    relative[k] = None
+                else:
+                    relative.setdefault(k, r)
     for key in keys:
         if key in seen:
             continue
         seen.add(key)
-        uri = skill_uri_for_key(key, state, catalog)
+        # A workspace-relative mapping follows the project each chat runs in, as
+        # kiro-cli reads it; re-rendered as a path it would name one folder for
+        # good. A key a path also maps is rendered afresh, as before.
+        uri = relative.get(key) or skill_uri_for_key(key, state, catalog)
         if uri is None:
             unknown.append(key)
             continue
@@ -448,15 +558,7 @@ def apply_skill_mapping(
     if unknown:
         return applied, unknown, uris, snapshot
 
-    resources = data.get("resources") or []
-    if not isinstance(resources, list):
-        resources = []
-    kept = [
-        r
-        for r in resources
-        if not (isinstance(r, str) and r.startswith(SKILL_URI_PREFIX))
-        or skill_key_for_uri(r, agent_path, state, catalog) is None
-    ]
+    kept = [r for r in resources if not (isinstance(r, str) and r in managed)]
     merged = kept + [u for u in uris if u not in kept]
     if merged:
         data["resources"] = merged
@@ -556,6 +658,9 @@ def read_skill_file(skill_root: Path, rel_path: str) -> tuple[str, str | None]:
     """
     if not rel_path or ".." in rel_path.split("/") or rel_path.startswith("/"):
         return "", "invalid path"
+    if _names_another_share(rel_path, skill_root):
+        # The answer the containment check below gives, without resolving the join.
+        return "", "not found"
     target = skill_root / rel_path
     try:
         resolved = target.resolve(strict=True)

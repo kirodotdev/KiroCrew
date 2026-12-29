@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew.platform import PlatformCompositionError, current_context, safe_context_call
@@ -270,7 +271,9 @@ async def _install_transaction(
         _suspend_app_for_session_approval_reconsent,
     )
 
-    result = await install_from_registry(name, resolved_entry=entry, start_disabled=True)
+    result = await install_from_registry(
+        name, resolved_entry=entry, start_disabled=True, via="default"
+    )
     if not result.get("ok"):
         return result
     if result.get("needsClientInstall"):
@@ -316,7 +319,7 @@ async def _install_one(name: str, reg: Any, fresh: dict[str, Any], *, enabled: b
     if not fresh_url or reg_mod._git_target_is_unsupported(fresh_url):
         _audit(name, "denied", "refused_source")
         return "refused_source"
-    repository = reg_mod._normalize_git_target(fresh_url)
+    repository = reg_mod._grant_repository(fresh_url)
     registry = reg_mod._public_registry_name(reg)
 
     async with app_lifecycle_lock(name):
@@ -387,8 +390,8 @@ async def _install_one(name: str, reg: Any, fresh: dict[str, Any], *, enabled: b
             # Withdraw the grant only when nothing landed. A landed record keeps
             # the grant the build vouched for; the next boot hands it off without
             # changing its enabled state.
-            if added_grant and await asyncio.to_thread(get_app, name) is None:
-                await _undo_grant()
+            if added_grant and not result.get("version_landed"):
+                await _undo_grant_unless_landed()
             _audit(name, "failed", "install_failed")
             return "install_failed"
 
@@ -402,8 +405,15 @@ async def _install_one(name: str, reg: Any, fresh: dict[str, Any], *, enabled: b
         return "installed" if enabled else "installed_disabled"
 
 
-async def reconcile_default_installs() -> dict[str, str]:
+async def reconcile_default_installs(
+    hold: Callable[[], Awaitable[None]] | None = None,
+) -> dict[str, str]:
     """Install every marked app not yet handled. Returns name -> outcome.
+
+    *hold* is awaited first. It is part of this coroutine because the gateway makes the
+    task before it says ready: an edition that installs apps of its own looks for a
+    running task of this very coroutine then, and waits for it, since both fetch the same
+    registry into the same cache.
 
     Never raises except ``PlatformCompositionError`` (and cancellation): it runs
     as a background task after boot, and a failed install is retried on the next
@@ -411,6 +421,8 @@ async def reconcile_default_installs() -> dict[str, str]:
     """
     from kiro_crew.apps import registry as reg_mod
 
+    if hold is not None:
+        await hold()
     try:
         registries = await asyncio.to_thread(_allowed_registries)
     except PlatformCompositionError:

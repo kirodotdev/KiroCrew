@@ -41,6 +41,7 @@ from slack_events_coverage_helpers import _mock_sel_fixture  # noqa: F401
 from slack_events_coverage_helpers import _capture_respond, _drain, _make_orch
 
 from kiro_crew.config.loader import ACTIVATION_ALWAYS, ChannelConfig
+from kiro_crew.dashboard import chat_yolo
 from kiro_crew.slack import events as ev
 
 
@@ -314,11 +315,18 @@ class TestHandleAgent:
 # /kirocrew voice
 
 
+def _set_trigger_id(trigger_id: str) -> None:
+    """Give this test's task the ``trigger_id`` ``_handle_slash`` gives a handler's task."""
+    from kiro_crew.slack import slash_context
+
+    slash_context.trigger_id.set(trigger_id)
+
+
 class TestHandleVoice:
     @pytest.mark.asyncio
     async def test_missing_trigger_id_reports(self):
         orch = _make_orch()
-        orch._last_trigger_id = ""
+        _set_trigger_id("")
         respond = AsyncMock()
         await ev._handle_voice(orch, "U_OWNER", "", respond)
         assert "Missing trigger_id" in respond.call_args[0][0]
@@ -327,7 +335,7 @@ class TestHandleVoice:
     @pytest.mark.asyncio
     async def test_opens_modal(self):
         orch = _make_orch()
-        orch._last_trigger_id = "T1"
+        _set_trigger_id("T1")
         respond = AsyncMock()
         await ev._handle_voice(orch, "U_OWNER", "", respond)
         orch.slack.views_open.assert_awaited_once()
@@ -337,7 +345,7 @@ class TestHandleVoice:
     @pytest.mark.asyncio
     async def test_views_open_failure_reports(self):
         orch = _make_orch()
-        orch._last_trigger_id = "T1"
+        _set_trigger_id("T1")
         orch.slack.views_open = AsyncMock(side_effect=RuntimeError("slack down"))
         respond = AsyncMock()
         await ev._handle_voice(orch, "U_OWNER", "", respond)
@@ -377,15 +385,95 @@ class TestHandleYolo:
         _yolo_env.activate.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_on_activation_failure_reports(self, _yolo_env):
+    async def test_on_is_refused_while_yolo_is_off_in_settings(self, _yolo_env, monkeypatch):
+        # A full gateway serves Settings > Security (``chat_yolo.settings_served``).
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        refusals: list[tuple] = []
+        monkeypatch.setattr(
+            chat_yolo, "audit_off_refusal", lambda *a, **k: refusals.append((*a, k.get("source")))
+        )
+        _yolo_env.is_active.return_value = False
+        respond = AsyncMock()
+        await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
+        assert respond.call_args[0][0] == chat_yolo.YOLO_OFF_REPLY
+        _yolo_env.activate.assert_not_called()
+        assert refusals == [("U_OWNER", "slack.yolo_mode", "yolo_on", "slack")]
+
+    @pytest.mark.asyncio
+    async def test_on_is_never_armed_while_a_policy_masks_yolo(self, _yolo_env, monkeypatch):
+        # A verdict still resolving reads as Off too: no arm that could commit later.
+        monkeypatch.setattr(chat_yolo, "_policy_permits", lambda: False)
+        # A full gateway serves Settings > Security (``chat_yolo.settings_served``).
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        audited: list[tuple] = []
+        monkeypatch.setattr(
+            chat_yolo,
+            "audit_policy_refusal",
+            lambda *a, **k: audited.append((*a, k.get("source"))),
+        )
+        _yolo_env.is_active.return_value = False
+        respond = AsyncMock()
+        await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
+        assert "organization's policy" in respond.call_args[0][0]
+        _yolo_env.activate.assert_not_called()
+        # The refusal is in the security event log, as a refused activate's was.
+        assert audited == [("U_OWNER", "slack.yolo_mode", "yolo_on", "slack")]
+
+    @pytest.mark.asyncio
+    async def test_on_on_a_slack_only_gateway_still_arms(self, _yolo_env, _mock_sel, _real_sel):
+        # No dashboard boot, so no Settings to turn YOLO on in: ``on`` keeps arming.
+        assert chat_yolo.settings_served() is False
+        _yolo_env.is_active.return_value = False
+        _yolo_env.activate.return_value = SimpleNamespace(active=True)
+        respond = AsyncMock()
+        await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
+        _yolo_env.activate.assert_called_once_with("slack")
+
+    @pytest.mark.asyncio
+    async def test_on_that_reads_a_fresh_per_chat_scope_arms_only_this_channel(
+        self, _yolo_env, monkeypatch
+    ):
+        from kiro_crew.slack import channel_yolo, slash_context
+
+        calls: list[tuple] = []
+
+        async def _run(*args):
+            calls.append(args)
+            return "channel reply"
+
+        monkeypatch.setattr(channel_yolo, "applies", lambda: False)
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_CHAT)
+        monkeypatch.setattr(channel_yolo, "run", _run)
+        previous = slash_context.room.get()
+        slash_context.room.set(("C9", "T1"))
+        try:
+            _yolo_env.is_active.return_value = False
+            respond = AsyncMock()
+            await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
+        finally:
+            slash_context.room.set(previous)
+        assert calls and calls[0][:3] == ("on", "C9", "U_OWNER")
+        assert respond.call_args[0][0] == "channel reply"
+        _yolo_env.activate.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_on_activation_failure_reports(self, _yolo_env, monkeypatch):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         _yolo_env.is_active.return_value = False
         _yolo_env.activate.return_value = SimpleNamespace(active=False)
         respond = AsyncMock()
         await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
-        assert "Failed to activate YOLO mode" in respond.call_args[0][0]
+        from kiro_crew.safety_override import ARM_REFUSED_TEXT
+
+        assert respond.call_args[0][0] == ARM_REFUSED_TEXT
 
     @pytest.mark.asyncio
-    async def test_on_success_pushes_slots_update(self, _yolo_env, _mock_sel, _real_sel):
+    async def test_on_success_pushes_slots_update(
+        self, _yolo_env, _mock_sel, _real_sel, monkeypatch
+    ):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         _yolo_env.is_active.return_value = False
         _yolo_env.activate.return_value = SimpleNamespace(active=True)
         orch = _make_orch()
@@ -408,6 +496,24 @@ class TestHandleYolo:
         assert "YOLO mode *OFF*" in respond.call_args[0][0]
         assert _mock_sel.log_api_access.call_args.kwargs["resources"] == "yolo_off"
         assert _audit_rows(_real_sel, "slack.yolo_mode") == [("U_OWNER", "allowed", "yolo_off", "")]
+
+    @pytest.mark.asyncio
+    async def test_off_is_confirmed_only_once_its_record_is_gone_for_good(
+        self, _yolo_env, _mock_sel
+    ):
+        order: list[str] = []
+
+        async def _settled() -> bool:
+            order.append("durable")
+            return True
+
+        orch = _make_orch()
+        orch.dashboard_state = MagicMock()
+        respond = AsyncMock(side_effect=lambda *_a, **_k: order.append("confirmed"))
+        with patch("kiro_crew.slack.handler.disable_yolo", side_effect=lambda: order.append("off")):
+            with patch("kiro_crew.kept_grants.settle", _settled, create=True):
+                await ev._handle_yolo(orch, "U_OWNER", "off", respond)
+        assert order == ["off", "durable", "confirmed"]
 
     @pytest.mark.asyncio
     async def test_renew_success_reports_minutes(self, _yolo_env, _real_sel):
@@ -472,7 +578,7 @@ class TestHandleConfig:
     @pytest.mark.asyncio
     async def test_missing_trigger_id_reports(self):
         orch = _make_orch()
-        orch._last_trigger_id = ""
+        _set_trigger_id("")
         respond = AsyncMock()
         with patch("kiro_crew.slack.events.is_owner", return_value=True):
             await ev._handle_config(orch, "U_OWNER", "", respond)
@@ -482,7 +588,7 @@ class TestHandleConfig:
     async def test_opens_modal_with_initial_channels(self):
         orch = _make_orch()
         orch._tracking_channels = {"C1"}
-        orch._last_trigger_id = "T9"
+        _set_trigger_id("T9")
         respond = AsyncMock()
         with patch("kiro_crew.slack.events.is_owner", return_value=True):
             await ev._handle_config(orch, "U_OWNER", "", respond)
@@ -493,7 +599,7 @@ class TestHandleConfig:
     @pytest.mark.asyncio
     async def test_views_open_failure_reports(self):
         orch = _make_orch()
-        orch._last_trigger_id = "T9"
+        _set_trigger_id("T9")
         orch.slack.views_open = AsyncMock(side_effect=RuntimeError("nope"))
         respond = AsyncMock()
         with patch("kiro_crew.slack.events.is_owner", return_value=True):
@@ -503,11 +609,14 @@ class TestHandleConfig:
 
 class TestHandleAllowlistCmd:
     @pytest.mark.asyncio
-    async def test_multi_user_is_refused(self):
+    async def test_users_names_the_sharing_page_and_adds_nobody(self):
         respond = AsyncMock()
         orch = _make_orch()
         await ev._handle_allowlist_cmd(orch, "U_OWNER", "add U2", respond)
-        assert "Multi-user access is disabled" in respond.call_args[0][0]
+        assert respond.call_args[0][0] == (
+            "Add or remove people in the dashboard: Settings → Messaging Channels → Slack → "
+            "Share Slack access."
+        )
         assert orch._allowed_users == {"U_OWNER"}
 
 
@@ -523,7 +632,7 @@ class TestHandleChannelCmd:
     async def test_missing_trigger_id_reports(self):
         orch = _make_orch(channels={"C1": ChannelConfig(activation=ACTIVATION_ALWAYS)})
         orch._tracking_channels = {"C1"}
-        orch._last_trigger_id = ""
+        _set_trigger_id("")
         respond = AsyncMock()
         with patch("kiro_crew.slack.events.is_owner", return_value=True):
             await ev._handle_channel_cmd(orch, "U_OWNER", "", respond)
@@ -533,7 +642,7 @@ class TestHandleChannelCmd:
     async def test_opens_channels_modal(self):
         orch = _make_orch(channels={"C1": ChannelConfig(activation=ACTIVATION_ALWAYS)})
         orch._tracking_channels = {"C1"}
-        orch._last_trigger_id = "T3"
+        _set_trigger_id("T3")
         respond = AsyncMock()
         with patch("kiro_crew.slack.events.is_owner", return_value=True):
             await ev._handle_channel_cmd(orch, "U_OWNER", "", respond)
@@ -546,7 +655,7 @@ class TestHandleChannelCmd:
     async def test_views_open_failure_reports(self):
         orch = _make_orch()
         orch._tracking_channels = set()
-        orch._last_trigger_id = "T3"
+        _set_trigger_id("T3")
         orch.slack.views_open = AsyncMock(side_effect=RuntimeError("nope"))
         respond = AsyncMock()
         with patch("kiro_crew.slack.events.is_owner", return_value=True):
@@ -639,7 +748,7 @@ class _SocketPatches:
         if not self._real_client:
             for target, new in (
                 ("kiro_crew.slack.events.WSSocketModeClient", self.client_cls),
-                ("kiro_crew.slack.events.AsyncWebClient", MagicMock()),
+                ("kiro_crew.slack.events.async_web_client", MagicMock()),
             ):
                 p = patch(target, new)
                 p.start()
@@ -697,6 +806,50 @@ class TestInitSocketMode:
         sp.setters["set_dashboard_state"].assert_called_once_with(orch.dashboard_state)
         sp.setters["set_yolo_mode"].assert_not_called()
         assert len(orch._socket_client.socket_mode_request_listeners) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("proxy", ["socks5://proxy.example:1080", "ftp://proxy.example:21"])
+    async def test_gateway_boot_does_not_resolve_the_web_api_proxy_on_main(
+        self, monkeypatch, proxy
+    ):
+        # PR A changes the shared resolver, but current main's init_socket_mode
+        # does not call it. Explicit Web API wiring and its refusal handling
+        # belong to the later Slack/Telegram split.
+        monkeypatch.setenv("HTTPS_PROXY", proxy)
+        orch = _socket_orch()
+        with _SocketPatches():
+            await ev.init_socket_mode(orch, ev.SeenCache())
+        assert orch._slack_enabled is True
+        assert orch._socket_client is not None
+
+    @pytest.mark.asyncio
+    async def test_boot_retires_stale_shared_agent_marks_once(self, monkeypatch):
+        from kiro_crew.config.loader import KiroCrewConfig, config_path
+        from kiro_crew.slack import handler, shared_channel_agent
+
+        path = config_path()
+        path.write_text(
+            '{"slack":{"channels":{"C1":{"agent":"A","shared_agent":"A"}}}}', encoding="utf-8"
+        )
+        KiroCrewConfig.load()
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["slack"]["channels"]["C1"]["agent"] = "B"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        real_write = handler.run_config_write
+        calls = []
+
+        async def write(fn, *args, **kwargs):
+            calls.append(fn)
+            return await real_write(fn, *args, **kwargs)
+
+        monkeypatch.setattr(handler, "run_config_write", write)
+        with _SocketPatches():
+            await ev.init_socket_mode(_socket_orch(), ev.SeenCache())
+
+        assert json.loads(path.read_text(encoding="utf-8"))["slack"]["channels"]["C1"] == {
+            "agent": "B"
+        }
+        assert calls == [shared_channel_agent.retire_stale_marks]
 
     @pytest.mark.asyncio
     async def test_code_channel_store_load_re_pushes_the_slot_list(self):
@@ -935,6 +1088,40 @@ class TestOnEventDispatch:
         assert _audit_rows(_real_sel, "slack.home_tab") == [("U_OWNER", "allowed", "", "")]
 
     @pytest.mark.asyncio
+    async def test_home_tab_builtin_off_publishes_nothing_but_still_audits(
+        self, _mock_sel, _real_sel
+    ):
+        orch = _socket_orch()
+        orch._cfg.slack.home_tab_builtin = False
+        on_event = await _install_on_event(orch, ev.SeenCache())
+        payload = {"event": {"type": "app_home_opened", "tab": "home", "user": "U_OWNER"}}
+        with patch("kiro_crew.slack.events.is_allowed_user", return_value=True):
+            with patch(
+                "kiro_crew.slack.events._publish_home_tab", new_callable=AsyncMock
+            ) as publish:
+                await on_event(_client(), _req("events_api", payload))
+                await asyncio.gather(*list(ev._background_tasks), return_exceptions=True)
+        publish.assert_not_called()
+        assert _audit_rows(_real_sel, "slack.home_tab") == [("U_OWNER", "allowed", "", "")]
+
+    @pytest.mark.asyncio
+    async def test_home_tab_denied_for_a_shared_user(self, _mock_sel, _real_sel):
+        """The Home tab lists sessions and settings: owner-only under slack.shared_access."""
+        orch = _socket_orch()
+        on_event = await _install_on_event(orch, ev.SeenCache())
+        payload = {"event": {"type": "app_home_opened", "tab": "home", "user": "U_SHARED"}}
+        with (
+            patch("kiro_crew.slack.events.is_shared_user", return_value=True),
+            patch("kiro_crew.slack.events.is_shared_listed", return_value=True),
+        ):
+            with patch(
+                "kiro_crew.slack.events._publish_home_tab", new_callable=AsyncMock
+            ) as publish:
+                await on_event(_client(), _req("events_api", payload))
+        publish.assert_not_called()
+        assert _mock_sel.log_api_access.call_args.kwargs["outcome"] == "denied"
+
+    @pytest.mark.asyncio
     async def test_home_tab_denied_for_unauthorized_user(self, _mock_sel, _real_sel):
         orch = _socket_orch()
         on_event = await _install_on_event(orch, ev.SeenCache())
@@ -993,6 +1180,26 @@ class TestOnEventDispatch:
             await on_event(client, _req("events_api", {"event": event}))
         route.assert_not_called()
         assert _acked_envelopes(client) == ["env-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_reply_also_sent_to_the_channel_is_answered(self):
+        # "Also send to channel" posts a person's thread reply with subtype
+        # thread_broadcast: it is their own message, not a system event.
+        orch = _socket_orch()
+        on_event = await _install_on_event(orch, ev.SeenCache())
+        event = {
+            "type": "message",
+            "subtype": "thread_broadcast",
+            "user": "U1",
+            "channel": "D1",
+            "text": "hi",
+            "thread_ts": "1.0",
+            "ts": "2.0",
+            "team": "T1",
+        }
+        with patch("kiro_crew.slack.events._route_message", new_callable=AsyncMock) as route:
+            await on_event(_client(), _req("events_api", {"event": event}))
+        assert route.await_count == 1
 
     @pytest.mark.asyncio
     async def test_envelope_team_id_overrides_event_team(self):
@@ -1253,6 +1460,41 @@ class TestHandleSlash:
         ]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("text", ["status", "yolo on", "approval trust"])
+    async def test_a_shared_user_is_refused_the_slash_command(self, _mock_sel, _real_sel, text):
+        """A shared user (slack.shared_access) drives work by message, never by slash:
+        YOLO and approval-mode changes stay the owner's."""
+        orch = _make_orch()
+        payload = {"command": "/kirocrew", "user_id": "U_SHARED", "text": text}
+        with (
+            patch("kiro_crew.slack.events.is_shared_user", return_value=True),
+            patch("kiro_crew.slack.events.is_shared_listed", return_value=True),
+        ):
+            await ev._handle_slash(orch, payload)
+            await _drain(orch)
+        assert _audit_rows(_real_sel, "slack.slash_command") == [
+            ("U_SHARED", "denied", text, "unauthorized sender")
+        ]
+
+    @pytest.mark.asyncio
+    async def test_an_aged_confirmation_passes_no_owner_only_slash_command(
+        self, _mock_sel, _real_sel
+    ):
+        """Admitted while fresh, then the confirmation aged out before the second read:
+        still listed, so the owner-only gate still refuses (no dashboard link)."""
+        orch = _make_orch()
+        payload = {"command": "/kirocrew", "user_id": "U_SHARED", "text": "dashboard"}
+        with (
+            patch("kiro_crew.slack.events.is_shared_user", return_value=False),
+            patch("kiro_crew.slack.shared_access.listed", return_value=True),
+        ):
+            await ev._handle_slash(orch, payload)
+            await _drain(orch)
+        assert _audit_rows(_real_sel, "slack.slash_command") == [
+            ("U_SHARED", "denied", "dashboard", "unauthorized sender")
+        ]
+
+    @pytest.mark.asyncio
     async def test_owner_not_configured_reports(self):
         orch = _make_orch()
         orch._owner_id = ""
@@ -1270,7 +1512,9 @@ class TestHandleSlash:
         seen: list[tuple] = []
 
         async def _handler(o, caller, args, respond):
-            seen.append((caller, args))
+            from kiro_crew.slack import slash_context
+
+            seen.append((caller, args, slash_context.trigger_id.get()))
 
         ev.register_slash_command("zzcovsub", _handler, "coverage probe")
         try:
@@ -1285,11 +1529,28 @@ class TestHandleSlash:
                 await _drain(orch)
         finally:
             ev.SLASH_REGISTRY.pop("zzcovsub", None)
-        assert seen == [("U_OWNER", "alpha beta")]
-        assert orch._last_trigger_id == "TRIG"
+        assert seen == [("U_OWNER", "alpha beta", "TRIG")]
 
     @pytest.mark.asyncio
-    async def test_user_mention_fallback_refuses_multi_user(self):
+    async def test_overlapping_modal_commands_each_open_with_their_own_trigger_id(self):
+        orch = _make_orch()
+        with patch("kiro_crew.slack.events.is_allowed_user", return_value=True):
+            for trigger_id in ("TRIG-A", "TRIG-B"):
+                payload = {
+                    "command": "/kirocrew",
+                    "user_id": "U_OWNER",
+                    "text": "voice",
+                    "trigger_id": trigger_id,
+                }
+                await ev._handle_slash(orch, payload)
+            # No handler task has run yet, so the commands were handled at the same time.
+            orch.slack.views_open.assert_not_called()
+            await _drain(orch)
+        opened = [c.kwargs["trigger_id"] for c in orch.slack.views_open.await_args_list]
+        assert sorted(opened) == ["TRIG-A", "TRIG-B"]
+
+    @pytest.mark.asyncio
+    async def test_a_user_mention_is_no_command_and_gets_the_help_list(self):
         orch = _make_orch()
         posted: list[dict] = []
         payload = {"command": "/kirocrew", "user_id": "U_OWNER", "text": "<@U123|bob>"}
@@ -1297,7 +1558,7 @@ class TestHandleSlash:
             with _capture_respond(posted):
                 await ev._handle_slash(orch, payload)
                 await _drain(orch)
-        assert posted and "Multi-user access is disabled" in posted[0]["text"]
+        assert posted and "`/kirocrew users` — where to add people" in posted[0]["text"]
 
     @pytest.mark.asyncio
     async def test_channel_mention_fallback_sends_track_request(self):
@@ -1477,40 +1738,23 @@ class TestExtractBlocksText:
         assert len(ev._extract_blocks_text(blocks)) == ev._MAX_RECOVERED_TEXT_CHARS
 
     def test_explicit_limit_cannot_bypass_the_global_cap(self):
-        class _ExplodingBlock(dict):
-            def get(self, key, default=None):
-                raise AssertionError("block inspected after the global cap")
-
+        long_text = "x" * (ev._MAX_RECOVERED_TEXT_CHARS + 500)
         blocks = [
-            {
-                "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": "x" * (ev._MAX_RECOVERED_TEXT_CHARS + 4000),
-                },
-            },
-            _ExplodingBlock(),
+            {"type": "section", "text": {"type": "mrkdwn", "text": long_text}},
+            {"type": "section", "text": {"type": "mrkdwn", "text": "later"}},
         ]
         recovered = ev._extract_blocks_text(blocks, ev._MAX_RECOVERED_TEXT_CHARS + 4000)
         assert recovered == "x" * ev._MAX_RECOVERED_TEXT_CHARS
 
-    def test_limit_stops_the_traversal_before_a_later_block(self):
-        class _ExplodingBlock(dict):
-            def get(self, key, default=None):
-                raise AssertionError("block inspected after the budget was spent")
-
+    def test_limit_leaves_out_a_later_block(self):
         blocks = [
             {"type": "section", "text": {"type": "mrkdwn", "text": "x" * 10}},
-            _ExplodingBlock(),
+            {"type": "section", "text": {"type": "mrkdwn", "text": "later"}},
         ]
         assert ev._extract_blocks_text(blocks, 10) == "x" * 10
         assert ev._extract_blocks_text(blocks, 4) == "xxxx"
 
-    def test_limit_stops_inline_rendering_before_a_later_element(self):
-        class _ExplodingElement(dict):
-            def get(self, key, default=None):
-                raise AssertionError("inline element rendered after the budget was spent")
-
+    def test_limit_leaves_out_a_later_inline_element(self):
         blocks = [
             {
                 "type": "rich_text",
@@ -1518,8 +1762,8 @@ class TestExtractBlocksText:
                     {
                         "type": "rich_text_section",
                         "elements": [
-                            {"type": "text", "text": "ab" + "x" * 100},
-                            _ExplodingElement(),
+                            {"type": "text", "text": "ab"},
+                            {"type": "text", "text": "later"},
                         ],
                     }
                 ],

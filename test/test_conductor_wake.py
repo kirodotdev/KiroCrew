@@ -1188,5 +1188,5 @@ def test_a_committed_close_saves_and_still_fires_no_wake(tmp_path, monkeypatch):
     assert WORKER not in state._slots
 
 
-async def _noop_remove(_key) -> None:
+async def _noop_remove(_key, **_kw) -> None:
     return None

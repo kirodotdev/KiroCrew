@@ -21,6 +21,7 @@ if TYPE_CHECKING:
         _history_key_for,
         _normalize_slot_key,
         app_may_control_session,
+        app_names_bot,
         app_new_key_refusal,
         app_owns_slot_session,
         app_owns_transcript_meta,
@@ -293,6 +294,40 @@ async def _app_claim_refused(
     return False
 
 
+async def _app_send_refused(
+    state: DashboardState, request_app: str, agent: object, existing: Any, key: str
+) -> bool:
+    """True, audited, when an app's ``POST /api/chat`` may not go ahead on *key*.
+
+    Two refusals, both answered with the uniform ``slot_not_found`` 404. A slot
+    this send would auto-create must not land on a transcript the app does not
+    own (:func:`_app_claim_refused`): its first save would stamp the app onto
+    that transcript's metadata line. And the app's own session, a slot this send
+    would create or a live app-owned one, does not take a Bot's name: owning a
+    session is not being given a Bot (:func:`slot_ownership.app_names_bot`). A
+    user's session the ``sessionApproval`` grant reaches is not the app's own: a
+    Bot thread the ``memberThreads`` scope reaches keeps its pinned name, and the
+    send path's own checks decide it.
+    """
+    if (
+        key
+        and existing is None
+        and await _app_claim_refused(state, request_app, "chat_send", (_history_key_for(key),))
+    ):
+        return True
+    if existing is not None and not getattr(existing, "_app", ""):
+        return False
+    own = existing is not None and getattr(existing, "_app", "") == request_app
+    return await app_names_bot(
+        request_app,
+        agent,
+        getattr(existing, "agent_kind", ""),
+        "chat_send",
+        key,
+        stamped_agent=getattr(existing, "agent", "") if own else "",
+    )
+
+
 def _app_cancel_denied(
     request: web.Request | Mapping[str, Any], slot: _ChatSlot, operation: str, target_key: str
 ) -> web.Response | None:
@@ -326,8 +361,14 @@ def _app_cancel_denied(
     """
     request_app = request.get("app", "")
     denied = deny_app_slot_access(request_app, slot, slot.key, operation)
-    if denied is not None or not request_app:
+    if denied is not None:
         return denied
+    if not request_app:
+        # A sandboxed internal caller the checkpoint admitted on its own session
+        # is held to that session at the point of use, as an app is below.
+        from kiro_crew.dashboard.sandboxed_internal_caller import rebound_refusal
+
+        return rebound_refusal(request, target_key, slot)
     if target_key == own_session_key(slot):
         return None
     audit_app_slot_denial(
@@ -417,20 +458,25 @@ async def _loading_refusal(
 ) -> web.Response | None:
     """The answer for a send or create naming a tab the startup restore still owes.
 
-    ``None`` when the request may go on. Authorization comes first: an app that may
-    not claim the tab's transcript gets the uniform ``slot_not_found`` it gets for any
-    session it may not see, never a ``session_loading`` that would confirm the tab.
+    ``None`` when the request may go on: the tab was built while the request was held
+    (:meth:`DashboardState.session_still_loading`), or nothing owes it. Authorization
+    comes first: an app that may not claim the tab's transcript gets the uniform
+    ``slot_not_found`` it gets for any session it may not see, never a wait or a
+    ``session_loading`` that would confirm the tab. Raises
+    ``owed_tabs.StoppedBeforeStart``, which the checkpoint middleware answers.
     """
-    # Outside the startup restore window nothing is owed: no check, no audit row.
-    window = not state.owed_slot_keys_known.is_set() and state.slot_list_rebuilding
-    if not (window or key in state.restoring_open_slot_keys):
+    # This module's text runs on the facade's globals.
+    from kiro_crew.dashboard import owed_tabs, tab_waits
+
+    # Once the startup restore has ended nothing is owed but a chat it could not read: no
+    # check, no audit row. Until then a key it does not list can still be a filed or pinned
+    # chat that is coming back.
+    if not owed_tabs.may_come_back(state, key):
         return None
     if key not in state._slots and await _app_claim_refused(
         state, request.get("app", ""), "session_loading", (_history_key_for(key),)
     ):
         return slot_not_found()
     if await state.session_still_loading(key):
-        return web.json_response(
-            {"error": "Session is still loading", "code": "session_loading"}, status=409
-        )
+        return tab_waits.session_loading()
     return None

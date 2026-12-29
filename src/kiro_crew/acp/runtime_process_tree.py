@@ -24,7 +24,7 @@ import threading
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Executor
 from dataclasses import dataclass, field
-from typing import Literal, TypeVar
+from typing import Any, Literal, TypeVar
 
 # The helpers read the modules they probe with (``platform_compat``, ``sys``, ``Path``,
 # ``subprocess``, ``os``, ``time``) through the facade their code came from, imported
@@ -48,7 +48,8 @@ def walk_observes_descendants() -> bool:
     True on POSIX, where the walk reads ``/proc`` or asks ``pgrep``. False on
     Windows: there is no pgrep, and the tree kill goes through the owned-handle
     drain and ``kill_process_tree`` (``taskkill /T``), which walk descendants
-    themselves, so the records this walk feeds are a POSIX-only concern.
+    themselves. ``AcpRuntime`` records a Windows tree with a walk of its own
+    (``platform_compat.attributed_descendants``).
 
     The one statement of that fact. A caller that would wait for the walk, or
     schedule another, asks here first: an empty walk on a platform that cannot
@@ -110,8 +111,38 @@ def _get_child_pids(parent_pid: int | None, _visited: set[int] | None = None) ->
     return all_pids
 
 
+#: Bytes asked of each ``os.read`` of a ``/proc`` file. The kernel hands back a
+#: ``seq_file`` a page or so at a time, so the read loops to end of file either way.
+_PROC_READ_CHUNK = 65536
+
+
+def _read_whole_file(os_mod: Any, path: str) -> bytes:
+    """*path*'s bytes through ``os.open`` / ``os.read`` / ``os.close``; ``OSError`` as ``open`` raises it.
+
+    Not ``Path.read_text``: its file object makes more system calls per file, and
+    each call releases the GIL and waits to take it back. A walk reads one such
+    file per thread of every process in the tree (about 400 for a sub-agent
+    runtime), so on a gateway whose GIL is busy those waits, not the reads, are
+    most of the walk's time. *os_mod* is the facade's ``os``, which a test
+    replaces to fake the files.
+
+    Reads until ``os.read`` returns nothing, unlike ``platform_compat``'s
+    ``_read_proc_file``, which stops at the first short read and suits a one-line
+    ``stat``. The kernel serves a ``children`` list a page at a time: for a thread
+    with 800 children, one 64 KiB read returned 4,092 bytes and 682 of the pids.
+    """
+    fd = os_mod.open(path, os_mod.O_RDONLY)
+    try:
+        chunks = []
+        while chunk := os_mod.read(fd, _PROC_READ_CHUNK):
+            chunks.append(chunk)
+    finally:
+        os_mod.close(fd)
+    return b"".join(chunks)
+
+
 def _read_task_children(
-    list_tasks: Callable[[], Iterable[_T]], read_children: Callable[[_T], str]
+    list_tasks: Callable[[], Iterable[_T]], read_children: Callable[[_T], str | bytes]
 ) -> list[int]:
     """Direct children from the per-task ``children`` files, the one reader both walks use.
 
@@ -156,7 +187,7 @@ def _children_interface() -> bool:
     """Whether the running kernel has the per-task ``children`` files.
 
     Asked once of the real ``/proc/self`` through the stdlib ``os`` (``_kernel_os``), never through
-    the facade ``Path`` the walk reads: a test that routes the walk's ``/proc`` to a
+    the facade ``os`` the walk reads: a test that routes the walk's ``/proc`` to a
     fake tree must not decide the cached answer for every later walk.
     """
     global _CHILDREN_INTERFACE
@@ -180,7 +211,7 @@ def _direct_children(pid: int) -> list[int]:
     Returns ``[]`` where the walk cannot see a descendant
     (``walk_observes_descendants``).
     """
-    from kiro_crew.acp.client import Path, subprocess_mod, sys  # noqa: F811
+    from kiro_crew.acp.client import os, platform_compat, subprocess_mod, sys  # noqa: F811
 
     if not walk_observes_descendants():
         return []
@@ -188,14 +219,25 @@ def _direct_children(pid: int) -> list[int]:
         # pgrep -P scans every /proc entry: 275 to 428 ms a call at about 3,000
         # processes, against about 0.2 ms for these files. Asked once per leaf, it
         # pushed a 6-leaf tree walked twice past the 3 s TREE_REFRESH_TIMEOUT.
-        tasks_dir = Path(f"/proc/{pid}/task")
-        return _read_task_children(tasks_dir.iterdir, lambda tid: (tid / "children").read_text())
+        # Plain strings, not Path joins: on a busy GIL the walk pays for its own
+        # Python work too, and two joins per task were about 30% of its time.
+        tasks_dir = f"/proc/{pid}/task"
+        listdir = os.listdir
+        return _read_task_children(
+            lambda: listdir(tasks_dir),
+            lambda tid: _read_whole_file(os, f"{tasks_dir}/{tid}/children"),
+        )
+    # From the system directories, never PATH, like the ps spawns below: a PATH
+    # entry the agent can write would otherwise choose what runs here.
+    pgrep_bin = platform_compat.trusted_system_bin("pgrep")
+    if pgrep_bin is None:
+        return []
     try:
         # timeout so a hung pgrep cannot occupy a subprocess_executor worker
         # indefinitely (the ps spawns in _get_start_time/_read_basename already
         # cap at 2s; this path must match or a wedged pgrep starves the pool).
         out = subprocess_mod.check_output(
-            ["pgrep", "-P", str(pid)], stderr=subprocess_mod.DEVNULL, timeout=2
+            [pgrep_bin, "-P", str(pid)], stderr=subprocess_mod.DEVNULL, timeout=2
         )
         return [int(p) for p in out.decode().split() if p.strip()]
     except Exception:
@@ -294,6 +336,16 @@ def _capture_child_records(pids: list[int]) -> dict[int, ChildRecord]:
     return {p: (platform_compat.get_process_start_id(p), _read_basename(p)) for p in pids}
 
 
+def _identified_children(records: Mapping[int, ChildRecord]) -> dict[int, ChildRecord]:
+    """The captured children whose start id was read, the only ones worth recording.
+
+    A child with none exited before the capture, so its number is free. Tracked,
+    it is a row with no start id, which the orphan sweep cannot tell from an
+    unrelated process that takes the number later.
+    """
+    return {p: rec for p, rec in records.items() if rec[0] is not None}
+
+
 @dataclass(frozen=True)
 class TreeProbes:
     """The blocking reads and the write one guarded tree pass is built from.
@@ -307,7 +359,8 @@ class TreeProbes:
     walk: Callable[[int], list[int]]
     #: ``pids -> {pid: (start_id, basename)}`` (``_capture_child_records``). Runs off-loop.
     capture: Callable[[list[int]], dict[int, ChildRecord]]
-    #: ``pid -> start id or None`` (``platform_compat.get_process_start_id``). Spawns nothing.
+    #: ``pid -> start id or None`` (``platform_compat.get_process_start_id``). Runs off-loop:
+    #: it reads ``/proc``, and one read per pid on a loaded host stalls the loop.
     start_id: Callable[[int], str | None]
     #: ``(records, parent_pid=..., [drop=...]) -> bool`` (``session_pid._replace_child_pids``).
     #: Runs off-loop. ``False`` means nothing may be published.
@@ -383,7 +436,7 @@ async def guarded_tree_pass(
     reach it.
     """
     loop = asyncio.get_running_loop()
-    if not root_holds():
+    if not await loop.run_in_executor(executor, root_holds):
         return TreePass("refused")
     descendants = await loop.run_in_executor(executor, probes.walk, pid)
     if not descendants:
@@ -393,24 +446,35 @@ async def guarded_tree_pass(
     else:
         # A number the root's tree reused belongs to a new child, and a stale
         # record would make it fail every ownership check, so it is captured again.
-        targets = [
-            p
-            for p in descendants
-            if p not in recorded or _recorded_start(recorded[p]) != probes.start_id(p)
-        ]
+        def _new_or_reused() -> list[int]:
+            return [
+                p
+                for p in descendants
+                if p not in recorded or _recorded_start(recorded[p]) != probes.start_id(p)
+            ]
+
+        targets = await loop.run_in_executor(executor, _new_or_reused)
         if not targets:
             return TreePass("unchanged")
     captured = await loop.run_in_executor(executor, probes.capture, targets)
     still_ours = set(await loop.run_in_executor(executor, probes.walk, pid))
-    confirmed = {
-        p: rec
-        for p, rec in captured.items()
-        if p in still_ours and rec[0] is not None and probes.start_id(p) == rec[0]
-    }
+
+    def _confirm() -> dict[int, ChildRecord]:
+        return {
+            p: rec
+            for p, rec in captured.items()
+            if p in still_ours and rec[0] is not None and probes.start_id(p) == rec[0]
+        }
+
+    confirmed = await loop.run_in_executor(executor, _confirm)
     kept: dict[int, ChildRecord] = {}
     if replace:
         vouch = keep_unwalked or (lambda _p, _r: False)
-        kept = {p: rec for p, rec in recorded.items() if p not in confirmed and vouch(p, rec)}
+
+        def _vouched() -> dict[int, ChildRecord]:
+            return {p: rec for p, rec in recorded.items() if p not in confirmed and vouch(p, rec)}
+
+        kept = await loop.run_in_executor(executor, _vouched)
         record = {**kept, **confirmed}
         gone = tuple(p for p in recorded if p not in record)
         if record == dict(recorded):
@@ -421,7 +485,7 @@ async def guarded_tree_pass(
             return TreePass("unchanged")
         record = {**recorded, **confirmed}
         write = functools.partial(probes.write, confirmed, parent_pid=pid)
-    if not root_holds():
+    if not await loop.run_in_executor(executor, root_holds):
         return TreePass("refused")
     if not await loop.run_in_executor(executor, write):
         return TreePass("write_failed", confirmed=confirmed, kept=kept)

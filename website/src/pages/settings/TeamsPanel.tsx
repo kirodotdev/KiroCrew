@@ -216,6 +216,11 @@ export function TeamsPanel() {
   const secretRef = useRef({ appPassword, pwClear })
   useEffect(() => { secretRef.current = { appPassword, pwClear } }, [appPassword, pwClear])
   const [saved, setSaved] = useState(false)
+  // The timer that hides the Saved line. One handle, so a later save restarts the
+  // six seconds instead of the first save's timer cutting the second one short,
+  // and so leaving the panel cancels it.
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(savedTimer.current), [])
   const [restartHint, setRestartHint] = useState(false)
   const [error, setError] = useState('')
 
@@ -279,7 +284,8 @@ export function TeamsPanel() {
           : d.session_folder
         return appId === d.app_id && folder === d.session_folder ? d : { ...d, app_id: appId, session_folder: folder }
       })
-      setTimeout(() => setSaved(false), 6000)
+      clearTimeout(savedTimer.current)
+      savedTimer.current = setTimeout(() => setSaved(false), 6000)
       qc.invalidateQueries({ queryKey: ['teams-config'] })
     },
   })
@@ -287,6 +293,10 @@ export function TeamsPanel() {
   const handleSave = useCallback(() => {
     if (!draft) return
     setError('')
+    // The last save's line is about that save. This one has not answered yet, and
+    // may be rejected, so the old "Saved." must not stand beside its error.
+    clearTimeout(savedTimer.current)
+    setSaved(false)
     const payload: Partial<TeamsConfigSave> = {
       enabled: draft.enabled,
       tenant_id: draft.tenant_id.trim(),
@@ -337,9 +347,6 @@ export function TeamsPanel() {
             <h3 className="text-[15px] font-semibold text-text-strong">{i18nT('pages.settings.teamsPanel.microsoft_teams')}</h3>
             <StatusBadge config={data} />
           </div>
-          <p className="text-[12px] text-muted mt-1">
-            {i18nT('pages.settings.teamsPanel.talk_to_your_agents_from_a_teams_1_1_chat_self_h')}
-          </p>
           {/* No hand-off: `appPassword` (SecretField draft, never persisted) and
               the unsaved `draft` (tenant id, allowed emails, thresholds, session
               folder) live in this panel's local state — navigating to the chat
@@ -412,10 +419,9 @@ export function TeamsPanel() {
           <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 mt-3">
             <AlertTriangle size={13} className="lucide-inline text-warn flex-none mt-0.5" />
             <span className="text-[12px] text-text">
-              <strong>{i18nT('pages.settings.teamsPanel.requires_a_public_https_url')}</strong>{' '}
               <Trans
                 i18nKey="pages.settings.teamsPanel.public_host_required_detail"
-                components={{ localhost: <code>{i18nT('pages.settings.teamsPanel.localhost')}</code>, host: <code>{i18nT('pages.settings.teamsPanel.your_host')}</code> }}
+                components={{ strong: <strong />, localhost: <code>{i18nT('pages.settings.teamsPanel.localhost')}</code>, host: <code>{i18nT('pages.settings.teamsPanel.your_host')}</code> }}
               />
             </span>
           </div>
@@ -425,6 +431,7 @@ export function TeamsPanel() {
       {/* ── Bot setup steps ── */}
       <SettingsSection title={i18nT('pages.settings.teamsPanel.connect_the_azure_bot')}>
         <SettingsCard index={1}>
+          <div>
           <ol className="text-[13px] text-text m-0 pl-5 space-y-1.5 list-decimal">
             <li>
               {i18nT('pages.settings.teamsPanel.expose_this_gateway_over')} <strong>{i18nT('pages.settings.teamsPanel.public_https')}</strong> {i18nT('pages.settings.teamsPanel.tunnel_or_reverse_proxy_see_the_note_above_note')}
@@ -454,6 +461,7 @@ export function TeamsPanel() {
               <Trans i18nKey="pages.settings.teamsPanel.side_load_app_with_bot_id" components={{ field: <code>{i18nT('pages.settings.teamsPanel.botid')}</code> }} />
             </li>
           </ol>
+          </div>
         </SettingsCard>
       </SettingsSection>
 
@@ -487,7 +495,6 @@ export function TeamsPanel() {
           />
           <SettingsInput
             label={i18nT('pages.settings.teamsPanel.tenant_id')}
-            description={i18nT('pages.settings.teamsPanel.optional_only_for_single_tenant_bots')}
             placeholder={i18nT('pages.settings.teamsPanel.leave_empty_for_a_multi_tenant_bot')}
             value={draft.tenant_id}
             onChange={v => upd({ tenant_id: v })}
@@ -518,7 +525,7 @@ export function TeamsPanel() {
           />
           {/* Optional per-channel session filing. Off by default: Teams
               conversations stay unfiled in the sidebar, as before. */}
-          <div className="border-t border-border mt-4 pt-4">
+          <div className="border-t border-border mt-3 pt-3">
             <SettingsToggle
               label={i18nT('pages.settings.botChannelPanel.file_sessions_in_folder')}
               hint={i18nT('pages.settings.botChannelPanel.file_sessions_in_folder_desc', { channel: CHANNEL_NAME })}
@@ -555,7 +562,7 @@ export function TeamsPanel() {
         <SettingsCard index={4}>
           <SettingsInput
             label={i18nT('pages.settings.botChannelPanel.soft_context_threshold')}
-            description={i18nT('pages.settings.channels.threshold_description', {
+            hint={i18nT('pages.settings.channels.threshold_description', {
               compact: TEAMS_COMMANDS.compact,
               new: TEAMS_COMMANDS.new,
             })}
@@ -572,7 +579,7 @@ export function TeamsPanel() {
           />
           <SettingsInput
             label={i18nT('pages.settings.channels.hard_threshold_label')}
-            description={i18nT('pages.settings.channels.hard_threshold_description')}
+            hint={i18nT('pages.settings.channels.hard_threshold_description')}
             type="number"
             min={PCT_MIN}
             max={PCT_MAX}
@@ -589,7 +596,7 @@ export function TeamsPanel() {
       </SettingsSection>
 
       {/* ── Save (hidden on read-only remote sessions) ── */}
-      {!ro && <div className="flex items-center gap-3 mt-1 mb-4">
+      {!ro && <div className="flex flex-row-reverse flex-wrap items-center gap-3 mt-3 mb-4 max-w-[720px]">
         <Btn primary onClick={handleSave} disabled={saveMut.isPending || !!pctErr}>
           {saveMut.isPending ? i18nT('pages.settings.teamsPanel.saving') : i18nT('pages.settings.teamsPanel.save_teams_settings')}
         </Btn>

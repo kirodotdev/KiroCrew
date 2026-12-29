@@ -86,6 +86,8 @@ describe('useWebSocket session_summary freshness', () => {
 
     const keys = spy.mock.calls.map(c => JSON.stringify(c[0]?.queryKey))
     expect(keys).toContain(JSON.stringify(['session-summary', 'dashboard:chat-7']))
+    // The bell's inbox briefs carry the summary's intent.
+    expect(keys).toContain(JSON.stringify(['notifications', 'inbox']))
   })
 
   it('does not invalidate when the frame carries no key', () => {

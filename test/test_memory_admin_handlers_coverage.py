@@ -11,6 +11,7 @@ integrity-refusal / unexpected-exception branches (each with its audit call).
 
 from __future__ import annotations
 
+import errno
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -241,7 +242,14 @@ class TestProbeStoreBlocking:
         # Declared but never opened: owned_store_path resolves, but no file exists.
         row = memory_admin._probe_store_blocking(_FINANCE)
         assert row["exists"] is False
+        assert "unavailable_reason" not in row
         assert row["lineage"] is None
+
+    def test_a_store_without_its_own_folder_gives_a_reason(self, env, monkeypatch) -> None:
+        env.declare(_FINANCE)
+        monkeypatch.setattr(memory_admin, "owned_store_path", lambda _name: None)
+        row = memory_admin._probe_store_blocking(_FINANCE)
+        assert (row["exists"], "is not a link" in row["unavailable_reason"]) == (False, True)
 
     def test_unrecognized_lineage_reports_unprobed(self, env, monkeypatch) -> None:
         env.declare(_FINANCE)
@@ -267,6 +275,42 @@ class TestListStoresBlocking:
         by_name = {row["name"]: row for row in rows}
         assert by_name[_FINANCE]["exists"] is False
         assert by_name[_FINANCE]["semantic_count"] is None
+        # Our own words, and nothing of the error's.
+        assert "could not be read" in by_name[_FINANCE]["unavailable_reason"]
+        assert "kaboom" not in by_name[_FINANCE]["unavailable_reason"]
+
+    def test_a_file_that_cannot_be_statted_is_unreadable_not_absent(self, env, monkeypatch) -> None:
+        env.declare(_FINANCE)
+        env.tier(_FINANCE)
+        path = owned_store_path(_FINANCE)
+        real_stat = Path.stat
+
+        def _stat(self: Path, *, follow_symlinks: bool = True):
+            if self == path and follow_symlinks:
+                raise OSError(errno.EIO, "Input/output error")
+            return real_stat(self, follow_symlinks=follow_symlinks)
+
+        monkeypatch.setattr(Path, "stat", _stat)
+        # Python 3.14's answer for any OSError, forced so that every version checks it.
+        monkeypatch.setattr(Path, "is_file", lambda self, **_kw: False)
+        backup = Path("memory.20260201T090000Z.db")
+        monkeypatch.setattr(memory_backup, "list_backups", lambda *_a, **_kw: [backup])
+        by_name = {row["name"]: row for row in memory_admin._list_stores_blocking()}
+        assert by_name[_FINANCE]["exists"] is False
+        assert "could not be read" in by_name[_FINANCE]["unavailable_reason"]
+        # The backups were listed before the file failed, and stay on the row.
+        assert by_name[_FINANCE]["backup_count"] == 1
+        assert by_name[_FINANCE]["newest_backup"] == "2026-02-01T09:00:00Z"
+
+    def test_what_is_no_regular_file_is_never_opened(self, env, monkeypatch) -> None:
+        env.declare(_FINANCE)
+        path = owned_store_path(_FINANCE)
+        path.mkdir(parents=True)
+        connect = mock.Mock(side_effect=AssertionError("opened"))
+        monkeypatch.setattr(memory_admin, "read_only_uri", connect)
+        row = memory_admin._probe_store_blocking(_FINANCE)
+        connect.assert_not_called()
+        assert "could not be read" in row["unavailable_reason"]
 
 
 # ── api_memory_retired: malformed pagination + store unavailable ──────────────
@@ -274,28 +318,21 @@ class TestListStoresBlocking:
 
 class TestApiMemoryRetired:
     @pytest.mark.asyncio
-    async def test_malformed_limit_is_a_400_before_the_store_is_touched(self, env) -> None:
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            pytest.param("limit", "not-a-number", id="limit_before_the_store_is_touched"),
+            pytest.param("offset", "nope", id="offset_is_also_a_400"),
+        ],
+    )
+    async def test_malformed_paging_is_a_400(self, env, field, value) -> None:
         env.declare(_FINANCE)
         resp = await memory_admin.api_memory_retired(
             _request(
                 "GET",
                 "/api/memory/retired",
                 env.state(),
-                query={"store": _FINANCE, "limit": "not-a-number"},
-            )
-        )
-        assert resp.status == 400
-        assert _body(resp)["code"] == "invalid_pagination"
-
-    @pytest.mark.asyncio
-    async def test_malformed_offset_is_also_a_400(self, env) -> None:
-        env.declare(_FINANCE)
-        resp = await memory_admin.api_memory_retired(
-            _request(
-                "GET",
-                "/api/memory/retired",
-                env.state(),
-                query={"store": _FINANCE, "offset": "nope"},
+                query={"store": _FINANCE, field: value},
             )
         )
         assert resp.status == 400

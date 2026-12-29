@@ -28,7 +28,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from test_decisions_strip_rides_message import _quiet_sel, _runner_state, _settle, _slot
+from test_decisions_strip_rides_message import (  # noqa: F401 - the fixture is used by name
+    _quiet_sel,
+    _runner_state,
+    _settle,
+    _slot,
+    generous_decision_log_append,
+)
 from turn_harness import ScriptedProvider, SlotSpec, TurnContext, TurnScript, run_turn
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
@@ -41,6 +47,8 @@ from kiro_crew.decisions.points import model_route as mr
 from kiro_crew.decisions.types import Answer
 from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT
 from kiro_crew.providers.base import LLMEvent
+
+pytestmark = pytest.mark.usefixtures("generous_decision_log_append")
 
 ADVERTISED = ["model-a", "model-b", "model-c"]
 
@@ -480,6 +488,39 @@ class TestWhatTextIsClassified:
         for authored in ("PREAMBLE-BYTES", "FAILURE-BYTES", "INJECTED-BYTES"):
             assert authored not in seen[0]
         assert _switched_to(client) == ["model-c"]
+
+    @pytest.mark.asyncio
+    async def test_the_routed_message_is_not_in_its_own_history(
+        self, tmp_path, answers, monkeypatch
+    ):
+        """The message is on disk before routing asks, and routing gets it on its own."""
+        answers("complex")
+        state, client = _runner_state(tmp_path)
+        _turn_client(state, client)
+        slot = _routed_slot()
+        state._slots[slot.key] = slot
+        saved: list[str] = []
+        history: list[str] = []
+        real = mr.routed_model
+
+        async def _capture(message, *, history_source, **kwargs):
+            log = state.conversation_log
+            saved.extend(row["content"] for row in log.read_messages(f"dashboard:{slot.key}"))
+            history.extend(row["content"] for row in history_source())
+            return await real(message, history_source=history_source, **kwargs)
+
+        monkeypatch.setattr(mr, "routed_model", _capture)
+        slot.append("user", "rename the queue", "msg msg-u")
+        slot.append("assistant", "renamed", "msg msg-a")
+        row = slot.append("user", "please redesign the scheduler", "msg msg-u")
+        with _quiet_sel():
+            await chat_runner._run_chat(
+                state, slot, row["content"], _directive_user_origin=True, _current_message=row
+            )
+        await _settle(slot)
+
+        assert saved == ["rename the queue", "renamed", "please redesign the scheduler"]
+        assert history == ["rename the queue", "renamed"]
 
 
 # The flag itself

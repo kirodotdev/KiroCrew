@@ -1,15 +1,15 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
+import { triggerCronRefresh } from '../store/dashboardSlice'
 import SchedulePage from '../pages/SchedulePage'
 import { SCHEDULE_PRESETS, PRESET_CATEGORIES } from '../utils/schedulePresets'
 import type { CronJob } from '../types'
 import { i18next } from '../i18n/all'
 
-// Covers the arm -> confirm -> delete -> revert state machine. This logic is on
-// a destructive, irreversible action and had two real bugs (premature button
-// re-enable before await load(), and confirmDeleteId not resetting on a failed
-// delete) -- these tests lock in both fixes.
+// Covers the row delete: ⋯ menu -> confirm dialog -> delete. This is a
+// destructive, irreversible action: nothing may be deleted before the dialog's
+// confirm, and a failed delete must release the row's in-flight lock.
 
 const mkJob = (overrides: Partial<CronJob> = {}): CronJob => ({
   id: 'job-1',
@@ -23,6 +23,7 @@ const mkJob = (overrides: Partial<CronJob> = {}): CronJob => ({
 vi.mock('../api/client', () => ({
   api: {
     crons: vi.fn(),
+    cron: vi.fn(),
     cronFolders: vi.fn().mockResolvedValue([]),
     deleteCron: vi.fn(),
     batchDeleteCron: vi.fn(),
@@ -60,6 +61,18 @@ const clickBulkDelete = async (name: RegExp) => {
   fireEvent.click(await screen.findByRole('menuitem', { name }))
 }
 
+// A row's Delete is the last item of its ⋯ menu (Radix needs keyboard-open in
+// jsdom) and confirms in a dialog named after the job.
+const openRowMenu = (name: string) => {
+  const row = screen.getByText(name).closest('tr')!
+  fireEvent.keyDown(within(row).getByRole('button', { name: 'Actions' }), { key: 'Enter' })
+}
+const chooseRowDelete = async (name: string) => {
+  openRowMenu(name)
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+  return screen.findByRole('dialog', { name: `Delete “${name}”?` })
+}
+
 describe('SchedulePage next-run ordering', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -95,48 +108,34 @@ describe('SchedulePage next-run ordering', () => {
   })
 })
 
-describe('SchedulePage delete button state machine', () => {
+describe('SchedulePage row delete', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
-  it('arms on first click, deletes on second click', async () => {
+  it('asks in a confirm dialog and deletes only on its confirm', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob()] })
     vi.mocked(api).deleteCron.mockResolvedValue({})
 
     renderWithProviders(<SchedulePage />)
     await waitFor(() => expect(screen.getByText('Nightly report')).toBeInTheDocument())
+    // No inline row Delete: it is the last item of the ⋯ menu.
+    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
 
-    const deleteBtn = screen.getByRole('button', { name: 'Delete' })
+    const dialog = await chooseRowDelete('Nightly report')
+    expect(within(dialog).getByText(
+      'This will permanently remove the scheduled job. This action cannot be undone.',
+    )).toBeInTheDocument()
     expect(api.deleteCron).not.toHaveBeenCalled()
 
-    // First click arms the row -- button swaps to a self-explanatory label, no
-    // API call yet. The VISIBLE label must state the action (confirm_delete_job
-    // -> "Delete?"), because the title tooltip is hover-only and does not
-    // exist on touch (#4120). It is also the accessible name -- deliberately no
-    // aria-label, which would override the label a sighted user reads and
-    // break WCAG 2.5.3 (Label in Name). A bare "Confirm" must be gone.
-    fireEvent.click(deleteBtn)
-    const armed = await screen.findByRole('button', { name: 'Delete?' })
-    expect(armed).toHaveTextContent('Delete?')
-    expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument()
-    // The hover tooltip stays as a redundant pointer affordance.
-    expect(armed).toHaveAttribute('title', 'Click again to confirm')
-    expect(armed).not.toHaveAttribute('aria-label')
-    expect(api.deleteCron).not.toHaveBeenCalled()
-
-    // After delete, refresh the list to empty so the row disappears.
     vi.mocked(api).crons.mockResolvedValue({ jobs: [] })
-
-    // Second click (the armed "Delete?") actually deletes -- and only the
-    // second: the machine still requires two clicks (guarded above by the
-    // not.toHaveBeenCalled() after the first).
-    fireEvent.click(armed)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete job' }))
     await waitFor(() => expect(api.deleteCron).toHaveBeenCalledWith('job-1'))
+    expect(api.deleteCron).toHaveBeenCalledTimes(1)
   })
 
-  it('reverts confirm state back to Delete if the delete call fails', async () => {
+  it('a failed delete shows the row error and leaves the row deletable', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob()] })
     vi.mocked(api).deleteCron.mockRejectedValue(new Error('boom'))
@@ -144,72 +143,45 @@ describe('SchedulePage delete button state machine', () => {
     renderWithProviders(<SchedulePage />)
     await waitFor(() => expect(screen.getByText('Nightly report')).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
-    const confirmBtn = await screen.findByRole('button', { name: 'Delete?' })
-    fireEvent.click(confirmBtn)
+    const dialog = await chooseRowDelete('Nightly report')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete job' }))
 
-    await waitFor(() => expect(api.deleteCron).toHaveBeenCalled())
-    // Even on failure, the button must revert out of the armed state --
-    // otherwise the row stays stuck with no way to re-arm.
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument())
-    expect(screen.getByText(/boom/)).toBeInTheDocument()
+    await waitFor(() => expect(api.deleteCron).toHaveBeenCalledWith('job-1'))
+    expect(await screen.findByTestId('schedule-job-action-error')).toHaveTextContent('boom')
+    // The in-flight lock is released, or the row stays stuck with no way to retry.
+    const row = screen.getByText('Nightly report').closest('tr')!
+    await waitFor(() => expect(row).not.toHaveAttribute('aria-busy'))
+    openRowMenu('Nightly report')
+    expect(await screen.findByRole('menuitem', { name: 'Delete' })).not.toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('auto-reverts the armed state after the timeout if not confirmed', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+  it('cancelling the confirm dialog deletes nothing', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob()] })
 
     renderWithProviders(<SchedulePage />)
     await waitFor(() => expect(screen.getByText('Nightly report')).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
-    expect(await screen.findByRole('button', { name: 'Delete?' })).toBeInTheDocument()
-
-    // Inside act: the revert's setState fires from a fake timer, and outside act
-    // React renders it on a real scheduler task that can land after the advance
-    // returns. act flushes that render before the assertions read the DOM.
-    await act(async () => { await vi.advanceTimersByTimeAsync(3100) })
-
-    // Back to the disarmed state: plain "Delete" label, armed label gone.
-    expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Delete?' })).not.toBeInTheDocument()
+    const dialog = await chooseRowDelete('Nightly report')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(api.deleteCron).not.toHaveBeenCalled()
-    vi.useRealTimers()
   })
 
-  it('arming a different row disarms the previously armed row', async () => {
+  it('the confirm dialog names, and deletes, the row it was opened from', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({
       jobs: [mkJob({ id: 'job-1', name: 'Nightly report' }), mkJob({ id: 'job-2', name: 'Weekly digest' })],
     })
+    vi.mocked(api).deleteCron.mockResolvedValue({})
 
     renderWithProviders(<SchedulePage />)
     await waitFor(() => expect(screen.getByText('Nightly report')).toBeInTheDocument())
 
-    const deleteButtons = screen.getAllByRole('button', { name: 'Delete' })
-    fireEvent.click(deleteButtons[0])
-    expect(await screen.findByRole('button', { name: 'Delete?' })).toBeInTheDocument()
-
-    // Arming row 2 must disarm row 1 -- only one row confirmable at a time.
-    // The armed label is identical across rows (the aria-label that once named
-    // the job would break WCAG 2.5.3), so scope by row container to assert
-    // WHICH row is armed -- a bare count of 1 would also pass in the inverted
-    // failure mode where row 1 stayed armed and row 2 never armed.
-    const remainingDeleteButtons = screen.getAllByRole('button', { name: 'Delete' })
-    fireEvent.click(remainingDeleteButtons[remainingDeleteButtons.length - 1])
-
-    const rowOf = (name: string) => {
-      const tr = screen.getByText(name).closest('tr')
-      if (!tr) throw new Error(`no row for ${name}`)
-      return within(tr)
-    }
-    await waitFor(() => {
-      expect(rowOf('Weekly digest').getByRole('button', { name: 'Delete?' })).toBeInTheDocument()
-    })
-    expect(rowOf('Nightly report').queryByRole('button', { name: 'Delete?' })).not.toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: 'Delete?' })).toHaveLength(1)
-    expect(api.deleteCron).not.toHaveBeenCalled()
+    const dialog = await chooseRowDelete('Weekly digest')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete job' }))
+    await waitFor(() => expect(api.deleteCron).toHaveBeenCalledWith('job-2'))
+    expect(api.deleteCron).not.toHaveBeenCalledWith('job-1')
   })
 })
 
@@ -654,6 +626,95 @@ describe('SchedulePage job detail dialog', () => {
     expect(await screen.findByDisplayValue('Linked job')).toBeInTheDocument()
   })
 
+  it('?job=<id>&tab=logs opens that job on its run log', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob({ id: 'job-7', name: 'Linked job' })] })
+
+    renderWithProviders(<SchedulePage />, { route: '/schedule?job=job-7&tab=logs' })
+    const dialog = await screen.findByRole('dialog')
+    // The Logs view replaces the form, so the name field is not on screen.
+    await waitFor(() => expect(within(dialog).queryByDisplayValue('Linked job')).not.toBeInTheDocument())
+    expect(within(dialog).getByRole('button', { name: /Save/ })).toBeDisabled()
+  })
+
+  it('labels a job Kiro Crew paused after failures apart from one the user paused', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [
+      mkJob({ id: 'auto', name: 'Auto stopped', enabled: false, user_paused: false, last_status: 'error', consecutive_failures: 5 }),
+      mkJob({ id: 'mine', name: 'Paused by me', enabled: false, user_paused: true, last_status: 'error', consecutive_failures: 1 }),
+    ] })
+
+    renderWithProviders(<SchedulePage />)
+    const autoRow = (await screen.findByText('Auto stopped')).closest('tr')!
+    // One line: a longer translation is cut, with the whole text on hover.
+    const autoPill = within(autoRow).getByText('Paused after 5 failures')
+    expect(autoPill.tagName).toBe('SPAN')
+    expect(autoPill.className).toMatch(/\btruncate\b/)
+    expect(autoPill.parentElement).toHaveAttribute('title', 'Paused after 5 failures')
+    expect(autoPill.parentElement?.className).toMatch(/\bmin-w-0\b/)
+    const mineRow = screen.getByText('Paused by me').closest('tr')!
+    expect(within(mineRow).getByText('Paused')).toBeInTheDocument()
+    expect(within(mineRow).queryByText(/Paused after/)).not.toBeInTheDocument()
+  })
+
+  it('says a paused one-shot missed its time, and keeps its Run on', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(new Date('2026-11-30T04:01:00Z'))
+    const now = Date.now() / 1000
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [
+      // It ran: its last-run line already says when, so the row adds no note.
+      mkJob({ id: 'ran', name: 'Ran once', enabled: false, user_paused: false, at: now - 3600, last_run_ts: now - 500, last_status: 'error', consecutive_failures: 2 }),
+      mkJob({ id: 'failing', name: 'Failing loop', enabled: false, user_paused: false, last_run_ts: now - 500, last_status: 'error', consecutive_failures: 2 }),
+      mkJob({ id: 'missed', name: 'Missed one', enabled: false, user_paused: true, at: now - 120, last_run_ts: undefined, last_status: '' }),
+      mkJob({ id: 'later', name: 'Later one', enabled: false, user_paused: true, at: now + 600, last_run_ts: undefined, last_status: '' }),
+      mkJob({ id: 'loop', name: 'Paused loop', enabled: false, user_paused: true }),
+    ] })
+
+    renderWithProviders(<SchedulePage />)
+    const ranRow = (await screen.findByText('Ran once')).closest('tr')!
+    expect(within(ranRow).queryByTestId('cron-one-shot-note')).not.toBeInTheDocument()
+    expect(within(ranRow).getByRole('button', { name: 'Run' })).toBeEnabled()
+    // Only a recurring job that paused itself has Resume in Run's place.
+    expect(within(ranRow).queryByTestId('schedule-row-resume')).not.toBeInTheDocument()
+    const failingRow = screen.getByText('Failing loop').closest('tr')!
+    expect(within(failingRow).getByTestId('schedule-row-resume')).toBeEnabled()
+    const missedRow = screen.getByText('Missed one').closest('tr')!
+    expect(within(missedRow).getByTestId('cron-one-shot-note')).toHaveTextContent(/^Missed its time while paused$/)
+    expect(within(missedRow).getByRole('button', { name: 'Run' })).toBeEnabled()
+    const laterRow = screen.getByText('Later one').closest('tr')!
+    expect(within(laterRow).queryByTestId('cron-one-shot-note')).not.toBeInTheDocument()
+    // A paused recurring job still resumes to run.
+    const loopRow = screen.getByText('Paused loop').closest('tr')!
+    expect(within(loopRow).queryByTestId('cron-one-shot-note')).not.toBeInTheDocument()
+    expect(within(loopRow).getByRole('button', { name: 'Run' })).toBeDisabled()
+  })
+
+  it('says a paused one-shot missed its time when that time passes on a page left open', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const start = Date.UTC(2026, 10, 30, 4, 1, 0)
+    vi.setSystemTime(start)
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [
+      mkJob({ id: 'soon', name: 'Soon one', enabled: false, user_paused: true, at: start / 1000 + 5, last_run_ts: undefined, last_status: '' }),
+    ] })
+
+    renderWithProviders(<SchedulePage />)
+    const row = (await screen.findByText('Soon one')).closest('tr')!
+    expect(within(row).queryByTestId('cron-one-shot-note')).not.toBeInTheDocument()
+    const reads = vi.mocked(api).crons.mock.calls.length
+
+    // The shared clock re-reads the wall clock at once when the tab becomes visible.
+    act(() => {
+      vi.setSystemTime(start + 5000)
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(within(row).getByTestId('cron-one-shot-note')).toHaveTextContent(/^Missed its time while paused$/)
+    expect(vi.mocked(api).crons.mock.calls.length).toBe(reads)
+  })
+
   it('?job=<unknown id> lands on the list with no dialog', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob()] })
@@ -708,7 +769,9 @@ describe('SchedulePage failed-job error surface', () => {
     // state the badge flags.
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({
-      jobs: [mkJob({ last_status: 'error', last_error: 'boom: exit 1', last_result: 'ran ok' })],
+      // A last run, so the row renders its "Failed" line: the line must not
+      // carry the error either.
+      jobs: [mkJob({ last_status: 'error', last_error: 'boom: exit 1', last_result: 'ran ok', last_run_ts: 1_700_000_000 })],
     })
 
     renderWithProviders(<SchedulePage />)
@@ -722,14 +785,13 @@ describe('SchedulePage failed-job error surface', () => {
   it('a row that did NOT fail still carries its output in the title', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({
-      jobs: [mkJob({ last_status: 'ok', last_result: 'ran ok' })],
+      jobs: [mkJob({ last_status: 'ok', last_result: 'ran ok', last_run_ts: 1_700_000_000 })],
     })
 
     renderWithProviders(<SchedulePage />)
     await screen.findByText('Nightly report')
 
-    const titles = (Array.from(document.querySelectorAll('[title]')) as HTMLElement[]).map(el => el.title)
-    expect(titles.some(t => t.includes('ran ok'))).toBe(true)
+    expect(screen.getByText(/^Last run /)).toHaveAttribute('title', 'ran ok')
   })
 
   it('a failed COMMAND job shows its error in the detail dialog, not only on hover', async () => {
@@ -756,6 +818,64 @@ describe('SchedulePage failed-job error surface', () => {
     fireEvent.click(await screen.findByText('Nightly report'))
 
     expect(await screen.findByText('12 files copied')).toBeInTheDocument()
+  })
+
+  it('the detail dialog shows the whole last output, read for the job, not the list preview', async () => {
+    // GET /api/crons cuts a long result to a preview; GET /api/crons/{id} carries it whole.
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({
+      jobs: [mkJob({ last_status: 'ok', last_result: 'first lines' })],
+    })
+    vi.mocked(api).cron.mockResolvedValueOnce(mkJob({ last_status: 'ok', last_result: 'first lines and the rest' }))
+
+    renderWithProviders(<SchedulePage />)
+    fireEvent.click(await screen.findByText('Nightly report'))
+
+    expect(await screen.findByText('first lines and the rest')).toBeInTheDocument()
+    expect(api.cron).toHaveBeenCalledWith('job-1')
+  })
+
+  it('a failed read of the whole text says so and keeps the preview', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({
+      jobs: [mkJob({ last_status: 'ok', last_result: 'first lines' })],
+    })
+    vi.mocked(api).cron.mockRejectedValueOnce(new Error('job not found'))
+
+    const { queryClient } = renderWithProviders(<SchedulePage />)
+    fireEvent.click(await screen.findByText('Nightly report'))
+
+    const notice = await screen.findByTestId('schedule-job-full-text-error')
+    expect(notice).toHaveTextContent("Couldn't load the full text of the last run, so the text below may be cut short.")
+    expect(notice).not.toHaveTextContent('job not found')
+    expect(screen.getByTestId('schedule-job-last-output')).toHaveTextContent('first lines')
+
+    vi.mocked(api).cron.mockResolvedValueOnce(mkJob({ last_status: 'ok', last_result: 'first lines and the rest' }))
+    await act(() => queryClient.invalidateQueries({ queryKey: ['crons'] }))
+    expect(await screen.findByText('first lines and the rest')).toBeInTheDocument()
+    expect(screen.queryByTestId('schedule-job-full-text-error')).not.toBeInTheDocument()
+  })
+
+  it("a failed re-read after a new run shows that run's output, not the earlier run kept in the cache", async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({
+      jobs: [mkJob({ last_status: 'error', last_error: 'boom', last_run_ts: 100 })],
+    })
+    vi.mocked(api).cron.mockResolvedValueOnce(mkJob({ last_status: 'error', last_error: 'boom, whole traceback', last_run_ts: 100 }))
+    const { store, queryClient } = renderWithProviders(<SchedulePage />)
+    fireEvent.click(await screen.findByText('Nightly report'))
+    await waitFor(() => expect(screen.getByTestId('schedule-job-last-error')).toHaveTextContent('boom, whole traceback'))
+
+    vi.mocked(api).crons.mockResolvedValue({
+      jobs: [mkJob({ last_status: 'ok', last_result: 'ran fine', last_run_ts: 200 })],
+    })
+    vi.mocked(api).cron.mockRejectedValueOnce(new Error('read failed'))
+    act(() => { store.dispatch(triggerCronRefresh()) })
+    await act(() => queryClient.invalidateQueries({ queryKey: ['crons'] }))
+
+    await screen.findByTestId('schedule-job-full-text-error')
+    expect(screen.getByTestId('schedule-job-last-output')).toHaveTextContent('ran fine')
+    expect(screen.queryByTestId('schedule-job-last-error')).not.toBeInTheDocument()
   })
 
   it('the failed-run traceback surface is not clipped to the 200px sliver', async () => {

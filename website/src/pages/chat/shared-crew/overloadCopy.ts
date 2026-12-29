@@ -44,10 +44,29 @@ export function refusalMessage(body: { code?: unknown; capacity?: CapacityRespon
   }
 }
 
-/** Why a queued item is waiting: the sender's own limit or the Crew's. */
-export function queuedReason(reason: ReasonCode | null, capacity: CapacityResponse | null | undefined): string {
-  const scope = limitScope(reason, capacity)
-  if (scope === 'principal') return i18nT('sharedCrew.queued_personal')
-  if (scope === 'crew') return i18nT('sharedCrew.queued_crew')
-  return i18nT('sharedCrew.queued_generic')
+function fullScope(capacity: CapacityResponse | null | undefined, own: boolean): 'principal' | 'crew' | null {
+  const full = (s: ScopeUsage | undefined) => s?.active_limit != null && s.active >= s.active_limit
+  if (own && full(capacity?.principal)) return 'principal'
+  if (full(capacity?.crew)) return 'crew'
+  return null
+}
+
+/** Why a queued item is waiting: the sender's own limit or the Crew's, with the
+ *  running count behind it when the capacity read has one. Null when that is not
+ *  known: the "Queued" label beside it already says the message waits. */
+export function queuedReason(reason: ReasonCode | null, capacity: CapacityResponse | null | undefined, own = true): string | null {
+  // The capacity read is the reader's own: its personal scope speaks for the
+  // queued work only when the reader sent it. The Crew scope is the same for all.
+  const scope = limitScope(reason, own ? capacity : null) ?? fullScope(capacity, own)
+  if (scope === 'principal') {
+    // Someone else's own limit: the reader can say neither "your" nor its count.
+    if (!own) return null
+    const u = usage(capacity?.principal, 'active')
+    return u ? i18nT('sharedCrew.queued_personal_counts', u) : i18nT('sharedCrew.queued_personal')
+  }
+  if (scope === 'crew') {
+    const u = usage(capacity?.crew, 'active')
+    return u ? i18nT('sharedCrew.queued_crew_counts', u) : i18nT('sharedCrew.queued_crew')
+  }
+  return null
 }
