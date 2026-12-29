@@ -1311,6 +1311,7 @@ class _PumpMixin(ManagerComponent):
             try:
                 from kiro_crew.subagent_manager.admission.spawn_preview import (
                     spawn_approval_reason,
+                    whole_text_of,
                 )
 
                 spawn_reason = spawn_approval_reason(info.task)
@@ -1354,7 +1355,8 @@ class _PumpMixin(ManagerComponent):
                 prompt = guards.with_hold_sentence(spawn_reason, held)
                 try:
                     # The prompt alone is marked held, never the run it starts.
-                    with mate_held_rules.held_call(list(held)) if held else nullcontext():
+                    held_mark = mate_held_rules.held_call(list(held)) if held else nullcontext()
+                    with held_mark, whole_text_of(info.task):
                         answer = await self._manager._on_spawn_approval(
                             request_id, prompt, info.parent_session_key
                         )

@@ -2592,7 +2592,11 @@ screen tool approvals use) shows `spawn_run(task hidden: it holds characters tha
 change how it reads)` instead of its text. A task longer than 80 characters is cut
 with `clip_preview` and names what is left out, inside the parentheses so the
 dashboard's `spawnApprovalText.ts` parser still finds the task:
-`spawn_run(<preview> … [+N characters not shown])`.
+`spawn_run(<preview> … [+N characters not shown])`. The dashboard card of a cut task opens
+the whole redacted text, up to `WHOLE_TEXT_CHARS`, as any card opens its input
+(`spawn_preview.whole_text_of`, set around the ask and read by
+`slack/gateway_runtime/turn_approvals.py`); a chat app's card keeps the one line. A task the
+screen hid opens nothing.
 The sub-agent itself always gets the whole `info.task`. Pinned by
 `test_spawn_approval_preview.py`.
 

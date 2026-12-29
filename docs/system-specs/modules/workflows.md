@@ -2064,7 +2064,8 @@ caller class:
   call to rerun from with any edited source), followed by ` args=<JSON>` when the
   body carries a non-empty `args` object, since the routes hand it to the run and a
   task plan with no `input` takes `args.input`; the suffix is inside the one
-  `TASK_PREVIEW_CHARS` clip, so a long preview cuts it. `model_start_refusal` reads each
+  `TASK_PREVIEW_CHARS` clip, so a long preview cuts it, and the dashboard card then opens the
+  whole text (`spawn_preview.whole_text_of`). `model_start_refusal` reads each
   CRLF in that text as a line break before it calls the helper, and a lone carriage
   return still hides the text. A step session (`wf:`, `wf-pool:`,
   `wf-unpooled:`, `wf-worker:`) asks under its run's origin session, so the card

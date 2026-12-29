@@ -3,10 +3,15 @@
 One string feeds every surface that asks: the dashboard card, the Telegram and
 Discord prompts, the Slack DM card's title and the crew log's reason. Approve
 starts the sub-agent with the WHOLE task, so the preview must say when it is
-not the whole task, and must not carry characters that change how it reads.
+not the whole task, and must not carry characters that change how it reads. The
+dashboard card opens the whole text of a cut one (:func:`whole_text_of`).
 """
 
 from __future__ import annotations
+
+import contextlib
+from collections.abc import Iterator
+from contextvars import ContextVar
 
 #: How much of the task the prompt shows.
 TASK_PREVIEW_CHARS = 80
@@ -14,6 +19,50 @@ TASK_PREVIEW_CHARS = 80
 #: Shown in place of a task holding a control or format character (a bidi
 #: override, a zero-width joiner), which could reorder or hide the text on screen.
 TASK_HIDDEN = "task hidden: it holds characters that change how it reads"
+
+#: How much of a cut task the dashboard card can open.
+WHOLE_TEXT_CHARS = 32_000
+
+#: What :func:`whole_text_of` holds for the prompt that is being raised.
+_whole_text: ContextVar[str] = ContextVar("spawn_whole_text", default="")
+
+
+def _screened(task: str) -> str:
+    """*task* redacted; ``""`` when it holds a character that changes how it reads."""
+    # Imported here: loading ``kiro_crew.messaging`` at import would pull the
+    # channel stack into a dashboard start that runs no channel.
+    from kiro_crew.messaging.approval_scan import _has_hidden_chars
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+    safe, _ = redact_exfiltration_urls(task)
+    safe, _ = redact_credentials(safe)
+    return "" if _has_hidden_chars(safe) else safe
+
+
+@contextlib.contextmanager
+def whole_text_of(task: str) -> Iterator[None]:
+    """While its prompt is raised, let the dashboard card open *task* past the preview.
+
+    Nothing for a task the prompt already shows whole, or shows no part of.
+    """
+    from kiro_crew.preview_text import clip_preview
+
+    safe = _screened(task)
+    if clip_preview(safe, TASK_PREVIEW_CHARS) == safe:
+        safe = ""
+    elif len(safe) > WHOLE_TEXT_CHARS:
+        left_out = len(safe) - WHOLE_TEXT_CHARS
+        safe = f"{safe[:WHOLE_TEXT_CHARS]}… [+{left_out} characters not shown]"
+    token = _whole_text.set(safe)
+    try:
+        yield
+    finally:
+        _whole_text.reset(token)
+
+
+def whole_text() -> str:
+    """What the card being raised here opens; ``""`` for any other prompt."""
+    return _whole_text.get()
 
 
 def spawn_approval_reason(task: str, tool: str = "spawn_run") -> str:
@@ -27,15 +76,10 @@ def spawn_approval_reason(task: str, tool: str = "spawn_run") -> str:
     another start that asks through the same prompt: a workflow the model starts
     (``dashboard/handlers/workflow_start_ask.py``) passes ``workflow_run``.
     """
-    # Imported here: loading ``kiro_crew.messaging`` at import would pull the
-    # channel stack into a dashboard start that runs no channel.
-    from kiro_crew.messaging.approval_scan import _has_hidden_chars
     from kiro_crew.preview_text import clip_preview
-    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
-    safe, _ = redact_exfiltration_urls(task)
-    safe, _ = redact_credentials(safe)
-    if _has_hidden_chars(safe):
+    safe = _screened(task)
+    if task and not safe:
         return f"{tool}({TASK_HIDDEN})"
     preview = clip_preview(safe, TASK_PREVIEW_CHARS)
     if preview == safe:

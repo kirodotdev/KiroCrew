@@ -212,23 +212,29 @@ def _rung(manager: Any, session_key: str, arrival: Arrival) -> str:
 async def _decide(
     ask: Any,
     request_id: str,
-    reason: str,
+    shown: str,
     session_key: str,
     tool: str,
     state: Any,
     arrival: Arrival,
 ) -> str:
-    """Wait on the prompt; ``""`` for a yes, else the refusal code."""
+    """Wait on the prompt about *shown*; ``""`` for a yes, else the refusal code."""
     from kiro_crew.dashboard.deny_override import asking_for_session
     from kiro_crew.messaging import owner_grants
     from kiro_crew.subagent import SpawnApprovalUnreachable
     from kiro_crew.subagent_backend_guards import run_origin
     from kiro_crew.subagent_host_decision import HostSpawnDecision
+    from kiro_crew.subagent_manager.admission.spawn_preview import (
+        spawn_approval_reason,
+        whole_text_of,
+    )
 
+    reason = spawn_approval_reason(shown, tool=tool)
     try:
         # The approver reads both marks, as for a spawn's prompt (``_spawn_with_approval``).
         withheld = arrival.withheld
-        with asking_for_session("" if withheld else arrival.launch.lender or ""):
+        lender = "" if withheld else arrival.launch.lender or ""
+        with asking_for_session(lender), whole_text_of(shown):
             answer = await owner_grants.asked_about(
                 withheld, ask(request_id, reason, run_origin(session_key, state) or session_key)
             )
@@ -350,8 +356,6 @@ async def model_start_refusal(
     state = request.app["state"]
     if getattr(state, "gateway_approval_mode", "") not in ASKING_MODES:
         return None
-    from kiro_crew.subagent_manager.admission.spawn_preview import spawn_approval_reason
-
     fingerprint = _fingerprint(request, body)
     manager = getattr(state, "subagents", None)
     rung = _rung(manager, session_key, arrival) if manager is not None else ""
@@ -377,9 +381,9 @@ async def model_start_refusal(
     request_id = f"workflow:{uuid.uuid4().hex[:16]}"
     run_args = body.get("args")
     if isinstance(run_args, dict) and run_args:
-        shown = json.dumps(run_args, sort_keys=True, default=str, ensure_ascii=False)
-        preview = f"{preview} args={shown}"
-    reason = spawn_approval_reason(preview.replace("\r\n", "\n"), tool=tool)
+        with_args = json.dumps(run_args, sort_keys=True, default=str, ensure_ascii=False)
+        preview = f"{preview} args={with_args}"
+    shown = preview.replace("\r\n", "\n")
     logger.info(
         "Workflow start awaiting approval (request_id=%s, session=%s)",
         request_id,
@@ -390,7 +394,7 @@ async def model_start_refusal(
         tool=tool,
         fingerprint=fingerprint,
         decision=asyncio.ensure_future(
-            _decide(ask, request_id, reason, session_key, tool, state, arrival)
+            _decide(ask, request_id, shown, session_key, tool, state, arrival)
         ),
     )
     _PARKED[request_id] = parked

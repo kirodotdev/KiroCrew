@@ -67,8 +67,8 @@ Otherwise one approval card shows
 what would run (the script or request, the `/workflow` command of a saved one, or
 the run to rerun, then any arguments the agent passed) where that chat's cards
 show; on Telegram and Discord it asks "Approve workflow start?". As on a sub-agent's card, it shows at most the first 80 characters of that
-text and says how many it leaves out, so on a long script the arguments are past
-the cut. A step of a running workflow asks in the chat that started the
+text and says how many it leaves out. On the dashboard you can open the whole
+text on the card, with the arguments at its end. A step of a running workflow asks in the chat that started the
 run, and goes ahead without asking if that chat is on Trust or YOLO. Approve
 and it runs; its steps then run with automatic approval as above. Deny it, or let
 the card expire as a sub-agent's card does, and the workflow does not start. If the
