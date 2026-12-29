@@ -37,10 +37,11 @@ class Wakes:
         self.fail: Exception | None = None
         self.rows: list[dict[str, Any]] = []
 
-    async def schedule(self, chat: Any, text: str, when: Any, *, follows: bool) -> dict:
+    async def schedule(self, chat: Any, text: str, when: Any, *, follows: bool, lends: Any) -> dict:
         if self.fail:
             raise self.fail
         self.calls.append(("schedule", (text, when, follows)))
+        self.lends = lends
         return {"id": "j1", "next": time.time() + 60}
 
     async def list(self, chat: Any) -> list[dict[str, Any]]:
@@ -98,6 +99,23 @@ async def _call(state: Any, body: Any, *, attested: bool = True) -> tuple[int, A
     )
     answer = await handler.api_automation(request)
     return answer.status, json.loads(answer.body)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_changes_while_its_schedule_is_made_lends_no_right(
+    setup: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wakes = Wakes()
+    state = _state(wakes)
+    await _call(
+        state, {"op": "schedule", "tool": "schedule", "args": {"text": "x", "in_seconds": 60}}
+    )
+    assert wakes.lends() is True
+    with monkeypatch.context() as steered:
+        steered.setattr(wake_rights, "setter_follows", lambda slot: False)
+        assert wakes.lends() is False
+    state._slots["tab-1"].task = object()  # another turn, with the same rights
+    assert wakes.lends() is False
 
 
 @pytest.mark.asyncio

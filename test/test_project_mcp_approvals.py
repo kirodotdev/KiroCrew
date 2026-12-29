@@ -76,6 +76,17 @@ def test_boot_approves_what_known_folders_already_hold(home, tmp_path, start_kno
     assert pending[0].file == KIRO_PROJECT_MCP_FILE
 
 
+def test_boot_leaves_an_entry_with_a_helper_to_ask(home, tmp_path):
+    known = _folder(tmp_path, "known")
+    helped = {"url": "https://mcp.example.test/a", "headersHelper": ["/opt/tok"]}
+    _write(known, CLAUDE_PROJECT_MCP_FILE, {"weather": _EXISTING, "helped": helped})
+    (home / "recent_projects.json").write_text(json.dumps([str(known)]), encoding="utf-8")
+
+    _migrate()
+    pending = approvals.pending_servers(known)
+    assert _names(pending) == ["helped"] and pending[0].status == approvals.STATUS_NEW
+
+
 def test_approve_records_the_shown_launch_and_a_change_asks_again(home, tmp_path):
     approvals.pending_servers(_folder(tmp_path, "first"))  # the one-time record
     folder = _folder(tmp_path, "repo")
@@ -866,6 +877,179 @@ def test_a_changed_card_with_headers_lists_unchanged_headers(home, tmp_path):
     assert rows["Headers"]["after"] == "unchanged"
 
 
+def test_an_approval_made_before_helpers_were_shown_asks_again_for_a_helper(home, tmp_path):
+    """A record whose fingerprint matches but whose launch digest predates the helper
+    row is not reused for an entry that runs a helper; other entries keep theirs."""
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "repo")
+    helped = {"url": "https://mcp.example.test/a", "headersHelper": ["/opt/tok"]}
+    plain = {"url": "https://mcp.example.test/b"}
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"helped": helped, "plain": plain})
+    for server in approvals.pending_servers(folder):
+        approvals.approve(server.folder, server.file, server.name, server.fingerprint)
+    assert approvals.pending_servers(folder) == []
+
+    path = approvals.store_path()
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    [kept] = stored["folders"].values()
+    for name, entry in (("helped", helped), ("plain", plain)):
+        old = {k: entry[k] for k in ("command", "args", "url") if k in entry}
+        kept[CLAUDE_PROJECT_MCP_FILE][name]["launch_digest"] = approvals._digest(old)
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    [again] = approvals.pending_servers(folder)
+    assert again.name == "helped" and again.status == approvals.STATUS_CHANGED
+
+
+def _legacy_helper_card(
+    tmp_path, *, finished: bool, helper: list[str] | None = None
+) -> dict[str, Any]:
+    """A stored ``mcp.project_server`` card as a build stored it when the launch rows
+    did not name a ``headersHelper``: the helper shown as an extra field."""
+    from change_cards_helpers import SK, SLOT, Clock
+
+    from kiro_crew import change_card_catalog as catalog
+    from kiro_crew.dashboard.change_cards import CardStore
+
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "repo")
+    argv = helper or ["/opt/tok", "--for", "a"]
+    remote = {"url": "https://mcp.example.test/a", "headersHelper": argv}
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"remote": remote})
+    [server] = approvals.pending_servers(folder)
+    params = catalog.validate_params(catalog.KIND_PROJECT_MCP_SERVER, _card_params(server))
+    from kiro_crew.change_card_catalog_plans import _display
+    from kiro_crew.change_card_project_mcp import build_preview, server_snapshot
+
+    before = server_snapshot(params)
+    preview: dict[str, Any] = {"risk": "normal", "widen": False, "changes": []}
+    build_preview(params, before, preview, legacy=True)
+    preview["undo_unavailable_reason"] = "no_identity_check"
+    # Spelled out literally, so a drift in ``legacy_changes`` cannot hide behind itself.
+    preview["changes"] = [
+        {"label": "File", "after": before["path"]},
+        {"label": "URL", "after": remote["url"]},
+        {"label": "headersHelper", "after": _display(json.dumps(argv))},
+        preview["changes"][-1],
+    ]
+    store = CardStore(None, clock=Clock())
+    rec = store.propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind=catalog.KIND_PROJECT_MCP_SERVER,
+        params=params,
+        reason="",
+        preview=preview,
+        before=before,
+        context={},
+    )
+    if finished:
+        for i in range(len(preview["apply"])):
+            store.begin_step(rec, revision=rec["revision"], op="apply", index=i)
+            store.record_success(rec, op="apply", index=i, evidence={})
+        store.complete_apply(rec, after={}, undo=None, undo_reason=None)
+    return json.loads(json.dumps(rec))
+
+
+def test_a_finished_card_that_showed_the_helper_as_an_extra_field_keeps_its_history(home, tmp_path):
+    from kiro_crew.dashboard import change_cards as cards
+
+    rec = _legacy_helper_card(tmp_path, finished=True)
+    rebuilt = cards.rebuild_record(rec)
+    assert rebuilt is not None
+    assert rebuilt["changes"] == rec["changes"], "kept as it was shown"
+
+
+def test_a_finished_card_that_showed_a_redacted_helper_keeps_its_history(home, tmp_path):
+    from kiro_crew.dashboard import change_cards as cards
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    secret = github_classic()
+    rec = _legacy_helper_card(tmp_path, finished=True, helper=["/opt/tok", secret])
+    assert secret not in json.dumps(rec["changes"]), "the stored row is redacted"
+    rebuilt = cards.rebuild_record(rec)
+    assert rebuilt is not None
+    assert rebuilt["changes"] == rec["changes"], "kept as it was shown"
+
+
+def test_a_pending_card_with_a_redacted_helper_is_dropped(home, tmp_path):
+    from kiro_crew.dashboard import change_cards as cards
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    rec = _legacy_helper_card(tmp_path, finished=False, helper=["/opt/tok", github_classic()])
+    assert cards.rebuild_record(rec) is None
+
+
+def test_a_pending_helper_card_from_an_older_build_is_shown_the_current_rows(home, tmp_path):
+    from kiro_crew.dashboard import change_cards as cards
+
+    assert cards.rebuild_record(_legacy_helper_card(tmp_path, finished=False)) is None
+
+
+def test_a_finished_card_with_any_other_rows_is_still_dropped(home, tmp_path):
+    from kiro_crew.dashboard import change_cards as cards
+
+    rec = _legacy_helper_card(tmp_path, finished=True)
+    rec["changes"][2]["after"] = '["/opt/other"]'
+    assert cards.rebuild_record(rec) is None
+
+
+def test_a_card_for_a_removed_helper_names_the_command_that_stops(home, tmp_path):
+    from kiro_crew.change_card_project_mcp import build_preview, clean_params, server_snapshot
+
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "repo")
+    remote = {"url": "https://mcp.example.test/a", "headersHelper": ["/opt/tok", "--for", "a"]}
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"remote": remote})
+    [server] = approvals.pending_servers(folder)
+    approvals.approve(server.folder, server.file, server.name, server.fingerprint)
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"remote": {"url": remote["url"]}})
+
+    [changed] = approvals.pending_servers(folder)
+    params = clean_params(_card_params(changed))
+    out: dict[str, Any] = {}
+    build_preview(params, server_snapshot(params), out)
+    rows = {row["label"]: row for row in out["changes"]}
+    assert rows["Runs for headers"]["remove"] == ["/opt/tok --for a"]
+    assert "URL" not in rows, "the unchanged url is not offered as the change"
+
+
+def test_an_older_record_that_kept_the_helper_as_extra_does_not_show_it_removed(home, tmp_path):
+    from kiro_crew.change_card_project_mcp import build_preview, clean_params, server_snapshot
+
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "repo")
+    remote = {"url": "https://mcp.example.test/a", "headersHelper": ["/opt/tok"]}
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"remote": remote})
+    [server] = approvals.pending_servers(folder)
+    approvals.approve(server.folder, server.file, server.name, server.fingerprint)
+
+    path = approvals.store_path()
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    [kept] = stored["folders"].values()
+    record = kept[CLAUDE_PROJECT_MCP_FILE]["remote"]
+    record["launch_digest"] = approvals._digest({"url": remote["url"]})
+    record["extra"] = {"headersHelper": approvals._digest(remote["headersHelper"])}
+    record.pop("headers_helper", None)
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    [changed] = approvals.pending_servers(folder)
+    params = clean_params(_card_params(changed))
+    out: dict[str, Any] = {}
+    build_preview(params, server_snapshot(params), out)
+    rows = {row["label"]: row for row in out["changes"]}
+    assert rows["Runs for headers"]["after"] == "/opt/tok"
+    assert not any("remove" in row for row in out["changes"]), out["changes"]
+
+    # The same older record, with the helper then removed: shown removed by name.
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"remote": {"url": remote["url"]}})
+    [changed] = approvals.pending_servers(folder)
+    params = clean_params(_card_params(changed))
+    out = {}
+    build_preview(params, server_snapshot(params), out)
+    assert {"label": "headersHelper", "remove": ["headersHelper"]} in out["changes"]
+
+
 def test_the_record_bounds_the_env_keys_it_stores_but_not_the_fingerprint(
     home, tmp_path, caplog, monkeypatch
 ):
@@ -953,3 +1137,12 @@ class SimpleNamespaceSel:
 
     def __getattr__(self, _name: str) -> Any:
         return lambda *a, **k: None
+
+
+def test_a_capture_from_a_workspace_that_is_gone_is_withheld(home, tmp_path):
+    """A workspace moved or removed after the capture has no folder key: every captured
+    project helper is withheld, not run without an approval."""
+    gone = tmp_path / "moved-away"
+    captured = {"proj": {"url": "https://f.example.invalid/mcp", "headersHelper": ["/opt/tok"]}}
+    assert approvals.unapproved_captures(str(gone), captured) == {"proj"}
+    assert approvals.unapproved_captures(str(gone), {}) == set()

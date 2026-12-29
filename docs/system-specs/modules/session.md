@@ -1887,7 +1887,16 @@ unreadable or relocated store read, or one that found a login no stable claim
 identifies (a social login), only the key
 component is withheld and the fingerprint is exactly what it was before the key
 was counted, because a child can authenticate from the store rather than the
-key, and a key-only baseline would let a store account switch compare equal.
+key, and a key-only baseline would let a store account switch compare equal. A relocated host
+where no kiro-cli store file exists at all (`relocated_store_is_absent`: every
+moved data folder is there, and neither they nor the fixed anchors hold the
+file) has no such store, so its key counts too: a profile with a redirected Roaming
+folder and only an API key otherwise lost its chats' background work on every turn.
+The relocated file is looked for and never read, and such a host still proves no
+sign-out. A file that appears there later withholds the key again. The look runs only
+when there is a key, on its own thread (`RelocatedStoreProbe`): a turn waits one second
+for it at most, and while a look at a share that does not answer is stuck, no other one
+starts and the key stays withheld.
 With each value the service also records whether that read proved nobody is
 signed in (`identity_absence_is_definitive`): the value is empty, the store's
 answer definitive and from the only store the host can have (every anchor the
@@ -2375,6 +2384,10 @@ the account the newest caller read.
   newest turn reads it that way (the sign-in and other error cards, the repeated
   session start count, the unsent-message resend, the usage-limit wait), so Resume
   never replaces the action an error row asks for.
+  The usage-limit wait (`limit_continue.usage_limit_row`) looks through the card only
+  when the row carries the gateway's own tag (`meta.subagentCompletion`): a model's
+  reply worded like the card is an answer and ends the wait, so the page offers no
+  automatic continue past it (`isUntaggedSubagentCard`).
   `test_nothing_to_do_directive.py` pins the two constants against the
   selectors mirror. The Bot chat draws nothing for it: tool rows are
   machinery there

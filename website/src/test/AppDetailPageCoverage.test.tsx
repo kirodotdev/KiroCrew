@@ -665,6 +665,29 @@ describe('AppDetailPage — uncovered surfaces', () => {
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, true, undefined, false))
   })
 
+  it.each([
+    [['/api/channels/*/agents/*/approve'], true],
+    [['/api/chat'], false],
+  ])('names Channels on the page and in the consent dialog only when a declared path admits the approve route: %j', async (api, shown) => {
+    getApp.mockResolvedValue(installedApp({
+      enabled: false,
+      sessionApprovalConsentPending: true,
+      manifest: { displayName: 'Ledger Lens', permissions: { sessionApproval: true, api } },
+    }))
+    renderDetail()
+    await loaded()
+
+    const what = /Where its paths reach Channels, it can approve or deny agents' tool prompts/
+    const lasting = /That trust stays after the app is turned off or removed/
+    expect(screen.queryAllByText(what)).toHaveLength(shown ? 1 : 0)
+    expect(screen.queryAllByText(lasting)).toHaveLength(shown ? 1 : 0)
+    fireEvent.click(screen.getByRole('button', { name: 'Enable and allow chat control' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/Can send messages and choose response options/)).toBeInTheDocument()
+    expect(within(dialog).queryAllByText(what)).toHaveLength(shown ? 1 : 0)
+    expect(within(dialog).queryAllByText(lasting)).toHaveLength(shown ? 1 : 0)
+  })
+
   it('names the member threads in the consent dialog when the manifest widens to them', async () => {
     // An update that only adds `memberThreads` to a held grant leaves the app
     // disabled pending re-consent; on a trusted repository this dialog is the

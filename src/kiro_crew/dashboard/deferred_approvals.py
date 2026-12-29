@@ -485,6 +485,13 @@ def is_deferred(slot: Any, request_id: str, future: Any) -> bool:
     return entry is not None and entry.future is future
 
 
+def work_waits_on_card(slot: Any) -> bool:
+    """Whether work of *slot*'s chat goes on once a person answers an open card, or once an
+    answer already given reaches the agent. A yes the agent was told of and has not used
+    does not count: it may never use it."""
+    return bool(slot._deferred_approvals or slot._card_answers_out)
+
+
 def retire(slot: Any, request_id: str) -> None:
     """Settle the open card *request_id* names, unanswered, and close it on every surface.
 

@@ -485,7 +485,7 @@ The rule has three parts:
 The Response object carries `id`, `status` (`queued`, `in_progress`, `requires_action`, `completed`,
 `failed`, `cancelled`, `incomplete`), `model`, `output`, `error`, `incomplete_details`,
 `conversation`, `metadata` and `usage`. `requires_action` means the turn is waiting for the user to
-answer an approval. Output items are `message`, `function_call`, `mcp_call` (arguments and output as
+answer an approval; it is not served yet, and such a turn reads `in_progress`. Output items are `message`, `function_call`, `mcp_call` (arguments and output as
 summaries only), `mcp_approval_request` and, in phase 2, `reasoning`. `usage` is filled when token
 counts are known and is `null` otherwise, never a made-up zero.
 
@@ -1075,7 +1075,7 @@ An approval is the user's Kiro Crew pausing before a tool call until a person sa
 | **A delegated credential can never answer an approval** | The app writes the prompt, and it either chooses the tools or, with `bots:chat`, sets a Bot's own tools to work; if it could approve, it would approve itself. Answering through `mcp_approval_response` or the decision endpoint returns 403 `approval_requires_first_party` |
 | Public answer path | `POST /v1/crew/approvals/{id}/decision` with `{"decision": "allow" \| "deny"}`. Accepts only the embed credential, for its one conversation. This is the embed credential's only way to answer |
 | Owner answer paths | The Owner approval endpoint with `allow`, `deny` or `allow_always`, and `mcp_approval_response` in `/v1/responses`. The reused route's `reject_once` is written in the contract as `deny` with `scope: once` |
-| Visibility | Every caller that can read the conversation sees `mcp_approval_request` and `approval.requested`, so an app can tell the user why a turn is waiting. The turn's status is `requires_action` meanwhile |
+| Visibility | Every caller that can read the conversation sees `mcp_approval_request` and `approval.requested`, so an app can tell the user why a turn is waiting. The turn's status is `requires_action` meanwhile (not served yet: it reads `in_progress`) |
 | Approval page address | A proposal ([Q6](#open-questions)): the `mcp_approval_request` item and the Approval object carry `approval_url`, a page under the Kiro Crew host name that shows this one approval. An app that has only a backend cannot answer, but it can hand this address to the user |
 | First answer wins | A later answer gets 409 `approval_already_resolved` with the final result |
 | Id | `apr_` plus 128 random bits, unique across the instance; the gateway finds the conversation from the id |

@@ -9,7 +9,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster``,
 ``_awaiting_permission``, ``_between_turn_credits``, ``_cancel_ts``, ``_cancel_unacked``,
-``_cancelled``, ``_compaction_terminal_seen``, ``_counted_tool_call_ids``, ``_first_event_due_since``, ``_goose_active_run_id``,
+``_cancelled``, ``_codex_bare_failure``, ``_compaction_terminal_seen``, ``_counted_tool_call_ids``, ``_first_event_due_since``, ``_goose_active_run_id``,
 ``_goose_steers``, ``_held_steers_unanswered``, ``_host_refusals_dropped``, ``_input_wait_emitted``,
 ``_kas_compact_turn``, ``_kas_prompt_row``, ``_kas_subagent_roster``, ``_last_stop_reason``,
 ``_legacy_subagent_tool_ids``, ``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``,
@@ -63,6 +63,7 @@ from kiro_crew.acp._dispatch import (
     redact_text,
     reject_option_id,
     unattributed_terminal_error,
+    with_codex_status,
 )
 from kiro_crew.acp.client import (
     AcpError,
@@ -1211,6 +1212,7 @@ async def _run_turn(
         self._runtime, "acp_backend", ""
     ) in ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR and not prompt_is_adapter_command(_params)
     _held: list[AcpEvent] = []
+    self._codex_bare_failure = None
     _turn_events = (
         self._dispatch_events(req_id, timeout, extract_command_result=extract_command_result)
         if observe_idle is None
@@ -1402,6 +1404,29 @@ async def _run_turn(
         # Reached only when the dispatch loop returned on its own — not on a
         # close, a cancel, or an exception.
         _exhausted_clean = True
+    except AcpError:
+        # codex-acp from 2.16.1 answers a failed turn with a bare ``Codex turn failed.``
+        # Read the preceding error text as the turn's failure, as in the ``end_turn`` case.
+        _bare, self._codex_bare_failure = self._codex_bare_failure, None
+        if _bare is None:
+            raise
+        _codex_settle = self._settle_codex_compaction("")
+        if _codex_settle is not None:
+            yield _codex_settle
+        _written = unattributed_terminal_error(
+            [e.text for e in _held if is_unattributed_error_candidate(e)]
+        )
+        if _written is None:
+            raise
+        _held = []
+        from kiro_crew.agent_sdk.kas_machine import raise_turn_error
+
+        raise_turn_error(
+            self._runtime,
+            with_codex_status(_written, _bare),
+            self._advertised_model_ids(),
+            backend=getattr(self._runtime, "acp_backend", ""),
+        )
     except (asyncio.CancelledError, GeneratorExit):
         if not _yielded_terminal and not agent_started and observe_idle is None:
             # The consumer left before the turn ended (a caller's timeout, a

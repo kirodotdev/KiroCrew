@@ -36,6 +36,14 @@ _VIEW_FILES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini", "Desktop.ini"}
 _DATABASE_SIDECARS = ("-wal", "-shm", "-journal")
 _SQLITE_HEADER = b"SQLite format 3\0"
 
+#: What making and restoring a bundle with ``config`` says of the webhook store: no
+#: component carries its connections, their tokens or the watches kept beside them.
+EVENT_SOURCES_LEFT_OUT = (
+    "Webhook connections and watches (webhooks/) are not in the bundle. On a new machine, "
+    "make them again and give each program that posts to one its new token, and its new "
+    "signing secret if the connection asks for signatures."
+)
+
 
 @dataclass
 class LeftOut:
