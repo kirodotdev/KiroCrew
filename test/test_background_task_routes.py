@@ -4,6 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import signal
+import subprocess
+import sys
+import uuid
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
@@ -11,9 +17,15 @@ import pytest
 import source_corpus
 from aiohttp.test_utils import make_mocked_request
 
+from kiro_crew import platform_compat
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard.handlers import background_tasks as routes
+from kiro_crew.platform_compat_proctable import ProcStat
 from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.wait import default_timeout, wait_until
+
+_NO_STAT = ProcStat()
+_ENDED = ProcStat(state="X")
 
 
 @pytest.fixture
@@ -215,6 +227,62 @@ def test_cancel_asks_the_engine_to_stop_the_job_and_reports_its_answer(
     assert resp.status == 202
     assert sent == [(bt.METHOD_JOB_CANCEL, {"jobId": "j"})]
     assert _json(resp)["results"] == [{"job_id": "j", "was_running": True, "confirmed": True}]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc (Linux only)")
+def test_a_stop_that_leaves_a_setsid_child_running_is_not_confirmed(
+    wired, monkeypatch, _fresh_store
+):
+    """KAS stops a job's process group and answers ``confirmed: true``; a process the
+    command detached with ``setsid`` outlives it, so the answer is not confirmed and
+    names that process."""
+    state, slot = wired
+    sid = f"sid-{uuid.uuid4().hex}"
+    monkeypatch.setattr(bt, "provider_session", lambda _p: (sid, bt.BACKEND_KAS))
+    started = datetime.now(timezone.utc).isoformat()
+    _fresh_store.upsert(sid, bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING, started_at=started)
+    command = subprocess.Popen(
+        ["/bin/sh", "-c", "setsid sleep 300 </dev/null >/dev/null 2>&1 & echo $!; exec sleep 300"],
+        env={**os.environ, "KIRO_SESSION_ID": sid},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    detached = 0
+    try:
+        assert command.stdout is not None
+        detached = int(command.stdout.readline())
+        # Stopped as KAS stops it: once the child left the group, signal the group.
+        wait_until(
+            lambda: (platform_compat.read_proc_stat(detached) or _NO_STAT).session == detached
+        )
+        os.killpg(command.pid, signal.SIGTERM)
+        command.wait(timeout=default_timeout())
+
+        async def call(_p: Any, method: str, params: dict, _t: float) -> dict:
+            return {"jobs": [{"jobId": "j", "wasRunning": True, "confirmed": True}]}
+
+        monkeypatch.setattr(bt, "provider_job_call", call)
+        resp = asyncio.run(
+            routes.api_background_task_cancel(
+                _request(state, "/x", {"slot": slot.key, "task_id": "j"})
+            )
+        )
+        (row,) = _json(resp)["results"]
+        assert row["confirmed"] is False
+        assert detached in {p["pid"] for p in row["left_running"]}
+    finally:
+        if command.poll() is None:
+            os.killpg(command.pid, signal.SIGKILL)
+            command.wait(timeout=default_timeout())
+        if command.stdout is not None:
+            command.stdout.close()
+        if detached:
+            try:
+                os.killpg(detached, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            wait_until(lambda: (platform_compat.read_proc_stat(detached) or _ENDED).state in "ZXx")
 
 
 def test_cancel_all_sends_one_all_true_cancel_and_reports_each_job(
