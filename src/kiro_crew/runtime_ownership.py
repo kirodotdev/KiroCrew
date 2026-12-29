@@ -948,6 +948,26 @@ def prewarm_place(cap: Any, priority: Any, focus_resume: bool, slot: Any, sessio
     return cap
 
 
+def close_shared_chat_runtime(provider: object, session_key: str) -> object | None:
+    """Give the process *session_key* shares with other chats no new chat; that process.
+
+    Its next start then lands on another process, and this one ends with the last chat on
+    it. *provider* is the chat's live provider. With none, the process is the one the chat
+    was on last, while another chat still holds it: the chat's next start would rejoin it.
+    ``None``, and nothing changes, for a chat that shares no process.
+    """
+    runtime = None
+    for holder in (provider, getattr(provider, "_client", None)):
+        if getattr(holder, "_shared_runtime", False) is True:
+            runtime = getattr(holder, "_runtime", None)
+            break
+    if runtime is None:
+        runtime = table().shared_with_others(session_key)
+    if runtime is not None:
+        table().close_runtimes_to_joins(lambda held: held is runtime)
+    return runtime
+
+
 async def acquire_session_lease(provider: object) -> None:
     """Record a registered session's claim on its runtime. No-op for other shapes.
 

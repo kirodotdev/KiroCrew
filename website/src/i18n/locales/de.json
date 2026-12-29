@@ -2955,7 +2955,9 @@
       "timeout": "Timeout",
       "timestamp": "Zeitstempel",
       "trigger": "Auslöser",
-      "held": "Nutzungslimit"
+      "held": "Nutzungslimit",
+      "not_run": "Nicht gelaufen",
+      "stopped": "Gestoppt"
     },
     "exportSessionItem": {
       "export_json": "Für den Import exportieren (JSON)",
@@ -3635,6 +3637,9 @@
       "profile_lookup_error_title": "Kiro konnte deine Profile nicht auflisten",
       "profile_lookup_unreadable_title": "Die Antwort von Kiro konnte nicht gelesen werden",
       "profile_lookup_unfinished_body": "Kiro hat deine Freigabe angenommen. Diese Anmeldung wurde nicht abgeschlossen.",
+      "proxy_unsupported_address": "{{productName}} kann {{proxy}} nicht verwenden.",
+      "proxy_unsupported_body": "Richte einen HTTP- oder HTTPS-Proxy ein und versuche es erneut.",
+      "proxy_unsupported_title": "Die Anmeldung konnte nicht gestartet werden",
       "connection_lost_body": "Die Verbindung zu {{productName}} wurde unterbrochen, vielleicht durch einen Neustart. Beginne neu, um dich wieder anzumelden.",
       "sign_in_status_unavailable": "Der Anmeldestatus konnte nicht geprüft werden",
       "owner_only": "Nur der Besitzer des Dashboards kann die Kiro-Anmeldung verwalten.",
@@ -3785,6 +3790,8 @@
       "remedy_spec_rejected_rewrite": "Die Spezifikationen auf dem Gateway-Host komplett neu schreiben. Dabei gehen die MCP-Tool-Auswahlen von {{productName}} verloren und werden aus Standardwerten neu aufgebaut.",
       "remedy_spec_rejected_update": "{{productName}} aktualisieren. Das ist die Lösung, wenn Kiro CLI ein Spezifikationsformat erwartet, das diese Version nicht schreiben kann.",
       "remedy_userns_denied": "Der Kernel hat das Erstellen des User-Namespace verweigert. Prüfe auf Hosts der Debian-Familie diesen veralteten Schalter und hinterlege den Wert dauerhaft in /etc/sysctl.d/, damit er einen Neustart übersteht. In einem Container verweigert meist der seccomp-Filter des Containers selbst unshare — das wird über die Startoptionen des Containers behoben, nicht über Host-Einstellungen.",
+      "remedy_wsl_no_user_ns": "WSL 1 unterstützt keine User-Namespaces, und ein eigener WSL-2-Kernel braucht CONFIG_USER_NS. Sichere zuerst deine Dateien und führe dann den Befehl unten in Windows PowerShell aus. Ersetze <distribution name> durch einen Namen, den wsl -l -v anzeigt.",
+      "remedy_wsl_no_user_ns_named": "WSL 1 unterstützt keine User-Namespaces, und ein eigener WSL-2-Kernel braucht CONFIG_USER_NS. Sichere zuerst deine Dateien und führe dann den Befehl unten in Windows PowerShell aus, um {{distro}} auf WSL 2 umzustellen.",
       "repair_rewrites_the_specs_kiro_crew_owns": "„Erneut prüfen“ bittet Kiro CLI, die Spezifikationen erneut zu laden. Es schreibt sie nicht neu, denn eine bereits vorhandene Datei zu überschreiben würde geänderte MCP-Tool-Berechtigungen verwerfen. Hilft erneutes Prüfen nicht, dann hilft eine der beiden Abhilfen unten.",
       "retry_the_gateway_check_before_starting_a_sessio": "Wiederhole die Gateway-Prüfung, bevor du eine Sitzung startest.",
       "run_kirocrew_doctor_on_the_gateway_host_for_a_ful": "Führe dies auf dem Gateway-Host aus, um einen vollständigen Bericht zu den Voraussetzungen zu erhalten, einschließlich des fehlgeschlagenen Sandbox-Schritts.",
@@ -23767,6 +23774,7 @@
     "open_ask_app_failed": "„{{productName}} fragen“ konnte nicht geöffnet werden",
     "turn_on": "Einschalten",
     "panel": {
+      "routine": "Routine: {{name}}",
       "steps": "Schritte",
       "deny": "Ablehnen",
       "allow": "Erlauben",

@@ -4468,7 +4468,12 @@ id of the form the gateway issues (eight lowercase hex digits), the install dial
 app's page, the enable dialog and `kirocrew app enable` add two lines
 (`session_approval_channels`, `session_approval_channels_lasting`): what the
 grant lets the app answer there, the three trust answers included, and how long
-that trust lasts. The path test is `callsChannelApprove` (website) and
+that trust lasts. On the app's page the box that holds the paths the owner has
+not approved yet (an update's added paths, or every declared path when approvals
+are stored and their `api` list is empty or missing) shows the same two lines
+when `permissions.sessionApproval` is JSON `true` and a held entry admits the
+route: approving them there opens no consent dialog, so that box is where the
+owner reads them. The path test is `callsChannelApprove` (website) and
 `_calls_channel_approve` (CLI), one rule: pytest holds its rows and sweeps to
 `_api_pattern_matches` by run over ids of that form, takes real ids from
 `ChannelManager.create` and `Channel.add_agent`, and holds the website's id

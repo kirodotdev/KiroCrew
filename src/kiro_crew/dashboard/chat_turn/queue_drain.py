@@ -709,10 +709,11 @@ async def _start_next_queued_turn(
     # A conductor mode "Pause all" holds the root and every member it stopped: the
     # queue stays as it is until Resume all (or the member's own Continue) lets it go.
     # Imported here: this module's functions run on the composing module's globals.
-    from kiro_crew import crew_pause
+    from kiro_crew.dashboard import bot_restart_hold
 
     # While that Resume still owes the stopped turn, automatic entries wait behind it.
-    if slot._queue and (crew_pause.holds_queue(slot) or _throttle_hold(state, slot)):
+    # A restart giving the chat a new engine holds its queue the same way until it ends.
+    if slot._queue and (bot_restart_hold.holds_queue(slot) or _throttle_hold(state, slot)):
         return False
 
     # A drain that follows a turn's end marks that end before it writes anything:
@@ -890,7 +891,7 @@ async def _start_next_queued_turn(
     # Asked again after the parked-work probes above: a Pause all published
     # during them holds this drain too, with the queue left as it is. So does a close
     # that began during them.
-    if slot.is_closing or (slot._queue and crew_pause.holds_queue(slot)):
+    if slot.is_closing or (slot._queue and bot_restart_hold.holds_queue(slot)):
         return False
 
     try:

@@ -385,6 +385,14 @@ class RuntimeOwnership:
             logger.info("runtime_ownership outcome=closed_to_joins pid=%s", _pid_of(entry.runtime))
         return closed
 
+    def shared_with_others(self, session_key: str) -> OwnedRuntime | None:
+        """The live runtime *session_key* landed on last, while another session holds it."""
+        entry = self._last_for_session.get(session_key)
+        if entry is None or entry.key is entry.runtime or not self._alive(entry):
+            return None
+        others = any(held != session_key for held in entry.leases.values())
+        return entry.runtime if others else None
+
     def lease_keys_on_pid(self, pid: int) -> frozenset[str]:
         """WHICH sessions hold a live lease on *pid*, for the auth boundary.
 

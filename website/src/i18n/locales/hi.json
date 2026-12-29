@@ -2955,7 +2955,9 @@
       "timeout": "टाइमआउट",
       "timestamp": "टाइमस्टैम्प",
       "trigger": "ट्रिगर",
-      "held": "उपयोग सीमा"
+      "held": "उपयोग सीमा",
+      "not_run": "नहीं चला",
+      "stopped": "रोका गया"
     },
     "exportSessionItem": {
       "export_json": "इंपोर्ट के लिए एक्सपोर्ट करो (JSON)",
@@ -3635,6 +3637,9 @@
       "profile_lookup_error_title": "Kiro तुम्हारी प्रोफ़ाइलें नहीं दिखा सका",
       "profile_lookup_unreadable_title": "Kiro का जवाब पढ़ा नहीं जा सका",
       "profile_lookup_unfinished_body": "Kiro ने तुम्हारी स्वीकृति मान ली। इस बार साइन-इन पूरा नहीं हुआ।",
+      "proxy_unsupported_address": "{{productName}} {{proxy}} का इस्तेमाल नहीं कर सकता।",
+      "proxy_unsupported_body": "HTTP या HTTPS प्रॉक्सी सेट करो, फिर दोबारा कोशिश करो।",
+      "proxy_unsupported_title": "साइन-इन शुरू नहीं हो सका",
       "connection_lost_body": "{{productName}} से कनेक्शन टूट गया, शायद वह पुनः शुरू हुआ है। फिर से साइन इन करने के लिए फिर से शुरू करो।",
       "sign_in_status_unavailable": "साइन-इन की स्थिति जाँची नहीं जा सकी",
       "owner_only": "केवल डैशबोर्ड का मालिक Kiro साइन-इन प्रबंधित कर सकता है।",
@@ -3785,6 +3790,8 @@
       "remedy_spec_rejected_rewrite": "गेटवे होस्ट पर स्पेक शुरू से फिर लिखो। इससे {{productName}} के MCP टूल चयन हट जाते हैं और डिफ़ॉल्ट से दोबारा बनते हैं।",
       "remedy_spec_rejected_update": "{{productName}} अपडेट करो। जब Kiro CLI ऐसे स्पेक फ़ॉर्मैट पर चला जाए जो यह संस्करण लिख नहीं सकता, तब यही उपाय है।",
       "remedy_userns_denied": "कर्नेल ने यूज़र नेमस्पेस बनाने से इनकार कर दिया। Debian-परिवार के होस्ट पर यह पुराना नॉब जाँचो, और मान को /etc/sysctl.d/ में स्थायी करो ताकि रीबूट के बाद भी बना रहे। कंटेनर के अंदर आमतौर पर कंटेनर का अपना seccomp फ़िल्टर unshare को रोकता है, जो होस्ट सेटिंग्स के बजाय कंटेनर रन फ़्लैग से ठीक होता है।",
+      "remedy_wsl_no_user_ns": "WSL 1 यूज़र-नेमस्पेस का समर्थन नहीं करता, और कस्टम कर्नेल वाले WSL 2 में CONFIG_USER_NS चाहिए। पहले अपनी फ़ाइलों का बैकअप लो, फिर Windows PowerShell में नीचे दिया कमांड चलाओ। <distribution name> की जगह वह नाम लिखो जो wsl -l -v दिखाता है।",
+      "remedy_wsl_no_user_ns_named": "WSL 1 यूज़र-नेमस्पेस का समर्थन नहीं करता, और कस्टम कर्नेल वाले WSL 2 में CONFIG_USER_NS चाहिए। पहले अपनी फ़ाइलों का बैकअप लो, फिर {{distro}} को WSL 2 पर ले जाने के लिए Windows PowerShell में नीचे दिया कमांड चलाओ।",
       "repair_rewrites_the_specs_kiro_crew_owns": "'फिर से जाँचो' Kiro CLI से स्पेक दोबारा लोड करने को कहता है। यह उन्हें फिर से नहीं लिखता, क्योंकि डिस्क पर मौजूद फ़ाइल को अधिलेखित करने से बदली गई MCP टूल अनुमतियाँ हट सकती हैं। फिर जाँचने पर भी हल न हो, तो नीचे दिए दो उपायों में से एक काम करेगा।",
       "retry_the_gateway_check_before_starting_a_sessio": "सेशन शुरू करने से पहले गेटवे जाँच फिर से चलाओ।",
       "run_kirocrew_doctor_on_the_gateway_host_for_a_ful": "पूरी पूर्वापेक्षा रिपोर्ट के लिए इसे गेटवे होस्ट पर चलाओ, जिसमें यह भी शामिल है कि कौन सा सैंडबॉक्स चरण विफल हुआ।",
@@ -23767,6 +23774,7 @@
     "open_ask_app_failed": "“{{productName}} से पूछो” नहीं खुल सका",
     "turn_on": "चालू करो",
     "panel": {
+      "routine": "रूटीन: {{name}}",
       "steps": "चरण",
       "deny": "अस्वीकार करो",
       "allow": "अनुमति दो",

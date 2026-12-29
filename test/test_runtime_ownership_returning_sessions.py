@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+from types import SimpleNamespace
 
 import pytest
 
@@ -105,6 +106,37 @@ def test_a_session_returning_under_the_burst_takes_its_own_engine_again(table, s
 
     engine, back = asyncio.run(scenario())
     assert back.runtime is engine
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_a_chat_told_to_leave_its_shared_engine_starts_on_another(table, spawn, live):
+    """The owner's restart of a Bot (``close_shared_chat_runtime``): with a live engine, or
+    with none and the engine it was on last still held by others."""
+
+    async def scenario():
+        bot, worker = await _settled(table, spawn, [_key("bot"), _key("worker")])
+        provider = SimpleNamespace(_shared_runtime=True, _runtime=bot.runtime) if live else None
+        if not live:
+            await _leave(table, [bot], unconfirmed=False)
+        left = ro.close_shared_chat_runtime(provider, _key("bot"))
+        if live:
+            await _leave(table, [bot], unconfirmed=False)
+        return worker.runtime, left, await table.acquire("k", _key("bot"), spawn, cap=64)
+
+    engine, left, back = asyncio.run(scenario())
+    assert left is engine and engine.is_alive()
+    assert not back.joined and back.runtime is not engine
+    assert table.leases_on_pid(engine.pid) == 1, "the worker keeps its engine"
+
+
+def test_a_chat_no_other_chat_shares_an_engine_with_closes_nothing(table, spawn):
+    async def scenario():
+        [alone] = await _settled(table, spawn, [_key("alone")])
+        left = ro.close_shared_chat_runtime(None, _key("alone"))
+        return alone.runtime, left, await table.acquire("k", _key("new"), spawn, cap=64)
+
+    engine, left, late = asyncio.run(scenario())
+    assert left is None and late.runtime is engine
 
 
 def test_background_tasks_take_none_of_an_engines_start_burst(table, spawn):

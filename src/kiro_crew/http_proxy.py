@@ -39,6 +39,10 @@ _SCUTIL_TIMEOUT_SECS = 2.0
 _PAC_NOTICE_TASK: asyncio.Task[None] | None = None  # process-cache-ok: notice task ref, never read
 
 
+#: What :func:`proxy_label` says of a value it cannot take a host from.
+_UNPARSEABLE_PROXY = "<unparseable proxy>"
+
+
 def proxy_label(proxy: str) -> str:
     """*proxy* as its scheme, host and port alone: what an error text or a log may show."""
     scheme_sep = proxy.find("://")
@@ -47,15 +51,15 @@ def proxy_label(proxy: str) -> str:
     if last_at >= authority_start and any(
         marker in proxy[authority_start:last_at] for marker in ("#", "?", "/")
     ):
-        return "<unparseable proxy>"  # where the user name ends is not certain
+        return _UNPARSEABLE_PROXY  # where the user name ends is not certain
     try:
         parsed = urllib.parse.urlsplit(proxy)
         host = parsed.hostname or ""
         port = parsed.port  # validate the lazy port parser
     except ValueError:
-        return "<unparseable proxy>"
+        return _UNPARSEABLE_PROXY
     if parsed.geturl() != proxy or not host:
-        return "<unparseable proxy>"
+        return _UNPARSEABLE_PROXY
     netloc = f"[{host}]" if ":" in host else host
     if port is not None:
         netloc = f"{netloc}:{port}"
@@ -67,11 +71,12 @@ class ProxyUnavailable(aiohttp.ClientError):
 
     The message names the configured route so an operator can fix it, but keeps
     only its scheme, host and port. The raw value and its userinfo are never
-    retained on the exception.
+    retained on the exception. ``proxy`` is that route, ``""`` when it cannot be parsed.
     """
 
     def __init__(self, proxy: str) -> None:
         redacted = proxy_label(proxy)
+        self.proxy = "" if redacted == _UNPARSEABLE_PROXY else redacted
         super().__init__(
             f"Proxy configured but the HTTP clients cannot use it: {redacted}; "
             "set an HTTP or HTTPS proxy"
@@ -259,12 +264,13 @@ def usable_proxy(
     usable = usable_entry(proxies, keys, schemeless=schemeless, for_aiohttp=for_aiohttp)
     if usable is not None:
         return usable
-    configured = next(
-        (proxies.get(key) for key in (*keys, *configured_keys) if proxies.get(key)),
-        None,
-    )
-    if configured is not None:
-        raise ProxyUnavailable(configured)
+    for key in (*keys, *configured_keys):
+        configured = proxies.get(key)
+        if configured:
+            if key == "socks":
+                # macOS writes every setting as http://, the SOCKS one included.
+                configured = re.sub(r"^http://", "socks://", configured)
+            raise ProxyUnavailable(configured)
     return None
 
 

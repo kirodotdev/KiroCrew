@@ -74,7 +74,18 @@ reads the name. New work goes to the owner of its responsibility:
 it is alive, of the start's class (a person's or a background engine) and has room, then any compatible runtime with room, then `spawn()`. The runtime it last landed on also needs fewer than `START_BURST` starts in flight, as any other does: chats that hibernated on one engine and come back together spread over engines instead of queueing on its one node thread (`_pick`).
 Room means an entry not closed to joins (`RuntimeOwnership.close_to_joins` by pid,
 or `close_runtimes_to_joins` for each runtime object a test accepts) with fewer than `cap` leases, AND that no lease on that runtime is this
-session key's own (`_Entry.admits`). A runtime lives while at least one lease is
+session key's own (`_Entry.admits`). `close_shared_chat_runtime(provider, session_key)` closes the
+process of one chat that must leave it: the owner's Bot restart
+(`dashboard/crew_api_owner_bot_restart.py`) calls it before its Stop, so the Bot's chat
+starts on another process while the chats still on the old one keep it. A chat with no
+live engine leaves the process it was on last, while another chat still holds it. After
+the Reload the restart ends the commands the Bot left on the old process
+(`session_own_commands.py`, Linux): the processes that carry the Bot's own
+`KIRO_SESSION_ID`, with all they started, and no other chat's. The engine's own
+`session/close` ends them too, but not in an engine that has stopped reading. With the
+runtime fabric on it closes the fabric's own lease row (`table()`), and a chat whose
+`session/close` went unanswered still goes back to the engine that may hold its session,
+closed or not (`_takes_back`). A runtime lives while at least one lease is
 outstanding; the **last** release hands it back for teardown and every earlier
 release only drops a reference.
 

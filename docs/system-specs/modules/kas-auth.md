@@ -661,15 +661,18 @@ there with any profile is final. A listed profile whose ARN is in the other part
 at every host, so a viewer that lists only such profiles counts as listing none. Each host's listing reads every page (`nextToken`,
 at most `_MAX_PAGES`), and the result is every profile read, deduped by ARN in
 first-seen order, so its first entry is the first profile of the first host that lists one.
-Before any profile has been read, a host that refuses or sends an unreadable answer is
-logged and skipped (any failure at the viewer host, a transport error included), and a
-connection failure at a prod host raises out of the poll, since this leg has no
-transport budget (above). Once a profile has been read, at that host or an earlier one,
-any failure only ends that host's listing (logged, type only for a transport error)
-and the profiles already read stay. The poll ends as `error`, with nothing stored,
-when every host refused or none lists a profile (`no available Kiro profiles`). A host
-that accepts the connection and never answers costs up to the 30 s total of
-`HTTP_TIMEOUT` (`auth/refresh.py`).
+A host that refuses, sends an unreadable answer or cannot be reached (refused, reset,
+timed out, a TLS or name lookup failure) is logged (type only for a transport error) and
+skipped, and the next host of the partition is asked, so one dead host never fails a
+sign-in whose profile is on another. Once a profile has been read, at that host or an
+earlier one, any failure only ends that host's listing and the profiles already read stay.
+When no profile was read, the first failure decides the answer, the login region's own
+host first (a viewer host that could not be reached comes last): a refusal ends the poll
+as `error`, and a connection failure raises out of it as the `502`
+`auth_service_unreachable`, dropping the login, since the code is spent and another poll
+would only present it again. Nothing is stored, and a failed host is never read as
+`no_kiro_profile`. A host that accepts the connection and never answers costs up to the
+30 s total of `HTTP_TIMEOUT` (`auth/refresh.py`) before the next one is asked.
 
 A page is rate-limited when its status line says 429, which is read before the body
 (the body of a 429 is never read), or when its error body's `__type` is
@@ -1045,7 +1048,11 @@ startup warning naming `HTTPS_PROXY` and `NO_PROXY`
 advice when it cannot reach the sign-in service. A
 configured route whose scheme is not HTTP or HTTPS raises a credential-redacted
 `ProxyUnavailable`, which follows the same transport-error contract as an
-aiohttp connection failure. The sessions keep aiohttp's `trust_env` off and
+aiohttp connection failure, except that the person is told which proxy it is: the
+sign-in routes answer `502` `proxy_unsupported` with `proxy` (scheme, host and port;
+`""` when it cannot be parsed) in place of `auth_service_unreachable`, the card says it
+in the user's language, and `kirocrew kas login` prints it in place of its network
+advice. macOS reports a SOCKS setting as `http://`, so that route is named `socks://`. The sessions keep aiohttp's `trust_env` off and
 never pick up `~/.netrc` credentials. Every session that sends them is bounded by `refresh.HTTP_TIMEOUT`
 (30s total, 10s connect): the login service's shared session, the temporary
 session `KasAuthProvider` opens for an engine callback, and the gateway tick's
@@ -1892,7 +1899,8 @@ started in a new process, runs on whatever account the vault holds then.
   `api/queryClient.ts` `isUnansweredRead`) ends on the failure screen with a
   sentence saying the connection to Kiro Crew was lost and to start over, never
   the browser's "Failed to fetch"; a coded answer, such as the poll's 502
-  `auth_service_unreachable`, keeps its own text.
+  `auth_service_unreachable`, keeps its own text, except `proxy_unsupported`, which
+  has its own sentence.
 - The persistent signal for a lapsed sign-in is the app-level **Kiro sign-in
   notice** (`website/src/components/KiroSignInNotice.tsx`, mounted in `App.tsx`
   above every route beside `CrashReportNotice`), because the card above lives on

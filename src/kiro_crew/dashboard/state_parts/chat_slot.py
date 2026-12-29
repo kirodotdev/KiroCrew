@@ -276,6 +276,7 @@ class _ChatSlot:
         "_subagent_deliveries_inflight",
         "_reports_held",
         "_held_reports",
+        "_person_stops",
         "_subagents_inline_collected",
         "_subagent_delivery_pending",
         "_prompt_busy_retries",
@@ -837,6 +838,7 @@ class _ChatSlot:
     _subagent_deliveries_inflight: int
     _reports_held: bool
     _held_reports: list[dict[str, Any]]
+    _person_stops: int
     _subagents_inline_collected: set[str]
     _prompt_busy_retries: int
     _acp_pipe_death_retries: int
