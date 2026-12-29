@@ -4498,7 +4498,9 @@ per-sub-agent completion note. Dashboard chat only.
   as the queue drain does), the report is acknowledged (`_report_delivered`), and its
   card row is drawn last (`meta.steer`, so the dashboard keeps the running turn's voice
   and draws it inside that turn, as a person's steer), so a failed card write costs only
-  the card. It adds no turn and no queue entry, but
+  the card. The text the turn streamed before it is cut into its own segment first
+  (`_cut_streamed_segment`, as a notice does), so it stays above the card once and the
+  reply below holds only what came after. It adds no turn and no queue entry, but
   counts as one more result-bearing turn (`_synthesis_completion_turns`), and one that
   carries the final note marks the turn (`_turn_took_final_completion_steer`), so a turn
   that took several results drops the synthesis only when it ends on its consolidated

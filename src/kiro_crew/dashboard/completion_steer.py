@@ -247,7 +247,11 @@ async def steer_into_completion_turn(
     from kiro_crew.constants import SUBAGENT_COMPLETION_META_KEY
     from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
     from kiro_crew.dashboard.external_turns import child_report_mark
-    from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE, append_and_surface
+    from kiro_crew.dashboard.state import (
+        SUBAGENT_FINAL_COMPLETION_NOTE,
+        _cut_streamed_segment,
+        append_and_surface,
+    )
 
     turn = slot.task
     held: list[CompletionSteer] = []
@@ -270,6 +274,8 @@ async def steer_into_completion_turn(
             on_consumed()
         finally:
             try:
+                # The turn's text so far stays whole above the card.
+                _cut_streamed_segment(slot)
                 # The card the queued path would have drawn, where the turn took it.
                 append_and_surface(
                     state,

@@ -144,3 +144,87 @@ async def test_only_text_after_the_final_steer_answers_it(
     await drain_background(state)
 
     assert slot._synthesis_final_turn_ran is ran
+
+
+_BEFORE = "Reading the first result now."
+_AFTER = "Both checks passed."
+
+
+class _SteerClient:
+    """The turn's harness: takes a steer and accepts the write."""
+
+    supports_refusal_steer = True
+
+    async def steer(self, _text: str, *, origin: str) -> bool:
+        return True
+
+
+@pytest.mark.asyncio
+async def test_a_steered_card_keeps_the_text_streamed_before_it_above_it_once(
+    tmp_path, monkeypatch
+) -> None:
+    """The card goes below what the turn streamed so far; the reply after it is only new text."""
+    from types import SimpleNamespace
+
+    from kiro_crew.acp.types import EVENT_STEER_CONSUMED, AcpEvent
+    from kiro_crew.agent_sdk.backends_turns import wrap_user_message
+    from kiro_crew.dashboard import completion_steer
+    from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history
+    from kiro_crew.testing.wait import async_wait_until
+
+    state = run_chat_state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+    announce = "[Subagent completion event] the second child finished"
+    steered: list[asyncio.Task] = []
+
+    async def _stream(_msg):
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=_BEFORE)
+        slot._acp_client = _SteerClient()
+        loop = asyncio.get_running_loop()
+        steered.append(
+            asyncio.ensure_future(
+                completion_steer.steer_into_completion_turn(
+                    state,
+                    slot,
+                    SimpleNamespace(id="a2"),
+                    announce=announce,
+                    sub_meta={},
+                    on_consumed=lambda: None,
+                    deadline=loop.time() + 10,
+                )
+            )
+        )
+        await async_wait_until(lambda: bool(slot._completion_steers), timeout=10)
+        yield AcpEvent(kind=EVENT_STEER_CONSUMED, text=wrap_user_message(announce))
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=_AFTER)
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+    wire_run_chat_sessions(state, run_chat_client(_stream))
+    # The dashboard runs a turn as the slot's task, which a completion steer waits on.
+    slot.task = asyncio.ensure_future(
+        _run_chat(
+            state, slot, "[Subagent completion event] one child finished", _turn_actor="subagent"
+        )
+    )
+    await asyncio.wait_for(slot.task, timeout=30)
+    await asyncio.wait_for(steered[0], timeout=10)
+    await drain_background(state)
+
+    def _shape(messages: list[dict]) -> list[tuple[str, str]]:
+        return [
+            (m["role"], str(m.get("content", "")))
+            for m in messages
+            if m.get("role") in ("assistant", "subagent", "chunk", "streaming")
+        ]
+
+    for rows in (
+        _shape(slot._messages),
+        _shape(_rehydrate_slot_from_history(run_chat_state(tmp_path, monkeypatch), "s1")._messages),
+    ):
+        card = next(i for i, (role, _c) in enumerate(rows) if role == "subagent")
+        assert [r for r, _c in rows if r in ("chunk", "streaming")] == [], rows
+        assert sum(_BEFORE in c for _r, c in rows) == 1, rows
+        assert any(_BEFORE in c for _r, c in rows[:card]), rows
+        assert [c for _r, c in rows[card + 1 :]] == [_AFTER], rows
