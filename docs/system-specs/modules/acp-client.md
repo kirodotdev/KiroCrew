@@ -7595,8 +7595,8 @@ power loss or a full disk) reads as not installed, and the gateway's start and a
 then replace it; `kirocrew kas install` refuses it and names `--force`. A record without the size is not checked. Before it
 stages, an install removes every `.staging-<version>-*` tree there with nothing in
 it newer than an hour (`sweep_stale_staging`), and `kirocrew kas install` (every
-update's refresh included) runs the same sweep when the version is already there
-and no install runs: an install ended from outside (the refresh's hard-stop
+update's refresh included) and the gateway's start run the same sweep when the
+version is already there and no install runs: an install ended from outside (the refresh's hard-stop
 `os._exit`, the update's 900 s kill) runs no cleanup and left it. A younger tree,
 a link or junction at a listed name, and a `.staging-retired-*` or
 `.staging-lipo-*` tree are kept, and a sweep failure is logged, never fatal. `kirocrew kas

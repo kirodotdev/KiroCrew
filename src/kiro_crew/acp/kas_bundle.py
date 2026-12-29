@@ -884,6 +884,8 @@ def sweep_stale_staging(root: Path) -> None:
             if p.name.startswith(_STAGING_PREFIX)
             and not p.name.startswith((_RETIRED_STAGING_PREFIX, _LIPO_STAGING_PREFIX))
         ]
+    except FileNotFoundError:
+        return  # No engine was ever put here; the one in use comes with the package.
     except OSError as exc:
         logger.warning("could not list %s for stale KAS staging trees: %s", root, exc)
         return
