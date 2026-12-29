@@ -40,10 +40,10 @@ _TOLD = "Read this first."
 
 
 @pytest.fixture(name="real_look", autouse=True)
-def _looks_at_once(monkeypatch: pytest.MonkeyPatch) -> Any:
+def _looks_at_once(_floor_monkeypatch: pytest.MonkeyPatch) -> Any:
     """The look for new files ends as it starts: no answer here races its thread."""
     real = deferred_approvals.look_for_new_files
-    monkeypatch.setattr(
+    _floor_monkeypatch.setattr(
         deferred_approvals,
         "look_for_new_files",
         lambda event, client: deferred_approvals.files_it_creates(event, client),
