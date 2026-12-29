@@ -34,8 +34,9 @@ MiMo Code, get neither root loaded whole: there a chat folder that lists a
 steering directory under folder steering delivers it, sharing that section's
 character cap. Two paths still reach a single file outside folder steering: a
 Bot's member chats read both roots into their essential context on any
-backend, and on Claude Code a workspace rule that `CLAUDE.md` imports arrives
-with it.
+backend when project context is included and reads are allowed (a temporary
+member chat skips both roots), and on Claude Code a workspace rule that
+`CLAUDE.md` imports arrives with it.
 
 Three different mechanisms put them there. kiro-cli loads both roots itself: the
 global one for every session it starts, and the workspace one because the
