@@ -19661,6 +19661,7 @@
         "woke": "마지막 메시지: {{when}}",
         "last_check_failed": "마지막 확인에 실패했습니다",
         "paused_needs_access": "로그인 또는 권한이 필요합니다",
+        "paused_program_missing": "필요한 프로그램이 없거나 실행할 수 없습니다",
         "paused_target_gone": "대상 채팅, Bot 또는 에이전트가 없습니다",
         "paused_by_hand": "직접 일시중지함",
         "paused_after_failures": "실패로 일시중지됨",

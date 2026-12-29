@@ -534,10 +534,13 @@ async def _turn_reply_language(turn: _ChatTurn, is_synthetic: bool) -> str:
     Only a request the chat's own person typed is judged (not a wake, a worker
     report, a nudge, a recovery or another producer's turn), and only while the
     slot holds no value. The result is kept on the slot, which is saved with it.
+    Where no language is named, a turn of the person's own words says
+    ``reply_language.OWN_REQUEST``.
     """
     from kiro_crew import reply_language
     from kiro_crew.config import load_memo
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.turn_own_words import own_words
 
     slot = turn.slot
     stored = getattr(slot, "reply_language", "")
@@ -558,6 +561,9 @@ async def _turn_reply_language(turn: _ChatTurn, is_synthetic: bool) -> str:
         return ""
     stored, injected = await asyncio.to_thread(reply_language.turn_language, stored, sample, cfg)
     slot.reply_language = stored
+    if injected == reply_language.FOLLOW_USER and real_request and (own := own_words(turn)):
+        if await asyncio.to_thread(reply_language.detect, own) == reply_language.FOLLOW_USER:
+            return reply_language.OWN_REQUEST
     return injected
 
 

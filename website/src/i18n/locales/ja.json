@@ -19661,6 +19661,7 @@
         "woke": "最後のメッセージ: {{when}}",
         "last_check_failed": "前回の確認に失敗しました",
         "paused_needs_access": "サインインまたは許可が必要です",
+        "paused_program_missing": "必要なプログラムがないか、実行できません",
         "paused_target_gone": "送り先のチャット、Bot、またはエージェントがありません",
         "paused_by_hand": "手動で一時停止中",
         "paused_after_failures": "失敗が続いたため一時停止中",

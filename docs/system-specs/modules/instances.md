@@ -2407,6 +2407,12 @@ EVERY family that name resolves to, and refuses when one is missing
 (`listenerSecretsFor`); a client dialling a literal requires that address's own
 entry. Refusing costs one explicit sign-in.
 
+The desktop app needs no `::1` entry for a name on a host where no interface has an
+IPv6 address (`hostHasNoIPv6` in `website/electron/local-token.js`): `::1` does not
+exist there, so the gateway cannot bind it and no other process can hold it. It reads
+the interfaces on every call, and any IPv6 address, an unreadable list or an empty one
+keeps the refusal. The Python readers dial `127.0.0.1` and never meet this case.
+
 Nothing rewrites a destination, and that is deliberate. The document stays on its
 configured origin, because a browser partitions storage by origin -- moving it
 strands every existing user's unsent drafts in the bucket they were written to --

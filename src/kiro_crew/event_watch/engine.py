@@ -25,7 +25,7 @@ BACKOFF_MAX_SECONDS = 3600
 
 #: Failures in a row after which a watch pauses. A code that is not here never pauses the
 #: watch: it passes by itself, and the backoff bounds what trying costs.
-PAUSE_AFTER = {"auth": 3, "target_unavailable": 3, "not_found": 6, "invalid": 6}
+PAUSE_AFTER = {"auth": 3, "setup": 3, "target_unavailable": 3, "not_found": 6, "invalid": 6}
 
 
 @dataclass
