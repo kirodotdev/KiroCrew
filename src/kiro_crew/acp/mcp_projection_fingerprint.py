@@ -49,7 +49,8 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from kiro_crew.acp.kas_start_agent import START_AGENT_ID
+from kiro_crew.acp.kas_engine_subagent_target import _ENGINE_TAGS
+from kiro_crew.acp.kas_start_agent import is_start_agent
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.start_priority import START_PRIORITY_ENV
 
@@ -62,12 +63,10 @@ _SERVER_MAPS = frozenset({"mcpServers", "fileServers", "preregClients"})
 _REF_LISTS = frozenset({"tools", "allowedTools", "excludedTools"})
 #: The stamp's list of bare server names (``kas_settings_mcp.stamp_settings_mcp``).
 _NAME_LIST = "declared"
-#: Where an empty value and none at all mean the same: no server, no grant.
-_EMPTY_IS_ABSENT = _SERVER_MAPS | {"allowedTools", _NAME_LIST}
+#: Where an empty value and none at all mean the same.
+_EMPTY_IS_ABSENT = _SERVER_MAPS | {"allowedTools", "excludedTools", _NAME_LIST}
 #: A server name whose references read one way only: no glob, no ``/``.
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9_.-]+")
-#: ``@mcp`` and ``@builtin`` name every MCP tool and every built-in, not a server.
-_REF_KEYWORDS = frozenset({"mcp", "builtin"})
 
 
 class McpProjectionDigest(str):
@@ -176,7 +175,7 @@ def _parts(value: Any, key: str = "") -> Any:
         return {k: v if k in readable_keys else _parts(v, k) for k, v in value.items()}
     if isinstance(value, list):
         # The agent a load starts in while its servers mount; a new session has none.
-        kept = [v for v in value if not (isinstance(v, dict) and v.get("id") == START_AGENT_ID)]
+        kept = [v for v in value if not is_start_agent(v)]
         readable = key in _REF_LISTS or key == _NAME_LIST
         return [v if readable and isinstance(v, str) else _parts(v) for v in kept]
     return "sha256:" + hashlib.sha256(json.dumps(value).encode("utf-8")).hexdigest()
@@ -244,7 +243,7 @@ def only_adds_servers(before: str, after: str) -> bool:
     had = _server_names(old)
     added = _server_names(new) - had
     for name in added:
-        if not _PLAIN_NAME.fullmatch(name) or name in _REF_KEYWORDS:
+        if not _PLAIN_NAME.fullmatch(name) or name in _ENGINE_TAGS:
             return False
         if any(other.startswith(name + "/") for other in had):
             return False

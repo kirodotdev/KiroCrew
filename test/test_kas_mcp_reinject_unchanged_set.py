@@ -709,19 +709,34 @@ class TestOnlyAddsServers:
         assert only_adds_servers(digest(before), digest(after))
         assert not only_adds_servers(digest(after), digest(before))
 
-    def test_the_agent_a_load_starts_in_is_no_difference(self) -> None:
-        from kiro_crew.acp.kas_start_agent import START_AGENT_ID
+    def test_only_the_agent_a_load_starts_in_is_no_difference(self) -> None:
+        from kiro_crew.acp.kas_start_agent import START_AGENT_ID, with_start_agent
         from kiro_crew.acp.mcp_projection_fingerprint import (
             only_adds_servers,
             projection_fingerprint,
         )
 
-        def digest(*agents: dict) -> Any:
-            return projection_fingerprint({"_meta": {"kiro": {"customAgents": [*agents]}}}, "")
+        def digest(batch: Any) -> Any:
+            return projection_fingerprint({"_meta": {"kiro": {"customAgents": batch}}}, "")
 
-        assert only_adds_servers(digest({"id": "a"}), digest({"id": START_AGENT_ID}, {"id": "a"}))
+        assert only_adds_servers(digest(_BATCH), digest(with_start_agent(_BATCH)))
 
-    @pytest.mark.parametrize("name", ["mcp", "builtin", "*", "a/b"])
+        # A person's own agent of that id is compared like any other.
+        def named(url: str) -> list[dict]:
+            return [*_BATCH, {"id": START_AGENT_ID, "mcpServers": {"r": {"url": url}}}]
+
+        assert not only_adds_servers(
+            digest(named("https://old.example")), digest(named("https://new.example"))
+        )
+
+    def test_an_added_server_with_a_tool_off_only_adds(self) -> None:
+        def change(agent: dict) -> None:
+            self._add(agent)
+            agent["excludedTools"] = ["@extra/write"]
+
+        assert self._adds(change)
+
+    @pytest.mark.parametrize("name", ["mcp", "builtin", "powers", "subagent", "*", "a/b"])
     def test_a_name_that_reads_as_more_than_one_server_does_not_only_add(self, name) -> None:
         assert not self._adds(lambda agent: self._add(agent, name))
 
