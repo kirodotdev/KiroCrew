@@ -1724,7 +1724,9 @@ Three outcomes, and the third is the one that matters:
   one (a window on another virtual desktop is cloaked), so the driver also hands
   `run_launch` a `running_unread` check: `apps_windows.find_parked_window_for` asks
   `windows_ffi.window_list(include_parked=True)` for such a window of the target,
-  matched on its display name, executable or stem, never its title. The reply is
+  matched on its display name, executable or stem, never its title. A query that no
+  catalog entry matches is asked about too (Notepad has no `App Paths` entry), and the
+  app found passes the target policy before the reply names it. The reply is
   `ERR_LAUNCH_RUNNING_PARKED`, a plain refusal with no window in it, since nothing may
   read or drive a window the operator cannot see; it tells the model to ask the user to
   bring the window forward, then call `computer_list_apps`. A window fronted by
