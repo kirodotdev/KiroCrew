@@ -723,6 +723,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
     # ``import kiro_crew.dashboard.chat_regenerate`` fail on its own. Same reason
     # ``session_control`` and ``dashboard/core_config_models`` reach it this way.
     from kiro_crew.dashboard.chat_handlers import (
+        _background_jobs_response,
         _reauthorize_after_await,
         _subagents_attached_response,
     )
@@ -901,6 +902,14 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         )
         if attached is not None:
             return attached
+        # A background job of this conversation ends with it too. Only a turn starts one,
+        # and none runs here.
+        if state.sessions is not None:
+            jobs_409 = _background_jobs_response(
+                state.sessions.get_provider(session_key), "edit the message"
+            )
+            if jobs_409 is not None:
+                return jobs_409
         # The probes awaited store reads: a Pause all that landed meanwhile would
         # drop the edited turn at dispatch after the history was already cut.
         if _crew_paused(slot):

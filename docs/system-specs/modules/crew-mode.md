@@ -1978,8 +1978,9 @@ is shown, static, for the same 1.5 s, and nothing flies.
 
 **Fresh start.** A quiet "Fresh start" pill under the Bot's name, in the Profile
 card's head (on every screen width; the DM header carries no button; no danger colour;
-the label is the action alone, with no ellipsis and no sub line -- the confirm carries
-both the warning and the line saying the messages stay) asks once in the page's themed confirm.
+the label is the action alone, with no ellipsis and no sub line -- the confirm says that the
+current reply stops, that workers the Bot started keep going, and that the messages stay)
+asks once in the page's themed confirm.
 The action has ONE name in every place it appears -- the pill, the confirm's own button and
 the fold divider all read "Fresh start", in each locale its own single wording -- so the
 divider names the same thing the user pressed rather than a third phrasing of it. It
@@ -2056,7 +2057,10 @@ memory, omitted otherwise). The notice row Pause writes on the thread carries
 says "You paused this bot ... Resume from its profile."; `CrewPausedNoticeCard`
 draws the Bot string from that meta wherever notice rows are drawn. The Bot's own
 chat draws none (`isCrewmateChatRow`, decision 2026-10-09 "the crewmate chat draws messages
-only"), so there the card head and the roster chip say it is paused. Each
+only"), so there the card head, the roster chip and the identity pill's second line
+(in place of "Idle") say it is paused. A message sent to it draws no typing bubble and
+no Stop (`CrewmateIdentity.paused`): it waits for Resume. A conductor chat Pause all
+holds stays idle the same way once its send is only queued (`composerSend.ts`). Each
 `crew_paused` refusal on a Bot's chat or one of its workers names the Bot's profile
 instead of the Board (`bot_pause.paused_text`).
 
