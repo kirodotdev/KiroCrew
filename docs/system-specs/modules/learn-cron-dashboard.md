@@ -787,7 +787,8 @@ land is a miss (below): it is tried again, and the bell rings from the
 
 - Gateway start (any stop, crash or watchdog exit): once memory preparation has
   settled, `resume_after_start` takes `collect_interrupted_idle(crew_mode=False,
-  modes=None)` (any mode), keeps the bound ones and schedules each after 20 s plus
+  modes=None, below_wakes=False)` (any mode, the newest turn only), keeps the bound
+  ones and schedules each after 20 s plus
   jitter. One whose item reads the sign-in wait goes back to that wait instead, so one
   worker tests the sign-in after a start too.
   Then `worker_orphans.report_orphans` looks at every local binding whose open item (not `done`,
@@ -954,7 +955,9 @@ land is a miss (below): it is tried again, and the bell rings from the
   `retry_unbound` starts it again.
 - A dead turn: `_notify_turn_died` hands a bound worker's turn to
   `takes_dead_turn` instead of ringing (not a content refusal), which schedules it
-  with backoff. A failed session start (including the KAS MCP readiness timeout)
+  with backoff. Its conductor gets no `worker=not_started` wake for a turn taken this
+  way (`turn.goes_on_later`): the start is tried again, and a `blocked` report follows
+  when the tries run out. A failed session start (including the KAS MCP readiness timeout)
   that rang the bell goes through `setup_failure_report.note_turn_failure` to
   `retries_start` instead of the immediate `blocked` report. Three error arms call
   it once `died_notice` is set: `_on_error`, `_on_acp_error_card` and the sign-in

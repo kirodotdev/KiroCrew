@@ -245,6 +245,7 @@ class _ChatTurn:
     _declined_grant_notices: "dict[str, str]"
     _deferred_cut_text: "str"
     died_notice: "_TurnDiedNote | None"
+    _gave_up: "bool"
     # ``transient_resume.ended_on_transient``'s answer at the error card, or "".
     ended_on_transient: "str"
     _deferred_options_expiry: "bool"

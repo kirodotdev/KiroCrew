@@ -1369,7 +1369,9 @@ async def resume_after_start(state: Any) -> None:
     await transient_resume.read_workers_again(state)
     names = [
         (name, _session_key(slot))
-        for name, slot in collect_interrupted_idle(state, crew_mode=False, modes=None)
+        for name, slot in collect_interrupted_idle(
+            state, crew_mode=False, modes=None, below_wakes=False
+        )
     ]
     # One classification, off the loop, for both paths below.
     try:

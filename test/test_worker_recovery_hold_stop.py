@@ -842,6 +842,36 @@ async def test_a_bound_start_that_fails_after_a_stop_is_not_started_again(monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("resumes", [True, False], ids=["resumed", "resume-off"])
+async def test_a_failed_start_is_told_as_not_started_only_when_nothing_starts_it_again(
+    monkeypatch, resumes
+):
+    from turn_harness import TurnContext, TurnScript, run_turn
+
+    from kiro_crew import undelivered_call_watch
+
+    _bound_world(monkeypatch)
+    monkeypatch.setattr(wr, "auto_resume_on", lambda: resumes)
+    told: list[str] = []
+
+    async def _record(session_key, _task, _earlier):
+        told.append(session_key)
+
+    monkeypatch.setattr(undelivered_call_watch, "worker_turn_not_started", _record)
+    seen: dict = {}
+
+    def _keep(ctx: TurnContext) -> None:
+        seen["ctx"] = ctx
+
+    await run_turn(TurnScript(setup=_keep, allocation_error=RuntimeError("MCP server timed out")))
+    ctx = seen["ctx"]
+    for task in list(ctx.state._background_tasks):
+        await task
+    assert (ctx.slot.key in wr.recovery(ctx.state).due) is resumes
+    assert len(told) == (0 if resumes else 1)
+
+
+@pytest.mark.asyncio
 async def test_a_stop_on_the_idle_bound_worker_drops_its_scheduled_resume(tmp_path, monkeypatch):
     """A bound worker's turn dies on the throttle and its resume is scheduled; the
     worker is idle when a Stop comes, which finds no turn to cancel. The resume must

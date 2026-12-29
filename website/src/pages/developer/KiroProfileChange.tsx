@@ -79,34 +79,38 @@ export function KiroProfileChange({ disabled }: { disabled: boolean }) {
       ? i18nT('pages.developer.kiroSignInCard.change_profile_sign_in_changed')
       : i18nT('pages.developer.kiroSignInCard.change_profile_not_changed')
   const failure = begin.error ?? pick.error
-  const expired = apiErrorCode(begin.error) === 'sign_in_expired'
+  // The gateway's sentence for this code is English; the card's is translated.
+  const beginCode = apiErrorCode(begin.error)
+  const noProfile = beginCode === 'no_kiro_profile'
+  const failureText = noProfile
+    ? i18nT('components.kasLogin.no_kiro_profile_body')
+    : failure?.message ?? ''
+  const cannotChatOnKas = noProfile || beginCode === 'sign_in_expired'
   // Same config read (and key) as the card: on KAS every agent runs as this sign-in.
   const cfgQuery = useQuery<AcpBackendConfig>({ queryKey: ['kirocrewConfig'], queryFn: () => api.kirocrewConfig() })
   const mainOnKas = cfgQuery.data !== undefined && configuredAcpBackend(cfgQuery.data) === ACP_BACKEND_KAS
   let body = null
-  if (apiErrorCode(begin.error) === 'no_other_profile') {
-    body = (
-      <p className="m-0 text-[13px] leading-relaxed text-muted" data-testid="kiro-profile-change-one">
-        {i18nT('pages.developer.kiroSignInCard.change_profile_one')}
-      </p>
-    )
-  } else if ((failure || notStored) && !(expired && cfgQuery.isPending)) {
-    // An expiry waits for the config, as the app-level notice does, so the hand-off is not shown and then taken away.
+  if ((failure || notStored) && !(cannotChatOnKas && cfgQuery.isPending)) {
+    // Wait for the backend before offering a hand-off that might not work.
     const shown = {
-      message: failure ? failure.message : notStoredText,
+      message: failure ? failureText : notStoredText,
       report: failure ? reportForError(failure) : undefined,
       testId: 'kiro-profile-change-error',
     }
-    body = expired && mainOnKas ? (
+    body = cannotChatOnKas && mainOnKas ? (
       <ErrorNotice
         {...shown}
-        noHandoffReason="on KAS every agent runs as this stored sign-in, which has expired, so the chat the hand-off would open fails on the same credential"
+        noHandoffReason={noProfile
+          ? 'on KAS every agent runs as this stored sign-in, which has no Kiro profile, so the chat the hand-off would open cannot run'
+          : 'on KAS every agent runs as this stored sign-in, which has expired, so the chat the hand-off would open fails on the same credential'}
       />
     ) : (
       // askAgent on: the dialog holds no draft, and the hand-off closes it.
       <ErrorNotice {...shown} askAgent onHandoff={close} />
     )
   } else if (choice) {
+    // Only the profile in use is listed: nothing to pick, so no switch cost and no Change profile.
+    const onlyCurrent = choice.profiles.length === 1 && choice.profiles[0].arn === choice.current
     body = (
       <KasProfileChoice
         profiles={choice.profiles}
@@ -115,9 +119,10 @@ export function KiroProfileChange({ disabled }: { disabled: boolean }) {
         busy={pick.isPending}
         notice=""
         askAgent={false}
-        cancelLabel={i18nT('components.confirmDialog.cancel')}
+        cancelLabel={i18nT(onlyCurrent ? 'app.close' : 'components.confirmDialog.cancel')}
         continueLabel={i18nT('pages.developer.kiroSignInCard.change_profile_continue')}
-        intro={i18nT('pages.developer.kiroSignInCard.change_profile_effect')}
+        intro={i18nT(onlyCurrent ? 'pages.developer.kiroSignInCard.change_profile_only_one' : 'pages.developer.kiroSignInCard.change_profile_effect')}
+        canContinue={!onlyCurrent}
         onContinue={arn => pick.mutate({ loginId: choice.login_id, arn })}
         onCancel={close}
       />

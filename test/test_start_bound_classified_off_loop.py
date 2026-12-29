@@ -50,7 +50,13 @@ def test_start_checks_bound_off_the_loop_and_hands_each_path_its_own(
             scheduled.append(name)
 
     monkeypatch.setattr(chat_resume_all, "_memory_preparation_settled", settled)
-    monkeypatch.setattr(chat_resume_all, "collect_interrupted_idle", lambda *a, **k: slots)
+
+    def collect(_state, **asked):
+        # The gateway's own resume takes the newest turn only, as main's does.
+        assert asked == {"crew_mode": False, "modes": None, "below_wakes": False}
+        return slots
+
+    monkeypatch.setattr(chat_resume_all, "collect_interrupted_idle", collect)
     monkeypatch.setattr(wr, "_session_key", lambda slot: keys[slot.key])
     monkeypatch.setattr(
         wr,
