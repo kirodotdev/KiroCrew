@@ -220,6 +220,27 @@ def test_a_discovered_token_is_offered_only_inside_its_partition(
 
 
 @pytest.mark.parametrize(
+    ("expected_arn", "asked"), [(_GOV_ARN, []), (_COMMERCIAL_ARN, [api._USAGE_ENDPOINT])]
+)
+def test_a_non_cli_token_with_no_region_is_never_sent_for_a_govcloud_profile(
+    monkeypatch, expected_arn, asked
+):
+    """An IDE or SSO cache token that names no Region: its partition is unknown."""
+    hosts: list[str] = []
+
+    def _post(_token, _target, _payload, *, endpoint, **_kwargs):
+        hosts.append(endpoint)
+        return None
+
+    expiry = datetime.now(timezone.utc) + timedelta(hours=1)
+    monkeypatch.setattr(api, "_token_from_json", lambda *_a: api._StoreToken("at", expiry, None))
+    monkeypatch.setattr(api, "_token_from_sqlite", lambda *_a: None)
+    monkeypatch.setattr(api, "_post", _post)
+    assert api.fetch_usage_limits(expected_arn).usage is None
+    assert list(dict.fromkeys(hosts)) == asked
+
+
+@pytest.mark.parametrize(
     "region,arn", [("us-gov-west-1", _GOV_ARN), ("us-east-1", _COMMERCIAL_ARN)]
 )
 @pytest.mark.parametrize(
