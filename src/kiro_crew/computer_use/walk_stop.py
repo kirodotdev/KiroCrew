@@ -28,6 +28,8 @@ TIME = "time"
 CHILDREN = "children"
 #: The app did not list the children of an element.
 UNREAD = "unread"
+#: A list that is slow out of its view was read in view only.
+ROWS = "rows"
 #: Only the depth limit cut the walk, which :data:`DEPTH_NOTE` already says.
 DEPTH = "depth"
 
@@ -53,7 +55,13 @@ _NOTES = {
         "[tree truncated at {count} nodes: the app did not list the children of an "
         "element, so they are not shown. A new read may reach them]"
     ),
+    ROWS: "",
 }
+#: Its note, after that of any other cut.
+ROWS_NOTE = (
+    "[{rows} list rows that are scrolled out of view are not shown: this app is slow to list "
+    "them. They are out of view, not gone. Scroll the list with computer_scroll to read others]"
+)
 #: The screenshot note for a cut that a larger budget does not lift. The tree's own
 #: truncation note says what does.
 CUT_WINDOW_NOTE = (
@@ -69,6 +77,7 @@ def reason(
     timed_out: bool,
     capped: bool,
     unread: bool = False,
+    rows: bool = False,
     depth: bool = False,
 ) -> str:
     """The one code for a walk that was cut, or ``""`` for a walk that was not.
@@ -87,6 +96,8 @@ def reason(
         return CHILDREN
     if unread:
         return UNREAD
+    if rows:
+        return ROWS
     if depth:
         return DEPTH
     return ""
@@ -99,6 +110,11 @@ def truncated_note(snap: Snapshot, *, response_cut: bool) -> str:
     fit the response size. A larger ``max_tree_nodes`` then shows other rows and not more
     of them, and the node note says so.
     """
+    rows = ROWS_NOTE.format(rows=snap.rows_unread) if snap.rows_unread else ""
+    return "\n".join(filter(None, (_cut_note(snap, response_cut=response_cut), rows)))
+
+
+def _cut_note(snap: Snapshot, *, response_cut: bool) -> str:
     count = len(snap.elements)
     if snap.walk_stop == DEPTH:
         return ""

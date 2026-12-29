@@ -117,7 +117,6 @@ async def _open_note_then_restart(monkeypatch) -> tuple[_State, float]:
         (config_history, "_writes_land", False),
         (config_history, "_newest_at", 0.0),
         (config_history_note, "_raised", False),
-        (config_history_note, "_unsaved", False),
     ):
         monkeypatch.setattr(module, name, start, raising=False)
     return state, datetime.fromisoformat(state.notes[0]["ts"]).timestamp()

@@ -4,9 +4,12 @@ import type { ConfirmOptions } from '../components/ConfirmDialog'
 import { fmtList, joinSentences } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { api } from '../api/client'
+import { askedOnce } from '../api/sessionLoading'
 import { queryClient } from '../api/queryClient'
 import { cronJobsQuery } from '../api/cronJobsQuery'
 import type { CronJob } from '../types'
+import type { BackgroundTaskList } from '../api/client/backgroundTasks'
+import { backgroundTasksKey } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { dashboardAutomationSlotKey } from '../monitoring/automation'
 import { closeBusyReasons, openWorkerCount, type CloseBusyReason } from './closeBusyGate'
 import { displayName } from '../api/sharedCrewMode'
@@ -66,13 +69,14 @@ export function closeConfirmPrompt(
   // Always read the live work for the TEXT: the alias that skips the busy
   // check still must not tell the user "nothing is running" over a live turn.
   const reasons = closeBusyReasons(state, slotKey)
+  const tasks = runningTasksLine(state, slotKey)
   const starter = otherStarter(state, slotKey, viewerIds)
   const jobs = jobsLine(reportingJobNames(slotKey), 'close')
   // Taking workers always asks; `null` is a count that could not be read.
-  if (workers === null || workers > 0) return conductorClosePrompt(reasons, workers, starter, jobs)
+  if (workers === null || workers > 0) return conductorClosePrompt(reasons, workers, starter, [tasks, jobs])
   if (starter === null && !jobs && !settingOn && (!checkBusy || reasons.length === 0)) return null
   // The reasons share one paragraph however many there are.
-  const busy = joinSentences([...reasons.map(reasonLine), jobs])
+  const busy = joinSentences([...reasons.map(reasonLine), tasks, jobs])
   const why = starter !== null
     ? joinSentences([i18nT('hooks.useSessionActions.close_confirm.reason_other_starter', { name: starter }), ...(busy ? [busy] : [])])
     : busy || i18nT('hooks.useSessionActions.close_confirm.reason_setting', {
@@ -100,7 +104,8 @@ export interface CloseConfirmOptions { settingOn: boolean; checkBusy?: boolean; 
  */
 export async function closeWorkerCount(slotKey: string): Promise<number | null> {
   try {
-    const { workers } = await api.chatSlotClosePreview(slotKey)
+    // Asked once: the prompt can do without the count, and the press waits for it.
+    const { workers } = await askedOnce(() => api.chatSlotClosePreview(slotKey))
     return typeof workers === 'number' && workers >= 0 ? workers : null
   } catch {
     return null
@@ -158,6 +163,18 @@ export function jobsLine(names: readonly string[], action: 'close' | 'delete'): 
     : i18nT('pages.chatSidebar.delete_history_session_jobs', { jobs, count: names.length })
 }
 
+/** The line saying how many running background tasks closing `slotKey` stops, `''`
+ *  for none. It adds to a prompt that asks anyway and never raises one: a close that
+ *  does not ask names them in its notice (`closeSessionForUndo`). Read from the
+ *  chat's cached task list, so a close never waits on the network. `''` too for a tab
+ *  of a channel's session (a Slack thread), which outlives its tab with its tasks. */
+function runningTasksLine(state: RootState, slotKey: string): string {
+  if (state.dashboard.slots.find(s => s.key === slotKey)?.linked_session_key) return ''
+  const list = queryClient.getQueryData<BackgroundTaskList>(backgroundTasksKey(slotKey))
+  const count = (list?.tasks ?? []).filter(t => t.status === 'running' && t.backend === 'kas').length
+  return count ? i18nT('hooks.useSessionActions.close_confirm.reason_background_tasks', { count }) : ''
+}
+
 /** The folder-cleanup row line for a conductor that would take `count` open
  *  workers with it (`null`: the count could not be read); that panel's Close
  *  button is its confirm. */
@@ -174,11 +191,11 @@ export function workersLine(count: number | null): string {
  * itself, then what happens to the workers, then what is kept. Confirming runs
  * the ordinary close, which takes the workers with it; Cancel closes nothing.
  */
-function conductorClosePrompt(reasons: CloseBusyReason[], workers: number | null, starter: string | null, jobs: string): ConfirmOptions {
+function conductorClosePrompt(reasons: CloseBusyReason[], workers: number | null, starter: string | null, lines: string[]): ConfirmOptions {
   const why = [
     ...(starter !== null ? [i18nT('hooks.useSessionActions.close_confirm.reason_other_starter', { name: starter })] : []),
     ...reasons.map(reasonLine),
-    ...(jobs ? [jobs] : []),
+    ...lines.filter(Boolean),
   ]
   const paragraphs = [
     ...(why.length > 0 ? [joinSentences(why)] : []),

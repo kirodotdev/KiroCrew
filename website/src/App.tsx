@@ -33,6 +33,7 @@ import ErrorBoundary from './components/ErrorBoundary'
 import { KeptAppPagesProvider } from './components/KeptAppPages'
 import { Lightbox } from './components/MarkdownRenderer'
 const GoLinkPage = lazy(() => import('./guide/GoLinkPage'))
+const ConnectPage = lazy(() => import('./pages/ConnectPage'))
 const SessionsPage = lazy(() => import('./pages/SessionsPage'))
 import LogsPage from './pages/LogsPage'
 // Lazy: /members is a standalone surface not needed at startup, and the main
@@ -59,6 +60,7 @@ const SelectionActionLayer = lazy(() => import('./selectionActions/SelectionActi
 const CrewBoardPage = lazy(() => import('./pages/CrewBoardPage'))
 const SessionDashboardsPage = lazy(() => import('./pages/chat/command-center/SessionDashboardsPage'))
 import KiroCrewNavBridge from './components/KiroCrewNavBridge'
+import AfterFirstScreen from './components/AfterFirstScreen'
 import InstancesViewport from './components/InstancesViewport'
 import { LocalOverlayRoot, OffScreenOverlayScope } from './components/overlayRoot'
 import EmbeddedHostBridge from './components/EmbeddedHostBridge'
@@ -267,6 +269,8 @@ const MainRoutes = memo(function MainRoutes() {
           shape as /settings/<tab>. */}
       {/* A guide link opened as an address (`guide/GoLinkPage.tsx`). */}
       <Route path="/go/:kind/:id" element={<Suspense fallback={null}><GoLinkPage /></Suspense>} />
+      {/* A connect link from another product (`kirocrew://connect/<provider>?n=`, `pages/ConnectPage.tsx`). */}
+      <Route path="/connect/:provider" element={<ErrorBoundary><Suspense fallback={null}><ConnectPage /></Suspense></ErrorBoundary>} />
       <Route path="/terminal" element={<TerminalRoute />} />
       {/* The address form of the `/onboarding` slash command. */}
       <Route path="/onboarding" element={<OnboardingRoute />} />
@@ -832,6 +836,7 @@ export default function App() {
               the app, not of the page, and the launch after a crash rarely lands
               on the page the user was on when it happened. */}
           <CrashReportNotice />
+          <AfterFirstScreen>
           {/* Route-independent for the same reason: a lapsed Kiro sign-in
               stops every KAS agent, whatever page is open. It hides itself
               off KAS, while the sign-in works, and on the page with the card.
@@ -864,6 +869,7 @@ export default function App() {
               <YoloMigrationNotice />
             </Suspense>
           </ErrorBoundary>
+          </AfterFirstScreen>
           {/* The rail renderer reaches the chat page through context rather than
               a prop: the route element is shared with the popout/embed frames. */}
           <MobileNavRailContext.Provider value={mobileNavRail}>
@@ -872,6 +878,7 @@ export default function App() {
               only after the human presses Start; the pages it walks through
               read their draft and request-header seams from this provider. */}
           <GuideProvider>
+          <AfterFirstScreen>
           <Suspense fallback={null}><GuideLayer /></Suspense>
           <Suspense fallback={null}><LinkPreviewLayer /></Suspense>
           <Suspense fallback={null}><StartupModules /></Suspense>
@@ -879,6 +886,7 @@ export default function App() {
           <Suspense fallback={null}><LinkOpenLayer /></Suspense>
           {/* The shell's own nav read owns the shared app list here. */}
           <Suspense fallback={null}><SelectionActionLayer readApps={false} /></Suspense>
+          </AfterFirstScreen>
           {/* Routed app pages render through this layer, so an app that is busy
               (useKeepAlive) keeps running, hidden, on every other page. */}
           <KeptAppPagesProvider>

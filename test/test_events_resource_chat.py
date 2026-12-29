@@ -14,10 +14,11 @@ from typing import Any, Optional
 import pytest
 
 from kiro_crew.channel_host import inbox_worker, wake_rights
+from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.dashboard import resource_event_sink as sink
 from kiro_crew.events.api import TYPE_MATCH
 from kiro_crew.events.local import LocalEvents
-from kiro_crew.events.resource_source import ResourceSource
+from kiro_crew.events.resource_source import THIS, ResourceSource
 from kiro_crew.portable_events.worker import NotNow
 from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
 from kiro_crew.testing.wait import async_wait_until
@@ -64,8 +65,14 @@ class Holders:
     def paused(self, session_key: str, server: str, uri: str) -> bool:
         return server in self.paused_servers
 
-    async def charge_wake(self, *a: Any, **k: Any) -> Optional[int]:
-        return 1
+    def records(self, session_key: str = "") -> list[Any]:
+        return []
+
+    async def charge_wake(self, *a: Any, **k: Any) -> Optional[tuple[int, Any]]:
+        return 1, self.held[(a[0], a[1], a[2])]
+
+    async def bind_address(self, *a: Any) -> Optional[str]:
+        return a[4]
 
 
 def _orch() -> Any:
@@ -74,14 +81,14 @@ def _orch() -> Any:
 
 
 async def _start(home: Path, holders: Holders, wakes: ChatWakes) -> ResourceSource:
-    async def address_of(_session_key: str) -> str:
-        return CHAT.inbox
+    async def where(_session_key: str, _to: str) -> str:
+        return THIS
 
     inbox = sink.ChatInbox(lambda: wakes)
     source = ResourceSource(
         LocalEvents(sink.store_path(home), inbox),
         holders,
-        address_of,
+        where,
         build_event=sink.signed_event,
         async_send=inbox,
         # The 60 s fold is pinned in test_events_resource_source.py.
@@ -94,10 +101,12 @@ async def _start(home: Path, holders: Holders, wakes: ChatWakes) -> ResourceSour
 async def _hold(
     source: ResourceSource, holders: Holders, server: str, uri: str, sub_id: str
 ) -> None:
-    holders.held[(SESSION, server, uri)] = SimpleNamespace(id=sub_id, instruction="read it")
     said = sink._said(server, sub_id, uri, "read it")
     grant = wake_rights.sign_grant(CHAT.inbox, sub_id, said, follows=True)
-    await source.put(SESSION, server, uri, sub_id, grant=grant, to=CHAT.inbox)
+    # The right is the subscription's own; the row comes with the first update.
+    holders.held[(SESSION, server, uri)] = SimpleNamespace(
+        id=sub_id, instruction="read it", grant=grant, to=CHAT.inbox
+    )
 
 
 async def _taken(chat: Chat, n: int) -> None:
@@ -112,7 +121,7 @@ def _update(server: str, uri: str, **kw: Any) -> SimpleNamespace:
 @pytest.mark.asyncio
 async def test_a_change_wakes_the_chat_once_in_its_own_mode(home: Path, chat: Chat) -> None:
     holders = Holders()
-    wakes = ChatWakes(_orch(), ENTRY)
+    wakes = build(_orch(), ENTRY)
     await wakes.start()
     source = await _start(home, holders, wakes)
     try:
@@ -138,7 +147,7 @@ async def test_a_change_wakes_the_chat_once_in_its_own_mode(home: Path, chat: Ch
 @pytest.mark.asyncio
 async def test_a_wake_waiting_in_the_inbox_survives_a_restart(home: Path, chat: Chat) -> None:
     holders = Holders()
-    wakes = ChatWakes(_orch(), ENTRY)
+    wakes = build(_orch(), ENTRY)
     await wakes.start()
     source = await _start(home, holders, wakes)
     await _hold(source, holders, "files", "file:///a", "rs1")
@@ -150,7 +159,7 @@ async def test_a_wake_waiting_in_the_inbox_survives_a_restart(home: Path, chat: 
     await wakes.stop()
     assert chat.taken == []
     # The gateway comes back: the stored wake comes, once.
-    again = ChatWakes(_orch(), ENTRY)
+    again = build(_orch(), ENTRY)
     await again.start()
     later = await _start(home, holders, again)
     try:
@@ -164,7 +173,7 @@ async def test_a_wake_waiting_in_the_inbox_survives_a_restart(home: Path, chat: 
 @pytest.mark.asyncio
 async def test_one_broken_server_stops_only_its_own_rows(home: Path, chat: Chat) -> None:
     holders = Holders()
-    wakes = ChatWakes(_orch(), ENTRY)
+    wakes = build(_orch(), ENTRY)
     await wakes.start()
     source = await _start(home, holders, wakes)
     try:
@@ -201,3 +210,24 @@ def test_the_switch_is_read_from_the_config(stored: Any, on: bool) -> None:
     if stored is not None:
         data["resource_subscriptions"]["event_service"] = stored
     assert _build_mcp_gateway_config(data).resource_subscriptions.event_service is on
+
+
+@pytest.mark.asyncio
+async def test_the_inbox_cleanup_deletes_nothing_while_the_subscriptions_cannot_tell() -> None:
+    """``addresses()`` answered None (holders not loaded, or a record not filled yet):
+    the cleanup runs later and never deletes an inbox a subscription still needs."""
+
+    class CannotTell:
+        async def addresses(self) -> None:
+            return None
+
+    orch = _orch()
+    orch.dashboard_state._resource_events = CannotTell()
+    wakes = build(orch, ENTRY)
+    wakes.cron = object()  # type: ignore[assignment]
+
+    def never_opened() -> Any:
+        raise AssertionError("the inbox store was opened")
+
+    wakes._open = never_opened  # type: ignore[method-assign]
+    assert await wakes.reclaim() == 0

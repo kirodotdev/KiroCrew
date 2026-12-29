@@ -392,7 +392,8 @@ def crew_loads_spec_steering(provider_type: str | None) -> bool:
 
     *provider_type* is the session's provider label, as context assembly receives
     it. True for a harness in ``ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`` (claude,
-    codex, opencode and pi), which is handed no spec and so reads none of its ``resources``.
+    codex, opencode, pi and antigravity), which is handed no spec and so reads none
+    of its ``resources``.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_LOADS_SPEC_STEERING
 
@@ -451,7 +452,7 @@ def advertised_model_ids(entries: object) -> list[str]:
 
     Thin delegation to :func:`kiro_crew.acp.client.advertised_model_ids`, the shared
     shape parser of a live session's advertised list, so the dashboard's model-pin
-    validator (``dashboard/handlers/core_config_models.py``) reads a session's
+    validator (``dashboard/core_config_models.py``) reads a session's
     evidence through the SDK surface instead of importing the ACP layer (the
     agent-sdk-boundary gate refuses a new edge). Plain data in, a list of strings
     out. Function-local import for the same reason as :func:`resolve_pin_spelling`,
@@ -547,7 +548,7 @@ def model_is_unusable(model_id: str, advertised: object) -> bool:
 
     Thin delegation to :func:`kiro_crew.acp.client.model_is_unusable`, the one
     entitlement predicate the session-start withhold also applies, so the
-    dashboard's model-pin validator (``dashboard/handlers/core_config_models.py``)
+    dashboard's model-pin validator (``dashboard/core_config_models.py``)
     and the wire cannot disagree. Plain data in, a bool out. Function-local import
     for the same reason as :func:`resolve_pin_spelling`.
     """

@@ -8,7 +8,9 @@ identity constants, ``_stop`` itself and the bounded ``_wait_for_pids_exit``.
 import contextlib
 import json
 import shlex
+import signal
 import socket
+import subprocess
 import sys
 import urllib.error
 from pathlib import Path
@@ -19,7 +21,18 @@ from cli_helpers import (  # noqa: F401 -- the autouse fixture registers by impo
     _doctor_reads_the_warm_probe_cache,
 )
 
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
+
+
+@contextlib.contextmanager
+def _default_sigchld():
+    """An inherited ``SIG_IGN`` makes the kernel reap a child, which then is never a zombie."""
+    previous = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    try:
+        yield
+    finally:
+        # None: a handler C code installed, which Python cannot put back.
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL if previous is None else previous)
 
 
 @contextlib.contextmanager
@@ -387,29 +400,64 @@ class TestArgsLookLikeKirocrewIsAnchoredToTheProgram:
             argv = ["/lib64/ld-linux-x86-64.so.2", program, "-m", "kiro_crew", "gateway"]
             assert _argv_look_like_kirocrew(argv) is True
 
-    def test_a_live_child_with_the_words_in_its_arguments_is_not_a_gateway(self):
-        """The issue's live-process row, through the real command-line read."""
-        import subprocess
+    def test_a_live_child_is_not_a_gateway_and_exits_with_its_last_thread(self, tmp_path):
+        """Both real-process reads, from one child.
 
-        from kiro_crew.cli_server import _is_kirocrew_process
+        Alive, it has the gateway's words in its arguments and is not a gateway. On Linux
+        its main thread then ends while a second one holds ``gateway.lock``: a zombie that
+        has not exited, because ``restart`` probes the lock once after this wait. Once that
+        thread ends too, it has exited, although nobody reaped it.
+        """
+        from kiro_crew import platform_compat
+        from kiro_crew.cli_server import _is_kirocrew_process, _wait_for_pids_exit
+        from kiro_crew.gateway_lock import lock_holder
 
-        child = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                "import sys; sys.stdin.read()",
-                "-L",
-                "5476:127.0.0.1:5476",
-                "host",
-                "kirocrew",
-                "gateway",
-            ],
-            stdin=subprocess.PIPE,
+        linux = sys.platform == "linux"
+        script = (
+            "import ctypes, fcntl, os, sys, threading\n"
+            "lock = open(sys.argv[1], 'w')\n"
+            "fcntl.flock(lock, fcntl.LOCK_EX)\n"
+            "lock.write(str(os.getpid()))\n"
+            "lock.flush()\n"
+            "os.read(0, 1)\n"
+            "threading.Thread(target=lambda: (os.read(0, 1), os._exit(0))).start()\n"
+            "ctypes.CDLL(None).pthread_exit(None)\n"
+            if linux
+            else "import sys; sys.stdin.read()"
         )
-        try:
-            assert _is_kirocrew_process(child.pid) is False
-        finally:
-            child.communicate(input=b"", timeout=FALLBACK_TIMEOUT_SECS)
+        with _default_sigchld() if linux else contextlib.nullcontext():
+            child = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    script,
+                    str(tmp_path / "gateway.lock"),
+                    "-L",
+                    "5476:127.0.0.1:5476",
+                    "host",
+                    "kirocrew",
+                    "gateway",
+                ],
+                stdin=subprocess.PIPE,
+                bufsize=0,
+                cwd=tmp_path,
+            )
+            try:
+                assert _is_kirocrew_process(child.pid) is False
+                if linux:
+                    child.stdin.write(b"1")
+                    wait_until(lambda: platform_compat.pid_is_zombie(child.pid) is True)
+                    assert lock_holder(tmp_path).pid == child.pid
+                    assert _wait_for_pids_exit([child.pid], timeout=0) == [child.pid]
+
+                    child.stdin.write(b"2")
+                    assert _wait_for_pids_exit([child.pid], timeout=FALLBACK_TIMEOUT_SECS) == []
+                    assert platform_compat.pid_is_zombie(child.pid) is True, "nobody reaped it"
+                    assert lock_holder(tmp_path).pid is None
+            finally:
+                child.stdin.close()
+                child.kill()
+                child.wait(timeout=FALLBACK_TIMEOUT_SECS)
 
 
 class TestComposedEditionGatewayModule:
@@ -565,8 +613,10 @@ class TestStop:
     def _no_service(self):
         # Force the SIGTERM-by-port path, not ``service_controller.stop_service()``, so an
         # installed host service cannot change the result. Pin the port-lookup tool as
-        # AVAILABLE: a missing ``lsof`` takes a different branch than "no listener".
+        # AVAILABLE: a missing ``lsof`` takes a different branch than "no listener". The
+        # kernel names no listener either: a gateway of this host may hold the port.
         with (
+            patch("kiro_crew.platform_compat._linux_loopback_listener_inodes", return_value=set()),
             patch("kiro_crew.cli_server.service_controller.stop_service", return_value=False),
             patch(
                 "kiro_crew.cli_server.platform_compat.listening_pid_tool_available",
@@ -605,6 +655,22 @@ class TestStop:
                 _stop(5476)
             assert exc.value.code == 1
         assert "No Kiro Crew gateway" in capsys.readouterr().out
+
+    def test_a_listener_that_the_lookup_cannot_see_is_not_no_gateway(self, capsys):
+        # lsof names nothing of another account, the kernel names its socket.
+        from kiro_crew.cli_server import _stop
+
+        with (
+            self._mock_sel(),
+            self._ports([]),
+            patch("kiro_crew.platform_compat._linux_loopback_listener_inodes", return_value={"7"}),
+        ):
+            with pytest.raises(SystemExit) as exc:
+                _stop(5476)
+            assert exc.value.code == 1
+        out = capsys.readouterr().out
+        assert "Port 5476 is held by a program that this command cannot see" in out
+        assert "No Kiro Crew gateway" not in out
 
     def _tool_absent(self, unpinned_at):
         # The lookup tool reads as unavailable; ``unpinned_at`` is where PATH
@@ -1241,14 +1307,29 @@ class TestStop:
 class TestWaitForPidsExit:
     """Tests for the bounded ``_wait_for_pids_exit`` helper."""
 
-    @pytest.mark.parametrize("zombie, left", [(True, []), (False, [7]), (None, [7])])
-    def test_a_gateway_that_only_waits_to_be_reaped_has_exited(self, zombie, left):
-        """A container whose pid 1 reaps nothing keeps a stopped gateway as a zombie."""
+    @pytest.mark.parametrize(
+        "zombie, threads, left",
+        [
+            (True, 1, []),
+            (True, None, []),
+            (True, 2, [7]),
+            (False, 2, [7]),
+            (None, None, [7]),
+        ],
+    )
+    def test_a_gateway_that_only_waits_to_be_reaped_has_exited(self, zombie, threads, left):
+        """A container whose pid 1 reaps nothing keeps a stopped gateway as a zombie.
+
+        One with a second thread still holds ``gateway.lock``, which ``restart`` probes
+        once after this wait.
+        """
         from kiro_crew.cli_server import _wait_for_pids_exit
 
+        compat = "kiro_crew.cli_server.platform_compat"
         with (
-            patch("kiro_crew.cli_server.platform_compat.pid_exists", return_value=True),
-            patch("kiro_crew.cli_server.platform_compat.pid_is_zombie", return_value=zombie),
+            patch(f"{compat}.pid_exists", return_value=True),
+            patch(f"{compat}.pid_is_zombie", return_value=zombie),
+            patch(f"{compat}.process_thread_count", return_value=threads),
         ):
             assert _wait_for_pids_exit([7], timeout=0) == left
 

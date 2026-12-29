@@ -140,6 +140,9 @@ class _ChatTurn:
     _sound_automation: "bool | None"
     # A peer's live send's resolved caller slot key (``_run_chat``'s ``_live_sender_key``).
     _live_sender_key: "str"
+    # The ``(server, bot, conversation)`` the turn's channel message came from: a text
+    # reply into it goes without asking (``channel_host.reply_grant``). One or none.
+    _channel_replies: "set[tuple[str, str, str]]"
     # That key when it vouched as the turn opened, else empty: what a retry carries on,
     # so Trust picked on the creator meanwhile does not speak for this turn's text.
     _vouched_sender: "str"
@@ -371,6 +374,11 @@ class _ChatTurn:
     _recovering_infra: "bool"
     _recovering_promise: "bool"
     _queued_own_recovery: "bool"
+    # The turn is a capped ``/v1/responses`` request's own (``turn_credit_cap.counts``).
+    _counts_to_cap: "bool"
+    # The row ``turn_marker.land_turn_end`` marked as this turn's end, until the
+    # turn queues its own continuation.
+    _landed_end_row: "dict[str, Any] | None"
     _recovering_provider_artifact: "bool"
     # Another sender's words were put in front of this turn's prompt (a history
     # replay, a stopped turn's request, an interrupted request, queued notes or merge
@@ -441,6 +449,10 @@ class _ChatTurn:
     _tcid_collapsed: "set[str]"
     _tcid_first_source: "dict[str, str]"
     _terminal_directive_applied: "bool"
+    # The text chunks since the turn read a background job's notice after its quiet end,
+    # None when it read none. A reply or a tool call takes the quiet end back
+    # (``leave_quiet_end``).
+    _held_after_job_notice: "list[Any] | None"
     _terminal_directive_kind: "str"
     _terminal_directive_refused: "bool"
     _terminal_directive_text: "str"
@@ -600,6 +612,7 @@ class _ChatTurn:
         _turn_actor: "str",
         _sound_automation: "bool | None",
         _live_sender_key: "str" = "",
+        _channel_replies: "frozenset[tuple[str, str, str]]" = frozenset(),
         _approval_opener: "str" = "",
         _outside_text: "bool" = False,
         regenerate_hint: "str",
@@ -661,6 +674,7 @@ class _ChatTurn:
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation
         self._live_sender_key = _live_sender_key
+        self._channel_replies = set(_channel_replies)
         self._approval_opener = _approval_opener
         self._vouched_sender = ""
         self._outside_text = _outside_text
@@ -733,6 +747,19 @@ class _ChatTurn:
         """Extend the open segment by *chunk* without copying what it already holds."""
         if chunk:
             self._assistant_parts.append(chunk)
+
+    def leave_quiet_end(self) -> None:
+        """Take back the turn's quiet end when a job notice read after it gets output.
+
+        With no output after the notice the quiet end stands: the model read the
+        notice and ended quietly again. A later quiet end counts anew.
+        """
+        if self._held_after_job_notice is None:
+            return
+        self._held_after_job_notice = None
+        self._terminal_directive_applied = False
+        self._terminal_directive_kind = ""
+        self._terminal_directive_text = ""
 
     @property
     def has_assistant_text(self) -> bool:

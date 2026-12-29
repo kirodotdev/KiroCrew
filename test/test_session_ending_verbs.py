@@ -857,6 +857,21 @@ class TestReplaySuppression:
             "re-anchor rather than stay silently amnesiac"
         )
 
+    @pytest.mark.parametrize("replay", [False, True])
+    @pytest.mark.asyncio
+    async def test_a_reset_that_replays_nothing_forgets_an_idle_trims_owed_seed(self, cfg, replay):
+        """The suppression is in memory; the seed's copy is on disk and must go with it."""
+        from kiro_crew.session_map import CONTEXT_CAP_SEED_FLAG
+
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        await mgr.get_or_create("k1")
+        mgr.release("k1")
+        mgr._session_map.set_flag("k1", CONTEXT_CAP_SEED_FLAG, True)
+
+        await mgr.discard_conversation("k1", replay=replay)
+
+        assert mgr._session_map.get_flag("k1", CONTEXT_CAP_SEED_FLAG) is replay
+
     @pytest.mark.asyncio
     async def test_a_later_replay_true_reset_clears_a_pending_suppression(self, cfg):
         """Two resets in a row must not leave the first one's intent standing."""

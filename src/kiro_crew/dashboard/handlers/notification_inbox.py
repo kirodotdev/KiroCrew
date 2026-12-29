@@ -319,12 +319,44 @@ def _ask_items(
     return items
 
 
+def _native_item(key: str, root: str, ts: float, info: Mapping[str, Any]) -> dict[str, Any]:
+    """The item of one native tool permission (*info*) that chat *key* waits on."""
+    request_id = str(info.get("request_id") or "")
+    request_mid = str(info.get("request_mid") or "")
+    answer: list[dict] | None = None
+    if not root and not _decided_in_its_chat(info, key):
+        path = f"/api/chat/slots/{quote(key, safe='')}/approve"
+        target = {"origin": "native", "request_id": request_id, "request_mid": request_mid}
+        answer = [
+            _action(APPROVE_ONCE, "POST", path, {"action": "approved", **target}),
+            _action(REJECT_ONCE, "POST", path, {"action": "rejected_once", **target}),
+        ]
+    return {
+        "id": f"native:{key}:{request_id}:{request_mid}",
+        "request_id": request_id,
+        "request_mid": request_mid,
+        "brief": _approval_brief(info.get("tool_purpose")),
+        "kind": KIND_APPROVAL,
+        "slot": key,
+        "ts": ts,
+        "title": _short(info.get("tool")),
+        "summary": _short(info.get("tool_purpose") or info.get("tool_input")),
+        # Its own request only: each of the others has an item of its own.
+        "payload": {
+            "origin": "native",
+            "approval": {name: value for name, value in info.items() if name != "more"},
+        },
+        "answer": answer,
+        "open": root or key,
+    }
+
+
 def _slot_items(
     rows: Iterable[Mapping[str, Any]], asked: set[str], dismissed: Collection[str] = ()
 ) -> list[dict[str, Any]]:
     """The items a slot list row says wait on the person.
 
-    Its work ledger's questions (:func:`_ask_items`), a native tool permission, an
+    Its work ledger's questions (:func:`_ask_items`), each open native tool permission, an
     ``[OPTIONS:]`` reply of an idle chat (the rule the dashboard's
     ``offeredReplyOptions`` applies), and one "open the chat" item for a wait only the
     chat can answer. A coordinator approval the row mirrors is listed
@@ -348,36 +380,13 @@ def _slot_items(
         root = str(row.get(crew_mode.WORKER_FIELD) or "")
         info = row.get("pending_approval_info")
         listed = False
-        if isinstance(info, Mapping) and info.get("origin") == "native" and info.get("request_mid"):
-            listed = True
-            request_id = str(info.get("request_id") or "")
-            request_mid = str(info.get("request_mid") or "")
-            answer: list[dict] | None = None
-            if not root and not _decided_in_its_chat(info, key):
-                path = f"/api/chat/slots/{quote(key, safe='')}/approve"
-                target = {"origin": "native", "request_id": request_id, "request_mid": request_mid}
-                answer = [
-                    _action(APPROVE_ONCE, "POST", path, {"action": "approved", **target}),
-                    _action(REJECT_ONCE, "POST", path, {"action": "rejected_once", **target}),
-                ]
-            items.append(
-                {
-                    "id": f"native:{key}:{request_id}:{request_mid}",
-                    "request_id": request_id,
-                    "request_mid": request_mid,
-                    "brief": _approval_brief(info.get("tool_purpose")),
-                    "kind": KIND_APPROVAL,
-                    "slot": key,
-                    "ts": ts,
-                    "title": _short(info.get("tool")),
-                    "summary": _short(info.get("tool_purpose") or info.get("tool_input")),
-                    "payload": {"origin": "native", "approval": dict(info)},
-                    "answer": answer,
-                    "open": root or key,
-                }
-            )
-        elif isinstance(info, Mapping) and info.get("origin") == "coordinator":
-            listed = True
+        # A chat may wait on several requests: ``more`` holds those after the first.
+        for request in [info, *(info.get("more") or [])] if isinstance(info, Mapping) else []:
+            if request.get("origin") == "native" and request.get("request_mid"):
+                listed = True
+                items.append(_native_item(key, root, ts, request))
+            elif request.get("origin") == "coordinator":
+                listed = True
         asks = _standing_asks(row, by_key)
         offered = _offered(row) if not root or root not in open_keys else []
         recorded = _ask_items(key, asks, offered, str(row.get("options_ts") or ""), dismissed)
@@ -768,7 +777,12 @@ async def build_items(state: Any, request: web.Request) -> list[dict[str, Any]]:
 
 
 async def api_notification_inbox(request: web.Request) -> web.Response:
-    """GET /api/notifications/inbox — every item waiting on the person."""
+    """GET /api/notifications/inbox — every item waiting on the person.
+
+    ``?whole=1`` waits until every saved chat is back after a restart, 8 s at most, then 409
+    ``session_loading``: for another Crew's bell, which rings for each item that its last
+    list did not hold.
+    """
     refused = _refusal(request)
     if refused is not None:
         return refused
@@ -776,6 +790,12 @@ async def api_notification_inbox(request: web.Request) -> web.Response:
 
     if not enabled():
         return web.json_response({"enabled": False, "items": []})
+    if request.query.get("whole") == "1":
+        from kiro_crew.dashboard import tab_waits
+
+        loading = await tab_waits.hold_for_every_chat(request.app["state"])
+        if loading is not None:
+            return loading
     items = await build_items(request.app["state"], request)
     # A note Do Not Disturb or a mute silenced is listed, so it is never lost, and
     # counted nowhere, as the bell counts it.

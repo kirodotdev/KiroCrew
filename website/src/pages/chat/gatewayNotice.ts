@@ -3,6 +3,7 @@ import type { ChatMessage } from '../../types'
 import { fmtList, fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isRetryNotice } from '../../lib/retryNotice'
+import { isGatewaySubagentCard } from '../../lib/subagentCompletion'
 import { isResumePress, opensTurn } from './RecoveryCard'
 import type { NoticeTone } from './NoticeCard'
 
@@ -168,6 +169,8 @@ const NOTICE_FAMILIES = {
   queue_removal_unsaved: { role: 'notice', card: 'notice', tone: 'warn' },
   program_wake_failed: { role: 'error', card: 'error' },
   background_job_memory_stopped: { role: 'notice', card: 'notice', tone: 'warn' },
+  chat_not_saved: { role: 'notice', card: 'notice', tone: 'warn' },
+  bot_chat_not_saved: { role: 'notice', card: 'notice', tone: 'warn' },
 } as const satisfies Record<string, Family>
 
 export type GatewayNoticeToken = keyof typeof NOTICE_FAMILIES
@@ -296,6 +299,8 @@ const COPY_KEY = {
   queue_removal_unsaved: 'pages.chat.gatewayNotice.queue_removal_unsaved',
   program_wake_failed: 'pages.chat.gatewayNotice.program_wake_failed',
   background_job_memory_stopped: 'pages.chat.gatewayNotice.background_job_memory_stopped',
+  chat_not_saved: 'pages.chat.gatewayNotice.chat_not_saved',
+  bot_chat_not_saved: 'pages.chat.gatewayNotice.bot_chat_not_saved',
 } as const satisfies Record<GatewayNoticeToken, string>
 
 /** Copy for a row whose args carry a recovery ordinal (`n` of `max`). */
@@ -768,6 +773,14 @@ const LEGACY: readonly Legacy[] = [
     token: 'queue_removal_unsaved',
   },
   {
+    re: /^New messages in this chat are not saved\. Start a new chat to write messages that are saved\.$/u,
+    token: 'chat_not_saved',
+  },
+  {
+    re: /^New messages in this chat are not saved\. Copy what you want to keep\.$/u,
+    token: 'bot_chat_not_saved',
+  },
+  {
     re: /^This bot failed your program's request \(ref: (?<ref>[^)]*)\) and won't retry\. Check what it already did, then have your program send it again\.$/u,
     token: 'program_wake_failed',
   },
@@ -1080,11 +1093,13 @@ type Outcome = 'answered' | 'failed' | 'pending'
  *   without settling: a message typed during the backoff is written at send
  *   time while the re-queued replay still runs, so it proves neither outcome.
  *
- * Other roles (tool, notice…) are transparent.
+ * Other roles (tool, notice…) are transparent, and so is a sub-agent card the
+ * gateway wrote (`isGatewaySubagentCard`), which is no reply.
  */
 function outcomeAfter(messages: readonly ChatMessage[], index: number): Outcome {
   for (let j = index + 1; j < messages.length; j++) {
     const row = messages[j]
+    if (isGatewaySubagentCard(row)) continue
     const r = row.role
     if (r === 'assistant' || r === 'streaming') return 'answered'
     if (r === 'user') return 'pending'
@@ -1126,6 +1141,7 @@ function resumedAfter(m: ChatMessage, messages: readonly ChatMessage[], index: n
   for (let j = newestAttempt(m, messages, index) + 1; j < messages.length; j++) {
     const row = messages[j]
     if (isResumePress(row)) return outcomeAfter(messages, j) === 'answered'
+    if (isGatewaySubagentCard(row)) continue
     if (row.role === 'assistant' || row.role === 'streaming' || row.role === 'error' || opensTurn(row)) return false
   }
   return false

@@ -53,6 +53,12 @@ def _key(label: bytes) -> bytes | None:
     return hmac.new(secret, label, hashlib.sha256).digest()
 
 
+def key_readable() -> bool:
+    """Whether this process holds the persisted signing key, so :func:`event_follows` can
+    tell a signed event from one that is not. With no key, every answer is None. Blocking."""
+    return _key(_MAC_LABEL) is not None
+
+
 def _digest(key: bytes, said: list[Any]) -> str:
     signed = json.dumps(said, separators=(",", ":"), ensure_ascii=False)
     return hmac.new(key, signed.encode(), hashlib.sha256).hexdigest()

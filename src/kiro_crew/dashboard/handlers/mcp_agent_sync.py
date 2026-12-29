@@ -326,7 +326,7 @@ async def _builtin_apply_refusal(
 
     Taken for the whole request before the apply's Phase 1, which uninstalls companion
     packages ahead of every scope write. The off test is the one Phase 2 applies (an
-    absent ``kirocrew`` means on), and it counts only a change that turns the server
+    absent ``kirocrew`` turns nothing off), and it counts only a change that turns the server
     off: the table sends a row's current presence with every edit, so a built-in the
     store already mutes keeps its tool and Globals edits. That store read is taken only
     for a built-in name, under *lock*, the MCP config file lock the caller holds for its
@@ -417,6 +417,23 @@ def _page_withholds_grant(
         and not mcp_entry_installs_server(crew_entry)
     )
     return placeholder, False
+
+
+async def _rebuild_for_ask_lists(names: Iterable[str]) -> None:
+    """Rebuild the agent specs when a server just switched on has tools set to Ask.
+
+    Its other tools are granted by name, and switching it off dropped those grants. Only
+    the rebuild knows them (``mcp_sources.sync_shared_server_refs``). Run it with no
+    config lock held; a failed one is logged, and those tools ask until the next.
+    """
+    from kiro_crew.dashboard.handlers._shared import rebuild_agent_spec
+    from kiro_crew.mcp_provenance import ask_tools
+
+    def _rebuild() -> None:
+        if any(ask_tools(_get_kirocrew_entry(name)) is not None for name in names):
+            rebuild_agent_spec("MCP server switched on")
+
+    await asyncio.to_thread(_rebuild)
 
 
 def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = False) -> bool:

@@ -243,6 +243,12 @@ def _slack_v2_at_start() -> bool:
     return preview_at_start()
 
 
+def _wecom_v2_at_start() -> bool:
+    from kiro_crew.channel_host import boot
+
+    return "wecom_v2" in boot.started_previews
+
+
 def _mcp_events_at_start() -> bool:
     from kiro_crew.channel_host.auto_boot import preview_at_start
 
@@ -274,7 +280,10 @@ async def api_status(request: web.Request) -> web.Response:
     # loop (JSONL + sqlite COUNT under the vector store lock, and a crons.json
     # parse) — the freeze class no-blocking-call-on-event-loop guards against.
     data = await cached_status_snapshot(state)
-    static_info = _get_static_system_info()
+    # Off-loop until it is cached: the first read starts two ``sysctl`` children on macOS.
+    static_info = _STATIC_SYSTEM_INFO
+    if static_info is None:
+        static_info = await asyncio.to_thread(_get_static_system_info)
     if state._owner_hash is not None:
         owner_hash = state._owner_hash
     else:
@@ -317,6 +326,8 @@ async def api_status(request: web.Request) -> web.Response:
             # The slack_v2 switch as this gateway read it at start (off while
             # mcp_events, which it requires, was off).
             "slack_v2_at_start": _slack_v2_at_start(),
+            # The wecom_v2 switch as this gateway read it at start.
+            "wecom_v2_at_start": _wecom_v2_at_start(),
             # The mcp_events switch as this gateway read it at start.
             "mcp_events_at_start": _mcp_events_at_start(),
             # Whether this gateway runs bot messaging, which it starts at start only.

@@ -646,6 +646,16 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "Other pull requests (github_pull_request only) this watch also "
                         "waits on. "
                     ),
+                    "deliver": {
+                        "type": "string",
+                        "enum": ["events"],
+                        "description": (
+                            '"events": no monitor loop; each change of a GitHub pull '
+                            "request wakes this chat once, with wake_instructions as the "
+                            "text, when MCP event subscriptions are on. objective is not "
+                            "used; budgets, wake_on_terminal and also_wake_on are refused."
+                        ),
+                    },
                 },
                 "required": ["kind", "target", "objective"],
             },

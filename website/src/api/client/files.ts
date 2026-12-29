@@ -272,7 +272,7 @@ export function createFilesEndpoints({ post, put, del, j, jfetch: fetch, checkSe
      *  in, most recent first. Each `path` is accepted by the status/log routes.
      *  `listed` counts the agent rows shown and `omitted` the ones past the cap.
      *  `incomplete` means bounded tool-path tracking may have missed repositories. */
-    projectGitRepos: (slot: string) => fetch('/api/project/git/repos?slot=' + encodeURIComponent(slot)).then(j) as Promise<{ repos: { path: string; source: 'project' | 'agent' }[]; omitted: number; listed: number; incomplete: boolean }>,
+    projectGitRepos: (slot: string, signal?: AbortSignal) => fetch('/api/project/git/repos?slot=' + encodeURIComponent(slot), signal ? { signal } : undefined).then(j) as Promise<{ repos: { path: string; source: 'project' | 'agent' }[]; omitted: number; listed: number; incomplete: boolean }>,
     /** `dir` lists one project-relative folder (one the whole listing named in
      *  `truncatedDirectories`) instead of the whole tree; its paths stay project-relative. */
     // One level per request (`shallow=1`): the folders inside come back in

@@ -191,7 +191,8 @@ describe('ChatEmbedHideKey', () => {
 
   /** Type-check `code` as a module beside chatEmbedHide.ts; returns the errors. */
   function typeErrors(code: string): string[] {
-    const probe = path.join(sdkDir, '__hide_probe__.ts')
+    // As the compiler spells a path, on Windows too.
+    const probe = path.join(sdkDir, '__hide_probe__.ts').split(path.sep).join('/')
     const options: ts.CompilerOptions = { strict: true, noEmit: true, target: ts.ScriptTarget.ES2020, lib: ['lib.es2020.d.ts'], types: [] }
     const host = ts.createCompilerHost(options)
     const getSourceFile = host.getSourceFile.bind(host)

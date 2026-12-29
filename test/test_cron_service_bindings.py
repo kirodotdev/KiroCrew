@@ -134,6 +134,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_reset_and_kill_once": ("function", True, "3b055aa25104", "run_kill"),
     "_reset_fingerprint": ("function", False, "b60c5fea256e", "store_sync"),
     "_run_claimed_manual": ("function", True, "e89a271c4853", "run_registry"),
+    # The wait of an app's job for its app, which the run begins with.
+    "_once_its_app_is_up": ("function", True, "322e26912167", "run_execution"),
     "_run_job_isolated": ("function", True, "3e2c7932e9d5", "run_execution"),
     "_run_session_keys": ("function", False, "abecf674945c", "run_registry"),
     "_save": ("function", False, "ce13e6013574", "store_sync"),
@@ -151,9 +153,9 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_spawn_in_flight": ("function", False, "57a0bf994fdd", "run_kill"),
     "_store_extra": ("data", False, "", ""),
     "_store_version": ("data", False, "", ""),
-    "_sync": ("function", False, "b60c5fea256e", "store_sync"),
+    "_sync": ("function", False, "ef337dbe8a0e", "store_sync"),
     "_sync_for_write": ("function", False, "b60c5fea256e", "store_sync"),
-    "_synced_snapshot": ("function", False, "230c35765504", "store_sync"),
+    "_synced_snapshot": ("function", False, "458a53442059", "store_sync"),
     "_tick_scan_locked": ("function", False, "20629d2361f6", "wake_timer"),
     "_unack_job_locked": ("function", False, "6bfa9f8fda21", "job_writes"),
     "_unknown_fields": ("data", False, "", ""),
@@ -194,7 +196,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "claims_held": ("function", False, "a6632a57e602", "run_registry"),
     "_claims_held": ("data", False, "", ""),
     "list_jobs": ("function", False, "767f787d6393", "store_sync"),
-    "list_jobs_async": ("function", True, "9e36ff72997b", "store_sync"),
+    "list_jobs_async": ("function", True, "08c660480f54", "store_sync"),
     "owner_keys_async": ("function", True, "67a56d539800", "job_ownership"),
     "raise_if_store_unreadable": ("function", False, "b60c5fea256e", "store_sync"),
     "record_continued_run_async": ("function", True, "e4b0fba48e82", "job_writes"),
@@ -221,6 +223,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "set_interrupt_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_refresh_callback": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_run_ending_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
+    "set_app_starter": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_timeout_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     # The save's rising-edge auto-pause notice callback, per-service like the
     # timeout and interrupt alerts.

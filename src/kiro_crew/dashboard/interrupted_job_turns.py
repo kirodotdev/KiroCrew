@@ -13,13 +13,19 @@ So Kiro Crew starts one hidden turn there instead, that names the jobs:
   disk once the event loop holds the turns, before it wakes anyone, so no chat is woken
   twice and a stop in between keeps them.
 
+Once a stop has begun (:func:`_stop_began`), the gateway starts no such turn and takes no
+wake record: the stop's record, or the one the start had not read, gives them to the next
+start.
+
 A turn promised here and not started yet when the gateway stops (:func:`_owed`) goes to
 the next start the same way: the engine often gets the same stop signal and ends first.
 So does one the stop cuts (:func:`saved_cut_wakes`): only its text names the jobs.
 
 A stop and start of the same build and a killed gateway start no turn, as for a chat cut
 mid-turn (``restart_resume.record_resumes``). The chat's next message then reads KAS's own
-notice, which KAS sends as it loads the session.
+notice, which KAS sends as it loads the session. A turn an earlier stop left to a start that
+was itself stopped before it gave it is judged by that earlier stop (``Owed.since``), as the
+chats of the restart's records are (``restart_resume._carry_over``).
 
 Contract: ``docs/system-specs/modules/acp-client.md``, "KAS background jobs and the turn
 KAS starts".
@@ -38,8 +44,9 @@ from typing import Any, Iterable, NamedTuple
 
 from kiro_crew import kept_grants
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.dashboard import approval_news
 from kiro_crew.dashboard import background_tasks as dash_bt
-from kiro_crew.dashboard import restart_resume
+from kiro_crew.dashboard import owed_tabs, restart_resume
 
 logger = logging.getLogger(__name__)
 
@@ -98,12 +105,16 @@ class Owed(NamedTuple):
     cut: bool = False
     #: How many older jobs were left out of *jobs*.
     more: int = 0
+    #: When the stop came that left it to this start; 0 for one this gateway came to owe.
+    since: float = 0.0
 
 
-def _owe(jobs: list[Job], turns: int = 0, *, cut: bool = False, more: int = 0) -> Owed:
+def _owe(
+    jobs: list[Job], turns: int = 0, *, cut: bool = False, more: int = 0, since: float = 0.0
+) -> Owed:
     """An :class:`Owed` that keeps the newest :data:`_NAMED_MAX` of *jobs* and counts the rest."""
     left_out = max(0, len(jobs) - _NAMED_MAX) + max(0, more)
-    return Owed(jobs[-_NAMED_MAX:], turns, cut, min(left_out, _MORE_MAX))
+    return Owed(jobs[-_NAMED_MAX:], turns, cut, min(left_out, _MORE_MAX), since)
 
 
 def _named(jobs: Iterable[tuple[Any, Any]]) -> list[Job]:
@@ -191,6 +202,11 @@ def _owed(state: Any) -> dict[str, Owed]:
     return owed
 
 
+def _stop_began(state: Any) -> bool:
+    """Whether :func:`record_stop` has begun: the gateway ends after it."""
+    return dash_bt._registry(state).get("stop_began") is True
+
+
 async def saved_cut_wakes(state: Any) -> frozenset[str]:
     """The chats whose cut turn the last :func:`record_stop` saved for the next start.
 
@@ -246,7 +262,7 @@ async def wake(state: Any, slot_keys: list[str], *, after_start: bool = False) -
             woken = turns_on and await _wake_one(state, slot_key, after_start)
         except Exception:  # noqa: BLE001 -- one chat's failure is not the others'
             logger.warning("interrupted jobs: no turn in %s", slot_key, exc_info=True)
-        if woken or not app_is_stopping(state):
+        if woken or not (app_is_stopping(state) or _stop_began(state)):
             _owed(state).pop(slot_key, None)
         started += woken
     return started
@@ -265,9 +281,10 @@ async def _wake_one(state: Any, slot_key: str, after_start: bool) -> bool:
     await load_window_off_loop(slot)
     # No await from here to the dispatch: a message sent meanwhile holds the chat already.
     owed = _owed(state).get(slot_key, Owed([]))
-    jobs, turns, cut, more = owed
+    jobs, turns, cut, more = owed[:4]
     if (
-        not jobs  # another wake, or the stop's record, took the turn over
+        not jobs  # another wake took the turn over
+        or _stop_began(state)  # the stop's record gives it to the next start
         or state._slots.get(slot_key) is not slot
         or not may_start(slot)
         or slot._turns_started > turns
@@ -350,11 +367,13 @@ def _waiting_chats(state: Any) -> dict[str, Owed]:
         slot = state._slots.get(slot_key)
         if slot is None:
             # Not restored yet, or closed since: the next start sees which.
-            keep = not state.startup_tabs_rebuilt.is_set()
+            keep = not state.startup_tabs_rebuilt.is_set() or owed_tabs.may_come_back(
+                state, slot_key
+            )
         else:
             keep = may_start(slot) and slot._turns_started <= owed.turns
         if owed.jobs and keep:
-            out[slot_key] = _owe(owed.jobs, cut=owed.cut, more=owed.more)
+            out[slot_key] = _owe(owed.jobs, cut=owed.cut, more=owed.more, since=owed.since)
     for slot_key, session_id in dash_bt._registry(state)["sid_by_slot"].items():
         if provider_for_session(session_id) is not None:
             continue  # a cron or sub-agent run reads these jobs itself
@@ -371,6 +390,14 @@ def _waiting_chats(state: Any) -> dict[str, Owed]:
     return out
 
 
+def _last_stop_unread(state: Any) -> bool:
+    """Whether this start has yet to take the last stop's file and record: it reads them, or
+    it serves already and the step that reads them has not begun."""
+    return getattr(state, "_interrupted_restore_pending", False) is True or (
+        owed_tabs.expected(state) and state.kas_workflow_hooks_task is None
+    )
+
+
 async def record_stop(state: Any, *, restart: bool) -> None:
     """End the running jobs, tell their chats, and keep both for the next start.
 
@@ -379,11 +406,16 @@ async def record_stop(state: Any, *, restart: bool) -> None:
     :func:`saved_cut_wakes`), which keeps the notice rows. *restart*: a planned restart,
     after which the idle chats get a turn; else only a start of another build gives them
     one. Bounded; never raises.
+
+    Every caller calls it past its last refusal, so the gateway ends after it: from its
+    start no turn owed here starts in this gateway and no wake record is taken
+    (:func:`_stop_began`), and the owed turns stay for a stop that overlaps this one.
     """
     if state is None:
         return
     reg = dash_bt._registry(state)
     reg["cut_wakes_saved"] = None
+    reg["stop_began"] = True
     try:
         # Read first: the stop ends the rows, and which senders wrote in a chat is known
         # only to this process.
@@ -392,10 +424,13 @@ async def record_stop(state: Any, *, restart: bool) -> None:
         # Not before this start has read the last stop's file and record: that would
         # erase them. shortcut: jobs interrupted in that short window are not saved;
         # merge them into the old file if a stop that early ever matters.
-        if getattr(state, "_interrupted_restore_pending", False):
+        # Read before the first await: a start that reads them meanwhile takes nothing now.
+        unread = _last_stop_unread(state)
+        # The open approval cards end with the gateway too. A chat in *waiting* hears of its
+        # own in the turn it gets here.
+        await approval_news.record_stop(state, restart=restart, woken=waiting)
+        if unread:
             return
-        # The next start owns these turns now: a wake still under way starts none.
-        _owed(state).clear()
         # Read on the loop, written off it. Each chat's turn is read here too: a later
         # one may start while the record is written, and before the chats the stop cuts
         # are recorded.
@@ -427,6 +462,8 @@ def _record_body(waiting: dict[str, Owed], restart: bool) -> dict[str, Any] | No
     size = 0
     for slot_key, owed in waiting.items():
         chat = {"jobs": [list(job) for job in owed.jobs], "more": owed.more, "cut": owed.cut}
+        if owed.since:
+            chat["since"] = owed.since
         size += len(json.dumps([slot_key, chat]))
         if size > _RECORD_CHARS_MAX:
             logger.warning(
@@ -471,9 +508,14 @@ def _owed_of(chat: Any) -> Owed | None:
         return None
     if not all(isinstance(job, list) and len(job) == 2 for job in chat["jobs"]):
         return None
-    more = chat.get("more")
+    more, since = chat.get("more"), chat.get("since")
     jobs = _named((job[0], job[1]) for job in chat["jobs"])
-    owed = _owe(jobs, cut=chat.get("cut") is True, more=more if type(more) is int else 0)
+    owed = _owe(
+        jobs,
+        cut=chat.get("cut") is True,
+        more=more if type(more) is int else 0,
+        since=since if type(since) is float else 0.0,
+    )
     return owed if owed.jobs else None
 
 
@@ -481,7 +523,8 @@ def _read_wakes() -> tuple[dict[str, Owed], str, bool]:
     """The record's turns, its id, and whether this start may wake them. BLOCKING.
 
     Read under :data:`_disk`; ``({}, "", False)`` when there is no valid record. None
-    when this start may not resume the stop's chats (``restart_resume.record_resumes``).
+    when this start may not resume the stop's chats (``restart_resume.record_resumes``),
+    but for the ones an earlier stop had left to the start this stop ended (``Owed.since``).
     """
     with _disk:
         body = kept_grants.read_record(kept_grants.INTERRUPTED_WAKES_RECORD, _RECORD_KIND)
@@ -503,7 +546,12 @@ def _read_wakes() -> tuple[dict[str, Owed], str, bool]:
         for slot_key, chat in chats.items()
         if isinstance(slot_key, str) and (entry := _owed_of(chat)) is not None
     }
-    return owed, record_id, resumes
+    woken = {
+        slot_key: entry._replace(since=entry.since or float(at))
+        for slot_key, entry in owed.items()
+        if (restart_resume.record_resumes(entry.since) if entry.since else resumes)
+    }
+    return woken or owed, record_id, bool(woken) or (resumes and not owed)
 
 
 def _drop(record_id: str) -> bool:
@@ -578,27 +626,42 @@ def wake_after_start(state: Any, owed: dict[str, Owed], record_id: str) -> None:
     """Wake the chats :func:`take_wake` returned, once this start can run a turn.
 
     From here a stop saves them again (:func:`record_stop`), so the record they came in
-    is removed before the first is woken.
+    is removed before the first is woken. Once a stop has begun it wakes none and the
+    record stays for the next start; a later stop still saves them.
     """
     if owed:
         _owed(state).update(owed)
-        dash_bt._spawn(state, _wake_when_ready(state, list(owed), record_id))
+        if not _stop_began(state):
+            dash_bt._spawn(state, _wake_when_ready(state, list(owed), record_id))
+
+
+async def _until_back(state: Any, slot_keys: list[str]) -> None:
+    """Wait until the restore of the saved chats is done with each of *slot_keys*.
+
+    One whose file gave no answer is read once more, after the others are back
+    (``owed_tabs.until_settled``). Bounded: a channel pass that never completes, or a file
+    that never answers, holds back only its own chats.
+    """
+    from kiro_crew.dashboard.state import _SLOT_LIST_PARTIAL_DEADLINE_S
+
+    waits = [asyncio.ensure_future(state.startup_tabs_rebuilt.wait())]
+    waits += [asyncio.ensure_future(owed_tabs.until_settled(state, key)) for key in slot_keys]
+    try:
+        _done, late = await asyncio.wait(waits, timeout=_SLOT_LIST_PARTIAL_DEADLINE_S)
+    finally:
+        for wait in waits:
+            wait.cancel()
+    if late:
+        logger.warning("interrupted jobs: waking the chats restored so far")
 
 
 async def _wake_when_ready(state: Any, slot_keys: list[str], record_id: str) -> None:
     from kiro_crew.dashboard.chat_resume_all import _memory_preparation_settled
-    from kiro_crew.dashboard.state import _SLOT_LIST_PARTIAL_DEADLINE_S
     from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
 
     try:
-        # Neither wait below covers the restore of the open tabs. Bounded: a channel pass
-        # that never completes holds back only its own chats.
-        try:
-            await asyncio.wait_for(
-                state.startup_tabs_rebuilt.wait(), timeout=_SLOT_LIST_PARTIAL_DEADLINE_S
-            )
-        except asyncio.TimeoutError:
-            logger.warning("interrupted jobs: waking the chats restored so far")
+        # Neither wait below covers the restore of the open tabs.
+        await _until_back(state, slot_keys)
         # After the restore, which reads the record for its budget (:func:`pending_wake_names`).
         if not await asyncio.to_thread(_drop, record_id):
             # Left on the disk, the record would wake them again at the next start.

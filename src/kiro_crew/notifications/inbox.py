@@ -46,8 +46,9 @@ INBOX_HELD = "held"
 #: On a note stored while the setting was off: it waits on the person. Nothing reads it
 #: while the setting stays off; turning it on then lists what was already waiting.
 WAITS_FIELD = "waits"
-#: On a waiting note its producer marked ``dnd_exempt``: it asks now, or a chat failed. A hub
-#: that lists this crew's inbox reads it to let the note through its own Do Not Disturb.
+#: On a note its producer marked ``dnd_exempt`` (it asks now, or a chat failed) or urgent, so
+#: whatever priority the person gave its channel. A hub that lists this crew's inbox or shows
+#: its pane reads it to let the note through its own Do Not Disturb.
 ASKS_NOW_FIELD = "asks_now"
 #: The priority a note had before the rule changed it: a held note made passive, or a
 #: waiting one raised to ``default``. Alerts read ``priority``; what the note is with the
@@ -127,7 +128,7 @@ def stamp(
         or channel_critical
         or note.get("priority") == "critical"
     )
-    if dnd_exempt:
+    if dnd_exempt or urgent:
         note[ASKS_NOW_FIELD] = True
     if not on:
         # A choice its chat lists by itself while it is live (``offers_choices``) needs no

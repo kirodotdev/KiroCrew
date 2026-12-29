@@ -246,7 +246,7 @@ _BASE_NAMES = frozenset("""
         redact_for_display redact_log_via_context
         redact_via_context reflow_and_label_glued_option_marker refresh_materialized_agents
         refresh_tag_grants_cache refusal_card_text refusal_for_command_off_loop
-        refuse_stale_switch register_guarded_history_write register_images_off_loop
+        refuse_stale_switch register_images_off_loop
         register_widgets_off_loop remember_slack_options reproject_claimed_session
         resolve_agent_bindings resolve_board_tags resolve_credential_tool_hint
         resolve_effective_model resolve_linked_approval resolve_pin_spelling
@@ -513,6 +513,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_turn_actor",
         "_sound_automation",
         "_live_sender_key",
+        "_channel_replies",
         "_approval_opener",
         "_outside_text",
         "_agent_started",
@@ -523,6 +524,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_current_message",
         "_queued_entries",
         "_router_marker",
+        "_capped_request",
     ]
     assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in list(sig.parameters.values())[4:])
     assert inspect.iscoroutinefunction(cr._run_chat)
@@ -1189,6 +1191,7 @@ def test_the_capture_scan_flags_what_an_owner_evaluates_when_it_loads() -> None:
     assert {"sel", "save_slot_off_loop"} & captured == set()
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_chat_runner_composition_contract")
 def test_no_owner_captures_a_name_tests_rebind_on_the_runner() -> None:
     """The contract the composition stands for, derived from the tests: an owner
     that imported, defaulted or evaluated a rebound name when it loaded would keep
@@ -1338,6 +1341,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/account_identity.py",
         "dashboard/chat_turn/approval_defer.py",
         "dashboard/chat_turn/background_compaction.py",
+        "dashboard/chat_turn/context_cap.py",
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/mcp_session.py",
         "dashboard/chat_turn/prompt_assembly.py",
@@ -1360,6 +1364,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     ),
     r"\.(?:turn_)?running\b": (
         "dashboard/chat_turn/agent_started.py",
+        "dashboard/chat_turn/context_cap.py",
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/queue_cycle.py",
         "dashboard/chat_turn/queue_drain.py",

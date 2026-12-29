@@ -187,6 +187,7 @@ from kiro_crew.cron_service.store import (  # noqa: F401 -- re-exported
     _STORE_VERSION,
     CronPendingMismatch,
     CronStoreBusy,
+    CronStoreHeld,
     CronStoreUnreadable,
     StoreDocument,
     UnknownFields,
@@ -269,8 +270,8 @@ def cron_owner_matches(job_owner: str, target: str) -> bool:
 
     Non-cron owners compare exactly: they have one spelling each, and loosening
     them would let one session's key reach another's jobs. The MCP ownership gate
-    (``_owned_by``) stays exact equality; this only decides what a RETIRED
-    principal's cleanup may release.
+    (``_owned_by``) stays exact equality but for a run beside its job's chat;
+    this only decides what a RETIRED principal's cleanup may release.
     """
     if job_owner == target:
         return True
@@ -633,6 +634,11 @@ class CronService:
         # _save consults it so a degraded-to-empty job list is never persisted
         # over a store that still holds records — see _save's refusal.
         self._load_failed: bool = False
+        # Set at the first hold another program puts on the store that _sync's read
+        # sees, cleared once a read confirms the cache or a load installs its jobs:
+        # raise_if_store_unreadable refuses meanwhile, as the latch does, with
+        # CronStoreHeld.
+        self._read_held: bool = False
         # Set while a loop-stall breaker pass is pending: each pass sets it, and a
         # marker sweep that runs to its end clears it, unless it kept a marker while
         # the store could not be read or whose job lacks the park that run's cut
@@ -700,6 +706,8 @@ class CronService:
         # job in the folder its manifest names on install. None during gateway
         # startup and in processes that do not own ``cron_folders.json``.
         self.folder_creator: Callable[[str], Awaitable[tuple[str, str | None]]] | None = None
+        # What starts the app that owns a job, before its run begins (set_app_starter).
+        self._app_starter: Callable[[str], Awaitable[bool] | None] | None = None
         # The gateway's failure alert for a run its deadline ended (set_timeout_alert),
         # and the alerts in flight: the loop keeps only weak references to tasks.
         self._timeout_alert: Callable[[CronJob, str], Coroutine[Any, Any, None]] | None = None
@@ -842,6 +850,7 @@ class CronService:
     run_trigger = _run_registry.run_trigger
     run_teardown = _run_registry.run_teardown
     set_refresh_callback = _run_registry.set_refresh_callback
+    set_app_starter = _run_registry.set_app_starter
     set_timeout_alert = _run_registry.set_timeout_alert
     set_changed_script_alert = _run_registry.set_changed_script_alert
     set_run_ending_alert = _run_registry.set_run_ending_alert
@@ -856,6 +865,7 @@ class CronService:
     _tick_scan_locked = _wake_timer._tick_scan_locked
     _on_timer = _wake_timer._on_timer
     # Running one job: ``kiro_crew.cron_service.service.run_execution``.
+    _once_its_app_is_up = _run_execution._once_its_app_is_up
     _run_job_isolated = _run_execution._run_job_isolated
     _execute_with_timeout = _run_execution._execute_with_timeout
     _alert_timeout = _run_execution._alert_timeout
