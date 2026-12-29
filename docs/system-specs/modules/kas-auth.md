@@ -1242,7 +1242,7 @@ processes without refusing the send.
 - **Sign out** (`POST /api/kas-login/logout`, or `kirocrew kas logout`) deletes
   every slot. A Google or GitHub sign-in made in the browser is then revoked at the
   sign-in service (`POST {host}/logout` `{refreshToken}`,
-  `KasLoginService._revoke_social`), with the token the delete returned. One made with a
+  `portal.revoke_sign_in`), with the token the delete returned. One made with a
   code never is: it can share its session with the browser page that approved it, so
   revoking it would also end the person's Kiro website sign-in in that browser and every
   other machine approved from it. A browser sign-in has its own session.

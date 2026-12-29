@@ -142,7 +142,7 @@ async def test_a_sign_out_revokes_once_and_ignores_the_answer(tmp_path, social, 
 
 @pytest.mark.asyncio
 async def test_a_slow_service_never_holds_the_sign_out(tmp_path, social, monkeypatch, caplog):
-    monkeypatch.setattr(service_mod, "REVOKE_TIMEOUT", aiohttp.ClientTimeout(total=0.05))
+    monkeypatch.setattr(portal, "REVOKE_TIMEOUT", aiohttp.ClientTimeout(total=0.05))
     social.release.clear()
     store = TokenStore(tmp_path)
     store.save(_token())
@@ -335,7 +335,7 @@ async def test_the_proxy_is_looked_up_off_the_event_loop(tmp_path, social, monke
     def _lookup(url: str) -> None:
         threads.append(threading.get_ident())
 
-    monkeypatch.setattr(service_mod, "resolve_proxy", _lookup)
+    monkeypatch.setattr(portal, "resolve_proxy", _lookup)
     store = TokenStore(tmp_path)
     store.save(_token())
     await _sign_out(store)
@@ -348,11 +348,11 @@ def test_the_shell_command_waits_for_the_call(tmp_path, monkeypatch):
 
     done: list[str] = []
 
-    async def _slow(self, refresh_token: str) -> None:
+    async def _slow(session, refresh_token: str) -> None:
         await asyncio.sleep(0)
         done.append(refresh_token)
 
-    monkeypatch.setattr(KasLoginService, "_revoke_social", _slow)
+    monkeypatch.setattr(portal, "revoke_sign_in", _slow)
     store = TokenStore(tmp_path)
     store.save(_token())
     asyncio.run(shell_sign_out(KasLoginService(store), "social"))

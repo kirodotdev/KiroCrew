@@ -67,10 +67,6 @@ _HEADERS = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
 # the count, so only a sustained outage crosses it.
 MAX_POLL_TRANSPORT_FAILURES = 3
 
-# The whole time a sign-out's revoke call may take. The local sign-out is already
-# done by then, so this only bounds a shell command's or a shutdown's wait for it.
-REVOKE_TIMEOUT = aiohttp.ClientTimeout(total=5)
-
 # How long an approved company sign-in that lists several Kiro profiles waits for
 # the user to pick one, capped by the approved token's own expiry.
 PROFILE_CHOICE_WAIT = timedelta(minutes=10)
@@ -1920,7 +1916,7 @@ class KasLoginService:
         and is refused (``SignedOutDuringLoginError``).
 
         A Google or GitHub sign-in made in the browser is then also revoked at the
-        sign-in service (:meth:`_revoke_social`), in a task this does not wait for;
+        sign-in service (:func:`portal.revoke_sign_in`), in a task this does not wait for;
         :meth:`close` does. One made with a code, or stored before the mark existed, is
         only deleted (:data:`portal.BROWSER_SIGN_IN_EXTRA_KEY`).
         """
@@ -1964,37 +1960,14 @@ class KasLoginService:
                     and isinstance(social.extra, dict)
                     and social.extra.get(portal.BROWSER_SIGN_IN_EXTRA_KEY) is True
                 ):
-                    task = asyncio.create_task(self._revoke_social(social.refresh_token))
+                    session = await self._http()
+                    task = asyncio.create_task(portal.revoke_sign_in(session, social.refresh_token))
                     self._revokes.add(task)
                     task.add_done_callback(self._revokes.discard)
             # Nothing may resolve after a sign-out. A slot that survived is a
             # failure to sign out, not a detail.
             if await asyncio.to_thread(self._store.resolve) is not None:
                 raise TokenStoreError("a stored Kiro identity survived sign-out")
-
-    async def _revoke_social(self, refresh_token: str) -> None:
-        """Ask the sign-in service to revoke a signed-out browser sign-in.
-
-        Best effort: the local sign-out is done, so a failure is only logged, and
-        never with the token.
-        """
-        url = f"{social_service_url()}/logout"
-        try:
-            session = await self._http()
-            # Off the loop: on Windows it reads the registry.
-            proxy = await asyncio.to_thread(resolve_proxy, url)
-            async with session.post(
-                url,
-                json={"refreshToken": refresh_token},
-                headers=_HEADERS,
-                proxy=proxy,
-                timeout=REVOKE_TIMEOUT,
-                allow_redirects=False,  # the token goes to this host only
-            ) as resp:
-                if not 200 <= resp.status < 300:
-                    logger.warning("sign-out revoke answered HTTP %s", resp.status)
-        except Exception as err:  # noqa: BLE001 - signed out already, whatever failed
-            logger.warning("sign-out revoke failed: %s", type(err).__name__)
 
     def _drop_records(self, login_id: str) -> _PendingKind | None:
         """Remove every per-login record (caller holds ``self._lock``); returns the entry.

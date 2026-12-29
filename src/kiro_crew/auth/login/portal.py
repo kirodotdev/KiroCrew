@@ -64,6 +64,10 @@ _T = TypeVar("_T")
 #: its session with the browser page that approved it. Renewals keep it; it is never sent.
 BROWSER_SIGN_IN_EXTRA_KEY = "browser_sign_in"
 
+# The whole time a sign-out's revoke call may take. The local sign-out is already
+# done by then, so this only bounds a shell command's or a shutdown's wait for it.
+REVOKE_TIMEOUT = aiohttp.ClientTimeout(total=5)
+
 # The tab's answer once the code exchange has run. Fixed words: the exchange error
 # can carry the auth service's response body, which never reaches the page.
 _SIGNED_IN_PAGE = (
@@ -345,6 +349,30 @@ async def exchange_code(
         profile_arn=profile_arn,
         extra={BROWSER_SIGN_IN_EXTRA_KEY: True},
     )
+
+
+async def revoke_sign_in(session: aiohttp.ClientSession, refresh_token: str) -> None:
+    """Ask the sign-in service to revoke a signed-out browser sign-in.
+
+    Best effort: the local sign-out is done, so a failure is only logged, and
+    never with the token.
+    """
+    url = f"{social_service_url()}/logout"
+    try:
+        # Off the loop: on Windows it reads the registry.
+        proxy = await asyncio.to_thread(resolve_proxy, url)
+        async with session.post(
+            url,
+            json={"refreshToken": refresh_token},
+            headers=_HEADERS,
+            proxy=proxy,
+            timeout=REVOKE_TIMEOUT,
+            allow_redirects=False,  # the token goes to this host only
+        ) as resp:
+            if not 200 <= resp.status < 300:
+                logger.warning("sign-out revoke answered HTTP %s", resp.status)
+    except Exception as err:  # noqa: BLE001 - signed out already, whatever failed
+        logger.warning("sign-out revoke failed: %s", type(err).__name__)
 
 
 async def wait_for_callback(
