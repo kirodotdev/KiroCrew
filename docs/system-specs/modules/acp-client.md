@@ -2817,7 +2817,9 @@ reloaded one over. Measured:
 `test/fixtures/acp_frames/kas/mcp-live-apply-live.jsonl`,
 `mcp-live-remove-live.jsonl`. The decision and the mark are the dashboard's
 (`docs/architecture/mcp.md`, "Live reconcile"); the apply runs at the session's
-next turn boundary under the shared-turn claim, never mid-turn. Both start
+next turn boundary under the shared-turn claim, never mid-turn, and not while a
+background job holds the session (`background_tasks.provider_jobs_held`): that turn
+runs on the set the session has and the mark stays set for the next one. Both start
 paths record on the handle `mcp_projection_fingerprint`, a digest of the MCP set
 the request carried and of the Crew-side state only a sent load applies (the
 projection with its Crew-only keys, among them the settings stamp's

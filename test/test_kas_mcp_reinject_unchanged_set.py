@@ -528,3 +528,48 @@ class TestTheNativeFiles:
         first = self._stamp(tmp_path, monkeypatch, {"command": "/usr/bin/inherited"})
         second = self._stamp(tmp_path, monkeypatch, {"command": "/usr/bin/inherited"})
         assert first == second
+
+
+@pytest.mark.asyncio
+async def test_a_running_background_job_keeps_its_session_until_it_ended(monkeypatch) -> None:
+    """``session/close`` stops the session's background jobs, so a message typed after
+    an MCP change runs on the resident session while a job runs or its wake may still
+    come. The change is applied at the first turn after that."""
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    store = bt.BackgroundTaskStore()
+    monkeypatch.setattr(bt, "STORE", store)
+    provider, sent, _batch = _session(monkeypatch)
+    resident = provider._handle
+    store.upsert(_SID, bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+
+    await _reinject(provider)
+    await provider.apply_pending_mcp_reinjection()  # a second message, same job
+
+    assert sent == []
+    assert provider._handle is resident
+    assert provider._mcp_reinject_pending is True
+
+    store.upsert(_SID, bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+    await provider.apply_pending_mcp_reinjection()
+    assert sent == []  # the turn that reports the job may still come
+
+    monkeypatch.setattr(bt, "WAKE_GRACE_SECS", 0)
+    await provider.apply_pending_mcp_reinjection()
+    assert sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
+    assert provider._handle is not resident
+    assert provider._mcp_reinject_pending is False
+
+
+@pytest.mark.asyncio
+async def test_another_sessions_job_does_not_hold_the_change(monkeypatch) -> None:
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    store = bt.BackgroundTaskStore()
+    monkeypatch.setattr(bt, "STORE", store)
+    provider, sent, _batch = _session(monkeypatch)
+    store.upsert("another-session", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+
+    await _reinject(provider)
+
+    assert sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]

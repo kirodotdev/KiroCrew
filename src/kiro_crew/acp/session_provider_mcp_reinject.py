@@ -17,7 +17,9 @@ same breath as it skips the all-sessions reset; the mark is applied the next tim
 the provider is asked to run a turn (:meth:`apply_pending_mcp_reinjection`, called
 from ``stream`` under the shared-turn claim, so no turn is in flight on the
 session). Never mid-turn: ``session/close`` on a session with a running prompt
-would cut it.
+would cut it. Never under a background job either: the close stops every job the
+session runs, so a turn that starts while one runs, or while its wake may still
+come, keeps the set the session has, and the first turn after that applies the mark.
 
 The close drops the engine's last hold on every MCP connection the session has,
 so a re-inject restarts ALL its servers, and most writes change nothing a given
@@ -210,6 +212,11 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     this provider's, and the session's gateway claim is re-pushed for the stubs
     the load relaunched.
 
+    While a background job holds the session (``background_tasks.provider_jobs_held``,
+    the rule a deferred reset waits on too) nothing is composed or closed and the mark
+    stays set: the turn runs on the set the session has, as it does for a reset that
+    waits for the job, and the first turn after the job and its wake applies the change.
+
     The previous non-default model is re-applied, as ``new_conversation`` does:
     the engine restores the session's own model on load, but a slot pinned to a
     non-default one must not depend on that. It is the LAST step, after the
@@ -246,6 +253,14 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     if not runtime.is_alive():
         # The resident copy died with the process; the next start re-projects.
         self._mcp_reinject_pending = False
+        return
+    if background_tasks.provider_jobs_held(self):
+        # The mark stays set: every later turn asks again.
+        logger.info(
+            "session %s: MCP config changed; a background job holds the session, "
+            "so this turn keeps its MCP set",
+            sid,
+        )
         return
     # Consumed here, before any await: see the docstring.
     self._mcp_reinject_pending = False
