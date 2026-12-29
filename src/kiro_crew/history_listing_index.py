@@ -40,7 +40,8 @@ index lists the scan's rows or none. Four signals keep the rows current:
   answers from the rows it holds. The reconcile stats every transcript outside the
   index lock, re-reads only files whose stamp moved, and swaps the result in under the
   lock, keeping any row a listing re-read meanwhile. Such a change therefore shows on
-  the first listing after the reconcile that follows it.
+  the first listing after the reconcile that follows it. A reader in another process
+  than the writers runs one before each listing (:meth:`SessionListingIndex.reconcile_now`).
 * A read that failed with an I/O error is retried on every listing, as the scan
   retries it.
 
@@ -275,6 +276,10 @@ class SessionListingIndex:
         self._submit = submit
         self._base = os.fspath(log._dir)
         self._lock = threading.Lock()
+        #: Signalled when a reconcile ends, for :meth:`reconcile_now` callers waiting on it.
+        self._reconciled = threading.Condition(self._lock)
+        #: Reconciles started so far, so a waiting caller can tell one that started after it.
+        self._reconcile_starts = 0
         self._entries: dict[str, _Entry] = {}
         #: File stems in the directory order of the last pass. A stem a re-read found
         #: gone stays here until the next pass; the snapshot skips it.
@@ -374,6 +379,7 @@ class SessionListingIndex:
             )
             if due:
                 self._reconciling = True
+                self._reconcile_starts += 1
                 self._last_reconcile = now
             if self._snapshot is None:
                 self._snapshot = self._build_snapshot()
@@ -390,8 +396,7 @@ class SessionListingIndex:
                 self._submit(self._run_reconcile)
             except Exception:  # noqa: BLE001 - a pool shutting down refuses work
                 logger.debug("Session listing reconcile not scheduled", exc_info=True)
-                with self._lock:
-                    self._reconciling = False
+                self._end_reconcile()
         return rows, over, listed, complete
 
     def has_messages(self, key: str, *, identity: CacheIdentity | None = None) -> bool | None:
@@ -464,24 +469,25 @@ class SessionListingIndex:
     # ------------------------------------------------------------- reconcile
 
     def reconcile_now(self) -> None:
-        """Run :meth:`reconcile` on the calling thread, for a reader in another process
-        than the writers. It counts as the periodic reconcile, so a listing right after
-        it schedules none.
+        """Reconcile on the calling thread, for a reader in another process than the
+        writers, so the listing that follows sees every change made before this call.
 
-        shortcut: while another reconcile runs it returns at once, and the listing
-        answers from the rows held, at most one reconcile behind; wait for that run if a
-        caller ever needs a stricter answer.
+        A reconcile already running may have stated a file before the change, so the
+        caller waits for it, then runs its own unless one started after the caller came.
+        It counts as the periodic reconcile, so a listing right after it schedules none.
+        A failure is logged and leaves the rows as they were, as the periodic one does.
         """
         with self._lock:
-            if not self._built or self._reconciling:
+            seen = self._reconcile_starts
+            while self._reconciling:
+                # Each pass ends: a transcript that gives no answer is skipped (history_patience).
+                self._reconciled.wait()
+            if not self._built or self._reconcile_starts > seen:
                 return
             self._reconciling = True
+            self._reconcile_starts += 1
             self._last_reconcile = self._clock()
-        try:
-            self.reconcile()
-        finally:
-            with self._lock:
-                self._reconciling = False
+        self._run_reconcile()
 
     def reconcile(self) -> bool:
         """Stat every transcript and re-read those whose stamp moved.
@@ -553,8 +559,12 @@ class SessionListingIndex:
             with self._lock:
                 self._touched = None
         finally:
-            with self._lock:
-                self._reconciling = False
+            self._end_reconcile()
+
+    def _end_reconcile(self) -> None:
+        with self._lock:
+            self._reconciling = False
+            self._reconciled.notify_all()
 
     # ------------------------------------------------------------------ file
 

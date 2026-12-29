@@ -5,7 +5,8 @@ another process. Each test writes the transcript files directly, as that process
 would, and checks that the very next call sees the change: an append, a new chat, a
 deleted chat, and a chat whose kind changed to one the caller may not see. A repeat
 call builds no row for a transcript whose stamp did not move, even past the size of
-the per-file metadata cache, which a whole-folder walk evicts before it reuses.
+the per-file metadata cache, which a whole-folder walk evicts before it reuses. A call
+that arrives while another call's reconcile runs still sees a change made before it.
 """
 
 from __future__ import annotations
@@ -13,11 +14,12 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
-from kiro_crew import history, history_listing_memo, history_search, mcp_core
+from kiro_crew import history, history_search, mcp_core
 from kiro_crew.history import ConversationLog
 
 CALLER = "dashboard:global-v1"
@@ -27,8 +29,8 @@ CALLER = "dashboard:global-v1"
 def base(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("KIROCREW_SESSION_KEY", CALLER)
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-    # Each call stands for one made after the whole-listing memo expired.
-    monkeypatch.setattr(history_listing_memo, "TTL_SECS", 0.0)
+    # The whole-listing memo stays on: the scan answered from it for its TTL, and an
+    # append by another process moves no part of its key.
     sessions = tmp_path / "sessions"
     sessions.mkdir(parents=True)
     cl = ConversationLog(base_dir=sessions)
@@ -170,3 +172,49 @@ def test_many_calls_in_one_process_leave_no_open_file(base):
         _list()
         _search("walrus" if n % 2 else "question")
     assert len(os.listdir("/proc/self/fd")) <= before
+
+
+def test_a_call_during_another_calls_reconcile_sees_a_change_made_before_it(base):
+    """The running reconcile may have stated the file before the append, so the second
+    call must wait for it and reconcile again, not answer from the rows it leaves."""
+    cl = ConversationLog(base_dir=base)
+    cl.list_sessions_current()
+    index = cl._listing_index
+    real = index._stat_pass
+    in_pass, release = threading.Event(), threading.Event()
+    calls = [0]
+
+    def held(*args, **kwargs):
+        calls[0] += 1
+        if calls[0] == 1:
+            result = real(*args, **kwargs)  # stated every file before the append below
+            in_pass.set()
+            assert release.wait(30), "the test never released the first reconcile"
+            return result
+        return real(*args, **kwargs)
+
+    index._stat_pass = held
+    waiting = threading.Event()
+
+    class _SeenWaiting(threading.Condition):
+        def wait(self, timeout=None):
+            waiting.set()
+            return super().wait(timeout)
+
+    index._reconciled = _SeenWaiting(index._lock)
+    first = threading.Thread(target=cl.list_sessions_current)
+    first.start()
+    try:
+        assert in_pass.wait(30), "the first reconcile never started"
+        _append_raw(base / "dashboard_chat-000.jsonl", "a late narwhal", 600)
+        answer: list[list[dict]] = []
+        second = threading.Thread(target=lambda: answer.append(cl.list_sessions_current()))
+        second.start()
+        assert waiting.wait(30), "the second call did not wait for the running reconcile"
+    finally:
+        release.set()
+        first.join(30)
+    second.join(30)
+    assert not first.is_alive() and not second.is_alive()
+    assert answer[0][0]["key"] == "dashboard_chat-000"
+    assert calls[0] == 2, "the second call ran its own reconcile after the first ended"
