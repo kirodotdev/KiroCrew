@@ -11653,7 +11653,9 @@ before writing its existing `hooks.json` entry. That entry owns the member/store
 template, app and privacy snapshot alongside its context summary; there is no
 separate protected binding registry. Incognito and Temporary callers cannot
 register persistent hooks: the tool refuses before writing the summary, lock or
-session record. A persistent delivery captures the registration before queueing,
+session record. A local grant's session registers none either
+(`crew_api_app_turn.is_grants` on the captured app), and a delivery to a stored
+registration that names a grant is refused before a turn starts. A persistent delivery captures the registration before queueing,
 then passes that immutable context to its worker and prompt. Closing the parent
 or editing the member's template does not reinterpret an existing registration.
 Malformed identity refuses instead of falling back to Global. A webhook connection

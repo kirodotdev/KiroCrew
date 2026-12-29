@@ -758,8 +758,8 @@ A refused press shows one plain sentence, chosen by `stopRefusalCopy` in
 | Reason | Read from | Message (`components.chatPane.*`) | Detail line |
 |---|---|---|---|
 | proxy sign-in | `edgeChallenge` | the proxy's own remedy text (`r.error`) | none |
-| signed out | `authRequired` | `stop_failed_signed_out`: "You're signed out, so nothing was stopped. Sign in again, then press Stop." | none |
-| not found | `code: slot_not_found` or HTTP 404 | `stop_failed_not_found`: "This chat wasn't found, so nothing was stopped. Reload the page." | none |
+| signed out | `authRequired` | `stop_failed_signed_out`: "You're signed out. Sign in again, then press Stop." | none |
+| not found | `code: slot_not_found` or HTTP 404 | `stop_failed_not_found`: "This chat wasn't found. Reload the page." | none |
 | server error | HTTP 5xx | `stop_failed_server`: "The server hit a problem and couldn't stop this turn. Press Stop again." | backend text |
 | other | anything else | `stop_failed`: "Couldn't stop this turn. Press Stop again." | backend text |
 
@@ -19578,8 +19578,9 @@ a platform without the pinned walk refuses (`unsupported_platform`), as the buil
 sessions backup did on Windows, an archive that cannot be built is `build_failed`, and one
 with no file in it `nothing_to_export`. `export.conversations` lets `sessions(conversations=True)`
 add kiro-cli's conversation tables under `conversations/` (`apps/host_export_conversations.py`):
-the store at a fixed, home-anchored location only (a relocated or linked one is skipped with
-a reason), read read-only under one snapshot, the two allowlisted tables copied into a fresh
+the store at a fixed, home-anchored location only (a relocated one, or one behind a link
+below the home, is skipped with a reason; a link at or above the home is followed, except on
+Windows, where it is skipped too), read read-only under one snapshot, the two allowlisted tables copied into a fresh
 database with every text cell redacted by the same pass and every cell bounded, under core's own
 credential-read audit row (`apps.host_export.conversations` in `hooks._AUDIT_ONLY_READ_IDS`),
 fail-closed when the audit cannot be recorded; the answer's `conversationsSkipped` names why
@@ -19645,7 +19646,8 @@ for a private chat, a
 transcript the walk left out and a folder with no transcript, and a link at or in the
 folder, a hard link, another file type, a subfolder and a picture past either bound left out
 and counted; the conversation tables carried redacted under
-the audit, a relocated or linked store skipped, an unrecorded audit dropping them; and the
+the audit, and from a home that is itself behind a link, a relocated store or one behind a
+link below the home skipped, an unrecorded audit dropping them; and the
 writer refusing a linked `exports` folder and an existing name, and removing a partial file.
 `website/src/test/TrustAppModalHostData.test.tsx` pins the trust prompt box, the pictures'
 own line and the copies box's lead with them, and the app page's held entry and the
