@@ -7594,10 +7594,14 @@ check are the engine's; Crew owns only how it ends the engine. POSIX asks with
 `SIGTERM`. Windows has only a forced termination, so a deliberate kill closes the
 engine's stdin and waits up to `_EOF_EXIT_GRACE_SECS`
 (`runtime_tree_kill._engine_exits_on_eof`), then drains the tree whatever the wait
-returned; a wait that is cancelled drains first and is cancelled after. A failure
-path, another backend, and a tree without a Job object do not wait: only the job
-reaches a process whose parent already exited. An engine that needs longer, or a
-host that stops at once, can still leave a lease, and Crew never reads, deletes or
+returned; a wait that is cancelled drains first and is cancelled after. It polls
+`returncode`, because `process.wait()` wakes only once every pipe has closed and a
+descendant can hold one. It also gives back its `close_all` slot for the wait
+(`close_slot.wait_outside_slot`), so a gateway stop asks every engine at once and
+only the drains stay bounded. A kill of a runtime found dead or broken, another
+backend, and a tree without a Job object do not wait: only the job reaches a process
+whose parent already exited. An engine that needs longer, or a host that stops at
+once, can still leave a lease, and Crew never reads, deletes or
 acts on one. Pinned by `test/test_acp_runtime_windows_engine_exit.py`.
 
 `AcpClient._kill_process` keeps the same reaped-root window **on POSIX**, and
