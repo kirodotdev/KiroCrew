@@ -348,7 +348,22 @@ def _previously_installed_skills(settings: Settings) -> list[str] | None:
             "from this container's supervisor. Pruning nothing."
         )
         return None
-    if not hmac.compare_digest(presented, _marker_mac(raw, secret)):
+    # Compared as BYTES, and the whole verify is guarded. The marker is
+    # worker-writable input: `hmac.compare_digest` on str raises TypeError for a
+    # non-ASCII tag, and `_marker_mac` raises UnicodeEncodeError for a lone
+    # surrogate (a JSON escape) in any marker field. Either would escape the
+    # boot instead of giving this check's designed verdict -- prune nothing --
+    # and the marker sits on the persistent volume, so every later boot would
+    # hit it again. surrogatepass, as in front/app.py, so a tag carrying lone
+    # surrogates still compares rather than raising on the way in.
+    try:
+        verified = hmac.compare_digest(
+            presented.encode("utf-8", "surrogatepass"),
+            _marker_mac(raw, secret).encode("utf-8", "surrogatepass"),
+        )
+    except (TypeError, ValueError, UnicodeError):
+        verified = False
+    if not verified:
         log.error(
             "skills: the install marker's authentication tag does not verify, so its "
             "contents were not written by this container's supervisor. Pruning nothing."
