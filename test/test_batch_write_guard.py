@@ -155,6 +155,9 @@ def _shell(command: str) -> AcpEvent:
         "aws s3 cp s3://bucket/key out.txt",
         "aws s3 cp s3://bucket/key - > out.txt",
         "aws s3 cp s3://bucket/key - >> out.txt",
+        "aws s3 cp s3://bucket/key - | gzip > out.gz",
+        "aws s3 cp s3://bucket/key - | tee out.txt",
+        "aws s3 cp s3://bucket/key - | head > out.txt",
         "aws lambda invoke --function-name f out.json",
         "gh api -X POST repos/o/r/issues",
         "gh api --method=PATCH repos/o/r/pulls/1",
@@ -254,6 +257,7 @@ def test_clearly_write_shell_commands_are_write_class(command):
         "aws s3 cp s3://bucket/key - | head",
         "aws --profile p s3 cp s3://bucket/key - --quiet",
         "aws s3 cp s3://bucket/key - 2>/dev/null | head",
+        "aws s3 cp s3://bucket/key - | jq .name | sort | uniq",
         # Not a write until an operator lists it (see the extra-prefix tests).
         "example-review-tool upload --new-review",
     ],

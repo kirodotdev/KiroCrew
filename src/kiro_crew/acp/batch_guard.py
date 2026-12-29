@@ -367,6 +367,13 @@ def _git_is_write(words: list[str]) -> bool:
     return bool(positional) and positional[0] in _GIT_WRITE_SUBCOMMANDS
 
 
+#: Programs that only show what reaches their stdin; with no redirection on the
+#: line, an ``aws s3 cp <src> -`` piped into them writes no file.
+_STDOUT_VIEWERS: frozenset[str] = frozenset(
+    {"head", "tail", "cat", "less", "more", "grep", "jq", "wc", "sort", "uniq", "cut"}
+)
+
+
 def _aws_is_write(words: list[str], stdout_to_file: bool = False) -> bool:
     positional = _positionals(words, _AWS_VALUED_OPTIONS)
     if len(positional) < 2:
@@ -375,6 +382,7 @@ def _aws_is_write(words: list[str], stdout_to_file: bool = False) -> bool:
     # local file target, stdout redirected into a file, or an upload from stdin
     # (``cp - s3://...``) stays a write, as every ``s3 cp`` was before.
     if positional[:2] == ["s3", "cp"] and len(positional) == 4 and positional[3] == "-":
+        # *stdout_to_file*: the line may put the copy into a file (see classify_command).
         return positional[2] == "-" or stdout_to_file
     return not positional[1].lower().startswith(_AWS_READ_OP_PREFIXES)
 
@@ -437,7 +445,14 @@ def classify_command(command: str, extra_write_commands: tuple[str, ...] = ()) -
     if not command.strip():
         return ""
     prefixes = _prefix_words(extra_write_commands)
-    for words, stdout_to_file in _program_commands_and_redirects(command):
+    commands = _program_commands_and_redirects(command)
+    # An ``aws s3 cp <src> -`` is a read only when nothing on the line can put what
+    # it prints into a file: no command redirects its stdout to one, and every other
+    # command is a viewer. ``| gzip > f`` or ``| tee f`` keeps it a write.
+    line_to_file = any(to_file for _words, to_file in commands) or any(
+        words[0] != "aws" and words[0] not in _STDOUT_VIEWERS for words, _to_file in commands
+    )
+    for words, _to_file in commands:
         if any(words[: len(p)] == p for p in prefixes):
             return WRITE
         program = words[0]
@@ -445,7 +460,7 @@ def classify_command(command: str, extra_write_commands: tuple[str, ...] = ()) -
             return WRITE
         if program == "git" and _git_is_write(words):
             return WRITE
-        if program == "aws" and _aws_is_write(words, stdout_to_file):
+        if program == "aws" and _aws_is_write(words, line_to_file):
             return WRITE
     return READ
 
