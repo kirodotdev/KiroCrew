@@ -9934,9 +9934,11 @@ does with Ask Kiro Crew on in the app and once the app took its report of a run.
 `show`: the app first puts a hidden panel on the screen, without the keys, and takes the report
 only when its window is visible (`broughtUp`), so Stop and the run's cards are there to see. An app
 from before this says yes without looking, so the page asks only one that has `bringsUpRuns`. A Stop
-while the panel is asked counts. The
-panel answers only once it was opened since the app started, and stays on the screen after the
-run. Then it opens a new panel chat, as New does, which is
+while the panel is asked counts. The panel's page has to be loaded to answer. So the `State` says
+`routine_due` when a routine is due within `READY_SECS` (2 minutes), and the app, which reads it
+every 30 seconds, then loads the panel and shows nothing (`panel.load`), unless a run goes. A routine
+that is due before that first read is skipped. The panel stays on the screen after the run. Then it opens a new panel
+chat, as New does, which is
 the panel's chat from then on, recorded as made by `cron:<job id>`, and starts its run as an ask
 does (`DesktopAgent.start`), so Stop, the takeover pause, the sub-agents, the cards and the chat's
 own permission mode are an ask's. A new chat is on Normal,
@@ -10146,7 +10148,7 @@ so no capture reaches a live view. A failed read withholds.
 
 **The state and its frame.** Every route answers the `State`
 (`available`, `reason` of `""`, `not_macos` or `computer_use_off`, `screenshots`,
-`speak_replies`, `preview`, `duplex_voice`, `voice_input`, `slot`, `session_key`, `run`), with its disk reads off the
+`speak_replies`, `preview`, `duplex_voice`, `voice_input`, `routine_due`, `slot`, `session_key`, `run`), with its disk reads off the
 loop. Each change of the run or its session pushes
 `{"type": "desktop_agent_state", "data": State}` to the host owner's sockets only
 (`deliver_ws_host_owners`, the envelope every owner frame uses); a teammate's socket

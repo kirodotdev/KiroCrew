@@ -1149,9 +1149,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   **Trust**. That covers everything it does while it runs, commands and connectors too, not only the
   one app, and ends when you change its words or its time. For the run that is going it also ends as soon as
   you write in its chat, also from a chat app, or to one of its helpers. On a shared Crew only you can set Trust on it, start it or resume it. It is skipped while a request of yours is
-  going, while the Mac is locked and while Kiro Crew is closed. Open the panel once after you
-  start Kiro Crew, or the routine is skipped; you may hide it again, and it comes up when the
-  routine starts and stays there. The Schedule page lists it, says why it did not run, and is where you pause or
+  going, while the Mac is locked and while Kiro Crew is closed. The panel comes up by itself
+  when the routine starts, also when it was hidden, and stays there. Before you start one yourself, open the panel once after you
+  start Kiro Crew. The Schedule page lists it, says why it did not run, and is where you pause or
   remove it; Stop ends one run and not the schedule. If you change its words or its time there,
   it is paused: ask for it again in the panel. Resumed, it is an ordinary job, which works in apps
   with nothing on screen to stop it.
