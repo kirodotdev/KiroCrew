@@ -762,7 +762,8 @@ Every resolved task in a parallel group is dispatched at once and an
 finished task is refilled immediately (`TaskRunner._execute_tasks`, `taskrunner_parts/run_steps.py`):
 
 ```python
-max_parallel_steps = self._max_parallel_steps  # bound ONCE per execution
+# bound ONCE per execution; a git run's steps share one worktree
+max_parallel_steps = 1 if run.branch_name else self._max_parallel_steps
 sem = asyncio.Semaphore(max_parallel_steps)
 
 async def _run_bounded(t: Task) -> bool:
@@ -777,7 +778,15 @@ results = await asyncio.gather(
 )
 ```
 
-The limit is `self._max_parallel_steps`, computed in `__init__` as
+**A git run runs its steps one at a time**, commit and review included, whatever the
+setting says. Its steps share one worktree: `commit_step` stages every change in it and
+a rejected step is taken back with `git reset --hard`, so two steps at once put each
+other's files into the wrong commit, and a rejection deleted a file that another, passed
+step had made. The cost is time: a group takes the sum of its steps, not the longest
+one. The step prompt therefore marks a group `(parallel)` only on a run without git.
+Running git steps together again needs a worktree for each step, merged back in order.
+
+For a run without git the limit is `self._max_parallel_steps`, computed in `__init__` as
 `min(taskrunner.max_parallel_steps, compute_memory_sized_parallel_cap(cfg))` and
 re-derived at every run entry (see *Live config* below):
 
@@ -1293,8 +1302,9 @@ A task rooted in an existing git repository runs on an isolated branch via
 - **Per-step commits (git runs)**: `git add -A && git commit` after each passed step.
 - **Revert on failure (git runs)**: `git reset --hard HEAD~1` when review fails, before retry. When a sibling step of the same parallel group committed on top of the rejected step's commit meanwhile, only the rejected step's own commit is taken back (`git revert --no-edit <sha>`), so the sibling's commit stays on the branch. The ledger check, the `HEAD` check and the reset or revert all run under the run's commit lock, so a sibling's commit that waits on it waits out the reset's bounded Windows retry too (at most about half a second plus git time).
 - **State summary**: `git log --oneline` + `git diff --stat` is injected when git coordination is active.
-- **Review diff**: the step's diff (`git_coord.get_step_diff`, capped at 8000 characters) feeds the independent review session; for a step that committed it is that step's own commit (`Task.commit_sha`, in memory only), so a sibling of its parallel group that committed on top meanwhile is not shown; only a non-git run or a step whose commit failed uses the generic review prompt.
-- **Known limits (parallel groups)**: on the still-`HEAD` path the reset is still `git reset --hard HEAD~1`, so a running sibling's uncommitted edits to tracked files go with it. A step with no commit of its own (a sibling's `git add -A` took its files) is still reviewed on the `HEAD~1` diff. The revert first unstages the shared index, so a running sibling's own staging is lost (its edits stay in the worktree). A revert that fails is aborted and logged and the ledger stays as it was, as with a failed reset, so the retry runs on top of the rejected attempt; the revert has no Windows sharing-violation retry, and its commit does not run the repository's pre-commit hook.
+- **Review diff**: the step's diff (`git_coord.get_step_diff`, capped at 8000 characters) feeds the independent review session; for a step that committed it is that step's own commit (`Task.commit_sha`, in memory only), so a sibling of its parallel group that committed on top meanwhile is not shown; a step that made no commit is measured from the branch's `HEAD` when it began (`Task.start_sha`, recorded by `git_coord.mark_step_start`, in memory only), so commits the agent made itself are shown and an earlier step's commit is not. A non-git run, a step whose commit failed, and a step that provably changed nothing (`git_coord.step_changed_nothing`: `HEAD` is where the step began and the worktree lists no change) use the generic review prompt.
+- **A passed step's work is kept**: a git run's steps run one at a time (see Parallel Execution), so a commit, its review and its reset concern one step. Two cases remain, and neither loses passed work: a rejected commit that also holds a passed step's files (that step's own commit had failed, `Task.commit_carries_passed_work`) is not taken back, and the `resume_hint` says so; a re-run that changed nothing after its first commit was taken back is reviewed again, with the generic prompt, and passes only when the reviewer finds the task done.
+- **Known limits**: a revert that fails is aborted and logged and the ledger stays as it was, as with a failed reset, so the retry runs on top of the rejected attempt. A failed step's uncommitted edits stay in the worktree, and the next step's commit takes them.
 - **Finalize**: an owned worktree is cleaned up when the run exits, a retried run included (`retry_from_task` finalizes and asks for history consolidation as `execute_plan` does, once its worktree is vouched for), except when a gateway stop cut the run short (§ Crash Recovery): that worktree is kept for the resume. A worktree that holds a passed step's uncommitted work is kept too (`git_coord.keeps_worktree`, which the completion notice asks as well): a step whose commit failed (a `pre-commit` hook that exits non-zero, for one) while `git status --porcelain --untracked-files=all` in the worktree listed a change (a new file counts whatever the repository's `status.showUntrackedFiles` says) carries `Task.uncommitted_work` (set by `commit_step`; a status that cannot be read counts as a change), and that step passed. The run's next commit that succeeds or finds nothing to commit clears the mark on every step, since `git add -A` stages every change git does not ignore; a run's commits are made one at a time (a lock per worktree), so that commit staged after every marked step's files existed. Nothing else keeps a worktree: a step that is not passed when the run ends (failed, or paused on an ask, also after one of its own commits failed) leaves its edits to go with it, and so does a file git ignores. A removal git refuses (on Windows, a file another process holds open in the worktree; a locked worktree anywhere) leaves the folder on disk and logs one warning with the run id and git's first error line; the run ends as it would have.
 - **Review chat**: once the worktree is gone (`git_coord.workspace_is_valid` fails), the review `POST /api/taskrunner/{task_id}/to-chat` opens names the repository and the run's branch instead, says the branch is not checked out there, and tells the agent to work in a separate worktree of it and remove that worktree when done, so a retry can add the run's own again. A worktree still in place (one kept by `git_coord.keeps_worktree`, or by a gateway stop) is named as before.
 - **Resume recovery**: a retry — and a restart of a run that already had a
@@ -1399,10 +1409,13 @@ Fingerprints are comparison-only; `task.error` always keeps the raw text.
 run: the death carries `ambiguous_delivery` (a stdin stall the live child may
 still read past), or the attempt had already produced output or a tool call. A
 mid-stream compaction after output sets it too, since it can end in a session
-reset that restates the step. A review rejection sets it for the step's re-run when no
-commit was undone (none was there, or the revert conflicted), with the review's issue in it
-(`task_review_verdict.rejected_step_hint`): what the step did, inside or outside the work
-folder, is still there and must not be done twice. A verbatim retry would run its tools again, and the death keeps the attempt
+reset that restates the step. A review rejection sets it for the step's re-run, with the review's issue in it
+(`task_review_verdict.rejected_step_hint`). When no commit was undone (none was there, or the
+revert conflicted), it says that what the step did, inside or outside the work folder, is
+still there and must not be done twice. When the commit was undone, it says that the file
+changes are gone and the whole task must be done again: the re-run goes on in the same chat,
+which still says the files were written, and an agent that is told only the issue corrects
+that and leaves the rest of the step out. A verbatim retry would run its tools again, and the death keeps the attempt
 number, so the hint cannot ride on the attempt > 1 guard. It is cleared ONLY
 when the step passes, and a death does not replace a review's hint. It survives an
 `[OPTIONS:]` question, a failed test, every give-up, a Resume or
@@ -1422,9 +1435,9 @@ Review by the run's own agent in a separate session (`taskrunner:{task_id}:revie
 - Reads an `ok` sent as the text `true` or `false`, in any case and trimmed, as exactly that boolean, before the rules above apply (`llm_helpers.read_llm_flag`), so a reply decides the same way in either form. A null, zero or empty `ok` is a rejection. Any other `ok` is no verdict: the step fails as unverified (below), with the reply's `issue` in the error
 - Redacts the reviewer's `issue` (`platform.redact_via_context`, so a companion's credential policy applies) before it reaches `task.error`, the log or the run's blockers, because it can quote a secret from the diff
 - Separate session = no bias from having written the code
-- The generic review prompt (`task_review_verdict.no_diff_review_prompt`) is used only for a non-git run, or a git run whose commit failed. It carries the step's description and says that a step which only runs a command, or acts outside the work folder, can leave no file and is not rejected for that
-- **Fails closed.** A review that raises (one whose turn was cut at `max_tokens` or `max_turn_requests` included; its usage row is still written), a verdict whose `ok` cannot be read, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
-- Only a rejection (`{"ok": false}`, or an `ok` read as one) → revert commit (with none to revert, or a revert that did not undo it, set `resume_hint`, see Step Prompt Context) → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
+- The generic review prompt (`task_review_verdict.no_diff_review_prompt`) is used only for a non-git run, or for a git step whose commit failed or that provably changed nothing (one that only reads, or only runs a command). It carries the step's description and says that a step which only runs a command, or acts outside the work folder, can leave no file and is not rejected for that
+- **Fails closed.** A review that raises (one whose turn was cut at `max_tokens` or `max_turn_requests` included; its usage row is still written), a verdict whose `ok` cannot be read, or a git run whose step has no diff to show (unless its commit failed or it provably changed nothing), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
+- Only a rejection (`{"ok": false}`, or an `ok` read as one) → revert commit → set `resume_hint`, which says whether the change was undone (see Step Prompt Context) → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
 - A step whose declared status file fails it never reaches the review (see Declared step status)
 
 ## Tool Approval

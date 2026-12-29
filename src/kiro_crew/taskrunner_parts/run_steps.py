@@ -118,7 +118,10 @@ async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> No
         return
     # Bound once per execution: a config reload adopted at a LATER run's
     # entry (``_refresh_from_config``) must not resize this run's groups.
-    max_parallel_steps = self._max_parallel_steps
+    # A git run's steps share one worktree and one branch: a commit takes every change
+    # in it and a rejected step's reset deletes them, so each step runs, commits and is
+    # reviewed before the next one starts, whatever the knob says.
+    max_parallel_steps = 1 if run.branch_name else self._max_parallel_steps
     # The run's age as the watchdog reads it (``_watchdog_loop``), taken where
     # ``started_at`` was stamped, so the two global-timeout checks cannot disagree.
     run_age = _MonotonicAge.of_run_start(run)
@@ -159,8 +162,9 @@ async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> No
             failed_task = None if success else task
         else:
             titles = ", ".join(t.title for t in resolved)
+            how = " one at a time" if max_parallel_steps == 1 else ""
             await self._notify(
-                "Parallel group", f"Running {len(resolved)} tasks: {titles}", run=run
+                "Parallel group", f"Running {len(resolved)} tasks{how}: {titles}", run=run
             )
             # Bound concurrency with a semaphore sized by the configurable
             # `taskrunner.max_parallel_steps` knob (bound per run above),
@@ -342,6 +346,8 @@ async def _execute_single_task(
                 await service.step(run.workflow_run_id, task.index, task.title, status="running")
             except Exception:
                 logger.debug("TaskRunner workflow step start publication failed", exc_info=True)
+        if run.branch_name:
+            await git_coord.mark_step_start(run, task)
         success = await execute_single_task(
             run=run,
             task=task,

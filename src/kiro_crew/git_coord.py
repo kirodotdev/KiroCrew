@@ -188,6 +188,32 @@ def _commit_lock(run: Project) -> asyncio.Lock:
     return lock
 
 
+async def mark_step_start(run: Project, step: Task) -> None:
+    """Record in ``step.start_sha`` where the run's branch is before *step* begins."""
+    step.start_sha = ""
+    if not run.branch_name or not _git_runs_in_own_worktree(run):
+        return
+    try:
+        step.start_sha = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
+    except Exception:
+        logger.debug("could not read HEAD of %s", run.work_dir, exc_info=True)
+
+
+async def step_changed_nothing(run: Project, step: Task) -> bool:
+    """True when *step* provably left the run's branch and worktree as it found them.
+
+    False when that cannot be told: no recorded start, a lost worktree, a failing git.
+    """
+    if not step.start_sha or step.commit_sha or not _git_runs_in_own_worktree(run):
+        return False
+    try:
+        head = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
+    except Exception:
+        logger.debug("could not read HEAD of %s", run.work_dir, exc_info=True)
+        return False
+    return head == step.start_sha and not await _worktree_has_changes(run)
+
+
 async def commit_step(run: Project, step: Task) -> str:
     """Stage all changes and commit. Returns sha or empty string.
 
@@ -207,6 +233,9 @@ async def commit_step(run: Project, step: Task) -> str:
 async def _commit_in_turn(run: Project, step: Task) -> str:
     """Stage, commit and settle the marks, with the run's commit lock held."""
     step.commit_sha = ""
+    step.commit_carries_passed_work = any(
+        t.uncommitted_work and t.status is TaskStatus.PASSED for t in run.tasks if t is not step
+    )
     try:
         await _git_effect(run.work_dir, "add", "-A")
         head_tree = (await _git(run.work_dir, "rev-parse", "HEAD^{tree}")).strip()
@@ -278,9 +307,9 @@ async def revert_step(run: Project, step: Task | None = None) -> bool:
     take back. Steps of one parallel group share the worktree, so a sibling may have
     committed on top of it meanwhile; then only that commit is undone, with
     ``git revert``, and every later commit stays. A step commit that is off the
-    ledger is left alone. With a step commit, the ledger check, the ``HEAD`` check
-    and the reset or revert run under the run's commit lock, so no sibling commit
-    lands between the check and the reset.
+    ledger is left alone, and so is one that also holds a passed step's work. With a
+    step commit, the ledger check, the ``HEAD`` check and the reset or revert run under
+    the run's commit lock, so no sibling commit lands between the check and the reset.
 
     The ledger entry goes ONLY after the reset actually succeeds, so the
     recorded history never diverges from the worktree. A reset blocked by a
@@ -291,6 +320,13 @@ async def revert_step(run: Project, step: Task | None = None) -> bool:
     from "revert refused" instead of silently proceeding on an un-reverted tree.
     """
     if not run.commit_hashes or not _git_runs_in_own_worktree(run):
+        return False
+    if step is not None and step.commit_carries_passed_work:
+        logger.warning(
+            "not taking back step %d's commit in %s: it also holds a passed step's work",
+            step.index,
+            run.work_dir,
+        )
         return False
     sha = step.commit_sha if step is not None else ""
     if not sha:
@@ -476,9 +512,9 @@ async def get_state_summary(run: Project) -> str:
 
 
 async def get_step_diff(run: Project, step: Task | None = None) -> str:
-    """The step's own commit for review, else ``HEAD~1`` against the worktree.
+    """The step's own commit for review, else what changed since the step began.
 
-    Empty when git-disabled.
+    Empty when git-disabled. A step with no recorded start is measured from ``HEAD~1``.
 
     For a *step* with a commit of its own the diff is that commit alone: steps of
     one parallel group share the worktree, so a sibling may have committed on top
@@ -492,7 +528,10 @@ async def get_step_diff(run: Project, step: Task | None = None) -> str:
             return await _git(
                 run.work_dir, "diff", f"{sha}~1", sha, "--", errors="replace", partial=True
             )
-        return await _git(run.work_dir, "diff", "HEAD~1", "--", errors="replace", partial=True)
+        # Not ``HEAD~1`` for a step that made no commit: that is an earlier step's
+        # change, or the user's own last commit.
+        since = (step.start_sha if step is not None else "") or "HEAD~1"
+        return await _git(run.work_dir, "diff", since, "--", errors="replace", partial=True)
     except Exception:
         return ""
 

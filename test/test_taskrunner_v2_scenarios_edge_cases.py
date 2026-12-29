@@ -211,6 +211,7 @@ class TestScenarioReviewRetryNoSecondReview:
         ):
             mock_git.commit_step = AsyncMock(return_value="abc123")
             mock_git.revert_step = AsyncMock()
+            mock_git.step_changed_nothing = AsyncMock(return_value=False)
             result = await runner._execute_single_task(run, step, "hk")
 
         # Review called once (failed), then retry succeeded — no second review

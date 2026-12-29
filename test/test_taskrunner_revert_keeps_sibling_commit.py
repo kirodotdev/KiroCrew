@@ -249,7 +249,7 @@ async def test_a_revert_after_a_hook_refused_commit_still_lands(tmp_path: Path) 
 @requires_git
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sibling_edits", ["a.txt", "b.txt"])
-async def test_a_rejected_steps_rerun_is_told_when_its_work_was_not_undone(
+async def test_a_rejected_steps_rerun_is_told_whether_its_work_was_undone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sibling_edits: str
 ) -> None:
     run = await _repo_run(tmp_path)
@@ -293,5 +293,5 @@ async def test_a_rejected_steps_rerun_is_told_when_its_work_was_not_undone(
     if sibling_edits == "a.txt":  # the revert conflicts, so the first try is still there
         assert "a.txt is wrong" in hints[1] and "was undone" in hints[1]
     else:
-        assert hints[1] == ""
+        assert "a.txt is wrong" in hints[1] and "was then taken back" in hints[1]
     await git_coord.finalize(run)

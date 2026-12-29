@@ -107,6 +107,7 @@ from kiro_crew.task_models import (
 )
 from kiro_crew.task_planner import group_parallel_tasks
 from kiro_crew.task_review_verdict import (
+    diff_review_prompt,
     no_diff_review_prompt,
     read_review_verdict,
     rejected_step_hint,
@@ -458,8 +459,7 @@ async def execute_single_task(
                     undone = await git_coord.revert_step(run, task)
                 except Exception:
                     logger.debug("Git revert before retry failed", exc_info=True)
-            if not undone:  # what the step did is still there, so it must not be done twice
-                task.resume_hint = rejected_step_hint(task.error)
+            task.resume_hint = rejected_step_hint(task.error, undone=undone)
             task.status = TaskStatus.FAILED
             success = await execute_task(
                 run,
@@ -480,6 +480,12 @@ async def execute_single_task(
                     await git_coord.commit_step(run, task)
                 except Exception:
                     pass
+                if undone and await git_coord.step_changed_nothing(run, task):
+                    # The rejected commit was taken back and the re-run changed nothing,
+                    # so the step's work may be gone: it passes only when the reviewer
+                    # finds the task done in the files as they are.
+                    task.status = TaskStatus.FAILED
+                    success = await self_review(run, task, sessions, agent, session_key, ctx=ctx)
 
     if success:
         task.status = TaskStatus.PASSED
@@ -1631,7 +1637,8 @@ async def build_task_prompt(run: Project, task: Task, attempt: int, work_dir: Pa
         "Execute ONLY what the current task describes. Do not skip ahead or combine tasks.\n"
     )
     for gi, group in enumerate(groups, 1):
-        parallel = len(group) > 1
+        # A git run runs the steps of a group one at a time (``_execute_tasks``).
+        parallel = len(group) > 1 and not run.branch_name
         label = f"### Group {gi}" + (" (parallel)" if parallel else "")
         parts.append(label)
         for t in group:
@@ -1734,8 +1741,9 @@ async def self_review(
 
     Fails closed: a review error, a verdict whose ``ok`` cannot be read, or a git
     run whose step has no diff to show, returns False with ``task.error`` starting
-    ``_REVIEW_UNVERIFIED``. A step whose commit failed (non-fatal by design) has no
-    diff for that reason, so it keeps the generic review instead.
+    ``_REVIEW_UNVERIFIED``. Two steps have no diff for a known reason and get the
+    generic review instead: one whose commit failed (non-fatal by design), and one
+    that provably changed nothing, such as a step that only reads or runs a command.
     """
     review_key = f"{SESSION_PREFIX}:{run.task_id}:review"
     from kiro_crew.context import inherit_session_memory
@@ -1749,24 +1757,13 @@ async def self_review(
             except Exception:
                 pass
 
-        if run.branch_name and not commit_failed and not diff.strip():
+        unexplained = run.branch_name and not commit_failed and not diff.strip()
+        if unexplained and not await git_coord.step_changed_nothing(run, task):
             task.error = f"{_REVIEW_UNVERIFIED}: the step left no diff to review"
             logger.warning("Task %d unverified: no diff on a git run", task.index)
             return False
         if diff.strip():
-            prompt = (
-                "You are an independent review agent. You did NOT write this code.\n"
-                "A separate execution agent made these changes. Your job: verify the diff\n"
-                "matches the task intent. Flag real issues only — do not nitpick style.\n\n"
-                f"Review this diff for task '{task.title}'.\n\n"
-                f"## Task Description\n{task.description}\n\n"
-                f"## Actual Diff\n```diff\n{diff[:8000]}\n```\n\n"
-                "Check:\n"
-                "1. Does the diff match the task description?\n"
-                "2. Any obvious bugs, typos, or missing pieces?\n"
-                "3. Any files that should have been changed but weren't?\n\n"
-                'Respond with ONLY JSON: {"ok": true} or {"ok": false, "issue": "..."}\n'
-            )
+            prompt = diff_review_prompt(task, diff)
         else:
             prompt = no_diff_review_prompt(task)
 

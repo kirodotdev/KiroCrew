@@ -68,10 +68,10 @@ class Task:
     # step's prompt run (an ambiguous-delivery death, or one after output or a
     # tool call) and when a mid-stream compaction after output may restate the
     # step on a fresh session, and for the re-run of a step a review rejected
-    # with no commit to revert. Cleared ONLY when the step passes: it survives a
-    # question to the person, a failed test, give-ups, restarts and a replan,
-    # because a step whose work may have run must never be replayed verbatim, and
-    # keeping the hint costs one inspection.
+    # (it says whether the step's changes were taken back). Cleared ONLY when the
+    # step passes: it survives a question to the person, a failed test, give-ups,
+    # restarts and a replan, because a step whose work may have run must never be
+    # replayed verbatim, and keeping the hint costs one inspection.
     resume_hint: str = ""
     # Set when a revised plan replaced this step (the step that failed, and the
     # original steps that never started). A resume never sets it back to pending,
@@ -100,6 +100,12 @@ class Task:
     # The commit this step's latest attempt made (git_coord.commit_step), "" when it
     # made none. In memory only: the review and revert that read it follow the commit.
     commit_sha: str = ""
+    # The run branch's HEAD when this step began (git_coord.mark_step_start), "" when
+    # unknown. In memory only: what the step changed is measured from it.
+    start_sha: str = ""
+    # That commit also took a passed step's files that no commit had taken yet
+    # (``uncommitted_work``), so git_coord.revert_step leaves it. In memory only.
+    commit_carries_passed_work: bool = False
 
     if not TYPE_CHECKING:
 

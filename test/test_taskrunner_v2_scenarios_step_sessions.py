@@ -393,6 +393,7 @@ class TestScenarioGitCommitAfterReviewRetry:
         ):
             mock_gc.commit_step = AsyncMock(side_effect=_mock_commit)
             mock_gc.revert_step = AsyncMock()
+            mock_gc.step_changed_nothing = AsyncMock(return_value=False)
             result = await runner._execute_single_task(run, run.tasks[0], "hist")
 
         assert result is True

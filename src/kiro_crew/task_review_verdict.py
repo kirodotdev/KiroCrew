@@ -15,8 +15,25 @@ from kiro_crew.llm_helpers import _extract_json_of_type, parse_llm_json, read_ll
 from kiro_crew.task_models import Task
 
 
+def diff_review_prompt(task: Task, diff: str) -> str:
+    """The review of a step whose change *diff* shows."""
+    return (
+        "You are an independent review agent. You did NOT write this code.\n"
+        "A separate execution agent made these changes. Your job: verify the diff\n"
+        "matches the task intent. Flag real issues only — do not nitpick style.\n\n"
+        f"Review this diff for task '{task.title}'.\n\n"
+        f"## Task Description\n{task.description}\n\n"
+        f"## Actual Diff\n```diff\n{diff[:8000]}\n```\n\n"
+        "Check:\n"
+        "1. Does the diff match the task description?\n"
+        "2. Any obvious bugs, typos, or missing pieces?\n"
+        "3. Any files that should have been changed but weren't?\n\n"
+        'Respond with ONLY JSON: {"ok": true} or {"ok": false, "issue": "..."}\n'
+    )
+
+
 def no_diff_review_prompt(task: Task) -> str:
-    """The review of a step that has no diff to read: a run without git, or a failed commit."""
+    """The review of a step with no diff: no git, a step that changed nothing, a failed commit."""
     return (
         "You are a review agent verifying the execution agent's work.\n"
         f"Task {task.index}: {task.title}\n\n"
@@ -32,8 +49,19 @@ def no_diff_review_prompt(task: Task) -> str:
     )
 
 
-def rejected_step_hint(issue: str) -> str:
-    """``Task.resume_hint`` for the re-run of a rejected step whose work was not undone."""
+def rejected_step_hint(issue: str, *, undone: bool = False) -> str:
+    """``Task.resume_hint`` for the re-run of a rejected step; *undone*: its commit is gone.
+
+    The re-run goes on in the step's own chat, which still says the files were written.
+    """
+    if undone:
+        return (
+            f"This step already ran once. A review of it said: {issue}\n"
+            "Every file change it made was then taken back: the work folder is as it was "
+            "before this step, whatever was said or done before in this chat. Do the whole "
+            "task again there, without that issue, not only the correction. An action "
+            "outside the work folder was not taken back: do not do it a second time."
+        )
     return (
         "This step already ran once, and nothing it did was undone. A review of it said: "
         f"{issue}\n"
