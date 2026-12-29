@@ -808,6 +808,8 @@ end (`platform_compat.loopback_peer_is_this_users`), never from whatever listens
 the port by then; a server of another user, or one whose owner cannot be read, fails
 that request as unreachable, and the key is not sent.
 
+The `channel-host` folder is read-only, not hidden, in every sandboxed chat (`sandbox_leaves.py`, the `channel-host` leaf: a facade runs inside the sandbox and reads its own key file), and every Bot's key file in it belongs to the same OS user. So a sandboxed chat of one Bot can read another Bot's `keys/<server>/<bot>.json` and use that Bot's key; one key per file does not keep it from another Bot's chat. A per-spawn bind that shows a chat only its own Bot's key file is the planned fix.
+
 The server filters `tools/list` per bearer key, so a bot lists only model tools
 (send, reply in a thread, edit, react, read history, and the like), and its
 `instructions` say what its chat app has and has not. A server that moves files
