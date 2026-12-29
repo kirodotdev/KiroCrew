@@ -16,7 +16,6 @@ the count is the digest injections the parent receives.
 from __future__ import annotations
 
 import asyncio
-import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -32,6 +31,7 @@ from subagent_scale_helpers import (  # noqa: F401 -- the autouse fixture regist
     _mock_sessions,
 )
 
+from kiro_crew.platform_compat import awake_now
 from kiro_crew.subagent import DIGEST_HOLD_SECS, SubagentInfo, SubagentManager
 from kiro_crew.testing.wait import await_until
 
@@ -124,7 +124,7 @@ async def _digests_at_hold_deadline(*, dismiss: bool, parent_ended: bool = False
 
             # The hold deadline passes: run the sweep the timer and the reaper run,
             # then wait for every announce it started (a signal, not a clock).
-            await mgr._sweep_digest_holds_async(time.monotonic() + DIGEST_HOLD_SECS + 5)
+            await mgr._sweep_digest_holds_async(awake_now() + DIGEST_HOLD_SECS + 5)
             pending = list(mgr._tasks.values())
             if pending:
                 await await_until(

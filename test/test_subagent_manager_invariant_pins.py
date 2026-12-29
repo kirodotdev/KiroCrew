@@ -56,6 +56,7 @@ from test_runloop_integration import (
 from test_subagent_wave_clock import _WAVE, _count_one_submission, _SteppedClock
 
 from kiro_crew import subagent as sa
+from kiro_crew.platform_compat import awake_now
 from kiro_crew.recovery import ladder as ladder_mod
 from kiro_crew.recovery.ladder import InfraError
 from kiro_crew.subagent import SubagentInfo, SubagentManager
@@ -193,7 +194,7 @@ class TestAWaveFinalizedDuringTheStuckCheckIsLeftAlone:
 
         monkeypatch.setattr(SpawnAdmissionCoordinator, "taskq_batch_pending_async", _pending)
         with patch.object(sa, "sel"):
-            await mgr._sweep_stuck_waves_async(time.monotonic() + sa._WAVE_STUCK_SECS + 60)
+            await mgr._sweep_stuck_waves_async(awake_now() + sa._WAVE_STUCK_SECS + 60)
             announces = asyncio.gather(*list(mgr._tasks.values()))
             await asyncio.wait_for(announces, timeout=default_timeout())
         return mgr, announced

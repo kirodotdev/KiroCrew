@@ -321,11 +321,7 @@ class TestFollowUpDelivery:
         async def _finish_run(_delay: float) -> None:
             info.done = True
 
-        monkeypatch.setattr(
-            subagent_module,
-            "time",
-            SimpleNamespace(monotonic=lambda: next(ticks)),
-        )
+        monkeypatch.setattr(subagent_module, "awake_now", lambda: next(ticks))
         monkeypatch.setattr(
             subagent_module,
             "asyncio",
@@ -367,11 +363,7 @@ class TestFollowUpDelivery:
             else:
                 info.done = True
 
-        monkeypatch.setattr(
-            subagent_module,
-            "time",
-            SimpleNamespace(monotonic=lambda: next(ticks)),
-        )
+        monkeypatch.setattr(subagent_module, "awake_now", lambda: next(ticks))
         monkeypatch.setattr(
             subagent_module,
             "asyncio",
@@ -421,7 +413,7 @@ class TestFollowUpDelivery:
             else:
                 info.done = True
 
-        monkeypatch.setattr(subagent_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        monkeypatch.setattr(subagent_module, "awake_now", lambda: clock[0])
         monkeypatch.setattr(subagent_module, "asyncio", SimpleNamespace(sleep=_poll))
 
         await mgr._deliver_followups(info)
@@ -462,7 +454,7 @@ class TestFollowUpDelivery:
             if polls[0] == 3:
                 info.done = True
 
-        monkeypatch.setattr(subagent_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        monkeypatch.setattr(subagent_module, "awake_now", lambda: clock[0])
         monkeypatch.setattr(subagent_module, "asyncio", SimpleNamespace(sleep=_poll))
 
         await mgr._deliver_followups(info)

@@ -1494,14 +1494,15 @@ class ContinuationCoordinator(ManagerComponent):
         # while the default is 0, ahead of a run that captures a deadline set meanwhile.
         while not (info._deadline_captured or info.timeout_secs) and not info.done:
             await asyncio.sleep(self._manager._FOLLOWUP_POLL_SECS)
-        # Re-read each poll: a wait for a usage limit's reset moves ``timeout_secs`` out.
-        started = time.monotonic()
+        # Re-read each poll: a wait for a usage limit's reset moves ``timeout_secs`` out,
+        # by awake time, so this window is on ``awake_now`` too.
+        started = awake_now()
         finished_at: float | None = None
         expired = False
         while True:
             if info.done and info.id not in self._manager._tasks:
                 break
-            now = time.monotonic()
+            now = awake_now()
             grace = self._manager._FOLLOWUP_TEARDOWN_GRACE_SECS
             if info.done and finished_at is None:
                 finished_at = now
