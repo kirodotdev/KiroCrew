@@ -1656,8 +1656,10 @@ Admission order (`subagent_manager/admission/gate.py::spawn_impl`):
    (a finished continuation's lingering record is not counted). A depth carried in through `_depth` (the queued row's
    params, a retry of a failed run, a continuation's live or `state.json`
    depth) can only raise it, so a run whose parent's record is gone keeps its
-   place. A child past `_MAX_SPAWN_DEPTH` (4) is refused with SEL outcome
-   `rejected_depth_cap`.
+   place. A child past `agent.subagent_max_depth` (default 4, range 1-10, read
+   live at the gate through `run_limits._max_spawn_depth`; `_MAX_SPAWN_DEPTH` is
+   only its fallback when no config watcher runs) is refused with SEL outcome
+   `rejected_depth_cap`, and the refusal text names the key.
 2. For persistent work, **persist** the row in the task store (write-before-ack; see § Durable task
    queue). A store write failure is a refusal with
    `error_code="task_store_unavailable"`; the id is never handed out as accepted.

@@ -191,6 +191,27 @@ def _subagent_timeout_from(raw: object, default: int) -> int:
     return value if value == 0 else max(SUBAGENT_TIMEOUT_MIN, value)
 
 
+def _subagent_max_depth_from(raw: object, default: int) -> int:
+    """Coerce ``agent.subagent_max_depth``, refusing a value outside its range.
+
+    Refused, not clamped, as ``work_ledger.max_depth`` is: a clamped cap would read
+    as configured while allowing a different number of levels. The default applies
+    and the log says why, once per disk read of the config files.
+    """
+    lo, hi = _sections.SUBAGENT_MAX_DEPTH_MIN, _sections.SUBAGENT_MAX_DEPTH_MAX
+    depth = _safe_int(raw, -1)  # -1 is below the floor, so an unreadable value is refused
+    if not lo <= depth <= hi:
+        _sections._warn_agent_field_once(
+            "Config: agent.subagent_max_depth %r is not an integer from %d to %d; using %d",
+            raw,
+            lo,
+            hi,
+            default,
+        )
+        return default
+    return depth
+
+
 def _clamp_compact_wait_secs(raw: object, default: float) -> float:
     """Coerce ``session.compact_wait_secs``, preserving its ``0`` sentinel.
 
@@ -1090,6 +1111,7 @@ def _agent_section_fields(agent_data: dict, document: object = None) -> AgentCon
             else section.default("interactive_command_policy")
         ),
         subagent_max_credits=section.read("subagent_max_credits", _safe_float, 0.0),
+        subagent_max_depth=section.read("subagent_max_depth", _subagent_max_depth_from),
         subagent_timeout_secs=section.read("subagent_timeout_secs", _subagent_timeout_from),
         subagent_stall_idle_secs=section.read("subagent_stall_idle_secs", _safe_int),
         completion_keep=_validated_completion_keep(section.get("completion_keep")),

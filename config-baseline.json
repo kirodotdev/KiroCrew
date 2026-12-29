@@ -154,6 +154,7 @@
         "subagent_memory": "full",
         "subagent_timeout_secs": 0,
         "subagent_max_credits": 5000.0,
+        "subagent_max_depth": 4,
         "subagent_stall_idle_secs": 120,
         "completion_keep": "head",
         "completion_keep_chars": 3000,
@@ -2475,6 +2476,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 5000.0
+    },
+    {
+      "path": "agent.subagent_max_depth",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "SubAgent Max Depth",
+      "help": "How deep sub-agents may nest: a chat's own sub-agent is depth 1, its sub-agent depth 2. A spawn whose child would sit deeper is refused. Accepted range 1-10; a value outside it is refused at load with a warning and the default applies. The concurrency cap and the memory floor still apply at every depth.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4
     },
     {
       "path": "agent.subagent_stall_idle_secs",

@@ -16,7 +16,6 @@ if TYPE_CHECKING:
     from typing import Any
 
     from ...subagent import (
-        _MAX_SPAWN_DEPTH,
         AGENT_NOT_AVAILABLE_CODE,
         LANE_SHARE_DETAIL,
         MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE,
@@ -33,6 +32,7 @@ if TYPE_CHECKING:
         _cost_bucket,
         _dedicated_start_price_gb,
         _inherited_member_agent,
+        _max_spawn_depth,
         _parent_runs_remotely,
         _spawn_memory_floor_and_cost,
         _spawning_agents,
@@ -467,11 +467,12 @@ class _GateMixin(ManagerComponent):
         # first half already was checked, and a refusal here would return the
         # claimed row to the store as claimable work the caller was told was
         # refused.
-        if _depth > _MAX_SPAWN_DEPTH and not _dispatch_now:
+        _depth_cap = _max_spawn_depth()
+        if _depth > _depth_cap and not _dispatch_now:
             logger.warning(
                 "Subagent spawn refused: depth %d exceeds the cap of %d (parent=%s)",
                 _depth,
-                _MAX_SPAWN_DEPTH,
+                _depth_cap,
                 parent_session_key,
             )
             try:
@@ -480,7 +481,7 @@ class _GateMixin(ManagerComponent):
                     source="subagent",
                     tool_name="spawn_run",
                     outcome="rejected_depth_cap",
-                    metadata={"agent": agent, "depth": _depth, "cap": _MAX_SPAWN_DEPTH},
+                    metadata={"agent": agent, "depth": _depth, "cap": _depth_cap},
                 )
             except Exception:
                 logger.debug("SEL audit failed for depth-cap rejection", exc_info=True)
@@ -494,8 +495,8 @@ class _GateMixin(ManagerComponent):
                     done=True,
                     error=(
                         f"spawn refused: a sub-agent at depth {_depth} would exceed the "
-                        f"nesting cap of {_MAX_SPAWN_DEPTH}; do this work in the current "
-                        "run instead of delegating it further"
+                        f"nesting cap of {_depth_cap} (agent.subagent_max_depth); do this "
+                        "work in the current run instead of delegating it further"
                     ),
                     batch_id=batch_id,
                     batch_total=max(0, int(batch_total)),

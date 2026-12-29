@@ -7333,7 +7333,11 @@ and every gap fails closed:
     reaches a marked key, its own or one above it, is refused at session start
     with `TooManyParents` (a `ParentLimitsUnreadable`), fail-closed:
     `holding_agents` raises it, `session_extras` refuses the session, and
-    `run_is_held` answers held, so the warm pool never serves it.
+    `run_is_held` answers held, so the warm pool never serves it. The walk reads
+    at most `_MAX_LEVELS` levels, one past the highest `agent.subagent_max_depth`
+    an owner may set, so the deepest admitted run reaches its root chat; a chain
+    with sessions still above after the last level is refused the same way
+    (`ParentLimitsUnreadable`), never read short.
   - *Each session above holds on its own.* An agent name is not one set of
     limits: the directory or the session can decide which spec the name resolves
     to, and a path limit is anchored where its session runs. So `holding_agents`

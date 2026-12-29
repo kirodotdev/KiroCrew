@@ -163,7 +163,7 @@ class SubagentInfo:
     parent_session_key: str = ""
     # Lineage depth: 1 for a child of a root session (chat, cron, channel),
     # its parent's depth + 1 for a child of a sub-agent. Set at admission,
-    # which refuses a spawn past ``_MAX_SPAWN_DEPTH``.
+    # which refuses a spawn past ``agent.subagent_max_depth``.
     depth: int = field(default=1, kw_only=True)
     # The session the spawn tree started from: a nested run's Subagents panel
     # cards draw in its tab, since a ``subagent:<id>`` parent names none. Set at
