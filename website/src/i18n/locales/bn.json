@@ -21408,6 +21408,7 @@
       "bot_channels_status_credentials_rejected": "সংযুক্ত নয়: WeCom এই Bot ID বা Secret প্রত্যাখ্যান করেছে। এটি খোলো, Bot ID আর Secret দেখে নাও, তারপর সেভ করো।",
       "bot_channels_status_same_bot_twice": "যুক্ত নয়: {{name}} আগে থেকেই এই Bot ID ব্যবহার করছে। এখানে অন্য Bot ID দাও।",
       "bot_channels_status_unreachable": "WeCom-এ পৌঁছানো যাচ্ছে না। আবার চেষ্টা চলছে।",
+      "bot_channels_status_unreachable_slack": "Slack-এ পৌঁছানো যাচ্ছে না। আবার চেষ্টা চলছে।",
       "bot_channels_wecom_hears_nobody": "সংযুক্ত, কিন্তু এখনও কাউকে শোনে না। WeCom-এ এই Bot-কে মেসেজ করো: তোমার ID এখানে দেখা যাবে।",
       "bot_channels_wecom_refused": "তালিকায় নেই: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "যোগ করো",

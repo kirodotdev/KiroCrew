@@ -20911,6 +20911,7 @@
       "bot_channels_status_credentials_rejected": "未接続：WeCom がこの Bot ID または Secret を拒否しました。開いて Bot ID と Secret を確認し、保存してください。",
       "bot_channels_status_same_bot_twice": "未接続：{{name}} がすでにこの Bot ID を使っています。ここで別の Bot ID を入力してください。",
       "bot_channels_status_unreachable": "WeCom に接続できません。再試行しています。",
+      "bot_channels_status_unreachable_slack": "Slack に接続できません。再試行しています。",
       "bot_channels_wecom_hears_nobody": "接続済みですが、まだ誰の声も聞きません。WeCom でこの Bot にメッセージを送ると、あなたの ID がここに表示されます。",
       "bot_channels_wecom_refused": "リストにない ID：{{id}}、{{ago}}",
       "bot_channels_wecom_add": "追加",

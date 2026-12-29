@@ -21905,6 +21905,7 @@
       "bot_channels_status_credentials_rejected": "Não conectado: o WeCom recusou este Bot ID ou Secret. Abra, confira o Bot ID e o Secret e salve.",
       "bot_channels_status_same_bot_twice": "Não conectado: {{name}} já usa este Bot ID. Digite outro Bot ID aqui.",
       "bot_channels_status_unreachable": "Não foi possível acessar o WeCom. Tentando de novo.",
+      "bot_channels_status_unreachable_slack": "Não foi possível acessar o Slack. Tentando de novo.",
       "bot_channels_wecom_hears_nobody": "Conectado, mas ainda não ouve ninguém. Envie uma mensagem a este Bot no WeCom: seu ID aparece aqui.",
       "bot_channels_wecom_refused": "Fora da lista: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "Adicionar",

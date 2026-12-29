@@ -1,4 +1,5 @@
-"""Slack Socket Mode reconnect pacing, client replacement, and socket errors."""
+"""Slack Socket Mode reconnect pacing, client replacement, socket errors, and the
+Bots page's word on the link (``status.json``)."""
 
 from __future__ import annotations
 
@@ -9,9 +10,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import anyio
 import pytest
 from slack_sdk.web import WebClient
 
+from kiro_crew.testing.wait import async_wait_until, default_timeout
+from kirocrew_channel_slack import status
 from kirocrew_channel_slack.socket_feed import SocketFeed
 
 
@@ -240,6 +244,140 @@ def test_a_socket_error_is_logged_with_its_frames_now_and_then(tmp_path: Path) -
     now[0] += socket_feed.ERROR_TRACE_EVERY_S
     feed.client._on_error(error)
     assert len(logs) == 2 and logs[1][1]["count"] == 101
+
+
+def test_issue_59370_a_minute_without_a_hello_reads_unreachable(tmp_path: Path) -> None:
+    feed, now, _waits, _made, _logs, _up = _down_link(tmp_path)
+    assert feed.link_state() == ""
+    feed._reconnect()
+    first = feed.down_since
+    feed._reconnect()
+    # The minute runs from the first reconnect of the outage, not from each attempt.
+    assert first is not None and feed.down_since == first
+    now[0] = first + status.UNREACHABLE_AFTER_S - 0.5
+    assert feed.link_state() == ""
+    now[0] = first + status.UNREACHABLE_AFTER_S
+    assert feed.link_state() == status.UNREACHABLE
+    feed._filling = True  # a backfill already runs: this hello starts none
+    feed._on_raw('{"type": "hello"}')
+    assert feed.link_state() == "" and feed.down_since is None
+
+
+def test_a_session_slack_asked_to_replace_reads_reachable_while_it_serves(
+    tmp_path: Path,
+) -> None:
+    feed, now, _waits, _made, _logs, _up = _down_link(tmp_path)
+    old = _FakeClient([True])
+    feed.client = old  # type: ignore[assignment]
+    # Slack asked for a new connection and the replacement is still connecting.
+    feed.down_since = now[0]
+    now[0] += status.UNREACHABLE_AFTER_S
+    assert feed.link_state() == ""
+    # The replacement fails: the old session still serves, so the minute ends.
+    feed._reconnect()
+    assert feed.client is old and feed.down_since is None
+    # Once the old session closes too, the next reconnect starts a fresh minute.
+    old.up[0] = False
+    feed._reconnect()
+    assert feed.down_since is not None and feed.link_state() == ""
+    now[0] = feed.down_since + status.UNREACHABLE_AFTER_S
+    assert feed.link_state() == status.UNREACHABLE
+
+
+def test_the_minute_runs_from_a_start_while_its_connect_hangs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    feed, now, _waits, _made, _logs, _up = _down_link(tmp_path)
+    entered, release = threading.Event(), threading.Event()
+    released: list[bool] = []
+
+    def hang(client: _FakeClient) -> None:
+        entered.set()
+        released.append(release.wait(10))
+
+    monkeypatch.setattr(_FakeClient, "connect", hang)
+    monkeypatch.setattr(feed, "_watch", lambda: None)
+    starting = threading.Thread(target=feed.start, daemon=True)
+    starting.start()
+    try:
+        assert entered.wait(10)
+        now[0] += status.UNREACHABLE_AFTER_S
+        assert feed.link_state() == status.UNREACHABLE
+    finally:
+        release.set()
+        starting.join(10)
+    assert not starting.is_alive()
+    assert released == [True]
+
+
+def test_issue_59370_status_json_follows_the_link_with_a_state_and_a_time_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(status, "STATUS_POLL_S", 0.01)  # flake-ok: polled below
+    feed, now, _waits, _made, _logs, _up = _down_link(tmp_path)
+    feed.team_id = "T0TEAM"
+    feed._filling = True  # a backfill already runs: the hello below starts none
+    path = tmp_path / status.STATUS_FILE
+    path.write_text(json.dumps({"state": status.UNREACHABLE, "at": 1.0}), encoding="utf-8")
+    at_start: list[str] = []
+
+    def state() -> str:
+        return str(json.loads(path.read_text(encoding="utf-8"))["state"])
+
+    async def run() -> None:
+        async with anyio.create_task_group() as tg:
+            await tg.start(status.keep_status, feed, tmp_path, lambda event, /, **kw: None)
+            # A start replaces the word an earlier run left, before anything listens.
+            at_start.append(state())
+            feed._reconnect()
+            now[0] += status.UNREACHABLE_AFTER_S
+            # A read while the task renames the file over is refused on Windows.
+            await async_wait_until(
+                lambda: state() == status.UNREACHABLE, ignoring=(PermissionError,), off_loop=True
+            )
+            feed._on_raw('{"type": "hello"}')
+            await async_wait_until(
+                lambda: state() == "", ignoring=(PermissionError,), off_loop=True
+            )
+            tg.cancel_scope.cancel()
+
+    anyio.run(run)
+    assert at_start == [""]
+    body = path.read_text(encoding="utf-8")
+    assert set(json.loads(body)) == {"state", "at"}
+    assert not any(secret in body for secret in ("xapp-", "xoxb-", "T0TEAM"))
+
+
+def test_a_failed_status_write_is_tried_again_and_logged_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(status, "STATUS_POLL_S", 0.01)  # flake-ok: polled below
+    write, tried = status.write_status, []
+
+    def locked_twice(state_dir: Path, state: str) -> None:
+        tried.append(state)
+        if len(tried) <= 2:
+            raise PermissionError("in use")
+        write(state_dir, state)
+
+    monkeypatch.setattr(status, "write_status", locked_twice)
+    logs: list[Any] = []
+
+    async def run() -> None:
+        with anyio.fail_after(default_timeout()):
+            async with anyio.create_task_group() as tg:
+                # No Socket Mode (the relay, the fake): "" once, then the task ends.
+                await tg.start(
+                    status.keep_status,
+                    None,
+                    tmp_path,
+                    lambda event, /, **kw: logs.append((event, kw)),
+                )
+
+    anyio.run(run)
+    assert tried == ["", "", ""]
+    assert logs == [("status_write_failed", {"reason": "PermissionError"})]
+    assert json.loads((tmp_path / status.STATUS_FILE).read_text(encoding="utf-8"))["state"] == ""
 
 
 def _ws_frame(opcode: int, payload: bytes = b"") -> bytes:

@@ -21408,6 +21408,7 @@
       "bot_channels_status_credentials_rejected": "जुड़ा नहीं: WeCom ने यह Bot ID या Secret अस्वीकार किया। इसे खोलो, Bot ID और Secret जाँचो, फिर सेव करो।",
       "bot_channels_status_same_bot_twice": "जुड़ा नहीं: {{name}} पहले से यह Bot ID इस्तेमाल कर रहा है। यहाँ दूसरी Bot ID डालो।",
       "bot_channels_status_unreachable": "WeCom तक नहीं पहुँच पा रहे। फिर से कोशिश हो रही है।",
+      "bot_channels_status_unreachable_slack": "Slack तक नहीं पहुँच पा रहे। फिर से कोशिश हो रही है।",
       "bot_channels_wecom_hears_nobody": "जुड़ा है, पर अभी किसी को नहीं सुनता। WeCom में इस Bot को मैसेज करो: तुम्हारी ID यहाँ दिखेगी।",
       "bot_channels_wecom_refused": "सूची में नहीं: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "जोड़ें",

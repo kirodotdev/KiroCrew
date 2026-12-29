@@ -128,9 +128,11 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   The next good connection clears any of the three but a takeover, which ends the
   client. The Bots page reads `status.json` only for the entry the host applied,
   while its server runs: a file an earlier run left says nothing, and one that is
-  missing or cannot be read then reads `connecting`. Slack's row has
-  no such state: it reads "Connected" while its server listens, whatever Slack's
-  own connection does.
+  missing or cannot be read then reads `connecting`. Only the states a chat app's
+  server writes count for its row (`ChannelType.statuses`). A Slack server writes the
+  file too, `unreachable` being its one state (Inbound, the reconnect rules); for
+  Slack a missing or unreadable file, or another app's state left under the entry's
+  name, is no word, so a Slack server that writes none reads "Connected".
 - **A held entry keeps its group's state.** `boot.read` infers an orphaned group (`grouping.clear_stale`, which drops its inbox, queue and cursors) only when every configured entry is among the servers it groups: an entry held back (its preview off, its Bot ID in use, no tokens over Socket Mode) is still configured, so its group's state waits for it. A named restart (`apply_config(restart=...)`) holds a WeCom server whose Bot ID a server it keeps still runs on (`_takes_kept_bot_id`, `same_bot_twice`), so the kept Bot is not signed out by WeCom. Each `same_bot_twice` hold records the entry that has the id as the host runs it (`held_back(holders=...)`, `host_held_by`), which the Bots page names; a named restart keeps every other entry's hold as the host last decided it.
 - **One WeCom AI bot, one connection.** `channel_host/app_previews.held_back` does not
   start a WeCom entry whose Bot ID (a `secret://` reference is read) the built-in
@@ -250,7 +252,8 @@ the Slack client, waits out and resends.
 
 `channel-servers/slack-rs/` is a Rust build of the same server: the same
 environment, tools, schemas, error texts, `inbox.json` queue and Socket Mode journal
-and marks, so either can take over the other's state directory. It holds every
+and marks, so either can take over the other's state directory (not yet
+`status.json`: see the shortcut under Inbound). It holds every
 control on this page the Python server holds: the `CHANNEL_TYPE` refusal, the
 posture gate, `set_posting`, the per-bot reply grants, the Stop side query, unfurls
 off, the workspace check on each envelope, the `users.info` bot check, the
@@ -926,7 +929,25 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   absent on retries; the next hello pins their tracked threads again.
   The feed reconnects for as long as it runs: after a session that ended
   within 60 s (a failed connect included) the wait doubles from 5 s to 300 s, and
-  a session that lasted ends the row. Session time starts when the first connect
+  a session that lasted ends the row. The Bots page hears of it through
+  `status.json` in the state folder (`kirocrew_channel_slack/status.py`), the file
+  and fields WeCom's server writes: a start writes `{"state": ""}` before the server
+  listens (the relay and the fake write that and nothing more), and Slack's hello
+  missing for `UNREACHABLE_AFTER_S` (60 s), from a start or from the first
+  reconnect of an outage, with no session left serving, writes `unreachable`, so
+  the row reads "Can't reach Slack. Trying again."; the next hello writes ""
+  again. A session Slack asked to replace serves until it closes, and a
+  replacement that fails while it still serves ends the minute. The feed's threads only
+  set or clear that time (`down_since`); one task on the server's event loop
+  (`keep_status`) reads it every `STATUS_POLL_S` (1 s) and is the file's one
+  writer, so a connect attempt that blocks does not delay the mark, and a failed
+  write is tried again at the next look. shortcut: the Rust build writes no
+  `status.json`, so its row reads "Connected" whatever Slack does, and
+  `python -m kirocrew_channel_slack` deletes the file a Python run left before it
+  hands over (no file is no word for Slack), holding the state-directory lock
+  while it does, so a server still running there keeps its own; give `slack-rs`
+  the file before it leaves opt-in.
+  The #59934 limit holds here too. Session time starts when the first connect
   returns or a reconnect attempt finishes, whether that attempt succeeds or fails. Each reconnect, Slack's own `disconnect`
   refresh included, opens a new `slack_sdk` client and then closes the old one,
   from a thread of the feed's own, and the SDK's own reconnect is off: CPython
@@ -2204,7 +2225,10 @@ server's name as `server` and looks for its key file there, with `shared_with`
 none): the row says "Connected, shared with ..." and, when no Bot takes direct
 messages, says so. One the host did not start reads `refused`, `refused_bot` and
 `refused_conversation`, never `restart_needed`: the row names the other Bot and
-the channel, and a save, not a restart, clears it. A row written since the host
+the channel, and a save, not a restart, clears it. A running row reads
+`unreachable` from its server's `status.json` (the WeCom server's, and Slack's on
+Socket Mode, one file for every Bot on a shared server) and says the chat app
+cannot be reached, by name (`CHANNEL_FORMS[kind].unreachable`). A row written since the host
 read it carries none of these. While a row needs a
 restart and no host runs, the group asks again every 15 s, since nothing announces
 a key file, and shows the About tab's two-step Restart button (`POST /api/restart`)
@@ -2368,8 +2392,10 @@ decides trust, starting from now), `test/test_channel_host_grouping.py` (which
 entries form one server, the refusals, no token in a log, the stale state, what
 the Bots page reads) and `test/test_channel_host_auto_events.py` (the
 auto events shim: both detections, the decision table, the spec shim's cursor, the
-supervisor); `test/channel_slack/` for the Slack server, and the crate's own
-`cargo test` for its Rust build. `test/channel_wecom/test_channel_wecom_states.py`
+supervisor); `test/channel_slack/` for the Slack server
+(`test_channel_slack_reconnect.py` also the minute without a hello and the
+`status.json` it writes; `test_channel_slack_launcher.py` the delete before the Rust
+build), and the crate's own `cargo test` for its Rust build. `test/channel_wecom/test_channel_wecom_states.py`
 runs the WeCom server's state table end to end through the host: the real server
 against `test/channel_wecom/fake_wecom.py`, a loopback WeCom, its events handed to
 the host's own delivery gate (a DM and its turn's grants, a refused send, a group,

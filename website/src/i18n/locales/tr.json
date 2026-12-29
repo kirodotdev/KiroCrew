@@ -16039,6 +16039,7 @@
       "bot_channels_status_credentials_rejected": "Bağlı değil: WeCom bu Bot ID veya Secret değerini reddetti. Aç, Bot ID ve Secret'ı kontrol et, sonra kaydet.",
       "bot_channels_status_same_bot_twice": "Bağlı değil: {{name}} bu Bot ID'yi zaten kullanıyor. Buraya başka bir Bot ID gir.",
       "bot_channels_status_unreachable": "WeCom'a ulaşılamıyor. Yeniden deneniyor.",
+      "bot_channels_status_unreachable_slack": "Slack'e ulaşılamıyor. Yeniden deneniyor.",
       "bot_channels_wecom_hears_nobody": "Bağlı, ama henüz kimseyi dinlemiyor. WeCom'da bu Bot'a mesaj yaz: kimliğin burada görünür.",
       "bot_channels_wecom_refused": "Listede yok: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "Ekle",
