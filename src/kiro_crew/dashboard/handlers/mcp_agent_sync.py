@@ -469,7 +469,9 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         # code-page save) reads as no entry, and as no file read for the grant.
         gservers: Any = {}
         try:
-            gdata = loads_mcp_config(_global_mcp_json().read_text(encoding="utf-8"), jsonc=True)
+            gdata = loads_mcp_config(
+                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
+            )
             gservers = gdata.get("mcpServers", {})
             spec: Any = _config_entry_for(gservers, name)
         except FileNotFoundError:
@@ -677,7 +679,9 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
         mcp_servers = cfg.setdefault("mcpServers", {})
         gread: Any = None  # the global's servers for the grant; None when unreadable
         try:
-            gdata = loads_mcp_config(_global_mcp_json().read_text(encoding="utf-8"), jsonc=True)
+            gdata = loads_mcp_config(
+                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
+            )
             gread = gdata.get("mcpServers", {})
         except FileNotFoundError:
             gdata, gread = {}, {}

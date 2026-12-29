@@ -306,6 +306,13 @@ def isolated_git_home():
         platform_compat.rmtree_force(xdg)
 
 
+#: What a failed ``npm install`` under :func:`isolated_user_config` adds to its log line.
+NPMRC_NOT_READ_HINT = (
+    ". This install does not read ~/.npmrc: for a private registry, see "
+    '"Private package registries" in the Apps guide'
+)
+
+
 @contextlib.contextmanager
 def isolated_user_config(app_root: str):
     """Yield env keys that keep a spawn off user-level config and caches a shell can write.

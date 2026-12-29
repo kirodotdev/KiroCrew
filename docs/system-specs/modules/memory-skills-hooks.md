@@ -10300,7 +10300,7 @@ first read after `_ITER_CACHE_TTL_SECS` is a session start's own, that is the pr
 build, after the person has sent the message, and the two compete for the path gate.
 A person opening a chat a minute or more after the last session start is the ordinary
 case. The dashboard already announces a slot on composer focus and on a key press (the
-`slot_focused` frame, at most one per ten seconds per slot), so on an owner's frame
+`slot_focused` frame, at most one for each of the two per ten seconds per slot), so on an owner's frame
 `dashboard/skill_read_ahead.read_ahead` asks the loader for that slot's scope
 (`scoped_skills`, on a worker thread): a list that is still fresh is returned as it is,
 and an expired one queues its re-walk then. It reads only for a slot whose next turn
@@ -12961,7 +12961,7 @@ importable from `kiro_crew.context`:
 | `session_start.py` | `ContextBuilder.build_session_context`: the session-start block's order, its section timings (`_mark`, `_emit_context_section_timings`) and the redaction of replayed thread history |
 | `mcp_servers.py` | the per-turn `[MCP SERVERS]` block: the servers a session cannot use yet by state, what the model does about each, the bounded per-session record of what it was last told, and the call that builds the block again when the prompt is written |
 | `aws_access.py` | the `[AWS ACCESS]` note a chat gets once per context window (the first steps for AWS there), the whole note an agent without the `aws_access` tool gets, the shorter lines a Bot's own chat and a dispatch-only conductor get in its place, the one line a sub-agent's or a workflow step's fresh session gets on its first message (an agent that mounts no tool gets none of them), and the bounded per-session record that counts a session as told only when its turn landed |
-| `worker_mcp.py` | the `[WORKER MCP]` block a conductor or a Bot's own chat gets: its worker's MCP server names with one capped description each, Kiro Crew's own left out, and the bounded per-session record (a fixed-size digest) of the rows told, counted as told only when its turn landed |
+| `worker_mcp.py` | the `[WORKER MCP]` block a conductor or a Bot's own chat gets: its worker's MCP server names with one capped description each, and for a Bot the names of the servers the gateway has that its worker lacks, Kiro Crew's own left out, and the bounded per-session record (a fixed-size digest) of the rows told, counted as told only when its turn landed |
 | `turn_message.py` | `ContextBuilder.build_message`: what one turn sends and in which order, the request boundary |
 | `turn_message_skills.py` | The turn's trigger-matched skill bodies and pointer lines, their dedup and delivery audit (`append_triggered_skills`, called from `build_message`) |
 | `agent_spec.py` | the agent prompt (`_resolve_agent_prompt`, `_load_agent_prompt`, `_read_prompt_file`), its templates and the per-session readings they resolve to (`_session_reading`), and the agent-spec reads (`_read_include_crew_context`, `_read_include_cross_session_context`, `_load_steering_resources`, `steering_target_admissible`) |

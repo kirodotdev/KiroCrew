@@ -56,6 +56,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.cron_board import (  # noqa: F401
         _FOLDER_ID_SHAPE,
         _LIST_TEXT_PREVIEW,
+        _LIST_WAIT_SECS,
         _cron_folders_lock,
         _get_cron_folders_lock,
         _job_snapshot,

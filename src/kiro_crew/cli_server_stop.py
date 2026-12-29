@@ -1192,10 +1192,20 @@ def _pid_exited(pid: int) -> bool:
     """Return True if *pid* does not exist, or has exited and only waits to be reaped.
 
     Routes through ``platform_compat.pid_exists`` — a raw ``os.kill(pid, 0)``
-    would TERMINATE the process on Windows instead of probing it. A zombie holds
-    no lock, and a container whose pid 1 reaps nothing keeps one for good.
+    would TERMINATE the process on Windows instead of probing it. A container
+    whose pid 1 reaps nothing keeps an exited gateway as a zombie for good, so a
+    zombie counts as exited, but only once its last thread is gone: Linux shows a
+    process as a zombie from the moment its main thread ends, while the last thread
+    first frees the memory (about 0.1 s for 1.3 GB) and only then closes the
+    descriptors, ``gateway.lock`` among them.
     """
-    return not platform_compat.pid_exists(pid) or platform_compat.pid_is_zombie(pid) is True
+    if not platform_compat.pid_exists(pid):
+        return True
+    if platform_compat.pid_is_zombie(pid) is not True:
+        return False
+    # None: the pid was reaped since, or macOS, whose zombies hold no descriptor.
+    threads = platform_compat.process_thread_count(pid)
+    return threads is None or threads <= 1
 
 
 def _wait_for_stopping_gateway(pids: list[int]) -> None:
