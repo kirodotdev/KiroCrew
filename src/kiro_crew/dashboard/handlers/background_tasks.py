@@ -23,6 +23,7 @@ from aiohttp import web
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk.background_job_contract import started_with_jobs
 from kiro_crew.dashboard import background_tasks as dash_bt
+from kiro_crew.dashboard.background_job_leftovers import mark_cancel_rows
 
 logger = logging.getLogger(__name__)
 
@@ -263,7 +264,8 @@ async def api_background_task_cancel(request: web.Request) -> web.Response:
         return _error(exc.message, 502, "engine_refused")
     if answer is None:
         return _error("This chat has no running session.", 503, "no_session")
-    return web.json_response({"task_id": task.id, "results": _cancel_results(answer)}, status=202)
+    results = await mark_cancel_rows(provider, _cancel_results(answer))
+    return web.json_response({"task_id": task.id, "results": results}, status=202)
 
 
 async def api_background_task_cancel_all(request: web.Request) -> web.Response:
@@ -320,7 +322,7 @@ async def api_background_task_cancel_all(request: web.Request) -> web.Response:
                 if answer is None:
                     failed = _error("This chat has no running session.", 503, "no_session")
                 else:
-                    out["results"] = _cancel_results(answer)
+                    out["results"] = await mark_cancel_rows(provider, _cancel_results(answer))
     finally:
         if stopping is not None:
             out["wake_stopped"] = await stopping

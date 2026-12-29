@@ -349,17 +349,29 @@ def _record_and_tell(
 ) -> tuple[Callable[..., asyncio.Task[Any] | None], asyncio.Task[Any] | None]:
     """Mark *task* stopped for *reason* and tell its chat *notice*; the teller and its post."""
     bt.STORE.mark_crew_stop(session_id, task.id, reason, notice)
+    tell, placed = chat_teller(state, session_id)
+    if not placed:
+        logger.warning(
+            "background job %s: no chat to tell that Kiro Crew stops it (%s, session=%s)",
+            task.id,
+            reason,
+            run_key(session_id) or bt.STORE.session_key_of(session_id) or session_id,
+        )
+    return tell, tell(notice, notice_meta)
+
+
+def chat_teller(
+    state: Any, session_id: str
+) -> tuple[Callable[..., asyncio.Task[Any] | None], bool]:
+    """What posts a stop row in the chat that shows *session_id*'s jobs, and whether one does.
+
+    A row in its tab, else in the chat :func:`stop_notices.stop_place` names; with no
+    chat the teller posts nothing.
+    """
     slot_key = _registry(state)["slot_by_sid"].get(session_id, "")
     channel = ""
     if slot_key not in state._slots:
         slot_key, channel = stop_notices.stop_place(state, session_id)
-        if not slot_key and not channel:
-            logger.warning(
-                "background job %s: no chat to tell that Kiro Crew stops it (%s, session=%s)",
-                task.id,
-                reason,
-                run_key(session_id) or bt.STORE.session_key_of(session_id) or session_id,
-            )
 
     def tell(text: str, meta: dict[str, object] | None = None) -> asyncio.Task[Any] | None:
         if channel:
@@ -367,7 +379,7 @@ def _record_and_tell(
         _notice(state, slot_key, text, {**_STOP_ROW, **(meta or {})})
         return None
 
-    return tell, tell(notice, notice_meta)
+    return tell, bool(slot_key or channel)
 
 
 # ── gateway-wide limits, installed once ──
@@ -972,6 +984,9 @@ def install(state: Any) -> None:
         _UNINSTALL.append(lambda: set_relief(None))
     _UNINSTALL.append(background_job_relief.install(state))
     _UNINSTALL.append(background_job_swap_watch.install(state))
+    from kiro_crew.dashboard import background_job_leftovers
+
+    _UNINSTALL.append(background_job_leftovers.install(state))
 
 
 def uninstall() -> None:

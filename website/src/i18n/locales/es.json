@@ -22647,6 +22647,8 @@
       "session_closed_tasks_stopped_one": "Sesión cerrada. Se detuvo {{count}} tarea en segundo plano en ejecución.",
       "session_closed_tasks_stopped_many": "Sesión cerrada. Se detuvieron {{count}} tareas en segundo plano en ejecución.",
       "session_closed_tasks_stopped_other": "Sesión cerrada. Se detuvieron {{count}} tareas en segundo plano en ejecución.",
+      "session_closed_tasks_left": "Sesión cerrada. Sus tareas en segundo plano se detuvieron, pero los procesos que pudieron iniciar en una sesión propia siguen en ejecución: {{processes}}. Si alguno no debe seguir en ejecución, termínalo con kill <pid>.",
+      "session_closed_tasks_left_unchecked": "Sesión cerrada. Sus tareas en segundo plano se detuvieron. {{productName}} no pudo comprobar si dejaron un proceso en ejecución en una sesión propia.",
       "undo_close": "Deshacer"
     },
     "channelOrigin": {

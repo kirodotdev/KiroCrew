@@ -21613,6 +21613,8 @@
       "new_chat_with": "{{name}} と新しいチャット",
       "session_closed": "セッションを閉じました。",
       "session_closed_tasks_stopped_other": "セッションを閉じました。実行中のバックグラウンドタスク {{count}} 件を停止しました。",
+      "session_closed_tasks_left": "セッションを閉じました。バックグラウンドタスクは停止しましたが、それらが独自のセッションで起動した可能性のあるプロセスがまだ動いています：{{processes}}。動かし続ける必要がないものは kill <pid> で終了してください。",
+      "session_closed_tasks_left_unchecked": "セッションを閉じました。バックグラウンドタスクは停止しました。{{productName}} は、それらが独自のセッションでプロセスを動かしたまま残したかどうかを確認できませんでした。",
       "undo_close": "元に戻す"
     },
     "channelOrigin": {

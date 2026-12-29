@@ -195,7 +195,13 @@ def test_cancel_asks_the_engine_to_stop_the_job_and_reports_its_answer(
     """The route sends KAS's ``_kiro/job/cancel`` for the job: KAS stops the job's whole
     process group (asked, then forced), and the ``cancelled`` end arrives as a frame."""
     state, slot = wired
-    _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
+    _fresh_store.upsert(
+        "sid-1",
+        bt.BACKEND_KAS,
+        "j",
+        status=bt.STATUS_RUNNING,
+        started_at="2026-01-01T00:00:00+00:00",
+    )
     sent: list[tuple[str, dict]] = []
 
     async def call(_p: Any, method: str, params: dict, _t: float) -> dict:
@@ -217,6 +223,14 @@ def test_cancel_all_sends_one_all_true_cancel_and_reports_each_job(
     """Stop all is one ``_kiro/job/cancel`` with ``all: true``: KAS stops every job
     running when it arrives, also one the dashboard has not listed yet."""
     state, slot = wired
+    for job in ("j1", "j2"):
+        _fresh_store.upsert(
+            "sid-1",
+            bt.BACKEND_KAS,
+            job,
+            status=bt.STATUS_RUNNING,
+            started_at="2026-01-01T00:00:00+00:00",
+        )
     sent: list[tuple[str, dict]] = []
 
     async def call(_p: Any, method: str, params: dict, _t: float) -> dict:

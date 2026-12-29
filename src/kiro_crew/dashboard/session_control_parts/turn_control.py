@@ -813,4 +813,4 @@ async def close_target(
         slot_key=slot_key,
         outcome="allowed",
     )
-    return {"ok": True, "target": slot_key, **jobs.reply()}
+    return {"ok": True, "target": slot_key, **jobs.reply(), **await jobs.left_reply()}

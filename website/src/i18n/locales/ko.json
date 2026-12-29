@@ -21613,6 +21613,8 @@
       "new_chat_with": "{{name}}과(와) 새 채팅",
       "session_closed": "세션을 닫았습니다.",
       "session_closed_tasks_stopped_other": "세션을 닫았습니다. 실행 중인 백그라운드 작업 {{count}}개를 중지했습니다.",
+      "session_closed_tasks_left": "세션을 닫았습니다. 백그라운드 작업은 중지했지만, 작업이 별도 세션에서 시작했을 수 있는 프로세스가 아직 실행 중입니다: {{processes}}. 계속 실행되면 안 되는 프로세스는 kill <pid>로 종료하세요.",
+      "session_closed_tasks_left_unchecked": "세션을 닫았습니다. 백그라운드 작업은 중지했습니다. {{productName}}이(가) 작업이 별도 세션에 실행 중인 프로세스를 남겼는지 확인하지 못했습니다.",
       "undo_close": "실행 취소"
     },
     "channelOrigin": {

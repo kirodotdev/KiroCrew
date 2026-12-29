@@ -37,6 +37,10 @@ _STOP_NOTE = (
     '`stopReason="user"`, name Kiro Crew as the one that stopped the job when you report it, '
     "and say why."
 )
+_LEFT_NOTE = (
+    "{notice} When you report the stop of this job ({job}), do not say that all of its "
+    "processes ended."
+)
 _STOP_FAILED_NOTE = (
     'Kiro Crew could not stop the background job "{description}" ({job}): it still runs. Do '
     "not report it as stopped."
@@ -144,6 +148,14 @@ async def tell_model(provider: Any, session_id: str, task: bt.BackgroundTask, no
     await _tell(provider, session_id, task, _STOP_NOTE.format(notice=said, job=task.id))
 
 
+async def tell_model_left(
+    provider: Any, session_id: str, task: bt.BackgroundTask, notice: str
+) -> None:
+    """Tell the model what *task*'s stop may have left running, in the person's words."""
+    said = bt.one_line(notice.removeprefix("⚠ "), _NOTICE_MAX)
+    await _tell(provider, session_id, task, _LEFT_NOTE.format(notice=said, job=task.id))
+
+
 async def tell_model_failed(provider: Any, session_id: str, task: bt.BackgroundTask) -> None:
     """Tell the model that the stop it was told of did not happen."""
     said = bt.one_line(task.description or task.id, bt.DESCRIPTION_MAX)
@@ -156,4 +168,5 @@ __all__ = [
     "stop_place",
     "tell_model",
     "tell_model_failed",
+    "tell_model_left",
 ]

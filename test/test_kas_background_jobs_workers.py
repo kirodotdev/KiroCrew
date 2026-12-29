@@ -198,7 +198,13 @@ def test_closing_a_worker_with_a_running_job_names_the_jobs_it_stops(tmp_path, m
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
     target = _peer_target(state, "chat-2", caller)
-    bt.STORE.upsert("sid-2", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
+    bt.STORE.upsert(
+        "sid-2",
+        bt.BACKEND_KAS,
+        "j",
+        status=bt.STATUS_RUNNING,
+        started_at="2026-01-01T00:00:00+00:00",
+    )
     bt.STORE.bind("sid-2", effective_session_key(target), None)
     result = asyncio.run(sc.close_target(state, caller_session_key=_key(caller), target=target.key))
     assert result == {"ok": True, "target": target.key, "background_jobs_running": 1}
@@ -234,7 +240,13 @@ def test_a_crew_close_names_the_jobs_the_crews_close_stopped(tmp_path, monkeypat
     # The crew's own DELETE counts the slot's running jobs at its point of no return.
     slot = SimpleNamespace(key="chat-2", _dashboard_card_identity="", _app="")
     state = SimpleNamespace(_slots={"chat-2": slot})
-    bt.STORE.upsert("sid-2", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
+    bt.STORE.upsert(
+        "sid-2",
+        bt.BACKEND_KAS,
+        "j",
+        status=bt.STATUS_RUNNING,
+        started_at="2026-01-01T00:00:00+00:00",
+    )
     bt.STORE.bind("sid-2", effective_session_key(slot), None)
 
     async def _close(_state, _slot, name, *, pre_pop_check=None):

@@ -44,8 +44,22 @@ def provider(monkeypatch):
         bt, "provider_session", lambda prov: (SID, bt.BACKEND_KAS) if prov is p else ("", "")
     )
     monkeypatch.setattr(bt, "provider_job_call", _job_call)
-    bt.STORE.upsert(SID, bt.BACKEND_KAS, "a", status=bt.STATUS_RUNNING, description="build")
-    bt.STORE.upsert(SID, bt.BACKEND_KAS, "b", status=bt.STATUS_RUNNING, description="test")
+    bt.STORE.upsert(
+        SID,
+        bt.BACKEND_KAS,
+        "a",
+        status=bt.STATUS_RUNNING,
+        description="build",
+        started_at="2026-01-01T00:00:00+00:00",
+    )
+    bt.STORE.upsert(
+        SID,
+        bt.BACKEND_KAS,
+        "b",
+        status=bt.STATUS_RUNNING,
+        description="test",
+        started_at="2026-01-01T00:00:00+00:00",
+    )
     bt.STORE.upsert(SID, bt.BACKEND_KAS, "c", status=bt.STATUS_COMPLETED, description="lint")
     # Newest first is by start time: pinned, so a coarse clock cannot tie them.
     for n, job_id in enumerate("abc"):

@@ -12552,6 +12552,8 @@
       "session_closed": "Session closed.",
       "session_closed_tasks_stopped_one": "Session closed. {{count}} running background task stopped.",
       "session_closed_tasks_stopped_other": "Session closed. {{count}} running background tasks stopped.",
+      "session_closed_tasks_left": "Session closed. Its background tasks were stopped, but processes they may have started in a session of their own still run: {{processes}}. If one should not keep running, end it with kill <pid>.",
+      "session_closed_tasks_left_unchecked": "Session closed. Its background tasks were stopped. {{productName}} could not check whether they left a process running in a session of its own.",
       "undo_close": "Undo"
     },
     "cronUtils": {

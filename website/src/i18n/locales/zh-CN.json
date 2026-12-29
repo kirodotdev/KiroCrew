@@ -21613,6 +21613,8 @@
       "new_chat_with": "与 {{name}} 新建聊天",
       "session_closed": "会话已关闭。",
       "session_closed_tasks_stopped_other": "会话已关闭。已停止 {{count}} 个正在运行的后台任务。",
+      "session_closed_tasks_left": "会话已关闭。其后台任务已停止，但它们可能在独立会话中启动的进程仍在运行：{{processes}}。如果某个进程不应继续运行，请用 kill <pid> 结束它。",
+      "session_closed_tasks_left_unchecked": "会话已关闭。其后台任务已停止。{{productName}} 无法检查它们是否在独立会话中留下了仍在运行的进程。",
       "undo_close": "撤销"
     },
     "channelOrigin": {

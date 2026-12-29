@@ -5271,6 +5271,27 @@ with background jobs on read such a turn. Design record:
   exit finds none to record as `outcome_unknown` and a chat opened again lists them as
   stopped. A linked slot's session outlives its tab, so its jobs run on and are not
   counted.
+- **What a stopped job left running.** KAS stops a job by signalling its command's
+  process group, so a process the command put in a session of its own (`setsid`, a
+  double fork through one) outlives the stop while KAS answers `confirmed: true`. Kiro
+  Crew stops none of them: such a process may be meant to stay (a server), and nothing
+  says which job started it. It says one is left instead (`agent_sdk/job_leftovers`), on
+  Linux only, from `/proc`: a process of the gateway's user, not finished, whose
+  environment carries `KIRO_SESSION_ID=<the job's session>` (KAS sets it on each
+  command), outside the engine's process tree, and started no earlier than the job's
+  command (`job_call_start`: the end's `durationMs` counts from the call's start). A
+  person's Stop, one job or all, answers that row `confirmed: false` with
+  `left_running: [{pid, cmd}]` (`dashboard/background_job_leftovers.mark_cancel_rows`);
+  a run's Stop and a run's deadline do the same (`background_settle.stop_running`,
+  result `left_running`). Every stopped end but a close and the gateway's shutdown,
+  the agent's own stop and the run-time limit included, posts a `background_job_stop`
+  row in the job's chat and a note to the model (`background_job_leftovers.install`).
+  A close answers `background_jobs_left_running` once its sessions are torn down
+  (`JobsAtClose.left_reply`), which the close notice names. A check that cannot run
+  (no start known, `/proc` unreadable) answers `left_unchecked` /
+  `background_jobs_left_unchecked` and never `confirmed: true`. Off Linux every answer
+  is the engine's. A process another command of the same chat detached while the job
+  ran is named too: the row says "may".
 - **A job the engine's exit cut.** When a KAS process exits, its running jobs end
   `outcome_unknown` and each chat gets one notice row
   (`dashboard/background_tasks._on_runtime_death`). KAS tells the model itself: the

@@ -22647,6 +22647,8 @@
       "session_closed_tasks_stopped_one": "Sessão fechada. {{count}} tarefa em segundo plano em execução foi parada.",
       "session_closed_tasks_stopped_many": "Sessão fechada. {{count}} tarefas em segundo plano em execução foram paradas.",
       "session_closed_tasks_stopped_other": "Sessão fechada. {{count}} tarefas em segundo plano em execução foram paradas.",
+      "session_closed_tasks_left": "Sessão fechada. As tarefas em segundo plano foram paradas, mas processos que elas podem ter iniciado em uma sessão própria ainda estão em execução: {{processes}}. Se algum não deve continuar, encerre-o com kill <pid>.",
+      "session_closed_tasks_left_unchecked": "Sessão fechada. As tarefas em segundo plano foram paradas. O {{productName}} não conseguiu verificar se elas deixaram um processo em execução em uma sessão própria.",
       "undo_close": "Desfazer"
     },
     "channelOrigin": {

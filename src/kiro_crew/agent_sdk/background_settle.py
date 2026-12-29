@@ -360,13 +360,18 @@ async def stop_running(
     timeout: float = _CANCEL_TIMEOUT_SECS,
     only: str | None = None,
     results: dict[str, str] | None = None,
+    left: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Stop each job still running on *provider*'s session: ``(confirmed, not confirmed)``.
 
     *only*: the one job id a person's Stop names; every other job runs on.
     *results*: when given, gets each asked job's id with how its stop ended:
-    ``confirmed``, ``refused`` (the engine itself answered with an error) or
-    ``unanswered``, so a person's Stop can say which, job by job.
+    ``confirmed``, ``left_running`` (confirmed, but see below), ``refused`` (the engine
+    itself answered with an error) or ``unanswered``, so a person's Stop can say which, job by job. A stop KAS confirmed
+    that left a process running in a session of its own, or whose check could not
+    run, is not confirmed (``agent_sdk.job_leftovers``): *left*, when given, gets
+    that job's id with what an answer's row says of it (``left_running`` or
+    ``left_unchecked``).
 
     Each list holds job descriptions. Recorded first as Kiro Crew's own stop (*reason*,
     ``run_deadline``) with *notice*, then asked of KAS, every job at once within one
@@ -411,6 +416,7 @@ async def stop_running(
         except asyncio.TimeoutError:
             logger.warning("background jobs: KAS did not answer the run's stops in time")
             unanswered |= {t.id for t in running if t.id not in confirmed}
+    demoted = await _demote_left(provider, session_id, running, confirmed, left)
     if reason is not None:
         # A stop KAS never answered did not happen; one it answered stands, as the
         # chat's own stops read it (``dashboard.background_tasks.crew_stop``).
@@ -420,12 +426,45 @@ async def stop_running(
         for t in running:
             if t.id in confirmed:
                 results[t.id] = "confirmed"
+            elif t.id in demoted:
+                results[t.id] = "left_running"
             elif t.id in refused:
                 results[t.id] = "refused"
             else:
                 results[t.id] = "unanswered"
     names = [(t.id in confirmed, t.description or t.id) for t in running]
     return [n for ok, n in names if ok], [n for ok, n in names if not ok]
+
+
+async def _demote_left(
+    provider: Any,
+    session_id: str,
+    running: list[bt.BackgroundTask],
+    confirmed: set[str],
+    left: dict[str, dict[str, Any]] | None,
+) -> set[str]:
+    """Drop from *confirmed* each job whose stop left a process, or could not be checked;
+    the ids dropped."""
+    from kiro_crew.agent_sdk import job_leftovers as jl
+
+    stopped = [t for t in running if t.id in confirmed]
+    if not stopped or not jl.checks_here():
+        return set()
+    checks = await asyncio.to_thread(jl.check_jobs, provider, session_id, stopped)
+    demoted: set[str] = set()
+    for task in stopped:
+        check = (checks or {}).get(task.id, jl.LeftCheck(False))
+        if check.checked and not check.left:
+            continue
+        confirmed.discard(task.id)
+        demoted.add(task.id)
+        if left is not None:
+            left[task.id] = (
+                {"left_running": jl.to_wire(check.left)}
+                if check.checked
+                else {"left_unchecked": True}
+            )
+    return demoted
 
 
 async def stop_after_run(provider: Any, text: str) -> str:

@@ -1451,7 +1451,7 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
         return web.json_response({"error": exc.message, "code": exc.code}, status=500)
     reply: dict = {"ok": True}
     reply.update({"closed_workers": closed, "failed_workers": failed} if closed or failed else {})
-    return web.json_response({**reply, **check.reply(failed)})
+    return web.json_response({**reply, **check.reply(failed), **await check.left_reply(failed)})
 
 
 async def api_chat_slots_cleanup(request: web.Request) -> web.Response:

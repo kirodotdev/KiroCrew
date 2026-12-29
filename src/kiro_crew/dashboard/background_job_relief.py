@@ -35,6 +35,7 @@ from typing import Any, Awaitable, Callable, Iterable, Sequence
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk import background_job_moves
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.agent_sdk import job_leftovers
 from kiro_crew.dashboard import gateway_notice as gn
 
 logger = logging.getLogger(__name__)
@@ -295,7 +296,7 @@ def _epoch(iso: str | None) -> float | None:
 
 #: KAS moves a call still running after this long to the background, and names that
 #: moment as the job's start: its process started this much earlier.
-_AUTO_MOVE_SECS = 60.0
+_AUTO_MOVE_SECS = job_leftovers.KAS_AUTO_MOVE_SECS
 #: How far a command's start may be from the one its job's start names.
 _JOB_START_SLACK_SECS = 5.0
 

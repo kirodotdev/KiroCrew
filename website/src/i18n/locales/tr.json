@@ -23420,6 +23420,8 @@
       "session_closed_tasks_stopped_one": "Oturum kapatıldı. Çalışan {{count}} arka plan görevi durduruldu.",
       "session_closed_tasks_stopped_other": "Oturum kapatıldı. Çalışan {{count}} arka plan görevi durduruldu.",
       "turn_in_flight": "Bir tur sürüyor — bittiğinde yeniden deneyin.",
+      "session_closed_tasks_left": "Oturum kapatıldı. Arka plan görevleri durduruldu, ancak kendi oturumlarında başlatmış olabilecekleri süreçler hâlâ çalışıyor: {{processes}}. Çalışmaya devam etmemesi gereken varsa kill <pid> ile sonlandırın.",
+      "session_closed_tasks_left_unchecked": "Oturum kapatıldı. Arka plan görevleri durduruldu. {{productName}}, kendi oturumlarında çalışır durumda bir süreç bırakıp bırakmadıklarını denetleyemedi.",
       "undo_close": "Geri al"
     },
     "channelOrigin": {

@@ -22647,6 +22647,8 @@
       "session_closed_tasks_stopped_one": "Sessione chiusa. {{count}} attività in background in esecuzione fermata.",
       "session_closed_tasks_stopped_many": "Sessione chiusa. {{count}} attività in background in esecuzione fermate.",
       "session_closed_tasks_stopped_other": "Sessione chiusa. {{count}} attività in background in esecuzione fermate.",
+      "session_closed_tasks_left": "Sessione chiusa. Le sue attività in background sono state fermate, ma i processi che potrebbero aver avviato in una sessione propria sono ancora in esecuzione: {{processes}}. Se uno non deve restare in esecuzione, terminalo con kill <pid>.",
+      "session_closed_tasks_left_unchecked": "Sessione chiusa. Le sue attività in background sono state fermate. {{productName}} non ha potuto verificare se hanno lasciato un processo in esecuzione in una sessione propria.",
       "undo_close": "Annulla"
     },
     "channelOrigin": {

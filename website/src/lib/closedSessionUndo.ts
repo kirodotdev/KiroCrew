@@ -31,20 +31,27 @@ export function closeSessionForUndo(dispatch: AppDispatch, getState: () => RootS
   if (ref) dispatch(setAgentSwitchNotice({ message: i18nT('utils.agentSwitchFeedback.session_closed'), undoClose: ref }))
   else if (getState().chat.agentSwitchNotice?.undoClose) dispatch(setAgentSwitchNotice(null))
   void close.then(action => {
-    if (deleteSlot.fulfilled.match(action)) nameStoppedTasks(dispatch, getState, ref, action.meta.tasksStopped)
+    if (deleteSlot.fulfilled.match(action)) nameStoppedTasks(dispatch, getState, ref, action.meta.tasksStopped, action.meta.tasksLeft)
     if (!deleteSlot.rejected.match(action)) return
     forgetClosedSessionRef(ref)
     if (ref) clearUndoNotice(dispatch, getState, ref)
   })
 }
 
-/** Say in the close's notice that it stopped `count` running tasks. A notice about
- *  something else that came up meanwhile stays, and a dismissed one stays gone. */
-function nameStoppedTasks(dispatch: AppDispatch, getState: () => RootState, ref: ClosedSessionRef | null, count: number): void {
+/** Say in the close's notice that it stopped `count` running tasks, and what they
+ *  `left` running in a session of their own (`null`: that could not be checked).
+ *  A notice about something else that came up meanwhile stays, and a dismissed
+ *  one stays gone. */
+function nameStoppedTasks(dispatch: AppDispatch, getState: () => RootState, ref: ClosedSessionRef | null, count: number, left: string[] | null = []): void {
   const shown = getState().chat.agentSwitchNotice
   if (!count || (ref ? shown?.undoClose !== ref : shown)) return
+  const message = left === null
+    ? i18nT('utils.agentSwitchFeedback.session_closed_tasks_left_unchecked')
+    : left.length
+      ? i18nT('utils.agentSwitchFeedback.session_closed_tasks_left', { processes: left.join(', ') })
+      : i18nT('utils.agentSwitchFeedback.session_closed_tasks_stopped', { count })
   dispatch(setAgentSwitchNotice({
-    message: i18nT('utils.agentSwitchFeedback.session_closed_tasks_stopped', { count }),
+    message,
     ...(ref ? { undoClose: ref } : {}),
   }))
 }
