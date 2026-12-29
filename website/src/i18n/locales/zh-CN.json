@@ -495,6 +495,7 @@
   "apps": {
     "backend": {
       "server_down": "服务器未运行",
+      "server_starting": "服务器正在启动…",
       "server_down_retry": "要立即重试，请先禁用 {{app}} 再重新启用。",
       "restart_exhausted_title": "{{app}} 始终无法重启",
       "restart_exhausted_message_other": "{{app}} 已连续 {{count}} 次重启失败，并将每隔几分钟继续重试。要立即重试，请先禁用 {{app}} 再重新启用。"
@@ -5696,6 +5697,7 @@
       "work_holder_times": "{{kind}} ×{{n}}",
       "work_holders_more_other": "还有 {{n}} 项",
       "work_kind_approval": "等待批准",
+      "work_kind_background_job": "后台任务",
       "work_kind_callback": "传入消息",
       "work_kind_channel_handler": "频道消息",
       "work_kind_other": "其他工作",
@@ -8107,6 +8109,7 @@
         "reason_goal_loop": "它有一个正在运行的目标循环。关闭会停止该循环。",
         "reason_monitor": "它有一个正在监视变更的监视器。关闭会停止该监视器。",
         "reason_work": "它仍有工作在运行。关闭会停止这些工作。",
+        "reason_background_tasks_other": "它有 {{count}} 个后台任务正在运行。关闭会停止这些任务。",
         "reason_setting": "它没有正在运行的内容。之所以询问，是因为设置中开启了“{{setting}}”。",
         "actions": "对话和消息框中的草稿都会保留，之后可以重新打开会话。",
         "confirm": "关闭会话",
@@ -19635,6 +19638,7 @@
         "woke": "上次消息：{{when}}",
         "last_check_failed": "上次检查失败",
         "paused_needs_access": "需要你登录或授权",
+        "paused_program_missing": "缺少所需的程序，或该程序无法运行",
         "paused_target_gone": "对应的聊天、Bot 或代理已不存在",
         "paused_by_hand": "已手动暂停",
         "paused_after_failures": "多次失败后暂停",
@@ -21608,6 +21612,7 @@
       "open_session": "打开会话",
       "new_chat_with": "与 {{name}} 新建聊天",
       "session_closed": "会话已关闭。",
+      "session_closed_tasks_stopped_other": "会话已关闭。已停止 {{count}} 个正在运行的后台任务。",
       "undo_close": "撤销"
     },
     "channelOrigin": {

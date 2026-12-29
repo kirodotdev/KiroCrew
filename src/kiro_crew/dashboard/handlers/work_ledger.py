@@ -217,7 +217,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CODE_DONE_WITH_RUNNING_JOBS,
         _CODE_DONE_WITHOUT_EVIDENCE,
         _WORKER_REPORT_FIELDS,
-        APPROVAL_ANSWERED_TEXT,
         STEER_CREW_LOG_OFF,
         STEER_ITEM_CLOSED,
         STEER_ITEM_TOO_LARGE,
@@ -307,6 +306,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         worker_holds_open_item,
     )
     from kiro_crew.work_vocab import (  # noqa: F401
+        APPROVAL_ANSWERED_TEXT,
         WORK_CONDUCTOR_FIELDS,
         WORK_MAX_ARTIFACT_VALUE_CHARS,
         WORK_MAX_DEPTH_MAX,

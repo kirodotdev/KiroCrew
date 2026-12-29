@@ -495,6 +495,7 @@
   "apps": {
     "backend": {
       "server_down": "サーバー停止中",
+      "server_starting": "サーバー起動中…",
       "server_down_retry": "今すぐ再試行するには、{{app}} を無効にしてから再度有効にしてください。",
       "restart_exhausted_title": "{{app}} の再起動が繰り返し失敗しています",
       "restart_exhausted_message_other": "{{app}} は {{count}} 回連続で再起動に失敗し、数分ごとに再試行を続けます。今すぐ再試行するには、{{app}} を無効にしてから再度有効にしてください。"
@@ -5696,6 +5697,7 @@
       "work_holder_times": "{{kind}} ×{{n}}",
       "work_holders_more_other": "ほか {{n}} 件",
       "work_kind_approval": "承認待ち",
+      "work_kind_background_job": "バックグラウンドジョブ",
       "work_kind_callback": "受信メッセージ",
       "work_kind_channel_handler": "チャネルのメッセージ",
       "work_kind_other": "その他の作業",
@@ -8107,6 +8109,7 @@
         "reason_goal_loop": "ゴールループが実行中です。閉じるとループは停止します。",
         "reason_monitor": "変更を監視するモニターが動作しています。閉じるとモニターは停止します。",
         "reason_work": "まだ実行中の作業があります。閉じるとその作業は停止します。",
+        "reason_background_tasks_other": "バックグラウンドタスクが {{count}} 件実行中です。閉じると停止します。",
         "reason_setting": "実行中のものはありません。設定で「{{setting}}」がオンになっているため確認しています。",
         "actions": "会話とメッセージ欄の下書きは保持され、後でセッションを再び開けます。",
         "confirm": "セッションを閉じる",
@@ -19635,6 +19638,7 @@
         "woke": "最後のメッセージ: {{when}}",
         "last_check_failed": "前回の確認に失敗しました",
         "paused_needs_access": "サインインまたは許可が必要です",
+        "paused_program_missing": "必要なプログラムがないか、実行できません",
         "paused_target_gone": "送り先のチャット、Bot、またはエージェントがありません",
         "paused_by_hand": "手動で一時停止中",
         "paused_after_failures": "失敗が続いたため一時停止中",
@@ -21608,6 +21612,7 @@
       "open_session": "セッションを開く",
       "new_chat_with": "{{name}} と新しいチャット",
       "session_closed": "セッションを閉じました。",
+      "session_closed_tasks_stopped_other": "セッションを閉じました。実行中のバックグラウンドタスク {{count}} 件を停止しました。",
       "undo_close": "元に戻す"
     },
     "channelOrigin": {

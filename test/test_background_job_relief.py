@@ -93,7 +93,7 @@ def test_jobs_started_together_each_keep_one_group():
     assert sizes == [300, 300]
 
 
-def test_a_job_a_person_moved_to_the_background_matches_no_command(monkeypatch):
+def test_a_job_a_person_moved_to_the_background_matches_its_own_command(monkeypatch):
     monkeypatch.setattr(platform_compat, "IS_MACOS", True)
     # Moved by hand at 30 s: its command began at 0 s, and a foreground one at 32 s.
     moved = bt.BackgroundTask(
@@ -101,9 +101,55 @@ def test_a_job_a_person_moved_to_the_background_matches_no_command(monkeypatch):
     )
     groups = [(AT + 0.1, 2048), (AT + 32.0, 3072)]
     assert relief.job_sizes([moved], groups) == [3072]  # the foreground command's memory
-    background_job_moves.note(bt.STORE, "call-1")
+    background_job_moves.note(bt.STORE, "call-1", background_job_moves.Move(AT, AT + 30.0))
+    assert relief.job_start(moved) == AT
+    assert relief.job_sizes([moved], groups) == [2048]
+    assert relief.job_sizes([moved], groups[1:]) == [None]  # its command is gone
+    # Its start was not seen.
+    background_job_moves.note(bt.STORE, "call-1", background_job_moves.Move(None, AT + 30.0))
     assert relief.job_start(moved) is None
     assert relief.job_sizes([moved], groups) == [None]
+
+
+def _asked(
+    starts: list[float | None], groups: list[float], asked: list[float | None]
+) -> dict[int, int]:
+    return relief.match_groups(starts, groups, asked=asked, leftovers=False)
+
+
+def test_a_job_moved_by_hand_never_matches_the_command_that_followed_the_move():
+    # Moved 3 s in: KAS then starts the step's next command in the foreground.
+    assert _asked([AT], [AT + 0.1, AT + 3.1], [AT + 3.0]) == {0: 0}
+    # The job's own command is gone, and its end has not reached Kiro Crew yet.
+    assert _asked([AT], [AT + 3.1], [AT + 3.0]) == {}
+    # Nor when a job started a minute later is nearer to the moved job's command.
+    groups = [AT + 0.1, AT + 3.1, AT + 60.2]
+    assert _asked([AT, AT + 60.0], groups, [AT + 3.0, None]) == {0: 0, 2: 1}
+
+
+def test_a_job_moved_by_hand_never_takes_the_command_of_a_job_started_nearer_to_it():
+    # The moved job's own command is gone, and its end has not reached Kiro Crew yet.
+    assert _asked([AT, AT + 2.0], [AT + 2.1], [AT + 30.0, None]) == {0: 1}
+    # Nor does it push that job onto the foreground command that followed the move.
+    assert _asked([AT, AT + 1.0], [AT + 1.1, AT + 3.1], [AT + 3.0, None]) == {0: 1}
+    # The other way round: the job that is gone does not take the moved job's command.
+    assert _asked([AT, AT + 2.0], [AT + 0.1], [AT + 30.0, None]) == {0: 0}
+
+
+def test_a_job_moved_by_hand_matches_no_command_when_two_fit():
+    # A command of another chat on the same engine began beside it, before the move.
+    assert _asked([AT], [AT + 0.1, AT + 1.1], [AT + 12.0]) == {}
+    # Even when that one is a job's.
+    assert _asked([AT, AT + 1.0], [AT + 0.1, AT + 1.1], [AT + 12.0, None]) == {1: 1}
+    # Both moved: which is which is not known.
+    assert _asked([AT, AT], [AT + 0.1, AT + 0.2], [AT + 9.0, AT + 9.0]) == {}
+    assert _asked([AT, AT], [AT + 0.1], [AT + 9.0, AT + 9.0]) == {}
+
+
+def test_a_job_moved_by_hand_never_matches_a_command_from_a_minute_before():
+    # Only KAS's own move comes a minute after its command began.
+    assert _asked([AT + 60.0], [AT], [None]) == {0: 0}
+    assert _asked([AT + 60.0], [AT], [AT + 70.0]) == {}
 
 
 @pytest.mark.usefixtures("off_macos")
@@ -113,7 +159,7 @@ def test_off_macos_a_job_moved_by_hand_soon_after_its_command_keeps_its_size():
         id="moved", backend=bt.BACKEND_KAS, started_at=_iso(2.0), tool_call_id="call-1"
     )
     small = _job("small", 600.0)
-    background_job_moves.note(bt.STORE, "call-1")
+    background_job_moves.note(bt.STORE, "call-1", background_job_moves.Move(AT, AT + 2.0))
     groups = [(AT + 0.1, 2048), (AT + 600.1, 100)]
     assert relief.job_sizes([small, moved], groups) == [100, 2048]
     assert relief.heaviest_job([small, moved], groups) is moved

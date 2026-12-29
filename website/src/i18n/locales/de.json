@@ -515,6 +515,7 @@
   "apps": {
     "backend": {
       "server_down": "Server läuft nicht",
+      "server_starting": "Server startet…",
       "server_down_retry": "Um es sofort erneut zu versuchen, deaktiviere {{app}} und aktiviere es wieder.",
       "restart_exhausted_title": "{{app}} kann nicht neu gestartet werden",
       "restart_exhausted_message_one": "{{app}} konnte {{count}}-mal in Folge nicht neu starten und versucht es weiterhin alle paar Minuten. Um es sofort erneut zu versuchen, deaktiviere {{app}} und aktiviere es wieder.",
@@ -5801,6 +5802,7 @@
       "work_holders_more_one": "{{n}} weiteres",
       "work_holders_more_other": "{{n}} weitere",
       "work_kind_approval": "wartet auf Freigabe",
+      "work_kind_background_job": "Hintergrundjob",
       "work_kind_callback": "eingehende Nachricht",
       "work_kind_channel_handler": "Kanalnachricht",
       "work_kind_other": "andere Arbeit",
@@ -8262,6 +8264,8 @@
         "reason_goal_loop": "In ihr läuft eine Zielschleife. Schließen stoppt die Schleife.",
         "reason_monitor": "In ihr achtet ein Monitor auf Änderungen. Schließen stoppt den Monitor.",
         "reason_work": "In ihr läuft noch Arbeit. Schließen stoppt diese Arbeit.",
+        "reason_background_tasks_one": "In ihr läuft {{count}} Hintergrundaufgabe. Schließen stoppt sie.",
+        "reason_background_tasks_other": "In ihr laufen {{count}} Hintergrundaufgaben. Schließen stoppt sie.",
         "reason_setting": "In ihr läuft nichts. Du wirst gefragt, weil „{{setting}}“ in den Einstellungen aktiviert ist.",
         "actions": "Die Unterhaltung und der Entwurf in deinem Eingabefeld bleiben erhalten, und du kannst die Sitzung später wieder öffnen.",
         "confirm": "Sitzung schließen",
@@ -20097,6 +20101,7 @@
         "woke": "Letzte Nachricht {{when}}",
         "last_check_failed": "Die letzte Prüfung ist fehlgeschlagen",
         "paused_needs_access": "Braucht deine Anmeldung oder Berechtigung",
+        "paused_program_missing": "Ein benötigtes Programm fehlt oder lässt sich nicht starten",
         "paused_target_gone": "Der Chat, Bot oder Agent existiert nicht mehr",
         "paused_by_hand": "Von Hand pausiert",
         "paused_after_failures": "Nach Fehlern pausiert",
@@ -22123,6 +22128,8 @@
       "open_session": "Sitzung öffnen",
       "new_chat_with": "Neuer Chat mit {{name}}",
       "session_closed": "Sitzung geschlossen.",
+      "session_closed_tasks_stopped_one": "Sitzung geschlossen. {{count}} laufende Hintergrundaufgabe gestoppt.",
+      "session_closed_tasks_stopped_other": "Sitzung geschlossen. {{count}} laufende Hintergrundaufgaben gestoppt.",
       "undo_close": "Rückgängig"
     },
     "channelOrigin": {

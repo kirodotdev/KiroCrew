@@ -1204,6 +1204,78 @@ async def test_a_goal_conductor_with_no_live_session_is_decided_the_same_way(tmp
     assert sessions.discards == [(KEY, True, True)]
 
 
+def _resolved(chat: str, tmp_path, tokens, clock, ago) -> tuple[_Sessions, Any, Any, str]:
+    """An expired *chat* (``bot`` or ``goal conductor``) and the agent its turn resolves."""
+    if chat == "bot":
+        return *_expired_bot(tmp_path, tokens, clock, ago=ago), MATE_CONDUCTOR
+    sessions = _Sessions(None)
+    state, slot = _conductor(tmp_path, sessions)
+    _stored(state, slot, tokens, clock, ago=ago)
+    return sessions, state, slot, CONDUCTOR
+
+
+@pytest.fixture
+def left_to_the_turn(monkeypatch):
+    """What a start ahead of the turn (the resume prefetch) is told about a chat."""
+    from kiro_crew.config import live
+
+    async def _ask(state, slot, agent: str, *, cfg: Any = None) -> bool:
+        monkeypatch.setattr(live, "snapshot", lambda: _cfg() if cfg is None else cfg)
+        return await chat_runner._context_cap_owns_start(
+            state, slot, KEY, agent, kept_secs=chat_runner._RESUME_PREFETCH_TTL_SECS
+        )
+
+    return _ask
+
+
+@pytest.mark.parametrize(
+    ("tokens", "ago", "left"),
+    [
+        (375_000, 3_600.0, True),
+        # Warm now, and cold before the session that start brings up has waited its time.
+        (375_000, 60.0, True),
+        (200_001, 0.0, True),
+        (200_000, 3_600.0, False),
+        (160_000, 3_600.0, False),
+        (None, 3_600.0, False),
+        (375_000, None, False),
+    ],
+    ids=["cold", "warm", "just-over", "at-line", "under", "no-reading", "reading-without-time"],
+)
+@pytest.mark.parametrize("chat", ["bot", "goal conductor"])
+@pytest.mark.asyncio
+async def test_a_start_ahead_of_the_turn_leaves_it_every_chat_it_may_trim(
+    tmp_path, cap_clock, left_to_the_turn, chat, tokens, ago, left
+):
+    """A session loaded before the turn has no reading and a new idle clock, so the turn
+    could not trim it. The answer is the turn's own, for the last message it could serve."""
+    sessions, state, slot, agent = _resolved(chat, tmp_path, tokens, cap_clock, ago)
+
+    assert await left_to_the_turn(state, slot, agent) is left
+
+    cap_clock.advance(chat_runner._RESUME_PREFETCH_TTL_SECS)
+    assert (await _check(state, slot, kiro_agent=agent) == "trimmed") is left
+
+
+@pytest.mark.asyncio
+async def test_a_chat_no_cap_trims_is_started_ahead_of_its_turn(
+    tmp_path, cap_clock, left_to_the_turn
+):
+    sessions, state, slot = _expired_bot(tmp_path, 900_000, cap_clock)
+
+    assert await left_to_the_turn(state, slot, MATE_CONDUCTOR)
+    assert not await left_to_the_turn(state, slot, MATE_CONDUCTOR, cfg=_cfg(on=False))
+    # A Bot on another template, a plain chat, and a worker: its cap is off by default.
+    assert not await left_to_the_turn(state, slot, "kirocrew")
+    slot.agent = "kirocrew-worker"
+    assert not await left_to_the_turn(state, slot, "kirocrew-worker")
+    assert await left_to_the_turn(state, slot, "kirocrew-worker", cfg=_cfg(worker=True))
+    # A conversation kept by another harness compacts itself.
+    sessions.backend = "acp"
+    assert not await left_to_the_turn(state, slot, MATE_CONDUCTOR)
+    assert sessions.discards == []
+
+
 @pytest.mark.asyncio
 async def test_an_expired_bots_trim_starts_a_seeded_session(tmp_path, cap_clock, snapshot_reads):
     """The trim drops the mapped sid, so the claim starts a session and replays the seed."""

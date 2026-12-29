@@ -613,13 +613,20 @@ so losing the engine loses every one of them (`dashboard/background_job_relief.p
   its command in. Its size is the sum of its processes' `phys_footprint`. A command is a
   job's only when its start matches that job's one to one, so a command still running
   in the foreground is never signalled. A job a person moved to the background with the
-  button or a steer has no known start (`background_job_relief.job_start`,
-  `agent_sdk/background_job_moves.py`): KAS names the move as its start, and the command
-  started nearest that moment may be one run in the foreground. Such a job matches no
-  command and is not stopped (#60915). A job whose call KAS has not named yet matches no
-  command either: `_kiro/job/update` names only the job, and the card that names its call
-  follows at once (on the Mac, in the same second for each `start_in_background` job). A
-  call KAS answers it did not move is forgotten, so KAS's own move of it later is matched.
+  button or a steer is matched by its command's own start
+  (`background_job_relief.job_start`, `agent_sdk/background_job_moves.py`): KAS names the
+  move as the job's start, and the command started nearest that moment may be one run in
+  the foreground. The start is the moment the call's card first said `in_progress`, which
+  KAS sends as it starts the command, after any approval (on the Mac, 0.04 to 0.26 s
+  before the process began). KAS runs the foreground commands of one step one after
+  another and starts the next as this one moves, so only a command that began before Kiro
+  Crew asked for the move can be the job's. The job is matched only when one command alone
+  began within 5 s of its start and before that ask, and no other job started nearer to
+  that command. When two fit, or the start was not seen, the job matches no command and
+  is not stopped. A job whose call KAS has not named yet matches no command either:
+  `_kiro/job/update` names only the job, and the card that names its call follows at
+  once (on the Mac, in the same second for each `start_in_background` job). A call KAS
+  answers it did not move is forgotten, so KAS's own move of it later is matched.
   `ps` RSS leaves out swapped and compressed
   pages: on the 24 GB Mac, 20 jobs that held 32.2 GB read as 2.7 GB.
 - **The macOS free figure.** The kernel's own figure (`kern.memorystatus_level`,
@@ -649,11 +656,11 @@ so losing the engine loses every one of them (`dashboard/background_job_relief.p
 KAS gives no pid for a job, so a job is matched to its processes by start time
 (`job_sizes`). A job KAS moved to the background after 60 s names the moment of the move,
 so its process may have started 60 s earlier. On macOS a job a person moved is matched
-to none, and a group no job matched one to one counts for no job in `job_sizes` too, so
-the per-engine memory limit never counts a foreground command against a job. On Linux
-and Windows every job is matched by its start. The engine of a job's session is the
-runtime pid the guard itself reads for the live sessions and for the runtimes no session
-entry holds, such as a sub-agent's companion runtime
+by its command's own start, and a group no job matched one to one counts for no job in
+`job_sizes` too, so the per-engine memory limit never counts a foreground command against
+a job. On Linux and Windows every job is matched by the start KAS names. The engine of a
+job's session is the runtime pid the guard itself reads for the live sessions and for the
+runtimes no session entry holds, such as a sub-agent's companion runtime
 (`session_memory_guard_hold.session_engines`). A cron run's or a sub-agent's session is
 found by the engine it runs on.
 

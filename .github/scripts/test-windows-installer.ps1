@@ -1148,6 +1148,17 @@ if (-not $uninstaller) {
   throw "The installed application does not contain an uninstaller."
 }
 
+# The link handler the app writes when it runs, which this script never starts.
+$linkHandler = "HKCU:\Software\Classes\kirocrew"
+function Set-LinkHandler([string]$Executable) {
+  $command = New-Item -Path "$linkHandler\shell\open\command" -Force
+  Set-Item -LiteralPath $command.PSPath -Value ('"{0}" "--" "%1"' -f $Executable)
+}
+if (Test-Path -LiteralPath $linkHandler) {
+  throw "This account already has a kirocrew:// handler, which this check would replace."
+}
+Set-LinkHandler (Join-Path $installLocation "$productFilename.exe")
+
 $runningAtUninstall = @(Get-InstallTreeProcesses)
 $uninstallProcess = Start-Process -FilePath $uninstaller.FullName -ArgumentList @("/S", "/currentuser") -PassThru
 if (-not $uninstallProcess.WaitForExit(60000)) {
@@ -1248,6 +1259,9 @@ if (Test-Path -LiteralPath $installLocation) {
     "($($files.Count) file(s): $summary)")
 }
 Assert-PreExistingTreeIntact "Silent uninstall"
+if (Test-Path -LiteralPath $linkHandler) {
+  throw "Silent uninstall left the kirocrew:// handler, which now starts a missing program."
+}
 
 # An install for all users takes the place of one person's own. The installer runs nothing
 # of that one with administrator rights, though, and this script runs with them. So the
@@ -1285,8 +1299,15 @@ if (Test-Path -LiteralPath $replacedFile) {
 Assert-InstallUnchanged "Update for all users beside one person's own" $before
 # With _?= the uninstaller works where it is and is done when it ends, but cannot delete itself.
 $allUsersUninstaller = @(Get-ChildItem -LiteralPath $allUsersInstall -File -Filter "Uninstall*.exe")[0].FullName
+Set-LinkHandler (Join-Path $installLocationFull "$productFilename.exe")
 $null = Invoke-Installer "Uninstall for all users" @("/S", "/allusers", "_?=$allUsersInstall") 0 60 $allUsersUninstaller
+if (-not (Test-Path -LiteralPath $linkHandler)) {
+  throw "Uninstall for all users removed the kirocrew:// handler of the person's own install."
+}
 $null = Invoke-Installer "Uninstall for one person" @("/S", "/currentuser", "_?=$installLocationFull") 0 60 $uninstaller.FullName
+if (Test-Path -LiteralPath $linkHandler) {
+  throw "Uninstall for one person left the kirocrew:// handler, which now starts a missing program."
+}
 Remove-Item -LiteralPath $allUsersRoot -Recurse -Force
 
 # The tree has proved ownership boundaries; leave only reusable evidence,

@@ -515,6 +515,7 @@
   "apps": {
     "backend": {
       "server_down": "সার্ভার চলছে না",
+      "server_starting": "সার্ভার চালু হচ্ছে…",
       "server_down_retry": "এখনই আবার চেষ্টা করতে, {{app}} নিষ্ক্রিয় করে আবার সক্রিয় করো।",
       "restart_exhausted_title": "{{app}} পুনরায় চালু হতে পারছে না",
       "restart_exhausted_message_one": "{{app}} পরপর {{count}} বার পুনরায় চালু হতে ব্যর্থ হয়েছে এবং কয়েক মিনিট পরপর চেষ্টা চালিয়ে যাবে। এখনই আবার চেষ্টা করতে, {{app}} নিষ্ক্রিয় করে আবার সক্রিয় করো।",
@@ -5801,6 +5802,7 @@
       "work_holders_more_one": "আরও {{n}}টি",
       "work_holders_more_other": "আরও {{n}}টি",
       "work_kind_approval": "অনুমোদনের অপেক্ষায়",
+      "work_kind_background_job": "ব্যাকগ্রাউন্ড জব",
       "work_kind_callback": "আগত বার্তা",
       "work_kind_channel_handler": "চ্যানেল বার্তা",
       "work_kind_other": "অন্য কাজ",
@@ -8262,6 +8264,8 @@
         "reason_goal_loop": "এতে একটি লক্ষ্য লুপ চলছে। বন্ধ করলে লুপ থেমে যায়।",
         "reason_monitor": "এতে একটি মনিটর পরিবর্তনের দিকে নজর রাখছে। বন্ধ করলে মনিটর থেমে যায়।",
         "reason_work": "এতে এখনও কাজ চলছে। বন্ধ করলে সেই কাজ থেমে যায়।",
+        "reason_background_tasks_one": "এতে {{count}}টি ব্যাকগ্রাউন্ড টাস্ক চলছে। বন্ধ করলে সেটি থেমে যায়।",
+        "reason_background_tasks_other": "এতে {{count}}টি ব্যাকগ্রাউন্ড টাস্ক চলছে। বন্ধ করলে সেগুলো থেমে যায়।",
         "reason_setting": "এতে কিছু চলছে না। সেটিংসে “{{setting}}” চালু থাকায় তোমাকে জিজ্ঞেস করা হচ্ছে।",
         "actions": "কথোপকথন এবং বার্তা বাক্সের খসড়া রাখা থাকে, এবং পরে সেশনটি আবার খুলতে পারবে।",
         "confirm": "সেশন বন্ধ করো",
@@ -20097,6 +20101,7 @@
         "woke": "শেষ বার্তা: {{when}}",
         "last_check_failed": "শেষ পরীক্ষা ব্যর্থ হয়েছে",
         "paused_needs_access": "এর জন্য তোমার সাইন-ইন বা অনুমতি দরকার",
+        "paused_program_missing": "এর দরকারি একটি প্রোগ্রাম নেই বা চলছে না",
         "paused_target_gone": "এর চ্যাট, Bot বা এজেন্ট আর নেই",
         "paused_by_hand": "হাতে পজ করা",
         "paused_after_failures": "ব্যর্থতার পর পজ করা",
@@ -22123,6 +22128,8 @@
       "open_session": "সেশন খোলো",
       "new_chat_with": "{{name}}-এর সঙ্গে নতুন চ্যাট",
       "session_closed": "সেশন বন্ধ হয়েছে।",
+      "session_closed_tasks_stopped_one": "সেশন বন্ধ হয়েছে। চলমান {{count}}টি ব্যাকগ্রাউন্ড টাস্ক থামানো হয়েছে।",
+      "session_closed_tasks_stopped_other": "সেশন বন্ধ হয়েছে। চলমান {{count}}টি ব্যাকগ্রাউন্ড টাস্ক থামানো হয়েছে।",
       "undo_close": "পূর্বাবস্থায় ফেরাও"
     },
     "channelOrigin": {

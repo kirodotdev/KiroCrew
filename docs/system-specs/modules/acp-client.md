@@ -4548,13 +4548,16 @@ anything was sent, unless a Stop was pressed or the process serves another sessi
 Where all of the engine's first calls hang, the start does not wait them out
 (`acp/kas_hung_start.py`). The answer to Crew's one `getState`, sent right after
 `initialize`, waits for the call that names the signed-in user; it timed out in each of the
-3 slow starts seen on that Mac. With no answer after `HUNG_AFTER_SECS` (3s) while the first
+3 slow starts seen on that Mac. With no answer after `HUNG_AFTER_SECS` (7s) while the first
 session is still starting, `unless_hung` marks the engine dead, the start's own cleanup
 ends the process, and `AcpProvider._start_kiro_runtime` runs the start once more, a resume
 as a resume. A process whose end is not confirmed gets no second one beside it here: the
 claim's second start above takes over. That
 second try, and the claim's own second start, wait as long as before (`agent_sdk/start_patience.py`), so
-a slow line still starts: at most those 3s and one process start later. The gateway log
+a slow line still starts: at most those 7s and one process start later. The number sits
+between two times. The answer needs nine round trips and more, so on a slow line that works
+it comes late: measured 1.5s where a round trip takes 0.16s, 3.4 to 5.2s at 0.26s, 4.3s at
+0.36s and 6.1s at 0.56s. And the engine itself gives the call up after 10s. The gateway log
 names the reason at info. A process shared with other chats, a remote session, a start still in
 the start queue and a new session after a failed load are left alone. A `GetProfile` that hangs by itself keeps the wait described above.
 
@@ -5107,12 +5110,15 @@ with background jobs on read such a turn. Design record:
   the `wait` advice of `config/prompt.md`
   (`context_assembly/sections.background_jobs_section`): in a run's words for a cron
   run or sub-agent that reads its own jobs, in a chat's for every other session
-  (`background_tasks.contract_jobs_mode`). Both say to start a command likely to run
+  (`background_tasks.contract_jobs_mode`). Only `config/prompt.md` holds the
+  process-lifetime rule, so a prompt without it (a conductor's, a worker's, a custom
+  agent's, an edited `prompt.md`) gets the job rule at its end: whatever the agent, a
+  session with jobs is told how to start one. Both say to start a command likely to run
   over a minute with `start_in_background: true`, although the shell tool's own text
   keeps that flag for servers, and never with `&` or `nohup`, whose end nothing
-  reports; to start independent ones at once and go on with work that does not need
-  their results; and that each result arrives by itself, between two tool calls or as
-  a new turn. An outside system a command can check is watched by one such job that
+  reports, unless the task itself asks for a detached daemon; to start independent
+  ones at once and go on with work that does not need their results; and that each
+  result arrives by itself, between two tool calls or as a new turn. An outside system a command can check is watched by one such job that
   loops the check, prints a line each round (KAS starts a check-in turn for a job
   silent for minutes) and is bounded; `wait` is kept for a state no command can
   check. On native Windows the loop is put in words (`sections.windows_cron_section`).
@@ -5255,6 +5261,16 @@ with background jobs on read such a turn. Design record:
   session with the same prompt (`subagent_manager/turn_support.failed_wake`), and its error
   goes to its parent as any prompt's does. A cron run ends as unfinished and says so, and a
   native Slack thread posts that the turn could not finish.
+- **A job a chat's close stops.** A job ends with its session. The close counts the
+  chat's running KAS jobs at its point of no return
+  (`dashboard/closed_chat_jobs.JobsAtClose`, with those of the workers a conductor's
+  close takes and without those of a worker that stayed open) and answers
+  `background_jobs_running`, which the dashboard's close notice states
+  (`website/src/lib/closedSessionUndo.ts`). Right before the session teardown each one is
+  recorded `cancelled` with `stop_reason: session_close` (`end_jobs`), so the engine's
+  exit finds none to record as `outcome_unknown` and a chat opened again lists them as
+  stopped. A linked slot's session outlives its tab, so its jobs run on and are not
+  counted.
 - **A job the engine's exit cut.** When a KAS process exits, its running jobs end
   `outcome_unknown` and each chat gets one notice row
   (`dashboard/background_tasks._on_runtime_death`). KAS tells the model itself: the

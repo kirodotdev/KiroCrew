@@ -478,6 +478,31 @@ def _forget_background_compaction():
 
 
 @per_test_guard
+def _forget_context_cap_idle_checks():
+    """Start and end each test with no context-cap idle check armed.
+
+    ``chat_turn/context_cap`` keeps one sleeping task per slot key, process-wide, and
+    tests reuse keys, so a check one test armed would act on a later test's chat. Each
+    is cancelled, then the table cleared. Read from ``sys.modules``, so it never loads
+    the module for a test.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.chat_turn.context_cap")
+        checks = getattr(module, "_CONTEXT_CAP_IDLE_CHECKS", None)
+        if checks is not None:
+            for task in list(checks.values()):
+                task.cancel()
+            checks.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_page_summary_runs():
     """No summary run, queued tick or once-only book note one test left for the next.
 

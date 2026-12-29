@@ -515,6 +515,7 @@
   "apps": {
     "backend": {
       "server_down": "सर्वर नहीं चल रहा",
+      "server_starting": "सर्वर शुरू हो रहा है…",
       "server_down_retry": "अभी पुनः प्रयास करने के लिए, {{app}} को अक्षम करके फिर से सक्षम करो।",
       "restart_exhausted_title": "{{app}} पुनः आरंभ नहीं हो पा रहा है",
       "restart_exhausted_message_one": "{{app}} लगातार {{count}} बार पुनः आरंभ होने में विफल रहा है और हर कुछ मिनट में प्रयास करता रहेगा। अभी पुनः प्रयास करने के लिए, {{app}} को अक्षम करके फिर से सक्षम करो।",
@@ -5801,6 +5802,7 @@
       "work_holders_more_one": "{{n}} और",
       "work_holders_more_other": "{{n}} और",
       "work_kind_approval": "मंज़ूरी का इंतज़ार",
+      "work_kind_background_job": "बैकग्राउंड जॉब",
       "work_kind_callback": "आने वाला संदेश",
       "work_kind_channel_handler": "चैनल संदेश",
       "work_kind_other": "दूसरा काम",
@@ -8262,6 +8264,8 @@
         "reason_goal_loop": "इसमें एक गोल लूप चल रहा है। बंद करने से लूप रुक जाता है।",
         "reason_monitor": "इसमें एक मॉनिटर बदलावों पर नज़र रख रहा है। बंद करने से मॉनिटर रुक जाता है।",
         "reason_work": "इसमें अभी भी काम चल रहा है। बंद करने से वह काम रुक जाता है।",
+        "reason_background_tasks_one": "इसमें {{count}} बैकग्राउंड टास्क चल रहा है। बंद करने से वह रुक जाता है।",
+        "reason_background_tasks_other": "इसमें {{count}} बैकग्राउंड टास्क चल रहे हैं। बंद करने से वे रुक जाते हैं।",
         "reason_setting": "इसमें कुछ नहीं चल रहा है। तुमसे इसलिए पूछा जा रहा है क्योंकि सेटिंग्स में “{{setting}}” चालू है।",
         "actions": "बातचीत और संदेश बॉक्स का ड्राफ़्ट सहेजा रहता है, और तुम सेशन बाद में दोबारा खोल सकते हो।",
         "confirm": "सत्र बंद करो",
@@ -20097,6 +20101,7 @@
         "woke": "पिछला संदेश: {{when}}",
         "last_check_failed": "पिछली जाँच विफल रही",
         "paused_needs_access": "इसे तुम्हारे साइन-इन या अनुमति की ज़रूरत है",
+        "paused_program_missing": "इसके लिए ज़रूरी प्रोग्राम मौजूद नहीं है या चल नहीं पा रहा",
         "paused_target_gone": "इसकी चैट, Bot या एजेंट अब नहीं है",
         "paused_by_hand": "हाथ से रोका गया",
         "paused_after_failures": "विफलताओं के बाद रोका गया",
@@ -22123,6 +22128,8 @@
       "open_session": "सत्र खोलो",
       "new_chat_with": "{{name}} के साथ नई चैट",
       "session_closed": "सेशन बंद हो गया।",
+      "session_closed_tasks_stopped_one": "सेशन बंद हो गया। {{count}} चल रहा बैकग्राउंड टास्क रोका गया।",
+      "session_closed_tasks_stopped_other": "सेशन बंद हो गया। {{count}} चल रहे बैकग्राउंड टास्क रोके गए।",
       "undo_close": "पूर्ववत करो"
     },
     "channelOrigin": {

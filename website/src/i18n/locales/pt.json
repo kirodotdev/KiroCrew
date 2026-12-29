@@ -535,6 +535,7 @@
   "apps": {
     "backend": {
       "server_down": "Servidor parado",
+      "server_starting": "Iniciando servidor…",
       "server_down_retry": "Para tentar agora, desative {{app}} e ative novamente.",
       "restart_exhausted_title": "{{app}} não consegue reiniciar",
       "restart_exhausted_message_one": "{{app}} falhou ao reiniciar {{count}} vez seguida e continuará tentando a cada poucos minutos. Para tentar agora, desative {{app}} e ative novamente.",
@@ -5906,6 +5907,7 @@
       "work_holders_more_one": "mais {{n}}",
       "work_holders_more_other": "mais {{n}}",
       "work_kind_approval": "aguardando aprovação",
+      "work_kind_background_job": "tarefa em segundo plano",
       "work_kind_callback": "mensagem recebida",
       "work_kind_channel_handler": "mensagem do canal",
       "work_kind_other": "outro trabalho",
@@ -8417,6 +8419,9 @@
         "reason_goal_loop": "Ela tem um loop de objetivo em execução. Fechar interrompe o loop.",
         "reason_monitor": "Ela tem um monitor acompanhando mudanças. Fechar interrompe o monitor.",
         "reason_work": "Ela ainda tem trabalho em andamento. Fechar interrompe esse trabalho.",
+        "reason_background_tasks_one": "Ela tem {{count}} tarefa em segundo plano em execução. Fechar a interrompe.",
+        "reason_background_tasks_many": "Ela tem {{count}} tarefas em segundo plano em execução. Fechar as interrompe.",
+        "reason_background_tasks_other": "Ela tem {{count}} tarefas em segundo plano em execução. Fechar as interrompe.",
         "reason_setting": "Nada está em execução nela. Você está vendo esta pergunta porque “{{setting}}” está ativado nas Configurações.",
         "actions": "A conversa e o rascunho na caixa de mensagem são mantidos, e você pode reabrir a sessão depois.",
         "confirm": "Fechar sessão",
@@ -20559,6 +20564,7 @@
         "woke": "Última mensagem {{when}}",
         "last_check_failed": "A última verificação falhou",
         "paused_needs_access": "Precisa do seu login ou da sua permissão",
+        "paused_program_missing": "Um programa de que ela precisa está ausente ou não pode ser executado",
         "paused_target_gone": "O chat, Bot ou agente dela não existe mais",
         "paused_by_hand": "Pausada manualmente",
         "paused_after_failures": "Pausada após falhas",
@@ -22638,6 +22644,9 @@
       "open_session": "Abrir sessão",
       "new_chat_with": "Novo chat com {{name}}",
       "session_closed": "Sessão fechada.",
+      "session_closed_tasks_stopped_one": "Sessão fechada. {{count}} tarefa em segundo plano em execução foi parada.",
+      "session_closed_tasks_stopped_many": "Sessão fechada. {{count}} tarefas em segundo plano em execução foram paradas.",
+      "session_closed_tasks_stopped_other": "Sessão fechada. {{count}} tarefas em segundo plano em execução foram paradas.",
       "undo_close": "Desfazer"
     },
     "channelOrigin": {
