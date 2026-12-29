@@ -4534,6 +4534,15 @@ Without a service it returns once the gateway has exited, after at most
 `TOTAL_SHUTDOWN_BUDGET_SECS`, so a gateway started right after it finds
 `gateway.lock` free. It names a gateway that outlives the wait.
 
+Both this wait and the one `kirocrew restart` makes before it starts a
+replacement (`_wait_for_pids_exit`) count a gateway as exited when its pid is
+gone, or when it is a zombie with no other thread left (`_pid_exited`). A
+container whose pid 1 reaps nothing keeps such a zombie for good, and it holds
+no lock. A zombie that still has a second thread is still exiting: Linux shows
+the state as soon as the main thread ends, and `gateway.lock` stays held until
+the last thread has freed the memory and is gone, about 0.1 s for a gateway of
+1.3 GB.
+
 ## Logs Command
 
 `kirocrew logs [-n LINES] [-f]` (`LINES` defaults to 100 and must be 0 or
