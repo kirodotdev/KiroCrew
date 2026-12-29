@@ -33,6 +33,7 @@ from kiro_crew.auth.login import device, portal
 from kiro_crew.auth.provider import KasAuthProvider
 from kiro_crew.auth.service import KasLoginService
 from kiro_crew.auth.store import KasToken, TokenStore, TokenStoreError
+from kiro_crew.testing.wait import await_until
 
 _SECRET = "rt-very-secret"
 #: ``portal.BROWSER_SIGN_IN_EXTRA_KEY``, spelled out: stored sign-ins carry this name.
@@ -203,7 +204,7 @@ async def test_a_new_sign_in_during_the_call_stays(tmp_path, social):
     service = KasLoginService(store)
     try:
         await service.logout("social")
-        await asyncio.wait_for(social.arrived.wait(), timeout=10)
+        await await_until(social.arrived)
         # The call is still open, and it holds no lock a sign-in needs.
         saved = await service._save_token(_token(refresh_token="rt-new"))
         assert saved["status"] == "authorized"
