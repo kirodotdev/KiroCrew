@@ -2389,6 +2389,8 @@ gate's freshness check, so a boot that changed nothing writes nothing). The boot
 rebuild derived it first, so an app's stdio server that now launches from another
 interpreter would otherwise keep the old line on the worker spec, and on the MCP
 broker's worker overlay built from it after the bind, until a worker spawned.
+An app that registers its servers later (an adopted built-in a boot update fetched)
+is covered by the MCP declaration watch, with the same check (`mcp-shareability.md`).
 Pinned by `test_apps_backend_coverage_boot.py`.
 
 Writer: `apps/bridges_register.py::reconcile_enabled_app_resources`, called from
