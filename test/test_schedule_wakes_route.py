@@ -17,16 +17,18 @@ from typing import Any
 import pytest
 from member_memory_helpers import make_request
 
-from kiro_crew.channel_host import inbox_worker, wake_rights
+from kiro_crew.channel_host import inbox_worker, wake_receiver, wake_rights
+from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.dashboard.handlers import automation as handler
 from kiro_crew.portable_events.api import Fault
 from kiro_crew.portable_events.worker import Message, NotNow
 from kiro_crew.scheduling import chat_wakes
 from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 CHAT = Conversation("tab-1", "dashboard_tab-1", "2026-12-26T00:00:00")
 SESSION = "dashboard:tab-1"
+EVENTS_OFF = "MCP event subscriptions are off on this Kiro Crew."
 
 
 class Wakes:
@@ -119,11 +121,11 @@ async def test_off_and_no_running_turn_are_said(setup: Any) -> None:
         ("list", {}, handler._OFF),
         ("schedule", {"text": "x", "in_seconds": 60}, handler._OFF),
         ("cancel", {"id": "abc"}, handler._OFF),
-        ("list", {"kind": "subscriptions"}, handler._EVENTS_OFF),
-        ("list", {"kind": "sources"}, handler._EVENTS_OFF),
-        ("list", {"kind": "event", "server": "s", "event": "e"}, handler._EVENTS_OFF),
-        ("subscribe", {"server": "s", "event": "e", "text": "t"}, handler._EVENTS_OFF),
-        ("cancel", {"id": "evs_1"}, handler._EVENTS_OFF),
+        ("list", {"kind": "subscriptions"}, EVENTS_OFF),
+        ("list", {"kind": "sources"}, EVENTS_OFF),
+        ("list", {"kind": "event", "server": "s", "event": "e"}, EVENTS_OFF),
+        ("subscribe", {"server": "s", "event": "e", "text": "t"}, EVENTS_OFF),
+        ("cancel", {"id": "evs_1"}, EVENTS_OFF),
     ],
 )
 async def test_with_no_chat_inbox_each_call_says_which_is_off(
@@ -144,6 +146,21 @@ async def test_a_schedule_is_set_from_the_checked_copy(setup: Any) -> None:
     assert wakes.calls == [
         ("schedule", ("check", {"cron_expr": "0 9 * * *", "timezone": "Asia/Tokyo"}, True))
     ]
+
+
+@pytest.mark.asyncio
+async def test_only_a_quiet_time_answer_says_that_it_repeats(setup: Any) -> None:
+    async def said(rule: dict[str, int]) -> str:
+        args = {"text": "check", **rule}
+        call = {"op": "schedule", "tool": "schedule", "args": args}
+        return (await _call(_state(Wakes()), call))[1]["text"]
+
+    quiet = await said({"idle_seconds": 60})
+    assert "it repeats: again 60 s after each wake-up's turn ends" in quiet
+    assert "at most 24 times and within 4 hours" in quiet and "use in_seconds" in quiet
+    assert "repeats" not in await said({"in_seconds": 60})
+    assert "wakes once" in await said({"idle_seconds": 7200})
+    assert "it repeats" in await said({"idle_seconds": 7199})
 
 
 @pytest.mark.asyncio
@@ -273,10 +290,12 @@ def _orch(state: Any) -> Any:
 
 @pytest.mark.asyncio
 async def test_a_closed_chat_is_told_once_and_a_gone_chat_drops_it(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    notes: list[str] = []
-    state = SimpleNamespace(get_slot=lambda key: None, notify=lambda *a, **k: notes.append(a[1]))
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
+    notes: list[Any] = []
+    bell = SimpleNamespace(push=notes.append)
+    state = SimpleNamespace(get_slot=lambda key: None, notification_bus=bell)
 
     async def closed(*a: Any, **k: Any) -> NotNow:
         return NotNow(inbox_worker.NOT_OPEN)
@@ -285,20 +304,20 @@ async def test_a_closed_chat_is_told_once_and_a_gone_chat_drops_it(
     monkeypatch.setattr(wake_rights, "event_follows", lambda inbox, event: None)
     gone = {"value": False}
     monkeypatch.setattr(chat_wakes, "_is_gone", lambda state, chat, late: gone["value"])
-    wakes = ChatWakes(_orch(state), {"path": "w.db", "account": "a"})
+    wakes = build(_orch(state), {"path": "w.db", "account": "a"})
     event = {"id": "sch_j_60", "type": "kiro.schedule.due", "data": {"text": "x", "due": 60.0}}
     # The fire's own send, as ``_fire`` makes it: an unsigned row settles only the send the
     # store answered with its inbox and delivery id.
     setattr(wakes, "_port", _Port("addr", "d1"))
-    monkeypatch.setattr(wakes, "_watch", lambda *_a: None)
+    monkeypatch.setattr(wakes.reader, "watch", lambda *_a: None)
     waiter = wakes._waiter("sch_j_60")
     await wakes.send(CHAT, event)
     message = Message("d1", "crew", event)
-    first = await wakes._receive(CHAT, message, audited={}, address="addr")
-    again = await wakes._receive(CHAT, message, audited={}, address="addr")
+    first = await wakes.reader._receive(CHAT, message, audited={}, address="addr")
+    again = await wakes.reader._receive(CHAT, message, audited={}, address="addr")
     assert isinstance(first, NotNow) and isinstance(again, NotNow) and len(notes) == 1
     gone["value"] = True
-    assert await wakes._receive(CHAT, message, audited={}, address="addr") is None
+    assert await wakes.reader._receive(CHAT, message, audited={}, address="addr") is None
     assert "sch_j_60" in wakes._done
     assert waiter.result() == {"error": "the chat is gone"}
 
@@ -309,7 +328,7 @@ async def test_a_fire_waits_for_the_turn_the_chat_started() -> None:
     turn = loop.create_future()
     slot = SimpleNamespace(task=turn, turn_running=True)
     state = SimpleNamespace(get_slot=lambda key: slot)
-    wakes = ChatWakes(_orch(state), {"path": "w.db", "account": "a"})
+    wakes = build(_orch(state), {"path": "w.db", "account": "a"})
     waiter = wakes._waiter("sch_j_60")
     wakes._taken(CHAT, "sch_j_60")
     await asyncio.sleep(0)
@@ -318,6 +337,38 @@ async def test_a_fire_waits_for_the_turn_the_chat_started() -> None:
     await async_wait_until(waiter.done)
     assert waiter.result() == {}
     await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_cancels_the_readers_and_its_own_tasks_in_one_step() -> None:
+    """Every task a stop ends is cancelled before any of them runs again: the end task sees
+    the reader already cancelled, as one list of tasks did before the reader moved out."""
+    wakes = build(
+        _orch(SimpleNamespace(get_slot=lambda key: None)), {"path": "w.db", "account": "a"}
+    )
+    started = asyncio.Event()
+    saw: dict[str, int] = {}
+
+    async def hold() -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    reader_task = asyncio.create_task(hold())
+    wakes.reader._tasks[CHAT] = reader_task
+
+    async def end() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            saw["reader"] = reader_task.cancelling()
+            raise
+
+    end_task = asyncio.create_task(end())
+    wakes._ends.add(end_task)
+    await started.wait()
+    await asyncio.wait_for(wakes.stop(), default_timeout())
+    assert reader_task.cancelled() and end_task.cancelled()
+    assert saw == {"reader": 1}
 
 
 class _Log:
@@ -366,6 +417,6 @@ async def test_a_start_that_fails_switches_schedules_off(
 
     monkeypatch.setattr(ChatWakes, "start", broken)
     orch = _orch(SimpleNamespace())
-    with caplog.at_level("WARNING", logger="kiro_crew.scheduling.chat_wakes"):
-        await chat_wakes.start_chat_wakes(orch, {"path": "w.db", "account": "a"})
+    with caplog.at_level("WARNING", logger="kiro_crew.channel_host.wake_receiver"):
+        await wake_receiver.start_chat_wakes(orch, {"path": "w.db", "account": "a"})
     assert not hasattr(orch, "_wakes") and "OSError" in caplog.text

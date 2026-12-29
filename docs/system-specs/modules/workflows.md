@@ -839,7 +839,7 @@ None-guard, and `validate` rejects the inline unguarded dereference.
 | Token budget | `budget_total` per run | caller-set, `None` = unbounded | above 0: one `log` warning once the estimate passes it, the run keeps going; 0 or less: `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
 | Script size | `validate.MAX_SCRIPT_BYTES` | 262144 | validation error |
 | Schema re-asks | `schema.DEFAULT_SCHEMA_RETRIES` | 2 | result is `None` |
-| Tracked runs in memory | `registry.DEFAULT_MAX_RUNS` | 200 | oldest **terminal** run evicted; a running run is never evicted |
+| Tracked runs in memory | `registry.DEFAULT_MAX_RUNS` | 200 | the **terminal** run that ended longest ago is evicted (runs a restart loaded go first, oldest admitted first); a running run is never evicted |
 | Persisted agent-error text | `runner.MAX_AGENT_ERROR_CHARS` | 500 | truncated after redaction |
 | Persisted run-error text | `runner.MAX_RUN_ERROR_CHARS` | 2000 | the script's or the author's exception, redacted then cut; a repr that raises is stored as `<Type>(<unprintable>)` |
 
@@ -1527,8 +1527,10 @@ saved workflow only when the owner allowed it for apps. The record then holds
 saved Python workflow. `WorkflowService.start_definition(..., apps_only=True)`, the Crew API's start, judges it
 on the same read that supplies the source, so an edit
 between the check and the start cannot run. The grant, its scope and its entitlement are
-judged again just before the start and just after it. An app that lost any of them before
-the start is refused as its next one would be. When it lost them while the run started, the
+judged again before the start, right before the run starts (last in `before_start`, after the
+admission and the key's write) and just after it. An app that lost any of them before
+the run starts is refused as its next start would be: no run starts, the admitted slot is
+given back and the key keeps nothing. When it lost them while the run started, the
 run is cancelled and the start is answered as made, 202 with that run and no error text, so
 its `Idempotency-Key` keeps the answer and starts no second run. The key and the run's id are on
 disk before the run starts (`before_start` of `start_definition`, `crew_api_idempotency.keep_first`),

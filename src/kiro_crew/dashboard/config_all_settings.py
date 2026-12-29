@@ -179,7 +179,8 @@ READONLY_REASONS: dict[str, str] = {
     # (dashboard/handlers/hooks.py _answer_fields): agent output leaves to an
     # outside system.
     "hooks.return_answer": WHY_SHARE,
-    # Markers the product sets; flipping one by hand skips a step a person must see.
+    # Legacy privacy markers older builds set; they gate nothing that is sent
+    # (privacy_ack_version only skips the start-up notice, metrics/notice.py).
     "dashboard.privacy_acked": WHY_MARKER,
     "dashboard.privacy_ack_version": WHY_MARKER,
     "dashboard.kiro_telemetry_ack_version": WHY_MARKER,
@@ -586,8 +587,8 @@ def _own_control(entry: Any) -> dict[str, Any] | None:
 
 def _blocked(entry: Any) -> bool:
     """A key the page never changes, whatever rule could write it."""
-    # Through the facade: only the core_* family imports its owners.
-    from kiro_crew.dashboard.handlers.core import _MOVED_CONFIG_FIELDS
+    # From the owner, not the facade: the facade loads the dashboard handlers package.
+    from kiro_crew.dashboard.core_config_schema import _MOVED_CONFIG_FIELDS
     from kiro_crew.edition_locks import config_path_locked
 
     # A channel's settings carry its tag; its own page runs the sign-in and
@@ -649,7 +650,7 @@ def descriptor(entry: Any) -> dict[str, Any] | None:
     """
     if not _shown(entry):
         return None
-    from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+    from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 
     curated = _EDITABLE_CONFIG.get(entry.path)
     own = _own_control(entry)

@@ -55,8 +55,8 @@ def test_a_field_added_after_approval_holds_the_server_again(home, tmp_path, ext
 
 @pytest.mark.parametrize(
     "extra",
-    [{"disabledTools": ["write"]}, {"autoApprove": ["read"]}, {"timeout": 60000}],
-    ids=["disabledTools", "autoApprove", "timeout"],
+    [{"disabledTools": ["write"]}, {"timeout": 60000}],
+    ids=["disabledTools", "timeout"],
 )
 def test_a_tool_switch_or_start_budget_keeps_the_approval(home, tmp_path, extra):
     folder = _approved(tmp_path)

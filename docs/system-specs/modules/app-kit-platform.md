@@ -1484,6 +1484,8 @@ user happened to disable it.
 `agent._declined_foreign_spec_removal` for every app MCP write and removal. A
 foreign-owned shared directory is left byte-identical. The writer returns `False`,
 so `_register_mcp_servers` returns `[]` and `_deregister_mcp_servers` returns `0`.
+`register_app` then adds one line to `RegistrationResult.left_out`, which the enable
+command and page show, that the app's tools and agents were not added and why.
 An unreadable provenance read raises `OSError`, so registration and scrub paths
 report the reconcile as unlanded and retry. A default-home instance, an instance
 whose provenance is in the specs, a private redirected target and the dedicated
@@ -2387,6 +2389,8 @@ gate's freshness check, so a boot that changed nothing writes nothing). The boot
 rebuild derived it first, so an app's stdio server that now launches from another
 interpreter would otherwise keep the old line on the worker spec, and on the MCP
 broker's worker overlay built from it after the bind, until a worker spawned.
+An app that registers its servers later (an adopted built-in a boot update fetched)
+is covered by the MCP declaration watch, with the same check (`mcp-shareability.md`).
 Pinned by `test_apps_backend_coverage_boot.py`.
 
 Writer: `apps/bridges_register.py::reconcile_enabled_app_resources`, called from
@@ -2626,7 +2630,9 @@ gateway's exit path asks again before its hard exit:
 `hooks_integration.stop_spawned_backends_at_exit` runs the same sweep, which finds
 nothing to stop when the cleanup hook already ran. Without it, a timed-out
 shutdown left every spawned backend and its sandbox wrapper running under PID 1,
-still holding its port. Both sweeps first wait for a spawn whose child is not on record
+still holding its port. A second Ctrl+C's force exit runs the same sweep on its
+own thread (`stop_spawned_backends_blocking`, a force-exit stop the module
+registers with `pre_exec_stops.register_force_exit_stop`). Two sweeps can run at once that way, so a sweep reads the tracked backends before the stops still unfinished, and a stop for a backend another sweep is already stopping hands back that sweep's stop (`_submit_stop`), which both then wait for, once a worker has picked it up. Only an exit sweep, which stops each backend on a worker of its own, cancels and replaces a stop still queued on the shared subprocess pool, since a saturated pool may never start it; a stop on an exit sweep's own pool is never cancelled, so no sweep's wait ends on a cancellation while the live stop runs elsewhere. Both sweeps first wait for a spawn whose child is not on record
 yet (§7.5). A stop drops the backend's tracking and pidfile records before it signals, then waits up to 5 seconds before its SIGKILL escalation, so a
 stop the hard exit cuts short leaves a backend nothing records. Every stop either
 sweep hands to a worker is kept in `hooks_integration._unfinished_stops` until it
@@ -6589,7 +6595,12 @@ For an adopted backend, where we hold no handle to poll, "we still track it"
 is the only honest answer and `healthy` is the load-bearing signal. An enabled,
 gateway-managed app that declares a backend and has no record answers
 `{"running": false}`: its start failed or was refused, an update has stopped it, or
-an enable has not begun its start yet.
+an enable has not begun its start yet. While the gateway's own start of such an app is not
+over (`boot_start.is_starting(..., backend=True)`, §7.5), its `backend_status` also carries
+`"starting": true`, with a record or without one. The Library tile and the details page then
+read "Server starting…" instead of "Server not running" and read the list again every 3 s
+until no row carries it (`website/src/utils/backendStatus.ts`), so a start that failed shows
+as not running and one that worked shows no notice.
 
 Writers: `apps/backend_runtime/supervision.py` (`_health_check_loop`,
 `_watch_backend_health`, `_supervise_backend_health`, `_start_health_supervisor`,
@@ -15609,7 +15620,11 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   code is a credential no text pass can see). The gateway holds no router of the pod, so
   `is_credential_route` matches that set erring toward a match: the path as sent and
   percent-decoded, with dot segments resolved and repeated slashes merged, case ignored,
-  and each `{token}` matching any run of characters. A read the pane keeps but whose
+  and each `{token}` matching any run of characters. The pod's router resolves no dot
+  segment, so the path is also matched as that router reads it (decoded once, an encoded
+  slash kept, nothing resolved or merged) against the route as the router matches it,
+  each `{token}` one segment; `test_pane_route_class.py` pins that reading to the live
+  router. A read the pane keeps but whose
   answer no text pass can bound is refused the same way, matched the same way
   (`is_owner_only_read`, the set `OWNER_ONLY_READS`, which holds the paged diff's
   `/api/file-diff/summary`, `/hunks`, `/lines` and `/blob` beside `/api/file-diff`): a file's content at a path the
@@ -15618,7 +15633,14 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   (`/api/<channel>/config`), each webhook token's preview with the webhook list that
   carries it (`/api/webhooks`), an MCP server's stored env, header and argument values
   (`/api/cards/pending`, `/api/mcp-gateway/status`, `/api/mcp-gateway/servers/launch`)
-  and the config's env maps (`/api/config/kirocrew`). Every other answer takes the app
+  and the config's env maps (`/api/config/kirocrew`). Seven more reads are refused the
+  same way and matched the same way, pane reads or not (`APP_REFUSED_READS`): a listing
+  and a search of the files of the computer the pod runs on (`/api/browse-files`,
+  `/api/file-search`), the audit rows (`/api/sel/events`), the memory history
+  (`/api/memory/history`), a chat's export (`/api/chat/slots/{slot}/export`), the
+  knowledge export (`/api/knowledge/export`) and a prompt as it was sent
+  (`/api/telemetry/prompt-as-sent`). That refusal names the read and, for a pod on this
+  computer, the owner's `kirocrew pod api`. Every other answer takes the app
   credential pass (`app_redaction.redacted_for_app`, registered as the sink "An app's pod
   calls"), and a host that cannot run it hands back no answer. It returns
   `PodApiAnswer(status, body)`, a non-2xx answer included. The whole answer must arrive

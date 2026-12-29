@@ -204,7 +204,7 @@ def _role_block(
 
 
 #: The words of a ``[Channel message``, ``[MCP event`` or ``[Wake-up`` header
-#: (``scheduling.chat_wakes.wake_line``), whatever spacing, zero-width or punctuation sits
+#: (``channel_host.wake_receiver.wake_line``), whatever spacing, zero-width or punctuation sits
 #: inside them. A ``[`` before them, with only such characters between, reads as the
 #: header's own (:func:`_unheadered`).
 _HEADER_WORDS = re.compile(
@@ -566,7 +566,7 @@ async def deliver_to_session(
     chat is read too, without its archive: another tab of the session, or a long chat,
     holds a window without the row. *turn_ids* (with *delivery_id* the first of them) are
     the ids of every message one turn takes: the row carries them all.
-    *row_meta* (:func:`sender_meta`, never a steer) rides the message's user row or
+    *row_meta* (:func:`sender_meta` or ``wake_receiver.row_meta``, never a steer) rides the message's user row or
     its queue entry, so the turn names its Slack sender.
     *on_turn* is called with the resolved chat slot when *text* starts a turn of its
     own, before the save is awaited (``slot.task`` is that turn). A message that only

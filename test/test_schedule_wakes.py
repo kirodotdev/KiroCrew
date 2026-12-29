@@ -16,10 +16,11 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.channel_host import inbox_worker, wake_rights
+from kiro_crew.channel_host import inbox_worker, wake_receiver, wake_rights
+from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.dashboard.handlers import automation as handler
 from kiro_crew.portable_events.store import SqliteStore
-from kiro_crew.portable_events.worker import NotNow
+from kiro_crew.portable_events.worker import Message, NotNow
 from kiro_crew.scheduling import chat_wakes
 from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
 from kiro_crew.testing.clock import ManualClock
@@ -64,12 +65,13 @@ def chat(monkeypatch: pytest.MonkeyPatch) -> Chat:
 
 
 def _orch() -> Any:
-    state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
+    bell = SimpleNamespace(push=lambda note: None)
+    state = SimpleNamespace(get_slot=lambda _key: None, notification_bus=bell)
     return SimpleNamespace(dashboard_state=state)
 
 
 async def _wakes() -> ChatWakes:
-    wakes = ChatWakes(_orch(), ENTRY)
+    wakes = build(_orch(), ENTRY)
     await wakes.start()
     return wakes
 
@@ -272,7 +274,7 @@ async def test_a_busy_chat_past_the_deadline_skips_the_run_and_keeps_the_event(
         assert job.run_skipped is True
         # The turn ends: the waiting event still comes, once.
         chat.answer = None
-        wakes._watch(CHAT, wakes._boxes[CHAT])
+        wakes.reader.watch(CHAT, wakes.reader._boxes[CHAT])
         await async_wait_until(lambda: len(chat.taken) == 1)
         # The next fire of that job waits for no second event.
         await asyncio.wait_for(wakes._fire(job), default_timeout())
@@ -314,7 +316,11 @@ async def test_a_deleted_chat_loses_its_repeating_schedule_a_closed_one_keeps_it
         # A deleted chat's event is dropped and its job removed; a closed chat's event
         # waits (the chat is told once) and its job stays.
         await async_wait_until(
-            lambda: CHAT in wakes._told if kept else wakes.cron.get_job(made["id"]) is None
+            lambda: (
+                CHAT.inbox in (wakes.reader._notes._told or {})
+                if kept
+                else wakes.cron.get_job(made["id"]) is None
+            )
         )
         assert [row["id"] for row in await wakes.list(CHAT)] == ([made["id"]] if kept else [])
         assert ended_before_waiter == ([] if kept else [True])
@@ -343,8 +349,8 @@ async def test_a_restored_chat_keeps_its_repeating_schedule(
         event = wake_rights.wake_event(
             CHAT.inbox, "sch_restore_race_1", time.time() - 1, "check", follows=True
         )
-        message = chat_wakes.Message("delivery", "sender", event)
-        assert await wakes._receive(CHAT, message, audited={}) is None
+        message = Message("delivery", "sender", event)
+        assert await wakes.reader._receive(CHAT, message, audited={}) is None
         assert wakes.cron.get_job(made["id"]) is not None
         assert len(checks) == 2
         assert checks[0][0:2] == checks[1][0:2]
@@ -612,13 +618,13 @@ class _Refusing:
 
 @pytest.mark.asyncio
 async def test_a_send_the_store_never_took_fails(key: None, home: Path, chat: Chat) -> None:
-    wakes = ChatWakes(_orch(), ENTRY)
+    wakes = build(_orch(), ENTRY)
     refusing = _Refusing()
     wakes._open = lambda: refusing  # type: ignore[method-assign]
     event = wake_rights.wake_event(CHAT.inbox, "sch_j_60", 60.0, "check", follows=True)
     with pytest.raises(chat_wakes.Fault):
         await wakes.send(CHAT, event)
-    assert refusing.sends == 2 and CHAT in wakes._tasks
+    assert refusing.sends == 2 and CHAT in wakes.reader._tasks
     await wakes.stop()
 
 
@@ -641,7 +647,7 @@ async def test_a_repeat_wakes_again_after_a_timed_out_fire(
         await wakes._fire(job)
         assert job.run_skipped is True and chat.taken == []
         chat.answer = None
-        wakes._watch(CHAT, wakes._boxes[CHAT])
+        wakes.reader.watch(CHAT, wakes.reader._boxes[CHAT])
         await async_wait_until(lambda: len(chat.taken) == 1)
         clock.advance(60)  # the next cron minute
         job.timeout_secs, job.run_skipped = limit, False
@@ -662,7 +668,7 @@ async def test_a_failed_send_keeps_a_one_shot_due(key: None, home: Path, chat: C
         wakes._open = lambda: refusing  # type: ignore[method-assign]
         await wakes._fire(job)
         assert job.run_never_started is True and job.last_status == "error"
-        assert CHAT in wakes._tasks  # a reader still looks: the store may have taken it
+        assert CHAT in wakes.reader._tasks  # a reader still looks: the store may have taken it
     finally:
         await wakes.stop()
 
@@ -806,8 +812,8 @@ async def test_a_broken_setting_only_switches_schedules_off(
     entry: Any, home: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     orch = _orch()
-    with caplog.at_level("WARNING", logger="kiro_crew.scheduling.chat_wakes"):
-        await chat_wakes.start_chat_wakes(orch, entry)
+    with caplog.at_level("WARNING", logger="kiro_crew.channel_host.wake_receiver"):
+        await wake_receiver.start_chat_wakes(orch, entry)
     assert not hasattr(orch, "_wakes")
     assert "schedules are off" in caplog.text
     assert "inbox.example" not in caplog.text and "[::1" not in caplog.text
@@ -848,7 +854,7 @@ async def test_a_late_turn_retires_its_pending_occurrence_and_waiter(
         await wakes._fire(job)
         assert job.id in wakes._pending and wakes._waiters
         chat.answer = None
-        wakes._watch(CHAT, wakes._boxes[CHAT])
+        wakes.reader.watch(CHAT, wakes.reader._boxes[CHAT])
         await async_wait_until(lambda: len(chat.taken) == 1)
         assert job.id not in wakes._pending and not wakes._waiters
     finally:
@@ -876,7 +882,7 @@ def test_a_remote_inbox_is_opened_anew_each_time(monkeypatch: pytest.MonkeyPatch
         return opened[-1]
 
     monkeypatch.setattr(inbox_worker, "_open", open_port)
-    remote = ChatWakes(_orch(), {"url": "https://inbox.example", "token": "secret://t"})
+    remote = build(_orch(), {"url": "https://inbox.example", "token": "secret://t"})
     assert remote._open() is not remote._open()
-    local = ChatWakes(_orch(), ENTRY)
+    local = build(_orch(), ENTRY)
     assert local._open() is local._open()

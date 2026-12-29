@@ -63,6 +63,7 @@ from kiro_crew.dashboard.handlers.mcp_agent_sync import (
     _builtin_stays_on,
     _mark_live_sessions,
     _mcp_hot_reload_active,
+    _rebuild_for_ask_lists,
     _shared_token_refusal,
     _sync_mcp_to_agent,
     _sync_mcp_to_agent_batch,
@@ -523,7 +524,7 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
                     # to gate -- but the entry is still ours, and marking it now is
                     # what lets a later slice re-sync it without guessing.
                     gservers[s.name] = stamp(entry) if s.name in _managed else entry
-            await _offload_config_write(_write_mcp_json, gdata)
+            await _offload_named_write(_write_mcp_json, gdata)
 
             # The registry write, the spec sync and the rollback all under the
             # SAME mcp lock. The rollback rewrites the WHOLE registry file, so
@@ -627,7 +628,7 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
         # is refused below only when this toggle is about to rewrite it.
         try:
             text = await asyncio.to_thread(_read_global_mcp_text)
-            data = loads_mcp_config(text, jsonc=True)
+            data = loads_mcp_config(text, jsonc=True, blank_ok=True)
         except FileNotFoundError:
             data = {"mcpServers": {}}
         except PermissionError:
@@ -746,6 +747,8 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
             except OSError:
                 return _mcp_write_failed("mcp toggle", "kirocrew.json")
 
+    if enabled:
+        await _rebuild_for_ask_lists([name])
     _mark_live_sessions(request)
     return web.json_response({"ok": True, "name": name, "enabled": enabled, "applied": True})
 
@@ -793,7 +796,7 @@ async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
         try:
             # Inside the try: the comment check decodes the file as UTF-8 too.
             _refuse_commented_config(_global_mcp_json())
-            data = loads_mcp_config(await asyncio.to_thread(_read_global_mcp_text))
+            data = loads_mcp_config(await asyncio.to_thread(_read_global_mcp_text), blank_ok=True)
         except FileNotFoundError:
             data = {"mcpServers": {}}
         except PermissionError:
@@ -886,7 +889,7 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
         try:
             # Inside the try: the comment check decodes the file as UTF-8 too.
             _refuse_commented_config(_global_mcp_json())
-            data = loads_mcp_config(await asyncio.to_thread(_read_global_mcp_text))
+            data = loads_mcp_config(await asyncio.to_thread(_read_global_mcp_text), blank_ok=True)
         except FileNotFoundError:
             data = {"mcpServers": {}}
         except PermissionError:
@@ -927,6 +930,8 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
             except OSError:
                 return _mcp_write_failed("mcp toggle-all", "kirocrew.json")
 
+    if enabled:
+        await _rebuild_for_ask_lists(was_enabled)
     _mark_live_sessions(request)
     return web.json_response({"ok": True, "enabled": enabled, "count": len(servers)})
 
@@ -1019,12 +1024,12 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
             return _mcp_config_busy("mcp remove")
         removed_global = data.get("mcpServers", {}).pop(name, None) is not None
         if removed_global:
-            await _offload_config_write(_write_mcp_json, data)
+            await _offload_named_write(_write_mcp_json, data)
             logger.info("MCP remove: removed %r from global mcp.json", name)
         else:
             logger.warning("MCP remove: %r not found in global mcp.json", name)
 
-        store_result = await asyncio.to_thread(_remove_kirocrew_entry, name)
+        store_result = await _offload_named_write(_remove_kirocrew_entry, name)
         removed_store = store_result == "removed"
         if removed_store:
             logger.info("MCP remove: removed %r from Kiro Crew store", name)
@@ -1160,7 +1165,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
                 return _mcp_config_corrupt()
             removed = data.get("mcpServers", {}).pop(name, None) is not None
             if removed:
-                await _offload_config_write(_write_mcp_json, data)
+                await _offload_named_write(_write_mcp_json, data)
 
             # Order matches the toggle paths: mcp lock outside, config lock in.
             # Hold the config lock across the offloaded read-modify-write: the
@@ -1257,7 +1262,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
         if isinstance(data, web.Response):
             return data
         data.setdefault("mcpServers", {})[name] = entry
-        await _offload_config_write(_write_mcp_json, data)
+        await _offload_named_write(_write_mcp_json, data)
 
         # Order matches the toggle paths: mcp lock outside, config lock in.
         # Config lock across the offloaded write -- see the DELETE branch
@@ -1272,6 +1277,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
             except OSError:
                 return _mcp_write_failed("mcp server register", "kirocrew.json")
 
+    await _rebuild_for_ask_lists([name])
     _mark_live_sessions(request)
     logger.info("MCP register via REST: %s command=%r", name, command)
     if warnings:

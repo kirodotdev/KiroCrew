@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from types import MappingProxyType
 
 #: The names that become an exact grant: the characters MCP allows in a tool name,
 #: none of which kiro-cli's glob matcher reads as syntax. Anything else (``*``,
@@ -25,12 +26,49 @@ from collections.abc import Callable
 #: name a tool other than the one listed, a denied one included, so it gets none.
 _EXACT_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 
+#: The same for a server's name, which may also hold a colon (``team:notes``) or an at sign
+#: (``notes@latest``): every name the MCP Servers page takes, less the slash an alias drops.
+_EXACT_SERVER = re.compile(r"[A-Za-z0-9_.:@-]{1,128}")
+
 #: Servers a grant writer found withheld by a deny while the probe cache held no
 #: tool list for them (a spec built at boot, before the first probe). The spec
 #: rebuild reads :func:`newly_listed` before each start, so it is written again
 #: once the list arrives. Process state, under :data:`_UNLISTED_LOCK`.
 _UNLISTED: set[str] = set()
 _UNLISTED_LOCK = threading.Lock()
+
+#: The tool list each server's exact grants in the agent spec were written from. An
+#: edited server can list other tools later, and :func:`newly_listed` then asks for the
+#: rebuild that grants them. Process state, under :data:`_UNLISTED_LOCK`.
+_WRITTEN_FROM: dict[str, frozenset[str]] = {}
+
+
+class _SpecBuild(threading.local):
+    """The lists the rebuild on this thread read, until its spec is on disk."""
+
+    lists: dict[str, frozenset[str]] | None = None
+
+
+_BUILD = _SpecBuild()
+
+
+def spec_build_started() -> None:
+    """The rebuild on this thread starts to grant tools: keep the lists it reads."""
+    _BUILD.lists = {}
+
+
+def spec_written() -> None:
+    """That rebuild's spec is on disk: compare later lists with the ones it read.
+
+    Called under the agent-spec lock, so the last record is the last write's. A rebuild
+    that writes nothing leaves the record as it was, and :func:`newly_listed` keeps asking.
+    """
+    lists, _BUILD.lists = _BUILD.lists, None
+    if lists is None:
+        return
+    with _UNLISTED_LOCK:
+        _WRITTEN_FROM.clear()
+        _WRITTEN_FROM.update(lists)
 
 
 def sibling_tool_grants(
@@ -60,10 +98,27 @@ def sibling_tool_grants(
         return []
     if not withheld_by_auto_deny_tools(ref) or withheld_by_confirm_tools(ref):
         return []
+    return exact_tool_grants(server, permits, remembered=remembered)
+
+
+def exact_tool_grants(
+    server: str, permits: Callable[[str], bool], *, remembered: bool = False
+) -> list[str]:
+    """``@server/<tool>`` for each known tool of *server* that *permits* grants.
+
+    For a server whose whole grant something withholds: a deny rule
+    (:func:`sibling_tool_grants`) or a tool the person set to Ask
+    (``mcp_provenance.ASK_TOOLS_KEY``).
+    """
+    if not _EXACT_SERVER.fullmatch(server):
+        return []
     # Deferred: the probe cache loads MCP discovery, which a plain grant never needs.
     from kiro_crew.agent_sdk import cached_mcp_tool_names
 
     listed = cached_mcp_tool_names(server)
+    if listed and remembered and _BUILD.lists is not None:
+        # Only the writer of the agent spec passes *remembered*.
+        _BUILD.lists[server] = frozenset(listed)
     if not listed:
         # Kiro Crew's own server: the tools it declares, read in-process. The deny
         # judgment above already imported its module (``server_pattern_reach``).
@@ -93,22 +148,30 @@ def sibling_tool_grants(
 
 
 def newly_listed() -> bool:
-    """Whether a server :func:`sibling_tool_grants` found unlisted now has a tool list.
+    """Whether a server whose exact grants the spec holds, or lacks, has a new tool list.
 
-    Each such server is answered once: it leaves the set here, and a rebuild that
-    still finds no list puts it back.
+    True when a server :func:`exact_tool_grants` found unlisted now has a list. Each such
+    server is answered once: it leaves the set here, and a rebuild that still finds no
+    list puts it back. True as well while a server lists other tools than the spec on
+    disk was written from (:func:`spec_written`).
     """
     with _UNLISTED_LOCK:
-        if not _UNLISTED:
+        if not _UNLISTED and not _WRITTEN_FROM:
             return False
         pending = set(_UNLISTED)
+        written = dict(_WRITTEN_FROM)
     # Deferred for the same reason as in :func:`sibling_tool_grants`.
     from kiro_crew.agent_sdk import cached_mcp_tool_names
 
     ready = {server for server in pending if cached_mcp_tool_names(server)}
+    # An empty list is a server that did not answer, not one that lost its tools.
+    changed = any(
+        (now := cached_mcp_tool_names(server)) and frozenset(now) != names
+        for server, names in written.items()
+    )
     with _UNLISTED_LOCK:
         _UNLISTED.difference_update(ready)
-    return bool(ready)
+    return bool(ready) or changed
 
 
 def stand_in_note(stand_ins: list[str]) -> str:
@@ -125,17 +188,35 @@ def stand_in_note(stand_ins: list[str]) -> str:
     )
 
 
-def add_sibling_grants(config: dict, refs: list[str], permits: Callable[[str], bool]) -> list[str]:
-    """Append :func:`sibling_tool_grants` of each of *refs* to *config*'s
-    ``allowedTools``; the refs added, each once.
+def add_sibling_grants(
+    config: dict,
+    refs: list[str],
+    permits: Callable[[str], bool],
+    *,
+    split: Sequence[str] = (),
+    asked: Mapping[str, set[str]] = MappingProxyType({}),
+) -> list[str]:
+    """Append :func:`sibling_tool_grants` of each of *refs*, and
+    :func:`exact_tool_grants` of each server of *split*, to *config*'s
+    ``allowedTools``; the refs the deny stand-ins added, each once. *asked* names the
+    tools of a server that a person set to Ask, which get none.
 
     The user-server sync is the one caller, and the user's own ``mcp.json`` servers
     are the ones whose remembered tool names it reads after a restart."""
     allowed = config.setdefault("allowedTools", [])
     added: list[str] = []
+
+    def _grants(ref: str) -> bool:
+        server, _, tool = ref[1:].partition("/")
+        return tool not in asked.get(server, ()) and permits(ref)
+
     for ref in dict.fromkeys(refs):
-        for exact in sibling_tool_grants(ref, permits, remembered=True):
+        for exact in sibling_tool_grants(ref, _grants, remembered=True):
             if exact not in allowed:
                 allowed.append(exact)
                 added.append(exact)
+    for server in dict.fromkeys(split):
+        for exact in exact_tool_grants(server, _grants, remembered=True):
+            if exact not in allowed:
+                allowed.append(exact)
     return added

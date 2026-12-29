@@ -56,6 +56,31 @@ _RE_KAS_NETWORK_ERROR = re.compile(r"\b(?:ClientNetworkError|NetworkUnreachableE
 OVERSIZE_REPLY_DATA = "kirocrew:oversize-reply-dropped"
 
 
+#: What the person reads for :func:`is_unexplained_internal_error`.
+UNEXPLAINED_INTERNAL_ERROR_TEXT = (
+    "The agent stopped this turn with an internal error and gave no reason. A firewall "
+    "or a lost network connection can cause this. Send your message again to go on."
+)
+
+
+def is_unexplained_internal_error(error: object) -> bool:
+    """True for ``{"message": "Internal error", "data": {}}``: a frame that says nothing.
+
+    KAS answers so for a failure it has no name for, among them the EACCES that Windows
+    gives a connection its firewall blocks. The cause is unknown, so it is not retried.
+    """
+    if not isinstance(error, dict):
+        return False
+    message = error.get("message")
+    data = error.get("data")
+    return (
+        isinstance(data, Mapping)
+        and not data
+        and isinstance(message, str)
+        and message.strip().lower() == "internal error"
+    )
+
+
 def structured_data_prose(error: object) -> str:
     """The provider sentence of a structured-``data`` frame, or "" for any other shape."""
     if not isinstance(error, dict):

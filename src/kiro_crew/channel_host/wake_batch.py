@@ -13,7 +13,7 @@ over, and applies, in this order:
    :data:`BATCH_MAX` events and :data:`BATCH_TEXT_MAX` bytes of the text the model reads. A
    turn holds one trust class only, and trusted turns go first.
 4. **A job's event is its own turn**, so the run end it answers is its own run's alone.
-5. **A quiet-time job's event waits for its release** (:mod:`.idle`), set aside with the
+5. **A quiet-time job's event waits for its release** (``scheduling.idle``), set aside with the
    rows a look leaves, while the turns behind it start. Of one such job's events only the
    newest runs.
 
@@ -132,7 +132,7 @@ class Row:
 
     def text_bytes(self, now: float) -> int:
         """The UTF-8 size of what the model reads of it in a turn of several."""
-        from kiro_crew.scheduling.chat_wakes import wake_line
+        from kiro_crew.channel_host.wake_receiver import wake_line
 
         line = wake_line(Message(self.id, self.sender, self.event), crew=self.trusted, now=now)
         return len(line.encode("utf-8")) + len(_SEPARATOR)
@@ -304,7 +304,7 @@ class Batcher:
         self._refused: dict[str, str] = {}
         #: Failed tries per row: setting a row aside starts the store's count again.
         self._tries: dict[str, int] = {}
-        #: When this reader last saw a turn of the chat end, for :mod:`.idle`'s hold.
+        #: When this reader last saw a turn of the chat end, for ``scheduling.idle``'s hold.
         self._quiet_since: float | None = None
         self._was_busy = False
         self._generation: object = None
@@ -505,7 +505,7 @@ class Batcher:
             if self._refused:
                 await self._tell_why(port, address)
 
-    # ── Quiet-time holds (:mod:`.idle`) ──
+    # ── Quiet-time holds (``scheduling.idle``) ──
 
     async def _rest(self) -> None:
         """Wait out the pause a held quiet-time event asked for. A new event in the inbox
@@ -535,7 +535,7 @@ class Batcher:
 
     def _hold(self, turn: list[Row], now: float) -> float:
         """How long *turn* still waits: a quiet-time event before its release
-        (:func:`.idle.release`), 0 for any other."""
+        (``scheduling.idle.release``), 0 for any other."""
         from kiro_crew.scheduling import idle
         from kiro_crew.scheduling.chat_wakes import due_of
 
@@ -572,7 +572,7 @@ class Batcher:
 
     def _ended_runs(self, rows: list[Row], now: float) -> tuple[set[str], set[str]]:
         """Of the signed quiet-time events among *rows*: the ids to drop, as their loop ended
-        (cancelled or retired) or reached its limit now (:func:`.idle.spent`, which ends it),
+        (cancelled or retired) or reached its limit now (``idle.spent``, which ends it),
         and the ids to hold, while the job store cannot tell (:meth:`ChatWakes.quiet_state`).
         So a chat opened late gets no wake of an ended loop."""
         from kiro_crew.scheduling import idle
@@ -741,21 +741,24 @@ class Batcher:
         """Start one turn with every event of *turn*: signed, one trust class, no job's.
         The answer, and the rows it covers."""
         from kiro_crew.channel_host import inbox_worker
-        from kiro_crew.scheduling.chat_wakes import wake_line
+        from kiro_crew.channel_host.wake_receiver import row_meta, wake_line
 
         chat, now = self._chat, time.time()
         crew = turn[0].trusted
         ids = tuple(row.id for row in turn)
-        text = _SEPARATOR.join(
+        lines = [
             wake_line(Message(row.id, row.sender, row.event), crew=crew, now=now) for row in turn
-        )
+        ]
+        header = f"[{len(turn)} events waited for this chat, oldest first]"
+        text = _SEPARATOR.join([header, *lines])
         answer = await inbox_worker._receive(
             self._wakes._orch,
             "wake",
             "",
             {},
             replace(first, delivery_id=ids[0]),
-            own_text=f"[{len(turn)} events waited for this chat, oldest first]\n\n{text}",
+            own_text=text,
+            row_meta=row_meta(text, lines),
             signed=True,
             crew=crew,
             tab=chat.tab,

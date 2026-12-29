@@ -31,10 +31,13 @@ from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.background_job_contract import MOVED_JOBS, JobsStated
 from kiro_crew.agent_sdk.pending_wakes import PendingNotice, PendingWakes
+
+if TYPE_CHECKING:
+    from kiro_crew.agent_sdk import background_job_moves
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +108,7 @@ CREW_STOP_REASONS = frozenset({"memory_watchdog", "trust_expired", "time_limit",
 STOP_TRUST_EXPIRED = "trust_expired"
 STOP_TIME_LIMIT = "time_limit"
 STOP_RUN_DEADLINE = "run_deadline"
+STOP_SESSION_CLOSE = "session_close"
 
 
 def runtime_tag(runtime: Any) -> str:
@@ -303,6 +307,8 @@ class BackgroundTask:
     #: the gateway's alone; None: no note). Neither is on the wire.
     under_timed_grant: bool = False
     timed_grant_holder: str | None = None
+    #: Trust approves its call with no card (``dashboard.background_grant_end``). Not on the wire.
+    trusted_call: bool = False
     #: The gateway-wide limits have judged it once (``first_running``); not on the wire.
     limits_seen: bool = False
     #: A stop Kiro Crew asked for failed; the memory relief asks no more. Not on the wire.
@@ -465,8 +471,11 @@ class BackgroundTaskStore:
         #: job that call moves to as it starts. Installed with the limits themselves
         #: (``dashboard.background_tasks``); with none, no job is stopped.
         self.stops_at_once: Callable[[str, str], bool] = never_stops
-        #: Call and job ids a person moved to the background (``background_job_moves``).
-        self.hand_moved: OrderedDict[str, None] = OrderedDict()
+        #: Call and job ids a person moved to the background, when each running call began,
+        #: and how many of those starts the bound dropped (``background_job_moves``).
+        self.hand_moved: OrderedDict[str, background_job_moves.Move] = OrderedDict()
+        self.calls_running: OrderedDict[str, float] = OrderedDict()
+        self.calls_dropped = 0
 
     # ── writes, from adapters ──
 
@@ -614,10 +623,13 @@ class BackgroundTaskStore:
         task.updated_at = _now_iso()
         self._notify(session_id, self._records[session_id], task)
 
-    def mark_under_timed_grant(self, sid: str, task_id: str, holder: str | None = None) -> None:
+    def mark_under_timed_grant(
+        self, sid: str, task_id: str, holder: str | None = None, *, trusted: bool = False
+    ) -> None:
         task = self.get(sid, task_id)
         if task is not None:
             task.under_timed_grant = True
+            task.trusted_call = trusted
             task.timed_grant_holder = task.timed_grant_holder if holder is None else holder
 
     def under_timed_grant(self) -> list[tuple[str, BackgroundTask]]:
@@ -1267,6 +1279,31 @@ def provider_running_jobs(provider: Any) -> int:
     return sum(1 for t in STORE.running(session_id) if t.backend == BACKEND_KAS)
 
 
+def provider_jobs_held(provider: Any) -> bool:
+    """Whether *provider*'s live session runs a background job or holds or awaits its wake.
+
+    A wake is awaited from a job's end until it starts, at most ``WAKE_GRACE_SECS``:
+    a job whose wake never comes stops holding the session then. A turn the agent
+    started and nobody read yet (``agent_turn_pending``) holds it too. What ending
+    that session would lose. Unknown reads as held. Never raises; synchronous, so a
+    caller can read it in a lock hold.
+    """
+    if provider is None:
+        return False
+    try:
+        session_id = provider_session(provider)[0]
+        if session_id and (STORE.running(session_id) or STORE.wake_may_follow(session_id)):
+            return True
+    except Exception:  # noqa: BLE001 -- unknown: the session stays, as a busy one does
+        return True
+    probe = getattr(provider, "agent_turn_pending", None)
+    try:
+        return callable(probe) and probe() is True
+    except Exception:  # noqa: BLE001 -- unknown: no pending turn, as the runner reads it
+        logger.debug("agent_turn_pending probe failed", exc_info=True)
+        return False
+
+
 class JobCallError(Exception):
     """A job client method the engine refused or did not answer in time.
 
@@ -1651,6 +1688,7 @@ __all__ = [
     "STATUS_OUTCOME_UNKNOWN",
     "STATUS_RUNNING",
     "STOP_MEMORY_WATCHDOG",
+    "STOP_SESSION_CLOSE",
     "STOP_TIME_LIMIT",
     "STOP_TRUST_EXPIRED",
     "STORE",

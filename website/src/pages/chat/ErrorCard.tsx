@@ -22,6 +22,7 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { chatErrorDisplayText } from '../../lib/chatErrorRecovery'
 import { LimitContinueRow } from './LimitContinueRow'
 import { isStopEvent } from '../../lib/stopEvent'
+import { isGatewaySubagentCard } from '../../lib/subagentCompletion'
 import { isSystemNoticeKind } from '../../lib/systemNotice'
 import type { ChatMessage } from '../../types'
 import type { OpenMateSessionsState } from '../../lib/crewMode'
@@ -291,6 +292,7 @@ export function sessionStartFailureStreak(messages: readonly ChatMessage[]): num
     if (injectOpensTurn(m as { role: string; meta?: Record<string, unknown> | null })) break
     if ((m.role === 'user' || m.role === 'assistant') && m.content) {
       if (m.role === 'assistant' && isSystemNoticeKind(m.kind ?? (m.meta as { kind?: string } | undefined)?.kind)) continue
+      if (isGatewaySubagentCard(m)) continue
       break
     }
   }
