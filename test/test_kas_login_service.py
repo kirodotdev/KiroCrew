@@ -8,6 +8,7 @@ scripted fake aiohttp session, so no test touches the real auth service.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -31,6 +32,7 @@ class _FakeResp:
     def __init__(self, status: int, payload):
         self.status = status
         self._payload = payload
+        self.headers: dict[str, str] = {}
 
     async def __aenter__(self):
         return self
@@ -42,7 +44,8 @@ class _FakeResp:
         return self._payload
 
     async def text(self):
-        return str(self._payload)
+        # The wire form: a dict payload is a JSON body, as the issuer sends it.
+        return json.dumps(self._payload) if isinstance(self._payload, dict) else str(self._payload)
 
 
 class _FakeSession:

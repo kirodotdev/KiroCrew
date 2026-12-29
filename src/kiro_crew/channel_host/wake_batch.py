@@ -79,6 +79,14 @@ class Row:
     #: Whether its turn is the chat's own (``wake_rights.runs_in_chat_mode``): its trust class.
     trusted: bool = False
     attempt: int = 1
+    #: Whether its turn is one like the listed sender's that set it
+    #: (``wake_rights.runs_as_listed``): a trust class of its own, never with *trusted*.
+    listed: bool = False
+
+    @property
+    def rights(self) -> tuple[bool, bool]:
+        """Its trust class: rows of two never share a turn, nor replace each other."""
+        return (self.trusted, self.listed)
 
     @property
     def id(self) -> str:
@@ -126,15 +134,18 @@ class Row:
         return stem if stem and occurrence else None
 
     @property
-    def kind(self) -> tuple[bool, bool]:
-        """Who a refusal of it holds: unsigned rows, untrusted ones or the chat's own."""
-        return (self.signed is None, self.trusted)
+    def kind(self) -> tuple[bool, bool, bool]:
+        """Who a refusal of it holds: unsigned rows, untrusted ones, a listed sender's or
+        the chat's own."""
+        return (self.signed is None, *self.rights)
 
     def text_bytes(self, now: float) -> int:
         """The UTF-8 size of what the model reads of it in a turn of several."""
         from kiro_crew.channel_host.wake_receiver import wake_line
 
-        line = wake_line(Message(self.id, self.sender, self.event), crew=self.trusted, now=now)
+        line = wake_line(
+            Message(self.id, self.sender, self.event), crew=self.trusted or self.listed, now=now
+        )
         return len(line.encode("utf-8")) + len(_SEPARATOR)
 
 
@@ -149,28 +160,28 @@ class Plan:
 def plan(rows: list[Row], now: float) -> Plan:
     """What to do with *rows*, oldest first. Pure."""
     out = Plan()
-    newest = {(row.trusted, row.key): row for row in rows if row.key is not None}
+    newest = {(row.rights, row.key): row for row in rows if row.key is not None}
     kept = []
     for row in rows:
-        if row.key is not None and newest[(row.trusted, row.key)] is not row:
+        if row.key is not None and newest[(row.rights, row.key)] is not row:
             out.replaced.append(row)
         else:
             kept.append(row)
-    open_turn: dict[bool, list[Row]] = {}
+    open_turn: dict[tuple[bool, bool], list[Row]] = {}
     for row in kept:
         if row.alone:
             # Nothing after it joins a turn before it, of any class.
             open_turn.clear()
             out.turns.append([row])
             continue
-        turn = open_turn.get(row.trusted)
+        turn = open_turn.get(row.rights)
         if turn is None or not _fits(turn, row, now):
             turn = []
-            open_turn[row.trusted] = turn
+            open_turn[row.rights] = turn
             out.turns.append(turn)
         turn.append(row)
-    # Stable: trusted turns first, each class in the order its rows came.
-    out.turns.sort(key=lambda turn: not turn[0].trusted)
+    # Stable: untrusted turns last, each class in the order its rows came.
+    out.turns.sort(key=lambda turn: turn[0].rights == (False, False))
     return out
 
 
@@ -407,8 +418,11 @@ class Batcher:
                 trusted = signed is True and await asyncio.to_thread(
                     wake_rights.runs_in_chat_mode, inbox, event
                 )
+                listed = signed is False and await asyncio.to_thread(
+                    wake_rights.runs_as_listed, inbox, event
+                )
             except Exception:  # noqa: BLE001 - a malformed row is its own turn, whose tries count
-                signed, trusted = None, False
+                signed, trusted, listed = None, False, False
             await self._call(
                 port.park, delivery_id=lease["delivery_id"], lease=lease["lease"], reason=HELD
             )
@@ -420,6 +434,7 @@ class Batcher:
                     signed,
                     trusted,
                     lease["attempt"],
+                    listed,
                 )
             )
         return rows, True
@@ -478,7 +493,7 @@ class Batcher:
         await self.restore(port, address)
         held: dict[str, Row] = {}
         self._refused = {}
-        refused: set[tuple[bool, bool]] = set()
+        refused: set[tuple[bool, bool, bool]] = set()
         try:
             for _ in range(PAGES_MAX):
                 rows, more = await self._gather(port, address)
@@ -629,7 +644,7 @@ class Batcher:
         rows: list[Row],
         more: bool,
         held: dict[str, Row],
-        refused: set[tuple[bool, bool]],
+        refused: set[tuple[bool, bool, bool]],
     ) -> Any:
         now = time.time()
         ran = await self._already_ran(rows)
@@ -744,10 +759,11 @@ class Batcher:
         from kiro_crew.channel_host.wake_receiver import row_meta, wake_line
 
         chat, now = self._chat, time.time()
-        crew = turn[0].trusted
+        crew, listed = turn[0].rights
         ids = tuple(row.id for row in turn)
         lines = [
-            wake_line(Message(row.id, row.sender, row.event), crew=crew, now=now) for row in turn
+            wake_line(Message(row.id, row.sender, row.event), crew=crew or listed, now=now)
+            for row in turn
         ]
         header = f"[{len(turn)} events waited for this chat, oldest first]"
         text = _SEPARATOR.join([header, *lines])
@@ -761,6 +777,7 @@ class Batcher:
             row_meta=row_meta(text, lines),
             signed=True,
             crew=crew,
+            listed=listed,
             tab=chat.tab,
             is_for=self._is_for,
             turn_ids=ids,

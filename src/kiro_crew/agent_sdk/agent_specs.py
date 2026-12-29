@@ -34,17 +34,20 @@ class AgentSpecUnreadable(ValueError):
     """
 
 
-def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
+def load_agent_spec(
+    agents_dir: Path, agent_id: str, *, read_from: list[Path] | None = None
+) -> dict[str, Any]:
     """*agent_id*'s spec in *agents_dir*, as a copy the caller owns. Blocking.
 
     The same read a KAS session runs (``acp.kas_agents.load_agent_spec``: a spec
-    declaring ``name == agent_id`` wins over the file named for it). Raises
+    declaring ``name == agent_id`` wins over the file named for it). *read_from*, when
+    given, gets the path of the file it was read from. Raises
     :class:`AgentSpecUnreadable` when there is no readable spec.
     """
     from kiro_crew.acp import kas_agents
 
     try:
-        return kas_agents.load_agent_spec(agents_dir, agent_id)
+        return kas_agents.load_agent_spec(agents_dir, agent_id, read_from=read_from)
     except kas_agents.KasAgentTranslationError as exc:
         raise AgentSpecUnreadable(str(exc)) from exc
 

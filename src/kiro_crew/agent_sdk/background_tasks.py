@@ -395,6 +395,9 @@ class _Session:
     #: A job's wake turn runs in the engine now, whoever reads it (or nobody yet): from
     #: its ``turn_start`` to its ``turn_end``, the engine's exit or the session's end.
     wake_running: bool = False
+    #: Every job that may still run here comes from a turn the owner's own message opened
+    #: (:meth:`BackgroundTaskStore.note_opener`). A session no owner opened yet reads False.
+    owner_opened: bool = False
     #: The log said this session runs more KAS jobs than :data:`MAX_TASKS_PER_SESSION`.
     over_bound_logged: bool = False
 
@@ -722,6 +725,27 @@ class BackgroundTaskStore:
             for sess in list(self._records.values())
             if sess.wake_running and sess.session_key.startswith(_NATIVE_SLACK_PREFIX)
         )
+
+    def note_opener(self, session_key: str, *, owner: bool) -> None:
+        """A person's message opens a turn on *session_key*, or enters its running one.
+
+        Anyone but the owner (*owner* False) marks it: a job that turn starts is not the
+        owner's. The owner's message ends the mark only once no job is left whose turn is
+        still to come, since the jobs from then on are the owner's. As a dashboard chat's
+        ``end_outside_mark``. In memory: no job outlives the engine that runs it.
+        """
+        for sess in list(self._records.values()):
+            if sess.session_key != session_key:
+                continue
+            if not owner:
+                sess.owner_opened = False
+            elif not (sess.running() or _holds_wake(sess) or sess.pending.waiting):
+                sess.owner_opened = True
+
+    def owner_opened(self, session_id: str) -> bool:
+        """Whether every job that may still run on *session_id* is the owner's own turns'."""
+        sess = self._records.get(session_id)
+        return sess is not None and sess.owner_opened
 
     def holds_job_wake(self, session_id: str, frame: object) -> bool:
         """Whether *frame* is a job's wake :meth:`is_job_wake` has not taken yet."""
@@ -1437,6 +1461,9 @@ CHAT_SLACK_THREAD = "slack_thread"
 CHAT_CRON = "cron"
 #: A ``spawn_run`` sub-agent (``subagent:<id>``): its session ends with its task.
 CHAT_SUBAGENT = "subagent"
+#: A chat that runs one API turn (``remote_turn.is_one_turn``): its caller has the answer
+#: when that turn ends, and no later request runs in its session.
+CHAT_ONE_TURN = "one_turn"
 #: Any other key shape: off, as every shape not named is.
 CHAT_OTHER = "other"
 
@@ -1462,6 +1489,7 @@ def chat_kind(session_key: str, agent: str) -> str:
     from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
     from kiro_crew.members import is_member_app_turn_key, is_member_session_key
     from kiro_crew.messaging.link import is_legacy_slack_key
+    from kiro_crew.remote_turn import is_one_turn
     from kiro_crew.worker_guidance import WORKER_AGENT
 
     key = session_key or ""
@@ -1490,6 +1518,8 @@ def chat_kind(session_key: str, agent: str) -> str:
         if namespace in CHANNEL_SESSION_NAMESPACES:
             return CHAT_CHANNEL
         return CHAT_OTHER
+    if is_one_turn(key):
+        return CHAT_ONE_TURN
     if agent == WORKER_AGENT:
         return CHAT_WORKER
     if agent in conductor_agents():
@@ -1654,6 +1684,7 @@ __all__ = [
     "CHAT_CHANNEL",
     "CHAT_CONDUCTOR",
     "CHAT_CRON",
+    "CHAT_ONE_TURN",
     "CHAT_OTHER",
     "CHAT_PLAIN",
     "CHAT_SLACK_THREAD",

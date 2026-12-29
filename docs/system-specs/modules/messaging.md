@@ -408,7 +408,7 @@ and the durable write, so neither files an assistant row the other skipped.
 | `error:*`, after a tool call or reasoning | `EMPTY_TURN_NOTICE_ERROR_AFTER_WORK` — the same label, and the continue remedy: `tool stall` in particular is synthesised only after a tool ran, so its notice can never ask for a resend |
 | stream ended without a terminal | the same flushes the terminal branch runs (the compaction, quoted-marker and steering filters, then the stream redactor — the redactor withholds a whole trailing letter run, so a last chunk of `Done` is still in its buffer) runs first, so the verdict reads the real text and a reply that ended in an exhausted stream is delivered and recorded as a reply; only a genuinely textless exhaustion takes `EMPTY_TURN_NOTICE_UNCLOSED`, or `EMPTY_TURN_NOTICE_UNCLOSED_AFTER_WORK` when the turn did work — no `DONE` reached the renderer, so the dispatcher hands it one (`stop_reason="error"`, the verdict riding it) BEFORE it judges delivery: the bubble carries the same sentence the row records, and `delivery_failed` reads the fate of that send rather than a turn that had not yet tried to say anything |
 | `timeout` or `stale_recover` (the session handle ended a turn the backend never finished), with or without text | `""`; `UNFINISHED_TURN_NOTICE` goes out as the turn's last text instead (`TurnDriver.unfinished_turn`), and the shared pipeline (`ChannelTurns._run`), Telegram's own turn loop (`telegram/dispatch/turn_engine.py`) and the Slack transport path (`slack/transport_dispatch.py`) each append it to the reply they record, after any text (a whitespace-only partial counts as none), so the transcript never shows a cut-off answer as the whole reply or a cut-off textless turn as an unanswered question. On the shared pipeline the delivery verdict and `TurnOutcome.reply_text` read that same reply, so a cut-off turn whose text never reached the channel is `UNDELIVERED`, and the session is reset after any unfinished turn, delivered or not, unless the breaker already reset it inside `record_failure` |
-| `cancelled` | `""` — the cancel is the answer; a notice would contradict it |
+| `cancelled` | `""` — the cancel is the answer; a notice would contradict it. When the gateway's own stop or restart made the cancel (`session.process_shutdown_requested`, and no Stop was pressed), `GATEWAY_EXIT_TURN_NOTICE` goes out as the turn's last text and is part of the reply the driver returns. Slack's transport path also sends it, after the text it holds (`release_held_text`), when the exit cancels the turn's task before the backend answers |
 | a terminal directive applied (`TurnDriver.terminal_directive_applied`) | `""` — the quiet end IS the reply. The injected `directive_consumer` answers `True` when the applied directive's structured `DirectiveOutcome.ends_turn` is set (`build_directive_consumer` reads it from `apply_session_directive_outcome`); on an inbound channel turn no directive reaches it: `nothing_to_do` is refused there because the driver cannot tell a human's message from a loop's wake (`producer_is_channel` with no self-wake provenance) — the conservative answer, so an inbound turn gets the pre-existing notice rather than silence. A caller that fires a loop's own wake supplies that provenance with `build_directive_consumer(wake_loop_id=...)` (the Slack thread's monitor and prompt-loop wakes do, as `_fire_dashboard_nudge` marks a dashboard wake), and there the quiet end applies. A consumer that answers anything else (`None` from an older one) leaves the verdict as it was. Only a CLEAN terminal consults the flag: a `refusal` or an `error:`-family terminal after the directive keeps its notice (`_is_fault_terminal`) because that fault is still the user's to hear, and a stream that ended without a terminal still takes the unclosed notice, because that fault is the transport's, not the model's |
 | any text at all | `""`; an `error:*` terminal other than `compaction failed` still appends `EMPTY_TURN_NOTICE_ERROR_AFTER_WORK` after the text (as a `TEXT_CHUNK`, like the request-cap sentence, worded through `Renderer.localize_notice`; the returned text keeps the English sentence), so a partial answer is never read as the whole reply. `compaction failed` is left out because the ACP compaction-status path has already told the user |
 
@@ -6094,6 +6094,24 @@ reason when it refuses a call, as on every channel turn. What the agent's own ho
 go in there. Trust and YOLO work in the tab as in every other dashboard chat. Claude Code runs such a session with its auto-memory off,
 whoever starts it ([claude-code-provider](claude-code-provider.md), "An incognito or temporary
 chat").
+
+**Its memory tools.** What the prompt leaves out of a conversation that others read, the tools
+leave out too, whoever asks and on every agent. `dashboard/shared_conversation.py` asks
+`is_shared_session_key` for the session a tool call comes from:
+
+| Tool | In a conversation that others read |
+|---|---|
+| `memory_recall` (every mode), `learn_list`, `list_sessions`, `search_chat_history`, the `crew=` reads | one sentence (`SHARED_CONVERSATION_NOTICE`), status 403 `shared_conversation` |
+| `get_chat_session` | the conversation's own transcript is read as before, for a caller the transport attests; another one gets the sentence |
+| `learn_add` | saves as before, whichever store answers; the reply, and the row of a later lesson sweep, count the other stored lessons without quoting them, and the security log keeps what the save replaced (`lesson.replaced`) |
+| `pinned_memory` `list` | the sentence |
+| `diagnose_settings` | answers without `recent_changes` |
+
+The dashboard's own requests are not judged. Every other conversation is answered as before: the
+owner's chats, a direct chat with the owner, a scheduled job, a Bot's own chat, and a group on a
+channel whose turns carry the operator's context (Slack, Discord, Telegram). In Slack the
+mark of `dashboard/shared_turn.py` decides, by who wrote. The rule goes by the session, as the
+prompt's does, so a sub-agent the conversation starts is its own session.
 
 What an engine loads by itself at every start stays. The group's first message from the channel
 already starts it that way, so the tab adds nothing: kiro-cli and KAS load the steering files in

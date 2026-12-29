@@ -36,7 +36,7 @@ _LOOK_SECS = 30.0
 
 
 def wake_line(message: Message, *, crew: bool, now: float) -> str:
-    """The line the model reads."""
+    """The line the model reads. *crew*: the wake has the right of the turn that set it."""
     from kiro_crew.channel_host.deliver import _framed
 
     data = message.event.get("data") or {}
@@ -259,12 +259,17 @@ class WakeReceiver:
         crew = signed is True and await asyncio.to_thread(
             wake_rights.runs_in_chat_mode, chat.inbox, message.event
         )
+        listed = signed is False and await asyncio.to_thread(
+            wake_rights.runs_as_listed, chat.inbox, message.event
+        )
         if signed is not None:
             # A signed event's id names its turn: a store that hands the same event over
             # under another delivery id, or after its own window, starts no second one.
             message = replace(message, delivery_id=str(message.event["id"]))
         # An outside sender's event is shown by the inbox's own formatter, whole.
-        line = wake_line(message, crew=crew, now=time.time()) if signed is not None else None
+        line = (
+            wake_line(message, crew=crew or listed, now=time.time()) if signed is not None else None
+        )
         left = await inbox_worker._receive(
             self._wakes._orch,
             "wake",
@@ -275,6 +280,7 @@ class WakeReceiver:
             row_meta=row_meta(line, [line]) if line is not None else None,
             signed=signed is not None,
             crew=crew,
+            listed=listed,
             tab=chat.tab,
             is_for=lambda slot: chat_wakes.conversation_of(slot) == chat,
             admit_also=wake_batch.admits(

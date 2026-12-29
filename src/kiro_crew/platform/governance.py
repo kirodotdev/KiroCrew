@@ -1628,6 +1628,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         bundled_tier_loaded,
         compose_installed_ceiling,
         compose_tier_ladder,
+        home_policy_refusal,
         last_composed_ceiling,
         load_security_policy,
         record_composed_ceiling,
