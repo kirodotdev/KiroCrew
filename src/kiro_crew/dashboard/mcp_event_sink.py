@@ -179,6 +179,8 @@ async def start_mcp_events(
 ) -> Optional[McpEvents]:
     """Start the MCP source on *orch*'s chat wakes; None when they are off."""
     from kiro_crew.mcp_gateway.event_holder import EventHolders, HolderSpecStore
+    from kiro_crew.mcp_gateway.holder_launch import with_current_launch
+    from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
     from kiro_crew.scheduling.default_store import events_inbox
 
     no_crons = getattr(orch, "_no_crons", False)
@@ -209,6 +211,9 @@ async def start_mcp_events(
         source,
         servers=servers,
         shared=lambda: bool(orch._cfg.mcp_gateway.enabled),
+        current=lambda spec: with_current_launch(
+            spec, resolve_overlay_dir(orch._cfg.mcp_gateway.overlay_dir)
+        ),
     )
     source.bind(holders)
     found = McpEvents(source, holders, servers, bots)
@@ -274,7 +279,9 @@ async def answer(
     rights."""
     found: Optional[McpEvents] = getattr(state, "_mcp_events", None)
     if found is None:
-        return "MCP event subscriptions are off on this Kiro Crew."
+        from kiro_crew.scheduling.default_store import events_not_running
+
+        return await asyncio.to_thread(events_not_running)
     op = body.get("op")
     try:
         if op == "list" and body.get("kind") == "event":

@@ -55,6 +55,7 @@ from kiro_crew.dashboard.slot_close_handoff import (
     _hand_off_cards_when_the_turn_ends,
     _notify_unsaved_messages,
     _reopen_after_failed_close,
+    close_archive,
 )
 
 _T = TypeVar("_T")
@@ -1013,19 +1014,17 @@ async def _close_slot(
             archived_ok = await _timed_close_stage(
                 name,
                 "archive save",
-                save_slot_off_loop(
+                close_archive(
+                    save_slot_off_loop,
                     state,
                     slot,
-                    closed=True,
-                    closed_at=closed_at,
-                    best_effort=False,
-                    after_commit_under_lock=slot.note_close_recorded,
+                    closed_at,
                     # Discriminated, not raw: this archive writes the ORIGINAL's
                     # routed transcript, and a divergent same-name takeover (an
                     # unbound recreate over a linked tab) took the key without
                     # touching that file — its moved watch must not refuse the
                     # archive the divergent branch of this close deliberately runs.
-                    takeover_basis=_teardown_drain_basis(state, name, slot, _teardown_basis),
+                    lambda: _teardown_drain_basis(state, name, slot, _teardown_basis),
                 ),
             )
         except Exception:
@@ -1325,6 +1324,9 @@ async def _close_slot(
     # it unless the key is still ours.
     try:
         if _slot_still_ours(state, name, slot):
+            from kiro_crew.dashboard.closed_chat_jobs import end_jobs
+
+            end_jobs(_history_key_for(name))
             await _timed_close_stage(
                 name,
                 "session teardown",
@@ -1423,7 +1425,7 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
                 "the slot was rebound to another session", code="owner_only", status=403
             )
 
-    from kiro_crew.dashboard.background_tasks import JobsAtClose  # counted at the pop
+    from kiro_crew.dashboard.closed_chat_jobs import JobsAtClose  # counted at the pop
 
     check = JobsAtClose(slot, _still_own_session if request.get(OWN_SESSION_KEY) else None)
     try:
@@ -1433,7 +1435,10 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
             closed: list[str] = []
             failed: list[str] = []
         else:
-            closed, failed = await close_as_person(state, slot, name, pre_pop_check=check)
+            agent = request.get("internal_auth") is True
+            closed, failed = await close_as_person(
+                state, slot, name, pre_pop_check=check, before_worker=check.add, by_agent=agent
+            )
     except SlotCloseError as exc:
         if exc.status == 403:
             return web.json_response({"error": exc.message, "code": exc.code}, status=403)
@@ -1447,7 +1452,7 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
         return web.json_response({"error": exc.message, "code": exc.code}, status=500)
     reply: dict = {"ok": True}
     reply.update({"closed_workers": closed, "failed_workers": failed} if closed or failed else {})
-    return web.json_response({**reply, **check.reply()})
+    return web.json_response({**reply, **check.reply(failed)})
 
 
 async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
@@ -1726,17 +1731,15 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
                     if not drained.rows_committed:
                         failed.append(name)
                     continue
-                archived_ok = await save_slot_off_loop(
+                archived_ok = await close_archive(
+                    save_slot_off_loop,
                     state,
                     removed,
-                    closed=True,
-                    closed_at=closed_at,
-                    best_effort=False,
-                    after_commit_under_lock=removed.note_close_recorded,
+                    closed_at,
                     # Discriminated for the same reason as the single-tab close:
                     # a divergent takeover's moved watch must not refuse the
                     # archive of a transcript it never touches.
-                    takeover_basis=_teardown_drain_basis(state, name, removed, _teardown_basis),
+                    lambda: _teardown_drain_basis(state, name, removed, _teardown_basis),
                 )
             except Exception:
                 logger.error(

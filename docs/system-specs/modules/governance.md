@@ -283,7 +283,14 @@ document is the **authority**; every tier below it may only **tighten** it:
 2. `KIROCREW_SECURITY_POLICY` env path — the local operator channel.
 3. companion-bundled resource (the `amazon` edition packages it; the public core
    passes `None`).
-4. `~/.kiro/crew/security_policy.json` — standalone operator-authored.
+4. `~/.kiro/crew/security_policy.json` — standalone operator-authored. On Linux the
+   sandbox launcher creates an absent one with a fixed placeholder document
+   (`home_policy_placeholder.PLACEHOLDER`), so its read-only mount has a file to land
+   on ([security](security.md)). A file with exactly those bytes counts as no file for
+   every reader: this loader, the CLI, the dashboard, the update checks and
+   `mcp_no_openssl`. Any other content is the operator's policy. Tier 2 naming a file
+   that holds the placeholder is refused as a missing file is. The document is also a
+   valid policy that names no scope, so an older build that finds it starts.
 5. none → `None` → editable secure-defaults (ungoverned ceiling).
 
 **Tiers 2–4 are mutually exclusive** (first present wins among them) and
@@ -5386,7 +5393,11 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   every other playwright tool ask on each call. The probe cache is in memory and the
   spec is built at boot, before the first probe, so a server found with no list is
   remembered and `ensure_agent_materialized` rebuilds the spec at the next start
-  once it has one (`newly_listed`); the KAS projection reads the rebuilt spec. Until
+  once it has one (`newly_listed`). The same check asks for a rebuild when a server
+  lists other tools than the spec was written from, as an edited server can, so its new
+  tools get their grant before the next chat starts. The list counts as written from
+  once the spec is on disk (`spec_written`), so a rebuild that failed is asked for
+  again; the KAS projection reads the rebuilt spec. Until
   then the user-server sync (`add_sibling_grants`, the only caller passing
   `remembered=True`) reads the tool names the server's last successful probe listed,
   kept in `mcp-tool-names.json` under the data home (`mcp_tool_names_store`, written

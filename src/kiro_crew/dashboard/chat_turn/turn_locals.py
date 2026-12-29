@@ -149,6 +149,8 @@ class _ChatTurn:
     # The one its cards' late answers are for (``approval_opener.opener_of``), empty until asked.
     _approval_opener: "str"
     _outside_text: "bool"
+    # A listed channel sender's own turn, or a wake-up it set (``_run_chat``'s ``_listed_sender``).
+    _listed_sender: "bool"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
     _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None"
@@ -242,6 +244,7 @@ class _ChatTurn:
     _declined_grant_notices: "dict[str, str]"
     _deferred_cut_text: "str"
     died_notice: "_TurnDiedNote | None"
+    _gave_up: "bool"
     _deferred_options_expiry: "bool"
     _deny_override: "DenyOverrideOffer | None"
     # The web term an organisation's ``ask`` rule names for this request, or ""
@@ -615,6 +618,7 @@ class _ChatTurn:
         _channel_replies: "frozenset[tuple[str, str, str]]" = frozenset(),
         _approval_opener: "str" = "",
         _outside_text: "bool" = False,
+        _listed_sender: "bool" = False,
         regenerate_hint: "str",
         _on_consumed: "Callable[[bool], None] | None",
         _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None",
@@ -678,6 +682,7 @@ class _ChatTurn:
         self._approval_opener = _approval_opener
         self._vouched_sender = ""
         self._outside_text = _outside_text
+        self._listed_sender = _listed_sender
         self.regenerate_hint = regenerate_hint
         self._on_consumed = _on_consumed
         self._on_irreversibly_consumed = _on_irreversibly_consumed
@@ -709,6 +714,9 @@ class _ChatTurn:
         self._refused_segment = None
         self._queued_entries = _queued_entries
         self._carries_others_words = False
+        # Read when the turn settles, also after a failure before the entry bound them.
+        self._current_replay_message = _current_message
+        self._interrupted_turn_preamble = ""
         self._desktop_run_told = ()
         self._desktop_began = None
         self._router_marker = _router_marker

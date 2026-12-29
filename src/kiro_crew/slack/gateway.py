@@ -751,6 +751,7 @@ if TYPE_CHECKING:
     from kiro_crew.discord.client import DiscordClient
     from kiro_crew.imessage.client import IMessageClient
     from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
+    from kiro_crew.mcp_gateway.declaration_wake import DeclarationWake
     from kiro_crew.memory_startup import MemoryStartup
     from kiro_crew.messaging.registry import ChannelDescriptor
     from kiro_crew.providers.base import LLMProvider
@@ -946,6 +947,7 @@ class GatewayOrchestrator:
     _bot_messaging_task: asyncio.Task[None] | None
     _mcp_target_env: dict[str, str]
     _mcp_overlay_refresh_lock: asyncio.Lock | None = None
+    _mcp_declaration_wake: DeclarationWake | None = None
     _mcp_rewrite_inputs: dict[str, Any] | None = None
     _mcp_rewrite_policy: dict[str, Any] | None = None
     _mcp_resolve_home: str
@@ -1238,6 +1240,7 @@ class GatewayOrchestrator:
     _schedule_paused_share_note = _mcp_broker._schedule_paused_share_note
     _auto_share_mcp_servers = _mcp_broker._auto_share_mcp_servers
     _watch_mcp_declarations = _mcp_broker._watch_mcp_declarations
+    _apply_mcp_declarations_now = _mcp_broker._apply_mcp_declarations_now
     _init_mcp_gateway = _mcp_broker._init_mcp_gateway
     _mark_mcp_broker_ready = _mcp_broker._mark_mcp_broker_ready
     _start_remote_only_subscriptions = _mcp_broker._start_remote_only_subscriptions

@@ -1887,7 +1887,16 @@ unreadable or relocated store read, or one that found a login no stable claim
 identifies (a social login), only the key
 component is withheld and the fingerprint is exactly what it was before the key
 was counted, because a child can authenticate from the store rather than the
-key, and a key-only baseline would let a store account switch compare equal.
+key, and a key-only baseline would let a store account switch compare equal. A relocated host
+where no kiro-cli store file exists at all (`relocated_store_is_absent`: every
+moved data folder is there, and neither they nor the fixed anchors hold the
+file) has no such store, so its key counts too: a profile with a redirected Roaming
+folder and only an API key otherwise lost its chats' background work on every turn.
+The relocated file is looked for and never read, and such a host still proves no
+sign-out. A file that appears there later withholds the key again. The look runs only
+when there is a key, on its own thread (`RelocatedStoreProbe`): a turn waits one second
+for it at most, and while a look at a share that does not answer is stuck, no other one
+starts and the key stays withheld.
 With each value the service also records whether that read proved nobody is
 signed in (`identity_absence_is_definitive`): the value is empty, the store's
 answer definitive and from the only store the host can have (every anchor the
@@ -2368,6 +2377,17 @@ the account the newest caller read.
   terminator: Resume would send the turn back to the refused model, so the card
   offers the model picker instead. It settles only its own turn: a newer opener,
   a drained sub-agent completion (`role="subagent"`) included, is judged as before.
+  A sub-agent card written under the assistant role (a restart's orphan notice, a
+  report that could not be delivered; `system_notices.is_gateway_subagent_card` /
+  `isGatewaySubagentCard`) is no reply, so the same scan looks through it: the
+  rows above it say how the turn ended. Every scan that picks the recovery for the
+  newest turn reads it that way (the sign-in and other error cards, the repeated
+  session start count, the unsent-message resend, the usage-limit wait), so Resume
+  never replaces the action an error row asks for.
+  The usage-limit wait (`limit_continue.usage_limit_row`) looks through the card only
+  when the row carries the gateway's own tag (`meta.subagentCompletion`): a model's
+  reply worded like the card is an answer and ends the wait, so the page offers no
+  automatic continue past it (`isUntaggedSubagentCard`).
   `test_nothing_to_do_directive.py` pins the two constants against the
   selectors mirror. The Bot chat draws nothing for it: tool rows are
   machinery there
@@ -2389,8 +2409,22 @@ the account the newest caller read.
   itself. A Bot's worker session (`members.is_crewmate_worker_session`) gets the
   same delivery: nobody reads its transcript, and its Bot learns of it only
   through the worker's own reports, so a refusal it never sees is a lost watch.
-  The notice and the delivery cover every arm, revision or stop that did not
-  land, whether it was refused, returned an `Error:` or raised. A stop that did
+  The notice and the delivery cover every arm, revision, stop or project change
+  (`set_project`: a running background job, a bad path, a failed save) that did not
+  land, whether it was refused, returned an `Error:` or raised. In every other
+  session the agent gets one line at the start of its next prompt
+  (`refused_request.tell`, in the gateway's own notices), because a `notice` row is never
+  replayed to the model and its tool said only "requested". That line, and what a Bot
+  reads of a failed project change, is fixed host text chosen by the kind of failure. It
+  repeats no path, name or error text, which a repository or another person can have
+  written; the notice row does. It also never says that the person knows, because a
+  Bot's chat hides that row and a linked Slack thread gets none: it asks the agent to say
+  so. It is no other sender's words: a scheduled job's
+  report turn keeps the job's mode, and a Slack member keeps their own cards. A later
+  request of that kind that lands, or any project change, drops a line still waiting. A
+  turn with no slot (a messaging channel) gets neither, and cannot switch projects.
+  `chat_tag`, `chat_rename`, `suggest_followup` and `section_marker` failures past the
+  user-origin gate show on their tool row alone. A stop that did
   land is delivered too, in those two kinds of session only, as
   `Automation loop stop applied: <outcome>`
   (`session_directive_apply.STOP_OUTCOME_NOTICE_PREFIX`), because the stop tool
@@ -3916,7 +3950,11 @@ document validates. Otherwise it does three things, in order:
   not on this path. Its `defer_busy` form, which the dashboard's
   reset-all-sessions route (`_reset_all_sessions`) uses, leaves a session a turn
   holds (a cron run, a chat reply) on its old provider and resets it when that
-  turn ends. Repeated reloads share one pending reset per session instance;
+  turn ends. An idle session whose KAS background job still runs, or whose
+  job's wake turn may still come or is unread (`provider_jobs_held`), is held the
+  same way and reset once neither holds (polled every `_JOB_POLL_SECS`), since its
+  reset would stop the job or drop the turn that reports it; `reset_after_turns` (an MCP launch swap) uses the
+  same rule (`fleet._turn_holds`). Repeated reloads share one pending reset per session instance;
   completion removes only that task's record, and `close_all` cancels it with
   the other background tasks. The route's following
   `drain_all_providers(keep_busy=True)` skips the same sessions. A channel
@@ -4369,6 +4407,32 @@ allowance is shared with the transient retry, so a repeated banner ends in a
 notice instead of a loop. The tag value equals the stop reason so producer and
 consumer cannot drift.
 
+### A cut turn below wake-ups
+
+A chat's own reminder, a job's report (`cron`), a webhook message or an MCP resource
+event that waited while the gateway was down runs as a turn of its own right after the
+start. The newest turn is then finished, so `is_turn_interrupted` says no, while the turn
+the restart cut still has no answer. `dashboard/cut_turn.py::cut_turn_end` finds that
+turn: it walks back over wake-ups alone to the row a restart or a close left
+(`gateway_restart_interruption`, `chat_close_interruption`). A message, a Resume that
+settled it, a Stop, a loop's cycle or a sub-agent's report above it ends the walk, since each
+is a newer turn of the chat's own work. A Resume that failed, the automatic retry of a
+wake-up and a wake-up that a second restart cut, with its own Resume, are passed. A wake-up of the chat is known by its delivery ids
+(`sch_`, `schq_`), because a person's message from a chat app has a delivery id too.
+
+Its readers are what offers and runs a Resume: the slot row's `interrupted`, the Continue
+endpoint, the bulk Resume, and the composer (`cutTurnBelowWakes` in
+`website/src/store/chat/selectors.ts`). Only a person's press goes below
+a wake-up (`continue_slot_turn(below_wakes=True)`). A resume that the gateway or an agent
+starts goes on with the newest turn, so a request that a crash cut waits for the person.
+The row of a press that goes below names its turn in `meta.cutTurn`; without that mark a
+Resume belongs to the turn right above it. The Resume keeps the limits of the cut request
+(`rows_to_continue`), and its prompt names that request (next section), because the newest
+one the session holds is the wake-up's. `is_turn_interrupted` itself is unchanged: its
+other readers ask about the newest turn. The bulk Resume's age limit reads the cut turn,
+not the wake-up after it. The restored tail of an unopened chat keeps the
+delivery ids for this.
+
 ### Interrupted-turn context restore
 
 kiro-cli appends a prompt to `<sid>.jsonl` only once the model has answered
@@ -4379,7 +4443,14 @@ so the dashboard's Resume press (`_MANUAL_RESUME_MSG`) and the automatic
 connection-lost and session-busy recoveries (`_CONN_RECOVER_MSG`,
 `_BUSY_RECOVER_MSG`) would ask the model to finish a
 request it cannot see. When either runs on a session that THIS turn resumed
-natively (`is_new` and the provider has history), `_run_chat` prepends
+natively (`is_new` and the provider has history), or on that session after an
+attempt that carried the restore did not land (the model refused it, so the engine
+dropped the prompt with the restore in it; `slot._owed_cut_turn` keeps the block until
+`cut_turn.settle_cut_turn` drops it: when a prompt lands, or when a newer request ran (a
+command such as `/compact` is none);
+a retry names its turn in `meta.cutTurn` and builds its block again), or on any session
+for a Resume whose row names a turn below wake-ups (on a replayed session too),
+`_run_chat` prepends
 `context.build_interrupted_turn_preamble(slot.messages, current=...)` to the
 final prompt AFTER the egress scrub (its markers are registered in
 `_STRUCTURAL_MARKER_RES`, so a copy planted in transcript or tool text is
@@ -6330,7 +6401,10 @@ so absence clears it.
   the dequeue, because a close can begin during the drain's own reads. The turn a
   close cuts off therefore writes no row for the next message and starts no turn for
   it: the archive save carries the entry in `queued_prompts`, and a reopen shows it
-  waiting under the same rule as a gateway restart. That save keeps no cron result,
+  waiting under the same rule as a gateway restart. The queue's own save for a message
+  queued right before the close can commit while the archive runs, and the archive is
+  then refused; `slot_close_handoff.close_archive` runs it again, at most three times in
+  all, and only when that is why it was refused. That save keeps no cron result,
   webhook message or app message, and no typed or Bot's message past its size and count
   bounds. Each message still queued that the saved queue does not hold rings the bell
   once, with its whole text, cut into several notes when it is longer than one note
@@ -6351,6 +6425,10 @@ so absence clears it.
     order. A message that needs more than its share is cut at its end, and its first note
     starts by saying how many characters are missing. When more messages wait than there
     are notes, the note of the last message told says how many messages are missing.
+  - With the webhook inbox on, only one webhook message waits in the chat's queue. The
+    inbox puts each of the others in the bell itself, in order, once the close is over
+    (`slot_close_handoff.tell_closed_chat`), and then acks it. A note that cannot be
+    written keeps the message, and the inbox tries again. A deleted chat rings nothing.
   - The check for a permanent delete is the last wait before the notes are pushed, so a
     chat deleted by then rings nothing. A slot that went back into the table rings
     nothing either.
@@ -8578,7 +8656,7 @@ bounded; escalation happens only when the rung below exhausted its attempts:
 
 | layer | unit | trigger | cleanup deadline | attempts before escalation | action |
 |---|---|---|---|---|---|
-| `L1_tool_call` | slot | JSON-RPC error classed `recoverable_infra`: the MCP stub's `-32001 capacity` (with `retry_after_secs`), backend gone, spawn-queue timeout | -- | 3 | re-issue the call: one continuation on the same session (`chat_runner`, below); task stays running |
+| `L1_tool_call` | slot | JSON-RPC error classed `recoverable_infra`: the MCP stub's `-32001 capacity` (with `retry_after_secs`), spawn-queue timeout. Not `backend gone`: the server died while it ran the call, which may have taken effect, so the model gets that error and nothing repeats the call | -- | 3 | re-issue the call: one continuation on the same session (`chat_runner`, below); task stays running |
 | `L2_backend` | backend key | `BackendGone`, initialize timeout, breaker OPEN | per-backend shutdown budget (`POOL_SHUTDOWN_SECS`) | 2 | `daemon/replacement.py::_respawn_backend_for_stub` under the spawn gate |
 | `L3_acp_runtime` | runtime | `AcpRuntimeDead`, stall past the idle window, `session/new` abandoned | `TOTAL_SHUTDOWN_BUDGET_SECS` + process-tree kill | 2 | rebuild the runtime, `session/load` if continuable; task `recovering` |
 | `L4_gatewayd` | daemon | liveness ping failed 3x (neither the fast nor the escalated probe answered) AND no backend progress | daemon drain | one respawn per 600s window (the second escalates) | `GatewayManager._run_watchdog` respawn; stubs reconnect within their 600s budget |
@@ -8737,7 +8815,9 @@ markers). Each slot is exactly one of `running`, `queued`, `waiting_children`,
 `waiting_permission`, `waiting_dependency`, `waiting_input`, `recovering`,
 `stalled`, with evidence and age. Only `stalled` is a defect: a slot whose
 progress markers have not moved for `STALL_AFTER_SECS` (600s) with no wait
-reason and no liveness-oracle `WORKING` verdict. A permission wait is never a
+reason and no liveness-oracle `WORKING` verdict (`AcpSessionHandle.last_liveness_verdict`:
+the turn's watchdog held off within the last minute because the oracle saw the call work,
+so a silent command whose process is alive is `running`). A permission wait is never a
 stall however old; a queued task is queue wait, not execution; a long tool call
 that keeps producing events is running. The snapshot (`snapshot_state`) is
 taken on the loop because it walks live objects; the classification
@@ -8866,7 +8946,8 @@ term is the only memory bound at the start gates, and a widened width is the one
 gateway that booted with the memory free already keeps for its whole life, never a
 wider one. The memory checks that stand apart from the gates are not touched: while
 host memory is critical `resource_status.admission_check` defers background work (an
-`every` or `at` cron firing, a task-runner step, a background helper turn), and
+`every` or `at` cron firing, except a reminder (`notify_only`), which starts no agent; a
+task-runner step; a background helper turn), and
 `resource_status.prewarm_allowance` lowers the number of sessions the dashboard
 pre-warms as memory tightens. A pre-warm is admitted only when the allowance the host
 would have once it is up (`prewarm_allowance(start_cost_gb=PREWARM_START_COST_GB)`,

@@ -111,6 +111,9 @@ class _RunClaim:
     #: the reaper killed this run and writes its terminal row, so the run's
     #: finalizer writes none. Same lifetime as ``cancelled``.
     reaped: bool = False
+    #: Set by ``stop()`` before it cancels the run's task: the service is going away, so
+    #: a script or command run still being prepared in the cron pool starts no child.
+    stopped: bool = False
     #: Set as the run's ``finally`` begins. ``stop()`` cancels a run, and cancels
     #: it again when a bound cuts the stop, only while this is unset: a cancel
     #: landing in the finally would end its settle before its row and its merge.

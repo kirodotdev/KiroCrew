@@ -204,7 +204,7 @@ def _role_block(
 
 
 #: The words of a ``[Channel message``, ``[MCP event`` or ``[Wake-up`` header
-#: (``scheduling.chat_wakes.wake_line``), whatever spacing, zero-width or punctuation sits
+#: (``channel_host.wake_receiver.wake_line``), whatever spacing, zero-width or punctuation sits
 #: inside them. A ``[`` before them, with only such characters between, reads as the
 #: header's own (:func:`_unheadered`).
 _HEADER_WORDS = re.compile(
@@ -492,6 +492,26 @@ def _waiting_work(slot: Any) -> bool:
     return holds_sendable_entry(slot._queue)
 
 
+def _restart_holds(state: Any, slot: Any) -> bool:
+    """Whether a stop or restart of the gateway keeps a message for *slot* in its source.
+
+    A stop ends the running turn, which would free the chat for this message: its row
+    would then be the newest, so the next start would not go on with the turn that was cut.
+    For the same reason it waits, after the start, until that turn has been resumed.
+    An in-app restart is under way (``_gateway_restart_in_progress``) before it refuses new
+    turns (``SessionManager._closing``), and both come before the stop itself: a turn that
+    started then would be refused halfway, on no list to resume, and never be answered.
+    """
+    from kiro_crew.dashboard.restart_resume import resume_comes_first
+    from kiro_crew.session import process_shutdown_requested
+
+    sessions = getattr(state, "sessions", None)
+    restarting = getattr(state, "_gateway_restart_in_progress", False) is True
+    if restarting or getattr(sessions, "_closing", False) is True:
+        return True
+    return process_shutdown_requested(sessions) or resume_comes_first(state, slot.key)
+
+
 def _yolo_holds(slot: Any) -> bool:
     """Whether the live YOLO holds a message for *slot*: the gateway grant, or its own chat's.
 
@@ -566,13 +586,15 @@ async def deliver_to_session(
     chat is read too, without its archive: another tab of the session, or a long chat,
     holds a window without the row. *turn_ids* (with *delivery_id* the first of them) are
     the ids of every message one turn takes: the row carries them all.
-    *row_meta* (:func:`sender_meta`, never a steer) rides the message's user row or
+    *row_meta* (:func:`sender_meta` or ``wake_receiver.row_meta``, never a steer) rides the message's user row or
     its queue entry, so the turn names its Slack sender.
     *on_turn* is called with the resolved chat slot when *text* starts a turn of its
     own, before the save is awaited (``slot.task`` is that turn). A message that only
     joins the chat's queue does not call it.
     *replies_to* is the ``(server, bot, conversation)`` the message came from: the
     turn it starts may reply there in text without asking (``reply_grant``).
+    While the gateway restarts or stops, and after a start until the turn a restart cut in
+    this chat has been resumed, every message is held (:func:`_restart_holds`).
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
@@ -636,6 +658,8 @@ async def deliver_to_session(
     # carry the untrusted mark.
     if crew_pause.holds_slot(slot):
         return False
+    if _restart_holds(state, slot):
+        return False
     if slot.running:
         if not (steer and not untrusted):
             return False
@@ -682,6 +706,7 @@ async def deliver_to_session(
                 start_only=admit is not None,
                 owner=owner,
                 outside_text=not untrusted and not owner and not crew,
+                listed=not untrusted and not verified and not crew,
                 replies_to=replies_to,
             ),
             queue_meta={

@@ -238,6 +238,28 @@ describe('WatchesSection', () => {
     expect(screen.queryByRole('button', { name: /ask the agent/i })).toBeNull()
   })
 
+  it('brings the result of a test into view, each time it is run', async () => {
+    const scrolled = vi.fn()
+    const before = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = scrolled
+    try {
+      vi.mocked(api.testWatch).mockResolvedValue({ ok: false, code: 'auth', error: 'sign in with gh auth login' })
+      mount(view())
+      fireEvent.click(await screen.findByRole('button', { name: 'New watch' }))
+      fireEvent.click(screen.getByRole('radio', { name: 'GitHub' }))
+      fireEvent.change(screen.getByRole('textbox', { name: 'Repository' }), { target: { value: 'o/r' } })
+      scrolled.mockClear()
+      const press = () => fireEvent.click(screen.getByRole('button', { name: 'Test' }))
+      press()
+      await waitFor(() => expect(scrolled).toHaveBeenCalledTimes(1))
+      expect(scrolled.mock.contexts[0]).toHaveTextContent('sign in with gh auth login')
+      press()
+      await waitFor(() => expect(scrolled).toHaveBeenCalledTimes(2))
+    } finally {
+      Element.prototype.scrollIntoView = before
+    }
+  })
+
   it('fills in a ready-made service and keeps the server', async () => {
     vi.mocked(api.watchTools).mockResolvedValue({ ok: true, tools: [{ name: 'jira_search', description: '' }] })
     mount(view())

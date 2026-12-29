@@ -225,7 +225,7 @@ def _load_mcp_json_by_source(
             # JSONC-tolerant: Kiro itself reads these files with comments, so a
             # commented-out server must not drop every other server in the file.
             # canonical_gate: a stall off the loop cannot skip a readable file and drop its mutes.
-            data = loads_user_jsonc(safe_read_file(str(p), canonical_gate=True))
+            data = loads_user_jsonc(safe_read_file(str(p), canonical_gate=True), blank_ok=True)
         except (FileNotFoundError, NotADirectoryError):
             continue
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:

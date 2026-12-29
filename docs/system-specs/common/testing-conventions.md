@@ -1000,6 +1000,31 @@ an unconditional skip drops the whole assertion on Windows. Reach for a skip onl
 where the *link kind itself* is the subject (a file symlink's `lstat` mode bits,
 say), and then still pair it with a Windows counterpart.
 
+### A symlink-loop test accepts the step where Windows refuses the loop
+
+On Linux and macOS, Python 3.12's non-strict `Path.resolve()` raises
+`RuntimeError` on a symlink loop, and `resolve_refusing_loops` raises it on 3.13+.
+On Windows, a path that is itself the loop (a self-linked `loop`) is refused the
+same way, but a path *under* it (`loop\hooks`) is not: the stat check `resolve()`
+runs gets `WinError 2` (file not found) there, which it ignores, so both
+`resolve()` and `resolve_refusing_loops` return the path. The loop first raises
+when the folder is read: `iterdir()` raises `OSError [WinError 1921]`. A
+`stat()` or `exists()` probe on that path reads it as missing instead.
+
+So a loop test asserts the caller's own outcome on every host, and pins the
+resolve-time branch only off Windows. On Windows it also accepts the branch the
+caller takes next: the read branch for a caller that reads first, the missing-path
+branch for one that probes first. `_autoimport_kiro_hooks` reads first: it returns
+`{}`, logs a warning and records one audit row, whose reason is
+`cannot resolve hooks_dir` off Windows and may be `cannot read hooks_dir` on
+Windows, as
+`test/test_agent_hooks_autoimport.py::TestKiroHooksAutoimport::test_kiro_hooks_autoimport_skips_a_looping_hooks_dir`
+accepts.
+
+MEASURED: on Windows Server 2025 with Python 3.12.10, requiring
+`cannot resolve hooks_dir` on every host (#60688) failed 20 of 20 runs; accepting
+`cannot read hooks_dir` on Windows as well (#60826) passed 20 of 20.
+
 ### Patch the defining module, not a re-export
 
 `monkeypatch.setattr`/`patch` rebind a NAME in one module namespace. Code

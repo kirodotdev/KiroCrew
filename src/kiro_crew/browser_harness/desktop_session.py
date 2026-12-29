@@ -84,7 +84,6 @@ async def outgrown(sup: HarnessSupervisor, handle: HarnessHandle | None) -> bool
     A chat keeps the browser it begins on, so a kept "no session" is asked again here,
     also with no *handle*: the start that follows then reads the new answer.
     """
-    env = sup._env()
 
     def in_use(handle: HarnessHandle) -> bool:
         relay = handle.relay
@@ -93,10 +92,13 @@ async def outgrown(sup: HarnessSupervisor, handle: HarnessHandle | None) -> bool
         # the request asking now is not counted, one still starting its worker is.
         return bool(held or sup._owner_locks) or relay.opening()
 
-    if names_display(env) or (handle and (not handle.choice.headless or in_use(handle))):
+    if handle and (not handle.choice.headless or in_use(handle)):
         return False
 
     def windowed_now() -> bool:
+        env = sup._env()
+        if names_display(env):
+            return False
         if not names_display(with_session(env, recheck_absent=True)) or handle is None:
             return False
         choice = sup._choose(install.install_state(sup.home))

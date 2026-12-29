@@ -142,7 +142,7 @@ never.
 | Cleanup watchdog RSS ceiling | `_rss_threshold_check`, `src/kiro_crew/session_cleanup.py`; default `DEFAULT_WATCHDOG_RSS_MAX_MB = 4096` (`config/sections_defaults.py`), key `session.watchdog_rss_max_mb` (`config/sections_session.py`) | recycles an **idle** session over a fixed per-tree ceiling (`reset(..., skip_if_busy=True)`) | No: a session running pytest is busy and is only reported (`report_busy_sessions`, `session_cleanup.py` → `session_cleanup_leftovers.py`) | chat notice (`on_leftover_memory`, `dashboard/state_parts/session_events.py`); conductor no |
 | Mid-turn leftover end | `session.watchdog_end_leftovers_mid_turn` (`config/sections_session.py`), off by default; Linux only (`can_end_leftovers`) | ends processes that left the runtime's tree, when the session is over its ceiling | Only detached leftovers, only when opted in | chat notice |
 | Tool OOM bias | `_bias_child_oom_score`, `src/kiro_crew/security/helpers.py` (called from the preexec `_set_limits`); `--oom-bias` added at `sandbox_rlimit.py`; `_bias_oom_score` in `_spawn_exec_shim.py` and `_process_group_supervisor.py` | `oom_score_adj = 1000` on tool children | Only if the kernel OOM killer fires | No |
-| cgroup scope / agents slice | `acp/launch.py`; `sandbox_cgroup.py` (`_CGROUP_MEMORY_FRACTION`: `memory.max` = 65% RAM per scope; `_CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT`: `memory.high` 90%) | throttles, then the kernel OOM-kills inside one scope | Yes, by the kernel, inside the scope | slice OOM is read back into the notifier; **unavailable on cgroup v1** |
+| cgroup scope / agents slice | `acp/launch.py`; `sandbox_cgroup.py` (`_CGROUP_MEMORY_FRACTION`: `memory.max` = 65% RAM per scope; `_CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT`: `memory.high` 99%) | throttles, then the kernel OOM-kills inside one scope | Yes, by the kernel, inside the scope | slice OOM is read back into the notifier; **unavailable on cgroup v1** |
 
 The gaps: nothing is pressure-driven and acts on a busy session; the notifier
 samples every 30 s, too slow on a thrashing host; nothing tells the owning chat
@@ -400,9 +400,10 @@ nothing: on this host about 360 of them would be needed to exhaust memory.
 (`_rss_tree_mb_for_pids`, `runtime_process_tree.py`). A tree under
 **512 MB** is never picked in any tier: stopping it frees too little to be
 worth the lost work. On Linux, the trees of a runtime whose scope uses more
-than its own `memory.high` (`memory.current` over it, which Crew sets at 90%
-of the scope's `MemoryMax`) are chosen from first, by the same tier order,
-size and cool-down among themselves; when none of them is at the floor, every
+than its own `memory.high` (`memory.current` over it, which Crew sets at 99%
+of the scope's `MemoryMax`, so only for a scope about to reach its hard limit)
+are chosen from first, by the same tier order, size and cool-down among
+themselves; when none of them is at the floor, every
 runtime's trees are chosen from as before. That scope holds more than Crew set it to, so it is where the
 memory went. `shortcut: one fixed floor; make it a fraction of RAM if
 small hosts show it never fires.`
@@ -665,14 +666,14 @@ so losing the engine loses every one of them (`dashboard/background_job_relief.p
 
 KAS gives no pid for a job, so a job is matched to its processes by start time
 (`job_sizes`). A job KAS moved to the background after 60 s names the moment of the move,
-so its process may have started 60 s earlier. On macOS a job a person moved is matched
-by its command's own start, and a group no job matched one to one counts for no job in
-`job_sizes` too, so the per-engine memory limit never counts a foreground command against
-a job. On Linux and Windows every job is matched by the start KAS names. The engine of a
-job's session is the runtime pid the guard itself reads for the live sessions and for the
-runtimes no session entry holds, such as a sub-agent's companion runtime
-(`session_memory_guard_hold.session_engines`). A cron run's or a sub-agent's session is
-found by the engine it runs on.
+so its process may have started 60 s earlier. A job a person moved is matched by its
+command's own start on every platform, and a command no job matched one to one counts for
+no job, so the per-engine memory limit never counts a foreground command against a job.
+On Linux too a command is its process group with the groups its processes started
+(`_job_trees`). The engine of a job's session is the runtime pid the guard itself reads
+for the live sessions and for the runtimes no session entry holds, such as a sub-agent's
+companion runtime (`session_memory_guard_hold.session_engines`). A cron run's or a
+sub-agent's session is found by the engine it runs on.
 
 ### 4.7 The loop watchdog through a host memory stall
 

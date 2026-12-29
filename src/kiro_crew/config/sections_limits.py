@@ -650,7 +650,7 @@ class ResourceLimitsConfig:
             "that scope's own MemoryMax. A runtime that grows past it reclaims "
             "its own page cache and is throttled alone, before the shared "
             "slice ceiling slows every runtime. Unset or out of range (1-100) "
-            "uses the default (90); 0 emits no MemoryHigh at all. Linux only.",
+            "uses the default (99); 0 emits no MemoryHigh at all. Linux only.",
             nullable=True,
             max=100,
         ),

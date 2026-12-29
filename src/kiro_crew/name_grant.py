@@ -487,6 +487,9 @@ def _path_is_ambiguous() -> bool:
     has the entry, runs a planted ``./head`` from its own directory. Since
     neither keeping nor dropping the entry can answer the question, a ``PATH``
     carrying one refuses every name-based auto-approve outright.
+
+    On Windows :func:`env.augmented_path` leaves the empty entry out of the child's
+    ``PATH`` too, so the ``;`` that ends a default user ``PATH`` never reaches this check.
     """
 
     raw = augmented_path(os.environ.get("PATH", ""))
@@ -844,17 +847,11 @@ def _pin_refusal(name: str, found: str, real: str, witness: bool) -> Refusal | N
     return None
 
 
-def _program_refusal(
-    name: str, witness: bool = False, depth: int = 0, as_interpreter: bool = False
-) -> Refusal | None:
-    """Why a name-based grant must not be honoured for *name*, else ``None``.
+def _text_refusal(name: str, as_interpreter: bool = False) -> Refusal | None:
+    """The part of :func:`_program_refusal` that *name* alone decides.
 
-    ``as_interpreter`` marks the recursive step that judges a script's shebang
-    target, and it SKIPS the dispatcher rule. That rule exists because the
-    program to run is named in ARGUMENTS this check cannot identify; for a
-    shebang the program to run is the pinned script itself, whose bytes were
-    verified. So `sh -c 'head file'` on a command line is refused, while
-    `#!/bin/sh` atop a script whose identity is pinned is not.
+    It never opens or resolves the file *name* leads to, so a card may ask it before
+    anyone has answered. ``None`` means only that the text does not refuse.
     """
 
     windows = platform_compat.IS_WINDOWS
@@ -891,36 +888,6 @@ def _program_refusal(
                 RELATIVE_PATH,
                 f"{name} names a program by relative path, which the grant cannot identify",
             )
-        try:
-            real = os.path.realpath(name)
-        except (OSError, ValueError):
-            return Refusal(UNINSPECTABLE, f"{name} could not be resolved")
-        roots = _agent_writable_roots()
-        if is_project_local(name) or _within(name, roots) or _within(real, roots):
-            return Refusal(AGENT_TREE, f"{name} resolves inside a tree the agent can write")
-        if windows:
-            association = _windows_extension_refusal(name, real)
-            if association is not None:
-                return association
-        if _is_trusted_system_file(_model_basename(name), real):
-            # Spelling the system program's own path out is still the system
-            # program; it needs no witness.
-            if windows:
-                # Windows drops a trailing dot or space from the final name, so
-                # `...\cmd.exe.` runs the system cmd.exe while the name as written
-                # missed the dispatcher rule above. Ask it of the resolved file.
-                dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
-                if dispatched is not None:
-                    return dispatched
-            return _interpreter_refusal(name, real, witness, depth)
-        dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
-        if dispatched is not None:
-            return dispatched
-        pinned = _pin_refusal(name, name, real, witness)
-        if pinned is not None:
-            return pinned
-        return _interpreter_refusal(name, real, witness, depth)
-
     if windows:
         # PowerShell resolves aliases and session functions BEFORE `PATH`, so a
         # default alias runs its cmdlet whatever file shares the name. Judge the
@@ -952,6 +919,62 @@ def _program_refusal(
                 "the search path, depending on what the same command line has already "
                 "loaded, and it is not one this check treats as inert",
             )
+    return None
+
+
+def _program_refusal(
+    name: str, witness: bool = False, depth: int = 0, as_interpreter: bool = False
+) -> Refusal | None:
+    """Why a name-based grant must not be honoured for *name*, else ``None``.
+
+    ``as_interpreter`` marks the recursive step that judges a script's shebang
+    target, and it SKIPS the dispatcher rule. That rule exists because the
+    program to run is named in ARGUMENTS this check cannot identify; for a
+    shebang the program to run is the pinned script itself, whose bytes were
+    verified. So `sh -c 'head file'` on a command line is refused, while
+    `#!/bin/sh` atop a script whose identity is pinned is not.
+    """
+
+    refused = _text_refusal(name, as_interpreter)
+    if refused is not None:
+        return refused
+    windows = platform_compat.IS_WINDOWS
+    path_form = _model_sep_in(name) or (windows and ":" in name)
+    if path_form:
+        try:
+            real = os.path.realpath(name)
+        except (OSError, ValueError):
+            return Refusal(UNINSPECTABLE, f"{name} could not be resolved")
+        roots = _agent_writable_roots()
+        if is_project_local(name) or _within(name, roots) or _within(real, roots):
+            return Refusal(AGENT_TREE, f"{name} resolves inside a tree the agent can write")
+        if windows:
+            association = _windows_extension_refusal(name, real)
+            if association is not None:
+                return association
+        if _is_trusted_system_file(_model_basename(name), real):
+            # Spelling the system program's own path out is still the system
+            # program; it needs no witness.
+            if windows:
+                # Windows drops a trailing dot or space from the final name, so
+                # `...\cmd.exe.` runs the system cmd.exe while the name as written
+                # missed the dispatcher rule above. Ask it of the resolved file.
+                dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
+                if dispatched is not None:
+                    return dispatched
+            return _interpreter_refusal(name, real, witness, depth)
+        dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
+        if dispatched is not None:
+            return dispatched
+        pinned = _pin_refusal(name, name, real, witness)
+        if pinned is not None:
+            return pinned
+        return _interpreter_refusal(name, real, witness, depth)
+
+    if windows:
+        if name.lower() in _WINDOWS_INERT_BUILTINS:
+            # The built-in runs ahead of any file, and nothing on disk decides what it does.
+            return None
         found = _windows_which(name, _agent_search_path())
     else:
         found = shutil.which(name, path=_agent_search_path())
@@ -1220,6 +1243,29 @@ def pin_human_approval(command: str, *, shell_loads_no_profile: bool = False) ->
         logger.debug("could not record approved program identities", exc_info=True)
 
 
+def _names_or_refusal(command: str) -> list[str] | Refusal:
+    """The programs *command* names, or why its text does not let them be known."""
+
+    for construct in _UNENUMERABLE:
+        if construct in command:
+            # A substitution runs a program in a position the tokenizer cannot
+            # reach (POSIX quote handling swallows `"$(head x)"` whole), so the
+            # command's program set is not knowable here. Refuse rather than
+            # vouch for the part that happens to be visible.
+            return Refusal(
+                UNENUMERABLE,
+                f"the command line contains {construct!r}, whose programs cannot be enumerated",
+            )
+    try:
+        names = _walk_program_names(command)
+    except _Unmodelled as exc:
+        return Refusal(
+            UNTOKENIZABLE,
+            f"the command line could not be reduced to a known set of program names ({exc})",
+        )
+    return names
+
+
 def name_grant_refusal(command: str, *, shell_loads_no_profile: bool = False) -> Refusal | None:
     """Why *command* may not be auto-approved by NAME, or ``None`` when it may.
 
@@ -1247,28 +1293,35 @@ def name_grant_refusal(command: str, *, shell_loads_no_profile: bool = False) ->
     environment = environment_refusal(shell_loads_no_profile=shell_loads_no_profile)
     if environment is not None:
         return environment
-    for construct in _UNENUMERABLE:
-        if construct in command:
-            # A substitution runs a program in a position the tokenizer cannot
-            # reach (POSIX quote handling swallows `"$(head x)"` whole), so the
-            # command's program set is not knowable here. Refuse rather than
-            # vouch for the part that happens to be visible.
-            return Refusal(
-                UNENUMERABLE,
-                f"the command line contains {construct!r}, whose programs cannot be enumerated",
-            )
-    try:
-        names = _walk_program_names(command)
-    except _Unmodelled as exc:
-        return Refusal(
-            UNTOKENIZABLE,
-            f"the command line could not be reduced to a known set of program names ({exc})",
-        )
+    names = _names_or_refusal(command)
+    if isinstance(names, Refusal):
+        return names
     for name in names:
         refusal = _program_refusal(name)
         if refusal is not None:
             return refusal
     return None
+
+
+def grants_never_hold(command: str, base_command: str) -> tuple[bool, bool]:
+    """Which grants for *command* are refused every time: ``(exact, any arguments)``.
+
+    The text decides, for example a cmdlet, ``cmd``, a relative path or a ``$(...)``. One
+    such part is enough for the exact command, which then asks again whatever the owner
+    approves. The grant for any arguments is stored for each program of *base_command*
+    (:func:`kiro_crew.trust_patterns.extract_base_command`), so it is of no use only when
+    every one is refused. No program file is touched.
+    """
+
+    bases = [base for base in base_command.split(",") if base]
+    return _text_never_holds(command), bool(bases) and all(map(_text_never_holds, bases))
+
+
+def _text_never_holds(command: str) -> bool:
+    """Whether :func:`name_grant_refusal` refuses *command* for its text alone."""
+
+    names = _names_or_refusal(command)
+    return isinstance(names, Refusal) or any(_text_refusal(name) is not None for name in names)
 
 
 def shell_command_for_event(event: object) -> str | None:

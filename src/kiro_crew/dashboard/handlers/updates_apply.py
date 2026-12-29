@@ -31,6 +31,7 @@ from kiro_crew import (
 )
 from kiro_crew.cron import stop_cron_before_restart
 from kiro_crew.dashboard import (
+    background_stop_notices,
     interrupted_job_turns,
     kept_wake_marks,
     restart_resume,
@@ -100,22 +101,8 @@ def _home_policy_refusal() -> tuple[str, str] | None:
     # A policy from elsewhere in force: this file is not judged, even where it alone names
     # the server that policy came from. Unreadable, it cannot say so, and refusing would
     # also stop the hosts whose policy does not need it. The new image then decides.
-    in_effect = governance.last_composed_ceiling()
-    if in_effect is not None and in_effect.tier != governance.TIER_HOME:
-        return None
-    try:
-        policy, error, path = governance._read_home_policy()
-    except OSError as exc:
-        # The loader looks the file up outside its own error handling, so a folder that
-        # cannot be searched raises here, and ends the start as well.
-        policy, error, path = None, exc, governance._policy_home_path()
-    if error is None:
-        return None
-    try:
-        governance._subordinate_ceiling(None, policy, error, path)
-    except governance.PlatformCompositionError as exc:
-        return "restart_policy_unusable", str(exc)
-    return None
+    refusal = governance.home_policy_refusal()
+    return ("restart_policy_unusable", refusal) if refusal else None
 
 
 async def _resolve_restart_target(
@@ -374,6 +361,7 @@ async def _restart_gateway(
         # also preloads it for the gateway's update restart.
         step("recording running chats")
         await restart_resume.record_running_slots(state)
+        await background_stop_notices.threads_told(state)
         # Bounded, and the bound holds against a task that outlives its cancel:
         # close_all shuts turn admission first, and only the exec below ends
         # this image.
@@ -551,7 +539,8 @@ def _quiescence_of(state: DashboardState, *, quiet_window_secs: float) -> Any:
 
 
 def _cron_claims_now(state: DashboardState) -> tuple[Any, ...]:
-    """Claimed cron runs the census cannot see, one holder each (``restart_admission.gate_cron_claims``).
+    """Claimed cron runs and background jobs the census cannot see, one holder each
+    (``restart_admission.gate_uncounted_work``).
 
     None where no orchestrator is wired; a read that fails is one unreadable holder.
     """
@@ -566,11 +555,12 @@ def _cron_claims_now(state: DashboardState) -> tuple[Any, ...]:
 
 
 def _restart_census(state: DashboardState, *, quiet_window_secs: float) -> Any:
-    """:func:`_quiescence_of` for a restart gate: claimed cron runs count as background work.
+    """:func:`_quiescence_of` for a restart gate, with the work the census leaves out.
 
     A claimed run that is not a running script (one waiting out its jitter
     included) is in no census count, and the restart's cron stop cancels it
-    with nothing to rerun it.
+    with nothing to rerun it. A chat's background job is in none either, and ends
+    with its engine.
     """
     census = _quiescence_of(state, quiet_window_secs=quiet_window_secs)
     if census is None:

@@ -1484,6 +1484,8 @@ user happened to disable it.
 `agent._declined_foreign_spec_removal` for every app MCP write and removal. A
 foreign-owned shared directory is left byte-identical. The writer returns `False`,
 so `_register_mcp_servers` returns `[]` and `_deregister_mcp_servers` returns `0`.
+`register_app` then adds one line to `RegistrationResult.left_out`, which the enable
+command and page show, that the app's tools and agents were not added and why.
 An unreadable provenance read raises `OSError`, so registration and scrub paths
 report the reconcile as unlanded and retry. A default-home instance, an instance
 whose provenance is in the specs, a private redirected target and the dedicated
@@ -1627,9 +1629,9 @@ the innermost one.
 new chat mounts the spec's `<app>:<server>` entries when it starts; on a harness that
 does not watch the spec file, a chat already open keeps the set it started with. So
 these routes end with the step an MCP page write ends with,
-`dashboard/handlers/template_server_request.py::_reach_sessions`: where every live
-session applies an MCP change itself (`_mcp_hot_reload_active`), it marks the ones
-that apply it at their next turn and resets nothing; otherwise it resets every
+`dashboard/handlers/template_server_request.py::_reach_sessions`: it marks the
+sessions that apply an MCP change at their next turn (`_mcp_hot_reload_active`), and
+where every live session applies one itself it resets nothing; otherwise it resets every
 session and drains the warm pool, so the next message starts from the new spec. A
 route takes the step after its lifecycle lock, and only when the app declares
 `mcpServers` and was enabled or is being enabled, or an update registered one: a
@@ -2387,6 +2389,8 @@ gate's freshness check, so a boot that changed nothing writes nothing). The boot
 rebuild derived it first, so an app's stdio server that now launches from another
 interpreter would otherwise keep the old line on the worker spec, and on the MCP
 broker's worker overlay built from it after the bind, until a worker spawned.
+An app that registers its servers later (an adopted built-in a boot update fetched)
+is covered by the MCP declaration watch, with the same check (`mcp-shareability.md`).
 Pinned by `test_apps_backend_coverage_boot.py`.
 
 Writer: `apps/bridges_register.py::reconcile_enabled_app_resources`, called from
@@ -6589,7 +6593,12 @@ For an adopted backend, where we hold no handle to poll, "we still track it"
 is the only honest answer and `healthy` is the load-bearing signal. An enabled,
 gateway-managed app that declares a backend and has no record answers
 `{"running": false}`: its start failed or was refused, an update has stopped it, or
-an enable has not begun its start yet.
+an enable has not begun its start yet. While the gateway's own start of such an app is not
+over (`boot_start.is_starting(..., backend=True)`, §7.5), its `backend_status` also carries
+`"starting": true`, with a record or without one. The Library tile and the details page then
+read "Server starting…" instead of "Server not running" and read the list again every 3 s
+until no row carries it (`website/src/utils/backendStatus.ts`), so a start that failed shows
+as not running and one that worked shows no notice.
 
 Writers: `apps/backend_runtime/supervision.py` (`_health_check_loop`,
 `_watch_backend_health`, `_supervise_backend_health`, `_start_health_supervisor`,
@@ -20387,7 +20396,8 @@ the request confirmed a `crewApi` entry, what is approved needs a grant and ther
 the approval is stored and the enable succeeds with `notice: "approval_not_in_effect"` and a
 warning that says to turn the App off and on in Library (which holds Disable for every App) and
 names every approved entry that gives it
-(where they cannot be read, only that it is not in effect); the page shows that warning and
+(where they cannot be read, only that it is not in effect). The answer repeats that warning in
+`approval_held`; the page shows it as a status, apart from the warning of a step that failed, and
 does not say the App can use the permissions now. An approval of an agent tool or of any
 other family needs no grant and carries no such notice. On an App already on, the grant
 record's lock is taken only for a confirmed, stored `crewApi` entry where a grant is there;

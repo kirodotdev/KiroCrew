@@ -137,7 +137,11 @@ and reading the refusal. It is only the sharing fact; forcing a new sign-in on a
 shared grant still means revoking at the provider.
 
 The explicit **Check now** action is the opt-in liveness check and does not change the
-badge's polling contract. Owner-only `POST /api/connections/test` starts a
+badge's polling contract. On a card that uses an access token it runs the gateway's own
+check of that one server (`POST /api/mcp/probe/{name}`), the same as **Retry**: Kiro Crew
+holds the token, and kiro-cli, which may not be installed, is not asked. A refused token
+then shows as **Sign in needed** at once. An answer with no
+tools shows the no-tools warning, as below. For every other card, owner-only `POST /api/connections/test` starts a
 promptless kiro-cli ACP session, so bearer injection stays inside kiro-cli. Its
 native `/mcp` result establishes whether the provider initialized and completed
 `tools/list`; native `/tools` then identifies which of that provider's tools the
@@ -1031,7 +1035,10 @@ had already told the user this machine's connection was gone.
 It works from every state a card can be in: connected, waiting, a sign-in that failed,
 expired or was refused, or an entry no sign-in ever ran for. Nothing in it asks whether
 the connection ever worked. On a card connected with an access token it removes the
-token from the vault as well.
+token from the vault as well, and the open chats let go of it at their next message
+(`drop_from_open_chats`), as after the token's own `DELETE`: a chat that takes a server
+change live is told of it, and when one that cannot is open (Claude Code), the sessions
+restart as after an MCP page change, conversations kept and running turns finished first.
 
 ### Three local things, and one thing that is not ours
 
@@ -1411,7 +1418,8 @@ agent session, so a runtime-custody provider still tops out at `GRANT_HELD` and
 stops before `tools/list`. That verdict continues to mean only that a grant
 artifact exists and the live endpoint still issues a valid challenge.
 
-The Connections card's owner-only `POST /api/connections/test` closes the
+The Connections card's owner-only `POST /api/connections/test` (a card that uses an
+access token checks through `POST /api/mcp/probe/{name}` instead) closes the
 listing gap through the runtime instead of widening this harness. It starts a
 promptless kiro-cli ACP session under the real `kirocrew` agent and executes two
 native commands, with no model turn:
@@ -2231,8 +2239,8 @@ Then it asks the provider: one MCP `initialize` at the registry url, with no red
 followed, so the token goes to that address only. Nothing is stored before a 200. A save
 puts the token in the vault, writes the entry, cancels a sign-in still waiting for the
 card, and rebuilds the agent spec; a failed entry write puts the vault back as it was.
-`DELETE` removes the token, and the entry while it still refers to the token, and marks
-the open chats that take a change at their next message; repeating it is fine. Neither
+`DELETE` removes the token, and the entry while it still refers to the token, and the
+open chats let go of it at their next message; repeating it is fine. Neither
 goes while `mcp.json` cannot be read or the entry could not be removed from it, since the
 entry could still need the token. It does not ask the governance rule, so a card can always be taken down.
 

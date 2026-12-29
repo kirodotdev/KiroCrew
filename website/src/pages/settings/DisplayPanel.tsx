@@ -118,6 +118,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     themeSwitching,
     overridesDropReport,
     installedThemeLoadFailed,
+    installedThemeLoadReason,
     customThemesLoadError,
     customThemesLoaded,
     customThemeDataMap,
@@ -881,7 +882,8 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               the screen themed and gets no notice. Two copies: an installed pack
               can be reinstalled; an editor-created pack has no install source,
               so it is told to edit or pick another. The flag is the provider's
-              trigger only; the rejection is never shown. No hand-off:
+              trigger; the gateway's reason, when it gave one, goes in the
+              footer as the pack author's lead. No hand-off:
               the `shellDraft` and `installValue` fields further down this panel
               are unsaved local state, and the navigation unmounts the panel. */}
           {showThemeLoadError && (
@@ -889,6 +891,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               message={isInstalledTheme
                 ? i18nT('pages.settings.displayPanel.installed_theme_could_not_be_loaded')
                 : i18nT('pages.settings.displayPanel.custom_theme_could_not_be_loaded')}
+              footer={installedThemeLoadReason || undefined}
             />
           )}
           {preference === 'schedule' && (

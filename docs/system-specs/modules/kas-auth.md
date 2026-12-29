@@ -79,7 +79,11 @@
 > bundle spawn records it on its route (`KasRoute.key_waits`), and a KAS sign-in
 > message for that engine and `kirocrew doctor`'s `auth owner:` row end with the way
 > out (`host_auth.kas_key_waits_note`): `kirocrew kas logout`, then `kirocrew restart`.
-> Not inside a pod, where those commands would act on the host's Kiro Crew. The
+> Not inside a pod, where those commands would act on the host's Kiro Crew.
+> When the key is off because the settings were not read whole, with nothing stored
+> (`auth.bridge.api_key_off_for_unread_config`), the same messages name the settings
+> file instead (`host_auth.kas_config_unread_note`), and the chat row keeps that text.
+> The
 > sentence follows the signed-out sentence, so the row stays a signed-out row; the
 > dashboard draws that row as its sign-in strip, whose title is fixed, so there the
 > sentence is read in the row's text (Slack, the CLI) and on the model-refused error. `kirocrew doctor` names the key as
@@ -125,7 +129,7 @@
 > buttons, and under a stored sign-in. Its form posts `POST /api/kas-login/api-key` `{key?, first?}`
 > (`dashboard/handlers/kas_api_key.py`, `_require_machine_owner`): the key is written to the data
 > home's `.env` (0600) through the channel savers' `.env` writer, after the config gets
-> `agent.kas_bundle` and `agent.kas_api_key_sign_in`, plus `agent.kas_api_key_first` when
+> `agent.kas_api_key_sign_in`, plus `agent.kas_api_key_first` when
 > *first* is supplied (the checkbox is ticked by default, and shows only while a sign-in is
 > stored). Omitting *first* leaves the stored priority unchanged, including when the setting is
 > absent; with no sign-in stored the key signs in regardless (`bridge.api_key_sign_in_applies`).
@@ -151,7 +155,7 @@
 > Both routes hold `agents._get_config_lock()`, shared with the channel savers, across
 > their reads, writes and config rollback. They reuse `handlers.messaging._write_env_or_roll_back`.
 > A new key is refused (`key_from_environment`) before writing when the launch environment owns it.
-> If `config.local.json` sets `kas_bundle`, `kas_api_key_sign_in` or `kas_api_key_first`,
+> If `config.local.json` sets `kas_api_key_sign_in` or `kas_api_key_first`,
 > either route refuses with 409 `local_override` before writing, even if the pinned value matches.
 > Saving also refuses a pinned `acp_backend`, which removal leaves alone.
 > The check uses the loader's overlay reader; a hand edit during a request is not locked out.
@@ -912,6 +916,10 @@ engine process (the `chat_runtime_sharing` preview, or a subagent inside its
 parent's process) keep the engine's cached token until it expires.
 
 ### Proxy
+
+This section is about the gateway's own requests. What the engine itself sends with
+`fetch` goes through the same proxy by a preload of its own, `acp/kas_engine_proxy.py`
+([mcp](../../architecture/mcp.md), "Behind an HTTP proxy").
 
 Every request this module sends to the sign-in service (device authorization and
 its polls, the portal and external IdP code exchanges, SSO-OIDC registration,

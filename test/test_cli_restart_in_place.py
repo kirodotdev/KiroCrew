@@ -125,6 +125,10 @@ class _Host:
         def headless_read(port):
             return self.headless.pop(0) if len(self.headless) > 1 else self.headless[0]
 
+        def flags_read(port):
+            headless = headless_read(port)
+            return None if headless is None else ("--headless",) if headless else ()
+
         def probe(port, timeout=3):
             if isinstance(self.ready, list):
                 return self.ready.pop(0) if len(self.ready) > 1 else self.ready[0]
@@ -147,6 +151,7 @@ class _Host:
         monkeypatch.setattr(cli_server, "_print_token_url", self.token_url)
         monkeypatch.setattr(dashboard_headless, "print_client_access", self.client_access)
         monkeypatch.setattr(cli_restart_headless, "live_gateway_headless", headless_read)
+        monkeypatch.setattr(cli_restart_headless, "live_gateway_flags", flags_read)
         # The steps before the foreground path, and the stop-and-spawn path itself.
         monkeypatch.setattr(cli_server, "resolve_client_port", lambda port: port or _PORT)
         monkeypatch.setattr(cli_server, "_print_running_cron_runs", lambda: None)

@@ -535,6 +535,7 @@
   "apps": {
     "backend": {
       "server_down": "Servidor parado",
+      "server_starting": "Iniciando servidor…",
       "server_down_retry": "Para tentar agora, desative {{app}} e ative novamente.",
       "restart_exhausted_title": "{{app}} não consegue reiniciar",
       "restart_exhausted_message_one": "{{app}} falhou ao reiniciar {{count}} vez seguida e continuará tentando a cada poucos minutos. Para tentar agora, desative {{app}} e ative novamente.",
@@ -1280,7 +1281,15 @@
       "check_failed": "Não foi possível verificar a quem pertencem os arquivos do {{productName}}.",
       "help_link": "Como devolver os arquivos",
       "owned_by": "Alguns arquivos do {{productName}} em {{home}} pertencem a {{owner}}, por isso o {{productName}} não consegue lê-los.",
+      "read_only_disk": "O disco que contém {{home}} é somente leitura, por isso o {{productName}} não consegue salvar nada. Torne o disco gravável de novo.",
       "unusable": "Alguns arquivos do {{productName}} em {{home}} não podem ser usados por esta conta, por isso o {{productName}} não consegue lê-los."
+    },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Disco cheio: as novas mensagens não estão sendo salvas",
+      "title_quota": "Cota de disco atingida: as novas mensagens não estão sendo salvas",
+      "title_read_only": "A pasta de dados é somente leitura: as novas mensagens não estão sendo salvas",
+      "message_free_space": "Libere espaço no disco que contém a pasta de dados do {{productName}}. Mantenha o {{productName}} em execução até este aviso sumir: as mensagens não salvas se perdem se ele parar.",
+      "message_read_only": "Torne o disco que contém a pasta de dados do {{productName}} gravável de novo. Mantenha o {{productName}} em execução até este aviso sumir: as mensagens não salvas se perdem se ele parar."
     },
     "mateWorkers": {
       "approvals_label": "Aprovações de ferramentas das sessões deste Bot: {{n}}",
@@ -1826,7 +1835,7 @@
       "yolo_approves_everything": "O YOLO aprova sem cartão, incluindo a maioria das regras de bloqueio que você ativou.",
       "normal_line": "Pergunta antes de fazer mudanças.",
       "reads_line": "Também pesquisa na memória e em chats anteriores.",
-      "approve_for_me_line": "Aprova ações de rotina. Pergunta quando tem dúvida.",
+      "approve_for_me_line": "Aprova ações de rotina. Na dúvida, pergunta ou recusa.",
       "trust_line": "Só pergunta em ações arriscadas.",
       "yolo_line": "Aprova tudo, exceto os limites fixos e as regras com parada YOLO.",
       "how_approvals_work_link": "Ver detalhes dos modos",
@@ -3872,7 +3881,7 @@
       "setup_intro_unknown_platform": "Coloque um agente de programação para rodar no <0>host do gateway</0> e o painel abrirá automaticamente.",
       "gateway_host": "Host do gateway",
       "use_other_coding_agents": "Usar outros agentes de programação",
-      "other_agents_intro": "Já usa outro agente de programação? O {{productName}} pode executá-lo no lugar do Kiro CLI. Escolha um que esteja instalado no host do gateway.",
+      "other_agents_intro": "Já usa outro agente de programação? O {{productName}} pode executá-lo no lugar do Kiro Agent. Escolha um que esteja instalado no host do gateway.",
       "other_agents_checking": "Verificando quais agentes estão instalados…",
       "other_agents_unavailable": "Não foi possível verificar os outros agentes neste host. Você pode escolher um depois em Configurações > Harness do agente.",
       "could_not_check_coding_agent": "Não foi possível verificar qual agente de programação está configurado.",
@@ -4397,7 +4406,13 @@
         "cron_deny_refused_body": "A regra {{rule}} recusou: {{command}}. Esta regra não pode ser permitida para um job.",
         "cron_deny_refused_body_about": "A regra {{rule}} recusou: {{command}}. Sobre esta regra: {{about}}. Esta regra não pode ser permitida para um job.",
         "cron_deny_allow_once_action": "Permitir uma vez e executar de novo",
-        "cron_deny_review_action": "Revisar no job"
+        "cron_deny_review_action": "Revisar no job",
+        "wake_waits_title": "Uma ativação aguarda em uma conversa fechada",
+        "wake_waits_named_title": "Uma ativação aguarda em “{{chat}}”",
+        "wake_waits_body": "“{{text}}” estava prevista para {{due}}. Ela chega quando você abrir a conversa.",
+        "wake_waits_event_body": "Estava prevista para {{due}}. Ela chega quando você abrir a conversa.",
+        "wake_chat_deleted_title": "Ativação de uma conversa excluída",
+        "wake_chat_deleted_body": "“{{text}}” estava prevista para {{due}}. A conversa foi excluída, então ela não pode chegar."
       },
       "notificationBanner": {
         "dismiss_notification": "Dispensar notificação",
@@ -5128,7 +5143,8 @@
       "run": "Executar",
       "run_anyway": "Executar mesmo assim",
       "title": "Executar no terminal",
-      "title_copy": "Copiar para o terminal"
+      "title_copy": "Copiar para o terminal",
+      "written_for_linux_or_macos": "Este bloco foi escrito para Linux ou macOS. Um terminal do Windows pode executá-lo de outra forma."
     },
     "scheduleTemplateGallery": {
       "subtitle": "Comece a partir de um agendamento pronto — você revisa e salva antes de qualquer execução.",
@@ -5900,6 +5916,7 @@
       "work_holders_more_one": "mais {{n}}",
       "work_holders_more_other": "mais {{n}}",
       "work_kind_approval": "aguardando aprovação",
+      "work_kind_background_job": "tarefa em segundo plano",
       "work_kind_callback": "mensagem recebida",
       "work_kind_channel_handler": "mensagem do canal",
       "work_kind_other": "outro trabalho",
@@ -5933,7 +5950,8 @@
       "update_available": "Atualização disponível",
       "update_ready": "Atualização pronta",
       "update_when_i_restart": "Atualizar quando eu reiniciar",
-      "installing": "Instalando a atualização…"
+      "installing": "Instalando a atualização…",
+      "did_not_install": "A atualização não foi instalada"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc para cancelar, clique no microfone para terminar",
@@ -7312,7 +7330,7 @@
       "addition_from_registry": "Ele é instalado do registro MCP ({{id}}) só para {{name}}.",
       "addition_from_source": "Ele é instalado de {{source}} ({{id}}) só para {{name}}.",
       "addition_from_card": "Ele é configurado neste cartão só para {{name}}.",
-      "addition_runs_unasked": "Roda sem perguntar a você: {{tools}}.",
+      "addition_runs_unasked": "Roda sem perguntar a você: {{tools}}. As outras ferramentas seguem suas configurações de aprovação atuais.",
       "addition_no_new_grants": "Não adiciona nenhuma permissão nova para executar uma ferramenta sem perguntar; suas configurações de aprovação atuais continuam valendo.",
       "addition_runs_all_unasked": "Cada ferramenta roda sem perguntar a você.",
       "addition_skill": "Dê a habilidade {{skill}} ao trabalhador de {{name}}.",
@@ -8410,6 +8428,9 @@
         "reason_goal_loop": "Ela tem um loop de objetivo em execução. Fechar interrompe o loop.",
         "reason_monitor": "Ela tem um monitor acompanhando mudanças. Fechar interrompe o monitor.",
         "reason_work": "Ela ainda tem trabalho em andamento. Fechar interrompe esse trabalho.",
+        "reason_background_tasks_one": "Ela tem {{count}} tarefa em segundo plano em execução. Fechar a interrompe.",
+        "reason_background_tasks_many": "Ela tem {{count}} tarefas em segundo plano em execução. Fechar as interrompe.",
+        "reason_background_tasks_other": "Ela tem {{count}} tarefas em segundo plano em execução. Fechar as interrompe.",
         "reason_setting": "Nada está em execução nela. Você está vendo esta pergunta porque “{{setting}}” está ativado nas Configurações.",
         "actions": "A conversa e o rascunho na caixa de mensagem são mantidos, e você pode reabrir a sessão depois.",
         "confirm": "Fechar sessão",
@@ -8669,7 +8690,7 @@
       "close": "Fechar",
       "confirm_uninstall": "Confirmar desinstalação",
       "copy_command": "Copiar comando",
-      "cron_yes": "Cron: sim",
+      "cron_yes": "Executar em horários programados",
       "desktop_app_hint": "Dá para ativar por aqui, mas a janela própria do app precisa do app de desktop do {{productName}}.",
       "details": "Detalhes",
       "disable": "Desativar",
@@ -8716,7 +8737,7 @@
       "memory_value": "Memória: {{value}}",
       "memory_yes": "Memória: sim",
       "min_product_version": "{{productName}} mín.: v{{version}}",
-      "network_yes": "Rede: sim",
+      "network_yes": "Usar a rede",
       "hidden_sessions_desc": "Os chats que ele cria como chats privados próprios ficam fora da sua barra lateral e da lista de sessões; abra-os pela página do app. Os outros chats dele continuam listados sob o app. Aprovações e perguntas dos chats ocultos continuam chegando até você.",
       "next": "Próximo",
       "once_launched_the_app_will_automatically_connect": "Depois de iniciado, o app se conectará automaticamente a esta instância do {{productName}} e aparecerá em Apps.",
@@ -8745,7 +8766,7 @@
       "screenshots": "Capturas de tela",
       "self_managed": "Autogerenciado",
       "starting_install": "Iniciando a instalação…",
-      "storage_yes": "Armazenamento: sim",
+      "storage_yes": "Guardar dados próprios",
       "sync": "Sincronizar",
       "sync_app_from_its_source_directory": "Sincronizar o app a partir do seu diretório de origem",
       "trust_repository_and_update": "Confiar no repositório e atualizar",
@@ -9948,6 +9969,7 @@
         "done": "Concluído"
       },
       "errorCard": {
+        "signed_out_settled": "A sessão do Kiro estava encerrada neste ponto. As mensagens seguintes foram respondidas.",
         "kiro_cli_signed_out": "Você não entrou no Kiro. Execute um destes comandos no seu terminal.",
         "kiro_cli_signed_in": "Você entrou no Kiro. Envie sua mensagem de novo para continuar.",
         "resume": "Retomar",
@@ -10167,6 +10189,7 @@
         "context_compacted": "Contexto compactado",
         "hook_asked_for_another_turn": "Um hook pediu outro turno",
         "continued_by_you": "Continuado a seu pedido",
+        "continued_automatically": "Continuado automaticamente",
         "empty_output_continuing": "o agente não retornou saída · continuação enviada automaticamente",
         "fallback_model_continuing": "alternado para o modelo de contingência · continuação enviada automaticamente",
         "hook_loop_halted": "Loop de hook interrompido",
@@ -10190,7 +10213,8 @@
         "tool_call_blocked": "Chamada de ferramenta bloqueada",
         "tool_stopped_responding": "A ferramenta parou de responder",
         "turn_interrupted": "Turno interrompido",
-        "turn_stalled": "Turno travado"
+        "turn_stalled": "Turno travado",
+        "wake_up": "Ativação agendada"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "Altere sua paleta de cores nas configurações de Exibição",
@@ -11626,7 +11650,7 @@
         "stopped_session_close": "Parada quando a sessão do chat foi fechada",
         "stopped_shutdown": "Parada quando o Kiro foi desligado",
         "stopped_memory": "Parada porque usava memória demais",
-        "stopped_trust_expired": "Parada porque a concessão de confiança que a permitia expirou",
+        "stopped_trust_expired": "Parada porque o modo YOLO que a permitia terminou",
         "stopped_time_limit": "Parada porque atingiu o limite de 2 horas",
         "stopped_run_deadline": "Parada porque a execução terminou ou atingiu um limite",
         "waiting_for_approval": "Aguardando sua aprovação",
@@ -13836,6 +13860,9 @@
       "unsent_reason_confirm": "Não enviado ao kiro-cli: \"confirm\": true pede uma confirmação que o kiro-cli não consegue mostrar. Remova isso para o hook rodar. O script dele em ~/.kiro/hooks também é ignorado.",
       "unsent_reason_unknown": "Não enviado ao kiro-cli.",
       "failed_to_load_unsent": "Não foi possível verificar quais hooks não foram enviados ao kiro-cli",
+      "hooks_folder_not_used": "Pasta de hooks não usada: {{path}}",
+      "hooks_folder_parent_segment": "Remova \"..\" de agent.kiro_hooks_dir com kirocrew config edit. Os hooks são lidos de {{folder}}.",
+      "hooks_folder_other_reason": "Os hooks são lidos de {{folder}}. Motivo: {{reason}}",
       "rescan": "Reexaminar a pasta de hooks",
       "rescan_done": "Pasta reexaminada. Os novos chats usam os hooks listados aqui. Um script da pasta de hooks que não aparece foi rejeitado; a página \"Logs\" mostra o motivo.",
       "rescan_not_applied": "Não foi possível reescrever a configuração do agente, então os novos chats mantêm os hooks anteriores. Abra a página \"Logs\" para ver o motivo.",
@@ -14906,6 +14933,7 @@
         "default_crewmate_unknown_reason": "{{name}} já não está na lista de Bot"
       },
       "mcpTab": {
+        "agent_config_blocked": "Os novos chats não recebem os servidores MCP que você altera aqui porque {{reason}}",
         "always_allow": "Sempre permitir",
         "always_allow_failed": "Não foi possível alterar Sempre permitir. Tente novamente.",
         "always_allow_other": "Outras ferramentas sempre permitidas",
@@ -14913,7 +14941,10 @@
         "always_allow_refused_set_elsewhere": "Sempre permitir é gerenciado por um arquivo de configuração local neste computador, então não pode ser alterado aqui.",
         "always_allow_refused_crew_owned": "As ferramentas do próprio {{productName}} sempre perguntam.",
         "always_allow_refused_other": "Estas ferramentas não podem ser sempre permitidas agora.",
+        "ask_locked": "“Perguntar” bloqueado",
         "ask_refused_allowed_elsewhere": "As ferramentas sempre permitidas são definidas por {{productName}}, um app ou um arquivo de configuração. “Perguntar” não está disponível para elas.",
+        "ask_refused_by_source": "As ferramentas bloqueadas são sempre permitidas por {{source}}. Mude isso lá para usar “Perguntar”.",
+        "ask_refused_no_tool_list": "Primeiro reconecte {{server}} e depois tente novamente.",
         "share_refused_one": "{{count}} servidor que você quer compartilhar não está compartilhado: {{names}}. Cada chat inicia o próprio servidor MCP.",
         "share_refused_many": "{{count}} servidores que você quer compartilhar não estão compartilhados: {{names}}. Cada chat inicia o próprio servidor MCP.",
         "share_refused_other": "{{count}} servidores que você quer compartilhar não estão compartilhados: {{names}}. Cada chat inicia o próprio servidor MCP.",
@@ -17603,6 +17634,7 @@
         "holder_hint": "O macOS dá esta permissão ao app que iniciou o {{productName}}.",
         "holder_hint_unknown": "O macOS dá esta permissão ao app que iniciou o {{productName}}, como o Terminal ou o app para desktop.",
         "ask_accessibility": "Pedir Acessibilidade ao macOS",
+        "ask_screen_recording": "Pedir Gravação de tela ao macOS",
         "grant_asked": "O macOS está pedindo agora.",
         "grant_already_granted": "Já permitido.",
         "grant_already_asked": "Já pedido. Ative nos Ajustes do Sistema.",
@@ -19065,9 +19097,9 @@
           "turn_all_off": "Desativar todos",
           "turn_all_on": "Ativar todos",
           "all_off_title": "Desativar todos os comandos de nuvem irreversíveis?",
-          "all_off_body": "Esses {{number}} comandos passarão a ser executados sem cartão em todos os chats, também nos modos Normal e Confiança. Você pode reativar as linhas aqui uma a uma, ou todas de uma vez com Ativar todos.",
+          "all_off_body": "Os comandos destas {{number}} linhas passarão a seguir suas configurações de aprovação, como qualquer outro comando. Você pode reativar as linhas aqui uma a uma, ou todas de uma vez com Ativar todos.",
           "cancel": "Cancelar",
-          "all_off_notice": "Todos desativados: esses comandos são executados sem cartão. Reative uma linha abaixo ou use Ativar todos.",
+          "all_off_notice": "Todos desativados: um comando segue suas configurações de aprovação, como qualquer outro, até você reativar a linha dele abaixo ou usar Ativar todos.",
           "switch_label": "Perguntar antes",
           "allows_title": "Permitidos por você",
           "allow_exact": "Este comando exato",
@@ -19305,6 +19337,7 @@
         "where_to_find_the_app_token": "Onde encontrar o token de app",
         "where_to_find_the_bot_token": "Onde encontrar o token de bot",
         "manifest_unavailable": "Não foi possível carregar o manifesto do app do Slack. Crie o app manualmente a partir do guia de configuração.",
+        "private_channel_mentions": "Com este manifesto, o bot lê em um canal privado apenas as mensagens que o mencionam. Para que ele leia todas, copie o manifesto, remova o # antes de {{scope}} e {{event}} e use sua cópia para criar ou atualizar o app.",
         "copy_manifest_failed": "Não foi possível copiar o manifesto para a área de transferência.",
         "verified_and_saved": "Verificado com o Slack e salvo.",
         "connect_error_invalid_auth": "O Slack rejeitou os tokens armazenados (invalid_auth). Substitua-os abaixo e clique em Reconectar.",
@@ -20524,6 +20557,7 @@
         "woke": "Última mensagem {{when}}",
         "last_check_failed": "A última verificação falhou",
         "paused_needs_access": "Precisa do seu login ou da sua permissão",
+        "paused_program_missing": "Um programa de que ela precisa está ausente ou não pode ser executado",
         "paused_target_gone": "O chat, Bot ou agente dela não existe mais",
         "paused_by_hand": "Pausada manualmente",
         "paused_after_failures": "Pausada após falhas",
@@ -21437,7 +21471,7 @@
       "fresh_start": "Começar do zero",
       "fresh_start_failed": "Não deu para começar do zero. A conversa foi mantida.",
       "fresh_start_confirm_title": "Fazer este Bot começar do zero?",
-      "fresh_start_confirm_body": "O que ele estiver fazendo para e ele esquece esta conversa. As mensagens ficam aqui, recolhidas.",
+      "fresh_start_confirm_body": "A resposta atual e as tarefas em segundo plano dele param, e ele esquece esta conversa. Os workers que ele iniciou continuam. As mensagens ficam aqui, recolhidas.",
       "fresh_start_confirm_action": "Começar do zero",
       "fresh_start_failed_queued": "Ainda há mensagens na fila. Espere terminarem e tente Começar do zero de novo.",
       "fresh_start_failed_busy": "O Bot ainda está trabalhando e não parou. Pare-o primeiro e tente de novo.",
@@ -22198,6 +22232,7 @@
       "staged_many": "{{count}} alterações ainda não aplicadas",
       "staged_other": "{{count}} alterações ainda não aplicadas",
       "saved_not_in_chats": "Salvo. Novos chats já o têm. Um chat aberto pode precisar de reinício para recebê-lo.",
+      "change_restarts_chats": "Adicionar, remover, ativar ou desativar um servidor pode reiniciar seus chats abertos. Um chat que está respondendo reinicia quando a resposta termina, mas as chamadas dele em andamento a servidores compartilhados podem falhar.",
       "later": "Depois",
       "restart_hint": "Alterou um arquivo de configuração? Reinicie os chats abertos para usá-lo.",
       "remove_title": "Remover {{name}}?",
@@ -22603,6 +22638,9 @@
       "open_session": "Abrir sessão",
       "new_chat_with": "Novo chat com {{name}}",
       "session_closed": "Sessão fechada.",
+      "session_closed_tasks_stopped_one": "Sessão fechada. {{count}} tarefa em segundo plano em execução foi parada.",
+      "session_closed_tasks_stopped_many": "Sessão fechada. {{count}} tarefas em segundo plano em execução foram paradas.",
+      "session_closed_tasks_stopped_other": "Sessão fechada. {{count}} tarefas em segundo plano em execução foram paradas.",
       "undo_close": "Desfazer"
     },
     "channelOrigin": {
