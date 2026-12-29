@@ -290,13 +290,12 @@ KEPT_FAILURE_HOLD_SECS = 30.0
 #: person is told to connect to its network and try again, so the next try must ask.
 BLOCKED_HOLD_SECS = 2.0
 
-# identity -> (refresh-token digest, when, HTTP status). Only the status is kept,
+# identity -> (refresh-token digest, when, HTTP status, hold in seconds, whether the
+# organization's own rule was why). Only the status is kept,
 # never the exception (its traceback holds the request and its credentials), and
 # one entry per identity, so a new failure replaces the last. Keyed on the refresh
 # token, so a new sign-in is never answered with an older login's failure.
-_held_failures: dict[str, tuple[str, float, int, float]] = {}
-# The refresh-token digests whose held failure was the organization's own rule.
-_held_blocks: set[str] = set()
+_held_failures: dict[str, tuple[str, float, int, float, bool]] = {}
 
 
 def _refresh_digest(token: KasToken) -> str:
@@ -310,9 +309,13 @@ def _hold_failure(
     *,
     blocked: bool = False,
 ) -> None:
-    digest = _refresh_digest(token)
-    _held_failures[token.identity] = (digest, time.monotonic(), status, hold_secs)
-    (_held_blocks.add if blocked else _held_blocks.discard)(digest)
+    _held_failures[token.identity] = (
+        _refresh_digest(token),
+        time.monotonic(),
+        status,
+        hold_secs,
+        blocked,
+    )
 
 
 def _held_failure(token: KasToken) -> RefreshError | None:
@@ -321,9 +324,8 @@ def _held_failure(token: KasToken) -> RefreshError | None:
         return None
     if time.monotonic() - held[1] >= held[3]:
         _held_failures.pop(token.identity, None)
-        _held_blocks.discard(held[0])
         return None
-    kind = RefreshBlockedByOrganization if held[0] in _held_blocks else RefreshError
+    kind = RefreshBlockedByOrganization if held[4] else RefreshError
     failure = kind(f"{token.identity} refresh failed: HTTP {held[2]} (held)", status=held[2])
     failure.held = True
     return failure

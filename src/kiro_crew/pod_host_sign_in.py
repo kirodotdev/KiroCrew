@@ -101,12 +101,12 @@ REFUSAL_BACKOFF_SECS = 15.0
 #: ``time.monotonic()`` until which the last refusal (:data:`_refusal`) is repeated.
 _refused_until = 0.0
 _refusal = ""
-#: Whether that refusal was the organization's own rule. It is repeated for
-#: :data:`BLOCKED_BACKOFF_SECS` only: a try right after connecting must reach the host.
-# shortcut: nonstop retries could then pass the host's 30 requests per window and read as a
-# plain refusal until it moves on; raise the hold if an engine is ever seen to do that.
-_refusal_blocked = False
+#: The first hold of a refusal that was the organization's own rule: short, so a try
+#: right after connecting reaches the host. Each further one in a row doubles it, up to
+#: :data:`REFUSAL_BACKOFF_SECS`, so a pod that keeps asking stays under the host's limit.
 BLOCKED_BACKOFF_SECS = 2.0
+#: The hold of the last refusal when it was that rule, else 0.
+_blocked_hold = 0.0
 #: The :data:`IDENTITY_KEY` of the last lend, or ``""`` when none carried one.
 _lent_identity = ""
 #: Serialises host token requests and the cache they set, so a refusal that lands
@@ -485,20 +485,23 @@ def _fetch_answer_locked() -> dict[str, str]:
     so an engine retrying against a signed-out host neither spends the host's rate
     budget nor fills its Security Event Log.
     """
-    global _ready_until, _refused_until, _refusal, _refusal_blocked, _lent_identity
+    global _ready_until, _refused_until, _refusal, _blocked_hold, _lent_identity
     if time.monotonic() < _refused_until:
-        raise (HostOrganizationBlocked if _refusal_blocked else HostSignInError)(_refusal)
+        raise (HostOrganizationBlocked if _blocked_hold else HostSignInError)(_refusal)
     _ready_until = 0.0
     try:
-        return _ask_host()
+        answer = _ask_host()
     except HostSignInError as exc:
         _lent_identity = ""
-        _refusal_blocked = isinstance(exc, HostOrganizationBlocked)
-        _refused_until = time.monotonic() + (
-            BLOCKED_BACKOFF_SECS if _refusal_blocked else REFUSAL_BACKOFF_SECS
-        )
+        if isinstance(exc, HostOrganizationBlocked):
+            _blocked_hold = min(_blocked_hold * 2 or BLOCKED_BACKOFF_SECS, REFUSAL_BACKOFF_SECS)
+        else:
+            _blocked_hold = 0.0
+        _refused_until = time.monotonic() + (_blocked_hold or REFUSAL_BACKOFF_SECS)
         _refusal = str(exc)
         raise
+    _blocked_hold = 0.0
+    return answer
 
 
 def _ask_host() -> dict[str, str]:

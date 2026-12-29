@@ -447,7 +447,7 @@ KAS_SIGN_IN_NOT_RENEWED = (
 def renewal_failure(organization_blocked: bool) -> tuple[str, str]:
     """The text and the error tag of a renewal that failed without a refusal.
 
-    *organization_blocked* is that renewal's own answer, never a remembered one: the rule
+    *organization_blocked* is that renewal's own answer, never an older one's: the rule
     wins over "try again in a minute", since waiting changes nothing.
     """
     from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT
