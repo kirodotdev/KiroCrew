@@ -230,6 +230,42 @@ async def test_a_hook_block_on_kas_sends_a_reason_that_names_the_hook(monkeypatc
         assert causes == {reasons[0]: DENY_CAUSE_HOOK_BLOCK}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raised", [False, True])
+async def test_a_session_others_read_is_told_neither_the_hooks_name_nor_its_words(
+    monkeypatch, raised
+):
+    """A Webex space's one session answers every member, so a later reply could repeat them."""
+    audit = MagicMock()
+    monkeypatch.setattr(chat_runner, "sel", lambda: audit)
+    client, reasons, causes = _Client(), [], {}
+    refused = {
+        "session_key": "webex:kirocrew:forum:space:R1",
+        "refusal_reasons": reasons,
+        "refusal_notices": [],
+    }
+    if raised:
+        await chat_runner._reject_hook_error(
+            client, _Slot(), _KasEvent(), error=_HOOK_TEXT, **refused
+        )
+        assert audit.log_tool_invocation.call_args.kwargs["error"] == _HOOK_TEXT
+    else:
+        await chat_runner._reject_hook_blocked(
+            client,
+            _Slot(),
+            _KasEvent(),
+            pre_hook_results=[f"BLOCKED:no-cred-words:{_HOOK_TEXT}"],
+            refusal_causes=causes,
+            **refused,
+        )
+    assert client.rejects == 1
+    [notice], [reason] = client.steered, client.reasons
+    for told in (notice, reason, build_refusal_recovery_prompt(reasons, causes=causes)):
+        assert _HOOK_TEXT not in told and "no-cred-words" not in told
+        assert "because other people read it" in told
+    assert "PreToolUse hook" in notice and "PreToolUse hook" in reason
+
+
 def test_the_recovery_continuation_names_the_hook():
     assert getattr(deny_notice, "DENY_CAUSE_HOOK_BLOCK", None) == DENY_CAUSE_HOOK_BLOCK
     hook = ("cat notes.md", _HOOK_TEXT)

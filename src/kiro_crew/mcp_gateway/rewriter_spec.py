@@ -26,7 +26,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Collection, Mapping
 
-from kiro_crew import platform_compat
+from kiro_crew import mcp_server_policy, platform_compat
 from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs, per_tool_grants
 from kiro_crew.mcp_cleanup import (
     KIROCREW_BIN_MCP_SERVERS,
@@ -559,6 +559,24 @@ def _kept_per_chat(name: str, roots_excluded: frozenset[str], decided: frozenset
     return name in roots_excluded if name in decided else roots_observed(name, roots_excluded)
 
 
+def _absolute_command_fault(command: str) -> str:
+    """Why an absolute *command* did not resolve; ``""`` for a bare one.
+
+    :func:`_resolve_target_command` takes an absolute command only when it is an
+    executable file and searches no directory for it, so the bare command's
+    warning text (the search path, the advice to use an absolute path) is wrong for it.
+    """
+    if not os.path.isabs(command):
+        return ""
+    try:
+        os.stat(command)
+    except FileNotFoundError:
+        return "does not exist"
+    except (OSError, ValueError) as exc:
+        return f"cannot be checked ({getattr(exc, 'strerror', None) or exc})"
+    return "is not an executable file"
+
+
 def _rewrite_single_spec(
     spec: dict[str, Any],
     *,
@@ -579,8 +597,12 @@ def _rewrite_single_spec(
     notes: _RewritePassNotes | None = None,
     approvals: LaunchApprovals | None = None,
     scope_muted: frozenset[str] = frozenset(),
+    spec_path: Path | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Return ``(new_spec, wrapped_count)``. Idempotent.
+
+    ``spec_path`` is the file *spec* was read from; the warning for an absolute
+    command that does not resolve names it.
 
     ``scope_muted`` holds the canonical aliases a config scope mutes
     (:func:`kiro_crew.mcp_cleanup.mcp_scope_muted_aliases`); such a server is
@@ -661,6 +683,7 @@ def _rewrite_single_spec(
     # its slash-free alias both pointing at the same proxy command).
     seen_targets: set[tuple[str, tuple[str, ...]]] = set()
     granted = _named_in_tools(servers, spec.get("tools"))
+    policy_refused = mcp_server_policy.refusals(servers)
     wrapped = 0
     for name, entry in servers.items():
         if not isinstance(entry, dict):
@@ -732,7 +755,8 @@ def _rewrite_single_spec(
             # in _injectable_settings_servers.
             new_servers[name] = {k: v for k, v in entry.items() if k != "poolable"}
             continue
-        if mcp_server_alias(name) in scope_muted:
+        if name in policy_refused or mcp_server_alias(name) in scope_muted:
+            # Or the organization's policy refuses the server this spec declares.
             # The user's mute lives in a config scope, not in this spec: MCP
             # Management never writes into an agent file it does not own. A
             # wrapped name is subtracted from the KAS projection before that
@@ -797,15 +821,29 @@ def _rewrite_single_spec(
         forced_wrap = False
         if not resolved_cmd and stay_wrapped:
             forced_wrap = True
-            logger.warning(
-                "rewriter: cannot resolve MCP command %r for opted-in server "
-                "%r (agent %r) on the gateway search path, and its env holds a "
-                "secret:// reference; wrapping it anyway so it fails to start "
-                "rather than start with the reference unresolved.",
-                entry.get("command", ""),
-                name,
-                agent_name,
-            )
+            fault = _absolute_command_fault(str(entry.get("command", "")))
+            if fault:
+                logger.warning(
+                    "rewriter: MCP command %r for opted-in server %r (agent %r, spec "
+                    "file %r) %s, and its env holds a secret:// reference; wrapping it "
+                    "anyway so it fails to start rather than start with the reference "
+                    "unresolved.",
+                    entry.get("command", ""),
+                    name,
+                    agent_name,
+                    str(spec_path) if spec_path else "unknown",
+                    fault,
+                )
+            else:
+                logger.warning(
+                    "rewriter: cannot resolve MCP command %r for opted-in server "
+                    "%r (agent %r) on the gateway search path, and its env holds a "
+                    "secret:// reference; wrapping it anyway so it fails to start "
+                    "rather than start with the reference unresolved.",
+                    entry.get("command", ""),
+                    name,
+                    agent_name,
+                )
             resolved_cmd = str(entry.get("command", ""))
         if not resolved_cmd:
             # An unresolvable bare command means gatewayd's spawn is a
@@ -815,15 +853,27 @@ def _rewrite_single_spec(
             # entry unwrapped instead: kiro-cli's own spawn environment may
             # still resolve the name, and if it cannot, the failure surfaces
             # in the session where the operator can see it.
-            logger.warning(
-                "rewriter: cannot resolve MCP command %r for opted-in server "
-                "%r (agent %r) on the gateway search path; leaving it "
-                "unwrapped so the session launches it directly. Use an "
-                "absolute path in the spec to pool it.",
-                entry.get("command", ""),
-                name,
-                agent_name,
-            )
+            fault = _absolute_command_fault(str(entry.get("command", "")))
+            if fault:
+                logger.warning(
+                    "rewriter: MCP command %r for opted-in server %r (agent %r, spec "
+                    "file %r) %s; leaving it unwrapped so the session launches it directly.",
+                    entry.get("command", ""),
+                    name,
+                    agent_name,
+                    str(spec_path) if spec_path else "unknown",
+                    fault,
+                )
+            else:
+                logger.warning(
+                    "rewriter: cannot resolve MCP command %r for opted-in server "
+                    "%r (agent %r) on the gateway search path; leaving it "
+                    "unwrapped so the session launches it directly. Use an "
+                    "absolute path in the spec to pool it.",
+                    entry.get("command", ""),
+                    name,
+                    agent_name,
+                )
             new_servers[name] = {k: v for k, v in entry.items() if k != "poolable"}
             continue
         withheld = (
@@ -1152,14 +1202,24 @@ def _injectable_settings_servers(
             # spawn is a guaranteed ENOENT. Leaving it out of the injection
             # set keeps the unpooled behaviour (kiro-cli merges the real
             # settings file and launches it with its own environment).
-            logger.warning(
-                "rewriter: cannot resolve MCP command %r for opted-in "
-                "settings server %r on the gateway search path; leaving it "
-                "to kiro-cli's own settings merge. Use an absolute path to "
-                "pool it.",
-                entry.get("command", ""),
-                name,
-            )
+            fault = _absolute_command_fault(str(entry.get("command", "")))
+            if fault:
+                logger.warning(
+                    "rewriter: MCP command %r for opted-in settings server %r %s; "
+                    "leaving it to kiro-cli's own settings merge.",
+                    entry.get("command", ""),
+                    name,
+                    fault,
+                )
+            else:
+                logger.warning(
+                    "rewriter: cannot resolve MCP command %r for opted-in "
+                    "settings server %r on the gateway search path; leaving it "
+                    "to kiro-cli's own settings merge. Use an absolute path to "
+                    "pool it.",
+                    entry.get("command", ""),
+                    name,
+                )
             continue
         withheld = (
             _withheld_env_count(entry_env, forward_env, identity_keys) if pooling_enabled else 0

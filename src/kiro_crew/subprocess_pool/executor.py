@@ -134,6 +134,10 @@ _REQ_HEADER = struct.Struct(">IB")
 
 OP_REALPATH_SPELLINGS = 1
 OP_REALPATH_MANY = 2
+OP_REALPATH_FILE_IN_FOLDER = 3
+OP_LONG_NAME_SPELLINGS = 4
+OP_NON_FOLDERS = 5
+OP_SAME_FOLDER = 6
 
 STATUS_OK = 0
 STATUS_ERROR = 1
@@ -477,8 +481,13 @@ class _Child:
         # sensitive-path match, which fails OPEN on a security gate. Callers also
         # absolutize before sending (see ``realpath_spellings``), so this is the
         # second of two defences, not the only one.
+        # The interpreter is the program this process runs, never ``sys.executable``:
+        # in an environment the account owns that is a ``bin/python`` the agent's
+        # sandbox leaves writable, and this child runs outside the sandbox.
+        from kiro_crew import supervised_tree  # call time: the pool loads before it
+
         return subprocess.Popen(
-            [sys.executable, "-I", "-S", "-c", self.source],
+            [*supervised_tree.supervisor_interpreter_prefix(), "-I", "-S", "-c", self.source],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -806,6 +815,7 @@ class SubprocessPoolExecutor(Executor):
         script: str = _CHILD_SCRIPT,
         ceiling_secs: float = DEFAULT_REQUEST_CEILING_SECS,
         thread_name_prefix: str = "mc-subproc",
+        submit_workers: int | None = None,
     ) -> None:
         # Default TWO, minimum one. A second child buys no capacity -- one sustains
         # roughly 45k resolutions/s at ~22 microseconds a call -- so it is
@@ -864,9 +874,10 @@ class SubprocessPoolExecutor(Executor):
         # ``submit``/``map`` callable, which is what keeps the class substitutable for
         # a ThreadPoolExecutor. Both pools only enqueue in ``submit``: the event loop
         # submits to them, and a stdlib pool's ``submit`` waits while any other
-        # thread starts a stdlib pool worker.
+        # thread starts a stdlib pool worker. ``submit_workers`` sizes it (default ``workers``).
         self._fallback = EnqueueOnlyThreadPoolExecutor(
-            max_workers=workers, thread_name_prefix=f"{thread_name_prefix}-inline"
+            max_workers=workers if submit_workers is None else submit_workers,
+            thread_name_prefix=f"{thread_name_prefix}-inline",
         )
         # Where ``select`` cannot arm a deadline on the pipe (Windows) the read runs on
         # one of THESE threads, kept apart from ``_fallback`` so a reader left blocked

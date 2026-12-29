@@ -190,12 +190,16 @@ async def _fire_slack_inner_nudge(
     key = loop.slot_key
     if self.sessions is None or self.slack is None:
         return _delivery_result(wake_message, MonitorDispatchResult.BUSY)
-    if wake_message is not None and not await channel_inbound_permitted("slack"):
+    if not await channel_inbound_permitted("slack"):
+        # Every tick, plain or structured: a ``channels`` deny added after Slack
+        # connected stops unattended turns as it stops real messages. The loop is
+        # kept, so the next tick after the deny is lifted runs again.
         logger.warning(
-            "AutoNudge: Slack inbound policy denied structured wake for loop %s",
+            "AutoNudge: Slack inbound policy denied %s for loop %s",
+            "structured wake" if wake_message is not None else "nudge tick",
             loop.id,
         )
-        return MonitorDispatchResult.UNAVAILABLE
+        return _delivery_result(wake_message, MonitorDispatchResult.UNAVAILABLE)
     if self.sessions.is_busy(key):
         logger.info("AutoNudge skip: slack session %s busy (loop %s)", key, loop.id)
         return _delivery_result(wake_message, MonitorDispatchResult.BUSY)
@@ -348,6 +352,7 @@ async def _fire_slack_inner_nudge(
                     on_complete=_capture_raw_completion,
                     undelivered_watch_key=key,
                     on_event=directive_event_observer(_directives),
+                    restart_reply=_directives.restarts_reply,
                     # The spec PreToolUse hooks of the agent the live session runs, asked first.
                     spec_hooks=SessionSpecGate(client, key),
                 ),
@@ -360,9 +365,12 @@ async def _fire_slack_inner_nudge(
             if _directives.terminal_applied:
                 # A plain wake has no human-steer path. Its accepted quiet end
                 # is the reply, not any text the provider streams around it.
-                # Keep both Slack delivery and replay quiet.
+                # Keep both Slack delivery and replay quiet. A job notice read
+                # after it lifts it and restarts the reply (``restarts_reply``).
                 response = ""
-            elif response.strip():
+            elif not response.strip():
+                response = ""  # blank text is no reply: no post, no history row
+            else:
                 response += _error_after_text_notice(_plain_stop)
         else:
 

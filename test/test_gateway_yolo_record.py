@@ -29,7 +29,7 @@ from slack_handler_coverage_helpers import (  # noqa: F401 -- fixtures are reque
 )
 from test_chat_yolo import _new_process, home  # noqa: F401 -- home is a fixture
 
-from kiro_crew import kept_grants, kept_yolo
+from kiro_crew import kept_grants, kept_yolo, platform_compat
 from kiro_crew import safety_override as so
 from kiro_crew import safety_override_grant
 from kiro_crew.dashboard import chat_yolo, mode_scope
@@ -198,7 +198,7 @@ class TestTheSeam:
         self, armed: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         clock = ManualClock(start=1_000_000.0, monotonic_start=500.0)
-        clock.install(monkeypatch, safety_override_grant)
+        monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
         real_sync = kept_grants._sync_dir
 
         def _slow_sync(directory, *, best_effort):

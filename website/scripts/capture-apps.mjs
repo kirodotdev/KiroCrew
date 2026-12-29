@@ -83,7 +83,6 @@ const registryApps = [
   A('workflows', 'Workflows', 'kirocrew', 'Author, run, and watch dynamic workflows — agent-authored Python scripts that orchestrate KiroCrew agents.', ['workflows', 'automation'], { installed: true, enabled: true }),
   A('code-reviewer', 'Code Reviewer', 'kirocrew', 'Review local git changes with a CRUX-like diff viewer, inline comments, and an IntelliJ-style Git panel.', ['code-review', 'git'], { _registry: REG }),
   A('writing-review', 'WritingReview', 'zezhexu', 'Multi-scanner writing review for documents. Upload a doc, supply audience and tone context, and get findings grouped by scanner.', ['writing', 'review'], { _registry: REG }),
-  A('auto-improvement', 'Auto-Improvement', 'zezhexu', 'Analyzes a target codebase, designs a calibrated metric, then runs keep-or-revert performance loops.', ['performance', 'code-quality'], { _registry: REG }),
 ]
 
 const I = (name, displayName, origin, over = {}) => {
@@ -103,13 +102,13 @@ const installedApps = [
   // A DISABLED builtin with no published catalog row -- the case this fixture
   // exists to show. It was listed in neither tab before, so Library carrying its
   // row with an Enable button is the whole visible delta.
-  I('aws-control', 'AWS Control', 'builtin', {
+  I('cloud-drive', 'Cloud Drive', 'builtin', {
     enabled: false,
     manifest: {
-      name: 'aws-control', version: '1.0.0', displayName: 'AWS Control', author: 'kirocrew',
+      name: 'cloud-drive', version: '1.0.0', displayName: 'Cloud Drive', author: 'kirocrew',
       description: 'Your cloud accounts, in plain language, with an S3-backed drive.',
       tags: ['aws', 'storage'],
-      ui: { pages: [{ route: '/aws-control', label: 'AWS Control', icon: 'Cloud' }] },
+      ui: { pages: [{ route: '/cloud-drive', label: 'Cloud Drive', icon: 'Cloud' }] },
     },
   }),
   // A HIDDEN disabled builtin, which stays withheld: `hidden` means the product

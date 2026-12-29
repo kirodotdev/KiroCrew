@@ -152,6 +152,114 @@ def _serve_subscription_frame(msg: dict, log: str) -> bool:
     return False
 
 
+#: The one event type the events mode offers, and the schema of its arguments.
+EVENT_NAME = "thing.happened"
+EVENT_SCHEMA = {
+    "type": "object",
+    "properties": {"topic": {"type": "string", "minLength": 1}},
+    "required": ["topic"],
+    "additionalProperties": False,
+}
+
+
+def _serve_events_frame(msg: dict, path: str) -> bool:
+    """Answer one SEP-3415 frame of the events mode; ``True`` when it was one.
+
+    Turned on by ``FAKE_POOL_EVENTS_FILE``, which also makes ``initialize``
+    advertise the events extension unless ``FAKE_POOL_EVENTS_UNDECLARED`` is set (a
+    server that names it only in ``server/discover``, which this one does not serve). Each line of that file is one occurrence,
+    ``{"eventId", "topic", "data"}``, appended by the test. ``events/poll`` with
+    ``{"topic"}`` answers every line after the cursor (the count of lines read, as
+    text) whose topic matches; a null cursor starts from now. Topic ``ended`` is
+    refused on every poll as already ended, a topic that is not text is refused as
+    invalid params, topic ``busy`` is rate limited; topic ``noreplay`` answers with no cursor field, so each of
+    its polls starts from now. ``FAKE_POOL_POLL_LOG`` records each poll's topic and
+    cursor (``"absent"`` when the field was left out). The file outlives
+    every backend process, so a respawned server serves the same cursor.
+    """
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "events/list":
+        entry = {
+            "name": EVENT_NAME,
+            "description": "Something happened to a topic.",
+            "delivery": ["poll"],
+            "inputSchema": EVENT_SCHEMA,
+        }
+        _reply(msg, {"events": [entry]})
+        return True
+    if method != "events/poll":
+        return False
+    if params.get("name") != EVENT_NAME:
+        _reply_error(msg, -32023, "no such event")
+        return True
+    topic = (params.get("arguments") or {}).get("topic")
+    poll_log = os.environ.get("FAKE_POOL_POLL_LOG", "")
+    if poll_log:
+        _record(poll_log, json.dumps([topic, params.get("cursor", "absent")]) + "\n")
+    if not isinstance(topic, str):
+        # The server checks its own inputSchema, as a real one does.
+        _reply_error(msg, -32602, "topic: must be a string")
+        return True
+    if topic == "ended":
+        # A subject the server will never report on, refused on the first poll, the way
+        # kirocrew-watch refuses a merged pull request: its own code, a reason in data.
+        error = {
+            "code": -32001,
+            "message": "that subject has already ended",
+            "data": {"reason": "already_ended", "state": "merged"},
+        }
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), "error": error}) + "\n")
+        sys.stdout.flush()
+        return True
+    if topic == "busy":
+        # A provider rate limit: about the moment, not the subscription.
+        error = {
+            "code": -32000,
+            "message": "could not read the subject",
+            "data": {"kind": "rate_limited", "retryAfterMs": 60000},
+        }
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), "error": error}) + "\n")
+        sys.stdout.flush()
+        return True
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = [json.loads(ln) for ln in fh.read().splitlines() if ln.strip()]
+    except FileNotFoundError:
+        lines = []
+    cursor = params.get("cursor")
+    start = int(cursor) if isinstance(cursor, str) and cursor.isdigit() else len(lines)
+    events = [
+        {
+            "name": EVENT_NAME,
+            "eventId": line["eventId"],
+            "timestamp": "2026-12-26T00:00:00Z",
+            "data": line.get("data", {}),
+        }
+        for line in lines[start:]
+        if line.get("topic") == topic
+    ]
+    if topic == "noreplay":
+        # An event type with no replay: no cursor field at all, and a ``truncated`` that
+        # means nothing without one.
+        _reply(
+            msg, {"resultType": "complete", "events": events, "truncated": True, "hasMore": False}
+        )
+        return True
+    _reply(
+        msg,
+        {
+            "resultType": "complete",
+            "events": events,
+            "cursor": str(len(lines)),
+            "truncated": False,
+            "hasMore": False,
+            "nextPollMs": 50,
+        },
+    )
+    return True
+
+
 def main() -> int:
     log = sys.argv[1]
     # Optional second argument: a path to record the caller block each tools/call
@@ -171,6 +279,12 @@ def main() -> int:
 
     # One line per process launch.
     _record(log, f"{os.getpid()}\n")
+    if os.environ.get("FAKE_POOL_PUSH") == "1":
+        # The push-only events server, started as every fake backend is.
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from fake_push_events_server import main as push_main
+
+        return push_main()
 
     # Optional slow handshake, for the admission tests: sleep this long before
     # answering ``initialize`` so spawn+initialize windows overlap and the
@@ -182,6 +296,7 @@ def main() -> int:
     # :func:`_serve_subscription_frame`. Off by default so every other test keeps
     # the exact handshake it asserts against.
     subscribe_log = os.environ.get("FAKE_POOL_SUBSCRIBE_LOG", "")
+    events_file = os.environ.get("FAKE_POOL_EVENTS_FILE", "")
     init_delay = float(os.environ.get("FAKE_POOL_INIT_DELAY_SECS", "0") or 0)
     window_log = os.environ.get("FAKE_POOL_WINDOW_LOG", "")
     launched_at = time.time()
@@ -196,6 +311,8 @@ def main() -> int:
             continue
         method = msg.get("method")
         if subscribe_log and _serve_subscription_frame(msg, subscribe_log):
+            continue
+        if events_file and _serve_events_frame(msg, events_file):
             continue
         if method == "tools/call" and (caller_log or tenant_log):
             params = msg.get("params") or {}
@@ -226,6 +343,8 @@ def main() -> int:
             capabilities["experimental"] = {"kirocrew.caller-identity": {"schemaVersion": 1}}
         if subscribe_log and not os.environ.get("FAKE_POOL_NO_SUBSCRIBE_CAPABILITY"):
             capabilities["resources"] = {"subscribe": True}
+        if events_file and not os.environ.get("FAKE_POOL_EVENTS_UNDECLARED"):
+            capabilities["extensions"] = {"io.modelcontextprotocol/events": {}}
         reply = {
             "jsonrpc": "2.0",
             "id": msg.get("id"),

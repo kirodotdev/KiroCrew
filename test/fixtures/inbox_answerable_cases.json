@@ -1,0 +1,16 @@
+{
+  "_doc": "Which approvals the bell and the device route decide in place, and which only the chat's own card decides. The gateway's notification_inbox._decided_in_its_chat and the dashboard's decidedInItsChat (command-center/model.ts) must give every case. approval is the approval info as the slot row, the approvals list or a local row carries it, and slot is its chat, empty when the request has none.",
+  "cases": [
+    {"name": "a plain tool call is decided in place", "approval": {"tool": "shell", "tool_input": "ls"}, "slot": "chat-1", "in_its_chat": false},
+    {"name": "a native deny-rule override", "approval": {"deny_override": "1"}, "slot": "chat-1", "in_its_chat": true},
+    {"name": "a coordinator deny-rule override", "approval": {"deny_override_rule": "chmod 777"}, "slot": "chat-1", "in_its_chat": true},
+    {"name": "a local row marked as an override", "approval": {"deny_override": true}, "slot": "chat-1", "in_its_chat": true},
+    {"name": "a soft-confirm (irreversible cloud) command", "approval": {"soft_confirm": "s3.delete-bucket", "soft_confirm_why": "cannot be undone"}, "slot": "chat-1", "in_its_chat": true},
+    {"name": "a first-use AWS card", "approval": {"aws_first_use": "1"}, "slot": "chat-1", "in_its_chat": true},
+    {"name": "a person-only call is still a person's to approve in place", "approval": {"person_only": true}, "slot": "chat-1", "in_its_chat": false},
+    {"name": "empty marks count as absent", "approval": {"deny_override": "", "soft_confirm": "", "aws_first_use": ""}, "slot": "chat-1", "in_its_chat": false},
+    {"name": "a soft-confirm command with no chat has no card there, so it is decided in place", "approval": {"soft_confirm": "s3.delete-bucket"}, "slot": "", "in_its_chat": false},
+    {"name": "a first-use AWS request with no chat is decided in place", "approval": {"aws_first_use": "1"}, "slot": "", "in_its_chat": false},
+    {"name": "a deny-rule override with no chat still takes no plain yes", "approval": {"deny_override_rule": "chmod 777"}, "slot": "", "in_its_chat": true}
+  ]
+}

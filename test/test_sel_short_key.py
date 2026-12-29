@@ -7,8 +7,11 @@ write with one plain warning, still refuses a critical one, and reads the live l
 
 from __future__ import annotations
 
+import asyncio
+import errno
 import json
 import logging
+from unittest.mock import MagicMock
 
 import pytest
 from cli_commands_coverage_helpers import _ns
@@ -16,6 +19,8 @@ from cli_commands_coverage_helpers import _ns
 from kiro_crew import cli_commands as cc
 from kiro_crew import security_posture as posture
 from kiro_crew import sel as sel_mod
+from kiro_crew.dashboard.handlers import core
+from kiro_crew.dashboard.handlers.core import api_security_posture
 
 
 def _isolate(home, monkeypatch):
@@ -109,3 +114,123 @@ def test_the_security_posture_audit_row_shows_the_repair_line(short_trust_root):
     assert "The security log signing key" in summary
     assert "Restore it from backup, or remove it" in summary
     assert "the chain is verifiable" not in summary
+
+
+def _event() -> sel_mod.SecurityEvent:
+    return sel_mod.SecurityEvent("e1", "2026-05-13T00:00:00Z", "api_access", "a", "b", "c", "d")
+
+
+def _fail_appends(mp, log, error) -> None:
+    mp.setattr(log, "_append_lines_locked", MagicMock(side_effect=error))
+
+
+async def _posture_problems() -> dict[str, str]:
+    """The controls ``GET /api/security/posture`` sends a ``recording_problem`` for."""
+    resp = await api_security_posture(MagicMock())
+    controls = json.loads(resp.body)["controls"]
+    return {c["key"]: c["recording_problem"] for c in controls if "recording_problem" in c}
+
+
+@pytest.mark.asyncio
+async def test_the_posture_route_sends_the_repair_line_as_the_audit_rows_state(short_trust_root):
+    problems = await _posture_problems()
+
+    assert list(problems) == ["audit_surfaces"]
+    assert problems["audit_surfaces"].startswith("The security log signing key")
+    assert "Restore it from backup, or remove it" in problems["audit_surfaces"]
+
+
+@pytest.mark.asyncio
+async def test_a_key_repaired_mid_request_never_leaves_a_repair_line_without_the_state(
+    short_trust_root, monkeypatch
+):
+    async def build_then_repair():
+        snapshot = posture.build_posture_snapshot()
+        (short_trust_root / "trust" / "sel_hmac.key").unlink()
+        return snapshot
+
+    monkeypatch.setattr(core, "build_posture_snapshot_async", build_then_repair)
+
+    assert list(await _posture_problems()) == ["audit_surfaces"]
+
+
+@pytest.mark.asyncio
+async def test_a_log_whose_state_cannot_be_read_leaves_the_posture_answer_up(monkeypatch):
+    broken = MagicMock(side_effect=RuntimeError("boom"))
+    monkeypatch.setattr(core, "_sel", broken)
+    monkeypatch.setattr(sel_mod, "sel", broken)
+
+    controls = json.loads((await api_security_posture(MagicMock())).body)["controls"]
+
+    assert [c["key"] for c in controls if c["unavailable"]] == ["audit_surfaces"]
+    assert not any("recording_problem" in c for c in controls)
+
+
+@pytest.mark.asyncio
+async def test_the_posture_route_reports_a_log_that_cannot_open(tmp_path_factory, monkeypatch):
+    home = tmp_path_factory.mktemp("sel-unopenable")
+    (home / "trust").write_text("not a directory")
+    _isolate(home, monkeypatch)
+
+    problems = await _posture_problems()
+
+    assert list(problems) == ["audit_surfaces"]
+    assert problems["audit_surfaces"].startswith("The security log cannot be opened (")
+
+
+@pytest.mark.asyncio
+async def test_the_posture_route_reports_lost_writes_until_a_batch_lands(
+    tmp_path_factory, monkeypatch
+):
+    _isolate(tmp_path_factory.mktemp("sel-lost-writes"), monkeypatch)
+    log = sel_mod.sel()
+    batch = [_event()]
+
+    with monkeypatch.context() as mp:
+        _fail_appends(mp, log, OSError(errno.EROFS, "read-only"))
+        log._flush_with_retry(batch)
+    problems = await _posture_problems()
+
+    assert list(problems) == ["audit_surfaces"]
+    assert f"could not be written to the security log {log._path}" in problems["audit_surfaces"]
+
+    log._flush_with_retry(batch)
+    assert log.dropped_events == 1
+    assert await _posture_problems() == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("critical", [False, True], ids=["fallback_lands", "critical_lands"])
+@pytest.mark.parametrize("lost_in", ["on_loop_drop", "off_loop_write", "writer_loop"])
+async def test_the_posture_route_reports_events_lost_outside_the_writers_retry(
+    lost_in, critical, tmp_path_factory, monkeypatch
+):
+    _isolate(tmp_path_factory.mktemp("sel-lost-early"), monkeypatch)
+    log = sel_mod.sel()
+    monkeypatch.setattr(log, "_ensure_writer", MagicMock(side_effect=RuntimeError("no thread")))
+
+    with monkeypatch.context() as mp:
+        if lost_in == "on_loop_drop":
+            log.log(_event())
+        elif lost_in == "off_loop_write":
+            _fail_appends(mp, log, OSError(errno.ENOSPC, "full"))
+            await asyncio.to_thread(log.log, _event())
+        else:
+            _fail_appends(mp, log, ValueError("cannot serialize"))
+            log._queue.put(_event())
+            log._queue.put(None)
+            log._writer_loop()
+
+    assert list(await _posture_problems()) == ["audit_surfaces"]
+
+    await asyncio.to_thread(log.log, _event(), critical=critical)
+    assert await _posture_problems() == {}
+
+
+@pytest.mark.asyncio
+async def test_the_posture_route_sends_no_problem_while_the_log_records(
+    tmp_path_factory, monkeypatch
+):
+    _isolate(tmp_path_factory.mktemp("sel-healthy-posture"), monkeypatch)
+
+    assert await _posture_problems() == {}

@@ -670,11 +670,16 @@ function createHolderDecision({
    * health check past the grace window. That one is offered a stop-and-restart.
    * `holders` receives what the owner probe found when no holder is Kiro
    * Crew's (an unread command is null), so a spawn that then fails can name it.
+   * `refused` says every loopback address refused the health probe, so no
+   * gateway can be waited for or adopted there. The slow listener lookup is then
+   * skipped and `holders` stays empty, unless a live process holds this home's
+   * gateway.lock: that one is decided from the full reading, as ever.
    *
    * @returns {Promise<"spawn"|"healthy"|"abort"|{stopFailed:number[]}>}
    */
-  async function resolveUnresponsiveHolder({ holders = null } = {}) {
+  async function resolveUnresponsiveHolder({ holders = null, refused = false } = {}) {
     if (!getRunLocalGateway() || getRemoteHostConfig(store, PORT)?.host) return "spawn";
+    if (refused && !(drainingLockHolderPid && await drainingLockHolderPid())) return "spawn";
     const binding = await probeGatewayPortBinding(PORT);
     if (binding === "free") {
       return (await waitForHomeLockHolder()) === "serving" ? "healthy" : "spawn";

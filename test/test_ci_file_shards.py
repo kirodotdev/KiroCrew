@@ -520,7 +520,8 @@ class TestFileShards(unittest.TestCase):
             for seed, size in enumerate((1, 1, 2, 3, 5, 7, 8, 9, 16, 50, 200, 800) * 3):
                 rng = random.Random(seed)
                 # Measured files, pinned ones, and files no run has measured.
-                chosen = rng.sample(measured, size) + rng.sample(pinned, rng.randint(0, size))
+                chosen = rng.sample(measured, min(size, len(measured)))
+                chosen += rng.sample(pinned, rng.randint(0, min(size, len(pinned))))
                 chosen += [f"test/unmeasured/test_{rng.randint(0, 10**6)}.py" for _ in range(size)]
                 names = set(rng.sample(chosen, size))
                 listed = sorted(names) + rng.sample(sorted(names), (size + 1) // 2)

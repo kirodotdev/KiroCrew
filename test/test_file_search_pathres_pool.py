@@ -32,6 +32,7 @@ from kiro_crew.dashboard import file_index as file_index_mod
 from kiro_crew.dashboard.file_index import FileIndex
 from kiro_crew.dashboard.handlers import api_file_search
 from kiro_crew.dashboard.handlers import files as files_mod
+from kiro_crew.testing.links import make_dir_link
 
 _ENTRIES = 40
 
@@ -139,7 +140,7 @@ class TestTheVerdictsAreUnchanged:
     def test_the_index_drops_a_link_into_a_fenced_tree(self, tmp_path, monkeypatch) -> None:
         _tree(tmp_path)
         fenced = tmp_path / "widget_dir_0"
-        os.symlink(str(fenced), str(tmp_path / "widget_link"))
+        make_dir_link(tmp_path / "widget_link", fenced)
         real = os.path.realpath(fenced)
         seen: list[str] = []
 

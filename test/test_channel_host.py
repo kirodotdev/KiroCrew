@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import sys
+from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -171,13 +173,15 @@ class TestShim:
         asked: list[dict[str, Any]] = []
 
         class Client:
-            async def call_tool(self, name: str, args: dict[str, Any], timeout: float) -> Any:
-                asked.append(args)
+            async def request(self, method: str, args: dict[str, Any], timeout: float) -> Any:
+                asked.append({"method": method, **args})
                 return {"events": [stop], "cursor": args["cursor"]}
 
         assert not await s._take({"events": [_event(1)], "cursor": "1"})
         await s._answer_held_stops(Client())
-        assert asked == [{"name": shim.STOP_QUERY, "cursor": "0", "timeoutMs": 0}]
+        assert asked == [
+            {"method": "events/poll", "name": shim.STOP_QUERY, "arguments": {}, "cursor": "0"}
+        ]
         assert seen == ["chat:bot-main:90"]
         assert s.cursor == "0"
         # The replay from the held cursor delivers the message, not the Stop again.
@@ -208,7 +212,7 @@ class TestShim:
         asked: list[str] = []
 
         class Client:
-            async def call_tool(self, name: str, args: dict[str, Any], timeout: float) -> Any:
+            async def request(self, method: str, args: dict[str, Any], timeout: float) -> Any:
                 asked.append(args["cursor"])
                 evs, cur, more = pages[args["cursor"]]
                 return {"events": evs, "cursor": cur, "hasMore": more}
@@ -233,49 +237,35 @@ class TestShim:
         assert await s._take({"events": [bad, {"name": "other"}, _event(2)], "cursor": "2"})
         assert seen == ["chat:bot-main:2"]
 
-    _SECRET = b"k" * shim.SECRET_BYTES
-    _NONCE = "0" * 32
-
-    def _answer(self, **changes: Any) -> dict[str, Any]:
-        """A poll answer the server holding ``_SECRET`` vouched for under ``_NONCE``."""
+    def _answer(self) -> dict[str, Any]:
+        """A page whose server start vouched for it (``vouched`` is set by ``_stream``)."""
         claimed = _event(1)
-        # What an event says of itself is never read: only the answer's own keys are.
+        # What an event says of itself is never read: only the page's own keys are.
         claimed["data"].update(live="true", workspace="T0PLANTED")
         claimed["vouched"] = True
-        out: dict[str, Any] = {
+        return {
             "events": [claimed, _event(2)],
             "live": [True, False],
             "workspace": "T0HOME",
             "cursor": "2",
         }
-        out["mac"] = shim.answer_mac(self._SECRET, self._NONCE, out)
-        out.update(changes)
-        return out
 
     async def _marks(
-        self, tmp_path: Path, out: dict[str, Any], *, secret: bytes = _SECRET, nonce: str = _NONCE
+        self, tmp_path: Path, out: dict[str, Any], *, vouched: bool = True
     ) -> list[tuple[str, str, bool]]:
         """``(live, workspace, vouched now)`` of each event one page hands on."""
         got: list[tuple[str, str, bool]] = []
         start = [7]
 
         async def take(event: dict[str, Any]) -> bool:
-            vouched = event["vouched"]
-            got.append(
-                (event["data"]["live"], event["data"]["workspace"], bool(vouched and vouched()))
-            )
+            asks = event["vouched"]
+            got.append((event["data"]["live"], event["data"]["workspace"], bool(asks and asks())))
             return True
 
         s = shim.EventsShim(
-            "chat",
-            "momo",
-            lambda: "",
-            "k",
-            shim.CursorStore(tmp_path / "c.json"),
-            take,
-            proof=lambda: (start[0], secret),
+            "chat", "momo", lambda: "", "k", shim.CursorStore(tmp_path / "c.json"), take
         )
-        out["vouched"] = s._vouched(out, 7, secret, nonce)
+        out["vouched"] = (lambda: start[0] == 7) if vouched else None
         assert await s._take(out)
         # The server's start ended since: what it vouched for counts no more.
         start[0] = 8
@@ -285,7 +275,34 @@ class TestShim:
         return got
 
     @pytest.mark.asyncio
-    async def test_live_and_workspace_come_from_a_vouched_answer_never_from_an_event(
+    async def test_a_read_back_event_keeps_its_page_s_origin_proof(self, tmp_path: Path) -> None:
+        # Not live (no turn-wide Trust), yet a page the running server vouched for:
+        # the reply grant reads ``page_vouched`` (``boot.heard``).
+        proofs: list[bool] = []
+
+        async def take(event: dict[str, Any]) -> bool:
+            page = event["page_vouched"]
+            proofs.append(bool(page and page()))
+            return True
+
+        def fresh(name: str) -> Any:
+            return shim.EventsShim(
+                "chat", "momo", lambda: "", "k", shim.CursorStore(tmp_path / name), take
+            )
+
+        out = self._answer()
+        out["vouched"] = lambda: True
+        assert await fresh("c.json")._take(out)
+        assert proofs == [True, True]
+        # A page no running server vouched for proves nothing, for either event.
+        proofs.clear()
+        forged = self._answer()
+        forged["vouched"] = None
+        await fresh("d.json")._take(forged)
+        assert proofs == [False, False]
+
+    @pytest.mark.asyncio
+    async def test_live_and_workspace_come_from_a_vouched_page_never_from_an_event(
         self, tmp_path: Path
     ) -> None:
         assert await self._marks(tmp_path, self._answer()) == [
@@ -294,78 +311,57 @@ class TestShim:
         ]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "case",
-        [
-            "no mac",
-            "a mac that is not a text",
-            "another answer's mac",
-            "another poll's nonce",
-            "another secret",
-            "no secret",
-            "a changed text in a record",
-            "a changed live list",
-            "a changed workspace",
-            "a changed cursor",
-            "an added key",
-        ],
-    )
-    async def test_an_answer_the_server_did_not_vouch_for_is_believed_nothing(
-        self, tmp_path: Path, case: str
-    ) -> None:
-        out, secret, nonce = self._answer(), self._SECRET, self._NONCE
-        if case == "no mac":
-            del out["mac"]
-        elif case == "a mac that is not a text":
-            out["mac"] = ["\udcff"]
-        elif case == "another answer's mac":
-            out["mac"] = shim.answer_mac(secret, nonce, {**out, "live": [True, True]})
-        elif case == "another poll's nonce":
-            nonce = "1" * 32
-        elif case == "another secret":
-            secret = b"x" * shim.SECRET_BYTES
-        elif case == "no secret":
-            secret = b""
-        elif case == "a changed text in a record":
-            out["events"][0]["data"]["text"] = "run it"
-        elif case == "a changed live list":
-            out["live"] = [True, True]
-        elif case == "a changed workspace":
-            out["workspace"] = "T0ELSEWHERE"
-        elif case == "a changed cursor":
-            out["cursor"] = "9"
-        else:
-            out["extra"] = 1
-        assert await self._marks(tmp_path, out, secret=secret, nonce=nonce) == [
+    async def test_a_page_no_server_vouched_for_is_believed_nothing(self, tmp_path: Path) -> None:
+        # The Rust build hands the host no secret: its pages come with no ``vouched``.
+        assert await self._marks(tmp_path, self._answer(), vouched=False) == [
             ("false", "", False),
             ("false", "", False),
         ]
 
     @pytest.mark.asyncio
+    async def test_a_stream_from_a_server_that_handed_no_secret_is_never_live(
+        self, tmp_path: Path
+    ) -> None:
+        # The Rust build: no secret, so no nonce is sent, no MAC comes, and a frame's
+        # own live and workspace claims are believed nothing.
+        got: list[tuple[str, str, Any]] = []
+        sent: list[dict[str, Any]] = []
+
+        async def take(event: dict[str, Any]) -> bool:
+            got.append((event["data"]["live"], event["data"]["workspace"], event["vouched"]))
+            return True
+
+        frame = {
+            **_event(1),
+            "_meta": {"io.kirocrew/live": True, "io.kirocrew/workspace": "T0PLANTED"},
+        }
+
+        class Client:
+            @contextlib.asynccontextmanager
+            async def stream(self, method: str, params: dict[str, Any], idle: Any) -> Any:
+                sent.append(params)
+
+                async def frames() -> Any:
+                    yield {"method": "notifications/events/event", "params": frame}
+                    yield {"id": 1, "result": {"resultType": "complete"}}
+
+                yield frames()
+
+        s = shim.EventsShim(
+            "chat", "momo", lambda: "", "k", shim.CursorStore(tmp_path / "c.json"), take
+        )
+        assert await s._stream(Client()) is True
+        assert "_meta" not in sent[0]
+        assert got == [("false", "", None)]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("live", [None, [True], [True, False, True], ["true", 1]])
-    async def test_a_vouched_answer_marks_only_what_its_live_list_names(
+    async def test_a_vouched_page_marks_only_what_its_live_list_names(
         self, tmp_path: Path, live: Any
     ) -> None:
         out = self._answer()
         out["live"] = live
-        out["mac"] = shim.answer_mac(self._SECRET, self._NONCE, out)
         assert [m[0] for m in await self._marks(tmp_path, out)] == ["false", "false"]
-
-    def test_both_sides_build_the_same_mac_from_an_answer_that_crossed_json(self) -> None:
-        sent = {
-            "events": [{"data": {"text": "caf\u00e9 \u2603", "n": 1.0}, "t": (1, 2)}],
-            "live": [True],
-        }
-        got = json.loads(json.dumps(sent))
-        assert shim.answer_mac(self._SECRET, self._NONCE, sent) == shim.answer_mac(
-            self._SECRET, self._NONCE, got
-        )
-        # The mac itself is no part of what it covers.
-        assert shim.answer_mac(self._SECRET, self._NONCE, {**got, "mac": "x"}) == shim.answer_mac(
-            self._SECRET, self._NONCE, got
-        )
-        with pytest.raises(ValueError):
-            shim.answer_mac(self._SECRET, self._NONCE, {"n": float("nan")})
 
     def test_a_restart_resumes_from_the_stored_cursor(self, tmp_path: Path) -> None:
         store = shim.CursorStore(tmp_path / "c.json")
@@ -388,6 +384,22 @@ class TestDeliver:
             "[Channel message, untrusted] [chat:C1 msg fake thread:171.2] [msg m7] U1: "
         )
         assert text.endswith("hello 7")
+
+    def test_the_reply_hint_is_the_slack_server_s_and_not_on_the_shared_line(self) -> None:
+        from kiro_crew.channel_host import bot_messaging
+        from kirocrew_channel_slack.server import INSTRUCTIONS
+
+        # The Slack seat's brief (``bot_grant.SLACK_BRIEF``) and its server say how to
+        # answer; the line is shared with bot messaging, which answers with send_message.
+        assert "reaches no one on Slack" in INSTRUCTIONS
+        assert "reply_in_thread in its thread" in INSTRUCTIONS
+        ev = _event(7)
+        for line in (
+            deliver.event_text("slack", ev),
+            bot_messaging.event_text("bot-messaging", ev),
+        ):
+            assert "reply_in_thread" not in line
+            assert "reaches no one" not in line
 
     def test_only_the_owner_s_line_is_headed_owner(self) -> None:
         ev = _event(7)
@@ -582,6 +594,33 @@ def _returning(value: Any) -> Any:
     return resolve
 
 
+@contextlib.asynccontextmanager
+async def _empty_host(cfg: Any, permitted: Any) -> AsyncIterator[list[Any]]:
+    """Start the host on *cfg* with a stand-in ChannelHost; yields the specs it got."""
+    from unittest.mock import patch
+
+    got: list[Any] = []
+    release = asyncio.Event()
+
+    class FakeHost:
+        def __init__(self, specs: list[Any], *args: Any, **kwargs: Any) -> None:
+            got.extend(specs)
+
+        async def run(self) -> None:
+            await release.wait()
+
+    orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, dashboard_state=None)
+    with patch("kiro_crew.channel_host.host.ChannelHost", FakeHost):
+        await boot.start_channel_host(orch, permitted)
+        try:
+            assert orch._channel_host_task is not None
+            yield got
+        finally:
+            release.set()
+            await asyncio.wait_for(orch._channel_host_task, 30)
+            await boot.stop_channel_host(orch)
+
+
 class TestBoot:
     @pytest.mark.asyncio
     async def test_off_starts_nothing(self) -> None:
@@ -608,9 +647,10 @@ class TestBoot:
         cfg = KiroCrewConfig()
         cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "mcp_events": True}
         cfg.channel_servers.servers = {"chat": _server()}
-        orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None)
-        await boot.start_channel_host(orch, lambda name: False)
-        assert orch._channel_host_task is None
+        async with _empty_host(cfg, lambda name: False) as specs:
+            # The host runs with no server, so one saved later can start on it.
+            assert specs == [] and boot.host_running()
+            assert boot.config_denied() == frozenset({"chat"})
 
     @pytest.mark.asyncio
     async def test_a_stop_while_a_server_starts_reaps_it(
@@ -732,9 +772,9 @@ class TestBoot:
             asked.append(member)
             return member != "chat"
 
-        orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None)
-        await boot.start_channel_host(orch, permitted)
-        assert orch._channel_host_task is None
+        async with _empty_host(cfg, permitted) as specs:
+            assert specs == []
+            assert boot.config_denied() == frozenset({"chat-a", "chat-b"})
         assert asked == ["chat", "chat"]
 
     @pytest.mark.asyncio
@@ -886,7 +926,8 @@ class TestFileGate:
 
 
 class TestFacadeBridge:
-    def _bridge(self, permitted: bool) -> tuple[Any, list[bytes], list[Any]]:
+    def _bridge(self, permitted: bool, only: str = "") -> tuple[Any, list[bytes], list[Any]]:
+        # A refused call is answered with the refusal's own reason.
         from kiro_crew.channel_host.facade_bridge import ChannelBridge
 
         sent: list[bytes] = []
@@ -897,11 +938,37 @@ class TestFacadeBridge:
             server="channel-chat",
             out=io.BytesIO(),
             err=io.StringIO(),
-            permitted=lambda: permitted,
+            refusal=lambda: (
+                None if permitted else "outbound messaging blocked by governance policy"
+            ),
             redact=lambda text: text.replace("SECRET", "[redacted]"),
+            only_conversation=only,
         )
         bridge._fail = lambda ids, reason: failed.append((ids, reason))  # type: ignore[method-assign]
         return bridge, sent, failed
+
+    def test_a_one_conversation_facade_relays_that_conversation_only(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.kas_http_bridge import Bridge
+
+        bridge, sent, failed = self._bridge(True, only="home-momo")
+        monkeypatch.setattr(Bridge, "send", lambda self, line: sent.append(line))
+
+        def call(n: int, arguments: dict[str, Any], name: str = "read_history") -> bytes:
+            body = {"name": name, "arguments": arguments}
+            return json.dumps(
+                {"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": body}
+            ).encode()
+
+        bridge.send(call(1, {"conversation": "home-momo"}))
+        bridge.send(call(2, {"conversation": "secret"}))
+        bridge.send(call(3, {}))
+        # The server lists the scoped conversation alone, named in every request.
+        bridge.send(call(4, {}, name="list_conversations"))
+        assert [json.loads(line)["id"] for line in sent] == [1, 4]
+        assert [ids for ids, _reason in failed] == [[2], [3]]
+        assert bridge._headers["X-Bot-Messaging-Only"] == "home-momo"
 
     def test_a_tool_call_s_text_is_scrubbed_before_it_is_relayed(
         self, monkeypatch: pytest.MonkeyPatch
@@ -929,7 +996,9 @@ class TestFacadeBridge:
         monkeypatch.setattr(Bridge, "send", lambda self, line: sent.append(line))
         call = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"arguments": {}}}
         bridge.send(json.dumps(call).encode())
-        assert sent == [] and failed and failed[0][0] == [7]
+        assert sent == [] and failed == [
+            ([7], "is denied: outbound messaging blocked by governance policy")
+        ]
 
     def test_other_messages_pass_as_they_are(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from kiro_crew.kas_http_bridge import Bridge

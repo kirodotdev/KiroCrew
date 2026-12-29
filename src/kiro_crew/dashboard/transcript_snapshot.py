@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Generic, Literal, TypeVar, cast
 
 from kiro_crew.dashboard.chat_persistence import _FLUSH_SNAPSHOT_RETRIES, session_was_deleted
+from kiro_crew.dashboard.restored_rows import chain_cut
 from kiro_crew.dashboard.state import load_window_off_loop
 
 if TYPE_CHECKING:
@@ -388,7 +389,7 @@ async def read_consistent_transcript(
         # over them: its frozen prefix is keyed on that count, so it would be empty
         # and truncate disk to the window. Merge from ``_resumed_count`` instead,
         # which the restore set to exactly "how many resident messages came from disk".
-        if len(cast(Sized, result)) > view.older + view.length:
+        if len(cast(Sized, result)) > view.older + chain_cut(slot) + view.length:
             return TranscriptSnapshot(
                 result, restore_tail or [], view, disk_holds_unrepresented=True
             )

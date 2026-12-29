@@ -7,14 +7,21 @@ the contract the dashboard and the edition read.
 
 from __future__ import annotations
 
+import importlib
 import json
 import logging
-from importlib import metadata
+import sys
 
 import pytest
 from windows_sim import read_sharing_violation, read_text_sharing_violation
 
-from kiro_crew import atomic_write, cli_logging, platform_compat, update_next_start
+from kiro_crew import (
+    atomic_write,
+    cli_logging,
+    platform_compat,
+    release_channel,
+    update_next_start,
+)
 from kiro_crew.platform import wheel_engine
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.links import make_dir_link
@@ -283,12 +290,52 @@ def test_a_managed_venv_answers_the_version_its_stable_link_resolves_to(
     monkeypatch.setenv("KIROCREW_VENV", str(root / "crew-venv"))
     # The documented answer on POSIX: the link's resolved tree, plus bin/python3.
     monkeypatch.setattr(wheel_engine, "respawn_executable", lambda: str(tree / "bin" / "python3"))
-    real_version = metadata.version
-    monkeypatch.setattr(
-        metadata, "version", lambda name: "9.9.8" if name == "kirocrew" else real_version(name)
-    )
+    monkeypatch.setattr(release_channel, "_metadata_version", lambda name: "9.9.8")
 
     assert update_next_start.installed_version() == "9.9.9"
+
+
+def _scratch_site(tmp_path, *dist_names: str):
+    """A ``sys.path`` entry holding only *dist_names*' dist-info, each at 9.9.9."""
+    site = tmp_path / "site"
+    site.mkdir()
+    for name in dist_names:
+        info = site / f"{name.replace('-', '_')}-9.9.9.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: 9.9.9\n", encoding="utf-8"
+        )
+    # importlib.metadata caches a path's listing by its spelling and mtime. Under
+    # tmp_path_retention_policy = failed a passing case's tmp_path is removed, so the
+    # next case gets the same path, and a site made in the same clock tick has the same
+    # mtime: drop the stale listing.
+    importlib.invalidate_caches()
+    return site
+
+
+@pytest.mark.parametrize(
+    ("edition", "dists", "expected"),
+    [
+        ("lts", ("kirocrew-lts",), "9.9.9"),
+        ("lts", ("kirocrew", "kirocrew-lts"), "9.9.9"),
+        ("lts", ("kirocrew",), "9.9.9"),
+        ("lts", (), None),
+        ("oss", ("kirocrew",), "9.9.9"),
+        ("oss", (), None),
+    ],
+)
+def test_an_install_outside_a_managed_venv_answers_its_own_distribution_s_version(
+    tmp_path, monkeypatch, edition, dists, expected
+) -> None:
+    """An LTS build installs as ``kirocrew-lts``, and the boot apply reads that to see it move.
+
+    Only the scratch site is on ``sys.path``, so no real install is read.
+    """
+    monkeypatch.setenv("KIROCREW_VENV", str(tmp_path / "no-managed-venv"))
+    monkeypatch.setattr("kiro_crew.edition.EDITION", edition)
+    monkeypatch.setattr(sys, "path", [str(_scratch_site(tmp_path, *dists))])
+
+    assert update_next_start.installed_version() == expected
 
 
 class TestTheArmRecordIsReadOnlyToAgents:

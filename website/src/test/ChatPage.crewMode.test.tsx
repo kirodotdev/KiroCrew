@@ -112,6 +112,10 @@ import '../surfaces/builtins'
 import { turnOffCrewModeAsLts } from './crewModeOff'
 import { pressMouse } from './mousePress'
 import { isComposerSendHeld, takeComposerArrivals } from '../utils/composerSendHolds'
+import { captureMockDefaults } from './mockDefaults'
+
+const restoreApiDefaults = captureMockDefaults(api)
+beforeEach(restoreApiDefaults)
 
 type Slot = {
   messages: Msg[]; mode?: string; agent?: string; agentKind?: string; origin?: string; memoryMode?: string; slotKeys?: string[]
@@ -470,7 +474,6 @@ describe('Conductor mode on ChatPage', () => {
       expect(takeComposerArrivals('slot-a')).toEqual([])
       expect(isComposerSendHeld('slot-a')).toBe(false)
     } finally {
-      detailRead.mockImplementation(readDetail)
       timerSpy.mockRestore()
       getState?.mockRestore()
       switchTimeout.mockReset().mockReturnValue(15_000)

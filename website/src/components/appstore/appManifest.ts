@@ -67,35 +67,6 @@ type ManifestKeys = {
 }
 
 export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
-  'auto-improvement': {
-    displayName: 'apps.autoImprovement.manifest.display_name',
-    description: 'apps.autoImprovement.manifest.description',
-    pageLabel: 'apps.autoImprovement.manifest.page_label',
-    highlights: [
-      'apps.autoImprovement.manifest.highlight_1',
-      'apps.autoImprovement.manifest.highlight_2',
-      'apps.autoImprovement.manifest.highlight_3',
-      'apps.autoImprovement.manifest.highlight_4',
-      'apps.autoImprovement.manifest.highlight_5',
-      'apps.autoImprovement.manifest.highlight_6',
-    ],
-    useCases: ['apps.autoImprovement.manifest.use_case_1'],
-    configuration: ['apps.autoImprovement.manifest.configuration_1'],
-  },
-  'aws-control': {
-    displayName: 'apps.awsControl.manifest.display_name',
-    description: 'apps.awsControl.manifest.description',
-    pageLabel: 'apps.awsControl.manifest.page_label',
-    highlights: [
-      'apps.awsControl.manifest.highlight_1',
-      'apps.awsControl.manifest.highlight_2',
-      'apps.awsControl.manifest.highlight_3',
-      'apps.awsControl.manifest.highlight_4',
-      'apps.awsControl.manifest.highlight_5',
-    ],
-    useCases: ['apps.awsControl.manifest.use_case_1'],
-    configuration: ['apps.awsControl.manifest.configuration_1'],
-  },
   'workflows': {
     displayName: 'apps.workflows.manifest.display_name',
     description: 'apps.workflows.manifest.description',

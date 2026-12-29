@@ -328,7 +328,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _parent_pid,
     )
     from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS  # noqa: F401
-    from kiro_crew.mcp_gateway import transport  # noqa: F401
+    from kiro_crew.mcp_gateway import STUB_DROP_TOOL_ANNOTATIONS_ENV, transport  # noqa: F401
     from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV  # noqa: F401
     from kiro_crew.mcp_gateway.hashing import (  # noqa: F401
         decode_target_args,
@@ -358,6 +358,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _EXIT_UNRESOLVED_SECRET,
         _FALLBACK_COUNT_WINDOW_SECS,
         _FALLBACK_LOG_MAX_BYTES,
+        _exit_like_child,
         _fallback_filtered_child,
         _fallback_log_path,
         _fallback_spawn_child,
@@ -365,6 +366,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _fallback_user_site_holds_our_package,
         _inherited_std_fd,
         _refuse_unresolved_secret_references,
+        _start_filtered_child,
         fallback_counts,
         log_fallback,
     )
@@ -430,6 +432,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         binary_fingerprint,
         pool_binary_version,
     )
+    from kiro_crew.mcp_reply_limit import REPLY_LIMIT_ENV, with_reply_limit  # noqa: F401
     from kiro_crew.program_resolution import resolution_record  # noqa: F401
     from kiro_crew.start_priority import (  # noqa: F401
         START_PRIORITY_ENV,
@@ -820,6 +823,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
     # connection dies with the daemon and the stub does not.
     session = StubSession()
     session.granted_tools = StubSession.read_granted_tools(args.granted_tools, server=args.server)
+    session.drop_tool_annotations = StubSession.reads_drop_tool_annotations()
     peer_supports_ping = bool(
         isinstance(capabilities, list) and "bridge_ping" in capabilities
     )

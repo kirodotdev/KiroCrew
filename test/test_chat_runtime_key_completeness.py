@@ -53,6 +53,9 @@ _SPAWN_INPUT_KEYED = {
     # The telemetry opt-out, judged once by the placement and sent in the founding
     # KAS initialize, which otherwise judges it at spawn.
     "kas_telemetry": "kas_telemetry",
+    # Read once by the placement and used by the founding spawn, which otherwise reads
+    # it from config at launch.
+    "codex_external_sandbox": "codex_external_sandbox",
     # Whether the session is a Bot's: a Bot session carries its member id (and its
     # store, beside it), a plain chat none, so the two never share and two Bots never do.
     "member_context": "member_id",

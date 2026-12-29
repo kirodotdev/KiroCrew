@@ -26,8 +26,9 @@ export default function DashboardPreviewActions({ slug, member, stagedMs, onDone
   member: string
   /** The staged page the frame has drawn; 0 until it has. */
   stagedMs: number
-  /** The staged page is no longer staged: hand over to the live page. */
-  onDone: (outcome: PreviewOutcome) => void
+  /** The staged page is no longer staged: hand over to the live page. *refreshFailed*:
+   *  the page was kept but its old refresh jobs were not cleaned up. */
+  onDone: (outcome: PreviewOutcome, refreshFailed?: boolean) => void
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -37,7 +38,7 @@ export default function DashboardPreviewActions({ slug, member, stagedMs, onDone
   const keep = useMutation({
     mutationFn: () => api.memberDashboardPreviewApply(slug, member, stagedMs),
     onMutate: () => setRefusal(null),
-    onSuccess: () => onDone('kept'),
+    onSuccess: (res) => onDone('kept', !!res.refresh?.error),
     onError: (e) => {
       const code = apiErrorCode(e)
       if (code === 'no_preview') onDone('closed')
@@ -100,9 +101,15 @@ export default function DashboardPreviewActions({ slug, member, stagedMs, onDone
 /** The one line a host shows on the live page after a preview ended. Only the
  *  person's own Keep is known to have changed the page, so only it carries the
  *  undo half. */
-export function DashboardPreviewOutcomeNote({ outcome, name }: { outcome: PreviewOutcome; name: string }) {
+export function DashboardPreviewOutcomeNote({ outcome, name, refreshFailed = false }: {
+  outcome: PreviewOutcome
+  name: string
+  /** The Keep's sync failed: the page is live, its old refresh jobs remain. */
+  refreshFailed?: boolean
+}) {
   const { t } = useTranslation()
   return (
+    <>
     <p role="status" className="px-3 py-2 text-[13px] text-muted border-b border-border" data-testid="dashboard-preview-outcome" data-outcome={outcome}>
       {outcome === 'kept'
         ? <>{t('pages.chat.dashboardPreviewPanel.outcome_kept')} {t('pages.chat.dashboardPreviewPanel.outcome_undo', { name })}</>
@@ -110,6 +117,16 @@ export function DashboardPreviewOutcomeNote({ outcome, name }: { outcome: Previe
           ? t('pages.chat.dashboardPreviewPanel.outcome_discarded')
           : t('pages.chat.dashboardPreviewPanel.outcome_closed')}
     </p>
+    {refreshFailed && (
+      // No hand-off: it navigates, and the Members page can hold unsaved drafts.
+      <ErrorNotice
+        className="mx-3 my-2"
+        impact="partial"
+        message={t('pages.chat.dashboardPreviewPanel.outcome_refresh_failed')}
+        testId="dashboard-preview-refresh-failed"
+      />
+    )}
+    </>
   )
 }
 
@@ -124,8 +141,9 @@ export function DashboardPreviewOutcomeNote({ outcome, name }: { outcome: Previe
 export function usePreviewHandover(queryKey: readonly string[], onLeave?: () => void) {
   const queryClient = useQueryClient()
   const [outcome, setOutcome] = useState<PreviewOutcome | null>(null)
+  const [refreshFailed, setRefreshFailed] = useState(false)
   const keyText = JSON.stringify(queryKey)
-  const leave = useCallback((next: PreviewOutcome) => {
+  const leave = useCallback((next: PreviewOutcome, failed = false) => {
     const key = JSON.parse(keyText) as string[]
     // The staged read is left alone: it is being unmounted, and refetching it would
     // only read the 404 this hand-over exists to keep off the screen.
@@ -135,8 +153,9 @@ export function usePreviewHandover(queryKey: readonly string[], onLeave?: () => 
     queryClient.removeQueries({ queryKey: key, type: 'inactive', predicate: live })
     void queryClient.invalidateQueries({ queryKey: key, predicate: live })
     setOutcome(next)
+    setRefreshFailed(failed)
     onLeave?.()
   }, [queryClient, keyText, onLeave])
-  const reset = useCallback(() => setOutcome(null), [])
-  return { outcome, leave, reset }
+  const reset = useCallback(() => { setOutcome(null); setRefreshFailed(false) }, [])
+  return { outcome, refreshFailed, leave, reset }
 }

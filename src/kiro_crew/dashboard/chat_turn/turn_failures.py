@@ -17,6 +17,8 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_capabilities import CapabilityError
+from kiro_crew.agent_sdk.host_auth import signs_in_separately
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_delivery import attachment_meta
 from kiro_crew.dashboard.chat_utils import (
     ERROR_KIND_META_KEY,
@@ -150,27 +152,29 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
     # turn decides whether it produced an exact replacement row.
     for item in turn._queued_entries if _prompt_hooks_ran(turn) else ():
         item["meta"] = {**(item.get("meta") or {}), PROMPT_HOOKS_RAN_META: True}
-    await _requeue_auth_retry(
-        slot,
-        _message_without_merge_cards,
-        _synthetic_recovery_turn=_synthetic_recovery_turn,
-        _synthetic_payload=_synthetic_payload,
-        _turn_actor=_turn_actor,
-        _consumed_reported=turn._consumed_reported,
-        _current_message=_current_message,
-        _provenance=turn._current_recovery_provenance,
-        _queue_recovery=functools.partial(_queue_recovery, turn),
-        _put_back_row=turn._current_replay_message,
-        _queued_entries=turn._queued_entries,
-        _incoming_message=turn._incoming_message,
-        _directive_user_origin=turn._directive_user_origin,
-        _prompt_on_channel=bool(
-            getattr(turn, "_mirror_echo_posted", False) or turn._prompt_on_channel
-        ),
-        _attachment_meta=turn._attachment_meta,
-        _prompt_depth=turn._prompt_depth,
-        _message_is_typed=turn._message_is_typed,
-    )
+    # A capped request ends here: its caller is told, and nothing of it runs after sign-in.
+    if not turn_credit_cap.ends_on_error(turn):
+        await _requeue_auth_retry(
+            slot,
+            _message_without_merge_cards,
+            _synthetic_recovery_turn=_synthetic_recovery_turn,
+            _synthetic_payload=_synthetic_payload,
+            _turn_actor=_turn_actor,
+            _consumed_reported=turn._consumed_reported,
+            _current_message=_current_message,
+            _provenance=turn._current_recovery_provenance,
+            _queue_recovery=functools.partial(_queue_recovery, turn),
+            _put_back_row=turn._current_replay_message,
+            _queued_entries=turn._queued_entries,
+            _incoming_message=turn._incoming_message,
+            _directive_user_origin=turn._directive_user_origin,
+            _prompt_on_channel=bool(
+                getattr(turn, "_mirror_echo_posted", False) or turn._prompt_on_channel
+            ),
+            _attachment_meta=turn._attachment_meta,
+            _prompt_depth=turn._prompt_depth,
+            _message_is_typed=turn._message_is_typed,
+        )
     mark_signout_retained(slot)
     _auth_required = True
     turn._auth_required = _auth_required
@@ -192,8 +196,13 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
     # Stays English: ``_auth_msg`` is the harness's own exception text, carried
     # verbatim; a token would localize no fixed frame of ours.
     slot.append("error", _auth_msg, "msg msg-err", meta=_terminal_error_meta(exc))
-    _mark_kiro_signed_out(state)
-    turn.died_notice = "chat_stopped_signed_out"
+    if signs_in_separately(exc.backend):
+        # Codex, say: it says nothing about Kiro's sign-in, and the chat offers
+        # no sign-in to open, so the bell must not promise one.
+        turn.died_notice = "chat_stopped_error"
+    else:
+        _mark_kiro_signed_out(state)
+        turn.died_notice = "chat_stopped_signed_out"
     await _deliver_linked_slack_message(state, slot, sessions, session_key, _auth_msg)
 
 
@@ -243,6 +252,7 @@ _POISON_CANARY_TIMEOUT_SECS = 30.0
 async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
     """Any other ACP error: the error card and the turn's failure record."""
     from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.usage_limit_pause import CHAT_RESOLVE_SECS, resolve_reset
 
     _directive_loop_gen = turn._directive_loop_gen
     _directive_loop_id = turn._directive_loop_id
@@ -258,6 +268,9 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
     slot = turn.slot
     state = turn.state
     await _persist_partial_reply(turn, "error: terminal")
+    # A Kiro 402 names no reset: read usage before the card's row is built, so it
+    # carries one. After the partial reply is kept: a cancel here must not lose it.
+    await resolve_reset(exc, timeout=CHAT_RESOLVE_SECS)
     # ── Poisoned-conversation escalation ────────────────────────────
     # A transient-classified error that reaches this terminal branch
     # with ZERO output means a full retry ladder was exhausted
@@ -298,7 +311,10 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
     # conversation" and "backend-wide outage/throttle" is done by the
     # CANARY PROBE below, not by classifying the error.
     _escalation.record_terminal_failure(
-        emitted=_turn_emitted, thought=_turn_thought, transient=acp_error_is_transient(exc)
+        emitted=_turn_emitted,
+        thought=_turn_thought,
+        transient=acp_error_is_transient(exc),
+        single_attempt=turn_credit_cap.ends_on_error(turn),
     )
     if (
         _escalation.should_probe()
@@ -398,6 +414,13 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             "stop was initiated during the probe — vetoing discard/requeue",
             slot.key,
         )
+    if _canary_ok and turn_credit_cap.ends_on_error(turn):
+        # The rejected conversation is still discarded, so the next message starts a
+        # fresh one; the capped request itself is not sent again and ends on its error.
+        _escalation.arm_discard(clear_streak=False)
+        needs_conversation_discard = True
+        turn.needs_conversation_discard = needs_conversation_discard
+        _canary_ok = False
     if _canary_ok:
         logger.warning(
             "Pre-stream transient exhaustion on %d consecutive cycles in "
@@ -879,6 +902,8 @@ def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
 
 async def _on_error(turn: _ChatTurn, exc) -> None:
     """Any other error the turn raised."""
+    from kiro_crew.usage_limit_pause import CHAT_RESOLVE_SECS, resolve_reset
+
     # As in _on_acp_error_card: a recovery the loop's cycle queued, or a turn that
     # carries its steered wake, is that cycle.
     _wake_id, _wake_gen = turn._wake_cycle or ("", 0)
@@ -902,6 +927,7 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
         await _persist_partial_reply(turn, "error: terminal")
     except Exception:
         logger.debug("Keeping the partial reply failed for slot %s", slot.key, exc_info=True)
+    await resolve_reset(exc, timeout=CHAT_RESOLVE_SECS)  # as in _on_acp_error_card
     _err_text = redact(str(exc))
     from kiro_crew.memory_startup import MemoryStartupUnavailable
     from kiro_crew.memory_stores import UnknownMemoryStore  # noqa: F811
@@ -958,8 +984,16 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
     # capability/session-start refusal (`_err_meta["code"]`) carry their own
     # guided-fix card and a retry repeats them unchanged, so they are not the
     # "work silently stopped" case the bell exists for. A host that cannot build a
-    # sandbox still rings it: the owner is the one who can fix it.
-    if _host_refusal is not None or not (isinstance(_err_meta, dict) and _err_meta.get("code")):
+    # sandbox still rings it: the owner is the one who can fix it. With Smart
+    # notification on, the bell is the list of everything that waits on the person, and
+    # such a chat waits on the fix its card offers, so it rings for that end too.
+    from kiro_crew.notifications import inbox
+
+    if (
+        _host_refusal is not None
+        or not (isinstance(_err_meta, dict) and _err_meta.get("code"))
+        or inbox.enabled()
+    ):
         turn.died_notice = "chat_stopped_error"
     # The SIBLING of the tagged-start report in the AcpError branch (_on_acp_error_card).
     # A session start on the SHARED runtime raises AcpRequestTimeout /

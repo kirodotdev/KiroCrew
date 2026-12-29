@@ -5,7 +5,7 @@
  * to draw, and the stub for the gateway reads every case starts from.
  */
 import { vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { api, type DecisionsConsentData } from '../api/client'
@@ -44,6 +44,7 @@ export const pointsOf = (
   nudgeEvidence = false,
   browser = true,
   desktopText = false,
+  desktopAppText = false,
 ) => {
   const granted: Record<string, boolean> = {
     compaction,
@@ -51,6 +52,7 @@ export const pointsOf = (
     nudge_evidence: nudgeEvidence,
     browser,
     desktop_text: desktopText,
+    desktop_app_text: desktopAppText,
   }
   const status = (scope: string | null) =>
     !enabled ? 'off' : scope && !granted[scope] ? 'needs_scope' : 'active'
@@ -79,12 +81,15 @@ export const pointsOf = (
       needs_scope: 'nudge_evidence',
       lane: judgeLane,
       status: judgeLane === 'jev' ? status('nudge_evidence') : 'active',
+      every_loop: judgeLane === 'llm' && jevArmed,
     },
     // The browser point. Its outline scope is the one the gateway reports granted when
     // the keystone does not mention it, so the fixture's default is `true`.
     { id: 'browser.step', needs_scope: 'browser', status: status('browser') },
     // The desktop agent's addressee check, on its strict scope.
     { id: 'voice.addressed', needs_scope: 'desktop_text', status: status('desktop_text') },
+    // Its fast runs, on a strict scope of their own.
+    { id: 'computer.task', needs_scope: 'desktop_app_text', status: status('desktop_app_text') },
   ]
 }
 
@@ -109,9 +114,13 @@ export const consentOf = (enabled: boolean, overrides: Partial<DecisionsConsentD
   nudge_evidence: false,
   // What is said near the desktop agent, false on the same terms.
   desktop_text: false,
+  // The text of the window a fast desktop run works in, false on the same terms.
+  desktop_app_text: false,
   // The browser point's two scopes: both on by default once consent stands.
   browser: true,
   browser_images: true,
+  browser_sends: { outlines: true, screenshots: true },
+  lapsed_scopes: [],
   points: pointsOf(
     enabled,
     overrides.compaction === true,
@@ -120,6 +129,7 @@ export const consentOf = (enabled: boolean, overrides: Partial<DecisionsConsentD
     false,
     overrides.browser !== false,
     overrides.desktop_text === true,
+    overrides.desktop_app_text === true,
   ),
   ...overrides,
 })
@@ -131,7 +141,7 @@ export const pointRow = (name: string) =>
   })
 
 /** Open a point's own panel. Highlighting is not selection: nothing else moves. */
-export const openPoint = (name: string) => pointRow(name).click()
+export const openPoint = (name: string) => fireEvent.click(pointRow(name))
 
 /**
  * Ceiling for the point panel to draw, behind the React.lazy DecisionsPointPanel boundary.
@@ -146,9 +156,11 @@ export const SCOPE_SWITCH: Record<string, string> = {
   compaction: 'Also send the conversation and tool-call inputs so the decision model can score compaction',
   memory_text:
     'Also send snippets of recalled memories so the decision model can drop the ones that do not help',
-  nudge_evidence: 'Also send what a watching loop has found so the decision model can skip a turn',
+  nudge_evidence: 'Also send what a loop reads from the session or pull request it watches',
   desktop_text:
     'Also send what Kiro Crew hears on the desktop so the decision model can tell whether it was meant for it',
+  desktop_app_text:
+    'Do short desktop tasks without asking at each step',
   browser: "Send outlines of the agent's browser tab",
   browser_images: "Also send screenshots of the agent's browser tab",
 }
@@ -226,3 +238,10 @@ export const stubHostedProvider = (overrides: Record<string, unknown> = {}) =>
     sagemaker_permitted: true,
     ...overrides,
   } as never)
+
+/** The note beside the main switch as it reads for an address that nothing holds: the lead,
+ *  the list, *browser* (the line about the browser's switches, where it comes after the
+ *  list) and what ends it. */
+export const egressNote = (copy: Record<string, string>, local: boolean, browser = '') =>
+  `${local ? copy.decisions_egress_local : copy.decisions_egress}${copy.decisions_egress_own}${copy.decisions_egress_others}${copy.decisions_egress_skills}${browser}` +
+  `${local ? `${copy.decisions_egress_local_use} ` : ''}${copy.decisions_egress_stop}`

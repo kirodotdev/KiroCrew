@@ -25,6 +25,7 @@ from aiohttp import web
 
 from kiro_crew import pinned_memory as pm
 from kiro_crew import pinned_memory_upkeep
+from kiro_crew.dashboard.external_turns import EXTERNAL_TURN_CODE, external_turn_active
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
 
 if TYPE_CHECKING:
@@ -360,7 +361,14 @@ def _target(body: dict[str, Any]) -> tuple[str, str] | web.Response:
         return _bad(f"kind must be one of {', '.join(pm.KINDS)}", "kind_invalid")
     if not isinstance(record_id, str):
         return _bad("id is required", "id_required")
-    record_id = record_id.strip()
+    from kiro_crew.memory_verdicts import split_version
+
+    # A reference copied from a recall line, ``[memory:<id>@<version>]``, names the memory.
+    # shortcut: a fact key that itself ends in ``@`` and 4 hex digits loses them and the pin
+    # answers not found; look the bare key up first if such keys turn up.
+    record_id = split_version(record_id.strip())[0]
+    if record_id.startswith("[memory:") and record_id.endswith("]"):
+        record_id = record_id[len("[memory:") : -1].strip()
     if kind != "episode":
         # memory_recall names a fact or a lesson ``key:<key>``; the pin names the key.
         record_id = record_id.removeprefix("key:").strip()
@@ -457,6 +465,8 @@ async def _answer(
     if op == "remember_and_pin" and binding.mode != "persistent":
         # Incognito may list, pin and unpin existing memories; it saves none.
         return _refusal("restricted_session")
+    if op == "remember_and_pin" and external_turn_active(state, starter or session_key):
+        return _refusal(EXTERNAL_TURN_CODE)
     store = binding.store
     try:
         current = await asyncio.to_thread(pm.load, session_key, log)

@@ -1,7 +1,6 @@
 """``!jobs``: list and stop a native Slack thread's KAS background jobs from the thread.
 
-With the ``kas_background_jobs`` Feature Preview on, a native Slack thread's session runs
-long calls as background jobs (``acp.kas_background_jobs``). Only the model could see
+A native Slack thread's session runs long calls as background jobs (``acp.kas_background_jobs``). Only the model could see
 or stop them there; this gives the people in the thread the same controls a dashboard
 chat has:
 
@@ -44,13 +43,28 @@ NONE_TEXT = "This thread has no background jobs."
 NO_RUNNING_TEXT = "No background job is running in this thread."
 
 
-def _slack_safe(text: str) -> str:
-    """*text* as one plain line: redacted against what Slack renders
-    (``messaging.renderer.display_safe``, so a key split by emphasis or a link is
-    caught), then shown as inline code so its markup characters stay literal."""
-    from kiro_crew.messaging.renderer import display_safe
+def slack_display(text: str) -> str:
+    """*text* redacted against what Slack renders (``messaging.renderer.display_safe_for``,
+    so a key split by emphasis or a link is caught), less its ``@`` defang.
+    The active platform policy's credential patterns apply (``redact_via_context``).
 
-    clean = bt.one_line(display_safe(text), _DESCRIPTION_MAX)
+    Every piece this command interpolates escapes ``<``, ``>`` and ``&``, so no
+    ``<!channel>`` or ``<@user>`` survives to ping anyone, and a bare ``@`` does not
+    ping from a bot message. The defang's zero-width space would instead split a
+    command's ``user@host`` once ``one_line`` makes it a space.
+    """
+    from kiro_crew.messaging.renderer import display_safe_for
+    from kiro_crew.platform.context import redact_via_context
+    from kiro_crew.slack.transport import SLACK_CAPABILITIES
+
+    shown = display_safe_for(text, SLACK_CAPABILITIES, redactor=redact_via_context)
+    return shown.replace("@\u200b", "@")
+
+
+def _slack_safe(text: str) -> str:
+    """*text* as one plain line (:func:`slack_display`), shown as inline code so its
+    markup characters stay literal."""
+    clean = bt.one_line(slack_display(text), _DESCRIPTION_MAX)
     # Inside inline code Slack shows `_ * ~` as typed, so a command reads as it ran;
     # only a backtick, which would end the code span, is changed.
     clean = clean.replace("`", "'").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -124,10 +138,8 @@ def _stopped_text(tasks: list[bt.BackgroundTask], results: dict[str, str]) -> st
 
 async def handle(args: str, *, sessions: Any, session_key: str, linked: bool) -> tuple[str, str]:
     """:func:`_handle`, its reply passed through the display-form redaction once more."""
-    from kiro_crew.messaging.renderer import display_safe
-
     reply, outcome = await _handle(args, sessions=sessions, session_key=session_key, linked=linked)
-    return display_safe(reply), outcome
+    return slack_display(reply), outcome
 
 
 async def _handle(args: str, *, sessions: Any, session_key: str, linked: bool) -> tuple[str, str]:

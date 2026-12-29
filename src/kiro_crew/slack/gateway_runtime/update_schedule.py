@@ -520,7 +520,7 @@ async def _look_again_tonight(
         # The one line a night stays one line: a look that found the same nothing
         # logs below the default level.
         log = logger.info if outcome == last else logger.warning
-        log("Overnight update (look again): %s", outcome)
+        log("Overnight update (look again): %s", update_overnight.said(outcome))
     return open_end
 
 
@@ -550,6 +550,8 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
         # Time a night spent looking again, taken off the next full check's wait so
         # the looks do not push the regular check later.
         looked = 0.0
+        # When this check began: the wait logs a night whose window ended during it.
+        checked_from = update_overnight._wall()
         try:
             await self._check_for_updates()
             # A staging build put off for now (busy, memory still preparing) keeps
@@ -564,7 +566,7 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
                 )
                 # One line a night, kept at the default log level: why a night
                 # did or did not bring an update in is what a person asks next.
-                logger.warning("Overnight update: %s", outcome)
+                logger.warning("Overnight update: %s", update_overnight.said(outcome))
                 if not self._update_apply_deferred:
                     started = update_overnight._wall()
                     window_end = await self._look_again_tonight(outcome, window_end)
@@ -583,7 +585,9 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
             # The short retry, inside the same night: the window stays this night's.
             window_end = await update_overnight.retry_in_window(delay, window_end)
             continue
-        window_end = await update_overnight.sleep_until_next(delay, handled=handled)
+        window_end = await update_overnight.sleep_until_next(
+            delay, handled=handled, since=checked_from
+        )
 
 
 async def _check_for_updates(self: GatewayOrchestrator) -> None:

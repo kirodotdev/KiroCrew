@@ -493,6 +493,69 @@ class TestFireSlackNudgeGuards:
         orch.sessions.get_or_create.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_plain_tick_rechecks_slack_policy_at_fire_time(self, monkeypatch):
+        """A ``channels`` deny added while Slack stays connected stops a plain tick too."""
+        orch = _slack_nudge_orchestrator()
+        orch.autonudge_svc = MagicMock()
+        orch.autonudge_svc.remove = AsyncMock()
+        permitted = AsyncMock(return_value=False)
+        compose = AsyncMock(side_effect=AssertionError("denied tick composed a nudge"))
+        stream = AsyncMock(side_effect=AssertionError("denied tick reached the provider"))
+        monkeypatch.setattr(gw, "channel_inbound_permitted", permitted)
+        monkeypatch.setattr(gw, "compose_nudge_body", compose)
+        monkeypatch.setattr(gw, "stream_and_collect", stream)
+
+        result = await orch._fire_slack_nudge(_loop())
+
+        # False, not a typed result: the service re-arms a refused plain tick.
+        assert result is False
+        permitted.assert_awaited_once_with("slack")
+        orch.sessions.is_busy.assert_not_called()
+        orch.sessions.get_or_create.assert_not_awaited()
+        orch.slack.post_message.assert_not_awaited()
+        # The loop is kept, so lifting the deny resumes it.
+        orch.autonudge_svc.remove.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_plain_tick_runs_again_once_the_slack_deny_is_lifted(self, monkeypatch, tmp_path):
+        """The real ``channels`` check, on a host profile rewritten between two ticks."""
+        import json
+
+        from kiro_crew.platform import governance_profiles as gp
+
+        def _allow(*channels: str) -> None:
+            (tmp_path / "host.json").write_text(
+                json.dumps(
+                    {
+                        "name": "host",
+                        "bind": {"type": "surface", "id": "host"},
+                        "channels": {"members": {"mode": "allow", "allow": list(channels)}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            gp.reset_store()
+
+        async def _stream_ok(*_a, **_k):
+            return "reply body"
+
+        monkeypatch.setattr(gp, "_PROFILES_DIR", tmp_path)
+        monkeypatch.setattr(gw, "stream_and_collect", _stream_ok)
+        orch = _slack_nudge_orchestrator()
+        loop = _loop()
+        try:
+            _allow("discord")
+            assert await orch._fire_slack_nudge(loop) is False
+            orch.sessions.get_or_create.assert_not_awaited()
+            orch.slack.post_message.assert_not_awaited()
+
+            _allow("discord", "slack")
+            assert await orch._fire_slack_nudge(loop) is True
+            orch.slack.post_message.assert_awaited_once()
+        finally:
+            gp.reset_store()
+
+    @pytest.mark.asyncio
     async def test_slack_stop_during_context_build_never_streams_as_ordinary(self, monkeypatch):
         """A revoked structured claim cannot lose its hook and enter the legacy path."""
         orch = _slack_nudge_orchestrator()

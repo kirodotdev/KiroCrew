@@ -42,13 +42,14 @@ def _claude_event(tool: str | None, kind: str, *, side_read_only: bool):
     """One claude frame pair through the real parser; ``tool=None`` is a frame
     that carries no ``_meta.claudeCode.toolName`` stamp."""
     names: dict = {}
+    raw: dict = {}
     meta = {"claudeCode": {"toolName": tool}} if tool else {}
     _dispatch.parse_session_update(
         {
             "_meta": meta,
             "toolCallId": "toolu_1",
             "sessionUpdate": "tool_call",
-            "rawInput": {},
+            "rawInput": {"file_path": "/work/notes.txt"},
             "status": "pending",
             "title": tool or "call",
             "kind": kind,
@@ -56,6 +57,7 @@ def _claude_event(tool: str | None, kind: str, *, side_read_only: bool):
             "locations": [],
         },
         harness_tool_name_cache=names,
+        raw_params_cache=raw,
     )
     msg = JsonRpcMessage(
         id=0,
@@ -65,7 +67,7 @@ def _claude_event(tool: str | None, kind: str, *, side_read_only: bool):
                 "toolCallId": "toolu_1",
                 "title": tool or "call",
                 "kind": kind,
-                "rawInput": {},
+                "rawInput": {"file_path": "/work/notes.txt"},
             },
             "options": [
                 {"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
@@ -76,6 +78,7 @@ def _claude_event(tool: str | None, kind: str, *, side_read_only: bool):
     event, _ = _dispatch.build_permission_event(
         msg,
         harness_tool_name_cache=names,
+        raw_params_cache=raw,
         harness_backend="claude",
         side_read_only=side_read_only,
     )
@@ -235,14 +238,21 @@ def test_with_the_read_ask_rules_every_read_asks_and_a_denied_path_is_refused_fi
 async def test_each_captured_side_read_gets_a_read_only_decision_and_an_sel_row():
     _, frames = _capture("side-read-ask-live")
     names: dict = {}
+    raw: dict = {}
     events = []
     for frame in frames:
         if frame.get("method") != "session/request_permission":
-            _dispatch.parse_session_update(frame["params"]["update"], harness_tool_name_cache=names)
+            _dispatch.parse_session_update(
+                frame["params"]["update"], harness_tool_name_cache=names, raw_params_cache=raw
+            )
             continue
         msg = JsonRpcMessage(id=frame["id"], method=frame["method"], params=frame["params"])
         event, _ = _dispatch.build_permission_event(
-            msg, harness_tool_name_cache=names, harness_backend="claude", side_read_only=True
+            msg,
+            harness_tool_name_cache=names,
+            raw_params_cache=raw,
+            harness_backend="claude",
+            side_read_only=True,
         )
         events.append(event)
     assert len(events) == 5

@@ -75,7 +75,7 @@ def _resolve_workspace_root(root: Path, *, create: bool = True) -> Path:
         root = _default_workspace_base() / _WORKSPACE_DIR_NAME
     if create:
         try:
-            root.mkdir(parents=True, exist_ok=True)
+            _create_workspace_root(root)
         except (FileExistsError, NotADirectoryError) as exc:
             blocker = _first_non_directory_on_path(root)
             if blocker is None:
@@ -84,6 +84,49 @@ def _resolve_workspace_root(root: Path, *, create: bool = True) -> Path:
                 errno.ENOTDIR, _workspace_blocker_message(root, blocker), str(blocker)
             ) from exc
     return Path(os.path.realpath(str(root)))
+
+
+def _create_workspace_root(root: Path) -> None:
+    """Make sure *root* exists; on Windows a new root outside the profile gets its own list.
+
+    Outside the profile a new folder inherits whatever its parent grants (a secondary
+    NTFS drive gives ``Authenticated Users: Modify``), and the session folders and the
+    outbox made in the root inherit from it. So there the root itself is made by
+    :func:`platform_compat.mkdir_with_user_entry`: on Python 3.12.4 and later its own
+    protected list (SYSTEM, Administrators, its owner and, when a list naming this user
+    can be built, this user) is set in the create call, so no list is written by path
+    afterwards. A FAT or exFAT drive keeps no access list, so a root there is open as
+    before. A root that already exists is left as it is; a root under the profile,
+    the folders above the root and every POSIX root are made as before.
+    """
+    if platform_compat.IS_POSIX:
+        root.mkdir(parents=True, exist_ok=True)
+        return
+    if "\x00" in str(root):  # the Windows create call would stop at the NUL; os.mkdir refuses it
+        raise OSError(errno.EINVAL, "embedded null character in path", str(root))
+    if root.is_dir():  # an existing root keeps its access list
+        return
+    if _is_under_profile(root):
+        root.mkdir(parents=True, exist_ok=True)
+        return
+    # Windows folds ``..`` out of a path before it creates anything; the parent is taken the same way.
+    Path(os.path.normpath(root)).parent.mkdir(parents=True, exist_ok=True)
+    try:
+        platform_compat.mkdir_with_user_entry(root)
+    except OSError:
+        if not root.is_dir():  # as ``Path.mkdir(exist_ok=True)``: the caller names a blocker
+            raise
+
+
+def _is_under_profile(path: Path) -> bool:
+    try:
+        home = os.path.normcase(os.path.realpath(Path.home()))
+    except RuntimeError:  # no profile variable to read: nothing is under it
+        return False
+    try:
+        return os.path.commonpath([home, os.path.normcase(os.path.realpath(path))]) == home
+    except ValueError:  # on another drive
+        return False
 
 
 def _first_non_directory_on_path(root: Path) -> Path | None:
@@ -337,7 +380,7 @@ def config_path() -> Path:
     return config_dir() / "config.json"
 
 
-def read_config_text(path: Path) -> str:
+def read_config_text(path: Path, *, any_depth: bool = False) -> str:
     """The text of ``config.json`` / ``config.local.json``, without a leading BOM.
 
     Both files are hand-edited, and an editor that saves "UTF-8 with BOM" puts a
@@ -349,11 +392,35 @@ def read_config_text(path: Path) -> str:
     pins it); readers of COPIES of them -- the pod seed and export bundles -- and
     ``agent._load_json`` strip the same mark with
     :func:`~kiro_crew.user_json.strip_utf8_bom` directly.
+
+    A file that is not UTF-8 raises :class:`~kiro_crew.config.resolution.ConfigNotUtf8Error`,
+    a ``UnicodeDecodeError`` whose text names the line and the fix. One nested too deep
+    to parse raises ``json.JSONDecodeError`` here, so each reader gives it the answer it
+    has for a damaged file, never a crash. *any_depth* returns that text all the same, for
+    a caller that does not parse it or answers for the depth itself.
     """
-    return strip_utf8_bom(path.read_text(encoding="utf-8"))
+    try:
+        text = strip_utf8_bom(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        # Deferred: test_owner_modules_import_only_downward pins this module's imports.
+        from kiro_crew.config.resolution import ConfigNotUtf8Error
+
+        raise ConfigNotUtf8Error(path, exc) from None
+    return text if any_depth else _refuse_too_deep(text)
 
 
-def read_endorsed_config_text(path: Path) -> str:
+def _refuse_too_deep(text: str) -> str:
+    """*text*, unless it is nested too deep to parse; any other fault is the caller's to find."""
+    try:
+        json.loads(text)
+    except RecursionError:
+        raise json.JSONDecodeError("Nested too deep to read", "", 0) from None
+    except ValueError:
+        pass
+    return text
+
+
+def read_endorsed_config_text(path: Path, *, any_depth: bool = False) -> str:
     """:func:`read_config_text` as the loader reads the file at *path*.
 
     For a reader whose answer feeds sandbox or security enforcement, or the read half
@@ -361,18 +428,19 @@ def read_endorsed_config_text(path: Path) -> str:
     unreadable one reads as its gateway-endorsed copy
     (:func:`~kiro_crew.config.loosening_provenance.reconciled_bytes`), so the reader
     agrees with the load. Any other path, and every path elsewhere, reads exactly as
-    :func:`read_config_text`. Raises ``FileNotFoundError`` when there is neither a file
-    nor a copy to serve.
+    :func:`read_config_text`, *any_depth* included. Raises ``FileNotFoundError`` when there
+    is neither a file nor a copy to serve.
     """
     leaf = loosening_provenance.leaf_for(path)
     if leaf is None:
-        return read_config_text(path)
+        return read_config_text(path, any_depth=any_depth)
     content = loosening_provenance.reconciled_bytes(
-        leaf, path, lambda p: read_config_text(p).encode("utf-8")
+        leaf, path, lambda p: read_config_text(p, any_depth=True).encode("utf-8")
     )
     if content is None:
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
-    return strip_utf8_bom(content.decode("utf-8"))
+    text = strip_utf8_bom(content.decode("utf-8"))
+    return text if any_depth else _refuse_too_deep(text)
 
 
 def read_merged_config_files(*paths: Path, strict: bool = False) -> dict:
@@ -440,7 +508,7 @@ def overlay_entry(*key_path: str) -> tuple[bool, object]:
         node: object = json.loads(
             retry_read_sharing_window(lambda: read_endorsed_config_text(path), path)
         )
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False, None
     for key in key_path[:-1]:
         if not isinstance(node, dict):
@@ -591,6 +659,12 @@ def memory_provider_consent_path() -> Path:
     fails soft to NOT CONSENTED. Respects ``KIROCREW_HOME``.
     """
     return config_dir() / "memory_provider_consent.json"
+
+
+def duplex_voice_choice_path() -> Path:
+    """Return path to duplex_voice_choice.json, a KEYSTONE: the provider the owner picked to
+    hear the microphone (``computer_use.desktop_agent.voice_choice``)."""
+    return config_dir() / "duplex_voice_choice.json"
 
 
 def memory_provider_migrations_dir() -> Path:

@@ -55,7 +55,7 @@ _rw = _load_sibling()
 LANES = {
     "Internal Content Scan": ("fork-internal-content-scan.yml", "internal-content-scan-pr-"),
     "Opus 5.5 Review": ("fork-opus-review.yml", "opus-pr-"),
-    "GPT 6.1 Review": ("fork-gpt-review.yml", "gpt-pr-"),
+    "GPT 6.2 Review": ("fork-gpt-review.yml", "gpt-pr-"),
     "Design Review": ("fork-design-review.yml", "design-pr-"),
     "UX Review": ("fork-ux-review.yml", "ux-pr-"),
     "First Principles Review": ("fork-first-principles-review.yml", "first-principles-pr-"),

@@ -11,6 +11,7 @@ WorkingDirectory=/home/%u
 Restart=always
 RestartSec=10
 LimitCORE=0
+SyslogLevelPrefix=no
 Environment=HOME=/home/%u
 Environment=PATH=/home/%u/.toolbox/bin:/home/%u/.local/bin:/home/%u/.nvm/versions/node/NVM_NODE_VERSION/bin:/usr/local/bin:/usr/bin:/bin
 

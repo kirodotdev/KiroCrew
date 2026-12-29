@@ -149,7 +149,7 @@ Cost:
 - Backend: about one function's worth of change in each of
   `permission_prompt.py` and `tool_approval.py`, and one field on
   `DenyOverrideOffer`. The approve route `_deny_override_answer_refusal`
-  (`dashboard/chat_api/slot_approval.py`) needs no change if the second card is
+  (`dashboard/chat_api/slot_approve.py`) needs no change if the second card is
   a new permission row: it checks the newest row for the request id
   (`is_deny_override_card`) and the row's `request_mid`.
 - Dashboard: one new string on B's card saying the person already allowed A

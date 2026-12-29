@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import ntpath
 import os
 import re
 import secrets
@@ -39,6 +40,7 @@ from kiro_crew.sandbox import (
     published_config_files,
     refused_by_config_save,
     run_limited,
+    scrub_agent_denied_env,
     without_python_env,
     wrap_argv,
 )
@@ -416,6 +418,23 @@ def aws_tool_left_off(name: str, path: str | None = None) -> AwsToolLeftOff | No
     return None
 
 
+def untrusted_aws_bin_dirs() -> frozenset[str]:
+    """The :func:`_aws_bin_dirs` a child's ``PATH`` must not carry, as ``normcase(normpath)``.
+
+    A dir is in it unless the last trust check approved it and no tool in it is refused:
+    the dirs :func:`tool_spawn_env` leaves off. A ``PATH`` built from another source (the
+    owner's login folders, ``cloud/owner_login_path.py``) drops these too, so it cannot put
+    back what the check refused. Touches no filesystem.
+    """
+    refused = {directory for _name, directory in _REFUSED_AWS_BIN_DIRS.copy()}
+    trusted = {original for original, _canonical in _TRUSTED_AWS_BIN_DIRS}
+    return frozenset(
+        os.path.normcase(os.path.normpath(d))
+        for d in _aws_bin_dirs()
+        if d and (d in refused or d not in trusted)
+    )
+
+
 def path_without_aws_bin_dirs() -> str:
     """This process's PATH without the :func:`_aws_bin_dirs` entries: the PATH of a
     gateway started without them."""
@@ -599,19 +618,60 @@ def _aws(args: list[str], profile: str) -> list[str]:
     return cmd
 
 
+# ``wsl.exe`` options that take a value, so the arg after one is never the ``--``.
+_WSL_VALUE_OPTIONS = frozenset(
+    {"-d", "--distribution", "--distribution-id", "-u", "--user", "--cd"}
+)
+# ``wsl.exe`` options that take none and leave the distro's command to come.
+_WSL_FLAG_OPTIONS = frozenset({"--system"})
+
+
+def wsl_exec_argv(argv: list[str]) -> list[str]:
+    """*argv* with a ``wsl.exe`` head's ``--`` as ``-e``, so each argument reaches Linux as given.
+
+    ``wsl.exe -d <distro> -- <command> <args>`` joins what follows ``--`` into one line
+    for ``/bin/bash -c``, so an apostrophe stops the start with a syntax error, ``$HOME``
+    expands and a backslash is dropped. ``-e`` runs the same argument list with no shell.
+    Only a ``--`` that follows the head's own known options, with a command after it, is
+    rewritten; any other shape (a bare command, ``--shell-type``, an option this table
+    does not name) keeps the argv, as does every other head.
+    """
+    if ntpath.basename(argv[0].rstrip(". ")).casefold().removesuffix(".exe") != "wsl":
+        return argv
+    i = 1
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            if i + 1 < len(argv):
+                return [*argv[:i], "-e", *argv[i + 1 :]]
+            return argv
+        if arg in _WSL_VALUE_OPTIONS:
+            i += 2
+        elif arg in _WSL_FLAG_OPTIONS:
+            i += 1
+        else:
+            return argv
+    return argv
+
+
 def aws_spawn_command(sandboxed: list[str]) -> list[str] | WindowsCommandLine:
     """*sandboxed* as the spawn takes it: for a Windows batch-file head, one cmd.exe line.
 
     AWS CLI v1 installs ``aws.cmd``, and CreateProcess runs a ``.cmd`` or ``.bat``
     through ``cmd.exe``, which parses the command line again. Such a head gets the line
     :func:`~kiro_crew.shell_quoting.windows_batch_command_line` writes, for the system
-    ``cmd.exe``, so each argument reaches the CLI as given. Every other head, every other
-    platform, and a host with no system ``cmd.exe`` keep the argv.
+    ``cmd.exe``, so each argument reaches the CLI as given. A ``wsl.exe`` head gets the
+    argv :func:`wsl_exec_argv` writes. Every other head, every other platform, and a host
+    with no system ``cmd.exe`` keep the argv.
     """
-    if IS_WINDOWS and os.path.splitext(sandboxed[0])[1].lower() in _COMSPEC_SCRIPT_EXTENSIONS:
+    # Windows drops trailing dots and spaces from a file name, so "x.cmd." runs as x.cmd.
+    head = sandboxed[0].rstrip(". ")
+    if IS_WINDOWS and os.path.splitext(head)[1].lower() in _COMSPEC_SCRIPT_EXTENSIONS:
         cmd_exe = trusted_system_bin("cmd")
         if cmd_exe:
             return windows_batch_command_line(cmd_exe, sandboxed)
+    if IS_WINDOWS:
+        return wsl_exec_argv(sandboxed)
     return sandboxed
 
 
@@ -700,7 +760,8 @@ def _run_aws_once(
     # other call gets ``DEVNULL``, so no inherited handle is exposed to the CLI or to
     # anything it spawns.
     stdin_arg: Any = subprocess.DEVNULL if stdin_fd is None else stdin_fd
-    env = without_python_env(aws_spawn_env(argv[0]))
+    # The standard tier's launcher keeps the gateway-owned credentials: drop them here.
+    env = scrub_agent_denied_env(without_python_env(aws_spawn_env(argv[0])))
     mark: int | None = None
     fds: tuple[int, ...] = ()
     try:

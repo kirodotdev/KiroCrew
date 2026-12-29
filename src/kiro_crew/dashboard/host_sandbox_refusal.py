@@ -58,6 +58,14 @@ NON_OWNER_TEXT = (
     f"{_PREFIX} This Crew's host can't start chats right now. Ask the Crew's owner to check it."
 )
 
+#: Telegram's and Slack's reply to a message for which this host can start no agent. Fixed
+#: text, as a channel's allowed users need not own the host. It names the log and no
+#: command: which command helps depends on the install, and some installs have none.
+CHANNEL_TEXT = (
+    "⚠ This Crew's host can't start agents, so sending the message again won't help. "
+    "The cause and its fix are in gateway.log, in Kiro Crew's data folder."
+)
+
 #: Row meta keys that may carry the diagnostic: a gateway notice's token and its
 #: interpolation values (the background-start stop row names the last error there).
 _DETAIL_META_KEYS = (GATEWAY_NOTICE_META_KEY, GATEWAY_NOTICE_ARGS_KEY)
@@ -103,6 +111,20 @@ def row_meta(refusal: Any) -> dict[str, object]:
     ):
         meta["retryable"] = True
     return meta
+
+
+def channel_text(exc: BaseException) -> str | None:
+    """:data:`CHANNEL_TEXT` when *exc* is this host refusing every agent, else None.
+
+    None too for a momentary refusal, which a retry can clear, and for
+    ``AcpSandboxInitFailed``, where the agent's own sandbox can be what failed.
+    """
+    from kiro_crew.sandbox import SandboxUnavailableError
+
+    refusal = host_sandbox_refusal(exc)
+    if not isinstance(refusal, SandboxUnavailableError) or row_meta(refusal).get("retryable"):
+        return None
+    return CHANNEL_TEXT
 
 
 def row_text(text: str) -> str:

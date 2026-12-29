@@ -77,8 +77,11 @@ _MAX_HELPER_RESPAWNS = 3
 # interpolated absolute `sleep` are likewise fixed so systemd-inhibit's child and
 # the PID-watch loop resolve nothing through PATH (`kill` is a POSIX sh builtin).
 _CAFFEINATE_PATHS = ("/usr/bin/caffeinate",)
-_SYSTEMD_INHIBIT_PATHS = ("/usr/bin/systemd-inhibit", "/bin/systemd-inhibit")
-_SLEEP_PATHS = ("/usr/bin/sleep", "/bin/sleep")
+# The folders of the shared trusted lookup: on NixOS both tools are in the last one alone.
+_SYSTEMD_INHIBIT_PATHS = tuple(
+    f"{folder}/systemd-inhibit" for folder in platform_compat._TRUSTED_SYSTEM_BIN_DIRS
+)
+_SLEEP_PATHS = tuple(f"{folder}/sleep" for folder in platform_compat._TRUSTED_SYSTEM_BIN_DIRS)
 _SH_PATH = "/bin/sh"
 
 

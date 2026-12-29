@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
-import { readAfterRenewal } from '../api/readAfterRenewal'
+import { readQueryAfterRenewal } from '../api/readAfterRenewal'
 
 /**
  * The phone-connect methods this deployment offers, as
@@ -13,8 +13,9 @@ export function useMobileConnectMethods() {
   return useQuery({
     queryKey: ['mobile-connect-methods'],
     // No retry, so a read refused at a lapsed sign-in would offer nothing until
-    // the window next gets focus: it is read once more after the renewal.
-    queryFn: () => readAfterRenewal(() => api.mobileConnectMethods()),
+    // the window next gets focus: it is read once more after the renewal, also
+    // one that answers after the read stopped waiting on it.
+    queryFn: context => readQueryAfterRenewal(context, () => api.mobileConnectMethods()),
     staleTime: 5 * 60_000,
     retry: false,
   })

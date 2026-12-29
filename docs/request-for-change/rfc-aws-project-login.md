@@ -76,7 +76,7 @@ checked is written "not confirmed".
 | The Terminal panel is the owner's own login shell on the gateway host, owner-only. | `api_terminal_ws` in `src/kiro_crew/dashboard/handlers/terminal.py`; the `require_owner_dashboard_request(request, "terminal.session.create")` check in `src/kiro_crew/dashboard/handlers/terminal_routes.py` |
 | Kiro's own CLI sign-in already ships as such a button: "the way in that needs no typing". | `useKiroCliSignInInTerminal` and `useKiroCliCanRunHere` in `website/src/components/KiroCliSignInInTerminal.tsx` |
 | An agent can hand a command as a ```` ```run-yourself ```` fence; an assistant turn in the dashboard draws a card with Run in terminal and Copy. | `RUN_YOURSELF_LANG` and its comment in `website/src/components/RunYourselfCard.tsx` |
-| The first use of each AWS account and role through `aws_access` waits for a person in every approval mode; one yes covers every chat until restart. A credential with no end time is refused. | the tool description in `src/kiro_crew/mcp_tools/catalog/aws_access.py`; the `Expiration` check in `credentials` in `resolve.py` |
+| The first use of each AWS account and role through `aws_access` waits for a person, or takes the chat's Trust or YOLO for that chat alone; a person's yes covers every chat until restart. A credential with no end time is refused. | the tool description in `src/kiro_crew/mcp_tools/catalog/aws_access.py`; the `Expiration` check in `credentials` in `resolve.py` |
 | The cloud installer pins AWS CLI 2.34.0, new enough for `aws login`. | `AWSCLI_VERSION` in `packaging/pins/aws-tools.env` |
 | Nothing in the tree mentions `aws login`, `login_session` or the new AWS experience. | `git grep -i` at `25b1696aef`, outside built assets |
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import signal
 import stat
 import sys
@@ -26,9 +27,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from conftest import requires_symlinks
-from kiro_crew import atomic_write, kept_grants, kept_yolo
+from kiro_crew import atomic_write, kept_grants, kept_yolo, platform_compat
 from kiro_crew import safety_override as so
-from kiro_crew import safety_override_grant as so_grant
 from kiro_crew.dashboard import token_secret
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until
@@ -431,7 +431,7 @@ class TestYoloIsKept:
         wall, mono = deadline - 1234.0, 5000.0
         clock = SimpleNamespace(time=lambda: wall, monotonic=lambda: mono)
         monkeypatch.setattr(kept_yolo, "time", clock)
-        monkeypatch.setattr(so_grant, "time", clock)
+        monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
         kept = _boot_and_arm()
         assert kept is not None and kept.source == "dashboard"
         override = so.safety_override()
@@ -454,7 +454,7 @@ class TestYoloIsKept:
         _new_process()
         clock = SimpleNamespace(time=lambda: deadline - 1234.0, monotonic=lambda: 5000.0)
         monkeypatch.setattr(kept_yolo, "time", clock)
-        monkeypatch.setattr(so_grant, "time", clock)
+        monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
         state = MagicMock()
         await _notify_restart_dropped_grant(state)
         [note] = state.notify.call_args_list
@@ -535,7 +535,7 @@ class TestYoloIsKept:
         # then see the same instant.
         clock = ManualClock(start=time.time(), monotonic_start=_SHORT_UPTIME)
         clock.install(monkeypatch, kept_yolo)
-        clock.install(monkeypatch, so_grant)
+        monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
         body = _yolo_body(home)
         body["activated_at"] = clock.time() - 50 * 60
         kept_grants.write_record(kept_grants.YOLO_RECORD, "yolo", body)
@@ -831,3 +831,207 @@ class TestTheAgentCannotReachIt:
         crew = Path.home() / ".kiro" / "crew" / kept_grants.KEPT_GRANTS_LEAF
         assert security.is_sensitive_path(str(crew / kept_grants.YOLO_RECORD))
         assert security.is_sensitive_path(str(crew / kept_grants.USER_STOP_FILE))
+
+
+class _Held:
+    """A record rename or unlink that fails like a file another process holds open.
+
+    The first *times* tries on the record raise ``PermissionError`` (*code* EACCES,
+    which is what ``OSError`` builds for it; another *code* is no hold); kept-grants
+    sleeps on this thread are recorded, not slept, with whether *lock* (when given)
+    was held then.
+    """
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        lock: threading.Lock | None = None,
+        *,
+        times: int,
+        winerror: int = 32,
+        windows: bool = True,
+        code: int = errno.EACCES,
+    ) -> None:
+        self.events: list[str] = []
+        self.slept_locked: list[bool] = []
+        me = threading.get_ident()
+        real_replace, real_unlink, real_sleep = os.replace, Path.unlink, time.sleep
+
+        def _refuse(what: str) -> None:
+            self.events.append(what)
+            assert lock is None or lock.locked()
+            if self.events.count(what) <= times:
+                exc = OSError(code, "held by another process")
+                exc.winerror = winerror
+                raise exc
+
+        def _replace(src, dst) -> None:
+            if Path(dst).name == "x.json":
+                _refuse("rename")
+            real_replace(src, dst)
+
+        def _unlink(path: Path, missing_ok: bool = False) -> None:
+            if path.name in ("x.json", kept_grants.MIGRATION_RECORD):
+                _refuse("unlink")
+            real_unlink(path, missing_ok=missing_ok)
+
+        def _sleep(seconds: float) -> None:
+            if threading.get_ident() != me:
+                real_sleep(seconds)
+                return
+            assert seconds == kept_grants._HELD_PAUSE_S
+            self.slept_locked.append(lock is not None and lock.locked())
+
+        class _Time:
+            sleep = staticmethod(_sleep)
+
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+        monkeypatch.setattr(os, "replace", _replace)
+        monkeypatch.setattr(Path, "unlink", _unlink)
+        monkeypatch.setattr(kept_grants, "time", _Time())
+
+
+class TestARecordAnotherProcessHoldsOpenOnWindows:
+    """A scanner or an indexer holding a record for a moment fails the rename or the
+    unlink on Windows. The commit tries again, with the lock let go while it waits."""
+
+    def _commit(self, lock, body, still=lambda: True, published=None):
+        def _still() -> bool:
+            assert lock.locked()
+            return still()
+
+        return kept_grants.commit_then_publish(
+            "x.json",
+            "chats",
+            lambda: body,
+            lock=lock,
+            still=_still,
+            publish=None if published is None else lambda: published.append(1),
+        )
+
+    @pytest.mark.parametrize("winerror", [32, 5])
+    @pytest.mark.parametrize("times", [1, 3, 9])
+    def test_a_short_hold_on_the_rename_is_waited_out(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, winerror: int, times: int
+    ) -> None:
+        lock = threading.Lock()
+        assert self._commit(lock, {"a": 1}) is True
+        held = _Held(monkeypatch, lock, times=times, winerror=winerror)
+        published: list[int] = []
+        assert self._commit(lock, {"a": 2}, published=published) is True
+        assert published == [1]
+        assert kept_grants.read_record("x.json", "chats") == {"a": 2}
+        assert held.events == ["rename"] * (times + 1)
+        # Never slept with the lock held: a reader of memory does not wait behind it.
+        assert held.slept_locked == [False] * times
+        directory = home / kept_grants.KEPT_GRANTS_LEAF
+        assert sorted(p.name for p in directory.iterdir()) == ["x.json"]
+
+    def test_a_short_hold_on_the_unlink_is_waited_out(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lock = threading.Lock()
+        assert self._commit(lock, {"a": 1}) is True
+        held = _Held(monkeypatch, lock, times=2)
+        assert self._commit(lock, None) is True
+        assert not _record_path(home, "x.json").exists()
+        assert held.events == ["unlink"] * 3
+        assert held.slept_locked == [False, False]
+
+    def test_a_cancelled_yolo_move_does_not_come_back_after_a_short_hold(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard import yolo_migration
+
+        yolo_migration._reset_for_tests()
+        try:
+            assert yolo_migration.mark("test") is True
+            held = _Held(monkeypatch, times=1)
+            assert yolo_migration.cancel() is True
+            assert held.events == ["unlink", "unlink"]
+            assert len(held.slept_locked) == 1
+            assert not _record_path(home, kept_grants.MIGRATION_RECORD).exists()
+            yolo_migration._reset_for_tests()  # a restart reads the record again
+            assert yolo_migration.pending() is False
+        finally:
+            yolo_migration._reset_for_tests()
+
+    def test_a_hold_that_outlasts_the_tries_refuses_the_change(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        lock = threading.Lock()
+        assert self._commit(lock, {"a": 1}) is True
+        held = _Held(monkeypatch, lock, times=10**6)
+        published: list[int] = []
+        with caplog.at_level("WARNING", logger="kiro_crew.kept_grants"):
+            assert self._commit(lock, {"a": 2, "wider": True}, published=published) is False
+        # Fails closed: nothing published, and the record still holds the old grant.
+        assert published == []
+        assert kept_grants.read_record("x.json", "chats") == {"a": 1}
+        assert held.events == ["rename"] * kept_grants._HELD_TRIES
+        assert held.slept_locked == [False] * (kept_grants._HELD_TRIES - 1)
+        mine = [r.getMessage() for r in caplog.records if r.name == kept_grants.logger.name]
+        assert mine == ["kept grants: could not commit x.json"]
+
+    def test_a_change_that_went_stale_during_the_wait_never_lands(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lock = threading.Lock()
+        assert self._commit(lock, {"a": 1}) is True
+        held = _Held(monkeypatch, lock, times=10**6)
+        # Current for the body read and the first try, stale from the second try on.
+        answers = iter([True, True])
+        published: list[int] = []
+        outcome = self._commit(
+            lock, {"a": 2}, still=lambda: next(answers, False), published=published
+        )
+        assert outcome is kept_grants.STALE
+        assert published == []
+        assert held.events == ["rename"]  # *still* is asked before every try
+        assert kept_grants.read_record("x.json", "chats") == {"a": 1}
+        directory = home / kept_grants.KEPT_GRANTS_LEAF
+        assert sorted(p.name for p in directory.iterdir()) == ["x.json"]
+
+    @pytest.mark.parametrize("case", ["posix", "event_loop", "not_a_hold"])
+    def test_one_try_and_no_sleep_where_main_had_one(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, case: str
+    ) -> None:
+        import asyncio
+
+        lock = threading.Lock()
+        assert self._commit(lock, {"a": 1}) is True
+        held = _Held(
+            monkeypatch,
+            lock,
+            times=1,
+            windows=case != "posix",
+            code=errno.EIO if case == "not_a_hold" else errno.EACCES,
+        )
+        if case == "event_loop":
+
+            async def _on_the_loop() -> bool | None:
+                return self._commit(lock, {"a": 2})
+
+            outcome = asyncio.run(_on_the_loop())
+        else:
+            outcome = self._commit(lock, {"a": 2})
+        assert outcome is False
+        assert held.events == ["rename"]
+        assert held.slept_locked == []
+        assert kept_grants.read_record("x.json", "chats") == {"a": 1}
+
+    def test_removing_a_file_that_is_not_there_logs_nothing(
+        self,
+        home: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        with caplog.at_level("DEBUG", logger="kiro_crew.kept_grants"):
+            kept_grants._remove(_record_path(home, "absent.json"))
+            assert kept_grants.remove_record("absent.json") is True
+            assert kept_grants.commit_then_publish(
+                "absent.json", "chats", lambda: None, lock=threading.Lock(), still=lambda: True
+            )
+        assert [r for r in caplog.records if r.name == kept_grants.logger.name] == []

@@ -1,0 +1,2 @@
++2
+_WRITE_PROTECTED_HOME_PATHS in paths_lists.py gains the deployed-hosts leaf (and its one-line reason), so the file-edit gate refuses the record of CloudFront hosts a webapp card may frame, which the sandbox already mounts read-only.

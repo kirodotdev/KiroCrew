@@ -202,7 +202,7 @@ def boundary_policy_document() -> dict[str, Any]:
 
 
 def _drive_statements() -> list[dict[str, Any]]:
-    """The AWS Control drive's own least-privilege statement set.
+    """The least-privilege statement set of an app's S3 drive (``ctx.aws_profiles.drive_policy``).
 
     Scope discipline mirrors the deploy tiers: bucket + object grants are
     pinned to the ``kirocrew-drive-*`` naming scheme the engine creates and
@@ -285,7 +285,7 @@ def policy_document(*, include_custom_domain: bool = False, tier: str = "static"
       - static (default): S3, CloudFront, CloudFormation on the base stack.
       - fullstack: adds scoped Lambda, API Gateway, DynamoDB, IAM PassRole
         for kirocrew-deploy-app-* stacks, and CloudFront invalidation.
-      - drive: a SELF-CONTAINED statement set for the AWS Control drive —
+      - drive: a SELF-CONTAINED statement set for an app's S3 drive —
         S3 on kirocrew-drive-* buckets only, tag discovery, identity, and
         Cost Explorer reads. Returned alone (no deploy-web statements): a
         drive user who never publishes a site should paste nothing wider.

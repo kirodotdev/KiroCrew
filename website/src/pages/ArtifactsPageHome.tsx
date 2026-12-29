@@ -82,8 +82,8 @@ function StarToggle({ a, busy, onToggle }: { a: Artifact; busy: boolean; onToggl
 
 /** Pop-out and remove behind one "⋯" trigger, so a card's row holds two
  *  controls (this and the star). Home leaves it off; the library grid (All
- *  artifacts, a folder) passes `onDelete`. */
-function CardActions({ a, onDelete, deleting }: { a: Artifact; onDelete: (a: Artifact) => void; deleting: boolean }) {
+ *  artifacts, a folder) shows it, without Remove where `onDelete` is absent. */
+function CardActions({ a, onDelete, deleting }: { a: Artifact; onDelete?: (a: Artifact) => void; deleting: boolean }) {
   return (
     // `relative z-10` lifts the trigger above the card's open button.
     <div className="relative z-10 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 has-[[data-state=open]]:opacity-100 transition-opacity">
@@ -103,9 +103,11 @@ function CardActions({ a, onDelete, deleting }: { a: Artifact; onDelete: (a: Art
             <ExternalLink size={13} className="text-muted shrink-0" /> {i18nT('pages.artifactsPage.pop_out_to_window')}
           </DropdownMenuItem>
           <ArtifactActionMenuItems artifact={a} surface="list" />
-          <DropdownMenuItem onSelect={() => { if (!deleting) onDelete(a) }}>
-            <X size={13} className="text-danger shrink-0" /> {i18nT('pages.artifactsPage.remove_from_library')}
-          </DropdownMenuItem>
+          {onDelete && (
+            <DropdownMenuItem onSelect={() => { if (!deleting) onDelete(a) }}>
+              <X size={13} className="text-danger shrink-0" /> {i18nT('pages.artifactsPage.remove_from_library')}
+            </DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
@@ -115,12 +117,14 @@ function CardActions({ a, onDelete, deleting }: { a: Artifact; onDelete: (a: Art
 /** One artifact as a same-size card: a preview cropped to a fixed height, then
  *  its name and one meta line. Home and the library grid share it, so every
  *  card on the page has the same shape and a row scans straight across. */
-export function ArtifactCard({ a, meta, output, h, onDelete, deletingSlug }: {
+export function ArtifactCard({ a, meta, output, h, menu = false, onDelete, deletingSlug }: {
   a: Artifact
   meta: string
   /** Dashed border: an output the sweep could still take. */
   output: boolean
   h: HomeHandlers
+  /** Show the pop-out and remove menu. */
+  menu?: boolean
   onDelete?: (a: Artifact) => void
   deletingSlug?: string | null
 }) {
@@ -168,7 +172,7 @@ export function ArtifactCard({ a, meta, output, h, onDelete, deletingSlug }: {
               )}
             </div>
             {/* Home's card has no menu; it gets one only when an edition adds actions. */}
-            {onDelete
+            {menu
               ? <CardActions a={a} onDelete={onDelete} deleting={deletingSlug === a.slug} />
               : <ArtifactActionsMenu artifact={a} />}
             <StarToggle a={a} busy={h.pinningSlug === a.slug} onToggle={h.onTogglePin} />
@@ -185,7 +189,7 @@ export function ArtifactCardGrid({ artifacts, folders, h, onDelete, deletingSlug
   artifacts: Artifact[]
   folders: ArtifactFolder[]
   h: HomeHandlers
-  onDelete: (a: Artifact) => void
+  onDelete?: (a: Artifact) => void
   deletingSlug: string | null
 }) {
   const folderNames = useMemo(() => new Map(folders.map((f) => [f.id, f.name])), [folders])
@@ -198,6 +202,7 @@ export function ArtifactCardGrid({ artifacts, folders, h, onDelete, deletingSlug
           meta={artifactMeta(a, folderNames)}
           output={!!a.sweepable}
           h={h}
+          menu
           onDelete={onDelete}
           deletingSlug={deletingSlug}
         />

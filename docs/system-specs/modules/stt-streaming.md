@@ -131,7 +131,7 @@ New work goes to the owner of its responsibility:
 
 | Owner | Owns |
 |---|---|
-| `transcribe_ffmpeg` | the decoder's execution path: resolving the executable to run (bundled image, fixed system directories, store), the authenticated private snapshot it runs from, the spawn, the exit description, the reap and the temporary-output cleanup |
+| `transcribe_ffmpeg` | the decoder's execution path: resolving the executable to run (bundled image, fixed system directories, store), the authenticated private snapshot it runs from, the spawn (with an empty stdin unless the caller names one), the exit description, the reap and the temporary-output cleanup |
 | `transcribe_aws` | the `transcribe` provider: its client-library availability, the profile credential resolver, the streaming transcription and the custom-vocabulary listing |
 | `transcribe_local` | the on-device providers: the `local` recogniser's WAV read, transcode and language, and the `apple` lane |
 
@@ -197,7 +197,8 @@ A Codex session's `error` event keeps its own code when that code is in
 `stt.codex.SESSION_ERROR_CODES`, the seven `stt_codex_*` codes the dashboard has
 text for. `run_codex_session` passes them to `_drive_helper_session` as
 `relayed_codes`. A registered provider keeps the shorter
-`stt_stream.RELAYED_SESSION_ERROR_CODES` list.
+`stt_stream.RELAYED_SESSION_ERROR_CODES` list and
+`stt_provider_unavailable` ("A provider that cannot run now").
 Recorded clips use the same connection, are limited to 300 seconds, and fail
 loudly over that cap. The shared decoder takes an optional shorter bound without
 loading the local recognizer. WebRTC input is paced 16 kHz mono PCM16 in 20 ms
@@ -684,9 +685,12 @@ After the three gates, each provider has its own precondition and failure frame:
   (Transcribe) or turning voice off first, and the source build only for a pip
   install.
   The model remains an explicit one-click download, and first dictation can join
-  the same transfer. Source/PyPI installs can still add the `voice` extra without
-  a gateway restart. What cannot be fixed by waiting arrives as an `error` frame
+  the same transfer. Turning voice on in Settings starts it too, and the Status
+  badge there reads "ready" only with the selected catalog model on disk.
+  Source/PyPI installs can still add the `voice` extra without a gateway restart.
+  What cannot be fixed by waiting arrives as an `error` frame
   carrying `stt_extra_missing`, `stt_no_wheel_for_platform`, `stt_import_failed`,
+  `stt_custom_model_unusable` (the user's own model file was refused or did not load),
   or one of the preflight's `stt_unsupported_cpu`, `stt_load_crashed` and
   `stt_native_probe_crashed` ([Native preflight and the load fuse](#native-preflight-and-the-load-fuse)).
   The detail of `stt_extra_missing` and `stt_no_wheel_for_platform`, which
@@ -924,9 +928,12 @@ model to detect the spoken language. `SttConfig.language_code` keeps that stored
 preference through provider changes and unrelated configuration saves, including
 theme changes. Apple and Transcribe require an explicit locale, so their batch and
 streaming calls and the STT settings response use `effective_language_code`, which
-resolves `auto` to `en-US` only for those providers. Switching back to local restores
+resolves `auto` to `en-US` for them. Switching back to local restores
 automatic detection. Explicit choices such as `en-US` and `zh-CN` remain unchanged
-in both storage and recognition; only the local provider offers `auto` in its picker.
+in both storage and recognition. The picker offers `auto` for the local provider
+("Detect language automatically") and for a registered one ("Auto"): what an unset
+language means there is that provider's to decide, so the response serves the stored
+`auto` rather than a locale nobody chose (`core_stt_settings._offers_auto`).
 
 **The final.** One decode of the entire buffer, so the text that reaches the
 message box has the full context the model would have had if it had never been
@@ -942,6 +949,29 @@ to latch the detector, so any other text is kept; a filler the detector heard sp
 or one in a session's first utterance, is kept too. The accepted residual is a lone
 filler really said after a noise-gated pause. `test/test_stt_session.py` pins each
 condition.
+
+A recording with nothing said in it at all, quiet-room noise near -60 dBFS for many
+seconds, clears the same floor, and whisper turns it into an invented sentence of any
+length, so no text rule can catch it. So before the final decode of any utterance,
+the first too, whose detector never latched speech, `stt.session._holds_speech`
+judges the audio itself: its quiet floor is the 10th percentile of the energies of
+every frame but exact zeros, so a microphone warming up does not stand in for the room,
+and the faint background of a low-gain one, below `ABSOLUTE_SILENCE_DB`, still does.
+The recording holds speech when `MIN_SPEECH_EVIDENCE_FRAMES` frames clear that floor,
+held no lower than `ABSOLUTE_SILENCE_DB`, by `SPEECH_MARGIN_DB`, or as many in a row are
+above `ABSOLUTE_SILENCE_DB` and clear the floor itself by the lower `SUSTAINED_RISE_DB`.
+The second rule keeps a quiet word that never reaches the detector's margin; steady
+noise does not stay that far above its own floor. Under `MIN_DECODE_SECS` of nonzero
+frames may be nothing but a word between noise-gated zeros, which would be its own
+floor, so there the first rule uses the percentile of every frame. If neither rule
+holds, the final is empty and no decode runs. The floor is the whole recording's, not
+the streaming detector's, so a word too short to latch the detector, or one whose first
+frame seeded its floor, still has frames above it. One click is a single frame and does
+not count. A recording under `MIN_DECODE_SECS` is always decoded, since too few frames
+tell a floor from a word. The accepted residual is speech with no quieter frame in
+it at all, such as a hum that starts with the recording and is held to its end, and
+a word that rises less than `SUSTAINED_RISE_DB` above the room. Noise that swells,
+such as deep rumble, can still pass and be decoded.
 
 Both batch and final recognition retry an empty decode only when the resident
 model key changed. Silence does not pay for the same inference twice; all-zero
@@ -1163,7 +1193,8 @@ an alternating one. A gateway killed from outside mid-load (`SIGKILL`, power los
 trips it too; that is the false positive, and it is accepted because a load takes
 0.1-7 s and the message says exactly what to do.
 
-The fuse must arm or the load does not run. `write_load_marker` raises `OSError` when
+The fuse must arm or the load does not run. `write_load_marker` raises `LoadMarkerError`
+(an `OSError`; the code is `stt_import_failed`, for the user's own model file too) when
 the models directory will not take the marker (read-only, full), and the raise happens
 BEFORE the native call, so `ensure_loaded` reports it as a failed load naming the path
 and the gateway stays up with speech unavailable. The alternative -- a best-effort
@@ -1173,9 +1204,12 @@ the fuse exists to break; a directory that cannot take a small file cannot take 
 model download either, so the cost falls only on a host that already could not use
 speech.
 
-`WhisperEngine.capabilities()` is gated on the same verdict, because reading the build
-is itself a native call. On a refused host the status endpoint's acceleration block
-comes from the child's copy of the feature string, or reads `unknown`.
+`WhisperEngine.capabilities()` reads the build only through the same verdict, never in
+the gateway process: reading the build is itself a native call, and it holds the GIL
+until it returns, so a stall there (Metal device init on macOS) would freeze every
+thread past every timeout. The acceleration block is parsed from the child's copy of
+the feature string; a refused host, or a child that timed out or exited with an error,
+leaves that copy empty and reads `unknown`.
 
 **Deliberately not a worker process.** Running the recogniser in its own process would
 also survive a fault mid-decode, but it means shipping PCM frames, partial results and
@@ -1463,8 +1497,9 @@ Five properties, each with a test:
   later or does not arrive at all.
 - **Never changes a WORD.** The load-bearing guard, and the length band alone was not
   it. A reply is accepted only when its letters and digits, lowercased, are identical
-  to the original's; the 0.6-1.8x length band is kept merely to bound the comparison
-  on a pathological reply. A length check by itself admits every substitution of a
+  to the original's (here `İ` is the same letter as `i`, never as `I`, and an `ı` may
+  come back as `I`, its Turkish capital); the 0.6-1.8x length band is kept for a reply that keeps every
+  word and piles up marks around them. A length check by itself admits every substitution of a
   similar length, which is every meaning-changing rewrite there is: `deploy to
   staging` comes back as `deploy to production`, passes, and lands in the composer of
   a user who is by definition not watching the text appear.
@@ -1511,27 +1546,27 @@ Five properties, each with a test:
   and a number is accepted for the same typographic reason a space before Latin text
   is, while `abc123` as `abc 123` is not.
 
-  The content check underneath all of that discards NOTHING, and that is deliberate.
-  Every check built on normalising both sides and comparing the remainder has to decide
-  what to drop, and whatever it drops becomes a class the model may change unobserved:
-  the same guard successively missed symbols (`hello` -> `hello 🚀`), combining marks
+  The content check underneath all of that leaves out punctuation and whitespace and
+  NOTHING else, and that is deliberate. Whatever else it dropped would become a class
+  the model may change unobserved: symbols (`hello` -> `hello 🚀`), combining marks
   (`कि` -> `क.`) and a symbol RELOCATED rather than added (`$100 fee` -> `100$ fee`,
-  same letters, same symbol, same divisions). So the two strings are case-folded and
-  ALIGNED instead, and every span that is not common to both must consist purely of
-  punctuation or whitespace. That one rule covers words changed, added, removed or
+  same letters, same symbol, same divisions). So punctuation and
+  whitespace are left out of the two strings, and everything that remains must be equal
+  but for its case, in order. The check runs on the gateway's event loop, so its cost has to stay linear in
+  the two lengths: aligning the strings with `difflib` is quadratic on text that repeats
+  a few words. That one rule covers words changed, added, removed or
   reordered, symbols and control codes inserted, deleted or moved, and combining marks
   stripped -- the only characters exempt from the comparison are the ones the feature
   exists to change. Whitespace is tested with `str.isspace` rather than by category,
   because a newline and a tab are control characters and are ordinary separators here.
   The division rules still stand on top of it: deleting a space IS deleting
-  whitespace, so where the words divide needs its own rule. The 0.6-1.8x length band
-  runs first, which bounds the alignment's cost on a pathological reply.
+  whitespace, so where the words divide needs its own rule.
 
   `GET /api/stt/status` skips the acceleration probe unless the local provider is BOTH
-  selected and enabled. Reading it calls `whisper_print_system_info()`, which on macOS
-  runs `ggml_metal_device_init` -- +31.8 MB resident held for the process lifetime and
-  a one-off 6.4 s library build on a cold cache -- so an operator who turned voice off
-  would otherwise pay that for one visit to Settings. The `backend` block is ABSENT
+  selected and enabled. Reading it runs the preflight child, whose
+  `whisper_print_system_info()` on macOS runs `ggml_metal_device_init` and a one-off
+  6.4 s library build on a cold cache, so an operator who turned voice off would
+  otherwise pay that for one visit to Settings. The `backend` block is ABSENT
   rather than null in that case, so the panel renders nothing instead of an unknown.
 
   The PROMPT is narrow for the same reason. Asking a model to fix "words the recogniser
@@ -1822,7 +1857,7 @@ not pull model weights".
 
 The catalog is not the whole set. `stt.model` also accepts `custom`, which runs a file the user has already put in the models directory: `stt.custom_model_path` names it and `stt.custom_model_sha256` pins it. Nothing is downloaded for it.
 
-- The path must resolve, symlinks followed, to a regular file strictly inside `models_dir()`. Any `..` component, an absolute path elsewhere, a symlink out of the directory, a catalog file name (the catalog download deletes or overwrites a file there) and a `.part` staging file are refused by `models.custom_model_file`, which returns the real path the engine then loads, and which runs when `PUT /api/config/stt` saves the field and again on every load.
+- The path must resolve, symlinks followed, to a regular file strictly inside `models_dir()`. Any `..` component, an absolute path elsewhere, a symlink out of the directory, a catalog file name (the catalog download deletes or overwrites a file there), a `.part` staging file and a file without the first bytes of a Whisper model are refused by `models.custom_model_file`, which returns the real path the engine then loads, and which runs when `PUT /api/config/stt` saves the field and again on every load.
 - The file is hashed on every load and refused on a mismatch, like a catalog file. A refused custom file is left in place, because it is the user's own file.
 - The catalog's seal checks apply too, and refuse the load with a `failed` status flagged `refused`: `models` and the whisper folder must be real directories (`sandbox.require_real_model_path`), so the resolved file sits under the read-only seal, and the hash is the same one-descriptor check (`_sha256_verified_file`), so a second hard link, a symlinked leaf or a change during the read refuses it. A link below the folder is followed and must stay inside it.
 - A half-configured pair degrades to the default model with a warning. A complete pair whose file is missing does NOT degrade: it fails at load with the reason in `ModelStore.status_for("custom")` (and in `ModelStore.status` unless another model is downloading), so a different model is never run in its place without a word.
@@ -1978,7 +2013,8 @@ A composed edition can add STT providers through the `speech` slot on `PlatformC
 - **Streaming.** A registered provider joins the streaming grant only when its `streaming` attribute is true. Positive membership stays the rule.
 - **A session limit the backend owns.** A streaming provider whose backend decides how long one session runs may set the optional `owns_session_limit = True` (`speech_providers.owns_session_limit`; exactly `True` only, as for `streaming`). Core then arms no deadline for its sessions and its `ready` frame carries no `max_duration_ms`, so the backend's limit is the only one and can change without a client release. When the backend ends a session at its limit, the provider emits an `error` event with `code: "stt_max_duration_exceeded"` after any trailing `final`. Core relays that code, so the dashboard shows its length-limit message, and audits the end as `timeout`, as it does its own cap. Such a provider must bound its own I/O (connect and read timeouts), because no core deadline will end a session whose backend stops answering. Without the attribute, `_MAX_STREAM_DURATION_SECS` applies, as it does to the built-in providers.
 - **A provider that reads only PCM WAV.** `transcribe_file` gets the clip as it was recorded: webm from the dashboard, ogg/Opus from Slack. A provider that reads only 16 kHz mono 16-bit PCM WAV may set the optional `needs_pcm_wav = True` (`speech_providers.needs_pcm_wav`; exactly `True` only). `transcribe_audio` then passes a clip already in that form unchanged and converts any other one into a temporary WAV with the decoder the built-in providers use (`_registered_clip`, through `_extract_segment`), which it removes after the call. The copy is bounded at `_MAX_AUDIO_SECS` plus one second, and a longer clip is refused rather than cut short. No decoder, a clip whose suffix the decoder pins to no demuxer (`_DEMUXER_BY_SUFFIX`; it is never converted, since a sniffed playlist would open the files it names), a failed decode or an over-length clip returns None without calling the provider, so the user sees the usual transcription failure: `batch_duration_cap_secs` stays None for a registered provider, so no caller probes the length up front and an over-length clip gets that failure, not the too-long message. Without the attribute, the provider gets the clip unchanged.
-- **Error codes a session may relay.** An `error` event's `code` reaches the client only when it is in `stt_stream.RELAYED_SESSION_ERROR_CODES`, today `stt_max_duration_exceeded` alone. Any other code, or none, is sent as `stt_session_failed`, so a provider can name a condition the dashboard already renders but cannot invent one it has no text for.
+- **Error codes a session may relay.** An `error` event's `code` reaches the client only when it is in `stt_stream.RELAYED_SESSION_ERROR_CODES`, today `stt_max_duration_exceeded` alone, or is `stt_provider_unavailable` (below). Any other code, or none, is sent as `stt_session_failed`, so a provider can name a condition the dashboard already renders but cannot invent one it has no text for.
+- **A provider that cannot run now.** The dashboard shows the provider's own reason at the first failure and, after it, the sentence Settings shows under the provider's row (`speechProviderRefusal`). It arrives as `stt_provider_unavailable`, with the reason as `message` (empty when there is none: the page then says its own sentence) and what to sign in to as `account`. When a registered session's `start()` answers a reason, or its `feed()` takes no more audio, core asks the provider's `check()` once (`speech_providers.check_status`, bounded): an answered "not available" gives the two, and a provider that can run, or whose check timed out or raised, keeps `stt_session_failed`. A live session that loses its sign-in emits an `error` event with that code and gives the two itself, each cut to one short line; core asks nothing then. No judgment of the words said so far goes out while core asks after a refused `feed()`. An event that goes out before core's own frame stands alone, and none follows core's. Such a provider makes its `check()` say the same first, so Settings agrees.
 
 ### The capability `providers` list
 

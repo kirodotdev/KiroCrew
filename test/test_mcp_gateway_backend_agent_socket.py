@@ -25,6 +25,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import os
@@ -249,32 +250,20 @@ def test_a_lineage_without_a_socket_carries_an_empty_marker(
     assert platform_compat.kept_for_reexec()[_MARKER] == ""
 
 
-def test_cli_records_before_the_platform_boots() -> None:
-    """``cli.main`` records the socket for ``gateway`` before ``boot_platform`` runs,
-    so no companion code can have repointed ``SSH_AUTH_SOCK`` yet."""
-    import kiro_crew.cli as cli_mod
+def test_a_gateway_start_records_before_the_platform_boots() -> None:
+    """``gateway_entry.start`` records the socket before ``boot_platform`` runs, so no
+    companion code can have repointed ``SSH_AUTH_SOCK`` yet. No other command starts
+    the gateway, so nothing else records it."""
+    from kiro_crew import gateway_entry
 
-    tree = ast.parse(Path(cli_mod.__file__).read_text(encoding="utf-8"))
-    main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
-    record_line = boot_line = None
-    guarded = False
-    for node in ast.walk(main):
-        if isinstance(node, ast.If) and "args.command == 'gateway'" in ast.unparse(node.test):
-            if any(
-                isinstance(n, ast.Call) and ast.unparse(n.func).endswith("record_boot_agent_socket")
-                for n in ast.walk(node)
-            ):
-                guarded = True
+    tree = ast.parse(inspect.getsource(gateway_entry.start))
+    first: dict[str, int] = {}
+    for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             name = ast.unparse(node.func)
-            if name.endswith("record_boot_agent_socket") and record_line is None:
-                record_line = node.lineno
-            if name == "boot_platform" and boot_line is None:
-                boot_line = node.lineno
-    # Control: both calls were found, so the ordering below is a real comparison.
-    assert record_line is not None and boot_line is not None
-    assert guarded
-    assert record_line < boot_line
+            first[name] = min(node.lineno, first.get(name, node.lineno))
+    # Subscripts, not get: both calls were found, so the ordering is a real comparison.
+    assert first["record_boot_agent_socket"] < first["boot_platform"]
 
 
 # --- path vetting --------------------------------------------------------------
@@ -424,7 +413,7 @@ class _SpawnCaptured(RuntimeError):
 
 
 def _captured_daemon_spawn(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sock_dir: Path
 ) -> tuple[list[str], dict[str, str]]:
     captured: dict[str, Any] = {}
 
@@ -434,7 +423,7 @@ def _captured_daemon_spawn(
         raise _SpawnCaptured
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
-    manager = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
+    manager = GatewayManager(GatewaySpec(socket_path=sock_dir / "gateway.sock"))
     monkeypatch.setattr(manager, "_gatewayd_log_path", lambda: tmp_path / "gatewayd.stdout")
     monkeypatch.setattr(manager, "_credential_watch_paths", lambda: [])
     with pytest.raises(_SpawnCaptured):
@@ -444,14 +433,14 @@ def _captured_daemon_spawn(
 
 @_POSIX_ONLY
 def test_no_grant_leaves_the_daemon_env_unchanged(
-    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, short_sock_dir: Path
 ) -> None:
     agent_socket.record_boot_agent_socket({"SSH_AUTH_SOCK": "/run/boot.sock"})
-    _argv, env = _captured_daemon_spawn(monkeypatch, tmp_path)
+    _argv, env = _captured_daemon_spawn(monkeypatch, tmp_path, short_sock_dir)
     assert _DAEMON_ENV not in env
     # Control: the same gateway with a grant hands the daemon its boot socket.
     _grant(home, {_FIELD: ["notes-mcp"]})
-    argv, env = _captured_daemon_spawn(monkeypatch, tmp_path)
+    argv, env = _captured_daemon_spawn(monkeypatch, tmp_path, short_sock_dir)
     assert env[_DAEMON_ENV] == "/run/boot.sock"
     # Never on the command line, which every local process can read.
     assert not [part for part in argv if "/run/boot.sock" in part]
@@ -459,12 +448,12 @@ def test_no_grant_leaves_the_daemon_env_unchanged(
 
 @_POSIX_ONLY
 def test_the_daemon_gets_the_boot_socket_not_the_live_one(
-    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, short_sock_dir: Path
 ) -> None:
     agent_socket.record_boot_agent_socket({"SSH_AUTH_SOCK": "/run/boot.sock"})
     monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/ssh-x/agent.9")
     _grant(home, {_FIELD: ["notes-mcp"]})
-    _argv, env = _captured_daemon_spawn(monkeypatch, tmp_path)
+    _argv, env = _captured_daemon_spawn(monkeypatch, tmp_path, short_sock_dir)
     assert env[_DAEMON_ENV] == "/run/boot.sock"
     # The daemon's own SSH_AUTH_SOCK stays scrubbed; DAEMON_ENV is the only channel.
     assert [key for key in env if key.startswith("SSH_AUTH_SOCK")] == [_DAEMON_ENV]
@@ -472,11 +461,11 @@ def test_the_daemon_gets_the_boot_socket_not_the_live_one(
 
 
 def test_the_agent_spawn_grant_alone_hands_nothing(
-    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, short_sock_dir: Path
 ) -> None:
     agent_socket.record_boot_agent_socket({"SSH_AUTH_SOCK": "/run/boot.sock"})
     _grant(home, {"enabled": True})
-    _argv, env = _captured_daemon_spawn(monkeypatch, tmp_path)
+    _argv, env = _captured_daemon_spawn(monkeypatch, tmp_path, short_sock_dir)
     assert _DAEMON_ENV not in env
 
 

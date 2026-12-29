@@ -1,7 +1,6 @@
 """A cron run's or a sub-agent's KAS background jobs: the run waits for them before it ends.
 
-With the ``kas_background_jobs`` Feature Preview on, a model cron run and a
-``spawn_run`` sub-agent start their KAS session with background jobs on, as a
+A model cron run and a ``spawn_run`` sub-agent start their KAS session with background jobs on, as a
 person's own chat does, so a long call moves to a job
 (``kas_background_jobs.jobs_settings``). Nobody reads such a session between
 turns, so the run reads it itself: after its turn ends, :func:`next_wake` waits while
@@ -12,8 +11,8 @@ still running are stopped (:func:`stop_running`) and the run says which.
 
 Only a session key a run admitted before its session started (:func:`admit`) gets
 jobs this way, so a cron sequence step, a KAS engine sub-agent and every other
-session keep what they had. With the preview off nothing here changes what a
-session states, and a run whose session started with jobs off waits for nothing.
+session keep what they had. A run whose session started with jobs off waits for
+nothing.
 """
 
 from __future__ import annotations
@@ -40,11 +39,28 @@ WAKE_GRACE_SECS = 15.0
 _POLL_SECS = 1.0
 #: How long Kiro Crew's own stop of a job waits for KAS's answer.
 _CANCEL_TIMEOUT_SECS = 30.0
-#: Most turns a cron run reads for its jobs, as many as a chat's wake cap allows
-#: in an hour (``dashboard.background_tasks.WAKE_CAP``); past it the jobs stop.
-MAX_RUN_WAKES = 10
+#: Most turns a cron run or a sub-agent reads for its jobs, as many as a chat's wake
+#: cap allows in an hour (``dashboard.background_tasks.WAKE_CAP``); past it the jobs
+#: stop. One turn reads each job's end, so the cap bounds a runaway, not a long task.
+MAX_RUN_WAKES = 60
 #: The stop reason a cron run's wake turn holds until its own completion replaces it.
 WAKE_UNFINISHED = "error: a background job's turn did not finish"
+
+#: How long to wait after a job's turn failed before the prompt that goes on from it: KAS
+#: hands back what the turn did not read (``steering_cleared``) just after the turn's end,
+#: and the prompt carries it (``held_job_notices.carry_owed``).
+FAILED_WAKE_SETTLE_SECS = 2.0
+#: What goes on from a turn a job's end started that failed. The notice that opened the
+#: turn is in the session's history, so the prompt names no job.
+FAILED_WAKE_PROMPT = (
+    "[Background job turn failed]\n"
+    "Kiro Crew started this turn, not the user. A turn that began for a background job "
+    "failed before you finished it, for example on a rate limit or a lost connection. Read "
+    "each job notification in this conversation that you have not acted on yet, tell the "
+    "result of each job that ended and go on with the task. Do not start a job again that ended or "
+    "still runs, and do not repeat a step you finished. If nothing is left to do, say so in "
+    "one line."
+)
 
 _LOCK = threading.Lock()
 #: Session keys whose run reads its own jobs, with how many runs admitted each.
@@ -118,7 +134,7 @@ def track(session_key: str, provider: Any) -> bool:
 
     Called once the run holds its session, before its prompt, so a wake queued while
     the turn runs is seen when it ends. Nothing is registered for a session that
-    started with jobs off, which is every session while the preview is off.
+    started with jobs off.
     """
     if not admitted(session_key) or not bt.provider_jobs_on(provider):
         return False
@@ -154,6 +170,12 @@ def provider_for_session(session_id: str) -> Any:
     """The provider of the admitted run whose session is *session_id*, or None."""
     found = _run_of_session(session_id)
     return None if found is None else found[1]
+
+
+def run_key(session_id: str) -> str:
+    """The key of the admitted run whose session is *session_id*, or ``""``."""
+    found = _run_of_session(session_id)
+    return "" if found is None else found[0]
 
 
 def run_jobs(session_key: str) -> tuple[Any, list[bt.BackgroundTask]]:
@@ -261,19 +283,19 @@ def begin_wake(session_key: str, provider: Any) -> None:
     """The run starts reading a turn its jobs started: the oldest queued wake is it.
 
     Taken off the session's record as a dashboard chat's wake turn takes it
-    (``chat_runner._note_kas_wake``), so the next one keeps its own origin; the job
-    whose end started it is accounted for.
+    (``chat_runner._note_kas_wake``), so the next one keeps its own origin; each job
+    whose end it tells of is accounted for.
     """
     session_id = bt.provider_session(provider)[0]
     if not session_id:
         return
     bt.STORE.take_wake(session_id)
-    task_id = bt.STORE.wake_task_id(session_id)
-    task = bt.STORE.get(session_id, task_id) if task_id else None
     # A turn for a job still running (a check-in) is not its end: that stays to read.
-    if task_id and not (task is not None and task.live):
-        with _LOCK:
-            _SEEN.setdefault(session_key, set()).add(task_id)
+    running = {t.id for t in bt.STORE.tasks(session_id) if t.live}
+    with _LOCK:
+        _SEEN.setdefault(session_key, set()).update(
+            i for i in bt.STORE.wake_ended_ids(session_id) if i not in running
+        )
 
 
 def _all_ended_seen(session_key: str, session_id: str) -> None:
@@ -359,7 +381,7 @@ async def stop_running(
         return [], []
     running = [t for t in bt.STORE.running(session_id) if only is None or t.id == only]
     # Marked only when a stop is sent, and never over a stop already in progress (a
-    # trust expiry, the job cap): this request owns only the marks it makes.
+    # trust expiry, the run-time limit): this request owns only the marks it makes.
     owned = {t.id for t in running if t.stop_reason is None} if timeout > 0 else set()
     for task in running:
         if reason is not None and task.id in owned:
@@ -396,9 +418,12 @@ async def stop_running(
             bt.STORE.clear_crew_stop(session_id, task_id)
     if results is not None:
         for t in running:
-            results[t.id] = (
-                "confirmed" if t.id in confirmed else "refused" if t.id in refused else "unanswered"
-            )
+            if t.id in confirmed:
+                results[t.id] = "confirmed"
+            elif t.id in refused:
+                results[t.id] = "refused"
+            else:
+                results[t.id] = "unanswered"
     names = [(t.id in confirmed, t.description or t.id) for t in running]
     return [n for ok, n in names if ok], [n for ok, n in names if not ok]
 
@@ -415,6 +440,11 @@ async def stop_after_run(provider: Any, text: str) -> str:
     why = "the scheduled run had already ended"
     note = stopped_note(await stop_running(provider, f"Stopped: {why}."), why=why)
     return "\n\n".join(p for p in (text, note) if p)
+
+
+def _named(jobs: list[str]) -> str:
+    """*jobs*, each quoted as ``bt.one_line`` prints it, comma-separated."""
+    return ", ".join(f'"{bt.one_line(name, bt.DESCRIPTION_MAX)}"' for name in jobs)
 
 
 def stopped_note(
@@ -434,26 +464,22 @@ def stopped_note(
     job's outcome may be missing even when no job was left to stop. *error*: why the
     last such turn could not be read.
     """
-
-    def named(jobs: list[str]) -> str:
-        return ", ".join(f'"{bt.one_line(name, bt.DESCRIPTION_MAX)}"' for name in jobs)
-
     done, unconfirmed = stopped
     parts: list[str] = []
     if done:
         parts.append(
             f"Kiro Crew stopped {len(done)} background job(s) still running ({why}): "
-            f"{named(done)}."
+            f"{_named(done)}."
         )
     if unconfirmed and asked:
         parts.append(
             f"Kiro Crew asked to stop {len(unconfirmed)} background job(s) ({why}), but the "
-            f"engine did not confirm it: {named(unconfirmed)}."
+            f"engine did not confirm it: {_named(unconfirmed)}."
         )
     elif unconfirmed:
         parts.append(
             f"{len(unconfirmed)} background job(s) were still running ({why}); Kiro Crew "
-            f"asks the engine to stop them as the run ends: {named(unconfirmed)}."
+            f"asks the engine to stop them as the run ends: {_named(unconfirmed)}."
         )
     if error:
         parts.append(
@@ -501,10 +527,9 @@ def lost_note(session_key: str, provider: Any) -> str:
     ]
     if not lost:
         return ""
-    names = ", ".join(f'"{bt.one_line(name, bt.DESCRIPTION_MAX)}"' for name in lost)
     return (
         f"The engine that ran {len(lost)} background job(s) stopped while they ran, so how "
-        f"they ended is not known: {names}."
+        f"they ended is not known: {_named(lost)}."
     )
 
 
@@ -654,11 +679,14 @@ __all__ = [
     "awake",
     "awake_bounded",
     "DEADLINE",
+    "FAILED_WAKE_PROMPT",
+    "FAILED_WAKE_SETTLE_SECS",
     "IDLE",
     "MAX_RUN_WAKES",
     "WAKE",
     "WAKE_GRACE_SECS",
     "WAKE_UNFINISHED",
+    "run_key",
     "admit",
     "admitted",
     "begin_wake",

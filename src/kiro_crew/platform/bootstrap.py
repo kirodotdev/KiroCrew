@@ -57,6 +57,7 @@ from kiro_crew.platform.defaults import (
     DefaultPromptSourceProvider,
     DefaultProviderRegistry,
     DefaultPublishRegistry,
+    DefaultRemoteSignInProvider,
     DefaultSandboxPolicy,
     DefaultSkillDiscoveryProvider,
     DefaultSlackEnterpriseGate,
@@ -76,7 +77,12 @@ from kiro_crew.platform.security_authority import PolicyAuthority, assert_securi
 
 if TYPE_CHECKING:
     from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.platform.interfaces import TelemetryProvider, TunnelProvider
+    from kiro_crew.platform.interfaces import (
+        DuplexProvider,
+        McpToolingProvider,
+        TelemetryProvider,
+        TunnelProvider,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +209,7 @@ def _compose_unbooted() -> PlatformContext:
     from kiro_crew.config.loader import KiroCrewConfig
 
     cfg = KiroCrewConfig.load()
-    return _policy_only(_composed_and_checked(cfg), cfg)
+    return _policy_only(_composed_and_checked(cfg)[0], cfg)
 
 
 def _installed_or_none() -> Optional[PlatformContext]:
@@ -357,7 +363,25 @@ def compose_policy_context_unbooted() -> Optional[PlatformContext]:
         from kiro_crew.config.loader import KiroCrewConfig
 
         cfg = KiroCrewConfig.load()
-        return _policy_only(_composed_and_checked(cfg), cfg)
+        return _policy_only(_composed_and_checked(cfg)[0], cfg)
+
+
+def compose_mcp_tooling_provider(cfg: "KiroCrewConfig") -> "McpToolingProvider":
+    """Compose ONLY the edition's MCP tooling provider, installing no context.
+
+    For the MCP gateway daemon, which boots no platform but forwards each
+    ``tools/call`` through the edition's ``mcp_call_meta``
+    (``mcp_gateway.backend_wire``). The same admission, contract and security floor
+    checks as :func:`compose_telemetry_provider`; raises ``PlatformCompositionError``
+    the same way boot does. Blocking: call it off the event loop.
+    """
+    eps = plugin_entry_points()
+    profile = resolve_profile(cfg, entry_points=eps)
+    if profile == PROFILE_STANDALONE or _lts_on_core_defaults(eps):
+        return DefaultMcpToolingProvider()
+    companion = _checked_companion(profile, cfg, eps)
+    assert_security_floor(companion.security)
+    return cast("McpToolingProvider", companion.mcp_tooling)
 
 
 def compose_telemetry_provider(cfg: "KiroCrewConfig") -> "TelemetryProvider":
@@ -676,6 +700,7 @@ def build_default_context(
         speech=DefaultSpeechProviderRegistry(),
         acceptance_checks=DefaultAcceptanceCheckProvider(),
         decision_models=DefaultDecisionModelRegistry(),
+        remote_sign_in=DefaultRemoteSignInProvider(),
         feature_apps=(),
         governance=governance,
     )
@@ -722,8 +747,11 @@ def _refresh_stt_for_edition(cfg: "KiroCrewConfig") -> None:
         )
 
 
-def _composed_and_checked(cfg: "KiroCrewConfig") -> PlatformContext:
-    """The context boot installs, built and validated, with nothing installed yet.
+def _composed_and_checked(
+    cfg: "KiroCrewConfig",
+) -> "tuple[PlatformContext, tuple[DuplexProvider, ...]]":
+    """The context boot installs, built and validated, with nothing installed yet, and the
+    duplex voice providers the validation read.
 
     Standalone: the all-defaults context.  LTS build with no companion: the
     all-defaults context under the enterprise profile.  Otherwise non-standalone:
@@ -772,7 +800,7 @@ def _composed_and_checked(cfg: "KiroCrewConfig") -> PlatformContext:
     # passes trivially.
     from kiro_crew.speech_providers import validate_speech_registry
 
-    validate_speech_registry(ctx.speech)
+    duplex = validate_speech_registry(ctx.speech)
 
     # Decision models are ADD-only as well: an entry whose id is a built-in
     # model's, a duplicate, or one that names no destination aborts boot here,
@@ -783,7 +811,7 @@ def _composed_and_checked(cfg: "KiroCrewConfig") -> PlatformContext:
         from kiro_crew.decision_models import validate_registry
 
         validate_registry(ctx.decision_models)
-    return ctx
+    return ctx, duplex
 
 
 def bootstrap_context(cfg: "KiroCrewConfig") -> PlatformContext:
@@ -793,7 +821,11 @@ def bootstrap_context(cfg: "KiroCrewConfig") -> PlatformContext:
     the registrations a booted process runs once (edition ACP backends, the
     ``agent_backend`` narrowing, publish providers) and the edition's STT re-read.
     """
-    ctx = _composed_and_checked(cfg)
+    ctx, duplex = _composed_and_checked(cfg)
+    # Here alone: a composition for its policy gives its process no provider.
+    from kiro_crew.speech_providers import keep_duplex_providers
+
+    keep_duplex_providers(duplex)
     set_context(ctx)
 
     from kiro_crew.config.sections_stt import warn_deferred_stt_providers

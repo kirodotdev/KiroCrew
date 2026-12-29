@@ -27,9 +27,15 @@ from kiro_crew import (
     update_boot_apply,
     update_next_start,
     update_ownership,
+    work_holders,
 )
 from kiro_crew.cron import stop_cron_before_restart
-from kiro_crew.dashboard import restart_resume
+from kiro_crew.dashboard import (
+    interrupted_job_turns,
+    kept_wake_marks,
+    restart_resume,
+    tab_restore,
+)
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.updates_check import _do_update_check
 from kiro_crew.dashboard.state import DashboardState
@@ -40,13 +46,14 @@ from kiro_crew.platform_compat import (
     reexec_python_module,
 )
 from kiro_crew.pre_exec_stops import drain_queued_writes, run_pre_exec_stops
-from kiro_crew.restart_admission import REASON_PAUSE_HELD
+from kiro_crew.restart_admission import REASON_PAUSE_HELD, with_cron_claims
 from kiro_crew.restart_session_close import close_sessions_for_restart, stop_subagents_for_restart
 from kiro_crew.safety_override import flush_breadcrumb_writes
 from kiro_crew.security import (  # noqa: F401 - pinned by test_updates_handlers_facade.py
     redact_credentials,
     redact_exfiltration_urls,
 )
+from kiro_crew.sel import flush_audit_queue_before_hard_exit
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.updates")
 
@@ -62,10 +69,60 @@ WHEN_CANCEL = "cancel"
 _RESTART_TARGET_TIMEOUT_SECS = 10.0
 
 
+def _restore_pending_refusal() -> tuple[str, str] | None:
+    """``(code, sentence)`` while a restore waits on a manual restart, else ``None``.
+
+    A restore cleared the live-target pointer while this process still runs a
+    worktree's interpreter, and every in-place restart execs this process's own image,
+    so it would start the worktree again. Read off the loaded module only: a gateway
+    that never restored has not imported it.
+    """
+    cutover = sys.modules.get("kiro_crew.gateway_cutover.cutover")
+    if cutover is None or not getattr(cutover, "_RESTORE_RESTART_PENDING", False):
+        return None
+    return (
+        "restore_pending",
+        "Cannot restart in place: this gateway still runs the worktree a restore "
+        "released. Stop it and start the installed build from a terminal outside "
+        "any worktree folder",
+    )
+
+
+def _home_policy_refusal() -> tuple[str, str] | None:
+    """``(code, sentence)`` while the policy in the data home cannot be read.
+
+    The new image loads that file before it serves and exits when it cannot, with every
+    session here closed already. What a readable policy says is for that image to judge: it
+    can be newer. Asked only while that file, or no policy, governs this gateway. Blocking.
+    """
+    from kiro_crew.platform import governance
+
+    # A policy from elsewhere in force: this file is not judged, even where it alone names
+    # the server that policy came from. Unreadable, it cannot say so, and refusing would
+    # also stop the hosts whose policy does not need it. The new image then decides.
+    in_effect = governance.last_composed_ceiling()
+    if in_effect is not None and in_effect.tier != governance.TIER_HOME:
+        return None
+    try:
+        policy, error, path = governance._read_home_policy()
+    except OSError as exc:
+        # The loader looks the file up outside its own error handling, so a folder that
+        # cannot be searched raises here, and ends the start as well.
+        policy, error, path = None, exc, governance._policy_home_path()
+    if error is None:
+        return None
+    try:
+        governance._subordinate_ceiling(None, policy, error, path)
+    except governance.PlatformCompositionError as exc:
+        return "restart_policy_unusable", str(exc)
+    return None
+
+
 async def _resolve_restart_target(
     resolver: Callable[[], str] | None = None,
     *,
     probe: bool = False,
+    policy_only: bool = False,
 ) -> tuple[str | None, str | None, tuple[str, str] | None]:
     """Return ``(launcher, exe, refusal)``: what a restart would exec, or why it cannot.
 
@@ -78,10 +135,19 @@ async def _resolve_restart_target(
     re-checks at the moment it commits. A check that outlasts
     ``_RESTART_TARGET_TIMEOUT_SECS`` is one of those refusals. ``probe`` asks
     the same question without acting on the answer (:func:`restart_can_run`):
-    a missing interpreter then leaves a deferred restart in place.
+    a missing interpreter then leaves a deferred restart in place. ``policy_only``
+    is for a restart the service manager or the desktop app makes by starting a new
+    process: this one execs nothing then, and only the policy file can refuse it.
     """
+    restoring = None if policy_only else _restore_pending_refusal()
+    if restoring is not None:
+        return None, None, restoring
     try:
         async with asyncio.timeout(_RESTART_TARGET_TIMEOUT_SECS):
+            # A probe leaves the restart button, whose press then shows this sentence.
+            unusable = None if probe else await asyncio.to_thread(_home_policy_refusal)
+            if unusable is not None or policy_only:
+                return None, None, unusable
             # Resolve off-loop. An explicit broken launcher must not fall back to the
             # running bundle's interpreter and import path.
             try:
@@ -117,7 +183,7 @@ async def _resolve_restart_target(
                 # drain keeps every session answerable and leaves the operator a
                 # repair-then-relaunch they can actually perform. The pruned tree
                 # took the bundle too, so a deferred restart into an applied update
-                # does not hold the watchdog's exit.
+                # does not hold back the watchdog's restart notice.
                 if not probe:
                     update_ownership.clear_restart_deferral()
                 return (
@@ -174,7 +240,8 @@ async def _restart_gateway(
     Takes the same pause, drain and fence the gateway's own scheduler takes
     (``restart_admission.admit_restart``) before it touches a session, and
     refuses while work is in flight: a refused restart returns ``False`` with
-    admission reopened and the reason on the update progress stream. ``force``
+    admission reopened and the reason on the update progress stream and in
+    ``state._gateway_restart_refusal``, which only a restart writes. ``force``
     skips only that judgement, for a restart the person confirmed explicitly.
     ``admission_held`` says the caller already took that admission (a committed
     ``restart --when-idle`` answer): it is not asked for again, and it is
@@ -189,7 +256,7 @@ async def _restart_gateway(
 
     Owns a missing bundle while it runs (``update_ownership``): after an apply,
     or after an installer run from a terminal, the stale-asset watchdog must not
-    shut the gateway down in the middle of this teardown.
+    post its restart notice for a gap this restart is about to close.
     """
     if state._gateway_restart_in_progress:
         logger.info("Gateway restart already in progress; coalescing duplicate request")
@@ -204,19 +271,24 @@ async def _restart_gateway(
     admitted = admission_held
     committed = False
     held_app_updates: Any = None
+    state._gateway_restart_refusal = None
+
+    def refuse(detail: str) -> bool:
+        state._gateway_restart_refusal = detail
+        state.push_update_progress("error", detail)
+        return False
+
     try:
         # Read with no await since the claim and hold above, which the lease grant and
         # the cutover read: the callers that skip the route's own check meet it here.
         overlap = restart_pending.refusal()
         if overlap is not None:
             logger.info("Gateway restart refused: %s", overlap[0])
-            state.push_update_progress("error", overlap[1])
-            return False
+            return refuse(overlap[1])
         state.push_update_progress("restarting", "Restarting server…")
         launcher, exe, refusal = await _resolve_restart_target(resolver)
         if refusal is not None:
-            state.push_update_progress("error", refusal[1])
-            return False
+            return refuse(refusal[1])
         # Unwired only where no orchestrator runs (a bare dashboard state), which
         # has no channel work to cut.
         admit = getattr(state, "_restart_admission", None)
@@ -228,8 +300,7 @@ async def _restart_gateway(
             # stand-in's auto-attribute is not an answer.
             if getattr(admission, "admitted", None) is False:
                 logger.info("Gateway restart refused: %s", admission.reason)
-                state.push_update_progress("error", admission.detail())
-                return False
+                return refuse(admission.detail())
             admitted = getattr(admission, "admitted", None) is True
         # The exec below skips the gateway shutdown's app-update drain. An
         # unattended app update between stopping its app and putting it back
@@ -245,8 +316,7 @@ async def _restart_gateway(
             held_app_updates = app_updates
             if not await app_updates.settle_for_restart(UPDATE_INSTALLER_STOP_SECS):
                 logger.info("Gateway restart refused: an app update is still applying")
-                state.push_update_progress("error", app_updates.RESTART_REFUSED_DETAIL)
-                return False
+                return refuse(app_updates.RESTART_REFUSED_DETAIL)
         # circular import: kiro_crew.dashboard.chat imports from
         # kiro_crew.dashboard.handlers (which re-exports the updates facade), so this
         # must stay inline to avoid an import cycle at module load.
@@ -261,6 +331,12 @@ async def _restart_gateway(
             # Logged as each step starts, so a restart that stalls names its step.
             logger.info("Gateway restart: %s (+%.1fs)", name, loop.time() - started)
 
+        # A chat built after the records and the save below would miss them.
+        await tab_restore.stop(state)
+        # The exec skips the gateway's _shutdown, which records these: done here, before
+        # the save, which keeps the notice rows it writes.
+        step("recording background jobs")
+        await interrupted_job_turns.record_stop(state, restart=True)
         step("saving chat history")
         try:
             # Offload the synchronous per-slot save (per-session lock + disk I/O)
@@ -308,6 +384,12 @@ async def _restart_gateway(
         # below would beat that save.
         step("waiting for cut turns")
         await wait_for_unwinding_turns(state)
+        # This exec path bypasses the ordinary shutdown tail. Drain worker-report
+        # persistence after cut turns have finished recording their final reports.
+        from kiro_crew.dashboard.mate_thread_wakes import drain_pending_writes
+
+        step("draining pending worker reports")
+        await drain_pending_writes(state)
         # close_all() leaves a sub-agent run on its parent's shared runtime running:
         # its tenancy refuses the kill. Stopped the way the gateway's shutdown stops
         # it, so it calls no tool past this point unless the stop does not finish;
@@ -363,6 +445,10 @@ async def _restart_gateway(
         except Exception:
             logger.debug("Breadcrumb flush before restart failed", exc_info=True)
         await asyncio.sleep(0.5)
+        # The audit events still queued die with the image too. Last but for the
+        # gateway.log tail, which carries the line a failed audit write logs.
+        step("draining the audit queue")
+        await flush_audit_queue_before_hard_exit()
         step("exec")
         # Same point of no return as the orchestrator path: the refusal above
         # removed the reachable failures, but only the kernel can refuse the
@@ -374,23 +460,35 @@ async def _restart_gateway(
         # which a failed exec's exit below still logs through. Looked up, not
         # imported: the update may have removed the install tree this image
         # imports from, and only the CLI starts that listener.
-        cli_module = sys.modules.get("kiro_crew.cli")
-        if cli_module is not None:
-            await cli_module.flush_log_queue_before_exec()
+        cli_logging = sys.modules.get("kiro_crew.cli_logging")
+        if cli_logging is not None:
+            await cli_logging.flush_log_queue_before_exec()
         # The exec skips the orderly exit that marks the crash dump clean, so it
-        # is marked here, with nothing left between the mark and the exec.
+        # is marked here, with only one bounded write left before the exec.
         from kiro_crew.dashboard import crash_dump_store
 
         await crash_dump_store.mark_clean_exit()
+        await kept_wake_marks.save_at_exit(state)
+        # A stop that came during this restart wins: the shutdown it started runs on this
+        # loop and ends the process. A new image would know nothing of the stop, and the
+        # desktop app that asked for it has quit.
+        if shutdown_event.is_set() or getattr(state, "_shutdown_accepted", False) is True:
+            logger.info("Gateway restart: a stop was asked for meanwhile; not starting again")
+            return False
         try:
             if launcher is not None:
                 reexec_launcher(launcher, sys.argv[1:])
             else:
                 reexec_python_module("kiro_crew", sys.argv[1:], executable=exe)
         except OSError:
+            # The loop runs again until this process exits, so the marks may change.
+            await kept_wake_marks.withdraw()
             await crash_dump_store.unmark_clean_exit()
             await exit_after_failed_restart_exec(launcher or exe)
         return True
+    except Exception:
+        state._gateway_restart_refusal = "Restart failed — check logs"
+        raise
     finally:
         if admitted and not committed:
             # Refused or cancelled before the point of no return: the gateway
@@ -450,6 +548,34 @@ def _quiescence_of(state: DashboardState, *, quiet_window_secs: float) -> Any:
         # A census that cannot be read must not look like an idle gateway.
         logger.warning("Quiescence probe failed", exc_info=True)
         return None
+
+
+def _cron_claims_now(state: DashboardState) -> tuple[Any, ...]:
+    """Claimed cron runs the census cannot see, one holder each (``restart_admission.gate_cron_claims``).
+
+    None where no orchestrator is wired; a read that fails is one unreadable holder.
+    """
+    read = getattr(state, "_restart_cron_claims", None)
+    if not callable(read):
+        return ()
+    try:
+        return tuple(read())
+    except Exception:
+        logger.warning("Cron claim count failed", exc_info=True)
+        return (work_holders.Holder(work_holders.UNREADABLE, "cron"),)
+
+
+def _restart_census(state: DashboardState, *, quiet_window_secs: float) -> Any:
+    """:func:`_quiescence_of` for a restart gate: claimed cron runs count as background work.
+
+    A claimed run that is not a running script (one waiting out its jitter
+    included) is in no census count, and the restart's cron stop cancels it
+    with nothing to rerun it.
+    """
+    census = _quiescence_of(state, quiet_window_secs=quiet_window_secs)
+    if census is None:
+        return None
+    return with_cron_claims(census, _cron_claims_now(state))
 
 
 async def _read_update_request(
@@ -715,7 +841,7 @@ async def api_update_simulate(request: web.Request) -> web.Response:
 
 def _busy_census(state: DashboardState) -> Any:
     """The census when a restart now would cut running work, else ``None``."""
-    census = _quiescence_of(state, quiet_window_secs=0.0)
+    census = _restart_census(state, quiet_window_secs=0.0)
     if census is not None and isinstance(census.busy, int) and census.busy > 0:
         return census
     return None
@@ -757,11 +883,16 @@ async def api_gateway_restart_census(request: web.Request) -> web.Response:
     instead of calling ``POST /api/restart``, and so cannot ask with
     ``{"force": false}``: an idle answer to that restarts in place. Answers the
     same ``work_in_flight`` body that POST refuses with, as a 200, or
-    ``{"ok": true, "busy": 0}``.
+    ``{"ok": true, "busy": 0}``. A policy file the new process could not read is
+    answered first, as the 409 that POST gives, so the app stops nothing.
     """
     owner_denied = await require_owner_dashboard_request(request, "update.restart_census.read")
     if owner_denied is not None:
         return owner_denied
+    refusal = (await _resolve_restart_target(policy_only=True))[2]
+    if refusal is not None:
+        code, sentence = refusal
+        return web.json_response({"ok": False, "error": sentence, "code": code}, status=409)
     census = _busy_census(request.app["state"])
     if census is None:
         return web.json_response({"ok": True, "busy": 0})
@@ -861,6 +992,10 @@ async def _start_gateway_restart(
     # grant and the cutover run on this same loop, so either they see the hold or this
     # check sees their lease or lock.
     overlap = restart_pending.refusal()
+    if overlap is None:
+        # Read again here, after the target probe's await: a restore that finished
+        # meanwhile set it with the cutover lock already released.
+        overlap = _restore_pending_refusal()
     if overlap is not None:
         code, sentence = overlap
         if refusal_caller is not None:

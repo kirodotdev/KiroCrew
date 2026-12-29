@@ -55,7 +55,6 @@ def test_the_wheel_ships_no_copy_of_the_app(name):
     import kiro_crew.apps.builtins as builtins_pkg
 
     assert not (Path(builtins_pkg.__file__).parent / name / "app.json").exists()
-    assert name not in builtins_pkg.BUILTIN_NAMES
 
 
 @pytest.mark.parametrize(
@@ -93,7 +92,7 @@ def test_the_scan_catches_every_import_form(source, app_package, importer, is_pa
 @pytest.mark.parametrize("app_package", [package for package, _name in APPS])
 def test_the_scan_leaves_other_imports_alone(app_package):
     tree = ast.parse(
-        "from kiro_crew.apps.builtins import BUILTIN_NAMES\n"
+        "from kiro_crew.apps.builtins import _MIGRATED_BUILTINS\n"
         "import kiro_crew.apps.builtins.dev_fleetish\n"
         "import kiro_crew.apps.builtins.pptx_maker_other\n"
     )

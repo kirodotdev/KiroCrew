@@ -79,6 +79,11 @@ describe('MemoryFailuresCard', () => {
 
   it.each([
     ['deduped', { ok: true, outcome: 'deduped', reason: 'near_duplicate' }, /already covers this/],
+    [
+      'stored_clause_kept',
+      { ok: false, outcome: 'deduped', reason: 'stored_clause_kept', winner: 'Squash commits — NOT: merge commits' },
+      /stored lesson “Squash commits — NOT: merge commits” overlaps it and was kept \(stored_clause_kept\)\.$/,
+    ],
     ['unchanged', { ok: true, outcome: 'unchanged', reason: '' }, /already stored/],
   ])('keeps the %s note while the draft is open and drops it when the draft is cancelled', async (_outcome, result, noteText) => {
     api.createLesson.mockResolvedValue(result)

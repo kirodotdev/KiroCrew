@@ -70,7 +70,7 @@ def validate_session_folder_root(raw: str) -> tuple[str, str | None]:
     # instead of answering, so it is refused here, before anything resolves it.
     if "\x00" in value:
         return "", "Session folder root must not contain a NUL character"
-    if is_unc_shape(value):
+    if os.name == "nt" and is_unc_shape(value):
         return "", "Session folder root must be a local directory"
     # Lazy: chat_folders imports the handlers package, which imports this module.
     from kiro_crew.dashboard.chat_folders import (

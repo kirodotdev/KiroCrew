@@ -120,9 +120,11 @@ def test_the_tool_posts_the_text_to_the_callers_own_notes(monkeypatch):
 
 @_requires_nofollow
 def test_the_handler_writes_only_the_resolved_crewmates_notes(monkeypatch):
+    from aiohttp import web
     from aiohttp.test_utils import make_mocked_request
 
     from kiro_crew.dashboard.handlers import member_goals as handler
+    from kiro_crew.dashboard.state import DashboardState
 
     async def caller(_request, _operation):
         return "dashboard_chat-1", "ada", "Ada"
@@ -133,7 +135,9 @@ def test_the_handler_writes_only_the_resolved_crewmates_notes(monkeypatch):
     monkeypatch.setattr(handler, "_agent_member", caller)
     monkeypatch.setattr(handler, "_agent_body", body)
     monkeypatch.setattr("kiro_crew.dashboard.handlers.guide._audit", lambda *a, **k: None)
-    request = make_mocked_request("POST", "/api/member/self/notes")
+    app = web.Application()
+    app["state"] = DashboardState.__new__(DashboardState)
+    request = make_mocked_request("POST", "/api/member/self/notes", app=app)
     response = asyncio.run(handler.api_member_self_notes(request))
     assert response.status == 200
     assert members.read_member_briefing("ada") == "From the tool."

@@ -48,7 +48,7 @@ export default function CrewBoardMenuItem({ slotKey, Item }: CrewBoardMenuItemPr
 
   const { data, error } = useQuery({
     queryKey: crewBoardQueryKey(slotKey),
-    queryFn: () => api.crewBoard(slotKey),
+    queryFn: ({ signal }) => api.crewBoard(slotKey, signal),
     // The board's own page polls; for a menu the last read is fresh enough, and
     // a ledger does not appear and vanish between two openings of one menu.
     staleTime: 30_000,

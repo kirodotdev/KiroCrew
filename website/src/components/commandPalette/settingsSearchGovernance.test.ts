@@ -24,12 +24,15 @@ import { MemoryRouter } from 'react-router-dom'
 import { Provider } from 'react-redux'
 
 import { api, ApiError } from '../../api/client'
+import * as basePath from '../../lib/basePath'
 import { createTestStore } from '../../test/helpers'
 import { updateInfoQuery } from '../../api/updateInfoQuery'
 import { useUpdateSubscription } from '../../hooks/useUpdateSubscription'
+import { sharedCrewKeys } from '../../hooks/sharedCrew/sharedCrewSocket'
+import { useSettingsSearchGovernance } from './useSettingsSearchGovernance'
 import { sseStatus } from '../../store/dashboardSlice'
 import type { ResourceProvider } from './types'
-import { PREVIEW_CREW_CLIENT, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_EXPLORE, setPreviewFlag } from '../../utils/previewFlags'
+import { PREVIEW_CREW_CLIENT, PREVIEW_EXPLORE, setPreviewFlag } from '../../utils/previewFlags'
 
 import { createSettingsProvider, useSettingsProvider } from './providers/settingsProvider'
 import { SETTINGS_REGISTRY } from './settingsRegistry.gen'
@@ -38,13 +41,17 @@ import {
   DECISIONS_SETTING_ID,
   DECISIONS_SETTING_IDS,
   ENABLE_REMOTE_CREWS_SETTING_ID,
+  FAVORITE_SESSIONS_SETTING_ID,
   FEATURE_TIPS_SETTING_ID,
   GATEWAY_AUTO_UPDATE_SETTING_ID,
   REOPEN_LAST_PAGE_SETTING_ID,
   SLACK_TOOLS_SWITCH_KEY,
   settingEntryOffered,
   SHOW_CURSOR_MOTION_SETTING_ID,
+  POINT_SWITCH_SETTINGS,
+  drawnPointSwitches,
   SUB_AGENT_TASKS_SETTING_ID,
+  WATCHING_LOOP_SETTING_ID,
   TERMINAL_CTRL_COPY_PASTE_SETTING_ID,
   TOUCH_LAYOUT_SETTING_ID,
   type SettingsSearchGovernance,
@@ -83,12 +90,14 @@ const CHANNELS_SETTING_ID = 'display.show-channels'
 
 /** Every id some governance answer can withhold. */
 const GOVERNED_IDS = new Set([
-  ...DECISIONS_SETTING_IDS, FEATURE_TIPS_SETTING_ID, GATEWAY_AUTO_UPDATE_SETTING_ID,
+  ...DECISIONS_SETTING_IDS, FAVORITE_SESSIONS_SETTING_ID, FEATURE_TIPS_SETTING_ID, GATEWAY_AUTO_UPDATE_SETTING_ID,
   KIRO_SIGN_IN_SETTING_ID, ENABLE_REMOTE_CREWS_SETTING_ID, AUTO_CONNECT_CREWS_SETTING_ID, CHANNELS_SETTING_ID,
   REOPEN_LAST_PAGE_SETTING_ID,
   TERMINAL_CTRL_COPY_PASTE_SETTING_ID,
   TOUCH_LAYOUT_SETTING_ID,
   SHOW_CURSOR_MOTION_SETTING_ID,
+  'chat.default-approval-mode',
+  'instances.phone-access',
 ])
 
 /** Any OTHER entry, as the control: the predicate must gate one card, not the corpus. */
@@ -166,14 +175,8 @@ describe('settingEntryOffered', () => {
     expect(settingEntryOffered(entry, ON)).toBe(false)
   })
 
-  it('offers the stale-wake switch only while the stale-fields mark draws it', () => {
-    const entry = SETTINGS_REGISTRY.find(e => e.labelKey === 'pages.developer.featurePreviewsTab.dashboard_stale_wake')
-    if (!entry) throw new Error('the stale-wake switch is missing from the registry')
-    localStorage.removeItem(PREVIEW_DASHBOARD_STALE_FIELDS)
-    expect(settingEntryOffered(entry, ON)).toBe(false)
-    setPreviewFlag(PREVIEW_DASHBOARD_STALE_FIELDS, true)
-    expect(settingEntryOffered(entry, ON)).toBe(true)
-    localStorage.removeItem(PREVIEW_DASHBOARD_STALE_FIELDS)
+  it('has no out-of-date fields switch: the mark and the wake are always on', () => {
+    expect(SETTINGS_REGISTRY.some(e => e.labelKey.startsWith('pages.developer.featurePreviewsTab.dashboard_stale'))).toBe(false)
   })
 
   it('the two governed answers do not leak into each other', () => {
@@ -208,14 +211,36 @@ describe('settingEntryOffered', () => {
     expect(settingEntryOffered(otherEntry(), { ...ON, channelsOn: false })).toBe(true)
   })
 
+  it('offers a point switch only while the Decisions card draws it', () => {
+    const all = [...POINT_SWITCH_SETTINGS.keys()]
+    const at = (decisionsSwitchesDrawn: SettingsSearchGovernance['decisionsSwitchesDrawn']) => ({ ...ON, modelRouteDeriveOn: true, decisionsSwitchesDrawn })
+    const offered = (drawn: SettingsSearchGovernance['decisionsSwitchesDrawn']) => all.filter(id => settingEntryOffered(entryById(id), at(drawn)))
+    const points = [...POINT_SWITCH_SETTINGS.values()].map(id => ({ id, status: 'active' }))
+    const consent = { configured_endpoint: 'https://a.example', enabled: true, permits: true, browser: true, points }
+    expect(all).toHaveLength(5)
+    expect(offered(drawnPointSwitches(consent))).toEqual(all)
+    for (const none of [{ enabled: false, permits: false }, { permits: false }, { permits: false, withdrawn: true }, { points: undefined }]) {
+      expect(offered(drawnPointSwitches({ ...consent, ...none }))).toEqual([])
+    }
+    // Outlines off: the panel draws no screenshot switch under them.
+    expect(offered(drawnPointSwitches({ ...consent, browser: false }))).toEqual(all.filter(id => !id.includes('screenshots')))
+    // A point this gateway does not list has no panel.
+    expect(offered(drawnPointSwitches({ ...consent, points: points.filter(p => p.id !== 'nudge.wake') }))).toEqual(all.filter(id => id !== WATCHING_LOOP_SETTING_ID))
+    // Before the answer the result could open a panel without it. The card's other rows do not depend on it.
+    expect(offered(undefined)).toEqual([])
+    expect(settingEntryOffered(decisionsEntry(), at(new Set()))).toBe(true)
+    expect(settingEntryOffered(entryById('developer.which-judge-answers'), at(new Set()))).toBe(true)
+  })
+
   it('offers the sub-agent task switch only once decisions.model_route_derive is known to be on', () => {
     // The card draws it only then, because nothing else routes a sub-agent start.
     const tasks = entryById(SUB_AGENT_TASKS_SETTING_ID)
-    expect(settingEntryOffered(tasks, ON)).toBe(false)
-    expect(settingEntryOffered(tasks, { ...ON, modelRouteDeriveOn: false })).toBe(false)
-    expect(settingEntryOffered(tasks, { ...ON, modelRouteDeriveOn: true })).toBe(true)
+    const drawn = { decisionsSwitchesDrawn: new Set([SUB_AGENT_TASKS_SETTING_ID]) }
+    expect(settingEntryOffered(tasks, { ...ON, ...drawn })).toBe(false)
+    expect(settingEntryOffered(tasks, { ...ON, ...drawn, modelRouteDeriveOn: false })).toBe(false)
+    expect(settingEntryOffered(tasks, { ...ON, ...drawn, modelRouteDeriveOn: true })).toBe(true)
     // Still a Decisions row: the ceiling withdraws it whatever the config says.
-    expect(settingEntryOffered(tasks, { ...OFF, modelRouteDeriveOn: true })).toBe(false)
+    expect(settingEntryOffered(tasks, { ...OFF, ...drawn, modelRouteDeriveOn: true })).toBe(false)
     expect(settingEntryOffered(otherEntry(), { ...ON, modelRouteDeriveOn: false })).toBe(true)
   })
 
@@ -247,6 +272,14 @@ describe('settingEntryOffered', () => {
     expect(settingEntryOffered(card, { ...ON, remoteControlShown: false })).toBe(false)
     expect(settingEntryOffered(card, { ...ON, remoteControlShown: true })).toBe(true)
     expect(settingEntryOffered(otherEntry(), { ...ON, remoteControlShown: false })).toBe(true)
+  })
+
+  it('offers Default Approval Mode only through the shared approval-mode gate', () => {
+    // The row is drawn by `useCanSetApprovalModes`; a teammate's hit would land on nothing.
+    const row = entryById('chat.default-approval-mode')
+    expect(settingEntryOffered(row, { ...ON, approvalModesShown: true })).toBe(true)
+    expect(settingEntryOffered(row, { ...ON, approvalModesShown: false })).toBe(false)
+    expect(settingEntryOffered(otherEntry(), { ...ON, approvalModesShown: false })).toBe(true)
   })
 
   it('withholds Show cursor motion only once Computer Use is known not to draw it', () => {
@@ -313,6 +346,24 @@ describe('a read that did not succeed is not a denial', () => {
     })
     return hook
   }
+
+  it.each([
+    ['off', { enabled: false, permits: false }, false],
+    ['on for another address', { enabled: true, permits: false }, false],
+    ['on', { enabled: true, permits: true, browser: true, points: [{ id: 'nudge.wake', status: 'active' }] }, true],
+    ['refused to a teammate', new ApiError(403, 'refused'), false],
+    ['not readable', new Error('down'), false],
+  ])('a point switch is found by its name with Decisions %s', async (_name, consent, offered) => {
+    vi.spyOn(api, 'getDecisionsConsent').mockImplementation(
+      (async () => { if (consent instanceof Error) throw consent; return { endpoint: '', configured_endpoint: 'https://a.example', ...consent } }) as never,
+    )
+    const { result } = await renderProvider(() => Promise.resolve({ decisions_enabled: true }))
+    await waitFor(() => expect(api.getDecisionsConsent).toHaveBeenCalledTimes(1))
+    // By the words of its label, and by those of the label it had before.
+    const found = () => ['loop reads from the session', 'watching loop has found'].map(words =>
+      (result.current.search(words) as { id?: string }[]).some(r => (r.id ?? '').includes(WATCHING_LOOP_SETTING_ID)))
+    await waitFor(() => expect(found()).toEqual([offered, offered]))
+  })
 
   const offersDecisions = (provider: ResourceProvider) =>
     (provider.search('Decisions') as { id?: string }[]).some(r =>
@@ -468,6 +519,16 @@ describe('the palette provider honours it', () => {
   const ids = (results: { id?: string }[]) => results.map(r => r.id ?? '')
   const search = (g: SettingsSearchGovernance, q: string) =>
     createSettingsProvider(nav, g).search(q) as { id?: string }[]
+
+  it('withdraws Favorite sessions from relay keyword searches and the Chat listing', ({ onTestFinished }) => {
+    const relay = vi.spyOn(basePath, 'isRelayedPane').mockReturnValue(false)
+    onTestFinished(() => relay.mockRestore())
+    const id = `settings:${FAVORITE_SESSIONS_SETTING_ID}`
+    const queries = ['saved new chat presets', 'chat:']
+    for (const query of queries) expect(ids(search(ON, query))).toContain(id)
+    relay.mockReturnValue(true)
+    for (const query of queries) expect(ids(search(ON, query))).not.toContain(id)
+  })
 
   it('drops the entry from a full-corpus query under a pin', () => {
     // Typing its name is the obvious path to it.
@@ -687,6 +748,9 @@ describe('the sub-agent task switch follows the cached decisions.model_route_der
     vi.spyOn(api, 'tipsStatus').mockResolvedValue({ enabled_config: true } as never)
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     client.setQueryData(['kirocrewConfig'], { decisions })
+    client.setQueryData(['decisionsConsent'], {
+      configured_endpoint: 'https://a.example', enabled: true, permits: true, points: [{ id: 'model.route', status: 'active' }],
+    })
     const wrapper = ({ children }: { children: ReactNode }) =>
       createElement(Provider, { store: createTestStore() },
         createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, children)))
@@ -789,6 +853,44 @@ describe('the Instances rows follow whether remote crews are on', () => {
 
   it('offers both while the answer is unknown', async () => {
     expect(await renderWithInstances(() => {})).toEqual({ enable: true, autoConnect: true })
+  })
+})
+
+describe('Phone access follows whether the gateway called the viewer not the owner', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  const OWNER_OK = [...sharedCrewKeys.viewer, 'owner-ok']
+  const render = (client: QueryClient, fetch: boolean) => {
+    vi.spyOn(api, 'dashboardConfig').mockResolvedValue({ decisions_enabled: true } as never)
+    vi.spyOn(api, 'tipsStatus').mockResolvedValue({ enabled_config: true } as never)
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(Provider, { store: createTestStore() },
+        createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, children)))
+    const { result } = renderHook(() => useSettingsSearchGovernance({ fetch }), { wrapper })
+    return () => settingEntryOffered(entryById('instances.phone-access'), result.current)
+  }
+  const newClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  it.each([
+    ['the owner', () => Promise.resolve(true), true],
+    ['not the owner', () => Promise.resolve(false), false],
+    ['unknown, the read failed', () => Promise.reject(new Error('offline')), true],
+  ])('for %s', async (_name, answer, offered) => {
+    vi.spyOn(api, 'viewerOwnerOk').mockImplementation(answer)
+    const client = newClient()
+    const isOffered = render(client, true)
+    // Until the gateway has answered, the hit stays.
+    expect(isOffered()).toBe(true)
+    await waitFor(() => expect(client.getQueryState(OWNER_OK)?.status).not.toBe('pending'))
+    await waitFor(() => expect(isOffered()).toBe(offered))
+  })
+
+  it.each([[false, false], [undefined, true]])('reads only the kept answer (%s) where the search may not fetch', (kept, offered) => {
+    const read = vi.spyOn(api, 'viewerOwnerOk')
+    const client = newClient()
+    if (kept !== undefined) client.setQueryData(OWNER_OK, kept)
+    expect(render(client, false)()).toBe(offered)
+    expect(read).not.toHaveBeenCalled()
   })
 })
 

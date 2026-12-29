@@ -1,0 +1,163 @@
+{
+  "$comment": "The dashboard's dispatchIsCommandShaped (read by notificationInboxModel.test.ts) and offeredReplyOptions, which the gateway's inbox route copies as _offered (read by test_notification_inbox_route.py too); each must give every expect.",
+  "command_shaped": [
+    {
+      "label": "Short",
+      "expect": false
+    },
+    {
+      "label": "/deploy",
+      "expect": true
+    },
+    {
+      "label": "  /deploy",
+      "expect": true
+    },
+    {
+      "label": "\u200b/deploy",
+      "expect": true
+    },
+    {
+      "label": "\ufeff@helper",
+      "expect": true
+    },
+    {
+      "label": "\u2060/clear",
+      "expect": true
+    },
+    {
+      "label": "\u00a0\u3000/clear",
+      "expect": true
+    },
+    {
+      "label": "\u202e/clear",
+      "expect": false
+    },
+    {
+      "label": "\uff0fclear",
+      "expect": false
+    },
+    {
+      "label": "Run the a/b test",
+      "expect": false
+    },
+    {
+      "label": "ping @ 5pm",
+      "expect": false
+    },
+    {
+      "label": "Approve $40 spend",
+      "expect": true
+    },
+    {
+      "label": "Use $deploy now",
+      "expect": true
+    },
+    {
+      "label": "caf\u00e9$deploy",
+      "expect": true
+    },
+    {
+      "label": "a$deploy",
+      "expect": false
+    },
+    {
+      "label": "see [ Paste #1 ]",
+      "expect": true
+    },
+    {
+      "label": "\u200b",
+      "expect": false
+    },
+    {
+      "label": "",
+      "expect": false
+    }
+  ],
+  "offered": [
+    {
+      "row": {
+        "has_options": true,
+        "options": [
+          "A",
+          "B"
+        ]
+      },
+      "expect": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "row": {
+        "has_options": true,
+        "options": [
+          "A",
+          "",
+          "B"
+        ]
+      },
+      "expect": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "row": {
+        "has_options": false,
+        "options": [
+          "A"
+        ]
+      },
+      "expect": []
+    },
+    {
+      "row": {
+        "has_options": true,
+        "options": [
+          "A"
+        ],
+        "running": true
+      },
+      "expect": []
+    },
+    {
+      "row": {
+        "has_options": true,
+        "options": [
+          "A"
+        ],
+        "interrupted": true
+      },
+      "expect": []
+    },
+    {
+      "row": {
+        "has_options": true,
+        "options": [
+          "A"
+        ],
+        "queue_depth": 1
+      },
+      "expect": []
+    },
+    {
+      "row": {
+        "has_options": true,
+        "options": [
+          "A"
+        ],
+        "queue_depth": 0
+      },
+      "expect": [
+        "A"
+      ]
+    },
+    {
+      "row": {
+        "has_options": true
+      },
+      "expect": []
+    }
+  ]
+}

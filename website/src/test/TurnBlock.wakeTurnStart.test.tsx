@@ -3,8 +3,8 @@
  * display grouping splits it from the turn above at its first row and marks
  * the turn object; TurnBlock draws its divider above every row, outside any
  * fold, so a tool-first or reasoning-first wake turn keeps it once it ends.
- * With the preview off nothing is drawn, and an agent-started turn that names
- * no background-task reason (a Claude Code task notification) is left as on main.
+ * An agent-started turn that names no background-task reason (a Claude Code
+ * task notification) is left as on main.
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
@@ -12,7 +12,6 @@ import TurnBlock from '../pages/chat/TurnBlock'
 import { groupDisplayItems } from '../pages/chat/groupDisplayItems'
 import type { DisplayItem, TurnItem } from '../pages/chat/types'
 import type { ChatMessage } from '../types'
-import { BACKGROUND_TASKS_PREVIEW_KEY } from '../pages/chat/backgroundTasks/preview'
 
 const renderItem = (it: TurnItem, i: number) => (
   <div data-testid={`item-${i}`}>{it.kind === 'single' ? it.msg.content : 'group'}</div>
@@ -123,14 +122,13 @@ describe('a turn the agent started for a background task', () => {
     expect(t.some(x => x.wake)).toBe(false)
   })
 
-  it('groups as on main while the preview is off', () => {
+  it('groups as on main with the background-task split off', () => {
     const t = turns(transcript(), false)
     expect(t).toHaveLength(1)
     expect(t[0].wake).toBeUndefined()
   })
 
-  it('draws its divider above every row, outside the fold, while the preview is on', () => {
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+  it('draws its divider above every row, outside the fold', () => {
     const theirs = turns(transcript())[1]
     const { container } = render(<TurnBlock turn={theirs} renderItem={renderItem} collapseAll={true} />)
     const divider = screen.getByTestId('wake-turn-divider')
@@ -141,9 +139,4 @@ describe('a turn the agent started for a background task', () => {
     expect(first && divider.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it('draws no divider while the preview is off', () => {
-    const theirs = turns(transcript())[1]
-    render(<TurnBlock turn={theirs} renderItem={renderItem} collapseAll={true} />)
-    expect(screen.queryByTestId('wake-turn-divider')).toBeNull()
-  })
 })

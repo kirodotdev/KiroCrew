@@ -427,6 +427,20 @@ describe('BotSessionsPanelTab app wake', () => {
     expect(screen.getByTestId('bot-session-wake-approve')).not.toHaveClass('bg-accent')
   })
 
+  it('names the service a yes covers for the session', async () => {
+    mountWake(
+      [{ key: 'resp-g-wabc', title: '', agent: 'ada', messages: 1, running: true, pending_approval: true,
+        pending_approval_info: { origin: 'native', request_id: 'r1', request_mid: 'm1', tool: 'aws s3 rb', tool_input: 's3://b', tool_kind: 'execute', soft_confirm: 'aws-s3-rb', soft_confirm_why: 'Deletes the bucket.', session_allow: 'aws s3' } }],
+      RUNNING,
+    )
+    const allow = await screen.findByTestId('bot-session-wake-approve')
+    expect(allow).toHaveTextContent('Allow for this session: all aws s3 commands')
+    expect(screen.getByTestId('soft-confirm-warning')).not.toHaveTextContent('Allow once')
+    api.decideApproval.mockResolvedValue({ ok: true })
+    fireEvent.click(allow)
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith({ origin: 'native', id: 'r1', slot: 'resp-g-wabc', mid: 'm1', scope: 'session' }, 'approve'))
+  })
+
   it('offers Reject alone for a deny-rule override', async () => {
     mountWake(
       [{ key: 'resp-g-wabc', title: '', agent: 'ada', messages: 1, running: true, pending_approval: true,
@@ -530,7 +544,7 @@ describe('BotSessionsPanelTab session link', () => {
     api.crewWorkerRecap.mockResolvedValue({ status: 'done', title: 'Far task' })
     const { onOpenKey } = mountLink('chat-far')
     expect(await screen.findByTestId('bot-session-reopen')).toBeInTheDocument()
-    expect(api.crewWorkerRecap).toHaveBeenCalledWith(ROOT, 'chat-far')
+    expect(api.crewWorkerRecap).toHaveBeenCalledWith(ROOT, 'chat-far', expect.any(AbortSignal))
     expect(onOpenKey).toHaveBeenCalledWith('chat-far')
     expect(screen.queryByTestId('bot-sessions-link-missed')).toBeNull()
   })
@@ -583,7 +597,7 @@ describe('BotSessionsPanelTab session link', () => {
     expect(await screen.findByTestId('bot-sessions-link-missed')).toBeInTheDocument()
     expect(onLinkSettled).toHaveBeenCalledTimes(1)
     act(() => { opener.link('chat-far') })
-    await waitFor(() => expect(api.crewWorkerRecap).toHaveBeenCalledWith(ROOT, 'chat-far'))
+    await waitFor(() => expect(api.crewWorkerRecap).toHaveBeenCalledWith(ROOT, 'chat-far', expect.any(AbortSignal)))
     expect(await screen.findByTestId('bot-sessions-link-failed')).toBeInTheDocument()
     expect(screen.queryByTestId('bot-sessions-link-missed')).toBeNull()
   })

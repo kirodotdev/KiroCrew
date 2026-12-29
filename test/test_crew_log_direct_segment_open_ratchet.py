@@ -120,6 +120,7 @@ FRAMER_CALLERS: "dict[str, dict[str, str]]" = {
     "crew_log/store_handle.py": {
         "_iter_segments_located": "the walk under iter_from, get and page; counted there",
         "_resume_at": "one record at a resume point, inside iter_from; counted there",
+        "_roll": "the full current segment under the append lock; counted in read_budget as 'roll'",
     },
     "crew_log/store_segment_reads.py": {
         "_iter_entries": "the plain wrapper; its own callers are pinned here",

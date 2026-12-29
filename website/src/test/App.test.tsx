@@ -13,7 +13,7 @@ import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import { readIndexCss } from './indexCssSource'
 import App, { NavBadge } from '../App'
 import { api } from '../api/client'
-import { sseConnected, sseDisconnected, markSlotUnread } from '../store/dashboardSlice'
+import { sseDisconnected, markSlotUnread } from '../store/dashboardSlice'
 import { openActivityPanel, sseSubagentQueued } from '../store/chatSlice'
 import { SHORTCUTS_ENABLED_KEY } from '../hooks/useKeyboardShortcuts'
 import SegmentedControl from '../components/SegmentedControl'
@@ -22,7 +22,8 @@ import { FEATURE_REQUEST_PROMPT_FALLBACK } from '../prompts/featureRequest'
 import { consumeChatHandoff } from '../utils/errorReport'
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 
-/** Chrome the side tracks never get: the header's own `pl-2 pr-3` (20px) plus the
+/** Chrome the side tracks never get: the header's own `pl-rail-offset-2 pr-rail-offset-3` (20px off
+ *  a side rail) plus the
  *  two 12px track gaps. Subtracted before reasoning about a group's width —
  *  leaving the padding out is what first put the width factor 2vw too high. */
 const TOPBAR_GAPS = 44
@@ -333,7 +334,9 @@ describe('App routing', () => {
 
       await waitFor(() =>
         expect(api.updateThemeConfig).toHaveBeenCalledWith({ onboarded: true }))
-      expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
+      // The write goes out before React commits the chapter's close, so the
+      // removal is waited for on its own; one read here can see the old DOM.
+      await waitFor(() => expect(screen.queryByText('Pick your look')).not.toBeInTheDocument())
     })
 
     it('"Skip all" in Import setup ends first run there', async () => {
@@ -348,6 +351,10 @@ describe('App routing', () => {
 
       await waitFor(() =>
         expect(api.updateThemeConfig).toHaveBeenCalledWith({ onboarded: true }))
+      // Same race as the Customize "Skip all": the chapter closes after the
+      // write, so the checks below read the DOM only once it has.
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Import agent setup' })).not.toBeInTheDocument())
       expect(screen.queryByRole('dialog', { name: 'Privacy' })).not.toBeInTheDocument()
       expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
     })
@@ -364,6 +371,8 @@ describe('App routing', () => {
 
       await waitFor(() =>
         expect(api.updateThemeConfig).toHaveBeenCalledWith({ onboarded: true }))
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Import agent setup' })).not.toBeInTheDocument())
       expect(screen.queryByRole('dialog', { name: 'Privacy' })).not.toBeInTheDocument()
       expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
     })
@@ -477,6 +486,66 @@ describe('App routing', () => {
         await waitFor(() => expect(screen.queryByTestId('first-run-owner-check-error')).not.toBeInTheDocument())
         // The owner's first run then goes on: Import (nothing found) hands to Customize.
         expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+      })
+
+      it('/onboarding with a failed owner check offers the retry to a returning owner, and Try again plays the replay', async () => {
+        const api = await existingUser()
+        vi.mocked(api.viewerOwnerOk).mockRejectedValue(new Error('502'))
+        renderWithProviders(<App />, { route: '/onboarding' })
+
+        // Chain: the failed owner check -> the route holds the replay -> the notice, over /chat.
+        const notice = await screen.findByTestId('first-run-owner-check-error', {}, { timeout: 5000 })
+        expect(await screen.findByTestId('chat-page', {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
+
+        vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
+        fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
+        // Chain: the owner check -> the held replay -> the empty import scan -> its completion write -> the tour.
+        expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(screen.queryByTestId('first-run-owner-check-error')).not.toBeInTheDocument()
+      })
+
+      it('/onboarding held by a failed owner check is dropped once the owner leaves the chat', async () => {
+        const api = await existingUser()
+        vi.mocked(api.onboardingImportScan).mockClear()
+        vi.mocked(api.viewerOwnerOk).mockRejectedValue(new Error('502'))
+        renderWithProviders(<App />, { route: '/onboarding' })
+        // Chain: the failed owner check -> the route holds the replay -> the notice, over /chat.
+        await screen.findByTestId('first-run-owner-check-error', {}, { timeout: 5000 })
+        await screen.findByTestId('chat-page', {}, { timeout: 5000 })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Schedule' }))
+        await screen.findByTestId('schedule-page', {}, { timeout: 5000 })
+        expect(screen.queryByTestId('first-run-owner-check-error')).not.toBeInTheDocument()
+
+        vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
+        await act(async () => { await rendered.queryClient.refetchQueries({ queryKey: ['shared-crew', 'viewer', 'owner-ok'] }) })
+        await shellSettled()
+        await act(async () => {})
+        expect(api.onboardingImportScan).not.toHaveBeenCalled()
+        expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
+      })
+
+      it.each([
+        ['the boot read failed', true, 'first-run-boot-read-error'],
+        ['the boot read and the owner check both failed', false, 'first-run-owner-check-error'],
+      ])('/onboarding in a browser with no flags offers the retry when %s, and Try again plays the replay', async (_name, ownerAnswers, testId) => {
+        const api = await existingUser()
+        localStorage.clear()
+        vi.mocked(api.themeBoot).mockRejectedValueOnce(new Error('502'))
+        if (!ownerAnswers) vi.mocked(api.viewerOwnerOk).mockRejectedValueOnce(new Error('502'))
+        renderWithProviders(<App />, { route: '/onboarding' })
+
+        // Chain: the owner check settles -> the route holds the replay -> the notice.
+        const notice = await screen.findByTestId(testId, {}, { timeout: 5000 })
+        // The replay was asked for, so its failure is announced as blocking.
+        expect(within(notice).getByRole('alert')).toBeInTheDocument()
+        expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
+
+        fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
+        // Chain: the failed reads again -> the held replay -> the empty import scan -> its completion write -> the tour.
+        expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(screen.queryByTestId(testId)).not.toBeInTheDocument()
       })
 
       it('lets the on-hold notice be dismissed, so it never keeps the composer covered', async () => {
@@ -800,17 +869,12 @@ describe('App routing', () => {
     ;(api.listApps as ReturnType<typeof vi.fn>)
       .mockResolvedValueOnce([])        // mount: gateway not ready, empty list
       .mockResolvedValueOnce([lateApp]) // after reconnect: app is now listed
-    const store = createTestStore()
-    renderWithProviders(<App />, { route: '/chat', store })
+    renderWithProviders(<App />, { route: '/chat' })
     // Let the (empty) mount fetch settle; the app is absent.
     await waitFor(() => expect(screen.getByText('Sessions')).toBeInTheDocument())
     expect(screen.queryByText('Late App')).not.toBeInTheDocument()
-    // Simulate a `kirocrew update` restart: the WS connects, drops, reconnects.
-    // Only the reconnect (after a drop) refetches the Apps nav — the rail
-    // self-heals without a manual reload.
-    act(() => { store.dispatch(sseConnected()) })
-    act(() => { store.dispatch(sseDisconnected()) })
-    act(() => { store.dispatch(sseConnected()) })
+    // What the socket's reconnect catch-up sends (useWebSocket.appEvents.test.tsx).
+    act(() => { window.dispatchEvent(new Event('mc:apps-changed')) })
     expect(await screen.findByText('Late App')).toBeInTheDocument()
   })
 
@@ -980,10 +1044,6 @@ describe('App routing', () => {
 
     renderWithProviders(<App />, { route: '/chat', store })
 
-    // Seed AFTER the mount fetch settles. `fetchSlots.fulfilled` is an
-    // authoritative slot-list writer, so queued-subagent state for a slot the
-    // fetched list does not name is residue and is evicted — seeding before the
-    // fetch would have this test depend on that eviction not happening.
     expect(await screen.findByLabelText('Sessions')).toBeInTheDocument()
     act(() => { store.dispatch(sseSubagentQueued({ slot: 'background', queued: 2 })) })
 
@@ -1013,9 +1073,6 @@ describe('App routing', () => {
     // The chord's presence is the precondition: with shortcuts off there is
     // nothing for the badge to cover and the rest of this would pass vacuously.
     const chord = await screen.findByTestId('nav-shortcut-chat')
-    // Seed the unread AFTER the mount slot fetch settles — `fetchSlots.fulfilled`
-    // drains unread keys naming no live slot, so seeding earlier would race it.
-    await waitFor(() => expect(store.getState().dashboard.slotsLoaded).toBe(true))
     act(() => { store.dispatch(markSlotUnread({ slot: 'background', ts: '2026-01-01T00:00:05Z' })) })
 
     const badge = await screen.findByLabelText('1 unread conversation')
@@ -1059,7 +1116,7 @@ describe('App routing', () => {
 
     renderWithProviders(<App />, { route: '/chat', store })
 
-    await waitFor(() => expect(store.getState().dashboard.slotsLoaded).toBe(true))
+    expect(await screen.findByLabelText('Sessions')).toBeInTheDocument()
     act(() => { store.dispatch(markSlotUnread({ slot: 'background', ts: '2026-01-01T00:00:05Z' })) })
     act(() => { store.dispatch(sseSubagentQueued({ slot: 'background', queued: 2 })) })
 

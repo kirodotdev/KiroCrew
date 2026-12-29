@@ -40,6 +40,9 @@ from kiro_crew.computer_use.x11_windows import X11Window
 CALC = 0x00600002
 CALC_POPUP = 0x00600004
 OTHER = 0x00C00002
+#: Windows of the window manager: a virtual root, and one app's frame.
+VROOT = 0x00200001
+FRAME = 0x00200004
 RED = (0xE0, 0x10, 0x10)
 BLUE = (0x10, 0x10, 0xE0)
 W, H = 64, 48
@@ -210,6 +213,78 @@ def test_a_window_that_maps_while_the_pixels_are_read_drops_them(embedded: bool)
 
     assert result == CaptureResult(omitted=OMITTED_OBSCURED)
     assert opcodes.count(xw.OP_GET_IMAGE) == 1
+
+
+def _vroot_display() -> FakeDisplay:
+    """The calculator inside a virtual root: one child of the root that holds every app."""
+    d = FakeDisplay()
+    d.add_window(VROOT, width=1600, height=1000)
+    d.add_window(CALC, parent=VROOT, x=10, y=20, width=W, height=H, pixels=_halves(W, H))
+    return d
+
+
+def test_a_window_above_in_the_same_virtual_root_stops_the_capture() -> None:
+    # Both apps share one child of the root, so the root's children do not show
+    # which is on top, and with no compositor GetImage holds the upper one's pixels.
+    d = _vroot_display()
+    d.add_window(OTHER, parent=VROOT, x=60, y=50, width=30, height=30)
+
+    result, opcodes = _capture(d, _win(frame=VROOT))
+
+    assert result == CaptureResult(omitted=OMITTED_OBSCURED)
+    assert xw.OP_GET_IMAGE not in opcodes
+
+
+def test_a_window_that_maps_in_the_virtual_root_while_the_pixels_are_read_drops_them() -> None:
+    d = _vroot_display()
+
+    def mapping(server: FakeXServer) -> None:
+        handler = server.display.handle  # type: ignore[union-attr]
+
+        def get_image(req: FakeRequest) -> object:
+            d.add_window(OTHER, parent=VROOT, x=60, y=50, width=30, height=30)
+            return handler(req, {})
+
+        server.on(xw.OP_GET_IMAGE, get_image)
+
+    result, opcodes = _capture(d, _win(frame=VROOT), before=mapping)
+
+    assert result == CaptureResult(omitted=OMITTED_OBSCURED)
+    assert opcodes.count(xw.OP_GET_IMAGE) == 1
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        None,
+        dict(x=200, y=200, width=30, height=30),
+        dict(x=60, y=50, width=30, height=30, map_state=xw.MAP_UNMAPPED),
+        dict(x=60, y=50, width=30, height=30, klass=xw.CLASS_INPUT_ONLY),
+    ],
+    ids=["alone", "apart", "unmapped", "input-only"],
+)
+def test_a_window_nothing_draws_over_in_a_virtual_root_is_captured(other: dict | None) -> None:
+    d = _vroot_display()
+    if other is not None:
+        d.add_window(OTHER, parent=VROOT, **other)
+
+    result, _ = _capture(d, _win(frame=VROOT))
+
+    assert result.omitted == ""
+    assert _decoded(result).size == (W, H)
+
+
+def test_a_window_inside_its_own_window_manager_frame_is_captured() -> None:
+    # One frame per root child, holding the client and a title bar beside it.
+    d = FakeDisplay()
+    d.add_window(FRAME, x=6, y=0, width=W + 8, height=H + 24)
+    d.add_window(CALC, parent=FRAME, x=4, y=20, width=W, height=H, pixels=_halves(W, H))
+    d.add_window(FRAME | 2, parent=FRAME, x=0, y=0, width=W + 8, height=20)
+
+    result, _ = _capture(d, _win(frame=FRAME))
+
+    assert result.omitted == ""
+    assert _decoded(result).size == (W, H)
 
 
 def test_a_window_moved_under_another_since_it_was_listed_is_never_captured() -> None:

@@ -212,6 +212,24 @@ class TestTheRewritePass:
         for mate_id in ("pixel", "nova", "orbit"):
             assert _mate_overlay(home, mate_id)["mcpServers"][SERVER].get(_WRAPPER_MARKER) is True
 
+    def test_a_dead_absolute_command_warning_names_the_crewmate_file(self, home, caplog):
+        """A Bot's file is not in ~/.kiro/agents, so the warning names the file itself."""
+        gone = home.tmp / "removed-install" / "python3.12"
+        launch = {"command": str(gone)}
+        _write(
+            home.mates / "pixel.json",
+            {"name": "pixel", "tools": ["*"], "mcpServers": {SERVER: launch}},
+        )
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.mcp_gateway.rewriter"):
+            _rewrite(home)
+        msgs = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.mcp_gateway.rewriter" and repr(str(gone)) in r.getMessage()
+        ]
+        assert len(msgs) == 1, msgs
+        assert "'crewmate:pixel'" in msgs[0] and repr(str(home.mates / "pixel.json")) in msgs[0]
+
     def test_the_worker_and_conductor_specs_are_not_crewmates(self, home):
         _rewrite(home)
         listed = sorted(p.name for p in mate_overlays.mate_overlay_dir(home.overlay).iterdir())
@@ -757,7 +775,7 @@ class TestFailClosedPaths:
             mate_overlays.MateSources((home.mates / "pixel.json",)),
             overlay_dir=home.overlay,
             taken_identities=None,
-            publish=lambda spec, target: published.append(target) or 1,
+            publish=lambda spec, target, source: published.append(target) or 1,
         )
         assert published == [] and out.incomplete and out.written == set()
 
@@ -778,7 +796,7 @@ class TestFailClosedPaths:
             mate_overlays.MateSources((home.mates / "pixel.json",)),
             overlay_dir=home.overlay,
             taken_identities=kept,
-            publish=lambda spec, target: published.append(target) or 1,
+            publish=lambda spec, target, source: published.append(target) or 1,
         )
         assert published == [] and out.written == set()
 
@@ -1251,7 +1269,7 @@ class TestCaseFoldedCrewmateIds:
             pytest.skip("this filesystem folds case, so the two ids are one file")
         return upper, _write(lower, {"name": "pixel", "mcpServers": {}})
 
-    def _publish(self, spec, target: Path) -> int:
+    def _publish(self, spec, target: Path, source: Path) -> int:
         _write(target, spec)
         return 0
 

@@ -28,6 +28,7 @@ from kiro_crew.dashboard.handlers import agent_panel as panel_routes
 from kiro_crew.dashboard.handlers import member_dashboard as routes
 from kiro_crew.dashboard_templates import catalog, instance
 from kiro_crew.platform_compat import symlink_or_junction
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 ROOT = "chat-100"
@@ -422,11 +423,11 @@ def _planted(tmp_path, *, at_root: bool = False):
     root = data_home() / "session-dashboards"
     if at_root:
         root.parent.mkdir(parents=True, exist_ok=True)
-        root.symlink_to(target, target_is_directory=True)
+        make_dir_link(root, target)
     else:
         root.mkdir(parents=True, exist_ok=True)
         digest = instance.session_instance_key(ROOT)[len(instance.SESSION_KEY_PREFIX) :]
-        (root / digest).symlink_to(target, target_is_directory=True)
+        make_dir_link(root / digest, target)
     return target
 
 
@@ -634,7 +635,7 @@ def test_an_unpinned_session_page_refuses_a_linked_versions_dir(tmp_path, monkey
     key = instance.session_instance_key(ROOT)
     page = instance.instance_dir(key)
     page.mkdir(parents=True)
-    (page / "versions").symlink_to(other, target_is_directory=True)
+    make_dir_link(page / "versions", other)
     with pytest.raises(instance.InstanceError):
         instance.adopt(key, "fixture-board")
     assert (other / "1.json").read_text() == '{"other": true}'

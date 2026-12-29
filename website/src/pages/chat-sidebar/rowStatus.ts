@@ -23,10 +23,18 @@ export interface RowStatus {
   crewParent: string | null
   /** The chat page is in Split View. */
   splitMode: boolean
-  /** The last open of the active chat failed and has not loaded since
-   *  (`ChatState.slotOpenFailed`): a click on its row retries the open instead
-   *  of toggling. */
-  openFailed: boolean
+  /** The active chat is not what the pane shows: its last open failed and it has
+   *  not loaded since (`ChatState.slotOpenFailed`), or a closed session is opening
+   *  over it (`selectOpeningSession`). A click on its row opens it instead of
+   *  toggling. */
+  notShown: boolean
+  /** The slot key the closed session opening over the pane will have, or null. Until the
+   *  answer it is the open row, in every list that has one, and the active chat's is not. */
+  openingSlot: string | null
+  /** Settings -> Chat -> Side panel turned the open row's side-panel click off
+   *  (chat config `sidePanelReclick`): a click on that row opens it again
+   *  instead of toggling. */
+  reclickOff: boolean
   /** LOCAL slot keys with output the person has not read. */
   unread: ReadonlySet<string>
   /** LOCAL slot keys whose Fork chat request is in flight. */
@@ -34,7 +42,7 @@ export interface RowStatus {
 }
 
 const NO_UNREAD: ReadonlySet<string> = new Set()
-const EMPTY: RowStatus = { activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, unread: NO_UNREAD, forking: NO_UNREAD }
+const EMPTY: RowStatus = { activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, notShown: false, openingSlot: null, reclickOff: false, unread: NO_UNREAD, forking: NO_UNREAD }
 
 /** A row's LOCAL key, or null for a peer row, whose raw key can equal a local one. */
 function localKey(slot: Slot): string | null {
@@ -44,12 +52,12 @@ function localKey(slot: Slot): string | null {
 /** The active row. A peer row is active only for the crew window open on its own
  *  (crew, key) PAIR -- its raw key alone can equal another crew's, or a local slot's.
  *  A local row is active only while no crew window is open, because the window then
- *  covers the pane its slot would show. */
-export function isActiveIn(status: Pick<RowStatus, 'activeSlot' | 'crewWindow'>, slot: Slot): boolean {
+ *  covers the pane its slot would show. While a closed session opens, its own row is. */
+export function isActiveIn(status: Pick<RowStatus, 'activeSlot' | 'crewWindow' | 'openingSlot'>, slot: Slot): boolean {
   const key = localKey(slot)
   const win = status.crewWindow
   if (key === null) return !!win && win.instanceId === slot.peer_id && win.key === slot.key
-  return !win && status.activeSlot === key
+  return !win && (status.openingSlot ?? status.activeSlot) === key
 }
 
 /** What one row shows from the store. Every member is a boolean, so a row's
@@ -62,8 +70,11 @@ export interface RowStatusView {
    *  a self-reference, matching what the drop handler refuses. */
   isSidebarActiveSlot: boolean
   /** A plain click on this row shows or hides the side panel: it is the active
-   *  LOCAL row, outside Split View (lib/reclickPanelToggle). */
+   *  LOCAL row, outside Split View, while Settings allows it (lib/reclickPanelToggle). */
   reclickPanel: boolean
+  /** The same row while Settings turned that click off: a plain click on it does
+   *  nothing, so it never re-fetches the transcript already open. */
+  reclickHeld: boolean
   /** This row is the Crew Mode root whose worker the chat pane shows. */
   isCrewParent: boolean
   isUnread: boolean
@@ -81,7 +92,8 @@ export function rowStatusOf(status: RowStatus, slot: Slot, next: Slot | null = n
     nextIsActive: next !== null && isActiveIn(status, next),
     isActive,
     isSidebarActiveSlot: local !== null && status.activeSlot === local,
-    reclickPanel: local !== null && !status.splitMode && !status.openFailed && isActive,
+    reclickPanel: local !== null && !status.splitMode && !status.notShown && !status.reclickOff && isActive,
+    reclickHeld: local !== null && !status.splitMode && !status.notShown && status.reclickOff && isActive,
     isCrewParent: local !== null && !status.crewWindow && status.crewParent === local,
     isUnread: local !== null && status.unread.has(local),
     isForking: local !== null && status.forking.has(local),
@@ -114,7 +126,7 @@ export function createRowStatusStore(initial: RowStatus = EMPTY): RowStatusStore
 
 function sameStatus(a: RowStatus, b: RowStatus): boolean {
   return a.activeSlot === b.activeSlot && a.crewParent === b.crewParent && a.splitMode === b.splitMode
-    && a.openFailed === b.openFailed && a.unread === b.unread && a.forking === b.forking
+    && a.notShown === b.notShown && a.openingSlot === b.openingSlot && a.reclickOff === b.reclickOff && a.unread === b.unread && a.forking === b.forking
     && (a.crewWindow === b.crewWindow || (!!a.crewWindow && !!b.crewWindow
       && a.crewWindow.instanceId === b.crewWindow.instanceId && a.crewWindow.key === b.crewWindow.key))
 }
@@ -147,6 +159,7 @@ export function useRowStatusSelect<T>(select: (status: RowStatus) => T): T {
 /** Selectors for `useRowStatusSelect`, at module level so their identity is stable. */
 export const selectUnread = (st: RowStatus): ReadonlySet<string> => st.unread
 export const selectActiveSlot = (st: RowStatus): string | null => st.activeSlot
+export const selectOpeningSlot = (st: RowStatus): string | null => st.openingSlot
 export const selectNoSlot = (): string | null => null
 
 /** The active row among `rows`, or null when it is none of them. The list's
@@ -181,10 +194,10 @@ export function useRowStatus(slot: Slot, next: Slot | null = null): RowStatusVie
 }
 
 // One number per row, so the snapshot compares by value: bit 0 active, 1 sidebar
-// active, 2 reclick, 3 crew parent, 4 unread, 5 next row active, 6 forking.
+// active, 2 reclick, 3 crew parent, 4 unread, 5 next row active, 6 forking, 7 reclick held.
 function packView(v: RowStatusView): number {
-  return (v.isActive ? 1 : 0) | (v.isSidebarActiveSlot ? 2 : 0) | (v.reclickPanel ? 4 : 0) | (v.isCrewParent ? 8 : 0) | (v.isUnread ? 16 : 0) | (v.nextIsActive ? 32 : 0) | (v.isForking ? 64 : 0)
+  return (v.isActive ? 1 : 0) | (v.isSidebarActiveSlot ? 2 : 0) | (v.reclickPanel ? 4 : 0) | (v.isCrewParent ? 8 : 0) | (v.isUnread ? 16 : 0) | (v.nextIsActive ? 32 : 0) | (v.isForking ? 64 : 0) | (v.reclickHeld ? 128 : 0)
 }
 function unpackView(n: number): RowStatusView {
-  return { isActive: !!(n & 1), isSidebarActiveSlot: !!(n & 2), reclickPanel: !!(n & 4), isCrewParent: !!(n & 8), isUnread: !!(n & 16), nextIsActive: !!(n & 32), isForking: !!(n & 64) }
+  return { isActive: !!(n & 1), isSidebarActiveSlot: !!(n & 2), reclickPanel: !!(n & 4), isCrewParent: !!(n & 8), isUnread: !!(n & 16), nextIsActive: !!(n & 32), isForking: !!(n & 64), reclickHeld: !!(n & 128) }
 }

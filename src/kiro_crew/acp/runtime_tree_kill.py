@@ -13,9 +13,9 @@ Instance fields written: ``_bound_workspace_fd``, ``_child_pids``, ``_descendant
 ``_scope_unit``, ``_start_tree_scans``, ``_spawn_work_dir``, ``_unreaped_pids``, ``_windows_cleanup_receipt``.
 
 Instance fields read: ``_KILL_TREE_WAIT_SECS``, ``_close_remote_workspace``, ``_descendant_scan_lock``,
-``_exit_watch_task``, ``_native_skill_projection``, ``_pid``, ``_reader_task``,
+``_exit_watch_task``, ``_held_logs``, ``_native_skill_projection``, ``_pid``, ``_reader_task``,
 ``_rescan_descendants_later``, ``_spawn_skill_projection``, ``_spawn_start_token``,
-``_start_time``, ``_stderr_task``, ``_work_dir``, ``wait_tree_recorded``.
+``_spawn_wall``, ``_start_time``, ``_stderr_task``, ``_work_dir``, ``wait_tree_recorded``.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import functools
 import logging
 from typing import TYPE_CHECKING, Awaitable, Callable
 
-from kiro_crew import agent_scratch, platform_compat
+from kiro_crew import agent_scratch, diagnostics_kiro_home_logs, platform_compat
 from kiro_crew.acp import runtime_process_tree
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _capture_child_records, _get_child_pids
 from kiro_crew.executors import subprocess_executor
@@ -44,6 +44,7 @@ from kiro_crew.session_pid import (
     end_session_leftovers,
     find_session_leftovers,
     group_vouching_available,
+    signal_orphaned_spawn_group,
     unregister_protected_pid,
 )
 
@@ -197,8 +198,10 @@ def _prune_dead_descendants(saved: dict[int, ChildRecord]) -> list[int]:
 _GROUP_EXIT_POLL_SECS = 0.05
 
 
-async def _wait_for_group_exit(pgid: int, deadline: float) -> None:
+async def _wait_for_group_exit(pgid: int, deadline: float) -> bool:
     """Wait until process group *pgid* has no member left, or until *deadline* (loop time).
+
+    True once the group is empty, False when *deadline* came with a member left.
 
     The group of a root whose identity held at the SIGTERM and that exited inside
     the kill's grace. The SIGTERM went to every member through the live root, so a
@@ -211,8 +214,7 @@ async def _wait_for_group_exit(pgid: int, deadline: float) -> None:
     The root's number cannot be reissued while its group has a member. A number
     the kernel reissues to a new group leader after the group emptied reads as
     still there, which costs the rest of the grace and never a signal. Nothing is
-    signalled here either: a member still standing at *deadline* is left to the
-    survivor tracking that follows.
+    signalled here either: the caller ends a member still standing at *deadline*.
 
     The probe runs on the loop, not on the subprocess executor: it is a signal-0
     probe of the group (on macOS also the kernel's group listing) that cannot
@@ -223,8 +225,9 @@ async def _wait_for_group_exit(pgid: int, deadline: float) -> None:
     while platform_compat.pgroup_exists(pgid):
         remaining = deadline - loop.time()
         if remaining <= 0:
-            return
+            return False
         await asyncio.sleep(min(_GROUP_EXIT_POLL_SECS, remaining))
+    return True
 
 
 def _untrack_killed_root(pid: int, start_token: str | None) -> None:
@@ -465,6 +468,19 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
                 replace=True,
                 keep_unwalked=_escapee_is_still_ours,
             )
+            # A written record is published before the hold's file work, so a kill that
+            # cancels this pass there still sees every descendant the write recorded.
+            if result.outcome == "written":
+                self._child_pids = result.record
+            # Before the other branches; a refused pass, whose root is gone or not ours,
+            # holds none. A stale record entry is held only while its start id reads back.
+            if result.outcome != "refused":
+                await diagnostics_kiro_home_logs.off_loop(
+                    diagnostics_kiro_home_logs.hold,
+                    getattr(self, "_held_logs", {}),
+                    {pid: self._start_time, **{p: rec[0] for p, rec in self._child_pids.items()}},
+                    getattr(self, "_spawn_wall", None),
+                )
             if result.outcome == "empty" and retry_when_empty and observes:
                 pending = getattr(self, "_descendant_rescan_task", None)
                 if pending is None or pending.done():
@@ -481,7 +497,6 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
                 return
             if result.outcome != "written":
                 return
-            self._child_pids = result.record
         logger.info(
             "AcpRuntime: tracking %d descendant PID(s) of root %d (%d outside the tree)",
             len(result.record),
@@ -736,6 +751,12 @@ async def kill(self: AcpRuntime, *, expected: bool = False, reason: str = "") ->
         await self._discard_bound_workspace()
         await self._close_remote_workspace()
         await _end_remaining_session_states(self)
+        # Last, so a cancel landing here skips no cleanup; a thread already running finishes.
+        # A teardown that kept a live root leaves its logs held for the kill that ends it.
+        if self._process is None or self._process.returncode is not None:
+            await diagnostics_kiro_home_logs.off_loop(
+                diagnostics_kiro_home_logs.keep_exited, getattr(self, "_held_logs", {})
+            )
 
 
 async def _end_remaining_session_states(runtime: AcpRuntime) -> None:
@@ -901,20 +922,37 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         # SIGTERM goes through it to its whole group, and only that group is
         # waited out below.
         root_held = self._root_identity() == "holds"
+
+        async def escalate_spawn_group() -> None:
+            if instance:
+                await asyncio.get_running_loop().run_in_executor(
+                    subprocess_executor(),
+                    functools.partial(
+                        signal_orphaned_spawn_group, pid, platform_compat.SIGKILL, instance
+                    ),
+                )
+
         grace_ends = asyncio.get_running_loop().time() + self._KILL_TERM_TIMEOUT
         orphaned_group = await self._signal_tree(pid, platform_compat.SIGTERM, instance=instance)
         escalated = False
         try:
-            await asyncio.wait_for(self._process.wait(), timeout=self._KILL_TERM_TIMEOUT)
-        except asyncio.TimeoutError:
-            escalated = True
-            await self._signal_tree(pid, platform_compat.SIGKILL, instance=instance)
-            # Reap the child so a delivered SIGKILL doesn't leave a zombie
-            # that the liveness probe below would misread as a survivor.
             try:
-                await asyncio.wait_for(self._process.wait(), timeout=self._KILL_REAP_TIMEOUT)
+                await asyncio.wait_for(self._process.wait(), timeout=self._KILL_TERM_TIMEOUT)
             except asyncio.TimeoutError:
-                pass
+                escalated = True
+                await self._signal_tree(pid, platform_compat.SIGKILL, instance=instance)
+                # Reap the child so a delivered SIGKILL doesn't leave a zombie
+                # that the liveness probe below would misread as a survivor.
+                try:
+                    await asyncio.wait_for(self._process.wait(), timeout=self._KILL_REAP_TIMEOUT)
+                except asyncio.TimeoutError:
+                    pass
+        except asyncio.CancelledError:
+            # A replacement can hold the pipes open after the root exits. Neither
+            # root wait may let shutdown cancellation skip its group's escalation.
+            if root_held:
+                await asyncio.shield(escalate_spawn_group())
+            raise
         # Only when the wait did NOT time out. The block below exists because
         # a root that was already gone makes wait() return at once, so the
         # escalation never ran; if it DID run, repeating it here would pay a
@@ -945,14 +983,20 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
                 await asyncio.shield(escalate())
                 raise
             await escalate()
-        elif root_held and not escalated:
-            # The root went down inside the grace, but its group need not have:
-            # the sandbox launcher dies on the SIGTERM at once, and the agent it
-            # forked into the same group closes the root's pipes as it exits, so
-            # wait() returns while that agent is still exiting or not yet
-            # reaped. Pruning now would retain it as a survivor, and a reset's
-            # survivor check would force-kill a process the SIGTERM already ended.
-            await _wait_for_group_exit(pid, grace_ends)
+        elif root_held:
+            # A late member may hold the root's pipes open past wait()'s timeout,
+            # or outlive a root whose wait() returns inside the grace. Both paths
+            # owe that member an instance-verified signal without the runtime argv
+            # gate: a user's MCP server need not have runtime argv.
+            try:
+                group_empty = await _wait_for_group_exit(pid, grace_ends)
+            except asyncio.CancelledError:
+                # Shutdown cancellation must not skip the signal owed to members
+                # still in this spawn's group. A further cancel leaves it running.
+                await asyncio.shield(escalate_spawn_group())
+                raise
+            if not group_empty:
+                await escalate_spawn_group()
         # Before the handle is dropped, whatever the ladder reached: see
         # _release_stdin for the tree this is the whole teardown of.
         _release_stdin(self._process)
