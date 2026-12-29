@@ -660,6 +660,9 @@ class _ChatTurn:
         self._directive_channel_origin = _directive_channel_origin
         self._directive_source_channels = tuple(_directive_source_channels)
         self._directive_owner_origin = _directive_owner_origin
+        # Whether the owner typed this turn into this dashboard's own composer (the
+        # send handler's owner mark for a request the pane relay did not forward).
+        # Only that handler declares it; every other dispatch starts from False.
         self._directive_direct_owner = _directive_direct_owner
         self._directive_teammate_origin = _directive_teammate_origin
         self._directive_rests_on = _directive_rests_on

@@ -1136,9 +1136,6 @@ async def _run_chat(
     # starts takes it with it, and one that does not declare starts from False.
     # Adopted into `_turn_owner_sent` only for a turn the person sent.
     _directive_owner_origin: bool = False,
-    # Whether the owner typed this turn into this dashboard's own composer: the
-    # send handler's `_directive_owner_origin` for a request the pane relay did not
-    # forward. Only that handler declares it; every other dispatch starts from False.
     _directive_direct_owner: bool = False,
     # Who, when a Shared Crew teammate's own dashboard request dispatched it (the
     # owner gate admitted it, the machine owner did not send it): their
