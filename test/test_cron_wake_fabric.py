@@ -26,6 +26,7 @@ from kiro_crew.agent_budget import (
     SESSION_COST_MB,
     AgentBudget,
 )
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.cron import CronJob, CronService
 from kiro_crew.cron_service.claims import RUN_CLAIM, _RunClaim
 from kiro_crew.cron_service.held_fires import background_jobs_until
@@ -510,6 +511,8 @@ async def test_a_wait_for_an_earlier_runs_abandoned_load_is_not_run_time(tmp_pat
     go, asked = asyncio.Event(), asyncio.Event()
 
     class _Shared:
+        acp_backend = ACP_BACKEND_KAS
+
         async def evict_session(self, _sid: str) -> bool:
             asked.set()
             await go.wait()

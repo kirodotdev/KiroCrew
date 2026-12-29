@@ -265,7 +265,7 @@ def test_a_chat_whose_load_was_given_up_goes_back_until_it_settled(
             if not answered:
                 raise RuntimeError("no such session")
 
-        engine.evict_session = evict
+        engine.acp_backend, engine.evict_session = ACP_BACKEND_KAS, evict
         giving_up = asyncio.ensure_future(
             abandoned_load_fabric.load_or_close(engine, sid, chat, load())
         )

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, cast
 from kiro_crew import cron_wake_fabric
 from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout, answer_lost
 from kiro_crew.acp.session_provider_shared import close_after_unconfirmed_close
+from kiro_crew.acp.types import ACP_BACKENDS_SESSION_EVICTION
 from kiro_crew.runtime_ownership import table
 
 if TYPE_CHECKING:
@@ -40,7 +41,12 @@ async def wait_closed(runtime: Any, session_id: str) -> None:
 async def load_or_close(
     runtime: Any, session_id: str, session_key: str | None, request: Coroutine[Any, Any, Any]
 ) -> Any:
-    """The answer of *request*, the load of *session_id*; given up, it is closed later."""
+    """The answer of *request*, the load of *session_id*; given up, it is closed later.
+
+    On a host that closes no session the load is awaited as main awaits it.
+    """
+    if runtime.acp_backend not in ACP_BACKENDS_SESSION_EVICTION:
+        return await request
     load = asyncio.ensure_future(request)
     try:
         return await asyncio.shield(load)
@@ -81,8 +87,11 @@ async def close_left(runtime: Any, session_id: str, session_key: str) -> None:
     Left resident, the engine keeps owning the session and refuses a prompt from any other
     engine ("loaded in another program") for as long as other chats keep it alive, and takes
     no new array for that id. A close that is not confirmed sends *session_key*'s next start
-    back to this engine.
+    back to this engine. A host that closes no session is asked as main asks it.
     """
+    if runtime.acp_backend not in ACP_BACKENDS_SESSION_EVICTION:
+        await runtime.evict_session(session_id)
+        return
     gone = False
     try:
         gone = await runtime.evict_session(session_id) is not False

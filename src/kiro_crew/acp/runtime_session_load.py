@@ -111,7 +111,6 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP,
     ACP_BACKENDS_RESUME_WITHOUT_LOAD,
     ACP_BACKENDS_SEED_LOCAL_SETTINGS,
-    ACP_BACKENDS_SESSION_EVICTION,
     METHOD_SESSION_LOAD,
     METHOD_SESSION_RESUME,
     METHOD_SET_MODE,
@@ -813,12 +812,7 @@ async def load_session(
         # triggers MCP re-initialization") — so it gets the same budget.
         capture_start_snapshot(session_key)  # this load's own app snapshot
         request_sent_at = time.time()
-        if (
-            runtime_fabric_on()
-            and self.acp_backend in ACP_BACKENDS_SESSION_EVICTION
-            and harness_state is None
-            and not current_start_key()
-        ):
+        if runtime_fabric_on() and harness_state is None and not current_start_key():
             sent = self._send_and_await(restore_method, load_params, timeout=budget)
             resp = await abandoned_load_fabric.load_or_close(self, resume_sid, session_key, sent)
         elif harness_state is None and not current_start_key():
@@ -1474,7 +1468,7 @@ async def _wait_managed_mcp(
         # is sent again, and the engine takes a new array only for a session it
         # does not hold. Shielded, so a second cancel cannot cut the close.
         if "sessionId" in params:
-            if self.acp_backend in ACP_BACKENDS_SESSION_EVICTION and runtime_fabric_on():
+            if runtime_fabric_on():
                 from kiro_crew.acp.abandoned_load_fabric import close_left  # noqa: PLC0415
 
                 await asyncio.shield(close_left(self, handle.session_id, handle._session_key))
