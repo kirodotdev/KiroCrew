@@ -162,6 +162,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_bounded_regular_file,
         identity_store_is_relocated,
         kiro_identity_store_path,
+        relocated_store_is_absent,
     )
     from kiro_crew.kiro_prerequisite_identity_tracking import (  # noqa: F401
         _AUTH_FINGERPRINT_CACHE_SECS,

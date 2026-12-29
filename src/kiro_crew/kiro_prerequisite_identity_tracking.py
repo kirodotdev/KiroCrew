@@ -31,6 +31,7 @@ from kiro_crew.kiro_prerequisite_identity import (
 from kiro_crew.kiro_prerequisite_identity_store import (
     identity_store_is_relocated,
     kiro_identity_store_path,
+    relocated_store_is_absent,
 )
 
 if TYPE_CHECKING:
@@ -132,6 +133,12 @@ async def _read_identity_fingerprint(
                 )
             store = _AUTH_FINGERPRINT_ABSENT
         store_definitive: list[bool] = []
+        # No store anywhere is an answer about a relocated host too, and it lets the
+        # API key below count: without it a key-only host with a redirected profile
+        # folder read as signed out, and lost its background work, on every turn.
+        no_store_anywhere = relocated and relocated_store_is_absent(
+            self._platform, self._home, self._environ
+        )
         if not relocated:
             store = store_identity_fingerprint(
                 kiro_identity_store_path(self._platform, self._home, self._environ),
@@ -143,7 +150,7 @@ async def _read_identity_fingerprint(
         # _api_key_identity_claim. But the key may join ONLY a definitive
         # store answer: a child can still authenticate from the store (a
         # harness that strips the key, like KAS), so a key standing in for a
-        # store that was unauditable, unreadable or relocated -- or that holds
+        # store that was unauditable, unreadable or out of sight -- or that holds
         # a login no stable claim identifies (a social login) -- would seed a
         # key-only baseline under which a real store account switch compares
         # equal. Such a read withholds ONLY the key component, so the
@@ -152,7 +159,7 @@ async def _read_identity_fingerprint(
         api_key = _AUTH_FINGERPRINT_ABSENT
         store_is_definitive = bool(store_definitive) and store_definitive[-1]
         key_definitive: list[bool] = []
-        if store_is_definitive:
+        if store_is_definitive or no_store_anywhere:
             api_key = _api_key_identity_claim(
                 self._environ, self._data_home / ".env", definitive=key_definitive
             )

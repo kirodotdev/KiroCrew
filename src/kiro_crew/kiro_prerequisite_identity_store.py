@@ -349,6 +349,43 @@ def identity_store_is_relocated(
     return False
 
 
+def relocated_store_is_absent(
+    platform_name: str,
+    home: Path,
+    environ: MutableMapping[str, str],
+) -> bool:
+    """Whether a host with a relocated data home provably has no kiro-cli store at all.
+
+    Looks, and reads nothing: a store the environment points at can lie outside the fence,
+    so its rows are never trusted (:func:`kiro_identity_store_path`). That there is none can
+    be proved: a file that appears later, from a login or from an agent, only ends this
+    answer, and the identity is "cannot tell" again.
+
+    Every place the CLI may use must report its file missing: the configured folders and
+    the fixed anchors. A configured data folder that is not there, such as a redirected
+    one on a share that is offline, proves nothing.
+    """
+    configured = [
+        row.source
+        for row in identity_stores.store_mappings(platform_name, home, environ)
+        if row.product is identity_stores.Product.KIRO_CLI
+    ]
+    stores = [folder / _AUTH_SQLITE_DB for folder in configured]
+    stores.extend(identity_stores.kiro_cli_store_candidates(platform_name, home))
+    try:
+        if not all(stat.S_ISDIR(os.stat(folder.parent).st_mode) for folder in configured):
+            return False
+        for store in stores:
+            try:
+                os.lstat(store)
+            except FileNotFoundError:
+                continue
+            return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _auth_store_mappings(
     platform_name: str,
     home: Path,
