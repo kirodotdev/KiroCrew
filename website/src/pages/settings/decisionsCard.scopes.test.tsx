@@ -762,7 +762,7 @@ describe("the desktop agent's addressee point on the card", () => {
     const description = document.getElementById(toggle.getAttribute('aria-describedby') ?? '')
     expect(description?.textContent).toBe("Sends what Kiro Crew hears, its last line and the front app's name. It may be other people talking.")
     const tip = toggle.closest('[data-setting-label]')?.querySelector('[data-settings-hint] button')
-    expect(tip?.getAttribute('title')).toBe('Speech not meant for it is never kept. When off, only named speech or a quick answer to its question is taken.')
+    expect(tip?.getAttribute('title')).toBe('Speech it does not take is never kept. When off, it takes only speech that says its name, or your first sentence within 8 seconds after it starts listening or replies.')
   })
 
   it('withholds the switch entirely while Decisions consent is off', async () => {
