@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import threading
 import weakref
 from unittest.mock import MagicMock, patch
 
@@ -26,7 +27,7 @@ from session_helpers import (  # noqa: F401 -- the fixture is requested by name
 from kiro_crew.session import SessionManager, SpeculativeResumeRefused
 from kiro_crew.session_capabilities import CapabilityPreparation
 from kiro_crew.start_priority import StartPriority
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 
 def _saved_session_factory(tmp_path, monkeypatch, sid: str, gate, providers: list, entered: list):
@@ -256,6 +257,103 @@ async def test_a_superseded_crew_member_prefetch_records_no_capability_failure(
     ), "the stood-down prefetch was recorded as a failed capability start"
     await mgr.close_all()
     assert mgr.capability_runtime_view("mate", "rev-1")["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_a_crew_member_prefetch_whose_load_falls_back_records_no_failure(
+    cfg, tmp_path, monkeypatch
+):
+    """The harness can answer the load with a fresh session. The prefetch is refused then
+    and the next message starts the chat, so the member's status does not read ``failed``."""
+    prepared = CapabilityPreparation("mate", "mate-template", "rev-1")
+    monkeypatch.setattr(
+        "kiro_crew.session_capabilities.prepare_runtime", lambda *_a, **_k: prepared
+    )
+    monkeypatch.setattr("kiro_crew.session_capabilities.verify_saved", lambda *_a, **_k: None)
+    monkeypatch.setattr("kiro_crew.session_capabilities.loaded_stamp", lambda *_a, **_k: "s")
+    sid = "prior-sid-member-fallback"
+    gate = asyncio.Event()
+    gate.set()
+    entered: list = []
+    saved = _saved_session_factory(tmp_path, monkeypatch, sid, gate, [], entered)
+
+    def factory(*args, **kwargs):
+        m = saved(*args, **kwargs)
+        m.member_capabilities_supported = True
+        m.member_tool_limits_supported = True
+        m.process_instance = ""
+        m.client.set_resume_session_id = lambda _sid: None  # the load restores nothing
+        return m
+
+    mgr = SessionManager(cfg, provider_factory=factory)
+    key = "dashboard:member-fallback-prefetch"
+    mgr._session_map.set(key, sid)
+    prefetch = asyncio.create_task(
+        mgr.get_or_create(
+            key,
+            crew_agent="mate",
+            speculative=True,
+            speculative_resume=True,
+            start_priority=StartPriority.BACKGROUND,
+        )
+    )
+    with pytest.raises(SpeculativeResumeRefused):
+        await await_until(prefetch, what="the prefetch whose load fell back")
+    assert len(entered) == 1, "the agent started, and its load restored nothing"
+    assert mgr._allocation_state.capability_failures == {}
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at", ["start", "verification"])
+@pytest.mark.parametrize("speculative", [True, False], ids=["prefetch", "message"])
+async def test_a_cancelled_crew_member_prefetch_records_no_failure(
+    cfg, tmp_path, monkeypatch, speculative, at
+):
+    """The next click cancels a start ahead of a message. The agent did not fail, so the
+    member's status does not read ``failed``; a message's own cancelled start still does."""
+    prepared = CapabilityPreparation("mate", "mate-template", "rev-1")
+    verifying, over = threading.Event(), threading.Event()
+    entered: list = []
+
+    def _verify(*_args) -> None:
+        if entered:  # once more after the start, before the session is registered
+            verifying.set()
+            over.wait(FALLBACK_TIMEOUT_SECS)
+
+    monkeypatch.setattr(
+        "kiro_crew.session_capabilities.prepare_runtime", lambda *_a, **_k: prepared
+    )
+    monkeypatch.setattr("kiro_crew.session_capabilities.verify_saved", _verify)
+    monkeypatch.setattr("kiro_crew.session_capabilities.loaded_stamp", lambda *_a, **_k: "s")
+    sid = "prior-sid-member-cancelled"
+    gate = asyncio.Event()
+    if at == "verification":
+        gate.set()
+    saved = _saved_session_factory(tmp_path, monkeypatch, sid, gate, [], entered)
+
+    def factory(*args, **kwargs):
+        m = saved(*args, **kwargs)
+        m.member_capabilities_supported = True
+        m.member_tool_limits_supported = True
+        m.process_instance = ""
+        return m
+
+    mgr = SessionManager(cfg, provider_factory=factory)
+    key = "dashboard:member-cancelled-prefetch"
+    mgr._session_map.set(key, sid)
+    start = asyncio.create_task(
+        mgr.get_or_create(
+            key, crew_agent="mate", speculative=speculative, speculative_resume=speculative
+        )
+    )
+    await async_wait_until(lambda: bool(entered) if at == "start" else verifying.is_set())
+    start.cancel()
+    over.set()
+    with pytest.raises(asyncio.CancelledError):
+        await await_until(start, what="the cancelled start")
+    assert bool(mgr._allocation_state.capability_failures) is not speculative
+    await mgr.close_all()
 
 
 @pytest.mark.asyncio

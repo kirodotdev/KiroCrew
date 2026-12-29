@@ -955,6 +955,7 @@ class TestSearchPath:
     def test_ambiguity_is_detected_from_the_real_path(self, monkeypatch):
         monkeypatch.setenv("PATH", os.pathsep.join([".", "/usr/bin"]))
         assert name_grant._path_is_ambiguous() is True
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
         monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", ""]))
         assert name_grant._path_is_ambiguous() is True
         monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", "/bin"]))

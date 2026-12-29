@@ -20,11 +20,37 @@ const STORAGE_KEY = 'mc-notification-sound'
 // -- AudioContext mock ---------------------------------------------------------
 // Note: the hook module caches a singleton AudioContext. Rather than fight that,
 // we install a single shared mock and reset its internals between tests.
+
+/** A gain the way Chrome keeps one: an event that is late is moved to now, and a value
+ *  curve that then shares time with another event throws. */
+function mockGain() {
+  const events: { value: number; start: number; end: number; curve: boolean }[] = []
+  const add = (value: number, at: number, length = 0, curve = false) => {
+    const start = Math.max(at, mockCtx.renderTime)
+    const event = { value, start, end: start + length, curve }
+    if (events.some(e => (e.curve || curve) && e.start < event.end && event.start < e.end)) {
+      throw new DOMException('overlaps setValueCurveAtTime', 'NotSupportedError')
+    }
+    events.push(event)
+  }
+  return {
+    events,
+    setValueAtTime: vi.fn((value: number, at: number) => add(value, at)),
+    linearRampToValueAtTime: vi.fn((value: number, at: number) => add(value, at)),
+    exponentialRampToValueAtTime: vi.fn((value: number, at: number) => add(value, at)),
+    setValueCurveAtTime: vi.fn((curve: Float32Array, at: number, length: number) => add(curve.at(-1)!, at, length, true)),
+  }
+}
+type MockGain = ReturnType<typeof mockGain>
+const loudest = (gain: MockGain) => Math.max(...gain.events.map(e => e.value))
+
 interface MockOsc { connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn>; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; type: string; frequency: { value: number }; onended: (() => void) | null }
 
 const mockCtx = {
   state: 'running' as 'running' | 'suspended' | 'closed',
   currentTime: 0,
+  /** Where the sound really is: past `currentTime` when the page was busy. */
+  renderTime: 0,
   destination: {},
   resume: vi.fn(() => Promise.resolve()),
   createOscillator: vi.fn((): MockOsc => {
@@ -32,7 +58,7 @@ const mockCtx = {
     return o
   }),
   createGain: vi.fn(() => ({
-    gain: { setValueCurveAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+    gain: mockGain(),
     connect: vi.fn(),
     disconnect: vi.fn(),
   })),
@@ -45,6 +71,7 @@ beforeEach(() => {
   __resetForTests()
   mockCtx.state = 'running'
   mockCtx.currentTime = 0
+  mockCtx.renderTime = 0
   mockCtx.resume.mockClear()
   mockCtx.resume.mockImplementation(() => Promise.resolve())
   mockCtx.createOscillator.mockClear()
@@ -268,7 +295,7 @@ describe("Smart notification's own sound", () => {
     const oscs = mockCtx.createOscillator.mock.results.map(r => r.value as MockOsc)
     const steps = oscs.map(o => ({ start: o.start.mock.calls[0][0] as number, stop: o.stop.mock.calls[0][0] as number }))
     expect(Math.max(...steps.map(s => s.stop))).toBeLessThan(0.5)
-    const peaks = mockCtx.createGain.mock.results.map(r => (r.value.gain.setValueCurveAtTime.mock.calls[0][0] as Float32Array).at(-1)!)
+    const peaks = mockCtx.createGain.mock.results.map(r => loudest(r.value.gain as MockGain))
     for (const at of steps) {
       const loud = steps.reduce((sum, s, i) => (s.start <= at.start && at.start < s.stop ? sum + peaks[i] : sum), 0)
       expect(loud).toBeLessThanOrEqual(1.1)
@@ -277,6 +304,16 @@ describe("Smart notification's own sound", () => {
 })
 
 describe('playPreset', () => {
+  it.each([0, 0.01, 0.02, 0.04, 0.08, 0.3])('schedules every note when the page is %d s late', late => {
+    mockCtx.renderTime = late
+    playPreset(SMART_SOUND, 0.5)
+    expect(mockCtx.createOscillator).toHaveBeenCalledTimes(6)
+    for (const { value } of mockCtx.createGain.mock.results) {
+      expect((value.gain as MockGain).events.at(-1)!.value).toBe(0)
+    }
+    expect(mockCtx.createOscillator.mock.results.every(r => (r.value as MockOsc).stop.mock.calls.length === 1)).toBe(true)
+  })
+
   it('no-ops for "none"', () => {
     playPreset('none', 0.5)
     expect(mockCtx.createOscillator).not.toHaveBeenCalled()
@@ -349,42 +386,33 @@ describe('playPreset', () => {
     mockCtx.currentTime = 2
     playPreset('ding', 0.5)
 
-    const gainNode = mockCtx.createGain.mock.results.at(-1)!.value as {
-      gain: {
-        setValueCurveAtTime: ReturnType<typeof vi.fn>
-        exponentialRampToValueAtTime: ReturnType<typeof vi.fn>
-      }
-    }
+    const { events } = mockCtx.createGain.mock.results.at(-1)!.value.gain as MockGain
     const expectedPeak = (0.5 ** 1.5) * 0.98
     const expectedFloor = expectedPeak * 0.01
-    const attack = gainNode.gain.setValueCurveAtTime.mock.calls[0][0] as Float32Array
-    const release = gainNode.gain.setValueCurveAtTime.mock.calls[1][0] as Float32Array
+    const valueAt = (time: number) => {
+      const next = events.findIndex(e => e.start >= time)
+      const [from, to] = [events[Math.max(0, next - 1)], events[next]]
+      return to.start === from.start ? to.value : from.value + (to.value - from.value) * (time - from.start) / (to.start - from.start)
+    }
 
-    expect(attack[0]).toBe(0)
-    expect(attack.at(-1)).toBeCloseTo(expectedPeak)
-    const quarterIndex = Math.round((attack.length - 1) * 0.25)
-    const threeQuarterIndex = Math.round((attack.length - 1) * 0.75)
-    expect(attack[quarterIndex]).toBeLessThan(expectedPeak * 0.25)
-    expect(attack[threeQuarterIndex]).toBeGreaterThan(expectedPeak * 0.75)
-    expect(gainNode.gain.setValueCurveAtTime).toHaveBeenNthCalledWith(1, attack, 2, 0.005)
-    const decay = gainNode.gain.exponentialRampToValueAtTime.mock.calls[0]
-    const releaseCall = gainNode.gain.setValueCurveAtTime.mock.calls[1]
+    // The attack: a smooth rise from nothing in the first 5 ms.
+    expect(events[0]).toMatchObject({ value: 0, start: 2 })
+    expect(valueAt(2.00125)).toBeLessThan(expectedPeak * 0.25)
+    expect(valueAt(2.00375)).toBeGreaterThan(expectedPeak * 0.75)
+    expect(valueAt(2.005)).toBeCloseTo(expectedPeak)
+    // The decay to the floor, then a smooth release to nothing in the last 5 ms.
+    const decay = mockCtx.createGain.mock.results.at(-1)!.value.gain.exponentialRampToValueAtTime.mock.calls[0]
     expect(decay[0]).toBeCloseTo(expectedFloor)
     expect(decay[1]).toBeCloseTo(2.445)
-    expect(release[0]).toBeCloseTo(expectedFloor)
-    expect(release.at(-1)).toBe(0)
-    expect(releaseCall[0]).toBe(release)
-    expect(releaseCall[1]).toBeCloseTo(2.445)
-    expect(releaseCall[2]).toBe(0.005)
+    expect(events.at(-1)!.value).toBe(0)
+    expect(events.at(-1)!.start).toBeCloseTo(2.45)
+    const times = events.map(e => e.start)
+    expect(times).toEqual([...times].sort((x, y) => x - y))
   })
 
   it('applies extra headroom to the overlapping chime preset', () => {
     playPreset('chime', 0.5)
-    const gainNode = mockCtx.createGain.mock.results[0]!.value as {
-      gain: { setValueCurveAtTime: ReturnType<typeof vi.fn> }
-    }
-    const attack = gainNode.gain.setValueCurveAtTime.mock.calls[0][0] as Float32Array
-    expect(attack.at(-1)).toBeCloseTo((0.5 ** 1.5) * 0.89)
+    expect(loudest(mockCtx.createGain.mock.results[0]!.value.gain as MockGain)).toBeCloseTo((0.5 ** 1.5) * 0.89)
   })
 
   it('disconnects oscillator and gain when onended fires (memory-leak guard)', () => {

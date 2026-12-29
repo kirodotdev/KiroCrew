@@ -133,10 +133,11 @@ Ready and shows no permission row. Otherwise, when a permission reads as missing
 under that permission's row, the buttons for the first one, Accessibility before
 Screen Recording:
 **Open System Settings**, which opens that permission's pane once per click,
-and, for Accessibility in the Kiro Crew desktop app when the app started Kiro
-Crew itself, **Ask macOS for Accessibility**: a click has macOS show its own
-request for the app, and you turn the switch on in System Settings. macOS
-shows that request only once, so the app asks at most once each time it opens,
+and, in the Kiro Crew desktop app when the app started Kiro
+Crew itself, **Ask macOS for Accessibility** or **Ask macOS for Screen Recording**:
+a click has macOS show its own request for the app and opens System Settings with a
+small guide under it, and you turn the switch on there. macOS
+shows that request only once, so the app asks at most once for each permission each time it opens,
 and only right after your click. When Kiro Crew was started some other way, from
 a terminal say, or macOS names no app, the app cannot ask for it, so there is no
 such button. Once it has asked, the button goes away and Open System Settings is
@@ -158,9 +159,9 @@ such as "Turn on Accessibility for Terminal", and **Continue setup** opens the s
 permission: Accessibility first, then Screen Recording. Each step says what to
 turn on, with the card's info icon beside it, and offers **Open System Settings**,
 which opens that permission's pane, and **Run check**, in case the permission
-works although it reads as missing. On the Accessibility step where the card has
-it, **Ask macOS for Accessibility** takes the place of Run check until the app
-has asked. When macOS holds Kiro Crew's own program responsible, no switch can
+works although it reads as missing. Where the card has
+it, the **Ask macOS** button takes the place of Run check until the app
+has asked, or of Open System Settings when a check did not pass. When macOS holds Kiro Crew's own program responsible, no switch can
 help, so the step asks you to start Kiro Crew from the desktop app or a terminal
 you keep open, as the card does, and says that your open chats restart and your
 messages stay. Its one button is **Close**. The dialog moves on
@@ -861,7 +862,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   |---|---|
   | The ghost floats and blinks | Nothing runs |
   | A ring that turns | Your request runs |
-  | A bell, and the ghost waves | It waits for your answer |
+  | A bell | It waits for your answer |
   | A microphone, or a speaker | It listens, or reads a reply aloud |
   | Two bars | The run is paused |
   | A check, a square or a red triangle | The run is done, stopped or not done |
@@ -873,10 +874,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   **x** is at the end of the row, and ends the listening too. Rest the pointer on the
   **x** to read what it does and how to open the panel again. When you come from another
   app, the first click on the panel only brings you to it, except on the **x**, which
-  closes it at once. Escape closes it too while the panel has the
+  closes it at once, and on the ghost of a request, which opens it with the field. Escape closes it too while the panel has the
   keyboard. What you typed is kept. Your shortcut or the menu bar icon brings the
   panel back; it does not come back by itself. While a request runs, **Stop** is there instead.
-  You can stop a run without the panel: press your shortcut, or choose **Stop** from the
+  You can stop a run without the panel: press your shortcut (twice while only its
+  sub-agents work, since the first press opens the field), or choose **Stop** from the
   menu bar icon. With neither turned on, point at the ghost and click **Stop**.
   1. Ask, and the panel folds back to the ghost. A ring around it turns while it
      works.
@@ -887,7 +889,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
      fold it back; it folds by itself as you leave it.
      The steps and the reply keep their newest line in view, and fade at the top
      when there is more above; scroll up to read it.
-  4. When it needs a permission or asks a question, the ghost waves with a bell until you
+  4. When it needs a permission or asks a question, the icon shows a bell until you
      answer, and the menu bar icon shows a bell too. Point at the ghost or click it to open the card, with
      Stop beside it. A long request scrolls, with **Allow** at its end and
      **Deny** always in view; words beside Deny say so until you are there. A long question scrolls in its own box, and Dismiss and
@@ -1114,7 +1116,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   field. Words you send to guide a request that finishes before it reads them become an
   ordinary message of the chat, which cannot use the desktop once the request is over. Stop does not end a workflow, a monitoring loop or a scheduled
   job that the request started: those go on until you stop them where they are listed. Your
-  shortcut during a run and the menu bar's Stop stop it too. Once you stop the
+  shortcut during a run and the menu bar's Stop stop it too. While only its sub-agents
+  still work, the first press opens the panel, where you can ask for something else, and
+  the next one stops. Once you stop the
   run, no permission or question it was waiting on is left in the panel, and a
   permission also goes once the run ends. A request lasts
   until the sub-agents it started are done: you can ask for something else meanwhile,

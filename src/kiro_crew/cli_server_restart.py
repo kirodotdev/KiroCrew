@@ -29,9 +29,10 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat, update_next_start
 from kiro_crew.cli_server_peer import (
-    _CLI_LOOPBACK,
     _GatewayPeerRefused,
     _owner_verified_secret_urlopen,
+    loopback_dial_host,
+    loopback_url_host,
 )
 from kiro_crew.cli_server_stop import (
     EXIT_HELD_OFF,
@@ -560,9 +561,9 @@ def _probe_gateway_ready(port: int, timeout: int = 3, *, timed_out: int = 0) -> 
     default ``0`` keeps the restart callers reading it as unreachable;
     ``kirocrew resume`` passes its own value, since ``0`` ends its wait at once.
     """
-    url = f"http://{_CLI_LOOPBACK}:{port}/api/ready"
+    url = f"http://{loopback_url_host(port)}:{port}/api/ready"
     try:
-        # Loopback-only probe to our own gateway on 127.0.0.1; the URL is
+        # Loopback-only probe to our own gateway; the URL is
         # internally derived (never attacker-supplied), so the dynamic-URL SSRF
         # audit rule is a false positive here.
         with loopback_urlopen(url, timeout=timeout) as resp:  # nosemgrep
@@ -896,7 +897,7 @@ def _print_token_url(port: int) -> None:
     deadline = time.monotonic() + _RESTART_TOKEN_WAIT
     while time.monotonic() < deadline:
         try:
-            secret = read_local_secret(port, dial_host=_CLI_LOOPBACK)
+            secret = read_local_secret(port, dial_host=loopback_dial_host(port))
             if not secret:
                 time.sleep(_RESTART_READY_POLL_INTERVAL)
                 continue
@@ -914,7 +915,9 @@ def _print_token_url(port: int) -> None:
             # OSError) is caught by the loop's except below and falls into the
             # non-fatal fallback. No pre-send gate is needed here; the live
             # connected-peer verdict is the single authority.
-            url = f"http://{_CLI_LOOPBACK}:{port}/api/token/local?ttl={_RESTART_TOKEN_TTL}"
+            url = (
+                f"http://{loopback_url_host(port)}:{port}/api/token/local?ttl={_RESTART_TOKEN_TTL}"
+            )
             req = urllib.request.Request(url, headers={"X-Local-Secret": secret})
             with _owner_verified_secret_urlopen(
                 req, port, timeout=3, operation="gateway_token"
@@ -1055,23 +1058,32 @@ _now = time.time
 
 
 def _print_resume_hint(started: float, cli_port: int | None, port: int) -> None:
-    """Name ``kirocrew resume`` when this restart's stop recorded cut chats. Never resumes them.
+    """Say what happens to the chats this restart's stop cut. Never resumes them.
+
+    After an update the new gateway resumes them by itself, and this says so; on the
+    same build nothing does, and this names ``kirocrew resume``.
 
     Only a record written at or after *started* is this restart's: a crash, or a
     restart with no gateway running, runs no graceful stop, and an older record
     names another stop's chats. On a coarse-mtime filesystem that can drop a
     real hint; on a local filesystem it cannot print a wrong one.
     """
-    from kiro_crew.dashboard.restart_resume import last_stop_record
+    from kiro_crew.dashboard.restart_resume import last_stop_record, last_stop_was_another_build
 
     try:
         record = last_stop_record()
+        updated = record is not None and last_stop_was_another_build()
     except OSError:
         return
     if record is None or record[0] < started or not record[1]:
         return
     command = "kirocrew resume" if cli_port is None else f"kirocrew resume --port {port}"
-    print(f"   {len(record[1])} chat(s) were cut by the stop. To resume them, run: {command}")
+    cut = f"   {len(record[1])} chat(s) were cut by the stop."
+    if updated:
+        print(f"{cut} After an update they resume by themselves.")
+        print(f"   If one does not, run: {command}")
+        return
+    print(f"{cut} To resume them, run: {command}")
 
 
 def _restart(cli_port: int | None = None) -> None:

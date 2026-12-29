@@ -388,17 +388,18 @@ def _page_withholds_grant(
     ``mcpServers``, and *mounts* the agent spec's ``mcpServers``. Answers ``(withheld, stamped)``. Three cases withhold the grant
     (``mcp_sources.sync_shared_server_refs``): the MCP page's placeholder (a per-tool
     disable or a mute for a server another file supplies), which installs nothing and
-    is no server to copy into the spec; a row that may stand for more than one
-    server (:func:`~kiro_crew.mcp_page_grant.row_maps_to_one_mount`); and an entry a change
+    is no server to copy into the spec; a row whose mount is not its own copy of its
+    one config entry (:func:`~kiro_crew.mcp_page_grant.row_maps_to_one_mount`); and an entry a change
     card added, stamped ``MOUNT_ONLY_KEY`` in either file or on the mount. The mount
     counts because the rebuild merges entries with one launch onto one alias and keeps
     the stamp there. *stamped* is that last case: the rebuild strips a whole-server
-    grant such a server already holds, and so does an enable. Any other server the
-    Kiro Crew store installs under the same name keeps its whole-server grant.
+    grant such a server already holds, and so does an enable. A store server beside
+    a per-tool or mute stub in the global is still the row's one entry and keeps its
+    grant.
     """
     from kiro_crew.dashboard.handlers.mcp_config_files import (
         _kirocrew_mcp_json,
-        _load_json_or_empty,
+        _load_config_or_reason,
     )
     from kiro_crew.mcp_cleanup import mcp_entry_installs_server
     from kiro_crew.mcp_page_grant import row_maps_to_one_mount
@@ -408,7 +409,8 @@ def _page_withholds_grant(
     mounted = mounts.get(mcp_server_alias(name))
     if mount_only_entry_names({name: spec}, {name: crew_entry}, {name: mounted}):
         return True, True
-    store = _load_json_or_empty(_kirocrew_mcp_json()).get("mcpServers")
+    loaded = _load_config_or_reason(_kirocrew_mcp_json())
+    store = loaded["mcpServers"] if isinstance(loaded, dict) else None  # None: unreadable
     if not row_maps_to_one_mount(name, mounts, global_servers, store):
         return True, False
     placeholder = (
@@ -464,14 +466,18 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         # The global mcp.json entry, by the one key the row stands for (a listed
         # ``ns-notes`` reads the file's ``ns/notes``). The user's
         # hand-edited file: unreadable (permissions) or not UTF-8 (a legacy
-        # code-page save) reads as no entry.
+        # code-page save) reads as no entry, and as no file read for the grant.
         gservers: Any = {}
         try:
-            gdata = loads_mcp_config(_global_mcp_json().read_text(encoding="utf-8"), jsonc=True)
+            gdata = loads_mcp_config(
+                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
+            )
             gservers = gdata.get("mcpServers", {})
             spec: Any = _config_entry_for(gservers, name)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        except FileNotFoundError:
             spec = None
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            gservers, spec = None, None
         placeholder, stamped = _page_withholds_grant(
             name, spec, mounts=mcp_servers, global_servers=gservers
         )
@@ -671,8 +677,14 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
     if enabled:
         # Ensure all servers exist in kirocrew.json mcpServers
         mcp_servers = cfg.setdefault("mcpServers", {})
+        gread: Any = None  # the global's servers for the grant; None when unreadable
         try:
-            gdata = loads_mcp_config(_global_mcp_json().read_text(encoding="utf-8"), jsonc=True)
+            gdata = loads_mcp_config(
+                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
+            )
+            gread = gdata.get("mcpServers", {})
+        except FileNotFoundError:
+            gdata, gread = {}, {}
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):  # see the single path
             gdata = {}
         granted_refs: list[str] = []
@@ -682,7 +694,7 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
             alias = mcp_server_alias(name)
             spec: Any = _config_entry_for(gdata.get("mcpServers", {}), name)
             placeholder, stamped = _page_withholds_grant(
-                name, spec, mounts=mcp_servers, global_servers=gdata.get("mcpServers", {})
+                name, spec, mounts=mcp_servers, global_servers=gread
             )
             if alias not in mcp_servers:
                 if not mcp_entry_installs_server(spec):

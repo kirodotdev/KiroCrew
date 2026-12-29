@@ -25,7 +25,7 @@ from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import session_control_queue as scq
 from kiro_crew.dashboard import session_control_replay
 from kiro_crew.dashboard import session_control_run_queued as scrq
-from kiro_crew.dashboard import session_send_receipts
+from kiro_crew.dashboard import session_send_receipts, yolo_lineage
 from kiro_crew.dashboard.background_tasks import wake_mark_is_clean
 from kiro_crew.dashboard.handlers import remote_dispatch_routes as crew_routes
 from kiro_crew.dashboard.handlers import work_ledger as work_ledger_routes
@@ -474,13 +474,15 @@ async def api_session_control_create(request: web.Request) -> web.Response:
     """
     _note_sender(request)
     mark_session_control_path(request, "unknown")
+    # Read before any await: whose ask this create is (``yolo_lineage``).
+    yolo = yolo_lineage.ask(request.app.get("state"), _read_session_key(request))
     refused = await _require_internal(request)
     if refused is not None:
         return refused
-    return await session_control_replay.once(request, "create", lambda: _create(request))
+    return await session_control_replay.once(request, "create", lambda: _create(request, yolo))
 
 
-async def _create(request: web.Request) -> web.Response:
+async def _create(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Response:
     state: DashboardState = request.app["state"]
     try:
         body = await _body(request)
@@ -602,6 +604,10 @@ async def _create(request: web.Request) -> web.Response:
     except sc.SessionControlError as exc:
         return _refusal(exc)
     if not dry_run and isinstance(result, dict):
+        # Here, not inside the create: a ready worker is handed over without one.
+        yolo_lineage.note_created(
+            state, str(result.get("target") or ""), yolo, _read_session_key(request)
+        )
         # Before the first message: that starts the worker's first turn, which takes
         # the link this registers.
         trace_workers.created(
@@ -687,13 +693,15 @@ async def api_session_control_fork(request: web.Request) -> web.Response:
     A resend of the same ``request_id`` gets the first fork's reply rather than a
     second fork (``session_control_replay``).
     """
+    # Read before any await: whose ask this fork is (``yolo_lineage``).
+    yolo = yolo_lineage.ask(request.app.get("state"), _read_session_key(request))
     refused = await _require_internal(request)
     if refused is not None:
         return refused
-    return await session_control_replay.once(request, "fork", lambda: _fork(request))
+    return await session_control_replay.once(request, "fork", lambda: _fork(request, yolo))
 
 
-async def _fork(request: web.Request) -> web.Response:
+async def _fork(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Response:
     state: DashboardState = request.app["state"]
     try:
         body = await _body(request)
@@ -722,6 +730,9 @@ async def _fork(request: web.Request) -> web.Response:
     except sc.SessionControlError as exc:
         return _refusal(exc)
     if isinstance(result, dict):
+        yolo_lineage.note_created(
+            state, str(result.get("target") or ""), yolo, _read_session_key(request)
+        )
         trace_workers.created(
             getattr(state, "sessions", None),
             _read_session_key(request),

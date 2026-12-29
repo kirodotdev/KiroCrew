@@ -187,6 +187,11 @@ function init({
   let asking = null;
   /** Counts the asks, so only the latest one's check gives the panel the keys. */
   let asks = 0;
+  /** The panel's document says that only sub-agents work and its field is not on
+   *  screen: a press opens it, and the next one stops. */
+  let askFirst = false;
+  /** A press opened it since the document last said otherwise. */
+  let askOpened = false;
   /** The panel's document last reported it is listening. */
   let listening = false;
   /** The screen is locked: from `lock-screen` until `unlock-screen`. */
@@ -318,8 +323,9 @@ function init({
   // so the tray goes from the document's face straight to rest.
   function panelGone() {
     listening = false;
-    // The face was that document's to say.
+    // The face was that document's to say, and so was what a press does first.
     face = "rest";
+    askFirst = askOpened = false;
     const lost = !disposed && live;
     if (lost) orphaned = true;
     showFace();
@@ -544,11 +550,19 @@ function init({
     panel.show({ focus: !live });
   }
 
-  // During a run a press is the shell's stop. Otherwise what it means (listen,
-  // send) is the panel document's to decide.
+  // During a run a press is the shell's stop, but while only sub-agents work the
+  // first one opens the panel with its field, and the next one stops, whatever
+  // became of the first. Otherwise what it means (listen, send) is the panel
+  // document's to decide.
   function press() {
     // Behind a locked screen a press never listens; during a run it still stops.
     if (!usable() || (locked && !live)) return;
+    if (live && askFirst && !askOpened && !locked && !settling) {
+      askOpened = true;
+      panel.show({ focus: true });
+      panel.send("desktop-agent:open-field");
+      return;
+    }
     present();
     if (live) {
       void shellStop();
@@ -608,7 +622,7 @@ function init({
         if (!offered) return { granted: false, error: "unavailable" };
         return mic.ask(arrival);
       },
-      reportState: ({ live: running, listening: hearing, tray }) => {
+      reportState: ({ live: running, listening: hearing, tray, askFirst: opensFirst }) => {
         // A panel document that reports owns the run's state again. Applied
         // before the report is answered, so a live report the panel was told
         // the shell took is live here whatever happens to the panel next.
@@ -616,6 +630,8 @@ function init({
         orphaned = false;
         listening = hearing === true;
         face = reportedTrayFace(tray);
+        askFirst = running === true && opensFirst === true;
+        if (!askFirst) askOpened = false;
         const hidden = !panel.isVisible();
         setLive(running === true);
         showFace();

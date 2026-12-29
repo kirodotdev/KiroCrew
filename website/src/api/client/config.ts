@@ -147,6 +147,12 @@ export interface AcpBackendProbe {
    */
   found_version?: string
   /**
+   * Set only on an `'installed'` row whose release the gateway could not read, for a
+   * harness that starts on one release line only (OpenCode): that line, `1.x`. The
+   * card then says so instead of "ready to use". OPTIONAL: an older gateway sends none.
+   */
+  required_version?: string
+  /**
    * Set only on a `'missing'` row whose ACP adapter is the missing component: the
    * harness's own CLI, which DOES resolve on the gateway host (`codex` beside a
    * missing `codex-acp`). The card then asks for the adapter by name, not for the

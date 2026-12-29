@@ -2,7 +2,8 @@
  * File-menu rows contributed by installed apps.
  *
  * This is what lets a row in the file-editor overflow menu, the workspace-tree
- * context menu, or the folder panel live OUTSIDE this repository. An app declares
+ * context menu, the folder panel, or the file-change row under a reply live
+ * OUTSIDE this repository. An app declares
  * `contributes.fileMenuItems` in its manifest; this module turns that declaration
  * into rows the host renders, and activating one POSTs the file's PATH to the app's
  * own endpoint. Nothing here executes app code — a contribution is data, and the
@@ -103,7 +104,7 @@ const MAX_LABEL = 120
 /** Mirrors `_COMMAND_SLUG_RE` in `apps/manifest.py`, which contributed ids share. */
 const ITEM_ID_RE = /^[a-z0-9][a-z0-9-]*$/
 /** Mirrors `FILE_MENU_SURFACES` in `apps/manifest.py`. */
-const SURFACES = new Set<FileMenuSurface>(['file-overflow', 'tree-context', 'folder-row'])
+const SURFACES = new Set<FileMenuSurface>(['file-overflow', 'tree-context', 'folder-row', 'file-change-row'])
 /** Mirrors `_FILE_MENU_KINDS` in `apps/manifest.py`. */
 const KINDS = new Set(['file', 'dir'])
 
@@ -434,6 +435,9 @@ export function invokeFileMenuItem(
   item: ContributedFileMenuItem,
   ctx: FileMenuContext,
   onError: ReportFileMenuError,
+  /** The slot that owns the file, for a surface drawn inside one chat's
+   *  transcript (`file-change-row`), which need not be the active chat. */
+  ownerSlot?: string,
 ): void {
   // Read the owning slot at dispatch time and send it as the X-Session-Key, the same
   // way MarkdownPanel's own promote and pin actions in this very menu do.
@@ -444,7 +448,7 @@ export function invokeFileMenuItem(
   // through. Read HERE, in the one dispatcher all three surfaces call, rather than
   // threaded as a prop through each of them: a surface that forgot the prop would fail
   // OPEN, and silently.
-  const slot = filePopoutSlot() ?? store.getState().chat.activeSlot
+  const slot = ownerSlot ?? filePopoutSlot() ?? store.getState().chat.activeSlot
   void api.invokeFileMenuItem(
     item,
     ctx,

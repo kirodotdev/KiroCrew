@@ -9,7 +9,7 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_awaiting_permission``, ``_cancel_unacked``,
-``_codex_compaction_pending``, ``_compaction_failed_at``, ``_drained_child_events``,
+``_codex_bare_failure``, ``_codex_compaction_pending``, ``_compaction_failed_at``, ``_drained_child_events``,
 ``_input_wait_emitted``, ``_last_stop_reason``, ``_mcp_sign_in_completed``,
 ``_oauth_emitted_servers``, ``_prompt_or_tool_seen``, ``_stale_eligible``, ``_stale_probe``,
 ``_tool_dispatched``, ``active_agent``, ``last_compaction_transient``.
@@ -37,6 +37,7 @@ from kiro_crew.acp import kas_wire, raw_sdk_tasks, tool_output_facts, workflow_a
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     classify_notification,
+    codex_bare_turn_failure,
     error_is_refusal_terminal,
     parse_session_update,
     parse_text_chunk,
@@ -77,6 +78,7 @@ from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.tool_silence import named_tool_call_id
 from kiro_crew.acp.types import (
     ACP_BACKEND_KIRO,
+    ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR,
     EVENT_AGENT_SWITCHED,
     EVENT_CLEAR_STATUS,
     EVENT_COMPACTION_STATUS,
@@ -887,9 +889,16 @@ async def _dispatch_events(
                     # Under KAS machine mode a refused credential is the host token's.
                     from kiro_crew.agent_sdk.kas_machine import raise_turn_error
 
+                    _error: Any = msg.error
+                    if self._runtime.acp_backend in ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR:
+                        # codex-acp's bare answer names no cause: raise it as
+                        # text, and let the turn read the error it wrote first.
+                        _bare = codex_bare_turn_failure(_error)
+                        self._codex_bare_failure = _bare
+                        _error = _bare or _error
                     raise_turn_error(
                         self._runtime,
-                        msg.error,
+                        _error,
                         self._advertised_model_ids(),
                         backend=self._runtime.acp_backend,
                     )

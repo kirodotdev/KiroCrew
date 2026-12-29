@@ -71,12 +71,15 @@ async def _remove_slot_for_history_key(
             popped = state._slots.pop(claim.registry_key, None)
             if popped is claim.slot:
                 slot = claim.slot
+                from kiro_crew.dashboard import yolo_lineage
+
                 # The turn cancelled below must not start the next queued message: it
                 # would run in a chat that is gone and write its file again.
                 slot.begin_close()
                 from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
 
                 chat_closed(state, claim.registry_key)
+                yolo_lineage.note_closed(slot)
         else:
             logger.info(
                 "History delete: slot %s was replaced, rerouted, or reclaimed; preserving it",

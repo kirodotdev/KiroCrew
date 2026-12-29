@@ -566,7 +566,7 @@ async def deliver_to_session(
     chat is read too, without its archive: another tab of the session, or a long chat,
     holds a window without the row. *turn_ids* (with *delivery_id* the first of them) are
     the ids of every message one turn takes: the row carries them all.
-    *row_meta* (:func:`sender_meta`, never a steer) rides the message's user row or
+    *row_meta* (:func:`sender_meta` or ``wake_receiver.row_meta``, never a steer) rides the message's user row or
     its queue entry, so the turn names its Slack sender.
     *on_turn* is called with the resolved chat slot when *text* starts a turn of its
     own, before the save is awaited (``slot.task`` is that turn). A message that only
@@ -682,6 +682,7 @@ async def deliver_to_session(
                 start_only=admit is not None,
                 owner=owner,
                 outside_text=not untrusted and not owner and not crew,
+                listed=not untrusted and not verified and not crew,
                 replies_to=replies_to,
             ),
             queue_meta={

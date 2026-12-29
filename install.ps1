@@ -141,7 +141,9 @@ if ($PyExe) {
     if ($Py32Found) { Write-Warn "32-bit Python found, install 64-bit Python 3.12" }
     if ($pm -eq "winget") {
         Write-Info "Installing Python 3.12 via winget..."
-        winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements
+        # --source: with none named, winget also searches the Store source, and when
+        # that one fails it installs nothing from the source that has the package.
+        winget install -e --id Python.Python.3.12 --source winget --accept-source-agreements --accept-package-agreements
     } elseif ($pm -eq "choco") {
         Write-Info "Installing Python 3.12 via choco..."
         choco install -y python312
@@ -149,9 +151,16 @@ if ($PyExe) {
         Write-Warn "No package manager found. Install Python 3.12+ from https://python.org and re-run."
         exit 1
     }
+    $pyInstall = $LASTEXITCODE
     $PyExe = Resolve-Python312
     if (-not $PyExe) {
-        Write-Warn "Python 3.12+ still not on PATH - restart the shell and re-run this installer."
+        # winget exits 0x8A15002B when this Python is already installed and current:
+        # like a success, only the shell's PATH is behind.
+        if ((Test-InstallerSucceeded $pyInstall) -or $pyInstall -eq 0x8A15002B) {
+            Write-Warn "Python 3.12+ still not on PATH - restart the shell and re-run this installer."
+        } else {
+            Write-Warn ("{0} could not install Python 3.12 (exit 0x{1:X8}). Install 64-bit Python 3.12 from https://python.org, then re-run this installer." -f $pm, $pyInstall)
+        }
         exit 1
     }
     Write-Ok ("Python installed ({0})" -f (& $PyExe --version 2>&1))

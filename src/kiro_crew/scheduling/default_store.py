@@ -72,6 +72,23 @@ def inbox(configured: object, *, no_crons: bool = False) -> Inbox | None:
     return Inbox(configured, False)
 
 
+def events_not_running() -> str:
+    """What an MCP event call answers while the gateway holds no event source. A saved
+    switch that is on is named as such: "off" would send the person to a switch that
+    already is where it should be. Reads the config file, so call it off the loop."""
+    from kiro_crew.config import KiroCrewConfig
+
+    if not KiroCrewConfig.load().mcp_gateway.event_subscriptions.enabled:
+        return "MCP event subscriptions are off on this Kiro Crew."
+    return (
+        "MCP event subscriptions are turned on in the settings, but they are not running. "
+        "They start with the gateway, and need an inbox named in channel_servers.wakes and at "
+        "least one local MCP server listed in mcp_gateway.stub_servers. If one was missing, "
+        "restart the gateway after you add it. If neither was, the gateway's log says why; a "
+        "start that failed because something was busy is tried again by itself."
+    )
+
+
 def events_inbox(configured: object, *, no_crons: bool = False) -> Any | None:
     """The entry the Event service sinks send through, or None: then resource wakes go
     straight into the chat and MCP event subscriptions are off. Only an entry the setting
