@@ -71,6 +71,7 @@ const SSO_LOCAL_AGENT_OFF_ID = 'kas-sso-local-agent-off'
  *  AWS refusal it ends with AWS's raw answer. */
 function ssoRefusalText(code: string, reason: string): string {
   if (code === 'invalid_region') return i18nT('components.kasLogin.sso_region_not_a_name')
+  if (code === 'region_not_served') return i18nT('components.kasLogin.sso_region_not_served')
   if (code === 'start_url_or_region_rejected') {
     return i18nT('components.kasLogin.sso_refused_in_region')
   }
@@ -538,7 +539,7 @@ function Chooser({
   // check their connection.
   const eitherBad = beginErrorCode === 'start_url_or_region_rejected'
   const startUrlBad = eitherBad || beginErrorCode === 'invalid_start_url'
-  const regionBad = eitherBad || beginErrorCode === 'invalid_region'
+  const regionBad = eitherBad || beginErrorCode === 'invalid_region' || beginErrorCode === 'region_not_served'
   const chrome = useChrome()
   return (
     <ViewShell
@@ -766,13 +767,15 @@ function Chooser({
         title={
           eitherBad
             ? i18nT('components.kasLogin.sso_start_url_or_region_invalid')
-            : regionBad
-              ? i18nT('components.kasLogin.sso_region_invalid')
-              : startUrlBad
-                ? i18nT('components.kasLogin.sso_start_url_invalid')
-                : beginErrorCode === 'proxy_unsupported'
-                  ? i18nT('components.kasLogin.proxy_unsupported_title')
-                  : i18nT('components.kasLogin.could_not_start_sign_in')
+            : beginErrorCode === 'region_not_served'
+              ? i18nT('components.kasLogin.sso_region_not_served_title')
+              : regionBad
+                ? i18nT('components.kasLogin.sso_region_invalid')
+                : startUrlBad
+                  ? i18nT('components.kasLogin.sso_start_url_invalid')
+                  : beginErrorCode === 'proxy_unsupported'
+                    ? i18nT('components.kasLogin.proxy_unsupported_title')
+                    : i18nT('components.kasLogin.could_not_start_sign_in')
         }
         message={ssoRefusalText(beginErrorCode, beginErrorReason) || beginError || null}
         report={beginErrorReport}

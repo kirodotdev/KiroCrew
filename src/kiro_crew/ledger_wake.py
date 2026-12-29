@@ -37,6 +37,7 @@ from kiro_crew import irq, platform_compat
 from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
 from kiro_crew.platform_lock_compat import file_lock, open_lock_file
 from kiro_crew.work_vocab import APPROVAL_ANSWERED_TEXT, WORK_WAKE_STATUSES, wake_statuses
+from kiro_crew.worker_ended import ASK_FIRST
 
 logger = logging.getLogger(__name__)
 
@@ -1016,7 +1017,9 @@ def stall_brief(
     item_id: str,
     status: str | None,
     closed: bool = False,
+    not_started: bool = False,
     background_launch_secs: float | None = None,
+    ended_by_person: str = "",
 ) -> str:
     """Text for a SILENCE wake, marked as such.
 
@@ -1025,25 +1028,32 @@ def stall_brief(
     longer running". A conductor that could not tell them apart would go looking
     for a report that does not exist.
 
-    ``worker=`` says which silence it is: the session is gone (``closed``) or still
-    open with no turn (``idle``). For an idle worker, *background_launch_secs* is how
+    ``worker=`` says which silence it is: the session is gone (``closed``), its last
+    turn ended in an error before the agent got its prompt (``not_started``), or it is
+    still open with no turn (``idle``). For an idle worker, *background_launch_secs* is how
     long ago its harness last launched work that runs on after the turn (a
     backgrounded command), so a conductor can tell a worker parked on its own
     command from one that died. It is the newest launch, not proof the work is still
     running: the harness reports no end. Text only; it never decides whether this
     wake fires.
 
+    *ended_by_person* is ``stopped_by=person`` or ``closed_by=person``
+    (:mod:`kiro_crew.worker_ended`): the silence is that person's choice, so the wake
+    tells the conductor to ask before it sends the work again.
+
     Structural only, for the reason :func:`wake_brief` gives. The launch's own
     description is left out for the same reason: it is the command the worker ran.
     """
     text = f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
-    if closed:
-        return f"{text} worker=closed"
-    text = f"{text} worker=idle"
-    if background_launch_secs is not None and math.isfinite(background_launch_secs):
-        minutes = max(0, int(background_launch_secs // 60))
+    # A failed start drops an earlier Stop's note, so with both set the Stop is the newer.
+    never_ran = not_started and not ended_by_person
+    state = "closed" if closed else "not_started" if never_ran else "idle"
+    text = f"{text} worker={state}"
+    launched = background_launch_secs
+    if state == "idle" and launched is not None and math.isfinite(launched):
+        minutes = max(0, int(launched // 60))
         text = f"{text} background_launched={minutes}m_ago"
-    return text
+    return f"{text} {ended_by_person} {ASK_FIRST}" if ended_by_person else text
 
 
 def deliverable_brief(

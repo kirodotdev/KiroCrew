@@ -188,6 +188,7 @@ def enable_app(
     session_approval_consent: bool = False,
     member_threads_consent: bool = False,
     grants_consent: dict[str, list[str]] | None = None,
+    connection_call_grants: dict[str, str] | None = None,
 ) -> AppResult:
     """Enable an installed app.
 
@@ -202,6 +203,10 @@ def enable_app(
     those, and only while the live manifest still declares them, join the
     approved set; an entry added after the owner looked stays held back.
     Without it the app is enabled on the approved set.
+
+    ``connection_call_grants`` is the ``{slug: grant id}`` the page showed beside
+    the Connection tools: an approved tool is bound to that grant, and only while
+    Crew still holds it (``connection_call_grants.connection_consent_bindings``).
     """
     if not _check_path_safety(name):
         return AppResult(ok=False, name=name, error=f"unsafe app name: {name!r}")
@@ -338,6 +343,26 @@ def enable_app(
                 error_code="grants_manifest_unreadable",
             )
         declared = _declared_grant_entries(grant_source(live))
+        # Checked in full before anything is written: a refusal stores nothing. Deferred:
+        # it reaches crew_oauth, which the MCP listing path must not load.
+        from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
+            GRANT_FAMILY as CONNECTION_CALLS,
+        )
+        from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
+            ConnectionConsentRefused,
+            connection_consent_bindings,
+        )
+
+        calls_shown = {e for e in grants_consent.get(CONNECTION_CALLS, ()) if isinstance(e, str)}
+        call_bindings: dict[str, str] = {}
+        calls_consented = [e for e in declared[CONNECTION_CALLS] if e in calls_shown]
+        if calls_consented:
+            try:
+                call_bindings = connection_consent_bindings(calls_consented, connection_call_grants)
+            except ConnectionConsentRefused as refused:
+                return AppResult(
+                    ok=False, name=name, error=refused.message, error_code=refused.code
+                )
         # Only what can list once approved (a revoked switch included) is taken from the
         # owner (``tool_approval``).
         acceptable = dict(declared)
@@ -364,8 +389,10 @@ def enable_app(
             for e in approved.get("agentTools", ())
             if e not in current_grants.get("agentTools", ())
         )
+        failed_code = "agent_tools_not_saved"
         try:
             held_snapshot = protected_app_state.owner_held_snapshot(name)
+            grants_snapshot = protected_app_state.read_grants_text(name)
             if turned_on:
                 # The owner's turn-on is the one write that ends a revoke.
                 revoked_snapshot = protected_app_state.revoked_tools_snapshot(name)
@@ -377,19 +404,28 @@ def enable_app(
                 # Before the set: a held entry it stores counts only once this names it.
                 record_consent(name, approved, grants_consent)
                 _write_approved_grants(name, approved)
+                if call_bindings:
+                    # With the set: a binding that fails to land takes the set back, so
+                    # nothing this approval named is in force when it reports not saved.
+                    failed_code = "connection_calls_not_saved"
+                    protected_app_state.update_connection_grants(
+                        name, call_bindings, keep=approved.get(CONNECTION_CALLS, ())
+                    )
             except (OSError, ValueError):
+                with contextlib.suppress(OSError, ValueError):
+                    protected_app_state.write_grants_text(name, grants_snapshot)
                 with contextlib.suppress(OSError, ValueError):
                     protected_app_state.restore_owner_held(name, held_snapshot)
                 if turned_on:
                     protected_app_state.restore_revoked_tools(name, revoked_snapshot)
                 raise
         except (OSError, ValueError):
-            logger.warning("Could not update an app's agent tool grants")
+            logger.warning("Could not update an app's approved grants (%s)", failed_code)
             return AppResult(
                 ok=False,
                 name=name,
                 error="the change was not saved; try again",
-                error_code="agent_tools_not_saved",
+                error_code=failed_code,
             )
         meta.approvedGrantsStored = True
         # Function-local, so this facade owner gains no module name.
@@ -495,7 +531,8 @@ def enable_app(
 
     if confirmed and (entries := missing_grant(name)) is not None:
         # A success, so the route still does everything else the approval asks for. The
-        # page reads ``notice`` and shows the warning in place of "can use them now".
+        # page shows the warning in place of "can use them now". It is the last one: the
+        # enable route sends it as ``approval_held``.
         return AppResult(
             ok=True,
             name=name,

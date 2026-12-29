@@ -295,6 +295,8 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
         : api.kasLoginBeginLoopback(provider),
     onSuccess: (s, { provider, extra }) => {
       if (cancelIfAbandoned(s.login_id)) return
+      // An organization sign-in can ask for a profile too: never send an earlier pick.
+      pickedProfile.current = undefined
       setSession({ kind: 'loopback', provider, extra, ...s })
       openAuthTab(s.auth_url)
     },
@@ -610,7 +612,9 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
             !isLoopbackUnavailable(beginLoopback.error))
         ? beginLoopback.error.message
         : '',
-    beginErrorCode: apiErrorCode(beginDevice.error),
+    beginErrorCode: apiErrorCode(
+      beginDevice.error ?? (beginLoopback.variables?.provider === 'external_idp' ? beginLoopback.error : null),
+    ),
     /** The device begin's error, for the SSO form's refusal reason and report. */
     beginDeviceError: beginDevice.error,
     pick,

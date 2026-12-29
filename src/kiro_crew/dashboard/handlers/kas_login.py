@@ -19,6 +19,7 @@ from kiro_crew.auth.service import (
     LoopbackUnavailableError,
     MissingStartUrlError,
     ProfileChoiceUnavailable,
+    RegionNotServedError,
     SignedOutDuringLoginError,
     UnknownIdentityError,
     UnknownLoginError,
@@ -306,6 +307,8 @@ async def api_kas_login_begin_device(request: web.Request) -> web.Response:
             {"error": "Company SSO requires a start URL.", "code": "missing_start_url"},
             status=400,
         )
+    except RegionNotServedError as err:
+        return web.json_response({"error": str(err), "code": "region_not_served"}, status=400)
     except InvalidRegionError:
         return web.json_response(
             {"error": "Not a valid AWS region name.", "code": "invalid_region"},
@@ -597,6 +600,8 @@ async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    except RegionNotServedError as err:
+        return web.json_response({"error": str(err), "code": "region_not_served"}, status=400)
     except InvalidRegionError:
         return web.json_response(
             {"error": "Not a valid AWS region name.", "code": "invalid_region"},

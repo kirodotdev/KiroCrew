@@ -283,7 +283,14 @@ document is the **authority**; every tier below it may only **tighten** it:
 2. `KIROCREW_SECURITY_POLICY` env path — the local operator channel.
 3. companion-bundled resource (the `amazon` edition packages it; the public core
    passes `None`).
-4. `~/.kiro/crew/security_policy.json` — standalone operator-authored.
+4. `~/.kiro/crew/security_policy.json` — standalone operator-authored. On Linux the
+   sandbox launcher creates an absent one with a fixed placeholder document
+   (`home_policy_placeholder.PLACEHOLDER`), so its read-only mount has a file to land
+   on ([security](security.md)). A file with exactly those bytes counts as no file for
+   every reader: this loader, the CLI, the dashboard, the update checks and
+   `mcp_no_openssl`. Any other content is the operator's policy. Tier 2 naming a file
+   that holds the placeholder is refused as a missing file is. The document is also a
+   valid policy that names no scope, so an older build that finds it starts.
 5. none → `None` → editable secure-defaults (ungoverned ceiling).
 
 **Tiers 2–4 are mutually exclusive** (first present wins among them) and
@@ -2662,6 +2669,7 @@ four on-disk states:
     at the read is required: `UnicodeDecodeError` is not an `OSError`, so without
     it a corrupt-encoding file would escape uncaught and crash boot inside
     `assert_profiles_within_ceiling`.
+  - The warning for a parse error is written after bind recovery. A recovered bind logs `falling back to deny-all`. If no bind was recovered on this load, the warning says so and names no surface. `kirocrew policy validate` prints `INVALID, unbound (no bind recovered on this load)` for a file in `unrecoverable_files()` and `INVALID→deny-all` for any other fallback. Its failure summary is `⚠  some profiles failed validation`.
 - *Directory unenumerable* — `iterdir()` on the profiles dir raises. ONLY a
   `FileNotFoundError` is the NORMAL "no profiles configured" case (a fresh data
   home): publish an EMPTY index (policy-only), no warning. Every other `OSError`

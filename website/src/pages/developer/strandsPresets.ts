@@ -46,7 +46,7 @@ export const CUSTOM_PRESET_ID = 'custom'
  * Every Strands CLI release Crew has pinned, oldest first. A pin bump appends its
  * release, and a backend test holds the last one to `STRANDS_VERIFIED_VERSION`.
  */
-export const STRANDS_RELEASES: readonly string[] = ['0.6.0', '0.7.0']
+export const STRANDS_RELEASES: readonly string[] = ['0.6.0', '0.7.0', '0.7.1']
 
 /** Custom first, then the vendors in the order the picker lists them. */
 export const STRANDS_PRESETS: readonly StrandsPreset[] = [
