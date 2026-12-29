@@ -93,8 +93,8 @@ def _established_installation(data_home: Path) -> bool:
     """Recognize an existing Kiro Crew home when migrating onto the setup marker.
 
     Under ``sessions`` only a transcript holding a message counts: a gateway start
-    writes the session index there, and opening the dashboard its empty default
-    chat, so neither tells a returning user from a first run.
+    writes its indexes there (``.index``), and opening the dashboard its empty
+    default chat, so neither tells a returning user from a first run.
     """
 
     marker = data_home / _SETUP_COMPLETE_FILENAME
@@ -107,6 +107,8 @@ def _established_installation(data_home: Path) -> bool:
                 return True
             if path.is_dir():
                 for child in path.rglob("*"):
+                    if child.parent == sessions / ".index":
+                        continue
                     if child.is_file() and child.stat().st_size > 0:
                         if path != sessions or _holds_a_message(child):
                             return True
