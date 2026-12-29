@@ -738,7 +738,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                     <MessageErrorBoundary rawContent={bodyText}>
                       {/* The reading has its own buttons: a press in it never opens the row. */}
                       <div role="presentation" onClick={n.reading_id ? e => e.stopPropagation() : undefined} onKeyDown={n.reading_id ? e => e.stopPropagation() : undefined}>
-                        <ReadingView id={n.reading_id} foldSteps fallback={<MarkdownRenderer content={bodyText} readOnlyCode />} />
+                        <ReadingView id={n.reading_id} meta={n.approval_context} metaRow foldSteps fallback={<MarkdownRenderer content={bodyText} readOnlyCode />} />
                       </div>
                     </MessageErrorBoundary>
                     {isApproval && <SessionRiskLine sessionAllow={n.session_allow} softConfirm={n.soft_confirm} className="mt-1 text-[12px]" />}
@@ -987,7 +987,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                                 type="button"
                                 className={`${actionBtn} text-ok ${CONFIRM_DANGER_CLASS}`}
                                 onClick={e => { e.stopPropagation(); resolveApprovalNote(n, 'approve') }}
-                              ><ConfirmLabel id={n.reading_id} scoped={isIrreversible(n.soft_confirm, n.session_allow) || !!sessionAllowLabel(n.session_allow)}>{allow}</ConfirmLabel></button>
+                              ><ConfirmLabel clip id={n.reading_id} scoped={isIrreversible(n.soft_confirm, n.session_allow) || !!sessionAllowLabel(n.session_allow)}>{allow}</ConfirmLabel></button>
                               <button
                                 type="button"
                                 className={`${actionBtn} text-danger`}

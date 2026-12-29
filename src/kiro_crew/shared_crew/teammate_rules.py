@@ -124,7 +124,8 @@ _CHANNELS = (
 )
 
 OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
-    # A teammate reads a card's command; only the owner reads what this host adds to it.
+    # A teammate reads a card's command and what its scripts lose; only the owner reads
+    # the rest of what this host adds to it.
     OwnerRule(
         "approval_readings.host_files",
         Reason.SECURITY,

@@ -3,8 +3,9 @@ import { ChevronDown } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
 import { Btn } from '../ui'
 
-/** Height of the cue bar, which sits on the edge where the reading is cut. */
-const LIFT = 24
+/** Height of the cue bar, which sits on the edge where the reading is cut: one
+ *  line and the card's gap above and below it. */
+const LIFT = 32
 
 /** Where *node*'s visible part ends, from its own top, or null when nothing of
  *  it is cut off. Every box that clips counts, and so does the screen. */
@@ -33,11 +34,14 @@ function lineTop(root: HTMLElement, y: number): number {
   return top
 }
 
-/** The first step that loses something and starts below *bottom*, if any. */
+/** The first step below *bottom* that loses something, else the first that has
+ *  an amber line. */
 function unseenLoss(root: HTMLElement, bottom: number): HTMLElement | null {
-  for (const step of root.querySelectorAll<HTMLElement>('[data-bad]')) {
-    // Seen once its title line is above the bar's own room.
-    if (step.getBoundingClientRect().top + LIFT > bottom) return step
+  for (const marked of ['[data-bad]', '[data-warn]']) {
+    for (const step of root.querySelectorAll<HTMLElement>(marked)) {
+      // Seen once its title line is above the bar's own room.
+      if (step.getBoundingClientRect().top + LIFT > bottom) return step
+    }
   }
   return null
 }
@@ -55,7 +59,8 @@ function pageOn(node: HTMLElement) {
 }
 
 /** Says so while the reading's end is out of view; a fade alone reads as the end.
- *  While a step that loses something is still below, its red title is the cue.
+ *  While a step that loses something is still below, its red title is the cue;
+ *  failing that, an amber line still below.
  *  Placed by measurement: `sticky` holds to the nearest overflow box, which on a
  *  phone page is one that never scrolls. */
 export function MoreBelow() {
@@ -104,8 +109,8 @@ export function MoreBelow() {
   return (
     <>
       {cut !== null && (
-        <Btn type="button" data-offline-local="" data-testid="approval-more-below" onClick={() => { if (loss) loss.scrollIntoView({ block: 'nearest' }); else if (marker.current) pageOn(marker.current) }} style={{ top: bar, height: cut - bar }} className={`absolute inset-x-0 z-10 flex items-center justify-center gap-1 whitespace-nowrap rounded-none border-0 border-t bg-card px-2.5 py-0 font-body text-[12px] leading-4 ${loss ? 'border-danger text-danger' : 'border-border-strong text-accent'}`}>
-          <ChevronDown size={12} className="shrink-0" /><span className="truncate">{loss ? loss.dataset.bad : i18nT('components.approvalReading.more_below')}</span>
+        <Btn type="button" data-offline-local="" data-testid="approval-more-below" onClick={() => { if (loss) loss.scrollIntoView({ block: 'nearest' }); else if (marker.current) pageOn(marker.current) }} style={{ top: cut, minHeight: cut - bar, transform: 'translateY(-100%)' }} className={`absolute inset-x-0 z-10 flex items-center justify-start gap-1 whitespace-normal rounded-none border-0 border-t bg-card px-2.5 py-2 text-left font-body text-[12px] leading-4 ${loss?.dataset.bad ? 'border-danger text-danger' : loss ? 'border-warn text-warn-text' : 'border-border-strong text-accent'}`}>
+          <ChevronDown size={12} className="h-4 shrink-0 self-start" /><span className="min-w-0 break-words">{loss ? loss.dataset.bad ?? loss.dataset.warn : i18nT('components.approvalReading.more_below')}</span>
         </Btn>
       )}
       <div ref={marker} aria-hidden className="h-px" />

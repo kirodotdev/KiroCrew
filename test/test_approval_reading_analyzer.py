@@ -120,7 +120,7 @@ def test_nothing_but_comments_and_blank_lines_is_dropped() -> None:
         ("PATH=/tmp:$PATH grep x", "u.path_changed"),
         ("source env.sh && grep x y", "u.source"),
         ("$TOOL delete", "u.dynamic"),
-        ("python3 missing.py", "u.script_unresolved"),
+        ("python3 missing.py", "u.script_folder"),
         ("make deploy", "u.project_code"),
     ],
 )
@@ -146,11 +146,11 @@ def test_a_local_program_of_the_same_name_gets_no_description() -> None:
 
 
 def test_a_script_is_named_for_reading_and_its_calls_are_listed() -> None:
-    command = "cd work && python3 job.py"
-    assert analyzer.files_run(command) == ["work/job.py"]
+    command = "cd /w && python3 job.py"
+    assert analyzer.files_run(command) == ["/w/job.py"]
 
     source = "import shutil  # tidy\nshutil.rmtree('/data')\nprint('x')\n"
-    reading = analyzer.analyze(command, {"work/job.py": analyzer.Script(source)})
+    reading = analyzer.analyze(command, {"/w/job.py": analyzer.Script(source)})
 
     step = reading["steps"][1]
     assert step["bad"]
@@ -164,9 +164,9 @@ def test_a_script_is_named_for_reading_and_its_calls_are_listed() -> None:
 
 
 def test_a_script_that_was_not_read_says_why() -> None:
-    reading = analyzer.analyze("bash run.sh", {"run.sh": analyzer.Script(None, "protected")})
+    reading = analyzer.analyze("bash /w/run.sh", {"/w/run.sh": analyzer.Script(None, "protected")})
 
-    assert reading["steps"][0]["scripts"] == [{"name": "run.sh", "reason": "protected"}]
+    assert reading["steps"][0]["scripts"] == [{"name": "/w/run.sh", "reason": "protected"}]
     assert reading["unchecked"]
 
 

@@ -25,6 +25,7 @@ import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../../pages/chat/composerDockMe
 import { CONFIRM_DANGER_CLASS, ConfirmLabel } from '../approval-reading/ConfirmLabel'
 import { ReadingView } from '../approval-reading/ReadingView'
 import { useReading } from '../approval-reading/useReading'
+import { PreviewHostCtx, type PreviewHost } from '../approval-reading/preview'
 import { whyText } from '../approval-reading/words'
 
 /* The pending tool approval as a card above the composer, and the one-line
@@ -225,7 +226,10 @@ const BROWSER_SITE_KEYS = {
   act: 'components.trustDropdown.trust_site_act_session',
 } as const
 
-export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
+export function ToolApprovalCard({ approval, activeSlot, approvalMode, onFileOpen, onFolderOpen }: {
+  /** How this chat opens a file or folder; with none, a path is plain text. */
+  onFileOpen?: (path: string) => void
+  onFolderOpen?: (path: string) => void
   approval: ReturnType<typeof useToolApproval>
   activeSlot: string | null
   approvalMode?: string
@@ -295,6 +299,10 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   // A card with a reading is headed by the agent's purpose and drawn by the
   // reading; one without keeps the command box and the arguments.
   const reading = useReading(approvalReadingId)
+  const previewHost = useMemo<PreviewHost | null>(
+    () => (activeSlot && onFileOpen ? { slot: activeSlot, onFileOpen, onFolderOpen } : null),
+    [activeSlot, onFileOpen, onFolderOpen],
+  )
   const readable = reading?.ok ? reading : null
   const title = (readable && approvalDescription.trim()) || approvalTitle
   const kindLabel = approvalIsShell
@@ -354,16 +362,6 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
         <AskedBySubagent name={approvalAskedBySubagent} />
       </div>
       <ApprovalSubagentTask task={approvalSubagentTask} />
-      {/* Kind, time, and why the card appeared when a rule made it. */}
-      {readable && (
-        <p data-testid="approval-meta" className="m-0 px-3.5 pt-1 text-[12px] leading-4 text-muted break-words select-none shrink-0">
-          {[kindLabel || showInvisible(toolName), approvalTs > 0 ? fmtDateFields(approvalTs, { hour: '2-digit', minute: '2-digit' }) : '', whyText(readable.why)].filter(Boolean).join(' · ')}
-        </p>
-      )}
-      {/* Outside the scroller, so it stays while the steps move. */}
-      {readable?.unchecked && (
-        <p data-testid="approval-unchecked" className="m-0 px-3.5 pt-0.5 text-[12px] leading-4 text-warn-text shrink-0">{i18nT('components.approvalReading.risk_unchecked')}</p>
-      )}
       <div
         // Per request, so the next one opens at its top with its edges measured afresh.
         key={approvalKey}
@@ -374,8 +372,10 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
         // With the command opened, all the room up to the overlay's line, even
         // past 40svh, and never past that line: a region lifted under a fixed
         // overlay would hide lines no scroll reaches.
+        // The reading pins its own cue to the bottom edge, where the region's fade
+        // would wash out the second line of a loss it names. The top fade stays.
         style={{ maxHeight: regionCap === null ? regionMax : commandOpen ? `${regionCap.cap}px` : `min(${regionMax}, ${regionCap.cap}px)` }}
-        className={`[--approval-region-max:55svh] sm:[--approval-region-max:max(10rem,calc(60svh_-_12.5rem))] px-3.5 overflow-y-auto ${approvalDenyRule ? 'min-h-0 shrink-[999]' : ''} ${edgeMask(regionEdges)}`}
+        className={`[--approval-region-max:55svh] sm:[--approval-region-max:max(10rem,calc(60svh_-_12.5rem))] px-3.5 overflow-y-auto ${approvalDenyRule ? 'min-h-0 shrink-[999]' : ''} ${edgeMask(regionEdges)} ${regionEdges.top ? 'has-[[data-testid=approval-more-below]]:[mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px)] has-[[data-testid=approval-more-below]]:[-webkit-mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_20px)]' : 'has-[[data-testid=approval-more-below]]:[mask-image:none] has-[[data-testid=approval-more-below]]:[-webkit-mask-image:none]'}`}
       >
         <div ref={attachRegionContent} className="mt-2 mb-2.5 flex flex-col gap-2">
           {!readable && (kindLabel || toolName || approvalIsReadOnly || approvalTs > 0) && (
@@ -401,15 +401,18 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           {/* A background request carries its command only as input: the reading
               stands in its place, and the input shows while there is none. */}
           {command || approvalReadingId ? (
+            <PreviewHostCtx.Provider value={previewHost}>
             <ReadingView
               // Its own key: the arguments box beside it is keyed by the request.
               key={`reading:${approvalKey}`}
               id={approvalReadingId}
               args={payload}
               title={title}
-              hostSaysUnchecked
+              // Kind, time, and why the card appeared when a rule made it.
+              meta={readable ? [kindLabel || showInvisible(toolName), approvalTs > 0 ? fmtDateFields(approvalTs, { hour: '2-digit', minute: '2-digit' }) : '', whyText(readable.why)].filter(Boolean).join(' · ') : undefined}
               fallback={command ? <ApprovalCommand command={command} label={commandKey} id={commandBoxId} open={commandOpen} onCut={markCommandCut} rowRef={setCommandRowEl} /> : payload.startsWith('{') ? null : inputBox}
             />
+            </PreviewHostCtx.Provider>
           ) : null}
           {(command || !approvalReadingId || payload.startsWith('{')) && inputBox}
         </div>
@@ -432,7 +435,10 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           hook rather than button text because every catalog translates the labels.
           Each menu here is `modal`: it opens over the request, so on touch an
           outside tap only closes it and never also lands on Allow once. */}
-      <div ref={approvalActionsRef} data-approval-actions data-testid="approval-actions-row" className="flex gap-1.5 flex-wrap items-center justify-end px-3.5 pb-2.5 select-none shrink-0">
+      {/* Reversed, so the mode link sits left of the buttons and, where the row
+          is too narrow, under them, flush left. */}
+      <div ref={approvalActionsRef} data-approval-actions data-testid="approval-actions-row" className="flex flex-row-reverse flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 pb-2.5 select-none shrink-0">
+      <div className="flex gap-1.5 flex-wrap items-center justify-end">
         {approvalDenyRule && !approvalDenyOnly && denyAllow}
         {/* Keyed per card row: a typed reason never reaches another card. */}
         <RejectDropdown
@@ -473,6 +479,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
               disabled={approvalSubmitting || cramped}
               className={approvalBtnClass}
               timedGrants={!siteKey}
+              naturalLoneTrustAll
               modal
               pendingCall={pendingCall}
               alwaysAllowTool={approvalAlwaysAllowRef}
@@ -484,36 +491,35 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           {/* The one filled control, last in the row and so nearest the
               composer. `data-approval-primary` is where the focus-approval
               chord lands; a trust grant is never one keystroke from it. */}
-          <Btn data-approval-primary disabled={approvalSubmitting || cramped} aria-describedby={cramped ? crampedId : undefined} className={`${approvalPrimaryBtnClass} ${CONFIRM_DANGER_CLASS}`} onClick={() => handleApprovalAction('approved')}><ConfirmLabel id={approvalReadingId} scoped={!!sessionAllowLabel(approvalSessionAllow)}>{allowLabel(approvalSessionAllow)}</ConfirmLabel></Btn>
+          <Btn data-approval-primary disabled={approvalSubmitting || cramped} aria-describedby={cramped ? crampedId : undefined} className={`${approvalPrimaryBtnClass} ${CONFIRM_DANGER_CLASS}`} onClick={() => handleApprovalAction('approved')}><ConfirmLabel clip id={approvalReadingId} scoped={!!sessionAllowLabel(approvalSessionAllow)}>{allowLabel(approvalSessionAllow)}</ConfirmLabel></Btn>
         </>}
+      </div>
+      {/* A1 hint: points at the footer mode picker. Withheld for unattended
+          sources (the picker governs THIS slot), the ghost state (picker
+          unmounted), an override or soft-confirm card, the B2 nudge, a spawn
+          held with a reason (no mode answers it), and once the user has found
+          the picker (this link or a mode change). A short window (phone
+          keyboard open) gives its height to the code. */}
+      {!approvalIsUnattended && !approvalDenyRule && !softConfirm && !approvalModeAdjusted && !approvalNudgeActive && !approvalSpawnReason && approvalMode && (
+        <Btn
+          type="button"
+          data-testid="approval-mode-hint"
+          className="mr-auto p-0 bg-transparent border-none text-accent text-[12px] cursor-pointer hover:bg-transparent hover:underline [@media(max-height:500px)]:hidden"
+          onClick={() => {
+            // Discovery achieved: the picker is about to open under a
+            // spotlight, so the hint has done its job for good.
+            safeSetItem(APPROVAL_MODE_ADJUSTED_LS_KEY, '1')
+            setApprovalPickerSignal(n => n + 1)
+          }}
+        >
+          {i18nT('components.chatInput.approval_hint_adjust')}
+        </Btn>
+      )}
       </div>
       {/* A held sub-agent start's reason (which guard does not run there), whole, under the controls (#53238). */}
       <ApprovalSpawnReason reason={approvalSpawnReason} />
       {approvalDenyRule && <DenyOverrideWarning rule={approvalDenyRule} family={approvalDenyFamily} detail={approvalDenyDetail} command={approvalDenyCommand} irreversible={approvalDenyIrreversible} />}
       {softConfirm && <SoftConfirmWarning why={approvalSoftConfirmWhy} sessionAllow={approvalSessionAllow} />}
-      {/* A1 hint: points at the footer mode picker. Withheld for unattended
-          sources (the picker governs THIS slot), the ghost state (picker
-          unmounted), an override or soft-confirm card, the B2 nudge, a spawn
-          held with a reason (no mode answers it), and once the user has found
-          the picker (this link or a mode change). */}
-      {!approvalIsUnattended && !approvalDenyRule && !softConfirm && !approvalModeAdjusted && !approvalNudgeActive && !approvalSpawnReason && approvalMode && (
-        // A short window (phone keyboard open) gives this row's height to the code.
-        <div data-testid="approval-mode-hint" className="flex items-center gap-1.5 flex-wrap px-3.5 pb-2 -mt-1 text-[12px] text-muted select-none [@media(max-height:500px)]:hidden">
-          <span>{i18nT('components.chatInput.approval_hint_question')}</span>
-          <Btn
-            type="button"
-            className="inline-flex items-center gap-0.5 p-0 bg-transparent border-none text-accent text-[12px] cursor-pointer hover:underline"
-            onClick={() => {
-              // Discovery achieved: the picker is about to open under a
-              // spotlight, so the hint has done its job for good.
-              safeSetItem(APPROVAL_MODE_ADJUSTED_LS_KEY, '1')
-              setApprovalPickerSignal(n => n + 1)
-            }}
-          >
-            {i18nT('components.chatInput.approval_hint_adjust')}
-          </Btn>
-        </div>
-      )}
     </div>
   )
 }

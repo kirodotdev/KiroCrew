@@ -37,7 +37,7 @@ describe('approval reading', () => {
 
   it('names the verb once for the whole list', () => {
     const reading = { ok: true, steps: [], losses: [{ noun: 'server', count: 1 }, { noun: 'firewall_group', count: 1 }] } as unknown as Extract<ApprovalReading, { ok: true }>
-    expect(confirmText(reading)).toBe('Delete 1 server and 1 firewall group')
+    expect(confirmText(reading)).toBe('delete 1 server and 1 firewall group')
   })
 })
 

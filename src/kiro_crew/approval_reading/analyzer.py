@@ -17,11 +17,13 @@ import shlex
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import PurePosixPath
-from typing import Any, Callable, Mapping, NamedTuple
+from typing import Any, Callable, Mapping, NamedTuple, Sequence
 
 from kiro_crew.security import soft_confirm
 from kiro_crew.security.shell_commands import SUBST, HereDoc, ShellCommand, ShellWord, read_commands
 
+from .functions import PassThrough, pass_throughs
+from .paths import first_move, home_kept, literal_path, operands
 from .python_code import Effect, read_python
 from .source import Numbering, Part, lines_of, python_comments, read_in_full, shell_comments
 
@@ -30,6 +32,8 @@ from .source import Numbering, Part, lines_of, python_comments, read_in_full, sh
 MAX_COMMAND = 32_000
 #: More steps than this are shown raw, for the same reason.
 MAX_STEPS = 300
+#: Up to this long, the cloud catalog reads each step with all that came before it.
+_PREFIX_READS = 4096
 #: Inline code longer than this many lines starts folded.
 FOLD_LINES = 8
 
@@ -53,6 +57,8 @@ _OPAQUE = frozenset(
 _ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$", re.DOTALL)
 _PYTHON = re.compile(r"^python(\d(\.\d+)?)?$")
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+#: Writing to one of these overwrites nothing.
+_SINKS = frozenset({"/dev/null", "/dev/stderr", "/dev/stdout"})
 _SPLIT = frozenset({";", "&&", "||", "\n", "&", ""})
 #: How much a step's heading deserves an effect over the others of the same step.
 _DELETE, _UNCHECKED, _SCRIPT, _WRITE, _CLOUD, _NETWORK, _PROGRAM, _READ = (
@@ -124,14 +130,27 @@ class _Note:
 @dataclass
 class _Step:
     notes: list[_Note] = field(default_factory=list)
+    said: set[tuple[Any, ...]] = field(default_factory=set)
     scripts: list[dict[str, Any]] = field(default_factory=list)
     bad: bool = False
     fold: tuple[int, int] | None = None
+    #: The pass-through functions defined here.
+    defines: list[str] = field(default_factory=list)
 
     def say(self, key: str, rank: int, tone: str = "", **args: str) -> None:
-        note = _Note(_msg(key, **args), rank, tone)
-        if all(n.msg != note.msg for n in self.notes):
-            self.notes.append(note)
+        said = (key, *sorted(args.items()))
+        if said not in self.said:
+            self.said.add(said)
+            self.notes.append(_Note(_msg(key, **args), rank, tone))
+
+
+def _action_first(notes: list[_Note]) -> list[_Note]:
+    """*notes* with what the step does ahead of an amber "not known" one."""
+    if notes and notes[0].tone == "warn":
+        for note in notes[1:]:
+            if not note.tone and note.rank >= _PROGRAM:
+                return [note, *(n for n in notes if n is not note)]
+    return notes
 
 
 @dataclass
@@ -147,6 +166,11 @@ class _Reading:
     aliases: set[str] = field(default_factory=set)
     path_changed: bool = False
     folder: str | None = ""
+    #: ``cd`` has run, and a later command runs even if it failed.
+    moved: bool = False
+    adrift: bool = False
+    #: Where the last ``cd`` ended in the command.
+    cd_end: int = 0
     #: A command that may have changed files has been passed.
     dirty: bool = False
     written: dict[str, str | None] = field(default_factory=dict)
@@ -179,7 +203,46 @@ class _Too(Exception):
     """The command is past a bound; it is shown raw."""
 
 
-_VARIABLE_PATH = re.compile(r'("?)((?:[\w./~-]|\$\w+|\$\{\w+\})+)\1')
+def _name_end(text: str, at: int) -> int:
+    """Where the run of name characters that starts at *at* ends."""
+    while at < len(text) and (text[at].isalnum() or text[at] == "_"):
+        at += 1
+    return at
+
+
+def _variable_path(raw: str) -> tuple[bool, str] | None:
+    """Whether *raw* is in double quotes, and the text inside: a path made of plain
+    characters and ``$name`` / ``${name}``. None for anything else.
+
+    One pass, no pattern: the text is the model's, and no input may take long.
+    """
+    quoted = len(raw) > 1 and raw[0] == raw[-1] == '"'
+    text = raw[1:-1] if quoted else raw
+    at = 0
+    while at < len(text):
+        if text[at] == "$":
+            braced = text.startswith("{", at + 1)
+            name = at + (2 if braced else 1)
+            at = _name_end(text, name)
+            if at == name or (braced and not text.startswith("}", at)):
+                return None
+            at += braced
+        elif text[at].isalnum() or text[at] in "_./~-":
+            at += 1
+        else:
+            return None
+    return (quoted, text) if text else None
+
+
+def _short_flag(word: str, letters: str) -> bool:
+    """Whether *word* is a cluster of short flags (``-xyz``) holding one of *letters*."""
+    cluster = word[1:]
+    return (
+        word.startswith("-")
+        and cluster.isascii()
+        and cluster.isalpha()
+        and any(letter in cluster for letter in letters)
+    )
 
 
 def _value(word: ShellWord) -> str | None:
@@ -235,8 +298,8 @@ def _counted(args: list[ShellWord]) -> list[str | None]:
         value = _shown(word)
         if value.startswith("-"):
             continue
-        quoted = _VARIABLE_PATH.fullmatch(word.raw)
-        if quoted and quoted.group(1):
+        quoted = _variable_path(word.raw)
+        if quoted and quoted[0]:
             out.append("one")
         else:
             out.append(None if "$" in value else value)
@@ -270,7 +333,7 @@ def _stdin_heredoc(command: ShellCommand) -> HereDoc | None:
     if "xargs" in words or (
         # The wrapper takes input first: arguments for xargs, a password for sudo.
         "sudo" in words
-        and any(re.fullmatch(r"--stdin|-[A-Za-z]*S[A-Za-z]*", w) for w in words)
+        and any(w == "--stdin" or _short_flag(w, "S") for w in words)
     ):
         return None
     feeds = [
@@ -347,26 +410,33 @@ class _Shell:
         self.depth = depth
         self.numbering = numbering
         self.parts: list[Part] = []
+        #: Where each span of *parts* first stands, filled up to ``indexed``.
+        self.spans: dict[tuple[int, int], int] = {}
+        self.indexed = 0
+        #: ``first_move`` for each ``cd`` end and count of defined names.
+        self.moves: dict[tuple[int, int], int] = {}
         self.bodies: list[tuple[int, int]] = []
         self.skip: list[tuple[int, int]] = []
         self.plain = False
+        #: The text of a script file that runs on this host.
+        self.local = False
 
     # -- grouping ---------------------------------------------------------
 
     def _groups(self, top: list[ShellCommand]) -> list[list[ShellCommand]]:
         groups: list[list[ShellCommand]] = []
         split = True
+        body_end = 0
         for command in top:
             if command.steps:
-                body_end = max(
-                    (d.end for c in (groups[-1] if groups else []) for d in c.heredocs), default=0
-                )
                 if split and command.steps[0].start >= body_end:
                     groups.append([command])
+                    body_end = 0
                 else:
                     if not groups:
                         groups.append([])
                     groups[-1].append(command)
+                body_end = max([body_end, *(d.end for d in command.heredocs)])
                 split = False
             if command.separator in _SPLIT:
                 split = True
@@ -386,6 +456,31 @@ class _Shell:
             # Part of the text belongs to no command read here: show it all, claim nothing.
             raise _Too
         self.skip = shell_comments(self.source, top)
+        # A script file defines its functions the way the command does.
+        through = (
+            pass_throughs(self.source, _heads(top), self.skip)
+            if self.depth == 0 or self.local
+            else {}
+        )
+        #: Each call read through a function, as written, with the step it is in.
+        calls: dict[str, list[dict[str, Any]]] = {name: [] for name in through}
+        # A definition is one step, however many commands its braces hold.
+        joined: list[list[ShellCommand]] = []
+        for group in groups:
+            at = group[0].steps[0].start
+            if joined and any(f.start < at < f.end for f in through.values()):
+                joined[-1] = [*joined[-1], *group]
+            else:
+                joined.append(group)
+        groups = joined
+        literal = bytearray(len(self.source))
+        for command in top:
+            for character in command.steps:
+                if not character.active:
+                    size = character.end - character.start
+                    literal[character.start : character.end] = b"\1" * size
+            for doc in command.heredocs:
+                literal[doc.start : doc.end] = b"\1" * (doc.end - doc.start)
         # A body is certain only at the top, in a plain command with no substitution.
         self.plain = self.depth == 0 and len(every) == len(top) and _plain(top)
         starts = [0] + [g[0].steps[0].start for g in groups[1:]]
@@ -399,24 +494,62 @@ class _Shell:
         self.heads = {c.words[-1].start for c in heads}
         out: list[dict[str, Any]] = []
         hits_before = 0
+        defining: list[tuple[dict[str, Any], list[str]]] = []
         for start, end in zip(starts, ends):
             step = _Step()
             inside = [c for c in every if c.steps and start <= c.steps[0].start < end]
             nouns_before = dict(self.reading.losses)
             for command in inside:
-                self._command(command, step)
-            hits = soft_confirm.matching_hits(self.source[:end])
-            if len(hits) > hits_before and self.reading.losses == nouns_before:
+                at = command.steps[0].start
+                defined = next((f for f in through.values() if f.start <= at < f.end), None)
+                if defined:
+                    # The body is not run here; the calls below are read instead.
+                    if defined.name not in step.defines:
+                        step.defines.append(defined.name)
+                        step.say(f"s.function_{defined.hides or 'same'}", _PROGRAM)
+                    continue
+                called, handed = _called(command, through)
+                if not called:
+                    self._command(command, step)
+                else:
+                    text = self.source[command.words[0].start : command.words[-1].end]
+                    calls[called.name].append({"text": text, "step": len(out)})
+                    noted = len(step.notes)
+                    self._command(handed, step)
+                    for note in step.notes[noted:]:
+                        # A call that redirects also changes a file: claim nothing hidden.
+                        if called.hides and note.tone != "bad" and not command.redirects:
+                            note.msg["q"] = called.hides
+                if self.depth == 0 and self.reading.moved:
+                    self.reading.adrift |= command.separator not in ("", "&&", "|")
+            if len(self.source) <= _PREFIX_READS:
+                hits = soft_confirm.matching_hits(self.source[:end])
+                new = hits[hits_before:]
+                hits_before = max(hits_before, len(hits))
+            else:
+                # Every prefix of a long command would be read once per step.
+                new = soft_confirm.matching_hits(self.source[start:end])
+                hits_before += len(new)
+                if end == len(self.source):
+                    # What only the whole command shows is named on the last step.
+                    new += soft_confirm.matching_hits(self.source)[hits_before:]
+            if self.reading.losses == nouns_before:
                 # The catalog of irreversible cloud commands saw one this table
                 # did not (a wrapper, a variable, a service with no row here).
-                for hit in hits[hits_before:]:
+                for hit in new:
                     name = " ".join([hit.row.cli, *hit.row.service])
                     step.say("s.cloud_irreversible", _DELETE, "bad", name=name)
                     self.reading.lose(step, "cloud_resource")
-            hits_before = max(hits_before, len(hits))
             notes = sorted(step.notes, key=lambda n: -n.rank)
             lines = lines_of(
-                self.source, start, end, self.parts, self.skip, self.numbering, self.bodies
+                self.source,
+                start,
+                end,
+                self.parts,
+                self.skip,
+                self.numbering,
+                self.bodies,
+                literal,
             )
             if not lines and not notes:
                 continue
@@ -424,8 +557,12 @@ class _Shell:
                 # A closing brace ends the step above; it is no step of its own.
                 out[-1]["lines"] += lines
                 continue
+            if not step.bad:
+                notes = _action_first(notes)
             title = notes[0] if notes else _Note(_msg("s.control"), 0)
             entry: dict[str, Any] = {"title": title.msg, "lines": lines}
+            if step.defines:
+                defining.append((entry, step.defines))
             if title.tone == "warn":
                 entry["warn"] = True
             if step.bad:
@@ -444,6 +581,8 @@ class _Shell:
                 if len(inner) > FOLD_LINES:
                     entry["fold"] = [inner[0], inner[-1]]
             out.append(entry)
+        for entry, names in defining:
+            entry["uses"] = [use for name in names for use in calls[name]]
         return out
 
     # -- one command ------------------------------------------------------
@@ -478,11 +617,29 @@ class _Shell:
                 step.say("s.define", 10, name=name)
         self._redirects(command, argv, step)
         if argv:
+            self._paths(argv)
             self._program(command, argv, step, wrapped=False)
 
     def _redirects(self, command: ShellCommand, argv: list[ShellWord], step: _Step) -> None:
         reading = self.reading
-        for operator, target in command.redirects:
+        redirects = command.redirects
+        if not redirects:
+            return
+        words = command.words
+        body = _stdin_heredoc(command)
+        if not (
+            body is not None
+            and len(redirects) == 2
+            and [w.raw for w in argv] in (["cat"], ["cat", "-"])
+            and _as_written(command)
+            # Only this shape: the heredoc feeds stdin and stdout goes to this file.
+            and re.fullmatch(
+                r"0?<<(?!<)[^ ]* 1?>\|?[\w./-]*|1?>\|?[\w./-]* 0?<<(?!<)[^ ]*",
+                " ".join(w.raw for w, _ in redirects),
+            )
+        ):
+            body = None
+        for operator, target in redirects:
             op = operator.raw
             if "<<" in op:
                 continue
@@ -496,19 +653,15 @@ class _Shell:
             if path is None:
                 # A name made of text and plain variables is named as written. It
                 # is still not a known file, so nothing is taken to be read back.
-                named = target and _VARIABLE_PATH.fullmatch(target.raw)
+                named = _variable_path(target.raw) if target else None
                 if named:
                     key = "s.append" if ">>" in op else "s.write_file"
-                    step.say(key, _WRITE, path=named.group(2))
+                    step.say(key, _WRITE, path=named[1])
                 else:
                     step.say("s.write_unknown", _WRITE)
                 reading.dirty = True
                 continue
-            if (
-                not path
-                or path.isdigit()
-                or path in ("-", "/dev/null", "/dev/stderr", "/dev/stdout")
-            ):
+            if not path or path.isdigit() or path == "-" or path in _SINKS:
                 continue
             append = ">>" in op
             key = "s.append" if append else "s.write_file"
@@ -519,18 +672,7 @@ class _Shell:
                 self.parts.append(
                     _part(target, "", "w.append_to" if append else "w.write_to", path=path)
                 )
-            body = _stdin_heredoc(command)
-            if not (
-                body is not None
-                and [w.raw for w in argv] in (["cat"], ["cat", "-"])
-                and _as_written(command)
-                # Only this shape: the heredoc feeds stdin and stdout goes to this file.
-                and re.fullmatch(
-                    r"0?<<(?!<)[^ ]* 1?>\|?[\w./-]*|1?>\|?[\w./-]* 0?<<(?!<)[^ ]*",
-                    " ".join(w.raw for w, _ in command.redirects),
-                )
-            ):
-                body = None
+                self._mark(target, wrote=True)
             if body is not None and self.plain and path.endswith((".sh", ".py")):
                 # Written text that is code: its comments go, as in any other code.
                 find = python_comments if path.endswith(".py") else shell_comments
@@ -540,7 +682,7 @@ class _Shell:
             # an earlier command can skip it or forbid it, and ``&`` can race it.
             sure = (
                 self.depth == 0
-                and command.words[0].raw == "cat"
+                and words[0].raw == "cat"
                 and not self.source[: command.steps[0].start].strip()
                 and command.separator not in ("&", "|", "|&")
             )
@@ -550,6 +692,56 @@ class _Shell:
             else:
                 kept = sure and not append
                 reading.written[joined] = body.body if body is not None and kept else None
+
+    def _folder_kept(self, word: ShellWord) -> bool:
+        """Whether a relative path at *word* is still read from ``reading.folder``."""
+        reading = self.reading
+        # "" is the folder the call starts in, which no reader knows for sure.
+        if not reading.folder or reading.adrift:
+            return False
+        key = (reading.cd_end, len(reading.functions) + len(reading.aliases))
+        if key not in self.moves:
+            defined = reading.functions | reading.aliases
+            self.moves[key] = first_move(self.source, reading.cd_end, defined)
+        return word.start <= self.moves[key]
+
+    def _mark(self, word: ShellWord, *, wrote: bool = False) -> None:
+        """Mark *word* as a file the card may preview, when which file is certain."""
+        reading = self.reading
+        path = literal_path(word, _value(word), self.source)
+        # A script file on this host: its own absolute paths are certain. Deeper code
+        # may run elsewhere (``ssh``), so it marks nothing.
+        if not path or (self.depth and not (self.local and path.startswith("/"))):
+            return
+        if not path.startswith(("/", "~")) and not self._folder_kept(word):
+            return
+        joined = reading.join(path)
+        if not joined:
+            return
+        while self.indexed < len(self.parts):
+            part = self.parts[self.indexed]
+            self.spans.setdefault((part.start, part.end), self.indexed)
+            self.indexed += 1
+        at = self.spans.get((word.start, word.end))
+        if at is None:
+            self.parts.append(Part(word.start, word.end, path=joined, wrote=wrote))
+        else:
+            part = self.parts[at]
+            self.parts[at] = part._replace(path=joined, wrote=wrote or part.wrote)
+
+    def _paths(self, argv: list[ShellWord]) -> None:
+        """The operands of a known program, run by name: its files."""
+        name = _value(argv[0]) or ""
+        program = posixpath.basename(name)
+        if name in self.reading.functions or name in self.reading.aliases:
+            return
+        args = argv[1:]
+        if program == "cd" and len(args) == 1:
+            if _past_cdpath(args[0].raw):
+                self._mark(args[0])
+            return
+        for index in operands(program, [_shown(w) for w in args]):
+            self._mark(args[index], wrote=program == "tee")
 
     def _unchecked_name(self, name: str) -> tuple[str, str] | None:
         """Why *name* cannot be taken for the program the rule table describes."""
@@ -586,7 +778,7 @@ class _Shell:
             reading.dirty = True
             return
         if name in reading.functions:
-            step.say("s.call_function", _PROGRAM, name=name)
+            step.say("s.call_function", _PROGRAM, "warn", name=name)
             reading.dirty = True
             return
         program = posixpath.basename(name)
@@ -605,9 +797,15 @@ class _Shell:
         if script:
             self._script(head, name, "python" if name.endswith(".py") else "shell", step)
             return
+        values = [_shown(w) for w in args]
+        if (
+            doubt == ("u.local_program", name)
+            and name in ("python", "python3")
+            and values == ["--version"]
+        ):
+            doubt = None  # Prints and ends, whichever Python the path finds.
         if doubt:
             reading.unread(step, doubt[0], name=doubt[1])
-        values = [_shown(w) for w in args]
         self._known(
             command,
             program,
@@ -657,7 +855,7 @@ class _Shell:
                 for noun in reading.losses:
                     reading.losses[noun] = 0
         elif wrapper == "sudo" and any(
-            re.fullmatch(r"--shell|--login|-[A-Za-z]*[si][A-Za-z]*", w.raw) for w in args
+            w.raw in ("--shell", "--login") or _short_flag(w.raw, "si") for w in args
         ):
             # With no program named, sudo starts a shell that runs what it is fed.
             reading.unread(step, "u.from_input", name="sudo")
@@ -706,6 +904,8 @@ class _Shell:
             step.say("s.define_alias", _PROGRAM, "warn")
         elif base in ("source", ".", "eval"):
             reading.path_changed = True
+            # It may change folder.
+            reading.folder = None
             reading.unread(
                 step, "u.eval" if base == "eval" else "u.source", name=_names(values[:1])
             )
@@ -723,10 +923,22 @@ class _Shell:
         elif base == "cd":
             target = targets[0] if targets else "-" if "-" in values else "~"
             unknown = "$" in target or target == "-" or SUBST in target
+            unknown = unknown or (target.startswith("~") and not home_kept(self.source))
+            unknown = unknown or not _past_cdpath(target)
+            # zsh reads "cd old new" as a swap inside the current folder's name.
+            unknown = unknown or len(targets) > 1
+            # Quoted, a tilde is a folder of that name; a pattern may be any folder.
+            unknown = unknown or bool(set("*?[{`") & set(target))
+            if target.startswith("~") and targets:
+                unknown = unknown or not any(
+                    w.raw == "~" or w.raw.startswith("~/") for w in command.words
+                )
             # Only a first "cd" surely runs, and in this shell.
             first = not self.source[: command.words[0].start].strip()
             first = first and command.separator not in ("|", "&")
             reading.folder = None if unknown or not first else (reading.join(target) or None)
+            reading.moved = True
+            reading.cd_end = command.words[-1].end
             if 0 < len(word_of) and positional and positional[0][0] in word_of:
                 self.parts.append(_part(word_of[positional[0][0]], "", "w.folder"))
             step.say("s.folder", 15, path=target)
@@ -750,7 +962,7 @@ class _Shell:
             else:
                 step.say("s.delete_files", _DELETE, "bad")
             reading.lose(step, noun, 0 if recursive else _count(_counted(args)))
-        elif base == "dd" and any(v.startswith("of=") for v in values):
+        elif base == "dd" and any(v.startswith("of=") and v[3:] not in _SINKS for v in values):
             path = next(v[3:] for v in values if v.startswith("of="))
             step.say("s.overwrite", _DELETE, "bad", path=_names([path]))
             reading.lose(step, "overwrite", 1)
@@ -768,6 +980,10 @@ class _Shell:
             step.say("s.show", _READ, path=values[0])
         elif base == "set" and not doubted and values in (["-o", "noclobber"], ["-C"]):
             step.say("p.set_noclobber", _READ)
+        elif base == "set" and not doubted and values in (["-e"], ["-euo", "pipefail"]):
+            step.say("p.set_errexit", _READ)
+        elif base == "set" and not doubted and values == ["-x"]:
+            step.say("p.set_xtrace", _READ)
         elif base == "find" and any(v in _FIND_ACTIONS | _FIND_OUTPUTS for v in values):
             self._find(values, step)
             reading.dirty = True
@@ -802,7 +1018,8 @@ class _Shell:
                     "chmod": _WRITE, "chown": _WRITE, "tar": _WRITE, "unzip": _WRITE,
                     "curl": _NETWORK, "scp": _NETWORK, "gh": _NETWORK, "echo": 5}.get(ident, _READ)  # fmt: skip
             if not doubted:
-                step.say(f"p.{ident}", _PROGRAM if ident in _OPAQUE else rank)
+                said = _tar_mode(values) if ident == "tar" else ident
+                step.say(f"p.{said}", _PROGRAM if ident in _OPAQUE else rank)
         elif not doubted:
             reading.unread(step, "u.unknown", name=program)
         keeps = ident in _KEEPS_FILES or base in _REBINDS or base == "cd"
@@ -846,9 +1063,7 @@ class _Shell:
             words.remove(values[values.index("-C") + 1])
         sub = words[0] if words else ""
         force = any(
-            f == "--force"
-            or f.startswith("--force-with-lease")
-            or re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", f)
+            f == "--force" or f.startswith("--force-with-lease") or _short_flag(f, "f")
             for f in flags
         )
         own = values[: values.index("--")] if "--" in values else values
@@ -978,10 +1193,10 @@ class _Shell:
         if self.depth >= 2:
             self.reading.unread(step, "u.nested")
             return
-        saved = self.reading.folder
+        saved = self.reading.folder, self.reading.cd_end
         inner = _Shell(code, self.reading, self.depth + 1, Numbering())
         entries = inner.steps()
-        self.reading.folder = saved
+        self.reading.folder, self.reading.cd_end = saved
         for entry in entries:
             step.bad = step.bad or bool(entry.get("bad"))
             for message in (entry["title"], *entry.get("notes", [])):
@@ -1033,7 +1248,7 @@ class _Shell:
         script: tuple[int, str] | None = None
         if values == ["--version"] or (values == ["-V"] and language == "python"):
             # Prints and ends: it reads no code.
-            step.say(f"p.{language}", _PROGRAM)
+            step.say("p.python_version" if language == "python" else "p.shell", _PROGRAM)
             return
         index = 0
         while index < len(values):
@@ -1118,6 +1333,7 @@ class _Shell:
     def _script(self, word: ShellWord, path: str, language: str, step: _Step) -> None:
         reading = self.reading
         self.parts.append(_part(word, "", "w.script"))
+        self._mark(word)
         step.say("s.run_script", _SCRIPT, name=path)
         entry: dict[str, Any] = {"name": path}
         step.scripts.append(entry)
@@ -1135,10 +1351,22 @@ class _Shell:
         elif joined in reading.written:
             text = reading.written[joined]
             reason = "" if text is not None else "written_unknown"
+        elif not joined.startswith(("/", "~")) or (
+            not path.startswith(("/", "~")) and not self._folder_kept(word)
+        ):
+            # A shell that kept a folder from an earlier call runs another file.
+            reason = "unresolved"
         else:
             reading.wanted.append(joined)
             found = reading.files.get(joined, Script(None, "unresolved"))
             text, reason = found
+        # A relative name from a folder that is not certain gets its own words.
+        if (
+            reason == "unresolved"
+            and not (path.startswith(("/", "~")) or "$" in path or SUBST in path)
+            and not (joined.startswith(("/", "~")) and self._folder_kept(word))
+        ):
+            reason = "folder"
         if text is None:
             entry["reason"] = reason or "unresolved"
             reading.unread(step, f"u.script_{entry['reason']}", name=path)
@@ -1150,6 +1378,7 @@ class _Shell:
             set(reading.aliases),
             reading.path_changed,
             reading.folder,
+            reading.cd_end,
         )
         losses_before = dict(reading.losses)
         unchecked_before = reading.unchecked
@@ -1158,6 +1387,7 @@ class _Shell:
             entry["blocks"] = self._python_blocks(text, step)
         else:
             inner = _Shell(text, reading, self.depth + 1, Numbering())
+            inner.local = True
             entry["blocks"] = [
                 {
                     "title": e["title"],
@@ -1165,6 +1395,7 @@ class _Shell:
                     **({"notes": e["notes"]} if e.get("notes") else {}),
                     **({"bad": True} if e.get("bad") else {}),
                     **({"warn": True} if e.get("warn") else {}),
+                    **({"uses": e["uses"]} if "uses" in e else {}),
                 }
                 for e in inner.steps()
             ]
@@ -1173,6 +1404,7 @@ class _Shell:
             reading.aliases,
             reading.path_changed,
             reading.folder,
+            reading.cd_end,
         ) = saved
         if reading.losses != losses_before:
             step.bad = True
@@ -1204,6 +1436,8 @@ class _Shell:
                 if effect.rank >= _WRITE or effect.unchecked:
                     self._effect(effect, step)
             notes = sorted(inner.notes, key=lambda n: -n.rank)
+            if not inner.bad:
+                notes = _action_first(notes)
             title = notes[0].msg if notes else _msg("u.line_unknown")
             block: dict[str, Any] = {
                 "title": title,
@@ -1217,6 +1451,18 @@ class _Shell:
                 block["warn"] = True
             blocks.append(block)
         return blocks
+
+
+def _tar_mode(values: list[str]) -> str:
+    """ "tar_create" or "tar_extract" when the flags say which, else "tar"."""
+    flags = "".join(v[1:] for v in values if v.startswith("-") and not v.startswith("--"))
+    if values and not values[0].startswith("-"):
+        flags += values[0]
+    creates = "c" in flags or "--create" in values
+    extracts = "x" in flags or "--extract" in values or "--get" in values
+    if creates == extracts:
+        return "tar"
+    return "tar_create" if creates else "tar_extract"
 
 
 def raw_view(command: str) -> str:
@@ -1239,20 +1485,62 @@ def raw_view(command: str) -> str:
     return "".join(out)
 
 
+def _past_cdpath(target: str) -> bool:
+    """Whether ``cd`` *target* names its folder whatever ``CDPATH`` the shell holds."""
+    return target in (".", "..") or target.startswith(("/", "./", "../", "~"))
+
+
+def _heads(commands: Sequence[ShellCommand]) -> list[str]:
+    """The word each command starts with, past keywords and assignments."""
+    heads = []
+    for command in commands:
+        raws = [w.raw for w in command.argv]
+        while raws and (raws[0] in _KEYWORDS or _ASSIGNMENT.fullmatch(raws[0])):
+            raws.pop(0)
+        if raws:
+            heads.append(raws[0])
+    return heads
+
+
+def _called(
+    command: ShellCommand, through: Mapping[str, PassThrough]
+) -> tuple[PassThrough | None, ShellCommand]:
+    """The pass-through function *command* calls, and the command it hands over."""
+    argv = list(command.argv)
+    while argv and argv[0].raw in _KEYWORDS:
+        argv.pop(0)
+    found = through.get(argv[0].raw) if argv and command.steps[0].start >= 0 else None
+    if not found or command.steps[0].start < found.end or len(argv) < 2:
+        return None, command
+    # What "$@" runs is a command name: neither a keyword nor an assignment there.
+    first = argv[1].raw
+    if first in _KEYWORDS or first == "time" or _ASSIGNMENT.fullmatch(first):
+        return None, command
+    # Only the name goes: a redirection anywhere in the call still counts.
+    name = argv[0]
+    rest = command._replace(
+        steps=tuple(s for s in command.steps if not name.start <= s.start < name.end)
+    )
+    return found, rest
+
+
 def _walk(
-    command: str, files: Mapping[str, Script], locate: Callable[[str], str | None] | None
+    command: str,
+    files: Mapping[str, Script],
+    locate: Callable[[str], str | None] | None,
+    folder: str,
 ) -> tuple[_Reading, list[dict[str, Any]]]:
     if len(command) > MAX_COMMAND:
         raise _Too
-    reading = _Reading(files=files, locate=locate)
+    reading = _Reading(files=files, locate=locate, folder=folder)
     return reading, _Shell(command, reading, 0, Numbering()).steps()
 
 
-def files_run(command: str) -> list[str]:
+def files_run(command: str, folder: str = "") -> list[str]:
     """The script paths *command* runs that are not written by it, for the caller to
-    read. Relative ones are from the folder the command starts in."""
+    read. *folder* is where the call runs, "" when that is not known."""
     try:
-        reading, _ = _walk(command, {}, None)
+        reading, _ = _walk(command, {}, None, folder)
     except Exception:  # noqa: BLE001 -- no reading; the card shows the command raw
         return []
     return list(dict.fromkeys(reading.wanted))
@@ -1262,11 +1550,12 @@ def analyze(
     command: str,
     files: Mapping[str, Script] | None = None,
     locate: Callable[[str], str | None] | None = None,
+    folder: str = "",
 ) -> dict[str, Any]:
     """The card's reading of *command*. ``ok`` is False when it could not be broken
     into steps; the card then shows the command as sent."""
     try:
-        reading, steps = _walk(command, files or {}, locate)
+        reading, steps = _walk(command, files or {}, locate, folder)
         if not steps:
             raise _Too
         losses = [{"noun": noun, "count": count} for noun, count in reading.losses.items()]
@@ -1274,6 +1563,7 @@ def analyze(
             "v": 1,
             "ok": True,
             "raw": raw_view(command),
+            "command": command,
             "steps": steps,
             "losses": losses,
             "unchecked": reading.unchecked,

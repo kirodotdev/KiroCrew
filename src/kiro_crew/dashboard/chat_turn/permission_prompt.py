@@ -128,13 +128,22 @@ if TYPE_CHECKING:
 
 
 async def _on_permission_prompt(
-    turn: _ChatTurn, event
+    turn: _ChatTurn, event, changed_scripts: list[dict[str, str]] | None = None
 ) -> Literal[_Flow.BREAK, _Flow.CONTINUE] | None:
     """Put a permission request to the user: the approval card, the wait and what the answer does."""
+    # Imported here: this body runs on the chat runner module's globals.
+    from kiro_crew.dashboard.chat_turn.card_reading import (
+        ASKS_AGAIN,
+        ask_again,
+        open_reading,
+    )
+
     _child_lf_warning = turn._child_lf_warning
     # What a Slack copy of the card says before the title: a yes that covers more than
     # this call says so there too.
     _slack_lead = f"{_child_lf_warning}{_session_card_lead(turn)}"
+    if changed_scripts:
+        _slack_lead = f"{ASKS_AGAIN} {_slack_lead}"
     _crew_log_sid = turn._crew_log_sid
     _crew_log_turn_no = turn._crew_log_turn_no
     _declined_grant_notices = turn._declined_grant_notices
@@ -470,9 +479,7 @@ async def _on_permission_prompt(
         perm_meta["base_command"] = _safe_base
         perm_meta["trust_base_grantable"] = "1"
     from kiro_crew import person_ask
-    from kiro_crew.approval_reading.gateway import keep_reading, reading_args
     from kiro_crew.dashboard import session_approvals
-    from kiro_crew.dashboard.effective_mode import MODE_NORMAL, effective_chat_mode
     from kiro_crew.dashboard.session_approvals import deny_kind
 
     _soft_mark = await person_ask.soft_card_mark(turn._web_ask, event, turn._session_allowed)
@@ -524,30 +531,13 @@ async def _on_permission_prompt(
                 and not refuses(_exact, _shown)
             ):
                 perm_meta["soft_confirm_exact"] = _exact
-    # What the card can say the command does (``approval_reading``): read here, off
-    # the loop, and fetched by the card. No gate or grant reads it.
-    if reading_call := reading_args(event):
-        _why = (
-            "deny_override"
-            if _override_offer is not None
-            else (
-                "soft_confirm"
-                if _soft_mark
-                else (
-                    "rule"
-                    if turn._web_ask or turn._bot_limit_held
-                    else (
-                        "yolo_off"
-                        if effective_chat_mode(state, slot, turn).mode == MODE_NORMAL
-                        else "unknown"
-                    )
-                )
-            )
-        )
-        if reading_id := keep_reading(
-            reading_call["shell_command"], cwd=reading_call["shell_cwd"], why=_why
-        ):
-            perm_meta["reading_id"] = reading_id
+    _watch, _script_call = open_reading(
+        turn, event, perm_meta, _override_offer is not None, bool(_soft_mark), changed_scripts
+    )
+    if _script_call:
+        # A yes that outlives the wait would run a script nobody reads again.
+        _defer_key = ""
+        perm_meta.pop("outlives_turn", None)
     from kiro_crew.dashboard import grant_answers
 
     if turn._card_origin:
@@ -1229,6 +1219,8 @@ async def _on_permission_prompt(
     if outcome == "approved_trust_reads":
         await _trust_reads(state, slot)
         outcome = "approved"
+    if outcome == "approved" and _watch is not None and (_stale := await _watch.changed()):
+        return await ask_again(turn, event, _stale, _on_permission_prompt)
     if outcome == "approved" and _override_offer is not None:
         # The click lets the named rule step aside, not the whole gate: judge the
         # call again with its key waived, so any other rule still refuses, but one of a

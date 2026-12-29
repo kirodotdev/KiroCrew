@@ -10,11 +10,22 @@ import { showInvisible } from '../utils/invisibleText'
 const BOLD = '**'
 const NEWLINE = '\n'
 const BLANK_LINE = '\n\n'
+const SPACE = ' '
+const DOT = ' \u00b7 '
 /** Fallback when an approval arrives without a source system. Not copy. */
 const DEFAULT_SOURCE = 'agent'
 /** Fence info string for an approval's command. Shared with `CodeBlock`, which
  *  soft-wraps this tag, so a producer and the renderer cannot drift apart. */
 export const APPROVAL_COMMAND_TAG = 'approval-command'
+
+const sourceLabel = () => i18nT('components.notifications.notificationDetailPanel.source')
+
+/** What the body says besides the command, as plain text: a readable card draws
+ *  its steps in the body's place, and who asks and why must stay beside them. */
+export function approvalContextLine(source?: string, purpose?: string): string {
+  const asked = sourceLabel() + SPACE + (source || DEFAULT_SOURCE)
+  return purpose ? asked + DOT + showInvisible(purpose) : asked
+}
 
 /**
  * Build the markdown body shared by live and reconciled approval notifications.
@@ -46,7 +57,6 @@ export function approvalNotificationBody(source?: string, rawToolInput?: string,
   // catalog. The body is the ONLY place that names the requesting system --
   // the panel's metadata row prints the note's kind under a "Kind" label, so
   // the two labels never read as one field.
-  const label = i18nT('components.notifications.notificationDetailPanel.source')
-  const head = BOLD + label + BOLD + ' ' + (source || DEFAULT_SOURCE)
+  const head = BOLD + sourceLabel() + BOLD + SPACE + (source || DEFAULT_SOURCE)
   return [head, command, purpose || ''].join(BLANK_LINE).trim()
 }

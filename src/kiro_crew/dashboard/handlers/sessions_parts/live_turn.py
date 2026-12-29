@@ -73,8 +73,9 @@ async def api_approval_reading(request: web.Request) -> web.Response:
     Read by the card of a native or a state-level approval, so only a dashboard
     session answers: the gate refuses an internal caller as well as a stranger, so
     nothing rests on the auth middleware alone. A Shared Crew teammate
-    gets the reading made from the command alone, with nothing looked up on this host
-    (``approval_readings.host_files`` in the teammate rules).
+    gets the reading made from the command alone, plus the red lines of its scripts
+    and their totals, never a script's text (``approval_readings.host_files`` in the
+    teammate rules).
     """
     if str(request.get("app") or ""):
         return web.json_response(

@@ -209,7 +209,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   const approvalNudgeActive = !!approvalNudgeSlot && approvalNudgeSlot === slotId && !crewCardShown
   // Permanent dismissal (buttons / menu open): the callout has delivered its
   // lesson, so the A1 hint retires with it — otherwise a "Got it" user keeps
-  // seeing "Tired of confirming every step?" on every later approval.
+  // seeing the approval-mode hint on every later approval.
   const dismissApprovalNudge = useCallback(() => {
     setApprovalNudgeSlot(null)
     // One flag carries both retirements: the adjusted/discovery flag already

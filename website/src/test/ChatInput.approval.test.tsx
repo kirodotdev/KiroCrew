@@ -118,7 +118,7 @@ describe('ChatInput approval flow', () => {
     expect(row.querySelector('[data-approval-primary]')).toBeNull()
     expect(screen.getByTestId('soft-confirm-why')).toHaveTextContent('Deletes the bucket.')
     // The A1 hint points at the mode picker, which does not cover this card.
-    expect(screen.queryByText('Tired of confirming every step?')).toBeNull()
+    expect(screen.queryByTestId('approval-mode-hint')).toBeNull()
     fireEvent.click(within(row).getByTestId('soft-confirm-allow-once'))
     expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ id: 'ap-123' }), 'approve', expect.stringMatching(/^r_/))
     // The answer lands: the one-shot receipt shows at once, and the card fades out on its own clock.

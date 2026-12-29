@@ -19,11 +19,15 @@ def recoded(source: str) -> bool:
 
     Under such a codec a line that looks like a comment can hold code.
     """
+    # Python ends a line only here; ``str.splitlines`` also ends one at a form feed.
+    lines = re.split(r"\r\n|\r|\n", source)[:2]
+    if lines[0].strip() and not lines[0].lstrip().startswith("#"):
+        # The second line counts only after a blank line or a comment.
+        del lines[1:]
     return any(
         (match := _CODING.match(line))
         and match[1].lower().replace("_", "-") not in ("utf-8", "utf8", "ascii", "us-ascii")
-        # Python ends a line only here; ``str.splitlines`` also ends one at a form feed.
-        for line in re.split(r"\r\n|\r|\n", source)[:2]
+        for line in lines
     )
 
 

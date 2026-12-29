@@ -17,7 +17,7 @@ from kiro_crew.dashboard.token_auth import token_auth_middleware
 
 def _kept(tmp_path) -> str:
     script = tmp_path / "s.sh"
-    script.write_text("rm -rf /data/SCRIPTTEXT\n")
+    script.write_text("echo SCRIPTTEXT\nrm -rf /data/LOSSTARGET\n")
     ident = gateway.keep_reading(f"bash {script}", cwd=str(tmp_path), why="ask")
     return f"/api/approvals/reading/{ident}"
 
@@ -33,7 +33,9 @@ async def test_each_caller_gets_no_more_than_their_card(tmp_path) -> None:
             resp = await client.get(url, headers={"X-Test-Who": who})
             text = await resp.text()
             assert resp.status == 200, who
-            assert "s.sh" in text and "SCRIPTTEXT" not in text, who
+            # The red line names its target; no other line of the script goes.
+            assert "s.sh" in text and "LOSSTARGET" in text, who
+            assert "SCRIPTTEXT" not in text, who
         # A stranger's dashboard session, then a caller with no app claim (internal).
         for headers in ({"X-Test-Who": "other"}, {}):
             resp = await client.get(url, headers=headers)

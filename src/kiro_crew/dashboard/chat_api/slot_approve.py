@@ -542,6 +542,19 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     grantable = (
         _get_pattern_from_pending(owner, request_id, "trust_grantable") if action == "trust" else ""
     )
+    # A standing grant for a command is not saved from a card whose script has
+    # changed since it was read: the yes goes on alone, and the card asks again.
+    if (
+        action in ("trust_command", "trust_base")
+        and fut
+        and not fut.done()
+        and _get_pattern_from_pending(owner, request_id, "runs_script")
+    ):
+        from kiro_crew.approval_reading.gateway import watched
+
+        watch = watched(_get_pattern_from_pending(owner, request_id, "reading_id"))
+        if watch is None or await watch.changed():
+            action = "approved"
     #: The pick of this press, undone below if the press does not settle the card.
     card_pick: Callable[[], None] | None = None
     if fut and not fut.done() and (action == "trust_reads" or grantable == "1"):

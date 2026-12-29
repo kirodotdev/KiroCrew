@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from kiro_crew.approval_reading.gateway import keep_reading
+from kiro_crew.approval_reading.gateway import keep_reading, watched
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT
 from kiro_crew.cron_service.claims import RUN_CLAIM
 from kiro_crew.dashboard.crew_api_question_index import (
@@ -146,11 +146,30 @@ def _slot_decision(approved: bool, rejected_once: bool) -> str:
     return "rejected_once" if rejected_once else "rejected"
 
 
+class _ScriptsChanged(Exception):
+    """A yes arrived for a card whose script files differ from what it read."""
+
+    def __init__(self, files: list[dict[str, str]]) -> None:
+        super().__init__(files)
+        self.files = files
+
+
 class ApprovalCoordinator:
     """Own registration, waiting, auditing, and resolution of approvals."""
 
     @staticmethod
-    async def request(
+    async def request(*args: Any, **kwargs: Any) -> bool:
+        """:meth:`_request_once`, asked again for as long as a yes finds a script
+        file changed since the card read it: that press runs nothing."""
+        changed: list[dict[str, str]] = []
+        while True:
+            try:
+                return await ApprovalCoordinator._request_once(*args, changed=changed, **kwargs)
+            except _ScriptsChanged as stale:
+                changed = stale.files
+
+    @staticmethod
+    async def _request_once(
         state: Any,
         approval_id: str,
         source: str,
@@ -175,6 +194,8 @@ class ApprovalCoordinator:
         requester: str = "",
         shell_command: str = "",
         shell_cwd: str = "",
+        shell_run_cwd: str = "",
+        changed: list[dict[str, str]],
     ) -> bool:
         """Wait for a person's answer; an expired or cancelled wait answers ``False``.
 
@@ -197,14 +218,17 @@ class ApprovalCoordinator:
         (a cron job's id, agent and name); it is user-authored, so it is folded to
         one line, redacted and bounded like the purpose.
         """
-        reading_id = ""
+        reading_id, watch = "", None
         if shell_command:
             why = (
                 "deny_override"
                 if deny_override is not None
                 else "soft_confirm" if soft_confirm else "unknown"
             )
-            reading_id = keep_reading(shell_command, cwd=shell_cwd, why=why)
+            reading_id = keep_reading(
+                shell_command, cwd=shell_cwd, why=why, run_cwd=shell_run_cwd, changed=changed
+            )
+            watch = watched(reading_id)
         loop = asyncio.get_running_loop()
         future: asyncio.Future[bool] = loop.create_future()
         state._approval_futures[approval_id] = future
@@ -288,10 +312,24 @@ class ApprovalCoordinator:
         )
         try:
             approved = await asyncio.wait_for(future, timeout=timeout)
+            if approved and watch is not None and (files := await watch.changed()):
+                state._audit_approval(slot or "state", approval_id, False, "script_changed")
+                raise _ScriptsChanged(files)
             session_approvals.pass_session_yes(state, approval_id, future)
             if was_mode_answered(state, approval_id):
                 note_answered_by_mode()
-            if (holds := deferred_approvals.holds_of(future)) is not None:
+            holds = deferred_approvals.holds_of(future)
+            if approved and watch is not None and watch.marks:
+                # A yes kept for a later call holds only while the scripts read the same.
+                read, was = watch, holds
+
+                def on_record() -> bool:
+                    return read.unchanged() and (was is None or was.on_record())
+
+                holds = deferred_approvals.YesHolds(
+                    on_record=on_record, now=was.now if was else lambda: True
+                )
+            if holds is not None:
                 note_yes_holds(holds)
             if deny_override is not None:
                 deny_override["scope"] = str(record.get(_OVERRIDE_SCOPE, "")) if approved else ""

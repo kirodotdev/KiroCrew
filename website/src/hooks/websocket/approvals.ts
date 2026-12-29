@@ -17,7 +17,7 @@ import { addNotification, endApprovalRow, isLocalApprovalRow, liveApprovalRows, 
 import { resolveApprovalRow, resolveNativeApprovalRows, sseActivityEvent, sseSubagentSpawn, sseSubagentDone, markSubagentApprovalGone, reconcileGoneSubagent } from '../../store/chatSlice'
 import { dispatchMcNotification, dispatchLiveNotification, APPROVAL_KIND } from '../notificationEvent'
 import { loadUnreadOnAttention } from '../unreadOnAttention'
-import { approvalNotificationBody } from '../../lib/approvalNotificationBody'
+import { approvalContextLine, approvalNotificationBody } from '../../lib/approvalNotificationBody'
 import { i18nT } from '../../i18n/t'
 import { api } from '../../api/client'
 import { closeNativeNotifications } from '../../lib/nativeNotify'
@@ -287,6 +287,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
               kind: 'approval',
               title: i18nT('hooks.useWebSocket.tool_approval', { name: promptLabel(a.id, a.tool) || i18nT('hooks.useWebSocket.unknown') }),
               body: approvalNotificationBody(a.source, a.tool_input),
+              ...(a.reading_id ? { approval_context: approvalContextLine(a.source, a.tool_purpose) } : {}),
               ts: String(a.ts || Date.now() / 1000),
               approval_id: a.id,
               approval_instance: target.instance,
@@ -355,6 +356,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
           kind: 'approval',
           title: i18nT('hooks.useWebSocket.tool_approval', { name: promptLabel(target.id, data.tool) || i18nT('hooks.useWebSocket.unknown') }),
           body: approvalNotificationBody(data.source, data.tool_input, data.tool_purpose),
+          ...(typeof data.reading_id === 'string' && data.reading_id ? { approval_context: approvalContextLine(data.source, data.tool_purpose) } : {}),
           ts: String(data.ts || Date.now() / 1000),
           approval_id: target.id,
           approval_instance: target.instance,

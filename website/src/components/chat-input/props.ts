@@ -457,6 +457,8 @@ export interface ChatInputProps {
    *  #18186. */
   mentionEditRange?: (text: string, selStart: number, selEnd: number) => { start: number; end: number } | null
   onFileOpen?: (path: string) => void
+  /** Show a folder in the side panel: the approval card's path link. */
+  onFolderOpen?: (path: string) => void
   project?: string
   /** The session runs on another machine (the crew window). `project` is
    *  then that machine's folder: drawn as a plain label, never a picker, and

@@ -957,6 +957,8 @@ export interface Notification {
   /** A coordinator approval's server-issued instance: the id recurs, this
    *  names the one request the row was raised for. */
   approval_instance?: string
+  /** An approval note's source and purpose, for the readable card (`approvalContextLine`). */
+  approval_context?: string
   /** On a spawn approval row this tab raised: the sentence the gateway put ahead of
    *  `spawn_run(` (`spawnHoldReason`), drawn whole beside Approve and Reject. */
   approval_reason?: string

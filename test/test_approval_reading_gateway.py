@@ -93,9 +93,9 @@ async def test_a_card_is_answerable_while_its_command_is_still_being_read(tmp_pa
     release = threading.Event()
     build = gateway.build
 
-    def held(command, cwd):
+    def held(*args):
         assert release.wait(30)
-        return build(command, cwd)
+        return build(*args)
 
     monkeypatch.setattr(gateway, "build", held)
     monkeypatch.setattr(gateway, "TIMEOUT_SECS", 30.0)  # flake-ok: a ceiling the test never reaches
@@ -125,3 +125,25 @@ async def test_a_card_is_answerable_while_its_command_is_still_being_read(tmp_pa
     assert await asyncio.wait_for(task, 30) is True
     kept = await asyncio.wait_for(gateway.kept_reading(ident), 30)
     assert kept is not None and kept["ok"]
+
+
+def test_a_teammate_gets_the_loss_lines_of_a_script_without_its_text(tmp_path):
+    script = tmp_path / "clean.sh"
+    script.write_text("echo cleaning-marker\nrm -rf build\n")
+    reading = gateway.build(f"bash {script}", str(tmp_path))
+    shared = reading["shared"]
+    assert [w["k"] for w in shared["steps"][0]["warnings"]]
+    assert shared["steps"][0]["bad"] and shared["losses"] == reading["losses"]
+    assert "cleaning-marker" not in str(shared)
+
+
+@pytest.mark.parametrize(
+    "command, key",
+    [
+        ("tar -czf out.tgz build", "p.tar_create"),
+        ("tar xzf out.tgz", "p.tar_extract"),
+        ("tar -tzf out.tgz", "p.tar"),
+    ],
+)
+def test_tar_says_which_way_it_goes(command, key):
+    assert gateway.build(command, "")["steps"][0]["title"]["k"] == key

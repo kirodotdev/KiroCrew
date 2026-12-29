@@ -14,14 +14,16 @@ export interface ReadingViewProps {
   args?: string
   /** The card's heading: a `description` that only repeats it gets no row. */
   title?: string
-  /** The host already shows that not all was read. */
-  hostSaysUnchecked?: boolean
   /** Start with the steps closed (the compact request cards). */
   foldSteps?: boolean
   /** The command as sent: shown while there is no reading to draw. */
   fallback: ReactNode
+  /** Kind, time and reason: shares the switch's row. */
+  meta?: string
   /** The host already says when there is more below. */
   hostCues?: boolean
+  /** *meta* is a sentence: it takes its own row, the hint and switch the next. */
+  metaRow?: boolean
 }
 
 const RAW_CLASS = 'm-0 whitespace-pre-wrap break-words rounded-md border border-border bg-bg-elevated px-2.5 py-2 font-mono text-[12px] leading-5 text-text'
@@ -40,14 +42,21 @@ function argRows(args: string): [string, string][] {
   return [[i18nT('components.chatInput.approval_input_label'), args]]
 }
 
-function Loaded({ id, args = '', title, hostSaysUnchecked = false, foldSteps = false, fallback, hostCues = false }: ReadingViewProps & { id: string }) {
+function Loaded({ id, args = '', title, foldSteps = false, fallback, meta, hostCues = false, metaRow = false }: ReadingViewProps & { id: string }) {
   const reading = useReading(id)
   const [view, setView] = useState<'visual' | 'raw'>('visual')
   const touch = useIsTouchDevice()
   if (!reading) return <>{fallback}</>
+  // Why the card is asking again: its Allow ran nothing.
+  const asksAgain = reading.changed?.map(({ path, how }) => (
+    <p key={path} role="alert" data-testid="approval-script-changed" className="m-0 font-body text-[13px] font-medium leading-5 break-words text-warn-text">
+      {how === 'gone' ? i18nT('components.approvalReading.script_gone', { path: showInvisible(path) }) : i18nT('components.approvalReading.script_changed', { path: showInvisible(path) })}
+    </p>
+  ))
   if (!reading.ok) {
     return (
       <>
+        {asksAgain}
         <p className="m-0 font-body text-[12px] text-warn-text">{i18nT('components.approvalReading.raw_only')}</p>
         {fallback}
       </>
@@ -61,16 +70,14 @@ function Loaded({ id, args = '', title, hostSaysUnchecked = false, foldSteps = f
     ['visual', i18nT('components.approvalReading.view_visual')],
     ['raw', i18nT('components.approvalReading.view_raw')],
   ] as const
-  const steps = <Steps steps={reading.steps} />
+  const steps = <Steps steps={reading.steps} command={reading.command} />
   return (
     <div data-testid="approval-reading" className="relative flex flex-col gap-2 text-left">
-      {/* A loss shows as its red step and the red button; only what was not read gets a line. */}
-      {reading.unchecked && !hostSaysUnchecked && (
-        <p data-testid="approval-unchecked" className="m-0 font-body text-[12px] leading-5 text-warn-text">{i18nT('components.approvalReading.risk_unchecked')}</p>
-      )}
-      <div className="flex items-center gap-2">
+      {asksAgain}
+      <div className="@container"><div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {meta && <p data-testid="approval-meta" className={`m-0 min-w-0 font-body text-[12px] leading-4 text-muted break-words select-none ${metaRow ? 'basis-full' : ''}`}>{meta}</p>}
         {view === 'visual' && (
-          <p className="m-0 min-w-0 font-body text-[11px] leading-4 text-muted [@media(max-height:500px)]:hidden">
+          <p className={`m-0 font-body text-[11px] leading-4 text-muted [@media(max-height:500px)]:hidden ${metaRow ? 'min-w-[7rem] flex-1' : 'order-last min-w-0 basis-full @[34rem]:order-none @[34rem]:basis-auto'}`}>
             {touch ? i18nT('components.approvalReading.hint_tap') : i18nT('components.approvalReading.hint_hover')}
           </p>
         )}
@@ -79,7 +86,7 @@ function Loaded({ id, args = '', title, hostSaysUnchecked = false, foldSteps = f
             <Btn key={name} type="button" data-offline-local="" aria-pressed={view === name} onClick={() => setView(name)} className={`rounded border-0 px-2.5 py-0.5 font-body text-[12px] ${view === name ? 'bg-bg-hover text-text' : 'bg-transparent text-muted'}`}>{label}</Btn>
           ))}
         </div>
-      </div>
+      </div></div>
       {view === 'raw' ? (
         <pre data-testid="approval-raw" className={RAW_CLASS}>{showInvisible([reading.raw, ...all.map(([name, value]) => `${name}: ${value}`)].join('\n'))}</pre>
       ) : (
@@ -94,8 +101,8 @@ function Loaded({ id, args = '', title, hostSaysUnchecked = false, foldSteps = f
               ))}
             </dl>
           )}
-          {/* A title that names a loss keeps its steps in view. */}
-          {foldSteps && !reading.losses.length ? <Disclosure label={i18nT('components.approvalReading.steps_show')}>{steps}</Disclosure> : steps}
+          {/* A loss, or a part with no description, keeps its steps in view. */}
+          {foldSteps && !reading.losses.length && !reading.unchecked && !reading.changed ? <Disclosure label={i18nT('components.approvalReading.steps_show')}>{steps}</Disclosure> : steps}
         </>
       )}
       {!hostCues && <MoreBelow />}

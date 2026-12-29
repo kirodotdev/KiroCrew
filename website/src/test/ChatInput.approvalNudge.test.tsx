@@ -87,7 +87,7 @@ beforeEach(() => {
 describe('approval bar discoverability hint (A1)', () => {
   it('renders the hint with a link to the approval mode picker', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
-    expect(screen.getByText('Tired of confirming every step?')).toBeInTheDocument()
+    expect(screen.getByTestId('approval-mode-hint')).toBeInTheDocument()
     expect(screen.getByText('Adjust approval mode')).toBeInTheDocument()
   })
 
@@ -102,7 +102,7 @@ describe('approval bar discoverability hint (A1)', () => {
   it('is withheld once the user has ever adjusted the mode', () => {
     localStorage.setItem(APPROVAL_MODE_ADJUSTED_LS_KEY, '1')
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
-    expect(screen.queryByText('Tired of confirming every step?')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('approval-mode-hint')).not.toBeInTheDocument()
     // the approval bar itself still renders
     expect(screen.getByText('Allow once')).toBeInTheDocument()
   })
@@ -110,7 +110,7 @@ describe('approval bar discoverability hint (A1)', () => {
   it('is withheld for unattended sources', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval({ source: 'cron' })) })
     expect(screen.getByText('Allow once')).toBeInTheDocument()
-    expect(screen.queryByText('Tired of confirming every step?')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('approval-mode-hint')).not.toBeInTheDocument()
   })
 })
 
@@ -186,6 +186,6 @@ describe('review-round fixes (hint retirement + coexistence)', () => {
     }
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Want fewer approval prompts?' })).toBeInTheDocument())
     // A fresh approval card is on screen, but the hint yields to the nudge.
-    expect(screen.queryByText('Tired of confirming every step?')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('approval-mode-hint')).not.toBeInTheDocument()
   })
 })

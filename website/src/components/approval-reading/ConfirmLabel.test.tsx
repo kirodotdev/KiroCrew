@@ -14,9 +14,9 @@ vi.mock('../../api/client', async importOriginal => {
 const show = (node: React.ReactNode) => render(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>)
 
 describe('the approve button words', () => {
-  it('names what is lost when no warning names the button', async () => {
-    show(<ConfirmLabel id="a">Approve</ConfirmLabel>)
-    expect(await screen.findByTestId('approval-confirm-named')).toBeTruthy()
+  it('keeps the grant and adds what is lost after it', async () => {
+    show(<ConfirmLabel id="a">Allow once</ConfirmLabel>)
+    expect((await screen.findByTestId('approval-confirm-named')).textContent).toBe('Allow once · delete 1 server')
   })
 
   it('keeps Allow once beside the irreversible warning', async () => {

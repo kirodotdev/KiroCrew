@@ -226,7 +226,7 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
           <h3 id={headingId} className="flex-1 min-w-0 text-[13px] truncate" title={`${title}: ${call}`}>
             <button type="button" className="font-semibold hover:underline underline-offset-2" onClick={openWorker}>{title}</button><span className="text-muted">: </span><span>{call}</span>
           </h3>
-          <button type="button" className={`${small} ${irreversible ? 'border-border-strong hover:bg-bg-hover' : 'bg-accent text-accent-fg border-accent'} ${CONFIRM_DANGER_CLASS}`} disabled={busy} onClick={() => decide('approve')}><ConfirmLabel id={approval.reading_id} scoped={irreversible || !!sessionAllowLabel(approval.session_allow)}>{allow}</ConfirmLabel></button>
+          <button type="button" className={`${small} ${irreversible ? 'border-border-strong hover:bg-bg-hover' : 'bg-accent text-accent-fg border-accent'} ${CONFIRM_DANGER_CLASS}`} disabled={busy} onClick={() => decide('approve')}><ConfirmLabel clip id={approval.reading_id} scoped={irreversible || !!sessionAllowLabel(approval.session_allow)}>{allow}</ConfirmLabel></button>
           <button type="button" className={`${small} border-border hover:bg-bg-hover`} disabled={busy} onClick={() => decide('reject')}>{i18nT('components.crewMode.approval_reject')}</button>
         </div>
         {irreversible && !gone && <SoftConfirmWarning why={approval.soft_confirm_why} sessionAllow={approval.session_allow} className="pl-[22px] text-[11px]" />}
@@ -318,7 +318,7 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
             onAction={decide} />
         ) : (
           <Btn primary={!irreversible} className={`min-h-11 ${CONFIRM_DANGER_CLASS}`} disabled={mutation.isPending || gone} onClick={() => decide('approve')}>
-            <ConfirmLabel id={approval.reading_id} scoped={irreversible || !!sessionAllowLabel(approval.session_allow)}>{allow}</ConfirmLabel>
+            <ConfirmLabel clip id={approval.reading_id} scoped={irreversible || !!sessionAllowLabel(approval.session_allow)}>{allow}</ConfirmLabel>
           </Btn>
         )}
         <Btn className="min-h-11" disabled={mutation.isPending || gone} onClick={() => decide('reject')}>

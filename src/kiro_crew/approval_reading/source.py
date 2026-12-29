@@ -7,6 +7,7 @@ end to end, and only spans a language's own reader calls a comment are dropped.
 from __future__ import annotations
 
 import io
+import re
 import tokenize
 from typing import Any, NamedTuple
 
@@ -16,6 +17,7 @@ from .python_code import recoded
 
 _WORD_BREAK = frozenset(" \t\n;&|()")
 _OPERATORS = frozenset(";&|()<> \t")
+_TOKEN = re.compile(r"(?<!\S)(&&|\|\||\|&|\||;|&|>>|>|<<-?|<)(?!\S)")
 
 
 class Part(NamedTuple):
@@ -26,6 +28,8 @@ class Part(NamedTuple):
     cls: str = ""
     tip: str = ""
     args: dict[str, str] | None = None
+    path: str = ""  # a file the card may preview
+    wrote: bool = False  # the command writes this path
 
 
 def _starts_word(source: str, at: int) -> bool:
@@ -136,17 +140,24 @@ def lines_of(
     skip: list[tuple[int, int]],
     numbering: Numbering,
     indented: list[tuple[int, int]] | None = None,
+    literal: bytearray | None = None,
 ) -> list[dict[str, Any]]:
     """``source[start:end]`` as numbered lines of segments, without the *skip* spans.
 
     Blank lines and lines that held only a comment are left out. *indented* spans
-    (here-document bodies) draw one level in.
+    (here-document bodies) draw one level in. *literal* marks the characters of
+    *source* that are quoted, escaped or a here-document's: none is an operator, and
+    none is trimmed.
     """
     hidden = bytearray(end - start)
     for a, b in skip:
         a, b = max(a, start), min(b, end)
         if a < b:
             hidden[a - start : b - start] = b"\1" * (b - a)
+
+    def kept(i: int) -> bool:
+        return literal is not None and 0 <= i < len(literal) and bool(literal[i])
+
     inside = sorted((p for p in parts if p.end > start and p.start < end), key=lambda p: p.start)
     lines: list[dict[str, Any]] = []
     at = start
@@ -158,12 +169,24 @@ def lines_of(
         cursor = at
 
         def plain(a: int, b: int) -> None:
-            text = "".join(source[i] for i in range(a, b) if not hidden[i - start])
-            if text:
-                seg: dict[str, Any] = {"t": text}
-                if all(ch in _OPERATORS for ch in text):
-                    seg["c"] = "op"
-                segments.append(seg)
+            at_source = [i for i in range(a, b) if not hidden[i - start]]
+            text = "".join(source[i] for i in at_source)
+            if not text:
+                return
+            if all(ch in _OPERATORS for ch in text) and not any(map(kept, at_source)):
+                segments.append({"t": text, "c": "op"})
+                return
+            # An operator standing alone among plain words is one too.
+            done = 0
+            for match in _TOKEN.finditer(text):
+                if kept(at_source[match.start()]):
+                    continue
+                if match.start() > done:
+                    segments.append({"t": text[done : match.start()]})
+                segments.append({"t": match.group(), "c": "op"})
+                done = match.end()
+            if done < len(text):
+                segments.append({"t": text[done:]})
 
         while index < len(inside) and inside[index].start < stop:
             part = inside[index]
@@ -177,13 +200,19 @@ def lines_of(
                     seg["k"] = part.tip
                     if part.args:
                         seg["a"] = part.args
+                if part.path:
+                    seg["p"] = part.path
+                    if part.wrote:
+                        seg["w"] = True
                 segments.append(seg)
                 cursor = b
             if part.end > stop:
                 break
             index += 1
         plain(cursor, stop)
-        while segments and not segments[-1]["t"].strip():
+        # Spaces at the end of a quoted or here-document line are part of the text.
+        trailing = kept(stop - 1)
+        while not trailing and segments and not segments[-1]["t"].strip():
             segments.pop()
         if at > 0 and source[at - 1] != "\n":
             # A step that starts mid-line: the space after ``&&`` is not indentation.
@@ -191,15 +220,15 @@ def lines_of(
                 segments.pop(0)
             if segments and not segments[0].get("k"):
                 segments[0]["t"] = segments[0]["t"].lstrip()
+        if not segments and kept(at) and not any(hidden[at - start : stop - start]):
+            # A blank line inside quoted text or a here-document is part of it.
+            segments.append({"t": source[at:stop]})
         if segments:
-            if not segments[-1].get("k"):
+            if not segments[-1].get("k") and not trailing:
                 segments[-1]["t"] = segments[-1]["t"].rstrip()
             line: dict[str, Any] = {"n": numbering.take(), "segs": segments}
             if any(a <= at < b for a, b in indented or ()):
                 line["indent"] = 1
-                lead = segments[0]["t"]
-                if not segments[0].get("k"):
-                    segments[0]["t"] = lead.lstrip() or lead
             lines.append(line)
         at = stop + 1
     return lines

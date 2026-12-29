@@ -4,18 +4,38 @@ import { showInvisible } from '../../utils/invisibleText'
 import { LOSS_ANY_KEYS, LOSS_KEYS, MESSAGE_KEYS } from './keys'
 import type { ApprovalReading, ReadingLoss, ReadingMessage } from './types'
 
+/** A sentence never quotes a shell variable; the code beside it shows it. The
+ *  folders written out ahead of one stay. */
+function plain(item: string): string {
+  const at = item.search(/[$`]/)
+  if (at < 0) return showInvisible(item)
+  const written = item.slice(0, at).replace(/^["']/, '')
+  return showInvisible(written.slice(0, written.lastIndexOf('/') + 1)) + i18nT('components.approvalReading.value_unknown')
+}
+
 /** Arguments come from the command being approved: invisibles are made visible. */
 const shown = (args?: Record<string, string>) =>
-  Object.fromEntries(Object.entries(args ?? {}).map(([name, value]) => [name, showInvisible(value)]))
+  Object.fromEntries(
+    Object.entries(args ?? {}).map(([name, value]) => [name, value.split(', ').map(plain).join(', ')]),
+  )
 
 /** A message in the reader's language. An id this build has no words for reads
  *  as an unrecognised line, never as nothing. */
-export function say({ k, a }: Pick<ReadingMessage, 'k' | 'a'>): string {
+export function say({ k, a, q }: Pick<ReadingMessage, 'k' | 'a' | 'q'>): string {
   const key = MESSAGE_KEYS[k]
-  return key ? i18nT(key, shown(a)) : i18nT('components.approvalReading.u_line_unknown')
+  const title = key ? i18nT(key, shown(a)) : i18nT('components.approvalReading.u_line_unknown')
+  if (q === 'errors') return i18nT('components.approvalReading.hidden_errors', { title })
+  return q ? i18nT('components.approvalReading.hidden_output', { title }) : title
 }
 
 const KEEPS_VERB = new Set(['remote_history', 'local_changes', 'overwrite'])
+
+/** A kind that is not a deletion, worded to follow the button's own words. */
+function thenPhrase({ noun, count }: ReadingLoss): string {
+  if (noun === 'remote_history') return i18nT('components.approvalReading.then_history')
+  if (noun === 'local_changes') return i18nT('components.approvalReading.then_changes')
+  return count > 0 ? i18nT('components.approvalReading.then_overwrite', { count }) : i18nT('components.approvalReading.then_overwrite_any')
+}
 
 function lossPhrase({ noun, count }: ReadingLoss): string {
   if (count > 0 && LOSS_KEYS[noun]) return i18nT(LOSS_KEYS[noun], { count })
@@ -23,23 +43,27 @@ function lossPhrase({ noun, count }: ReadingLoss): string {
 }
 
 /** One verb for the whole list: "Delete 1 server and 1 firewall group". A loss
- *  that is not a deletion keeps the words it has. */
-export function lossList(losses: ReadingLoss[]): string {
+ *  that is not a deletion keeps the words it has. *then* words it to follow the
+ *  button's own words: "delete 1 server and 1 firewall group". */
+export function lossList(losses: ReadingLoss[], then = false): string {
   const deleted = losses.filter(l => !KEEPS_VERB.has(l.noun))
-  const rest = losses.filter(l => KEEPS_VERB.has(l.noun)).map(lossPhrase)
+  const rest = losses.filter(l => KEEPS_VERB.has(l.noun)).map(then ? thenPhrase : lossPhrase)
   if (!deleted.length) return fmtList(rest)
-  return fmtList([i18nT('components.approvalReading.delete_list', { items: fmtList(deleted.map(lossPhrase)) }), ...rest])
+  const items = fmtList(deleted.map(lossPhrase))
+  const verbed = then ? i18nT('components.approvalReading.then_delete', { items }) : i18nT('components.approvalReading.delete_list', { items })
+  return fmtList([verbed, ...rest])
 }
 
-/** What the confirm button says when the command cannot be undone, or null.
- *  Past two kinds it gives a total, but only when every count is known. */
+/** What the confirm button adds after its own words when the command cannot be
+ *  undone, or null. Past two kinds it gives a total, but only when every count is
+ *  known. */
 export function confirmText(reading: ApprovalReading | undefined): string | null {
   if (!reading?.ok || reading.losses.length === 0) return null
   const { losses } = reading
   if (losses.length > 2 && losses.every(l => l.count > 0)) {
-    return i18nT('components.approvalReading.allow_many', { count: losses.reduce((sum, l) => sum + l.count, 0) })
+    return i18nT('components.approvalReading.then_many', { count: losses.reduce((sum, l) => sum + l.count, 0) })
   }
-  return lossList(losses)
+  return lossList(losses, true)
 }
 
 /** Why the card appeared, only when a rule made it; '' otherwise. */

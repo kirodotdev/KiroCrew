@@ -32,18 +32,31 @@ describe('the reading on the card', () => {
     expect(screen.queryByTestId('approval-args')).toBeNull()
   })
 
-  it('says what was not read, unless the card already does', () => {
+  it('adds no line of its own about what was not read', () => {
     reading = ok({ unchecked: true })
-    const first = draw()
-    expect(screen.getByTestId('approval-unchecked')).toBeTruthy()
-    first.unmount()
-    draw({ hostSaysUnchecked: true })
+    draw()
     expect(screen.queryByTestId('approval-unchecked')).toBeNull()
   })
 
-  it('adds no unchecked line to a command that was read', () => {
+  it('puts the kind and time on the row of the switch', () => {
+    draw({ meta: 'Shell command' })
+    expect(screen.getByTestId('approval-meta').parentElement?.textContent).toContain('Raw')
+  })
+
+  it('says why it is asking again, naming each file', () => {
+    reading = ok({ changed: [{ path: '/tmp/a.sh', how: 'changed' }, { path: '/tmp/b.sh', how: 'gone' }] })
+    draw({ foldSteps: true })
+    expect(screen.getAllByRole('alert').map(p => p.textContent)).toEqual([
+      '/tmp/a.sh changed after the card read it. Nothing ran. This is the new text.',
+      '/tmp/b.sh is gone or can no longer be read. Nothing ran.',
+    ])
+    expect(screen.queryByRole('button', { name: 'Show steps' })).toBeNull()
+  })
+
+  it("draws a script's red line on a teammate's copy, which has no script text", () => {
+    reading = ok({ steps: [{ title: { k: 's.run_script', a: { name: 'clean.sh' } }, lines: [], bad: true, warnings: [{ k: 's.delete_found' }] }] })
     draw()
-    expect(screen.queryByTestId('approval-unchecked')).toBeNull()
+    expect(screen.getByTestId('approval-script-loss').textContent).toBeTruthy()
   })
 
   it('gives a reason only when a rule made the card', () => {

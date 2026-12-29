@@ -204,7 +204,7 @@ A file is read only when all of these hold: its path is literal in the command; 
 
 A script's text goes through the same redaction and `showInvisible` as the input before it reaches the card, and draws as inert monospace. A credential file or other protected path is never opened, so its content never appears. Redaction matches known secret shapes; a secret of another shape written inside a script would be shown to the person approving. Comments are left out as described above.
 
-A relative path is read from the folder the call starts in: the call's `working_dir` when it names one, else the session's working folder. A literal `cd` chained with `&&` before the script moves that folder. The opened script shows the full path that was read. The step says "Not checked" when the folder is not certain: no known starting folder, a `cd` to a value decided at run time or followed by anything but `&&`, `pushd` or `popd`, a `CDPATH` set in the command, or a directory change inside a function or subshell.
+A relative path is read only from a folder that is certain: the absolute folder the request itself names (codex's `cwd`; no other harness's), or a literal `cd` to an absolute folder chained with `&&` before the script. The session's working folder is not enough, because a shell may keep a folder from an earlier call. The opened script shows the full path that was read. The card reads nothing when the folder is not certain: a `cd` to a value decided at run time or followed by anything but `&&`, `pushd`, `popd`, `source`, `eval` or `builtin`, quoted text or a variable on the way, or a `cd` to a bare name, which `CDPATH` may send elsewhere. Known limit: a `cd` function or alias, or a `HOME`, kept in the shell from an earlier call cannot be seen.
 
 Otherwise the step shows "Not checked" and one reason: the path is decided at run time; the file is on another machine or in another environment; it is protected; it is too large; it is missing or not a regular file; or scripts are nested too deeply.
 
@@ -215,6 +215,10 @@ The card shows each script as it was read when the card was raised, and opening 
 **Allow reads the files again.** Every answer that would run the command does this, a Trust answer included. The gateway that runs the tool reads each recorded file under the rules above. If a file changed, was removed or can no longer be read, that press does not run the command. The old card's buttons stop working and a new card shows the current content and says which file changed and why it is asking again. A file that was already unreadable and still is counts as unchanged; one that can now be read counts as changed. This repeats for as long as the files keep changing. A call that shows no card is not affected.
 
 **The window that remains.** A file can still change between this second read and the moment the command opens it. The gateway does not control how long that is, and anything else that can write the file can use it, an earlier step of the same command included.
+
+A chat card whose command runs a script is not kept past its turn's wait: a yes given later would run a script that nothing reads again.
+
+**A teammate's card.** A Shared Crew teammate answers the same call. Their copy is made from the command alone, plus each red line the scripts lose, with its target, and the totals, so their button names the same loss. It never carries a script's text.
 
 The reading has other limits, and the RFC does not hide them:
 

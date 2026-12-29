@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import hashlib
 import logging
 import os
 import secrets
 import shutil
 import stat
-from typing import Any, TypedDict
+from typing import Any, NamedTuple, TypedDict
 
 from kiro_crew.hooks import (
     FileTooLargeError,
@@ -32,6 +33,7 @@ from kiro_crew.security import (
 )
 
 from .analyzer import MAX_COMMAND, Script, analyze, files_run
+from .paths import place
 
 logger = logging.getLogger(__name__)
 
@@ -49,14 +51,21 @@ REMOTE_CWD = "\0remote"
 _kept: "collections.OrderedDict[str, asyncio.Task[dict[str, Any] | None]]" = (
     collections.OrderedDict()
 )
+_watches: "dict[str, Watch]" = {}
 
 
 def _redact(text: str) -> str:
     return redact_credentials(redact_exfiltration_urls(text)[0])[0]
 
 
-def read_script(path: str, cwd: str) -> Script:
-    """The redacted text of the script *path* (from *cwd*), or why it is not shown."""
+def read_script(path: str, cwd: str, marks: dict[str, str | None] | None = None) -> Script:
+    """The redacted text of the script *path* (from *cwd*), or why it is not shown.
+
+    *marks* records the file's bytes under *path* when its text is returned, and
+    ``None`` when it is not, for the second read on Allow.
+    """
+    if marks is not None:
+        marks[path] = None
     if cwd == REMOTE_CWD:
         return Script(None, "unresolved")
     expanded = os.path.expanduser(path)
@@ -104,24 +113,108 @@ def read_script(path: str, cwd: str) -> Script:
     # show other code than what runs.
     if "\r" in text:
         return Script(None, "unresolved")
+    if marks is not None:
+        marks[path] = hashlib.sha256(data).hexdigest()
     return Script(_redact(text))
 
 
-def build(command: str, cwd: str) -> dict[str, Any]:
-    """The reading of *command* run from *cwd*. Blocking: call off the event loop."""
+def build(
+    command: str, cwd: str, run_cwd: str = "", marks: dict[str, str | None] | None = None
+) -> dict[str, Any]:
+    """The reading of *command* in a session at *cwd*. Blocking: call off the event loop.
+
+    *run_cwd* is the folder the request itself says the call runs in, when it does.
+    """
     command = _redact(command)
     if len(command) > MAX_COMMAND:
         return {"v": 1, "ok": False, "raw": command}
     files: dict[str, Script] = {}
-    for index, path in enumerate(files_run(command)):
-        files[path] = read_script(path, cwd) if index < MAX_SCRIPTS else Script(None, "too_many")
-    reading = analyze(command, files, shutil.which)
+    for index, path in enumerate(files_run(command, run_cwd)):
+        files[path] = (
+            read_script(path, cwd, marks) if index < MAX_SCRIPTS else Script(None, "too_many")
+        )
+    reading = analyze(command, files, shutil.which, run_cwd)
     # A teammate's copy: made from the command alone, with nothing looked up on this host.
+    place(reading, cwd)
     reading["shared"] = analyze(command)
+    place(reading["shared"], "")
+    _warn_teammate(reading, reading["shared"])
     return reading
 
 
-def keep_reading(command: str, *, cwd: str = "", why: str = "") -> str:
+def _warn_teammate(owner: dict[str, Any], shared: dict[str, Any]) -> None:
+    """Put on a teammate's copy what the owner's scripts lose, without their text.
+
+    A teammate answers the same call, so their card names the same loss: each red
+    line of a script, on the step that runs it, and the same totals for the button.
+    """
+    if not (owner.get("ok") and shared.get("ok")):
+        return
+    for full, plain in zip(owner["steps"], shared["steps"]):
+        lines = [
+            message
+            for script in full.get("scripts", ())
+            for block in script.get("blocks", ())
+            if block.get("bad")
+            for message in (
+                block["title"],
+                *(note for note in block.get("notes", ()) if note.get("tone") == "bad"),
+            )
+        ]
+        if lines:
+            plain["warnings"] = lines
+            plain["bad"] = True
+    shared["losses"] = owner["losses"]
+    shared["unchecked"] = shared["unchecked"] or owner["unchecked"]
+
+
+class Watch(NamedTuple):
+    """What one card read of its script files, to read them again on Allow."""
+
+    reading: "asyncio.Task[dict[str, Any] | None]"
+    cwd: str
+    marks: dict[str, str | None]
+
+    async def changed(self) -> list[dict[str, str]]:
+        """Each script file that differs from what the card read: ``path`` and
+        ``how`` ("changed", or "gone" when it cannot be read)."""
+        # A card with no reading listed no script.
+        if await asyncio.shield(self.reading) is None or not self.marks:
+            return []
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(self._reread), TIMEOUT_SECS)
+        except Exception:  # noqa: BLE001 -- what cannot be read again does not run
+            logger.warning("approval reading: a script could not be read again", exc_info=True)
+            return [{"path": path, "how": "gone"} for path in self.marks]
+
+    def unchanged(self) -> bool:
+        """Whether every script file still reads as the card read it. Reads files."""
+        return not self._reread()
+
+    def _reread(self) -> list[dict[str, str]]:
+        found = []
+        for path, before in self.marks.items():
+            now: dict[str, str | None] = {}
+            read_script(path, self.cwd, now)
+            if now[path] != before:
+                found.append({"path": path, "how": "changed" if now[path] else "gone"})
+        return found
+
+
+def watched(ident: str) -> Watch | None:
+    """The watch on the reading *ident*: take it as the card is raised, and it
+    holds however many readings come after."""
+    return _watches.get(ident)
+
+
+def keep_reading(
+    command: str,
+    *,
+    cwd: str = "",
+    why: str = "",
+    run_cwd: str = "",
+    changed: list[dict[str, str]] | None = None,
+) -> str:
     """Start reading *command* for its card; the reading's id, or "" for no command.
 
     Returns at once: a card registers with no wait in front of it, so that a yes, a
@@ -130,26 +223,51 @@ def keep_reading(command: str, *, cwd: str = "", why: str = "") -> str:
     if not command or len(command) > MAX_COMMAND:
         return ""
     ident = secrets.token_urlsafe(12)
-    _kept[ident] = asyncio.ensure_future(_read(command, cwd, why or "unknown"))
+    marks: dict[str, str | None] = {}
+    _kept[ident] = asyncio.ensure_future(
+        _read(command, cwd, why or "unknown", run_cwd, marks, changed or [])
+    )
+    _watches[ident] = Watch(_kept[ident], cwd, marks)
     while len(_kept) > MAX_KEPT:
-        _kept.popitem(last=False)
+        _watches.pop(_kept.popitem(last=False)[0], None)
     return ident
 
 
-async def _read(command: str, cwd: str, why: str) -> dict[str, Any] | None:
+async def _read(
+    command: str,
+    cwd: str,
+    why: str,
+    run_cwd: str,
+    marks: dict[str, str | None],
+    changed: list[dict[str, str]],
+) -> dict[str, Any] | None:
     """The reading, or ``None``. Never raises: a card never depends on its reading."""
     try:
-        reading = await asyncio.wait_for(asyncio.to_thread(build, command, cwd), TIMEOUT_SECS)
+        reading = await asyncio.wait_for(
+            asyncio.to_thread(build, command, cwd, run_cwd, marks), TIMEOUT_SECS
+        )
     except Exception:  # noqa: BLE001 -- a reading aid never stands in the way of a card
         logger.warning("approval reading: a command could not be read", exc_info=True)
         return None
     reading["why"] = why
+    if changed:
+        reading["changed"] = changed
     return reading
 
 
 class ReadingArgs(TypedDict, total=False):
     shell_command: str
     shell_cwd: str
+    shell_run_cwd: str
+
+
+def _call_folder(event: Any) -> str:
+    """The absolute folder this shell request says it runs in, or ""."""
+    if getattr(event, "shell_names_folder", False) is not True:
+        return ""
+    params = ToolCall.from_event(event).raw_params
+    value = params.get("cwd") if isinstance(params, dict) else None
+    return value if isinstance(value, str) and os.path.isabs(value) else ""
 
 
 def reading_args(event: Any) -> ReadingArgs:
@@ -168,9 +286,14 @@ def reading_args(event: Any) -> ReadingArgs:
     if not isinstance(command, str) or not command:
         return {}
     cwd = getattr(event, "session_cwd", "")
+    run_cwd = _call_folder(event)
     if getattr(event, "remote_workspace_server", None):
-        cwd = REMOTE_CWD
-    return {"shell_command": command, "shell_cwd": cwd if isinstance(cwd, str) else ""}
+        cwd, run_cwd = REMOTE_CWD, ""
+    return {
+        "shell_command": command,
+        "shell_cwd": cwd if isinstance(cwd, str) else "",
+        "shell_run_cwd": run_cwd,
+    }
 
 
 async def kept_reading(ident: str) -> dict[str, Any] | None:

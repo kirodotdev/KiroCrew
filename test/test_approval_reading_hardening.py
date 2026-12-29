@@ -61,24 +61,24 @@ def test_ordinary_shell_is_still_broken_into_steps(command: str) -> None:
 
 @pytest.mark.parametrize(
     "command",
-    ["cp new.sh task.sh && bash task.sh", "./build.sh && bash task.sh"],
+    ["cp new.sh /w/task.sh && bash /w/task.sh", "./build.sh && bash /w/task.sh"],
 )
 def test_a_script_that_may_have_been_rewritten_is_not_shown(command: str) -> None:
-    reading = analyzer.analyze(command, {"task.sh": analyzer.Script("echo old\n")})
+    reading = analyzer.analyze(command, {"/w/task.sh": analyzer.Script("echo old\n")})
 
     assert reading["unchecked"]
     assert "echo old" not in str(reading["steps"])
 
 
 def test_words_after_the_script_are_not_the_shells_flags() -> None:
-    files = {"task.sh": analyzer.Script("rm a\n")}
+    files = {"/w/task.sh": analyzer.Script("rm a\n")}
 
-    assert _nouns(analyzer.analyze("bash task.sh -c 'echo x'", files)) == ["files"]
+    assert _nouns(analyzer.analyze("bash /w/task.sh -c 'echo x'", files)) == ["files"]
 
 
-@pytest.mark.parametrize("command", ["bash -n task.sh", "sh -o noexec task.sh"])
+@pytest.mark.parametrize("command", ["bash -n /w/task.sh", "sh -o noexec /w/task.sh"])
 def test_a_syntax_check_runs_nothing(command: str) -> None:
-    reading = analyzer.analyze(command, {"task.sh": analyzer.Script("rm a\n")})
+    reading = analyzer.analyze(command, {"/w/task.sh": analyzer.Script("rm a\n")})
 
     assert reading["unchecked"]
     assert not reading["losses"]
@@ -180,17 +180,17 @@ def test_an_oversize_command_is_not_kept(monkeypatch) -> None:
 @pytest.mark.parametrize(
     "command",
     [
-        "uniq new.sh task.sh; bash task.sh",
-        "find . -name new.sh -fprint task.sh; bash task.sh",
-        "cat new > $PWD/task.sh; bash task.sh",
-        "git diff --output=task.sh; bash task.sh",
-        "cat evil.sh | bash -s task.sh",
-        "bash --rcfile settings.sh task.sh",
-        "bash +o noexec task.sh",
+        "uniq new.sh /w/task.sh; bash /w/task.sh",
+        "find . -name new.sh -fprint /w/task.sh; bash /w/task.sh",
+        "cat new > $PWD/task.sh; bash /w/task.sh",
+        "git diff --output=/w/task.sh; bash /w/task.sh",
+        "cat evil.sh | bash -s /w/task.sh",
+        "bash --rcfile settings.sh /w/task.sh",
+        "bash +o noexec /w/task.sh",
     ],
 )
 def test_no_old_or_wrong_script_is_shown_as_what_runs(command: str) -> None:
-    reading = analyzer.analyze(command, {"task.sh": analyzer.Script("echo old\n")})
+    reading = analyzer.analyze(command, {"/w/task.sh": analyzer.Script("echo old\n")})
 
     assert reading["unchecked"]
     assert "echo old" not in str(reading["steps"])
@@ -247,7 +247,7 @@ def test_a_shell_script_with_a_carriage_return_is_not_shown(tmp_path) -> None:
 def test_a_teammates_copy_holds_nothing_read_from_this_host(tmp_path) -> None:
     (tmp_path / "task.sh").write_bytes(b"echo host-only-text\n")
 
-    reading = gateway.build("bash task.sh", str(tmp_path))
+    reading = gateway.build(f"bash {tmp_path}/task.sh", str(tmp_path))
 
     assert "host-only-text" in str(reading["steps"])
     assert "host-only-text" not in str(reading["shared"])
@@ -347,16 +347,16 @@ def test_only_a_certain_value_is_written_into_a_target(command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
-        "(cd sub && ls); bash x.sh",
-        "test -f go && cd sub; bash x.sh",
-        "pushd sub; bash x.sh",
-        "bash link/../x.sh",
+        "cd /w && (cd sub && ls); bash x.sh",
+        "cd /w && test -f go && cd sub; bash x.sh",
+        "cd /w && pushd sub; bash x.sh",
+        "bash /w/link/../x.sh",
         "bash <<'A' <<'B'\necho hi\nA\nrm -rf work\nB",
-        "cat evil > x.sh <<'EOF'\necho hi\nEOF\nbash x.sh",
+        "cat evil > /w/x.sh <<'EOF'\necho hi\nEOF\nbash /w/x.sh",
     ],
 )
 def test_a_script_that_may_not_be_what_runs_is_not_shown(command: str) -> None:
-    reading = analyzer.analyze(command, {"x.sh": analyzer.Script("echo old\n")})
+    reading = analyzer.analyze(command, {"/w/x.sh": analyzer.Script("echo old\n")})
 
     assert reading.get("unchecked", True)
     assert "echo old" not in str(reading.get("steps"))
@@ -427,7 +427,10 @@ def test_a_value_the_shell_changes_is_not_named(command: str) -> None:
 )
 def test_a_written_script_with_a_second_input_is_not_previewed(command: str) -> None:
     last = analyzer.analyze(command)["steps"][-1]
-    assert last["title"]["k"] == "u.script_written_unknown"
+    assert last["title"]["k"] == "s.run_script"
+    assert [n["k"] for n in last["notes"] if n.get("tone") == "warn"] == [
+        "u.script_written_unknown"
+    ]
 
 
 def test_going_back_a_folder_previews_no_script() -> None:
@@ -621,16 +624,16 @@ def test_a_write_that_may_not_happen_does_not_name_the_script_text(command: str)
         "env --spl='echo hi' true",
         "sudo --sh <<'A'\necho safe\nA",
         "sudo --log <<'A'\necho safe\nA",
-        "env BASH_ENV=/tmp/e bash x.sh",
-        "env -C /tmp bash x.sh",
-        "sudo -D /tmp bash x.sh",
-        "sudo -i bash x.sh",
-        "PYTHONINSPECT=1 python3 x.py <<'A'\nprint(1)\nA",
-        "python3 -i x.py <<'A'\nprint(1)\nA",
+        "env BASH_ENV=/tmp/e bash /w/x.sh",
+        "env -C /tmp bash /w/x.sh",
+        "sudo -D /tmp bash /w/x.sh",
+        "sudo -i bash /w/x.sh",
+        "PYTHONINSPECT=1 python3 /w/x.py <<'A'\nprint(1)\nA",
+        "python3 -i /w/x.py <<'A'\nprint(1)\nA",
     ],
 )
 def test_a_form_that_may_change_what_runs_shows_no_script_body(command: str) -> None:
-    files = {name: analyzer.Script("echo ondisk\n") for name in ("x.sh", "x.py")}
+    files = {name: analyzer.Script("echo ondisk\n") for name in ("/w/x.sh", "/w/x.py")}
     reading = analyzer.analyze(command, files)
     assert reading["unchecked"]
     assert "echo ondisk" not in str(reading["steps"]) and "s.inline" not in str(reading["steps"])
@@ -762,3 +765,20 @@ def test_a_closing_brace_is_no_step_of_its_own() -> None:
 def test_a_command_before_a_same_named_function_is_still_read_as_itself():
     reading = analyzer.analyze("rm -rf build; rm() { :; }")
     assert reading["losses"]
+
+
+@pytest.mark.parametrize("sink", ["/dev/null", "/dev/stdout"])
+def test_copying_into_a_sink_loses_nothing(sink: str) -> None:
+    assert analyzer.analyze(f"dd if=/dev/zero of={sink}")["losses"] == []
+
+
+def test_a_coding_line_after_code_hides_no_delete() -> None:
+    command = "python3 - <<'E'\nimport os\n# coding: rot13\nos.remove('a')\nE"
+    assert analyzer.analyze(command)["losses"]
+
+
+def test_an_amber_step_says_what_it_does_first() -> None:
+    step = analyzer.analyze('quiet() { "$@" -v; }')["steps"][0]
+
+    assert step["title"]["k"] == "s.define_function" and "warn" not in step
+    assert [n["tone"] for n in step["notes"]] == ["warn"]

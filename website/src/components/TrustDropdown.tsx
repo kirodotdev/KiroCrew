@@ -50,6 +50,9 @@ interface TrustDropdownProps {
       server proof that a standing grant can be recorded. Offering it there
       would name a decision the backend refuses (#5400, #5434, #5486). */
   showTrustAll?: boolean
+  /** A lone all-tools button is as wide as its idle label; the confirm label
+   *  wraps within that width, so the button never widens under the pointer. */
+  naturalLoneTrustAll?: boolean
   /** False withholds the base tier on the server's own word that no base is
       derivable from the pending command (compound, quoted, env-prefixed): the
       endpoint would refuse the grant, and a first-token label would describe
@@ -149,7 +152,7 @@ const isHeldSelectKey = (e: KeyboardEvent<HTMLElement>) => e.repeat && (e.key ==
  *  the second does. It disarms when it loses focus, on Escape, or on a press
  *  anywhere else (Safari and Firefox on macOS do not focus a clicked button, so
  *  it never loses focus there). */
-function LoneTrustAllButton({ disabled, className, idleLabel, confirmLabel, onConfirm }: { disabled?: boolean; className?: string; idleLabel: string; confirmLabel: string; onConfirm: () => void }) {
+function LoneTrustAllButton({ natural, disabled, className, idleLabel, confirmLabel, onConfirm }: { natural?: boolean; disabled?: boolean; className?: string; idleLabel: string; confirmLabel: string; onConfirm: () => void }) {
   const [armed, setArmed] = useState(false)
   const armedAt = useRef(0)
   const ref = useRef<HTMLButtonElement>(null)
@@ -180,8 +183,8 @@ function LoneTrustAllButton({ disabled, className, idleLabel, confirmLabel, onCo
           an attribute, so the button is as wide armed as idle and the second
           click lands where the first did. The reserve is not in the text. */}
       <span className="grid min-w-0">
-        <span className="col-start-1 row-start-1" aria-live="polite">{armed ? confirmLabel : idleLabel}</span>
-        <span aria-hidden className="col-start-1 row-start-1 invisible after:content-[attr(data-reserve)]" data-reserve={armed ? idleLabel : confirmLabel} />
+        <span className={`col-start-1 row-start-1 ${natural ? 'w-0 min-w-full' : ''}`} aria-live="polite">{armed ? confirmLabel : idleLabel}</span>
+        <span aria-hidden className="col-start-1 row-start-1 invisible after:content-[attr(data-reserve)]" data-reserve={natural ? idleLabel : armed ? idleLabel : confirmLabel} />
       </span>
     </Btn>
   )
@@ -252,7 +255,7 @@ export default function TrustDropdown(props: TrustDropdownProps) {
   return props.timedGrants ? <TimedTrustMenu {...props} /> : <PlainTrustMenu {...props} />
 }
 
-function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, trustCommandLabelKey, trustBaseLabelKey, labelValues, alwaysAllowTool, alwaysAllowRefusal, confirmTrustAll = false, pendingCall, modal, onAction }: TrustDropdownProps) {
+function PlainTrustMenu({ naturalLoneTrustAll, fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, trustCommandLabelKey, trustBaseLabelKey, labelValues, alwaysAllowTool, alwaysAllowRefusal, confirmTrustAll = false, pendingCall, modal, onAction }: TrustDropdownProps) {
   const [open, setOpen] = useState(false)
   // `confirmTrustAll`: the all-tools row is armed by its first choice; closing
   // the menu disarms it.
@@ -404,7 +407,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
   if (tiers.length === 1) {
     const only = tiers[0]
     if (only.action === 'trust' && confirmTrustAll) {
-      return <LoneTrustAllButton disabled={disabled} className={className} idleLabel={trustAllLabel} confirmLabel={confirmLabel} onConfirm={only.fire} />
+      return <LoneTrustAllButton natural={naturalLoneTrustAll} disabled={disabled} className={className} idleLabel={trustAllLabel} confirmLabel={confirmLabel} onConfirm={only.fire} />
     }
     return (
       <Btn
@@ -473,7 +476,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
  * inside it is out of the keyboard's reach, while radio items sit in the same
  * arrow-key order as the rows below and announce which lifetime is in effect.
  */
-function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, alwaysAllowTool, alwaysAllowRefusal, commandNoun = 'command', pendingCall, modal, onAction }: TrustDropdownProps) {
+function TimedTrustMenu({ naturalLoneTrustAll, fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, alwaysAllowTool, alwaysAllowRefusal, commandNoun = 'command', pendingCall, modal, onAction }: TrustDropdownProps) {
   const [open, setOpen] = useState(false)
   const [lifetime, setLifetime] = useState<Lifetime>('session')
   // When a timed lifetime ends, fixed at the moment it is chosen: the caption
@@ -554,7 +557,7 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
         </Btn>
       )
     }
-    return <LoneTrustAllButton disabled={disabled} className={className} idleLabel={idleAllLabel} confirmLabel={allConfirmLabel} onConfirm={() => onAction('trust')} />
+    return <LoneTrustAllButton natural={naturalLoneTrustAll} disabled={disabled} className={className} idleLabel={idleAllLabel} confirmLabel={allConfirmLabel} onConfirm={() => onAction('trust')} />
   }
 
   // One row per scope, built once so the menu renders exactly what was decided
