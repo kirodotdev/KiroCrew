@@ -5,7 +5,7 @@ author: rnoack1
 created: 2026-12-29
 last-audited: 2026-12-29
 audited-at: 3059262bbe
-doc-pr: null
+doc-pr: 62079
 implementation-prs: [62065]
 tracking-issues: [61294]
 supersedes: []
@@ -38,9 +38,10 @@ A Bot's chat draws the same queued line the Sessions chat draws, under the same 
 
 | Part | What the Bot chat does |
 |---|---|
-| Row | Picked by one shared hook, `useQueuedLabel`, which both chats call. A turn waiting on a row the Bot chat hides (a drained notification) gets no line. A send the gateway has not echoed yet (`meta.optimistic`) never takes the line. |
+| Row | Picked by one shared hook, `useQueuedLabel`, which both chats call. A turn waiting on a row the Bot chat hides (a drained notification) gets no line. A send the gateway has not echoed yet (`meta.optimistic`) and a parked-message bubble (`meta.queuedBubble`) never take the line. |
 | Controls | Queued, Cancel and Start now, owner-only as today (`useOwnerOnlyAction('start_now.use')`). Same requests, same server rules. |
-| Cost | One sentence shown as text under the buttons, the same `sharedCrew.start_now_cost` the sidebar tooltip uses: "Starts this turn, with any messages grouped into it, past the Crew limit; up to two turns in this Crew can start early at once." |
+| Cost | Shown as one short line under the buttons and no wider than them (`sharedCrew.start_now_cost`): "Skips the queue. Two can skip at once." "Queue" matches the "Queued" beside it. Under it, from the capacity read's `start_now`, how many early starts are free right now ("1 of 2 early starts free"). It names no one limit, since either the personal or the Crew limit can hold the turn. The longer detail (it starts over whichever limit holds it; other waiting turns keep their place) stays only in the sidebar row's tooltip (`sharedCrew.start_now_detail`). |
+| Started | Once the turn leaves the queue, the row reads "Started" until the run ends. |
 | Names | Cancel and Start now set no `aria-label`, so each is named by its visible text. |
 | Errors | Notices on this line offer no "Ask the agent" hand-off, since leaving the page drops a staged quote. The line reports a failed capabilities read itself, since this pane has no `SessionCollabStrip`. |
 
