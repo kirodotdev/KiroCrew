@@ -1125,8 +1125,8 @@ _telling: set["asyncio.Task[None]"] = set()
 #: The (agent, backend, folder) each pending line is for: a start of one already
 #: pending adds no line task, so racing or repeated starts add no read and no probe.
 _telling_for: dict[tuple[str, str, str], "asyncio.Task[None]"] = {}
-#: How many line tasks may be pending at once, over every (agent, backend); a start
-#: past it adds none, so its line is dropped.
+#: How many line tasks may be pending at once, over every (agent, backend, folder);
+#: a start past it adds none, so its line is dropped.
 LINE_TASKS_MAX = 16
 #: How many of the lines' blocking reads (the checkout read, the said check, the
 #: harness probe) run at once, each on a daemon thread of its own and never on the
@@ -1137,8 +1137,8 @@ LINE_THREADS_MAX = 2
 #: read that never returns keeps its thread, one of :data:`LINE_THREADS_MAX`.
 LINE_READ_TIMEOUT_S = 30.0
 _line_threads = threading.BoundedSemaphore(LINE_THREADS_MAX)
-#: When each (agent, backend) last had its line worked out to the end (said, already
-#: said, or nothing lost), on the monotonic clock: a start within
+#: When each (agent, backend, folder) last had its line worked out to the end (said,
+#: already said, or nothing lost), on the monotonic clock: a start within
 #: :data:`LINE_REPEAT_S` of it adds no line task. At most :data:`LINE_PAIRS_MAX`
 #: pairs are kept, the oldest dropped first.
 _told_at: dict[tuple[str, str, str], float] = {}
