@@ -191,6 +191,14 @@ def _remedy_for_step(label: str, err: int) -> str:
     return ""
 
 
+#: The opt-out clause the ``mount_denied`` text ends with. A refusal under a
+#: mandating governance floor strips it, because that floor ignores the key.
+_MOUNT_DENIED_OPTOUT = (
+    "— or accept the container as the only "
+    "isolation boundary with agent.sandbox_allow_unsandboxed_exec=true. "
+)
+
+
 # Concrete, mechanism-specific first line for the ``no_backend`` guidance in a
 # SandboxUnavailableError message. Kept as prose here (rather than only as a
 # token) because logs, doctor and the Slack surface all read the message text —
@@ -247,9 +255,9 @@ _LINUX_REMEDY_GUIDANCE = {
         "Unconfined, earlier versions the "
         "container.apparmor.security.beta.kubernetes.io/<container>: unconfined "
         "annotation) and a seccomp profile that permits unshare and mount — no "
-        "root or CAP_SYS_ADMIN is needed — or accept the container as the only "
-        "isolation boundary with agent.sandbox_allow_unsandboxed_exec=true. "
-    ),
+        "root or CAP_SYS_ADMIN is needed "
+    )
+    + _MOUNT_DENIED_OPTOUT,
 }
 
 
